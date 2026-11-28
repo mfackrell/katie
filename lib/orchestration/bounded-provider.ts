@@ -6,9 +6,9 @@ type GooglePart={text?:string;thought?:boolean;functionCall?:{id?:string;name:st
 type GoogleContent={role:string;parts:GooglePart[]};
 type ClaudeBlock={type:string;text?:string;id?:string;name?:string;input?:unknown;citations?:Array<{url?:string;title?:string}>};
 type WireInput={nativeAnthropic?:ClaudeBlock[];nativeGoogle?:GoogleContent;type?:string;call_id?:string;output?:string;role?:string;content?:unknown};
-type NativeResponse={content?:ClaudeBlock[];stop_reason?:string;usage?:{input_tokens?:number;output_tokens?:number;cache_read_input_tokens?:number;cache_creation_input_tokens?:number};candidates?:Array<{content?:GoogleContent;finishReason?:string}>;usageMetadata?:{totalTokenCount?:number}};
+type NativeResponse={id?:string;responseId?:string;content?:ClaudeBlock[];stop_reason?:string;usage?:{input_tokens?:number;output_tokens?:number;cache_read_input_tokens?:number;cache_creation_input_tokens?:number};candidates?:Array<{content?:GoogleContent;finishReason?:string}>;usageMetadata?:{totalTokenCount?:number}};
 export type BoundedRequest={model:string;instructions:string;input:unknown[];max_output_tokens:number;executionEffort?:'low'|'medium';tools?:Array<{type:string;name?:string;description?:string;parameters?:unknown}>;text?:{format?:{type?:string;name?:string;schema?:unknown}};[key:string]:unknown};
-type BoundedResponse={id?:string;status?:string;output_text?:string;output:unknown[];usage?:{total_tokens?:number};incomplete_details?:{reason?:string}|null;error?:{code?:string;message?:string}|null};
+type BoundedResponse={id?:string;requestId?:string;_request_id?:string|null;service_tier?:string|null;nativeUsage?:unknown;status?:string;output_text?:string;output:unknown[];usage?:{total_tokens?:number;input_tokens?:number;output_tokens?:number;input_tokens_details?:unknown};incomplete_details?:{reason?:string}|null;error?:{code?:string;message?:string}|null};
 type Client={post:(path:string,options:{body:Record<string,unknown>;timeout:number})=>Promise<{input_tokens:number}>;responses:{create:(request:BoundedRequest,options:{timeout:number})=>Promise<BoundedResponse>}};
 
 /** Counting and generation MUST serialize the same system prompt, schema,
@@ -120,7 +120,17 @@ export function boundedProvider(choice:OrchestrationChoice):Client{
     }
     truncated=candidate?.finishReason!=='STOP';incompleteReason=candidate?.finishReason==='MAX_TOKENS'?'max_output_tokens':String(candidate?.finishReason??'missing_candidate');usage=raw.usageMetadata?.totalTokenCount??0;
    }
-   return{status:truncated?'incomplete':'completed',incomplete_details:truncated?{reason:incompleteReason}:undefined,output_text:text,output,usage:{total_tokens:usage||undefined}};
+   // Preserve observed provider IDs and raw usage instead of reducing the
+   // receipt to total tokens. Missing fields remain missing, never zero cost.
+   const id=provider==='anthropic'?raw.id:raw.responseId;
+   const requestId=response.headers.get('request-id')??response.headers.get('x-request-id');
+   return{...(typeof id==='string'?{id}:{}),...(requestId?{requestId}:{}),
+    nativeUsage:provider==='anthropic'?raw.usage:raw.usageMetadata,
+    status:truncated?'incomplete':'completed',incomplete_details:truncated?{reason:incompleteReason}:undefined,output_text:text,output,
+    usage:{total_tokens:usage||undefined,...(provider==='anthropic'&&Number.isSafeInteger(raw.usage?.input_tokens)&&Number.isSafeInteger(raw.usage?.output_tokens)?{
+     input_tokens:raw.usage!.input_tokens!+(raw.usage?.cache_read_input_tokens??0)+(raw.usage?.cache_creation_input_tokens??0),
+     output_tokens:raw.usage!.output_tokens,input_tokens_details:{cached_tokens:raw.usage?.cache_read_input_tokens??0,cache_write_tokens:raw.usage?.cache_creation_input_tokens??0}
+    }:{})}};
   }}
  };
 }

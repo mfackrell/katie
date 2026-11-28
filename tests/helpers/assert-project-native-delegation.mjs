@@ -51,7 +51,7 @@ export async function assertProjectNativeDelegation(db,rival){
  const deadline=new Date(Date.parse(p.deadline)-1000).toISOString();
  const appoint=(name,kind,tokens,tools,extra={})=>({action:'appoint',name,kind,objective:'Deliver '+name,acceptance:['Verified '+name],tokens,deadline,area:name.toLowerCase(),tools,paths:[],...extra});
  let s=await session();const rootNode=s.node;
- await assert.rejects(decide(s,[{action:'commission_package'}]),/immediate Functional Director/);
+ await assert.rejects(decide(s,[{action:'commission_package'}]),/immediate Functional Director|single approved whole-goal contract/);
  await decide(s,[{action:'plan',purpose:'Deliver correct addition',direction:'Delegate architecture, QA and implementation',outcomes:[{criterion:'Both components accepted',verification:'Independent tests'}],milestones:[{objective:'Two components'}],organizations:['architecture','quality_assurance','development']},appoint('Architecture','manager',80000,['manage','analysis']),appoint('QA','manager',80000,['manage','analysis','research'],{area:'quality_assurance'}),appoint('Development','manager',400000,['manage','analysis','development']),{action:'ready'}]);
  for(let i=0;i<5;i++){
   s=await session();

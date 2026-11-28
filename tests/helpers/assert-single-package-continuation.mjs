@@ -57,7 +57,7 @@ export async function assertSinglePackageContinuation(db,{project,owner,packageI
  // Exercise actual operator fencing and qualification before any runtime
  // consumer or signed final assessment. The encompassing fixture owns its
  // savepoint, so remove only migration transaction wrappers.
- const install=async(file)=>db.query(readFileSync(file,'utf8').replace(/^BEGIN;\s*$/mg,'').replace(/^COMMIT;\s*$/mg,''));
+ const install=async(file)=>db.query(readFileSync(file,'utf8').replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
  await install('supabase/migrations/20261128192855_nonbillable_release_continuity.sql');
  assert.ok((await one('select project_org_package_nonbillable_checkpoint($1) cp',[project])).cp);
  await db.query("select project_org_retest_set_release_gate($1,$2,$3,'closed',$4)",[project,release,deployment,generation]);
@@ -192,4 +192,17 @@ export async function assertSinglePackageContinuation(db,{project,owner,packageI
  await rejects(()=>db.query("delete from project_events where project_id=$1 and event='single_package_project_accepted'",[project]),/append-only/);
  console.log('SINGLE_PACKAGE_CONSUMED_LIFECYCLE_NATIVE_PASS');
  console.log('SINGLE_PACKAGE_ACTUAL_FINAL_ASSESSMENT_NATIVE_PASS');
+ // Continue on this same effective schema, inside the enclosing rollback-only
+ // fixture. The ordinary path supplies actual worker results and provider usage;
+ // it does not rely on the retained-source exception tested above.
+ await db.query('reset role');
+ for(const file of ['20261128195400_bind_project_owner_approval_terms.sql','20261128195641_direct_project_commissioning.sql',
+  '20261128202503_commissioned_package_initial_approval.sql','20261128203500_direct_package_assessed_closure.sql']){
+  await install('supabase/migrations/'+file);
+ }
+ const {assertDirectProjectCompletion}=await import('./assert-direct-project-completion.mjs');
+ const {assertDirectPackageClosure}=await import('./assert-direct-package-closure.mjs');
+ for(const assessmentRevision of [false,true]){
+  await assertDirectProjectCompletion(db,db,c=>assertDirectPackageClosure(db,c),{transactional:true,assessmentRevision});
+ }
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 
 export async function assertProjectScopeRatification(db,rival){
   await db.query('reset role');
@@ -249,6 +250,80 @@ export async function assertProjectScopeRatification(db,rival){
     /exceeds accepted organization evidence/,
     'a substring of an approved path must not grant authority to its parent prefix'
   );
+
+  // An ordinary project has actual token settlement as well as the saved
+  // scope proposal. The provider-controlled fixture above cannot legitimately
+  // reserve mission_calls, so create this separate owner-authorized context
+  // through its real management/admission functions, entirely rolled back.
+  await db.query('begin');
+  try{
+    await db.query('reset role');
+    const ordinary=randomUUID(),ordinaryChat=randomUUID(),ordinaryOwner=randomUUID();
+    await db.query("insert into chats(id,actor_id,title) values($1,$2,'Ordinary receipt and scope proposal fixture')",[ordinaryChat,actor]);
+    await db.query('select standalone_bind_scope($1,$2,$3)',[ordinaryOwner,actor,ordinaryChat]);
+    await db.query("insert into model_registry(provider_name,model_id,normalized_model_id,is_active,reasoning_tier,capability_status,pricing_status,routing_eligibility,capability_verified_at,pricing_verified_at,pricing_input_per_1m,pricing_output_per_1m) values('openai','scope-receipt-fixture','scope-receipt-fixture',true,'high','verified','verified','verified',now(),now(),2,8)");
+    await db.query('set role service_role');
+    const ordinaryProject=(await db.query('select create_work_project($1,$2,$3,$4,$5,$6) p',[ordinary,'scope-receipt-'+ordinary,actor,ordinaryChat,'Deliver the accepted game scope within '+scopePaths.join(', '),repo])).rows[0].p;
+    const ordinaryHash=(await db.query("select encode(sha256(convert_to(objective||clarifications,'UTF8')),'hex') h from work_projects where id=$1",[ordinary])).rows[0].h;
+    await db.query('select project_org_authorize($1,$2,$3,2000000,500000,true)',[ordinaryOwner,ordinary,ordinaryHash]);
+    const ordinarySession=async()=>{
+      const lease=randomUUID();await db.query('reset role');
+      await db.query("update work_projects set lease=$2,lease_until=now()+interval '5 minutes' where id=$1",[ordinary,lease]);
+      await db.query('set role service_role');
+      const scheduled=(await db.query('select project_org_schedule($1,$2) s',[ordinary,lease])).rows[0].s;
+      assert.ok(scheduled?.missionId,'Actual ordinary management scheduler issues the mission');
+      const attempt=randomUUID();await db.query('reset role');
+      const job=(await db.query("update mission_assignments set status='running',lease=$2,lease_until=now()+interval '5 minutes' where mission_id=$1 and status='queued' returning id",[scheduled.missionId,attempt])).rows[0].id;
+      await db.query('set role service_role');return {job,lease:attempt,mission:scheduled.missionId};
+    };
+    const ordinaryRoot=await ordinarySession(),ordinaryDeadline=new Date(Date.parse(ordinaryProject.deadline)-1000).toISOString();
+    await db.query('select project_org_decide($1,$2,$3)',[ordinaryRoot.job,ordinaryRoot.lease,JSON.stringify([
+      {action:'plan',purpose:ordinaryProject.objective,direction:'Implement only '+scopePaths.join(', '),outcomes:[{criterion:'Original scope is accepted',verification:'Source and browser checks'}],milestones:[{objective:'One bounded game'}],organizations:['engineering','quality_assurance']},
+      ...['engineering','quality_assurance'].map(area=>({action:'appoint',kind:'manager',name:area,area,objective:'Manage '+area,acceptance:['Original scope verified'],tokens:40000,deadline:ordinaryDeadline,paths:[],tools:['manage','analysis','repository_review']})),
+      {action:'ready'},
+    ])]);
+    const ordinaryBlocked=await ordinarySession(),call=randomUUID();
+    assert.equal((await db.query("select reserve_mission_call($1,$2,$3,'openai:scope-receipt-fixture',100) ok",[ordinaryBlocked.job,ordinaryBlocked.lease,call])).rows[0].ok,true);
+    await db.query('select finish_mission_call($1,26)',[call]);
+    const originalCall=(await db.query('select to_jsonb(c) row from mission_calls c where id=$1',[call])).rows[0].row;
+    assert.equal(originalCall.status,'completed');assert.equal(originalCall.actual_tokens,26);
+    assert.equal(Object.hasOwn(originalCall,'provider_receipt'),false,'Save the proposal before the new column exists');
+    await db.query('reset role');
+    await db.query("update agent_missions set status='blocked',detail='Controlled terminal management failure after settled usage' where id=$1",[ordinaryBlocked.mission]);
+    await db.query("update mission_assignments set status='failed',lease=null,lease_until=null where id=$1",[ordinaryBlocked.job]);
+    await db.query("update work_projects set status='blocked',lease=null,lease_until=null where id=$1",[ordinary]);
+    await db.query('set role service_role');
+    const saved=(await db.query('select project_org_prepare_scope_ratification($1,$2,$3) q',[ordinary,spec,base])).rows[0].q;
+    assert.equal(saved.activeMissionId,ordinaryBlocked.mission);
+    await db.query('reset role');
+    // Validate deferred accounting constraints before DDL in this single
+    // rollback-only fixture transaction; no trigger is disabled or replaced.
+    await db.query('set constraints all immediate');
+    await db.query(readFileSync('supabase/migrations/20261128204800_ordinary_mission_provider_receipts.sql','utf8').replace(/^begin;\s*$/gim,'').replace(/^commit;\s*$/gim,''));
+    const currentHash=async()=>(await db.query('select project_org_scope_ratification_execution_state($1) hash',[ordinary])).rows[0].hash;
+    assert.equal(await currentHash(),saved.executionStateHash,'Adding a null telemetry column preserves a previously saved proposal');
+    const ratifyOriginal=async()=>{
+      await db.query('savepoint original_receipt_scope_proposal');await db.query('set role service_role');
+      try{
+        const approved=(await db.query('select project_org_ratify_scope($1,$2,$3,$4) p',[ordinaryOwner,ordinary,saved.proposalId,saved.scopeHash])).rows[0].p;
+        assert.equal(approved.status,'running');assert.equal(approved.approved_hash,saved.scopeHash);
+        assert.equal((await db.query('select execution_state_hash from project_scope_ratification_approvals where proposal_id=$1',[saved.proposalId])).rows[0].execution_state_hash,saved.executionStateHash);
+      }finally{await db.query('rollback to savepoint original_receipt_scope_proposal');await db.query('release savepoint original_receipt_scope_proposal');await db.query('reset role');}
+    };
+    await ratifyOriginal();
+    const observed={id:'scope-response',provider:'openai',model:'scope-receipt-fixture',operation:'routing',usage:{input_tokens:19,output_tokens:7,total_tokens:26}};
+    await db.query('set role service_role');await db.query('select finish_mission_call($1,26,$2::jsonb)',[call,observed]);await db.query('reset role');
+    const withReceipt=(await db.query('select to_jsonb(c) row from mission_calls c where id=$1',[call])).rows[0].row;
+    assert.deepEqual(withReceipt.provider_receipt.receipt,observed);
+    const {provider_receipt,...unchangedCore}=withReceipt;assert.deepEqual(unchangedCore,originalCall,'Optional receipt preserves all original execution accounting');
+    assert.equal(await currentHash(),saved.executionStateHash,'Receipt append is outside the execution authority hash');
+    await ratifyOriginal();
+    await db.query('update mission_calls set actual_tokens=27 where id=$1',[call]);
+    assert.notEqual(await currentHash(),saved.executionStateHash,'Real settlement changes remain inside execution authority');
+    await db.query('set role service_role');
+    await assert.rejects(db.query('select project_org_ratify_scope($1,$2,$3,$4)',[ordinaryOwner,ordinary,saved.proposalId,saved.scopeHash]),/execution state changed/);
+    console.log('PROJECT_SCOPE_RECEIPT_HASH_COMPATIBILITY_PASS: actual original proposal survives migration and receipt append; settled-token change rejects it');
+  }finally{await db.query('rollback');await db.query('set role service_role');}
 
   const prepared=(await db.query('select project_org_prepare_scope_ratification($1,$2,$3) q',[project,spec,base])).rows[0].q;
   const replayed=(await db.query('select project_org_prepare_scope_ratification($1,$2,$3) q',[project,spec,base])).rows[0].q;

@@ -155,7 +155,7 @@ test('new owner authorization and resume RPCs serialize across two committed-sch
     KATIE_TEST_BLOCKED_OWNER_RACE_FIXTURE:'1',
     KATIE_TEST_PG_TCP:'1'},
   });
-  let childOutput='',ready=false,port=55489,dataDir=null;
+  let childOutput='',ready=false,port=Number(process.env.KATIE_TEST_PG_PORT||55489),dataDir=null;
   const append=(buf)=>{childOutput=(childOutput+buf.toString()).slice(-20000);};
   child.stdout.on('data',append);
   child.stderr.on('data',append);
