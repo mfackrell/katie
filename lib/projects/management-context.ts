@@ -1,3 +1,4 @@
+import {DEFAULT_MISSION_INPUT_LIMIT} from '@/lib/missions/request-budget';
 import {compactExceptionLedgerText} from './exception-ledger-text';
 
 // Read-only, decision-scoped projection of the durable management ledger.
@@ -27,10 +28,26 @@ type Inputs={
  workPackageAttempts:ManagementRow[];
  work:ManagementRow[];
  decisions?:ManagementRow[];
+ pendingMissions?:ManagementRow[];
 };
 
 function required(condition:unknown,reason:string):asserts condition{
  if(!condition)throw Error('Required management evidence unavailable: '+reason);
+}
+// A generated planning/review assignment has a generic local instruction. Its
+// bound mission carries the actual phase, objective and immutable source data.
+// Read these before asking its immediate manager to write a SMART contract.
+export function pendingWorkerMissionIds(principalId:string,phase:unknown,bindings:AssignmentBinding[],evidence:ManagementRow[],nodes:ManagementNode[]):string[]{
+ if(!['research','specification','assessment'].includes(String(phase)))return [];
+ const direct=new Map(nodes.filter(n=>n.parent_id===principalId&&n.kind==='worker').map(n=>[n.id,n]));
+ const selected=evidence.filter(e=>['queued','awaiting_approval'].includes(String(e.status))&&
+  bindings.some(b=>b.assignment_id===e.id&&direct.has(b.node_id)));
+ return [...new Set(selected.map(e=>{
+  const binding=bindings.find(b=>b.assignment_id===e.id)!;
+  required(e.agent_id===direct.get(binding.node_id)?.agent_id,'pending assignment worker mismatch '+String(e.id));
+  required(typeof e.mission_id==='string'&&e.mission_id.length>0,'pending assignment mission '+String(e.id));
+  return e.mission_id;
+ }))].sort();
 }
 function sortedLatest<T extends ManagementRow>(rows:T[]):T[]{
  return [...rows].sort((a,b)=>String(b.created_at??b.updated_at??'').localeCompare(String(a.created_at??a.updated_at??''))||String(b.id??b.assignment_id??'').localeCompare(String(a.id??a.assignment_id??'')));
@@ -175,7 +192,7 @@ function compactExceptionRows(payload:Record<string,unknown>):Record<string,unkn
    ' A missing resolution element means no resolution. Preserve every distinct exception id and status.'};
 }
 
-export function buildManagementDecisionContext(input:Inputs,limit=48000):string{
+export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSION_INPUT_LIMIT):string{
  const {principalId,topology,scopedNodes,project}=input;
  const scope=managementScope(topology,principalId);
  const scoped=new Map(scopedNodes.map(n=>[n.id,n]));
@@ -201,6 +218,31 @@ export function buildManagementDecisionContext(input:Inputs,limit=48000):string{
    inProgress:rows.filter(b=>!['completed','failed','blocked','stopped','cancelled','canceled'].includes(statusMap.get(b.assignment_id)??'')).length};
  });
  const immediate=scope.directIds.map(id=>scoped.get(id)!);
+ const pendingIds=pendingWorkerMissionIds(principalId,project.phase,input.bindings,
+  chosenIds.map(id=>evidenceById.get(id)!),input.scopedNodes);
+ const pendingById=new Map((input.pendingMissions??[]).map(m=>[m.id,m]));
+ required(pendingById.size===(input.pendingMissions??[]).length,'duplicate pending mission');
+ const pendingWorkerMissions=pendingIds.map(id=>{
+  const m=pendingById.get(id);
+  required(m&&typeof project.id==='string'&&m.project_id===project.id,'pending mission project binding '+id);
+  required(m.project_kind===project.phase,'pending mission phase binding '+id);
+  required(typeof m.objective==='string'&&m.objective.length>0,'pending mission objective '+id);
+  const assignmentIds=chosenIds.filter(assignmentId=>evidenceById.get(assignmentId)?.mission_id===id&&
+   ['queued','awaiting_approval'].includes(String(evidenceById.get(assignmentId)?.status))&&
+   input.bindings.some(b=>b.assignment_id===assignmentId&&immediate.some(n=>n.id===b.node_id&&n.kind==='worker')));
+  const team=m.team;
+  required(Array.isArray(team)&&team.every(agent=>agent&&typeof agent.id==='string'),
+   'pending mission worker roster '+id);
+  const teamIds=team.map(agent=>agent.id);
+  required(assignmentIds.every(assignmentId=>teamIds.includes(evidenceById.get(assignmentId)?.agent_id)),
+   'pending mission worker roster '+id);
+  return {id,phase:m.project_kind,status:m.status,deadline:m.deadline,objective:m.objective,
+   repositoryId:m.repository_id,teamIds,projectEvidence:m.project_evidence,
+   assignmentIds,
+   measuredSourceChars:{objective:m.objective.length,projectEvidence:JSON.stringify(m.project_evidence??null).length,
+    planningTeam:JSON.stringify(team.map(agent=>({id:agent.id,config:agent.config}))).length},
+   sizingNote:'These are measured saved source components, not the whole model request. Include the SMART contract, team, assignment, dependencies and prior results in the sizing estimate. Native request counting and existing token/cost limits remain authoritative.'};
+ });
  const exceptions=input.exceptions.filter(e=>e.status!=='resolved'&&e.status!=='closed'&&
   (relevant.has(String(e.owner_id))||relevant.has(String(e.origin_id))))
   .map(e=>({id:e.id,origin_id:e.origin_id,owner_id:e.owner_id,reason:e.reason,detail:e.detail,status:e.status,
@@ -287,7 +329,8 @@ export function buildManagementDecisionContext(input:Inputs,limit=48000):string{
    d.node_id===principalId&&Array.isArray(d.decision)&&d.decision.some(c=>c.action==='replace_leader'&&c.nodeId===id))).slice(0,1))
    .filter((d,i,all)=>all.findIndex(other=>other.id===d.id)===i).map(decisionReference),
   exceptionPolicy:'Open historical exceptions are not resolved by age, replacement, ready or management activity. Continue authorized work to obtain actual subordinate evidence; only then propose resolution. Do not repeat accepted work or invent evidence IDs.',
-  delegationPolicy:'Scope grants and capabilities are separate. Before commissioning implementation, the immediate parent must delegate BOTH development and the approved scope. QA and its descendants never receive development. Exact file inventories must fit the target worker grant; directories are not SMART file inventories.',
+  delegationPolicy:'Scope grants and capabilities are separate. Before commissioning implementation, the immediate parent must delegate BOTH development and the approved scope. QA and its descendants never receive development. Exact file inventories must fit the target worker grant; directories are not SMART file inventories. Read-only research, specification and assessment may use paths:[]; an empty writable scope is not a reason to block that work or grant coding scope before owner approval.',
+  pendingWorkerMissions,
   workerContracts:currentContracts,workPackages:activePackages,
   acceptedPackageCount:acceptedPackages.length,workPackageAttempts:attempts,work:currentWork,
   assignments:input.bindings.filter(b=>chosen.has(b.assignment_id)),

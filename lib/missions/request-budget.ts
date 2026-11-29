@@ -6,6 +6,7 @@ import {SPECIFICATION_STAGE_TOKENS} from '@/lib/projects/specification-recovery'
 export const CONTINUATION_SPECIFICATION_TOKENS={compose:30000,review:18000,revision:24000,review_again:18000} as const;
 function specificationStages(claim:Claim){return (claim.mission.project_evidence as {specificationBudget?:{version?:number}}|null)?.specificationBudget?.version===2?CONTINUATION_SPECIFICATION_TOKENS:SPECIFICATION_STAGE_TOKENS;}
 export type MissionCapacity={authorized:boolean;remainingTokens:number;callsRemaining:number;routingCallsRemaining:number;reason?:string};
+export const DEFAULT_MISSION_INPUT_LIMIT=48000;
 export function missionInputLimit(claim:Claim):number {
  const evidence=claim.mission.project_evidence as {projectProfile?:string;gameContract?:unknown;gameRules?:unknown;savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown}|null;
  const finalStage=['compose','review','revise'].includes(claim.job.role);
@@ -21,7 +22,7 @@ export function missionInputLimit(claim:Claim):number {
  // Signed package evaluation must retain the complete current contract and evidence.
  // Use the existing large-input envelope only for this delegated management work.
  const packageManagement=Boolean(claim.mission.project_id)&&claim.mission.project_kind==='management'&&claim.job.role==='work'&&typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string';
- return packageManagement||gameCompletionReview||finalStage&&((evidence?.projectProfile==='game'&&claim.mission.project_kind==='specification')||recoveredSpecificationStage||repositoryAudit||operationalAudit)?96000:48000;
+ return packageManagement||gameCompletionReview||finalStage&&((evidence?.projectProfile==='game'&&claim.mission.project_kind==='specification')||recoveredSpecificationStage||repositoryAudit||operationalAudit)?96000:DEFAULT_MISSION_INPUT_LIMIT;
 }
 /** Size the first audited deliverable for its full evidence-backed scope. A
  * known short word cap stays small; an unbounded audit must not buy a predictably
