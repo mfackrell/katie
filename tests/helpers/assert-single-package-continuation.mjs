@@ -114,14 +114,8 @@ export async function assertSinglePackageContinuation(db,{project,owner,packageI
  // Isolate scheduling within this rollback-only scenario, not its authority.
  await db.query("update work_projects set status='paused' where id<>$1 and status='running'",[project]);
  await db.query("update agent_missions set status='stopped' where project_id is distinct from $1 and status='running'",[project]);
- const claimed=(await one('select claim_work_project() p')).p;
- assert.equal(claimed.id,project);assert.equal(claimed.phase,'assessment');
- assert.equal((await one('select project_org_schedule($1,$2) result',[project,claimed.lease])).result,null);
- const finalEvidence=(await one('select outcome from project_runs where mission_id=$1',[m.id])).outcome;
- const assessmentEvidence={approvedScopeHash:p.approved_hash,approvedFinalContract:p.spec.finalContract,preview:advanced.preview,finalIntegratedEvidence:finalEvidence};
- const child={kind:'assessment',objective:p.objective+'\nIndependently verify the complete approved outcome and all six checks.',evidence:assessmentEvidence};
- assert.equal((await one("select finish_work_project($1,$2,'child',$3) ok",[project,claimed.lease,child])).ok,true);
- const assessmentId=(await one('select active_mission_id from work_projects where id=$1',[project])).active_mission_id;
+ const {assertAssessmentCoordinationResume}=await import('./assert-assessment-coordination-resume.mjs');
+ const assessmentId=await assertAssessmentCoordinationResume(db,{project});
  const assessmentNodes=(await db.query('select to_jsonb(n) v from project_organization_nodes n where project_id=$1 order by id',[project])).rows;
  const checks=['requirement:assigned-outcome','criterion:1','criterion:2','overall-objective','factual-support','prior-findings'].map(id=>({id,passed:true,evidence:'Verified exact approved source, immutable deployed contract and retained prior findings.'}));
  const deliverable='The complete approved application is verified at the immutable preview.';

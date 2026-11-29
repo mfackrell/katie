@@ -21,6 +21,7 @@ on:
       - 'supabase/migrations/20261128195641_direct_project_commissioning.sql'
       - 'supabase/migrations/20261128202503_commissioned_package_initial_approval.sql'
       - 'supabase/migrations/20261128203500_direct_package_assessed_closure.sql'
+      - 'supabase/migrations/20261128233000_assessment_coordination_resume.sql'
       - '.github/workflows/autonomous-development.yml'
       - 'tests/native-preflight.test.mjs'
       - 'components/chat-panel.tsx'
@@ -46,6 +47,8 @@ on:
       - 'tests/helpers/assert-direct-project-commissioning.mjs'
       - 'tests/helpers/assert-direct-project-completion.mjs'
       - 'tests/helpers/assert-direct-package-closure.mjs'
+      - 'tests/helpers/assert-assessment-coordination-resume.mjs'
+      - 'lib/projects/game-evidence.ts'
       - 'tests/helpers/assert-management-followup-native.mjs'
       - '.github/workflows/coding-capacity-recovery-qualification.yml'
   workflow_dispatch:
