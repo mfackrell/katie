@@ -17,7 +17,7 @@ export function startProjectIntent(text: string) {
  const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start)\b/i.test(text);
  const desire=/^\s*I (?:want|need|would like)\b/i.test(text) && !/^.{0,100}\b(?:explain|understand|learn|discuss|describe|whether|capable|how to)\b/i.test(text.split(/[.!?]\s/)[0]);
  const artifact=/^(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:I (?:want|need|would like)(?: you to)?|create|make|develop|prepare|write|give|provide)\s+(?:me\s+)?(?:(?:a|an|the|project|technical|design|status)\s+)*(?:summary|report|explanation|overview|proposal|plan|architecture|tutorial|guide|analysis)\b/i.test(text);
- return !artifact && (direct||desire) && /\b(?:browser|website|web app|application|app|game|dashboard|portal|software|program|API)\b/i.test(text) && !/^.{0,80}\b(?:do not|don't|never|not asking you to)\s+(?:want to |you to )?(?:build|create|develop|make|implement|start)\b/i.test(text);
+ return !artifact && (direct||desire) && /\b(?:browser|website|web app|application|app|game|dashboard|portal|software|program|API|interface|frontend|front end|backend|back end|endpoint|component|screen|landing page)\b/i.test(text) && !/^.{0,80}\b(?:do not|don't|never|not asking you to)\s+(?:want to |you to )?(?:build|create|develop|make|implement|start)\b/i.test(text);
 }
 export function gameProjectIntent(text:string) {
  const dataArtifact=/\b(?:dashboard|tracker|analytics|portal|catalog|store|website|site|collection|library|blog|directory|forum|wiki|app|application|software)\b/i.test(text);
@@ -35,7 +35,11 @@ export function gameProjectIntent(text:string) {
 }
 export const followupProjectIntent = (text: string) => /^(?:please\s+)?(?:build|make|create|implement|do|start)(?:\s+(?:that|it|this|the project))?[.!\s]*$/i.test(text.trim());
 const actionText = (text:string) => text.trim().replace(/^(?:actually|also|no|okay|ok)[,:]?\s+/i,'').replace(/^please\s+/i,'').replace(/^(?:can|could|would|will) (?:you|we)\s+(?:please\s+)?/i,'');
-const amendmentIntent = (text:string) => /^(?:add|change|amend|revise|update|include|remove|support|enable|use|make|retain|keep|preserve|ensure|require|avoid|prevent|fix|allow|stop)\b|^(?:also|actually|instead|one more thing|I (?:want|need|would like|would prefer))\b/i.test(actionText(text));
+export const projectModificationIntent = (text:string) => /^(?:add|change|amend|revise|update|include|remove|support|enable|implement|modify|edit|repair|refactor|use|make|retain|keep|preserve|ensure|require|avoid|prevent|fix|allow|stop)\b|^(?:also|actually|instead|one more thing|I (?:want|need|would like|would prefer))\b/i.test(actionText(text));
+/** Routing candidate only; the follow-up RPC enforces exact source and drained state. */
+export function isProjectFollowupSource(p: Project): boolean {
+ return ['completed','stopped','failed'].includes(p.status) || p.status==='blocked' && ['assessment','browser_check','delivery'].includes(p.phase);
+}
 function projectControl(text:string):'pause'|'stop'|'resume'|null {
  const t=actionText(text);if(/^(?:do not|don't) (?:continue|proceed|keep working|keep going|do (?:any )?more work|do (?:it|that|this))\b|^(?:hold off|hold on|wait)(?:\b|$)/i.test(t))return 'pause';const match=/^(pause|stop|cancel|halt|abort|quit|resume|continue)\b\s*(.*)$/i.exec(t);if(!match)return null;
  const tail=match[2].replace(/[.!?]+$/,'').trim().replace(/^(?:all|any|any more|all of the)\s+/i,'');
@@ -43,6 +47,7 @@ function projectControl(text:string):'pause'|'stop'|'resume'|null {
  if(!/resume|continue/i.test(match[1])){if(!directed)return null;return /pause/i.test(match[1])?'pause':'stop';}
  return directed?'resume':null;
 }
+export const isProjectResumeIntent = (text:string) => projectControl(text)==='resume';
 /** Stopping already-bound work must remain available during task ambiguity. */
 export function isProjectStopIntent(text: string): boolean {
  const control = projectControl(text);
@@ -67,15 +72,39 @@ export async function handleProjectChat(input: {
     activeRepoId?: string;
     /** Source-validated semantic admission from the shared control plane. */
     softwareBuildIntent?: boolean;
+    /** The resolver validated a distinct current software objective. */
+    newSoftwareProject?: boolean;
+    /** Current saved project used by the semantic resolver; guards stale chat races. */
+    savedProjectId?: string;
 }, requestId: string, history: Message[], tracked: boolean): Promise<string | null> {
     const text = input.message.trim(), pending = history.some(m => m.role === 'assistant' && marker.test(m.content) && !['completed', 'stopped','failed'].includes(m.content.match(marker)![1]));
-    const start = startProjectIntent(text), follow = followupProjectIntent(text), control = /\b(?:project|progress|status|pause|stop|resume|continue|approve|game|edition|requirement|keyboard|multiplayer)\b|^go ahead|how.{0,12}going/i.test(text);
-    if (!pending && !start && !follow && !control && !projectControl(text) && !amendmentIntent(text))
+    const newSoftwareProject=input.newSoftwareProject===true && input.softwareBuildIntent===true;
+    const start = newSoftwareProject || startProjectIntent(text), follow = followupProjectIntent(text), control = /\b(?:project|progress|status|pause|stop|resume|continue|approve|game|edition|requirement|keyboard|multiplayer)\b|^go ahead|how.{0,12}going/i.test(text);
+    if (!pending && !start && !follow && !control && !projectControl(text) && !projectModificationIntent(text))
         return null;
     const p = await projectForChat(input.actorId, input.chatId);
+    if (p && (p.actor_id !== input.actorId || p.chat_id !== input.chatId)) throw Error('Saved project ownership changed');
+    if (input.savedProjectId && p?.id !== input.savedProjectId) throw Error('Saved project changed; retry against the current project');
     const reply = (p: Project, body: string) => projectMessage(p.id, p.status, body);
     const mutate = async (action: string, opts: Record<string, unknown> = {}) => projectRpc<Project>('control_work_project', { p_id: p!.id, p_actor: input.actorId, p_chat: input.chatId, p_action: action, ...opts });
+    if (p?.status==='failed' && projectControl(text)==='resume') {
+        if(!tracked)throw Error('Durable tracking is required for project resumption');
+        const resumed=await mutate('resume');return reply(resumed,resumed.detail??'Saved project resumption checked.');
+    }
+    if (projectModificationIntent(text) && !projectControl(text) && input.softwareBuildIntent===false) return null;
+    if (p && !newSoftwareProject && isProjectFollowupSource(p) && projectModificationIntent(text) && input.softwareBuildIntent===true) {
+        if(!tracked)throw Error('Durable tracking is required for a project change proposal');
+        if(p.status==='blocked' && (p.active_mission_id || !/^[a-f0-9]{40}$/.test(p.verified_sha??'')))
+            return reply(p,'This project still has pending work or lacks an exact retained source. No change was started. Resolve that recorded state before preparing a separate change proposal.');
+        const next=await projectRpc<Project>('create_project_followup',{
+            p_id:projectId(requestId),p_request:requestId,p_actor:input.actorId,p_chat:input.chatId,p_source:p.id,p_text:text,
+        });
+        return reply(next,'Saved a separate change proposal using the previous project’s source and requirements. '+
+            (p.status==='completed'?'The previous result remains unchanged. ':'The previous project has not been accepted as complete; its unresolved state remains recorded. ')+
+            'The new work needs its own financial authorization and exact scope approval before coding. No modification has been executed.');
+    }
     if (p && !['completed', 'stopped','failed'].includes(p.status)) {
+        if(newSoftwareProject)return reply(p,'A project is already active in this chat. Start a separate chat for the new software project, or stop the current project first. No current scope was changed.');
         // Explicit non-scope progress notes must never cancel reviewed research,
         // invalidate a saved approval, or restart a development milestone.
         const note=/^(?:project note|progress note)\s*:\s*(.+)$/is.exec(text);
@@ -91,7 +120,7 @@ export async function handleProjectChat(input: {
             return reply(revised,revised.detail ?? 'Reviewed research retained; specification and approval will be refreshed.');
         }
         const command=projectControl(text);
-        if(command){if(command==='resume'&&p.status==='blocked'){const recovered=await projectRpc<Project|null>('retry_project_review',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId});if(recovered)return reply(recovered,recovered.detail!);if(p.profile==='game'&&p.phase==='specification'&&await projectRpc<boolean>('retry_game_specification',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId})){const repaired=await projectForChat(input.actorId,input.chatId);if(!repaired)throw Error('Recovered project unavailable');return reply(repaired,repaired.detail??'Completing the saved specification.');}}const n=await mutate(command);return reply(n,n.detail!);}
+        if(command){if(command==='resume'&&!tracked)throw Error('Durable tracking is required for project resumption');if(command==='resume'&&p.status==='blocked'){const recovered=await projectRpc<Project|null>('retry_project_review',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId});if(recovered)return reply(recovered,recovered.detail!);if(p.profile==='game'&&p.phase==='specification'&&await projectRpc<boolean>('retry_game_specification',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId})){const repaired=await projectForChat(input.actorId,input.chatId);if(!repaired)throw Error('Recovered project unavailable');return reply(repaired,repaired.detail??'Completing the saved specification.');}}const n=await mutate(command);return reply(n,n.detail!);}
         if (/^(?:(?:what(?:'s| is)|show(?: me)?|check|give me|tell me)(?: the)?\s+)?(?:(?:my|the|this)\s+)?(?:project\s+)?(?:status|progress)(?: of (?:the |this |my )?project)?[?!.\s]*$/i.test(text) || /^how.{0,20}(?:going|progressing)[?!.\s]*$/i.test(text) || /^is (?:the project|it) (?:done|finished)[?!.\s]*$/i.test(text))
             return reply(p, p.status === 'awaiting_approval' ? await projectRpc<string>('project_scope_proposal', {p_id:p.id}) : p.result ?? `${p.detail ?? p.status}\nCurrent phase: ${p.phase}. Coding jobs used: ${p.cycles}/${p.max_cycles}. I have not marked this project complete.`);
         const latestAssistant = [...history].reverse().find(m => m.role === 'assistant');
@@ -136,7 +165,7 @@ export async function handleProjectChat(input: {
         const topicWords=new Set((p.objective+' '+p.clarifications+' '+(p.spec?.requirements.join(' ')??'')).toLowerCase().match(/[a-z]{5,}/g)??[]);for(const common of ['build','browser','project','create','application','working','original','return','result','preview','complete','required','should','would','could','please','there','their','which','about','after','before'])topicWords.delete(common);
         const related=(text.toLowerCase().match(/[a-z]{5,}/g)??[]).some(w=>topicWords.has(w));
         const projectReference=related||/\b(?:the|this|my) (?:game|app|website|project)\b|\b(?:edition|requirement|keyboard|multiplayer|undo|button|controls?|localStorage|reload|persistence|interface|screen|layout|component|accessibility|opponent|rules?|turns?|pieces?|dark mode)\b|^(?:please )?(?:make|change|update|keep|retain|preserve|fix) (?:it|this|that)\b/i.test(actionText(text));
-        if (projectReference && (amendmentIntent(text) || /^(?:what|how) about\b/i.test(text) || !/^\s*(?:what|why|how|can|would|could|is|are)\b/i.test(text))) {
+        if ((projectReference || input.softwareBuildIntent===true && input.savedProjectId===p.id) && (projectModificationIntent(text) || /^(?:what|how) about\b/i.test(text) || !/^\s*(?:what|why|how|can|would|could|is|are)\b/i.test(text))) {
             if(!tracked)throw Error('Durable tracking is required for a project clarification');
             const n=await mutate('amend',{p_text:text});return reply(n,n.detail!);
         }

@@ -70,7 +70,7 @@ export type Run = {
     outcome: Record<string, unknown> | null;
 };
 export const projectRpc = rpc;
-export async function projectForChat(actor: string, chat: string) { const { data, error } = await getSupabaseAdminClient().from('work_projects').select('*').eq('actor_id', actor).eq('chat_id', chat).order('created_at', { ascending: false }).limit(1); if (error)
+export async function projectForChat(actor: string, chat: string) { const { data, error } = await getSupabaseAdminClient().from('work_projects').select('*').eq('actor_id', actor).eq('chat_id', chat).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1); if (error)
     throw Error('Project history unavailable'); return (data?.[0] ?? null) as Project | null; }
 export async function projectRuns(id: string) { const { data, error } = await getSupabaseAdminClient().from('project_runs').select('*').eq('project_id', id).order('ordinal', { ascending: true }); if (error)
     throw Error('Project milestones unavailable'); return (data ?? []) as Run[]; }
