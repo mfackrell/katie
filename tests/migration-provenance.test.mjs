@@ -54,6 +54,15 @@ test('a new later file remains eligible for normal migration execution',()=>{
  f.expected.set(name,'a'.repeat(64));
  const p=plan(f);assert.deepEqual(p.errors,[]);assert.deepEqual(p.pending,[name]);
 });
+test('follow-up context applies after the earlier qualified assessment migration',()=>{
+ const f=make(),prior='20261128233000_assessment_coordination_resume.sql',next='20261129000000_project_followup_context.sql';
+ const digest=name=>createHash('sha256').update(readFileSync(new URL('../supabase/migrations/'+name,import.meta.url))).digest('hex');
+ f.expected.set(prior,digest(prior));f.custom.push({filename:prior,checksum:digest(prior)});
+ f.expected.set(next,digest(next));
+ assert.deepEqual(plan(f).errors,[]);assert.deepEqual(plan(f).pending,[next]);
+ f.expected.delete(next);f.expected.set('20261128211500_project_followup_context.sql',digest(next));
+ assert.match(plan(f).errors.join('\n'),/Unproven historical migration; do not replay: 20261128211500/);
+});
 test('runner uses the same full audit before any historical replay or migration application',()=>{
  const runner=readFileSync(new URL('../scripts/run-migrations.mjs',import.meta.url),'utf8');
  const audit=runner.indexOf('const plan = auditMigrationPlan(databaseUrl,migrationsDir)');

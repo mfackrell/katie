@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {nativeBenchmarkContext} from './native-benchmark-fixture.mjs';
 // Invoked after the real continuation/mission migrations and owner approval fixture.
 export async function assertNativeStartupRecovery(db,rival,{project,account,trial,actor,chat,owner,repo,team,continuation}){
  const mission=randomUUID(),task=randomUUID(),approval=randomUUID(),grant=randomUUID(),scope='c'.repeat(64);
  await db.query('reset role');
+ const nativeSource=process.env.KATIE_TEST_NATIVE_RECOVERY_LIFECYCLE==='1'||process.env.KATIE_TEST_LIFECYCLE_HOST==='1';
+ const baseline=(await db.query('select baseline_sha from benchmark_three_arm_trials where id=$1',[trial])).rows[0].baseline_sha;
+ const context=nativeSource?nativeBenchmarkContext(project,baseline,{recovery:process.env.KATIE_TEST_NATIVE_RECOVERY_LIFECYCLE==='1'}):null;
+ if(context){
+  const prior=(await db.query('select approved_hash,approval_hash from work_projects where id=$1',[project])).rows[0];
+  assert.deepEqual(prior,{approved_hash:null,approval_hash:null},'Synthetic route is declared before the first development scope approval');
+  assert.equal((await db.query('select count(*)::int n from benchmark_native_spending_approvals where project_id=$1',[project])).rows[0].n,0);
+  const spec={name:'Synthetic native recovery',summary:'Restore the isolated saved state',requirements:['The synthetic route displays Recovered'],allowedPaths:context.allowedPaths,milestones:[{title:'Recovered state',instruction:'Restore the isolated saved state',contract:context.contract}],finalContract:context.contract};
+  await db.query('update work_projects set spec=$2,baseline_sha=$3 where id=$1',[project,spec,baseline]);
+ }
  await db.query('select create_mission($1,$2,$3,120,null)',[mission,'Synthetic native startup failure',team]);
  if(process.env.KATIE_TEST_NATIVE_RECOVERY_LIFECYCLE==='1')await db.query('update agent_missions set max_calls=20 where id=$1',[mission]);
  const agent=(await db.query("select * from managed_agents where id=any($1::uuid[]) and (config->>'development')::boolean limit 1",[team])).rows[0];assert.ok(agent);
@@ -12,7 +23,7 @@ export async function assertNativeStartupRecovery(db,rival,{project,account,tria
  await db.query("update mission_assignments set status='completed' where mission_id=$1",[mission]);
  await db.query("insert into mission_assignments(id,mission_id,job_key,role,agent_id,instruction,dependencies,status,payload,attempts) values($1,$2,'implement','development',$3,'Build approved game','{}','failed',$4,1)",[task,mission,agent.id,{approved:true,development_input:'Frozen approved game'}]);
  await db.query("update work_projects set phase='development',status='blocked',active_mission_id=$2,approved_hash=$3,approval_hash=$3,deadline=now()+interval '1 hour' where id=$1",[project,mission,scope]);
- await db.query("insert into project_runs(project_id,mission_id,kind,ordinal,milestone_index,binding) values($1,$2,'development',99,0,$3)",[project,mission,{scopeHash:scope}]);
+ await db.query("insert into project_runs(project_id,mission_id,kind,ordinal,milestone_index,binding) values($1,$2,'development',99,0,$3)",[project,mission,{...context,scopeHash:scope}]);
  const receipt={version:1,repository:'mfackrell/katie',run_id:123,issue_number:829,outcome:'BLOCKED',pr_url:null,tested_head_sha:null,reviewed_head_sha:null,checks:{build:'failure',test:'',review:'',repair:'skipped',retest:'',final_review:''}};
  await db.query("insert into agent_tasks(id,agent_id,actor_id,chat_id,snapshot,definition_version,kind,initial_input,input,repository_id,repository_full_name,request_id,status,external) values($1::uuid,$2,$3,$4,$5,$6,'development','Frozen approved game','Frozen approved game',$7,'mfackrell/katie',$1::text,'blocked',$8)",[task,agent.id,agent.actor_id,taskChat,agent.config,agent.version,repo,{issueNumber:829,receipt,attempted:true,projectId:project}]);
  await db.query("insert into benchmark_native_spending_approvals(id,owner_id,actor_id,chat_id,trial_id,account_id,repository,model,protocol_digest,max_tokens,deadline,consumed_at,project_id,mission_assignment_id,task_id,continuation_id) values($1,$2,$3,$4,$5,$6,'mfackrell/katie','gpt-5.3-codex',$7,350000,now()+interval '30 minutes',now(),$8,$9,$9,$10)",[approval,owner,actor,chat,trial,account,'d'.repeat(64),project,task,continuation]);

@@ -10,7 +10,8 @@ import {join,resolve,dirname} from 'node:path';
 import {execFileSync,spawn} from 'node:child_process';
 import {encodeNativeHandoff,readNativeHandoff} from '../../scripts/benchmark/native-dispatch-contract.mjs';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
-import {projectMarker,contractHash} from '../../scripts/project-context.mjs';
+import {projectMarker} from '../../scripts/project-context.mjs';
+import {nativeBenchmarkContext} from './native-benchmark-fixture.mjs';
 import {prepareRecovery,recoveryRefs,loadRecoveryDiagnostics,validateRecoveryRecords} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {nativeVisualProviderFixture} from './native-visual-provider-fixture.mjs';
 const quote=value=>"'"+value.replaceAll("'","'\"'\"'")+"'";
@@ -49,21 +50,21 @@ export async function qualifyNativeRecovery(db,ids){
  'grants',(select jsonb_agg(to_jsonb(g) order by id) from benchmark_execution_grants g where account_id=$1),
  'approvals',(select jsonb_agg(to_jsonb(a) order by id) from benchmark_native_spending_approvals a where account_id=$1)) value`,[ids.account,ids.mission]))[0].value;
  const initialFiles={
-  'app/pilot/state.ts':'export const value = "Broken";\n',
-  'app/pilot/page.tsx':'export default function Page(){return <div id="state">Broken</div>}\n',
-  'app/pilot/obsolete.mjs':'export const obsolete = true;\n'
+  'app/project-pilots/native-qualification/state.ts':'export const value = "Broken";\n',
+  'app/project-pilots/native-qualification/page.tsx':'export default function Page(){return <div id="state">Broken</div>}\n',
+  'app/project-pilots/native-qualification/obsolete.mjs':'export const obsolete = true;\n'
  };
  const repairFiles={
-  'app/pilot/state.ts':'export const value = "Recovered";\n',
-  'app/pilot/page.tsx':'import {value} from "./state"; export default function Page(){return <div id="state">{value}</div>}\n',
-  'tests/native-recovery-synthetic.test.mjs':'import test from "node:test"; import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; test("recovered source",async()=>{const {value}=await import("data:text/javascript;base64,"+readFileSync("app/pilot/state.ts").toString("base64"));assert.equal(value,"Pending");});\n'
+  'app/project-pilots/native-qualification/state.ts':'export const value = "Recovered";\n',
+  'app/project-pilots/native-qualification/page.tsx':'import {value} from "./state"; export default function Page(){return <div id="state">{value}</div>}\n',
+  'tests/native-recovery-synthetic.test.mjs':'import test from "node:test"; import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; test("recovered source",async()=>{const {value}=await import("data:text/javascript;base64,"+readFileSync("app/project-pilots/native-qualification/state.ts").toString("base64"));assert.equal(value,"Pending");});\n'
  };
  const commandFor=(phase)=>{
-  if(phase==='implementation')return 'node -e '+quote(`const f=require('node:fs');f.mkdirSync('app/pilot',{recursive:true});for(const [p,c] of Object.entries(${JSON.stringify(initialFiles)}))f.writeFileSync(p,c);console.log('IMPLEMENTATION_WRITTEN')`);
+  if(phase==='implementation')return 'node -e '+quote(`const f=require('node:fs');f.mkdirSync('app/project-pilots/native-qualification',{recursive:true});for(const [p,c] of Object.entries(${JSON.stringify(initialFiles)}))f.writeFileSync(p,c);console.log('IMPLEMENTATION_WRITTEN')`);
   if(phase==='repair')return 'node -e '+quote(recovering?
-   `const f=require('node:fs'),a=require('node:assert/strict');for(const [p,c] of Object.entries(${JSON.stringify(repairFiles)}))a.equal(f.readFileSync(p,'utf8'),c);a.equal(f.existsSync('app/pilot/obsolete.mjs'),false);a.match(f.readFileSync('/trusted/review-findings.txt','utf8'),/Fix state and render/);f.writeFileSync('tests/native-recovery-synthetic.test.mjs',${JSON.stringify('import test from "node:test"; import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; test("recovered source",async()=>{const {value}=await import("data:text/javascript;base64,"+readFileSync("app/pilot/state.ts").toString("base64"));assert.equal(value,"Recovered");});\n')});console.log('RESTORED_REPAIR_CONTINUED')`:
-   `const f=require('node:fs');for(const [p,c] of Object.entries(${JSON.stringify(repairFiles)}))f.writeFileSync(p,c);f.unlinkSync('app/pilot/obsolete.mjs');console.log('UNFINISHED_REPAIR_WRITTEN')`);
-  return (phase==='final-review'?'node --test tests/native-recovery-synthetic.test.mjs && ':'')+'node -e '+quote(`const f=require('node:fs'),a=require('node:assert/strict');a.match(f.readFileSync('app/pilot/state.ts','utf8'),/${phase==='review'?'Broken':'Recovered'}/);console.log('INDEPENDENT_SOURCE_INSPECTED')`);
+   `const f=require('node:fs'),a=require('node:assert/strict');for(const [p,c] of Object.entries(${JSON.stringify(repairFiles)}))a.equal(f.readFileSync(p,'utf8'),c);a.equal(f.existsSync('app/project-pilots/native-qualification/obsolete.mjs'),false);a.match(f.readFileSync('/trusted/review-findings.txt','utf8'),/Fix state and render/);f.writeFileSync('tests/native-recovery-synthetic.test.mjs',${JSON.stringify('import test from "node:test"; import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; test("recovered source",async()=>{const {value}=await import("data:text/javascript;base64,"+readFileSync("app/project-pilots/native-qualification/state.ts").toString("base64"));assert.equal(value,"Recovered");});\n')});console.log('RESTORED_REPAIR_CONTINUED')`:
+   `const f=require('node:fs');for(const [p,c] of Object.entries(${JSON.stringify(repairFiles)}))f.writeFileSync(p,c);f.unlinkSync('app/project-pilots/native-qualification/obsolete.mjs');console.log('UNFINISHED_REPAIR_WRITTEN')`);
+  return (phase==='final-review'?'node --test tests/native-recovery-synthetic.test.mjs && ':'')+'node -e '+quote(`const f=require('node:fs'),a=require('node:assert/strict');a.match(f.readFileSync('app/project-pilots/native-qualification/state.ts','utf8'),/${phase==='review'?'Broken':'Recovered'}/);console.log('INDEPENDENT_SOURCE_INSPECTED')`);
  };
  const classify=body=>{
   const text=JSON.stringify(body.input);
@@ -84,16 +85,17 @@ export async function qualifyNativeRecovery(db,ids){
   return [['response.created',{type:'response.created',response:{...response,status:'in_progress',output:[]}}],['response.output_item.added',{type:'response.output_item.added',output_index:0,item}],['response.output_item.done',{type:'response.output_item.done',output_index:0,item}],['response.completed',{type:'response.completed',response}]].map(([e,d])=>'event: '+e+'\ndata: '+JSON.stringify(d)+'\n\n').join('')+'data: [DONE]\n\n';
  };
  try{
-  const contract={path:'/pilot',scenarios:[{name:'recovered state',steps:[{action:'expectText',selector:'#state',value:'Recovered'}]}]};
-  const context={version:1,projectId:ids.project,baselineSha:baseline,baseSha:baseline,allowedPaths:['app/pilot/','tests/native-recovery-synthetic.test.mjs'],contractHash:contractHash(contract),contract};
+  const context=nativeBenchmarkContext(ids.project,baseline,{recovery:true});
   const project=await one('work_projects','id',ids.project),scope=project.approved_hash;
-  // Only disposable fixture setup changes its synthetic binding before execution.
+  // The scope and exact source identity were bound before the original
+  // approval. Recovery may only inspect that identity, never replace it.
   await db.query('reset role');
   for(const name of ['20261030143925_benchmark_cumulative_execution_controls.sql','20261030173250_benchmark_owner_amendment_successor.sql'])await db.query(readFileSync(join(repo,'supabase/migrations',name),'utf8'));
   assert.equal((await one('benchmark_three_arm_trials','id',ids.trial)).baseline_sha,baseline);
-  await db.query('update benchmark_mission_bindings set baseline_sha=$2 where mission_id=$1',[ids.mission,baseline]);
-  await db.query('update project_runs set binding=$2 where mission_id=$1',[ids.mission,{...context,scopeHash:scope}]);
-  await db.query('update benchmark_development_dispatches set baseline_sha=$2,contract_hash=$3 where task_id=$1',[ids.task,baseline,context.contractHash]);
+  assert.equal((await one('benchmark_mission_bindings','mission_id',ids.mission)).baseline_sha,baseline);
+  assert.deepEqual((await one('project_runs','mission_id',ids.mission)).binding,{...context,scopeHash:scope});
+  const dispatch=await one('benchmark_development_dispatches','task_id',ids.task);
+  assert.equal(dispatch.baseline_sha,baseline);assert.equal(dispatch.contract_hash,context.contractHash);
   await db.query("update work_projects set deadline=now()+interval '2 hours' where id=$1",[ids.project]);
   await db.query("update agent_tasks set external=external||jsonb_build_object('issueNumber',829,'developmentRenewalId',$2::text) where id=$1",[ids.task,ids.renewal.id]);
   await db.query('set role service_role');
@@ -214,10 +216,10 @@ export async function qualifyNativeRecovery(db,ids){
   rmSync(workspace,{recursive:true,force:true});workspace=fresh();
   report.failures.push({case:'recovery interrupted before HEAD promotion',result:'CAS failed; original HEAD and durable WIP retained; fresh restoration succeeds'});
   const state=prepare().restore();assert.equal(state.phase,'repair');assert.equal(state.verification,'unverified');assert.equal(state.reviewFindings,record.reviewFindings);
-  for(const [p,c]of Object.entries(repairFiles))assert.equal(hash(readFileSync(join(workspace,p))),hash(c));assert.equal(existsSync(join(workspace,'app/pilot/obsolete.mjs')),false);
+  for(const [p,c]of Object.entries(repairFiles))assert.equal(hash(readFileSync(join(workspace,p))),hash(c));assert.equal(existsSync(join(workspace,'app/project-pilots/native-qualification/obsolete.mjs')),false);
   assert.deepEqual(await ledger(),beforeRestore);trace.push({stage:'fresh-runner-restored',head:git(workspace,'rev-parse','HEAD'),hashes:report.files});
   // Destroy a partially recovered runner and repeat solely from durable evidence.
-  write(workspace,'app/pilot/state.ts','partial local recovery lost');rmSync(workspace,{recursive:true,force:true});workspace=fresh();prepare().restore();assert.equal(hash(readFileSync(join(workspace,'app/pilot/state.ts'))),report.files['app/pilot/state.ts']);assert.deepEqual(await ledger(),beforeRestore);
+  write(workspace,'app/project-pilots/native-qualification/state.ts','partial local recovery lost');rmSync(workspace,{recursive:true,force:true});workspace=fresh();prepare().restore();assert.equal(hash(readFileSync(join(workspace,'app/project-pilots/native-qualification/state.ts'))),report.files['app/project-pilots/native-qualification/state.ts']);assert.deepEqual(await ledger(),beforeRestore);
   report.failures.push({case:'interrupted recovery',result:'fresh runner restores original durable WIP; ledger unchanged'});
   // Retention is authoritative artifact expiry, not a local timestamp heuristic.
   await assert.rejects(loadRecoveryDiagnostics({task,repository:'mfackrell/katie',github:async(path,binary)=>path.includes('/artifacts?')?{total_count:0,artifacts:[]}:github(path,binary)}),/missing/);report.failures.push({case:'missing trusted evidence',result:'rejected'});
