@@ -74,6 +74,9 @@ test('Append-only renewal retains expired authority, hydrates without spending, 
   if(process.env.KATIE_TEST_PROJECT_ORGANIZATION!=='1')await installHistoricalProviderModeSchema(db);
   const actor=randomUUID(),chat=randomUUID(),repo=randomUUID(),trial=randomUUID(),exp=randomUUID(),project=randomUUID(),owner=randomUUID();
   const protocol={...config.protocol};
+  // Bind the real synthetic neutral-shell commit before creating any project,
+  // owner approval or execution proof. No authorized source is patched later.
+  if(['KATIE_TEST_NATIVE_RECOVERY_LIFECYCLE','KATIE_TEST_LIFECYCLE_HOST'].some(key=>process.env[key]==='1'))protocol.baselineSha=(await import('./helpers/native-accessible-fixture-baseline.mjs')).accessibleNativeFixtureBaseline(protocol.baselineSha);
   await db.query('insert into actors(id,name) values($1,$2)',[actor,'Synthetic continuation fixture']);
   await db.query('insert into chats(id,actor_id,title) values($1,$2,$3)',[chat,actor,'Synthetic continuation fixture']);
   await db.query('insert into repo_sync_runs(id,repository_full_name) values($1,$2)',[repo,'mfackrell/katie']);

@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {executeNativeDevelopmentLifecycle} from '../scripts/benchmark/native-development-lifecycle.mjs';
+import {syntheticVisualReview} from './helpers/synthetic-visual-transport.mjs';
 
 // Frozen synthetic assignment: aggregate integer-cent, non-void transactions.
 // Independent subprocesses evaluate real candidate modules. No model requests,
@@ -136,12 +137,18 @@ test('final independent review exposes real omitted defect and starts another re
  const start=workflow.indexOf(marker)+marker.length,end=workflow.indexOf(`' "$evidence"`,start);
  assert.ok(start>=marker.length&&end>start,'Real native completion gate must exist');
  const predicate=workflow.slice(start,end),head=f.result.candidateHead;
- const receipt={...f.result,version:1,metered:true,completed:true,projectId:'frozen-project',reviewedHeadSha:head};
+ const receipt={...f.result,version:1,metered:true,completed:true,projectId:'frozen-project',reviewedHeadSha:head,
+  finalReview:{...f.result.finalReview,visualEvidence:syntheticVisualReview({projectId:'frozen-project',headSha:head})}};
  const accepted=value=>spawnSync('jq',['-e','--arg','head',head,'--arg','project','frozen-project','--arg','mode','false',predicate],{input:JSON.stringify(value),encoding:'utf8'}).status===0;
  assert.equal(receipt.review.verdict,'pass','Initial independent verdict is retained');
  assert.equal(receipt.repairVerification,null,'This is a review-only defect, not failed deterministic evidence');
  assert.equal(accepted(receipt),true);
  for(const mutate of [
+  value=>{delete value.finalReview.visualEvidence;},
+  value=>{value.finalReview.visualEvidence.passed=false;},
+  value=>{value.finalReview.visualEvidence.headSha='f'.repeat(40);},
+  value=>{value.finalReview.visualEvidence.projectId='different-project';},
+  value=>{value.finalReview.visualEvidence.profiles.pop();},
   value=>{delete value.reviewRepair;},
   value=>{delete value.reviewRepair.before;},
   value=>{delete value.reviewRepair.after;},

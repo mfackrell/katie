@@ -6,14 +6,18 @@ import {capacityProgress} from '../scripts/benchmark/native-capacity-forecast.mj
 import {executeNativeDevelopmentLifecycle} from '../scripts/benchmark/native-development-lifecycle.mjs';
 import {createTask4aVerificationFirstCapability} from '../scripts/benchmark/native-wip-recovery.mjs';
 import {classifyTask4aRecoveryHistory} from '../scripts/benchmark/ordinary-native-authority.mjs';
+import {syntheticVisualReview} from './helpers/synthetic-visual-transport.mjs';
 const source=readFileSync('scripts/benchmark/native-development-host.mjs','utf8');
 // Exercise the host's actual lifecycle control with nonbillable phase/verifier doubles.
 const text=source.slice(source.indexOf(" const verifyCandidate="),source.indexOf(' if(!evidencePath'));
-async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=false,version6=true,ordinary=false,recovery=null}={}){
+async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=false,version6=true,ordinary=false,recovery=null,visual={}}={}){
  const phases=[],verifications=[],durable=[],forecasts=[];let callback,ci=0,decisions=0;
  const context={providerExecution:false,verificationFirstCapability:null,preserveWip:()=>durable.push(structuredClone(context.lastCompleted)),git:()=>String(ci),ordinary,pauseForCapacity:()=>{},forecastCapacity:async phase=>{forecasts.push(capacityProgress({binding:{},phase,recovery:context.capacityRecovery,completedStages:[...context.capacityCompletedStages],notRequiredStages:[...context.capacityNotRequiredStages]}));},latestCapacityForecast:{status:'indeterminate'},capacityCompletedStages:new Set(),capacityNotRequiredStages:new Set(),recovery,capacityRecovery:recovery,lastCompleted:recovery?.lastCompleted??{},executeNativeDevelopmentLifecycle,continuation:{plan:{capacityRenewal:version6}},root:'/temp',process:{execPath:'node',env:{RUNNER_TEMP:'/temp'}},boundary:{root:'/work'},requestFile:'/request',diagnostics:{capacityForecasts:[]},diagnosticSecrets:[],gatewayFailure:null,child:null,join:(...x)=>x.join('/'),rmSync:()=>{},sanitizeEvidence:x=>x,saveDiagnostics:()=>{},denied:x=>{throw Error('NATIVE_HOST_DENIED: '+x)},readFileSync:()=>{if(infrastructure)return '{"kind":"infrastructure"}';throw Error('missing');},commitCandidate:()=>('head-'+phases.length),safelyRunPhase:async(p,findings)=>{phases.push(p);if(p==='repair')assert.match(findings,/Trusted deterministic/);return {verdict:verdicts[decisions++]??'pass',findings:'independent findings'};},spawn:()=>{const pass=testResults[Math.min(ci++,testResults.length-1)];verifications.push(pass);return {stdout:{on:()=>{}},stderr:{on:()=>{}},once:(event,fn)=>{if(event==='close')queueMicrotask(()=>fn(pass?0:1));}}}};
+ // This extracted control block does not include capture/phase admission. Stub
+ // that boundary explicitly; native-visual-review tests missing-capture denial.
+ Object.assign(context,{retainedVisualEvidence:null,existsSync:()=>false,proof:{projectId:'synthetic-project',contractHash:'b'.repeat(64)}});
  // Implementation/repair return no review decision.
- context.safelyRunPhase=async(p,findings,binding)=>{if(p==='repair')for(const s of ['repair','verification','final_review'])context.capacityCompletedStages.delete(s);await context.forecastCapacity(p);phases.push(p);if(p==='repair')assert.match(findings,/Trusted deterministic/);if(p==='review'||p==='final-review')return {reviewedHeadSha:binding?.candidateHead,verdict:verdicts[decisions++]??'pass',findings:'independent findings'};};
+ context.safelyRunPhase=async(p,findings,binding)=>{if(p==='repair')for(const s of ['repair','verification','final_review'])context.capacityCompletedStages.delete(s);await context.forecastCapacity(p);phases.push(p);if(p==='repair')assert.match(findings,/Trusted deterministic/);if(p==='review'||p==='final-review')return {reviewedHeadSha:binding?.candidateHead,verdict:verdicts[decisions++]??'pass',findings:'independent findings',...(visual===false?{}:{visualEvidence:{...syntheticVisualReview({...context.proof,headSha:binding?.candidateHead}),...visual}})};};
  let error;try{await vm.runInNewContext('(async()=>{'+text+'})()',context);}catch(e){error=e.message;}
  return {phases,verifications,error,completed:context.lastCompleted,durable,forecasts};
 }
@@ -22,6 +26,9 @@ test('deterministic failure reaches the same bounded repair even when initial so
 });
 test('a passed candidate still receives final independent review; no unnecessary repair',async()=>{
  const r=await run();assert.deepEqual(r.phases,['implementation','review','final-review']);assert.equal(r.error,undefined);assert.ok(r.durable.some(s=>s.adaptiveRepair?.nextAction==='complete'&&s.review?.verdict==='pass'));
+ for(const visual of [false,{passed:false},{headSha:'different-candidate'},{contractHash:'different-contract'}]){
+  const rejected=await run({visual});assert.match(rejected.error,/actual candidate screenshot review required/);assert.deepEqual(rejected.phases,r.phases);
+ }
 });
 test('failed repair and final re-review trigger another authorized correction',async()=>{
  const r=await run({testResults:[false,false,true]});assert.deepEqual(r.phases,['implementation','review','repair','final-review','repair','final-review']);assert.equal(r.error,undefined);

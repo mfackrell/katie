@@ -5,3 +5,9 @@ export function protectedPreviewHeaders(url:string,origin:string,original:Record
 export function runScenarios(contract:unknown,origin:string,options?:{executablePath?:string;timeout?:number;deployed?:boolean;cookies?:PreviewCookie[];proxy?:{server:string;username?:string;password?:string}}):Promise<AcceptanceCheck[]>;
 
 export function platformToolbar(raw:string,type:string,deployed:boolean):boolean;
+
+export type VisualProfile={id:string;width:number;height:number;colorScheme:'light'|'dark';isMobile:boolean};
+export type VisualIssue={code:string;element:string;detail:string};
+export type VisualCapture=VisualProfile&{passed:boolean;issues:VisualIssue[];controlsInspected:number;image:Buffer};
+export function runVisualChecks(contract:unknown,origin:string,options?:{executablePath?:string;timeout?:number;deployed?:boolean;cookies?:PreviewCookie[];proxy?:{server:string;username?:string;password?:string}}):Promise<VisualCapture[]>;
+export function runScenarioMatrix(contract:unknown,origin:string,options?:{executablePath?:string;timeout?:number;deployed?:boolean;cookies?:PreviewCookie[];proxy?:{server:string;username?:string;password?:string}}):Promise<AcceptanceCheck[]>;

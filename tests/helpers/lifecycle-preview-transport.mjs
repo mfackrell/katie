@@ -37,7 +37,11 @@ export function previewTransport(real,{fixture,trace}){
    }
    assert.equal(options.headers?.cookie,'_vercel_jwt=fixture-host-cookie');
    return new Response('Synthetic deployment transport; actual candidate checked separately',{status:200});
-  },run);}finally{
+  },run,async()=>{
+   const dir=join(fixture.continued.runtime,'project-visual-'+preview.headSha),manifest=JSON.parse(readFileSync(join(dir,'manifest.json')));
+   assert.equal(manifest.headSha,preview.headSha);assert.equal(manifest.contractHash,fixture.context.contractHash);
+   return manifest.profiles.map(profile=>({...profile,image:readFileSync(join(dir,profile.screenshot.file))}));
+  });}finally{
    if(priorSecret===undefined)delete process.env.PROJECT_PREVIEW_BYPASS_SECRET;else process.env.PROJECT_PREVIEW_BYPASS_SECRET=priorSecret;
    if(priorPattern===undefined)delete process.env.PROJECT_PREVIEW_HOST_PATTERN;else process.env.PROJECT_PREVIEW_HOST_PATTERN=priorPattern;
   }

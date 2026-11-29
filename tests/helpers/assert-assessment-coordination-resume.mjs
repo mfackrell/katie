@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {modules} from './load-project-modules.mjs';
+import {VISUAL_PROFILES} from '../../scripts/project-visual-check.mjs';
 
 // Called on the actual retained-source schema after its source/browser
 // transition, before any assessment exists. All provider transport is absent.
@@ -79,9 +80,30 @@ export async function assertAssessmentCoordinationResume(db,{project}){
  assert.equal(event.data.recovery,'unstarted-assessment-coordination');assert.equal(event.data.additionalPaidInference,0);
  await db.query('savepoint duplicate_resume');try{await assert.rejects(resume());}finally{await db.query('rollback to savepoint duplicate_resume');await db.query('release savepoint duplicate_resume');}
 
- // Run the real TypeScript coordinator against real PostgreSQL. Only the
- // unrelated maintenance fan-out is isolated. In particular, the assessment
- // payload is never manufactured by this fixture.
+ // Run the real TypeScript coordinator against real PostgreSQL. Isolate the
+ // unrelated maintenance fan-out and the separately qualified external visual
+ // boundary. These deterministic visual results are fixture data, not evidence
+ // that this historical candidate was rendered or independently image-reviewed.
+ // In particular, never manufacture the coordinator's assessment payload or
+ // alter the saved native review receipt to invent a screenshot judgment.
+ const sourceRun=[...before.runs].reverse().find(({v})=>v.kind==='development'&&v.outcome?.head===initial.verified_sha)?.v;
+ assert.ok(sourceRun?.outcome?.verification);
+ let visualPass=false,visualCalls=0;
+ const hash=value=>createHash('sha256').update(value).digest('hex');
+ const visualFixture=passed=>({version:1,projectId:project,headSha:initial.verified_sha,
+  contractHash:initial.preview.browserAcceptance.contractHash,deploymentId:initial.preview.deploymentId,
+  statusId:initial.preview.statusId,url:initial.preview.url,checkedAt:'2026-11-28T12:00:00.000Z',
+  independentReviewRequired:true,passed,profiles:VISUAL_PROFILES.map(profile=>({...profile,passed,
+   controlsInspected:9,issues:passed?[]:[{code:'invisible-control',element:'button',detail:'Synthetic visual-boundary rejection; no real rendering claim.'}],
+   screenshot:{file:profile.id+'.jpg',mimeType:'image/jpeg',bytes:4,sha256:hash(project+initial.verified_sha+profile.id)}}))});
+ const visualBoundary=async(p,verification)=>{
+  visualCalls++;
+  assert.equal(p.id,project);assert.equal(p.verified_sha,initial.verified_sha);
+  assert.equal(p.approved_hash,initial.approved_hash);assert.deepEqual(p.spec.finalContract,initial.spec.finalContract);
+  assert.deepEqual(p.preview,initial.preview,'The exact saved deployed receipt reaches the visual boundary');
+  assert.deepEqual(verification,sourceRun.outcome.verification,'The exact saved native receipt reaches the visual boundary');
+  return {passed:visualPass,detail:visualPass?'Synthetic visual boundary accepted.':'Synthetic visual boundary rejected invisible controls before assessment.',visualAcceptance:visualFixture(visualPass)};
+ };
  const ident=value=>{assert.match(value,/^[a-z_][a-z0-9_]*$/);return '"'+value+'"';};
  const query=table=>{
   let columns='*',filters=[],sorts=[],limit;
@@ -106,8 +128,25 @@ export async function assertAssessmentCoordinationResume(db,{project}){
   '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>admin},
   '@/lib/projects/specialist-dispatch':{runSpecialistResourceBatch:async()=>({claimed:0})},
   '@/lib/agents/development':{dispatchOwnerRenewedNativeDevelopment:async()=>false,recoverUnusedNativeStartup:async()=>false},
+  '@/lib/projects/visual-acceptance':{projectVisualAcceptance:visualBoundary},
  });
  const {runProjectBatch}=load('@/lib/projects/worker');
+ await db.query('savepoint visual_rejection_before_assessment');
+ try{
+  await db.query('set local role service_role');
+  assert.equal((await runProjectBatch()).status,'processed');
+  const blocked=await get();assert.equal(blocked.status,'blocked');assert.equal(blocked.active_mission_id,null);
+  assert.match(blocked.detail,/Synthetic visual boundary rejected invisible controls/);
+  assert.deepEqual(blocked.preview,initial.preview,'Visual rejection preserves the original interaction receipt');
+  assert.equal(blocked.approved_hash,initial.approved_hash);assert.deepEqual(blocked.spec,initial.spec);
+  await db.query('reset role'); // Privileged read-only history audit; worker ran as service_role.
+  const rejectedHistory=await history();
+  for(const key of ['missions','jobs','runs','calls','requests'])assert.deepEqual(rejectedHistory[key],before[key],'Visual rejection creates no '+key);
+  assert.equal(visualCalls,1);
+ }finally{await db.query('rollback to savepoint visual_rejection_before_assessment');await db.query('release savepoint visual_rejection_before_assessment');}
+ assert.equal((await get()).status,'running');assert.deepEqual(await history(),before);
+ console.log('VISUAL_REJECTION_PREVENTS_ASSESSMENT_NATIVE_PASS');
+ visualPass=true;
  await db.query('set role service_role');
  assert.equal((await runProjectBatch()).status,'processed');
  const assessed=await get();assert.ok(assessed.active_mission_id);
@@ -117,9 +156,11 @@ export async function assertAssessmentCoordinationResume(db,{project}){
  assert.equal(mission.project_evidence.approvedScopeHash,initial.approved_hash);
  assert.equal(mission.project_evidence.finalIntegratedEvidence.head,initial.verified_sha);
  assert.deepEqual(mission.project_evidence.preview,initial.preview);
+ assert.deepEqual(mission.project_evidence.visualAcceptance,visualFixture(true));
  assert.equal(mission.project_evidence.finalIntegratedEvidence.verification.reviewSettlement.receiptId,initial.preview.browserAcceptance?before.runs.at(-1).v.outcome.verification.reviewSettlement.receiptId:null);
  assert.equal((await runProjectBatch()).status,'processed');
  assert.equal((await get()).active_mission_id,assessed.active_mission_id,'Repeated coordinator tick cannot create a second assessment');
+ assert.equal(visualCalls,2,'A waiting assessment does not trigger another external visual check');
  await db.query('reset role');
  // A real created assessment remains an attempt even if its active pointer is
  // cleared and its timestamp predates the current evidence. Its saved scope

@@ -86,7 +86,7 @@ jobs:
           # These tools are captured from the trusted workflow/main checkout,
           # before switching to a prior project commit or running generated code.
           mkdir -p "$RUNNER_TEMP/project-tools" "$RUNNER_TEMP/agent-task"
-          cp scripts/project-game-rules.mjs scripts/project-game-check.mjs scripts/project-context.mjs scripts/project-browser-check.mjs scripts/project-sandbox.mjs scripts/project-postgres-fixture.mjs scripts/project-ci.mjs scripts/project-scope.mjs scripts/project-browser-engine.mjs scripts/recovery-scope.mjs "$RUNNER_TEMP/project-tools/"
+          cp scripts/project-game-rules.mjs scripts/project-game-check.mjs scripts/project-context.mjs scripts/project-browser-check.mjs scripts/project-sandbox.mjs scripts/project-postgres-fixture.mjs scripts/project-ci.mjs scripts/project-scope.mjs scripts/project-browser-engine.mjs scripts/project-visual-check.mjs scripts/recovery-scope.mjs "$RUNNER_TEMP/project-tools/"
           node scripts/request-envelope.mjs unpack "$RUNNER_TEMP/original-agent-request.md"
           # Ordinary owner-authored projects must not depend on benchmark files.
           if grep -Eq -e '<!--[[:space:]]*katie-native-(benchmark|developer|task4a)[:[:space:]]' -e '<!--[[:space:]]*katie-native-provider[:[:space:]]' "$RUNNER_TEMP/original-agent-request.md"; then
@@ -219,7 +219,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: native-verification-screenshots
-          path: ${{ runner.temp }}/project-test-diagnostics-*/standalone-rail/*.png
+          path: |
+            ${{ runner.temp }}/project-test-diagnostics-*/standalone-rail/*.png
+            ${{ runner.temp }}/native-visual-*/*.jpg
+            ${{ runner.temp }}/native-visual-*/manifest.json
           retention-days: 7
           if-no-files-found: ignore
       - name: Autonomous developer
@@ -709,6 +712,7 @@ jobs:
         run: |
           set -euo pipefail
           PROVIDER_EXECUTION="${PROVIDER_EXECUTION:-false}"
+          visual_review='null'
           outcome='BLOCKED — review or tests require further work'
           if [[ "$REPAIR" == 'skipped' && "$TEST" == 'true' && "$REVIEW" == 'pass' ]]; then
             outcome='READY — awaiting owner approval'
@@ -731,6 +735,10 @@ jobs:
                 .version == 1 and
                 (if $mode == "true" then .authorityKind == "provider-execution" and .metered == false else .metered == true end) and .completed == true and
                 .projectId == $project and .reviewedHeadSha == $head and
+                .finalReview.visualEvidence.passed == true and
+                .finalReview.visualEvidence.headSha == $head and
+                .finalReview.visualEvidence.projectId == $project and
+                (.finalReview.visualEvidence.profiles | length == 6) and
                 (.review.verdict == "pass" or .review.verdict == "changes_requested") and
                 .finalReview.verdict == "pass" and
                 ((.repairPerformed == false and .review.verdict == "pass") or
@@ -749,6 +757,7 @@ jobs:
               ' "$evidence" >/dev/null 2>&1; then
               reviewed_head="$TEST_HEAD"
               tested_head="$TEST_HEAD"
+              visual_review="$(jq -c '.finalReview.visualEvidence' "$evidence")"
               if [[ "$(jq -r '.repairPerformed' "$evidence")" == true ]]; then
                 REVIEW="$(jq -r '.review.verdict' "$evidence")"; REPAIR='success'; RETEST="$TEST"; FINAL='pass'
               else
@@ -809,6 +818,7 @@ jobs:
             --arg tested_head "$tested_head" --arg reviewed_head "$reviewed_head" \
             --argjson project_acceptance "$acceptance" \
             --argjson provider_evidence "$provider_evidence" \
+            --argjson visual_review "$visual_review" \
             '{
               version: 1, repository: $repo, run_id: ($run | tonumber),
               issue_number: ($issue | tonumber),
@@ -819,7 +829,8 @@ jobs:
               checks: { build: $build, test: $test, review: $review,
                         repair: $repair, retest: $retest, final_review: $final }
             } + (if $project_acceptance == null then {} else {projectAcceptance: $project_acceptance} end)
-              + (if $provider_evidence == null then {} else {providerExecutionEvidence: $provider_evidence} end)' > "$RUNNER_TEMP/agent-result.json"
+              + (if $provider_evidence == null then {} else {providerExecutionEvidence: $provider_evidence} end)
+              + (if $visual_review == null then {} else {visualReview: $visual_review} end)' > "$RUNNER_TEMP/agent-result.json"
           if [[ -n "$PR" ]]; then gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/agent-report.md"; fi
           gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/agent-report.md"
       - name: Upload machine-readable agent completion event

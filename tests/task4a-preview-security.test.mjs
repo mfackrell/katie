@@ -1,3 +1,4 @@
+import {syntheticVisualTransport} from './helpers/synthetic-visual-transport.mjs';
 import test,{after} from 'node:test';
 import {writeFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
@@ -120,6 +121,7 @@ test('Task 4A: protected access fails closed with exact-host cookies and no cred
    ['missing cookie',new Response(null,{status:302,headers:{location:'/'}})],
    ['expired max-age',edgeResponse('_vercel_jwt=old; Secure; HttpOnly; Max-Age=0')],
    ['unusable short max-age',edgeResponse('_vercel_jwt=old; Secure; HttpOnly; Max-Age=1')],
+   ['shorter than visual deadline and margin',edgeResponse('_vercel_jwt=old; Secure; HttpOnly; Max-Age=104')],
    ['expired expires',edgeResponse('_vercel_jwt=old; Secure; HttpOnly; Expires=Thu, 01 Jan 1970 00:00:00 GMT')],
    ['parent-domain cookie',edgeResponse('_vercel_jwt=bad; Secure; HttpOnly; Domain=.vercel.app')],
    ['explicit exact-host Domain is not host-only',edgeResponse('_vercel_jwt=bad; Path=/; Secure; HttpOnly; Domain='+host)],
@@ -135,9 +137,9 @@ test('Task 4A: protected access fails closed with exact-host cookies and no cred
   ]){
    await assert.rejects(previewCookies(origin,async()=>response),PreviewAccessUnavailable,name);record('reject cookie: '+name);
   }
-  const reauth=await previewCookies(origin,async()=>edgeResponse('_vercel_jwt=ok; Secure; HttpOnly; Max-Age=120','/'));
+  const reauth=await previewCookies(origin,async()=>edgeResponse('_vercel_jwt=ok; Secure; HttpOnly; Max-Age=105','/'));
   assert.equal(reauth[0].value,'ok');record('usable expiring Max-Age cookie','positive');
-  assert.ok(reauth[0].expires <= Math.floor(Date.now()/1000)+120,'browser cookie expiry cannot outlive Vercel cookie');
+  assert.ok(reauth[0].expires <= Math.floor(Date.now()/1000)+105,'browser cookie expiry cannot outlive Vercel cookie');
   let crossHostCalls=0;
   await assert.rejects(previewCookies('https://katie-abcdef124-other-team.vercel.app',async()=>{crossHostCalls++;return edgeResponse();}),PreviewAccessUnavailable);
   assert.equal(crossHostCalls,0,'secret cannot be forwarded to another deployment or team');record('cross-deployment credential forwarding rejected');
@@ -177,7 +179,7 @@ test('Task 4A: immutable Preview root is required before authentication',async()
   const passed=await verifyDeployedPreview({url:origin+'/pilot',headSha:sha,deploymentId:1,statusId:2},contract,projectId,async (url,options)=>{
    requests.push(String(url));
    return options.headers?.['x-vercel-protection-bypass']?edgeResponse():new Response('Fixture application',{status:200});
-  },async()=>[{name:'state',passed:true,detail:'Bound approved fixture'}]);
+  },async()=>[{name:'state',passed:true,detail:'Bound approved fixture'}],syntheticVisualTransport);
   assert.equal(requests.length,2);
   assert.equal(requests[1],origin+'/pilot','App HTTP request must match approved path');
   assert.equal(passed.passed,true);
