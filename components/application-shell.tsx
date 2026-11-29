@@ -20,12 +20,54 @@ export function ApplicationShell({
     [open, setOpen] = useState(false),
     trigger = useRef<HTMLButtonElement>(null),
     drawer = useRef<HTMLElement>(null);
+  const conversationRoute = /^\/conversations\/[^/]+\/?$/.test(path) && !path.endsWith("/new");
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener("katie:open-navigation", show);
+    return () => window.removeEventListener("katie:open-navigation", show);
+  }, []);
+  useEffect(() => {
+    if (!conversationRoute) return;
+    const viewport = window.visualViewport;
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        // Follow the keyboard's visible viewport without interfering with zoom.
+        if (viewport && viewport.scale !== 1) return;
+        document.documentElement.style.setProperty("--workspace-height", `${viewport?.height ?? window.innerHeight}px`);
+        document.documentElement.style.setProperty("--workspace-top", `${viewport?.offsetTop ?? 0}px`);
+      });
+    };
+    update();
+    viewport?.addEventListener("resize", update);
+    viewport?.addEventListener("scroll", update);
+    window.addEventListener("resize", update);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport?.removeEventListener("resize", update);
+      viewport?.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+      document.documentElement.style.removeProperty("--workspace-height");
+      document.documentElement.style.removeProperty("--workspace-top");
+    };
+  }, [conversationRoute]);
   useEffect(() => {
     setOpen(false);
   }, [path]);
   useEffect(() => {
     if (!open) return;
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const closeOnDesktop = () => { if (desktop.matches) setOpen(false); };
+    closeOnDesktop();
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
+    const content = document.getElementById("main-content");
+    if (content) content.inert = true;
     drawer.current?.querySelector<HTMLAnchorElement>("a")?.focus();
     const keyboard = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -50,6 +92,7 @@ export function ApplicationShell({
     document.addEventListener("keydown", keyboard);
     return () => {
       document.removeEventListener("keydown", keyboard);
+      if (content) content.inert = false;
       previous?.focus();
     };
   }, [open]);
@@ -129,7 +172,7 @@ export function ApplicationShell({
     </>
   );
   return (
-    <div className="flex h-dvh min-w-0 bg-[#101113] text-zinc-100">
+    <div className={`workspace-shell flex min-w-0 bg-[#101113] text-zinc-100 ${conversationRoute ? "conversation-shell fixed inset-x-0" : "h-dvh"}`}>
       <a
         className="sr-only focus:not-sr-only focus:absolute focus:z-[100] focus:bg-zinc-900 focus:p-4"
         href="#main-content"
@@ -140,7 +183,7 @@ export function ApplicationShell({
         {navigation}
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-white/10 px-4 lg:hidden">
+        {!conversationRoute && <header className="flex h-14 shrink-0 items-center gap-3 border-b border-white/10 px-4 lg:hidden">
           <button
             ref={trigger}
             aria-expanded={open}
@@ -154,10 +197,10 @@ export function ApplicationShell({
           <Link href="/" className="inline-flex min-h-11 min-w-11 items-center font-semibold">
             Katie
           </Link>
-        </header>
+        </header>}
         <main
           id="main-content"
-          className="min-h-0 min-w-0 flex-1 overflow-auto"
+          className={`min-h-0 min-w-0 flex-1 ${conversationRoute ? "overflow-hidden" : "overflow-auto"}`}
         >
           {children}
         </main>
@@ -173,7 +216,7 @@ export function ApplicationShell({
             role="dialog"
             aria-modal="true"
             aria-label="Navigation"
-            className="flex h-full w-[min(19rem,90vw)] flex-col bg-zinc-950 p-6"
+            className="workspace-drawer flex w-[min(19rem,90vw)] flex-col overflow-y-auto overscroll-contain bg-zinc-950 p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <button

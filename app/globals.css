@@ -35,7 +35,7 @@ body {
 }
 
 #__next,
-body > div:first-child {
+body > div:first-child:not(.conversation-shell) {
   min-height: 100dvh;
 }
 
@@ -43,3 +43,21 @@ body > div:first-child {
 :focus-visible { outline: 2px solid #34d399; outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
 @media (max-width: 767px) { input, textarea, select { font-size: 16px !important; } }
+
+/* Conversation chrome follows the visible viewport, including mobile keyboards. */
+body > .conversation-shell { min-height: 0; }
+.conversation-shell { top: var(--workspace-top, 0px); height: var(--workspace-height, 100dvh); }
+.conversation-settings, .workspace-drawer {
+  position: absolute;
+  top: var(--workspace-top, 0px);
+  height: var(--workspace-height, 100dvh);
+}
+.conversation-approvals > :not(:empty) { margin-top: .5rem; margin-bottom: .5rem; }
+.conversation-approvals [aria-label="Spending authorization required"] { max-height: none; overflow: visible; }
+.conversation-approvals [aria-label="Development approvals"] { margin-left: 0; margin-right: 0; }
+.chat-composer textarea { max-height: min(12rem, calc(var(--workspace-height, 100dvh) * .24)); }
+.composer-extras { max-height: min(10rem, calc(var(--workspace-height, 100dvh) * .12)); }
+/* Empty portal targets do not consume chat space; pending cards remain mounted. */
+.conversation-approval-tray:not(:has(.conversation-approvals > :not(:empty))) { display: none; }
+/* Portal the picker above the keyboard, outside the composer's filtered box. */
+.emoji-picker-popup { bottom: calc(100dvh - var(--workspace-height, 100dvh) - var(--workspace-top, 0px) + 6rem); }

@@ -241,8 +241,9 @@ export async function assertMission79BrowserPostgres(first,{
   // @sparticuz/chromium's serverless flags include --disable-web-security;
   // that alters browser Origin semantics and invalidates this CSRF acceptance
   // test. Keep required serverless flags but restore real first-party security.
+  // Match the local acceptance engine's normal Chromium process model.
   const originSafeArgs=bundledChromium.args.filter(arg=>
-   arg!=='--disable-web-security'&&arg!=='--allow-running-insecure-content');
+   arg!=='--disable-web-security'&&arg!=='--allow-running-insecure-content'&&arg!=='--single-process');
   assert.ok(!originSafeArgs.includes('--disable-web-security'));
   browser=await chromium.launch({
    executablePath:process.env.KATIE_TEST_CHROMIUM||await bundledChromium.executablePath(),
