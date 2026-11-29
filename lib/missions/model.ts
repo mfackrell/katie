@@ -12,6 +12,7 @@ import {orchestrationChoices,orchestrationFailure,type OrchestrationChoice} from
 import {boundedProvider} from '@/lib/orchestration/bounded-provider';
 import { createHash, randomUUID } from 'node:crypto';
 import { rpc } from './store';
+import {finishMissionCall} from './provider-receipt';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import { calculate,planSchema,missionDeliverableSchema,missionRevisionPatchSchema,parseJSON,type Claim } from './types';
 import {MissionAdmissionError,explainAdmissionDenial,missionExecutionDeadline,missionAttemptTimeout,fitsMissionEnvelope,missionInputLimit,missionOutputLimit,assertSpecificationStageCapacity,specificationRoutingOutputFloor,specificationRetryOutputLimit} from './request-budget';
@@ -180,7 +181,7 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
    }
   }:{
    reserve:async(model,tokens)=>{if(Date.now()>=executionDeadline-5000)throw Error('Mission execution time window exhausted before routing dispatch');await assertSpecificationStageCapacity(claim,tokens,specificationRoutingOutputFloor(claim,input));const id=randomUUID();if(!await rpc<boolean>('reserve_mission_routing_call',{p_id:claim.job.id,p_lease:claim.job.lease,p_call:id,p_model:model,p_tokens:tokens}))throw Error('Worker no longer authorized or mission allowance exhausted');return id;},
-   finish:async(id,tokens)=>{await rpc('finish_mission_call',{p_call:id,p_tokens:tokens});}
+   finish:async(id,tokens,receipt)=>{await finishMissionCall(id,tokens,claim.mission.project_id&&!continuation?receipt:undefined,executionDeadline);}
   },fixedModel:metered?{provider:'openai',modelId:'gpt-5.3-codex'}:continuationModel?{provider:'openai',modelId:'gpt-5.6-sol'}:undefined,research:effectiveTools==='research',review:claim.job.role==='review',
   // The server already knows specification writing is architecture/planning.
   // Avoid paying a second classifier to rediscover this known phase.
@@ -311,7 +312,10 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
     if(!response.id||!response.usage)throw Error('Full benchmark authoritative provider receipt missing');
     await rpc('benchmark_reconcile_provider_usage',{p_call:callId,p_provider_request:response.id,p_usage:response.usage,p_linked:true});
    }
-   else if(!providerControlled)await rpc('finish_mission_call',{p_call:callId,p_tokens:response.usage?.total_tokens??null});
+   else if(!providerControlled)await finishMissionCall(callId,response.usage?.total_tokens??null,claim.mission.project_id&&!fenced?{
+    id:response.id,usage:response.usage,provider:choice.provider.name,model:selectedModel,operation:'execution',
+    nativeUsage:response.nativeUsage,requestId:response.requestId??response._request_id??undefined,serviceTier:response.service_tier,responseStatus:response.status,
+   }:undefined,executionDeadline);
    if(draftCheckpointFailed)throw new MissionModelFailure('Provider specification response could not be checkpointed; no retry authorized',{checkpointFailed:true,partialText:response.output_text??''});
    if(response.status!=='completed')throw new MissionModelFailure('Model output incomplete: '+response.status,{responseStatus:response.status,incompleteReason:response.incomplete_details?.reason??null,outputTokenLimit:outputTokens,partialText:response.output_text??'',outputKinds:((response.output??[]) as Array<Record<string,unknown>>).flatMap(item=>Array.isArray(item.nativeAnthropic)?item.nativeAnthropic.map((block:Record<string,unknown>)=>String(block.type??'unknown')):[String(item.type??'unknown')]),provider:choice.provider.name,model:selectedModel,providerErrorCode:response.error?.code??null,providerErrorMessage:response.error?.message?.slice(0,600)??null});
    text=response.output_text?.trim()??'';

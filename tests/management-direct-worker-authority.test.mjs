@@ -85,6 +85,21 @@ test('persisted delivery chain identifies the unused developer and sequential la
  assert.equal(implementationCommissioningDirective(input(m,scoped,{grants:[]})),'');
 });
 
+test('ordinary single-goal director receives the same worker commissioning prerequisites without a department',()=>{
+ const {implementationCommissioningDirective}=modules()('@/lib/projects/organization');
+ const scope='e'.repeat(64),paths=['app/sum/'],contract={path:'/',scenarios:[{name:'Sum',steps:[{action:'expectText',selector:'#state',value:'5'}]}]};
+ const principal={...root,tools:['manage','analysis','development']};
+ const project={phase:'development',approved_hash:scope,spec:{milestones:[{contract}],finalContract:contract}};
+ const args={principal,topology:[principal],focused:[principal],grants:[{node_id:ROOT,scope_hash:scope,paths}],team:[],project,milestonePackages:[]};
+ assert.match(implementationCommissioningDirective(args),/APPOINT WORKERS/);
+ const coder=node('coder',ROOT,'worker',['analysis','development']),reviewer=node('reviewer',ROOT,'worker',['analysis']);
+ const ready={...args,topology:[principal,coder,reviewer],focused:[principal,coder,reviewer],grants:[...args.grants,{node_id:coder.id,scope_hash:scope,paths}]};
+ assert.match(implementationCommissioningDirective(ready),/PACKAGE PREREQUISITES/);
+ for(const spec of [{milestones:[{contract},{contract}],finalContract:contract},{milestones:[{contract}],finalContract:{...contract,path:'/elsewhere'}}])assert.equal(implementationCommissioningDirective({...args,project:{...project,spec}}),'');
+ const delegated={...args,topology:[principal,director],focused:[principal,director],grants:[...args.grants,{node_id:DELIVERY,scope_hash:scope,paths}]};
+ assert.match(implementationCommissioningDirective(delegated),/IMPLEMENTATION COMMISSIONING HANDOFF/,'An existing commissioned line remains authoritative');
+});
+
 
 test('signed commissioning requires the persisted appointment then grant then package; prior direct targets cannot receive scope',()=>{
  const {codingCapacityManagerStage,codingCapacityStageInstruction,assertCodingCapacityManagerStage}=modules()('@/lib/projects/organization');

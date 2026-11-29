@@ -118,6 +118,17 @@ export async function assertProjectOrganizationCompatibility(db,rival){
  }else{
   await (await import('./assert-provider-controlled-game-trial.mjs')).assertProviderControlledGameTrial(db,rival);
  }
+ if(process.env.KATIE_TEST_DIRECT_PROJECT_COMMISSIONING==='1'){
+  await db.query('reset role');
+  await db.query(readFileSync('supabase/migrations/20261128195641_direct_project_commissioning.sql','utf8'));
+  await db.query(readFileSync('supabase/migrations/20261128202503_commissioned_package_initial_approval.sql','utf8'));
+ }
  await (await import('./assert-project-native-delegation.mjs')).assertProjectNativeDelegation(db,rival);
+ if(process.env.KATIE_TEST_DIRECT_PROJECT_COMMISSIONING==='1'){
+  await db.query('reset role');
+  await db.query(readFileSync('supabase/migrations/20261128195400_bind_project_owner_approval_terms.sql','utf8'));
+  if(process.env.KATIE_TEST_DIRECT_PROJECT_COMPLETION==='1')await (await import('./assert-direct-project-completion.mjs')).assertDirectProjectCompletion(db,rival);
+  else await (await import('./assert-direct-project-commissioning.mjs')).assertDirectProjectCommissioning(db,rival);
+ }
  console.log('PROJECT_ORGANIZATION_COMBINED_SCHEMA_PASS: historical snapshots preserved; canonical native admission and settlement retained');
 }

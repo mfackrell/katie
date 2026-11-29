@@ -50,13 +50,13 @@ test('original envelope requires authenticated explicit autonomous-execution con
  assert.equal((await route.POST(request(body))).status,200);assert.equal(calls[0].name,'project_org_authorize');assert.equal(calls[0].args.p_autonomous,true);
 });
 
-test('dispatch preserves Functional Director authority and rejects executive worker supervision',()=>{
+test('dispatch permits direct Project Director workers and preserves immediate reporting authority',()=>{
  const {assertManagementCommands}=modules()('@/lib/projects/organization');
  const root={id:'root',kind:'project_director'},director={id:'director',kind:'manager'},manager={id:'manager',kind:'manager'};
- const nodes=[root,{...director,parent_id:root.id},{...manager,parent_id:director.id},{id:'worker',parent_id:manager.id},{id:'direct-worker',parent_id:director.id}];
- assertManagementCommands(root,nodes,[{action:'appoint',kind:'manager'}]);
- for(const kind of ['worker',null,'project_director'])assert.throws(()=>assertManagementCommands(root,nodes,[{action:'appoint',kind,reuseAgentId:'existing'}]),/only Functional Directors/);
- assert.throws(()=>assertManagementCommands(root,nodes,[{action:'assign',nodeId:'worker'}]),/cannot assign execution/);
+ const nodes=[root,{...director,parent_id:root.id},{...manager,parent_id:director.id},{id:'worker',parent_id:manager.id},{id:'direct-worker',parent_id:director.id},{id:'root-worker',parent_id:root.id}];
+ assertManagementCommands(root,nodes,[{action:'appoint',kind:'manager'},{action:'appoint',kind:'worker',managementLevel:'worker'},{action:'assign',nodeId:'root-worker'}]);
+ for(const kind of [null,'project_director'])assert.throws(()=>assertManagementCommands(root,nodes,[{action:'appoint',kind,reuseAgentId:'existing'}]),/manager or worker/);
+ assert.throws(()=>assertManagementCommands(root,nodes,[{action:'assign',nodeId:'worker'}]),/immediate reporting authority/);
  assertManagementCommands(director,nodes,[{action:'appoint',kind:'worker'},{action:'appoint',kind:'manager'},{action:'assign',nodeId:'direct-worker'},{action:'submit_component'}]);
  assertManagementCommands(manager,nodes,[{action:'assign',nodeId:'worker'}]);
  for(const action of ['assign','certify','reject','grant_scope','replace_leader'])assert.throws(()=>assertManagementCommands(director,nodes,[{action,nodeId:'worker'}]),/immediate reporting authority/);
@@ -65,14 +65,15 @@ test('dispatch preserves Functional Director authority and rejects executive wor
  assert.throws(()=>assertManagementCommands(root,nodes,[{action:'reorganize',nodeId:'worker',underId:'director'}]),/immediate reporting authority/);
 });
 
-test('coding packages require immediate Functional Director authority at dispatch',()=>{
+test('coding packages require immediate management authority at dispatch',()=>{
  const {assertManagementCommands}=modules()('@/lib/projects/organization');
  const root={id:'root',kind:'project_director'},manager={id:'manager',kind:'manager'};
  const nodes=[root,{...manager,parent_id:root.id},{id:'coder',parent_id:manager.id},{id:'writer',parent_id:manager.id},{id:'reviewer',parent_id:manager.id}];
  const command={action:'commission_package',workerId:'coder',writerId:'writer',reviewerId:'reviewer'};
  assertManagementCommands(manager,nodes,[command]);
- assert.throws(()=>assertManagementCommands(root,nodes,[command]),/cannot assign execution/);
- for(const action of ['evaluate_package','repair_package'])assert.throws(()=>assertManagementCommands(root,nodes,[{action}]),/cannot assign execution/);
+ assert.throws(()=>assertManagementCommands(root,nodes,[command]),/immediate reporting/);
+ assertManagementCommands(root,nodes.map(n=>n.parent_id===manager.id?{...n,parent_id:root.id}:n),[command]);
+ for(const action of ['evaluate_package','repair_package'])assertManagementCommands(root,nodes,[{action,packageId:'owned-package'}]);
  assert.throws(()=>assertManagementCommands(manager,nodes,[{...command,workerId:'foreign'}]),/immediate reporting/);
 });
 
@@ -100,7 +101,10 @@ test('explicit management levels restrict appointments without granting technica
  assertManagementCommands(supervisor,[],[{action:'appoint',kind:'worker',managementLevel:'worker'}]);
  assert.throws(()=>assertManagementCommands(supervisor,[],[{action:'appoint',kind:'manager',managementLevel:'manager'}]),/workers only/);
  assert.throws(()=>assertManagementCommands(manager,[],[{action:'appoint',kind:'manager',managementLevel:'functional_director'}]),/Managers commission/);
- assert.throws(()=>assertManagementCommands({id:'p',kind:'project_director'},[],[{action:'authorize_assignment',assignmentId:'worker-job'}]),/cannot assign/);
+ const root={id:'p',kind:'project_director'};
+ assertManagementCommands(root,[],[{action:'authorize_assignment',assignmentId:'worker-job'}]);
+ assert.throws(()=>assertManagementCommands(root,[],[{action:'appoint',kind:'manager',managementLevel:'supervisor'}]),/direct workers or Functional Directors/);
+ assert.throws(()=>assertManagementCommands(root,[],[{action:'appoint',kind:'worker',managementLevel:'worker'}],true),/Recovery permits/);
 });
 
 test('authenticated trial start and stop use the project controller without a financial approval',async()=>{
@@ -409,7 +413,7 @@ test('saved Mission79 director_appointment evidence reproduces rejection without
  ]),'New justified Functional Directors remain lawful');
  assert.throws(()=>assertManagementCommands(root,nodes,[
   {action:'appoint',kind:'worker',managementLevel:'functional_director'}
- ]),/cannot assign execution/);
+ ]),/direct workers or Functional Directors/);
  assert.doesNotThrow(()=>assertManagementCommands(game,nodes,[
   {action:'appoint',kind:'manager',managementLevel:'manager'}
  ]),'Subordinate management remains permitted under a Functional Director');

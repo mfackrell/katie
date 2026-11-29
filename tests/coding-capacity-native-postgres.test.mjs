@@ -29,6 +29,9 @@ test('native PostgreSQL16: exhausted original project, one bounded owner authori
  assert.match(result.stdout,/SINGLE_PACKAGE_ACTUAL_FINAL_ASSESSMENT_NATIVE_PASS/);
  console.log('SINGLE_PACKAGE_CONSUMED_LIFECYCLE_NATIVE_PASS');
  console.log('SINGLE_PACKAGE_ACTUAL_FINAL_ASSESSMENT_NATIVE_PASS');
+ for(const marker of ['DIRECT_PACKAGE_ACTUAL_FINAL_CLOSURE_NATIVE_PASS','DIRECT_PACKAGE_REVISED_FINAL_CLOSURE_NATIVE_PASS']){
+  assert.ok(result.stdout.includes(marker),marker+' must run on every native qualification');console.log(marker);
+ }
  assert.match(result.stdout,/ORIGINAL_84_BOUNDED_NATIVE_PASS/);
  assert.match(result.stdout,/MISSION_CONTEXT90_NATIVE_PASS/);
  assert.match(result.stdout,/MISSION95_ONE_FOLLOWUP_NATIVE_PASS/);

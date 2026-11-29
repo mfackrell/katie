@@ -7,6 +7,7 @@ import {chooseProvider} from '@/lib/router/master-router';
 import {filterProvidersBySharedHealth,recordSharedProviderFailure} from '@/lib/router/provider-health';
 import {boundedProvider} from './bounded-provider';
 import {classifyGenerationFailure} from '@/lib/router/provider-error';
+import type {MissionProviderReceipt} from '@/lib/missions/provider-receipt';
 
 export type ProviderAvailabilityFailure={kind:'cooldown'|'billing_quota'|'credentials'|'discovery_unavailable'|'unsupported_model';provider:string;reason?:string;retryAfter?:string};
 export class ProviderAvailabilityError extends Error {
@@ -14,7 +15,7 @@ export class ProviderAvailabilityError extends Error {
 }
 export type OrchestrationChoice={provider:LlmProvider;modelId:string;reasoning:string};
 /** Shared by EO management and ALL mission-backed child orchestrators. No saved model pins. */
-type Accounting={reserve:(model:string,tokens:number)=>Promise<string>;finish:(id:string,tokens:number|null,receipt?:{id?:string;usage?:unknown})=>Promise<void>};
+type Accounting={reserve:(model:string,tokens:number)=>Promise<string>;finish:(id:string,tokens:number|null,receipt?:MissionProviderReceipt)=>Promise<void>};
 export async function orchestrationChoices(input:{objective:string;instruction:string;requestId:string;research?:boolean;review?:boolean;planning?:boolean;management?:boolean;synthesis?:boolean;accounting?:Accounting;fixedModel?:{provider:string;modelId:string}}):Promise<OrchestrationChoice[]>{
  const registry=input.management?await getSupabaseAdminClient().from('model_registry').select('provider_name,model_id,is_active,reasoning_tier,capability_status,pricing_status,routing_eligibility,capability_verified_at,pricing_verified_at'):null;
  if(registry?.error)throw Error('Executive model verification unavailable');
@@ -62,7 +63,9 @@ export async function orchestrationChoices(input:{objective:string;instruction:s
    try{
     const result=await client.responses.create(request,{timeout:30_000});
     if(input.fixedModel&&(result as {service_tier?:string}).service_tier!=='default')throw Error('Full routing service tier uncertain; reservation retained');
-    if(reservation)await input.accounting!.finish(reservation,result.usage?.total_tokens??null,{id:result.id,usage:result.usage});
+    if(reservation)await input.accounting!.finish(reservation,result.usage?.total_tokens??null,{id:result.id,usage:result.usage,
+     provider:provider.name,model:params.modelId,operation:'routing',nativeUsage:result.nativeUsage,
+     requestId:result.requestId??result._request_id??undefined,serviceTier:result.service_tier,responseStatus:result.status});
     if(result.status!=='completed'||!result.output_text?.trim())throw Error('Routing decision incomplete');
     return{text:result.output_text,model:params.modelId,provider:provider.name};
    }catch(error){if(reservation)await input.accounting!.finish(reservation,rejectedBeforeInference(error)?0:null);throw error;}
