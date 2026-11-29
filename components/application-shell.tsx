@@ -57,6 +57,14 @@ export function ApplicationShell({
   }, [path]);
   useEffect(() => {
     if (!open) return;
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const closeOnDesktop = () => { if (desktop.matches) setOpen(false); };
+    closeOnDesktop();
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
     const content = document.getElementById("main-content");
     if (content) content.inert = true;
