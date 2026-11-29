@@ -154,16 +154,12 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
     await page.getByRole('region',{name:'Conversation messages'}).evaluate(el=>{el.scrollTop=0;});await evidence(page,`conversation-top-${viewport.width}`);
     const work=page.getByRole('region',{name:'Work in this conversation'});assert.ok(!(await work.innerText()).includes(rawDetail));await work.locator('summary').filter({hasText:'Work details'}).click();await work.locator('summary').filter({hasText:'Technical details'}).click();assert.match(await work.innerText(),/provider_retry_pending_wire_fallback/);await work.locator('summary').filter({hasText:'Work details'}).click();
     await settings(page);assert.deepEqual(f.writes,[],'Opening settings cannot approve or send anything');
-<<<<<<< HEAD
     if(viewport.width<1024){
      await page.getByRole('button',{name:'Open navigation',exact:true}).click();const nav=page.getByRole('dialog',{name:'Navigation'});await nav.waitFor();assert.equal(await nav.evaluate(el=>el.contains(document.activeElement)),true);
      await page.setViewportSize({width:1024,height:viewport.height});await nav.waitFor({state:'detached'});await page.waitForFunction(()=>!document.getElementById('main-content').inert);
      const input=page.getByRole('form',{name:'Message composer'}).locator('textarea');await input.focus();assert.equal(await input.evaluate(el=>document.activeElement===el),true,'desktop resize must release the hidden modal and keep the composer usable');
      await page.setViewportSize(viewport);assert.equal(await nav.count(),0);await page.getByRole('button',{name:'Open navigation',exact:true}).click();await nav.waitFor();await page.keyboard.press('Escape');await nav.waitFor({state:'detached'});
     }
-=======
-    if(viewport.width<1024){await page.getByRole('button',{name:'Open navigation',exact:true}).click();const nav=page.getByRole('dialog',{name:'Navigation'});await nav.waitFor();assert.equal(await nav.evaluate(el=>el.contains(document.activeElement)),true);await page.keyboard.press('Escape');await nav.waitFor({state:'hidden'});}
->>>>>>> origin/fix/mobile-conversation-operational
     const textarea=page.getByRole('form',{name:'Message composer'}).locator('textarea'),draftText=`Saved mobile draft at ${viewport.width}px`;
     await textarea.fill(draftText);await page.waitForFunction(expected=>document.querySelector('textarea').value===expected,draftText);await page.waitForResponse(r=>new URL(r.url()).pathname==='/api/ui-state'&&r.request().method()==='PATCH');
     assert.equal(f.state.value.draft,draftText);await page.reload({waitUntil:'domcontentloaded'});await textarea.waitFor();await page.waitForFunction(expected=>document.querySelector('textarea').value===expected,draftText);
