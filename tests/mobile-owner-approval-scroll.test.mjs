@@ -6,10 +6,11 @@ const panel = readFileSync("components/chat-panel.tsx", "utf8");
 const sectionStart = panel.indexOf('aria-label="Project approvals and recovery"');
 const sectionEnd = panel.indexOf("</section>", sectionStart);
 
-test("mobile approvals are inside their own height-bounded, touch-scrollable region", () => {
+test("mobile approvals share a collapsed, height-bounded, touch-scrollable tray", () => {
   assert.ok(sectionStart >= 0 && sectionEnd > sectionStart, "approval region exists");
-  const block = panel.slice(sectionStart, sectionEnd);
-  for (const css of ["min-h-0", "max-h-[45dvh]", "sm:max-h-[55dvh]", "overflow-y-auto", "touch-pan-y", 'WebkitOverflowScrolling: "touch"']) {
+  const block = panel.slice(panel.lastIndexOf("<details",sectionStart), sectionEnd);
+  assert.match(block, /<summary[\s\S]*Needs you[\s\S]*Review approvals/);
+  for (const css of ["min-h-0", "max-h-[28%]", "overflow-y-auto", "touch-pan-y", 'WebkitOverflowScrolling: "touch"']) {
     assert.ok(block.includes(css), "missing mobile approval scroll contract: " + css);
   }
   for (const component of [

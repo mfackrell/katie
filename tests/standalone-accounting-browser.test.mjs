@@ -32,7 +32,7 @@ test('standalone browser: explicit settings, scopes, exact approval resume, redu
     await mkdir(join(project, 'app/conversations/[id]'), { recursive: true });
     await symlink(join(root, 'node_modules'), join(project, 'node_modules'), 'dir');
     await writeFile(join(project, 'package.json'), JSON.stringify({ private: true }));
-    await writeFile(join(project, 'next.config.mjs'), `export default {experimental:{externalDir:true},webpack(config){config.resolve.alias={...config.resolve.alias,'@/lib/tools/browser-owner-session$':${JSON.stringify(join(project, 'owner-session.ts'))},'@':${JSON.stringify(root)}};return config;}};`);
+    await writeFile(join(project, 'next.config.mjs'), `export default {devIndicators:{buildActivity:false,appIsrStatus:false},experimental:{externalDir:true},webpack(config){config.resolve.alias={...config.resolve.alias,'@/lib/tools/browser-owner-session$':${JSON.stringify(join(project, 'owner-session.ts'))},'@':${JSON.stringify(root)}};return config;}};`);
     await writeFile(join(project, 'postcss.config.mjs'), 'export default {plugins:{tailwindcss:{}}};');
     await writeFile(join(project, 'tailwind.config.mjs'), `export default {darkMode:['class'],content:[${JSON.stringify(root + '/components/**/*.{ts,tsx}')},${JSON.stringify(root + '/lib/**/*.{ts,tsx}')}],theme:{extend:{}},plugins:[]};`);
     await writeFile(join(project, 'tsconfig.json'), JSON.stringify({ compilerOptions: { target: 'ES2022', lib: ['dom', 'dom.iterable', 'esnext'], strict: true, skipLibCheck: true, noEmit: true, esModuleInterop: true, module: 'esnext', moduleResolution: 'bundler', jsx: 'preserve', resolveJsonModule: true, baseUrl: '.', paths: { '@/lib/tools/browser-owner-session': ['./owner-session.ts'], '@/*': [root + '/*'] } }, include: ['**/*.ts', '**/*.tsx'] }));
@@ -136,7 +136,8 @@ test('standalone browser: explicit settings, scopes, exact approval resume, redu
         if (resumeMode === 'completed') { const qwenPoll=running.some(attempt=>attempt.requestId===requestId && attempt.pollableRunpod); if (qwenPoll) {running=[]; infrastructureTotal='20000';} savedMessages = [{ id: 'saved-answer', role: 'assistant', content: 'The saved approved answer is visible.', createdAt: '2026-10-28T10:00:00Z', provider: 'openai', model: 'gpt-4o' }]; const stages=qwenPoll?['Analyzing image with Qwen…','Qwen image analysis queued…','Qwen image analysis complete','Using saved Qwen observation']:[]; return route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: [...stages.map(imageObservation=>({type:'metadata',imageObservation})),{ type: 'content', messageId: savedMessages[0].id, text: savedMessages[0].content }].map(chunk=>JSON.stringify(chunk)).join('\n') + '\n' }); }
         return route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: JSON.stringify({ type: 'accounting_pause', code: 'standalone_approval_required', message: 'Supporting work paused: per_request_threshold' }) + '\n' });
       }
-      if (url.pathname === '/api/actors') return reply({ actors: [{ id: actorId, name: 'Fixture standalone', purpose: 'Browser verification', actorKind: 'standard' }] });
+      if (url.pathname === '/api/missions/pending') return reply({ approvals: [] });
+      if (url.pathname === '/api/actors') return reply({ actors: [{ id: actorId, name: 'Fixture standalone', purpose: 'Browser verification', actorKind: 'standard', reviewMode: 'adaptive' }] });
       if (url.pathname === '/api/chats') return reply({ chats: [{ id: chatId, actorId, title: 'Synthetic saved conversation', createdAt: '2026-10-28T00:00:00Z', updatedAt: '2026-10-28T00:00:00Z' }] });
       if (url.pathname === '/api/admin/repos') return reply({ repos: [] });
       if (url.pathname === '/api/ui-state') return reply({ state: { key: body?.key ?? url.searchParams.get('key'), version: 1, value: body?.value ?? {} } });
@@ -151,22 +152,31 @@ test('standalone browser: explicit settings, scopes, exact approval resume, redu
     });
     await page.goto(`${origin}/conversations/${chatId}`, { waitUntil: 'domcontentloaded', timeout: 65000 });
     const usage = page.getByRole('region', { name: 'Standalone daily usage' });
-    const rail = page.getByRole('complementary', { name: 'Katie status rail' });
-    await rail.waitFor();
-    // On mobile the status rail intentionally starts collapsed after navigation.
-    // Reopen it explicitly before testing the usage and approval controls.
+    const rail = page.getByRole('dialog', { name: 'Conversation settings', exact: true });
+    const openSettings = async () => {
+      if (!await rail.isVisible()) await page.getByRole('button', { name: 'Conversation settings', exact: true }).click();
+      await rail.waitFor();
+      const costs = rail.locator('summary').filter({ hasText: /^Usage & costs$/ });
+      if (!await costs.evaluate(element => element.parentElement.open)) await costs.click();
+      await usage.waitFor();
+    };
+    const closeSettings = async () => {
+      await rail.getByRole('button', { name: 'Close conversation settings', exact: true }).click();
+      await rail.waitFor({ state: 'hidden' });
+    };
+    assert.equal(await rail.isVisible(), false, 'Settings start closed on desktop as well as mobile');
+    await openSettings();
     const reloadWithOpenMobileRail = async () => {
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.getByRole('button', { name: 'Status / Usage', exact: true }).click();
-      await rail.waitFor();
+      await openSettings();
     };
     const assertDesktopLayout = async () => {
       const railBox = await rail.boundingBox();
-      const chatBox = await page.locator('main').last().boundingBox();
-      const composerBox = await page.locator('main textarea').last().boundingBox();
-      const up = await page.getByRole('button', { name: 'Scroll to top' }).boundingBox();
-      const down = await page.getByRole('button', { name: 'Scroll to bottom' }).boundingBox();
-      assert.ok(railBox && railBox.width >= 300 && railBox.width <= 390, 'rail must be 320-380px approximately');
+      const chatBox = await page.locator('[aria-label="Conversation messages"]').boundingBox();
+      const composerBox = await page.locator('form[aria-label="Message composer"] textarea').boundingBox();
+      const up = await page.locator('button[aria-label="Scroll to top"]').boundingBox();
+      const down = await page.locator('button[aria-label="Scroll to bottom"]').boundingBox();
+      assert.ok(railBox && railBox.width >= 300 && railBox.width <= 460 && railBox.y >= 0 && railBox.y + railBox.height <= 1100, 'settings drawer stays inside the viewport');
       assert.ok(chatBox && chatBox.width > railBox.width && chatBox.height > 600, 'chat must retain dominant viewport');
       assert.ok(composerBox && composerBox.y >= 0 && composerBox.y + composerBox.height <= 1100, 'composer remains onscreen');
       assert.ok(up && down && up.y >= 0 && down.y + down.height <= 1100, 'chat navigation is visible');
@@ -175,12 +185,10 @@ test('standalone browser: explicit settings, scopes, exact approval resume, redu
     };
     await assertDesktopLayout();
     await page.screenshot({ path: join(screenshots, 'status-rail-open-desktop.png'), fullPage: false });
-    await rail.getByRole('button', { name: 'Hide', exact: true }).click();
-    await rail.waitFor({ state: 'detached' });
+    await closeSettings();
     assert.ok((await page.locator('main').last().boundingBox()).width > 900, 'collapsed rail expands chat');
     await page.screenshot({ path: join(screenshots, 'status-rail-collapsed-desktop.png'), fullPage: false });
-    await page.getByRole('button', { name: 'Status / Usage', exact: true }).click();
-    await rail.waitFor();
+    await openSettings();
     await assertDesktopLayout();
 
 
@@ -203,9 +211,14 @@ test('standalone browser: explicit settings, scopes, exact approval resume, redu
     // The same rail usage snapshot must make approval actionable in the chat,
     // without mounting a second usage reader or a second polling flight.
     const inlineApproval = page.getByRole('region', { name: 'Spending authorization required' });
+    assert.equal(await inlineApproval.count(), 0, 'Modal settings excludes background approval controls from accessibility navigation');
+    await closeSettings();
+    await page.locator('summary').filter({ hasText: 'Review approvals' }).click();
     await inlineApproval.getByRole('button', { name: 'Approve selected model once' }).first().waitFor();
     assert.match(await inlineApproval.innerText(), /Estimated reservation:.*\$0\.3/);
     await page.screenshot({ path: join(screenshots, 'status-rail-multiple-approvals-desktop.png'), fullPage: false });
+    await page.locator('summary').filter({ hasText: 'Review approvals' }).click();
+    await openSettings();
     await assertDesktopLayout();
     await usage.getByText('Models, activity & earlier exposure').click();
     await usage.getByText('Earlier unresolved exposure', { exact: false }).waitFor();
@@ -365,6 +378,7 @@ test('standalone browser: explicit settings, scopes, exact approval resume, redu
     await usage.getByText('Models, activity & earlier exposure').click();
     await usage.getByText('RunPod estimated infrastructure cost $0.02 · actual cost unconfirmed',{exact:true}).first().waitFor();
     assert.equal(resumes.length,6,'checking saved Qwen work resumes once; no new approval decision');
+    await rail.locator('summary').filter({hasText:'Activity details'}).click();
     const imageStages=rail.getByRole('list',{name:'Image analysis stages',exact:true});
     await imageStages.getByText('Qwen image analysis complete',{exact:true}).waitFor();
     assert.match(await imageStages.innerText(),/Using saved Qwen observation/);
@@ -455,12 +469,14 @@ test('standalone browser: explicit settings, scopes, exact approval resume, redu
       },chatId);
     }
     const composer=page.locator('main textarea').last();
+    await closeSettings();
     await composer.fill('Katie, that is an awesome start but i know you can do way better');
     const sent=page.waitForRequest(request=>new URL(request.url()).pathname==='/api/chat');
     await composer.press('Enter');
     const followup=(await sent).postDataJSON();
     assert.equal(followup.images?.length??0,0);assert.equal(followup.fileReferences?.length??0,0);
     await page.waitForTimeout(500);
+    await openSettings();
     // A slow refresh spans an interval plus focus/update storms. Transport stays single-flight.
     const beforeSlow=usageRequests;maxUsageInFlight=0;holdUsage=true;
     const slowStarted=page.waitForRequest(request=>new URL(request.url()).pathname==='/api/standalone-accounting/usage');
@@ -497,6 +513,7 @@ test('standalone browser: explicit settings, scopes, exact approval resume, redu
     // No additional provider inference and no new user-message POST.
     lateRoutingMode=true;lateRoutingStatusChecks=0;
     const beforeLate=resumes.length;
+    await closeSettings();
     await composer.fill('A saved routing receipt must recover without resending my message');
     await composer.press('Enter');
     await page.getByText('Recovered late routing reply',{exact:true}).waitFor({timeout:30000});

@@ -6,8 +6,9 @@ import { createPortal } from "react-dom";
 import { StructuredResponseView } from "@/components/structured-response-view";
 import { chatFailureContent } from "@/lib/chat/request-failure";
 import { recoverLateRoutingResponse } from "@/lib/chat/late-routing-recovery";
-import EmojiPicker, { Theme } from "emoji-picker-react";
+import EmojiPicker, { EmojiStyle, Theme } from "emoji-picker-react";
 import { AssistantMarkdown } from "@/components/assistant-markdown";
+import { ProjectUpdateMessage } from "@/components/project-update";
 import { ChatComposerInput } from "@/components/chat-composer-input";
 import { DeleteConfirmationDialog } from "@/components/delete-confirmation-dialog";
 import { SAVED_DOCUMENT_EXPORT_PROMPT } from "@/lib/documents/intent";
@@ -23,6 +24,7 @@ import {
   useCallback,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { cleanPendingAttachments,readPendingAttachments,savePendingAttachments } from "@/lib/ui/pending-attachments";
 import { composerImage, prepareComposerImages, assertImageUploadReferences, type ComposerImage } from "@/lib/ui/composer-images";
@@ -87,6 +89,10 @@ interface ChatPanelProps {
   activeRepoId: string;
   repoInjectionEnabled: boolean;
   statusRailOpen?: boolean;
+  onOpenSettings?: (section?: "activity") => void;
+  workspaceNavigation?: boolean;
+  conversationWork?: ReactNode;
+  conversationActions?: ReactNode;
   spendingApprovalHostedExternally?: boolean;
   spendingApprovalEnabled?: boolean;
 }
@@ -924,6 +930,10 @@ export function ChatPanel({
   activeRepoId,
   repoInjectionEnabled,
   statusRailOpen = false,
+  onOpenSettings,
+  workspaceNavigation = false,
+  conversationWork,
+  conversationActions,
   spendingApprovalHostedExternally = false,
   spendingApprovalEnabled = false,
 }: ChatPanelProps) {
@@ -1106,6 +1116,16 @@ export function ChatPanel({
     window.dispatchEvent(new CustomEvent("katie:reaction-reply-queued", {detail:{chatId}}));
   }, [chatId]);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  useEffect(() => { if (statusRailOpen) setEmojiPickerOpen(false); }, [statusRailOpen]);
+  useEffect(() => {
+    const close = () => setEmojiPickerOpen(false);
+    window.addEventListener("katie:open-navigation", close);
+    window.addEventListener("katie:open-model-controls", close);
+    return () => {
+      window.removeEventListener("katie:open-navigation", close);
+      window.removeEventListener("katie:open-model-controls", close);
+    };
+  }, []);
   const [showModelControls, setShowModelControls] = useState(true);
   const [selectionExplainer, setSelectionExplainer] = useState<SelectionExplainer | null>(null);
   const [isRoutingSelectionInFlight, setIsRoutingSelectionInFlight] = useState(false);
@@ -1121,6 +1141,7 @@ export function ChatPanel({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const emojiPickerRef = useRef<HTMLDivElement>(null);
+  const emojiPopoverRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const recoveryPollingRef = useRef(false);
   const buildVersionRef = useRef<string | null>(null);
@@ -2962,17 +2983,23 @@ export function ChatPanel({
         return;
       }
 
-      if (emojiPickerRef.current?.contains(target)) {
+      if (emojiPickerRef.current?.contains(target) || emojiPopoverRef.current?.contains(target)) {
         return;
       }
 
       setEmojiPickerOpen(false);
     }
 
-    document.addEventListener("mousedown", handlePointerDown);
-
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setEmojiPickerOpen(false);
+      emojiPickerRef.current?.querySelector("button")?.focus();
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", escape);
     return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", escape);
     };
   }, [emojiPickerOpen]);
 
@@ -3184,37 +3211,104 @@ export function ChatPanel({
   }
 
   return (
-    <main className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-gradient-to-b from-white/[0.02] via-transparent to-black/10">
-      <header className="shrink-0 border-b border-white/10 pb-2 pl-4 pr-3 pt-[calc(env(safe-area-inset-top)+0.55rem)] sm:px-6 sm:py-3">
-        <div className="flex flex-col gap-2.5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div className="hidden h-8 w-8 flex-none items-center justify-center rounded-xl border border-white/10 bg-gradient-to-br from-sky-400/15 via-white/10 to-emerald-400/10 shadow-[0_8px_24px_rgba(0,0,0,0.24)] sm:flex">
-                <span className="text-sm">✦</span>
-              </div>
-              <div className="min-w-0">
-                <p className="hidden text-[10px] font-semibold uppercase tracking-[0.24em] text-zinc-500 sm:block">
-                  With {activeActorName || "Katie"}
-                </p>
-                <div className="sm:hidden">
-                  <h2 className="truncate text-[15px] font-semibold tracking-tight text-white">
-                    {activeChatTitle || "New conversation"}
-                  </h2>
-                  <p className="truncate text-[11px] text-zinc-500">
-                    With {activeActorName || "Katie"}
-                  </p>
-                </div>
-                <h2 className="hidden truncate text-xl font-semibold tracking-tight text-white sm:block">
-                  {activeChatTitle || "New conversation"}
-                </h2>
-              </div>
-            </div>
+    <div className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-gradient-to-b from-white/[0.02] via-transparent to-black/10">
+      <header aria-label="Conversation header" className="conversation-header flex shrink-0 items-center gap-2 border-b border-white/[0.07] px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:px-6 sm:py-3">
+        {workspaceNavigation && <button type="button" aria-label="Open navigation" aria-haspopup="dialog" aria-controls="mobile-navigation"
+          onClick={() => window.dispatchEvent(new Event("katie:open-navigation"))}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-zinc-400 hover:bg-white/5 hover:text-white lg:hidden">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M4 7h16M4 12h12M4 17h16" /></svg>
+        </button>}
+        <div className="min-w-0 flex-1 px-1">
+          <h2 className="truncate text-[15px] font-semibold tracking-tight text-zinc-100 sm:text-lg" title={activeChatTitle}>{activeChatTitle || "New conversation"}</h2>
+          <p className="truncate text-xs text-zinc-500">With {activeActorName || "Katie"}</p>
+        </div>
+        {conversationActions}
+        <button type="button" aria-label="Conversation settings" aria-haspopup="dialog" aria-expanded={statusRailOpen} aria-controls="katie-status-rail"
+          onClick={() => onOpenSettings ? onOpenSettings() : window.dispatchEvent(new CustomEvent("katie:open-model-controls", {detail:{chatId}}))}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.025] text-zinc-300 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-emerald-400">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="#121316"/><circle cx="15" cy="17" r="2.5" fill="#121316"/></svg>
+        </button>
+      </header>
+      {conversationWork}
 
-            <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+      {modelControlsMount ? createPortal(
+        <section id="model-controls" aria-label="Model selection and display settings" className="space-y-3 rounded-xl border border-white/10 bg-white/[0.025] p-3 text-xs text-zinc-300">
+          <div className="flex flex-wrap items-center gap-3">
+              {!managedAgentId && (
+                <button type="button"
+                  aria-label="Calibrate memory"
+                  aria-controls="chat-memory-calibration"
+                  aria-expanded={showMemoryCalibration}
+                  onClick={() => setShowMemoryCalibration(open => !open)}
+                  className="inline-flex min-h-11 items-center rounded-xl border border-white/15 bg-white/[0.05] px-3 text-[11px] font-medium text-zinc-200 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-emerald-500">
+                  Memory {showMemoryCalibration ? "▴" : "▾"}
+                </button>
+              )}
+              <ReviewModeControl
+                key={actorId}
+                actorId={actorId}
+                actorName={activeActorName}
+                managed={Boolean(managedAgentId)}
+              />
+          </div>
+      {showMemoryCalibration && !managedAgentId && (
+        <section id="chat-memory-calibration" aria-label="Long-term memory calibration"
+          className="min-w-0 rounded-xl border border-white/10 bg-zinc-950/95 p-3">
+          <div className="mx-auto max-w-4xl">
+            <MemoryCalibration key={actorId+":"+chatId} actorId={actorId} actorName={activeActorName} chatId={chatId} inChat />
+          </div>
+        </section>
+      )}
+
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-zinc-100">Model selection</h3>
+            <button type="button" aria-expanded={showModelControls} aria-controls="model-selection-fields"
+              onClick={() => setShowModelControls(value => !value)}
+              className="min-h-9 rounded-lg px-2 text-xs text-zinc-300 underline focus-visible:ring-2 focus-visible:ring-emerald-500">{showModelControls ? "Collapse" : "Expand"}</button>
+          </div>
+          {showModelControls ? <div id="model-selection-fields" className="space-y-3">
+            <fieldset className="space-y-1">
+              <legend className="mb-1 font-semibold">Routing</legend>
+              <label className="flex min-h-9 items-center gap-2"><input type="radio" name={`routing-choice-${chatId}`} checked={!manualMode}
+                onChange={() => {setManualMode(false);setSelectedOverride(null);}} />Choose automatically</label>
+              <label className="flex min-h-9 items-center gap-2"><input type="radio" name={`routing-choice-${chatId}`} checked={manualMode}
+                onChange={() => setManualMode(true)} />Select a model manually</label>
+            </fieldset>
+            {!manualMode ? <RoutingPreferenceControls preferences={routingPreferences} /> : <div className="space-y-3">
+              <label className="block space-y-1">
+                <span className="block text-zinc-400">Provider</span>
+                <select aria-label="Model provider" value={manualProvider}
+                  onChange={event => {setManualProvider(event.target.value as ProviderName);setSelectedOverride(null);}}
+                  className="min-h-10 w-full min-w-0 rounded-lg border border-white/10 bg-zinc-950 px-2 text-sm text-zinc-100">
+                  {providerNames.map(name => <option key={name} value={name}>{name === "openai" ? "OpenAI" : name === "anthropic" ? "Anthropic" : name === "google" ? "Google" : "Grok"}</option>)}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="block text-zinc-400">Model</span>
+                <select aria-label={`Answering model for ${manualProvider}`}
+                  value={selectedOverride?.providerName === manualProvider ? selectedOverride.modelId : ""}
+                  onChange={event => setSelectedOverride(event.target.value ? {providerName: manualProvider,modelId:event.target.value} : null)}
+                  className="min-h-10 w-full min-w-0 rounded-lg border border-white/10 bg-zinc-950 px-2 text-sm text-zinc-100">
+                  <option value="">Select a model</option>
+                  {(availableModels[manualProvider] ?? []).map(modelId => <option key={modelId} value={modelId}>{modelId}</option>)}
+                </select>
+              </label>
+              <p className="text-[11px] leading-4 text-zinc-500">{selectedOverride ? "Manual selection takes priority for the next response." : "Select a model to activate the override; Katie routes automatically until then."}</p>
+            </div>}
+            <details className="rounded-lg border border-white/10 p-2.5">
+              <summary className="cursor-pointer font-semibold">Display options</summary>
+              <div className="mt-2 space-y-2">
+                <label className="flex min-h-9 items-center gap-2"><input type="checkbox" checked={!modelExplainerHidden}
+                  onChange={event => handleModelExplainerVisibility(!event.target.checked)} aria-label="Show model selection explainer" />Model explainer</label>
+                <label className="flex min-h-9 items-center gap-2"><input type="checkbox" checked={showLiveReasoningExplainer}
+                  onChange={event => handleLiveReasoningVisibility(event.target.checked)} aria-label="Show live processing activity" />Live activity</label>
+              </div>
+            </details>
+          </div> : null}
               {showExplainer ? (
                 <div
                   ref={explainerContainerRef}
-                  className="relative hidden sm:block"
+                  className="relative min-w-0"
                   onMouseEnter={() => {
                     if (typeof window !== "undefined" && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
                       setExplainerOpen(true);
@@ -3255,7 +3349,7 @@ export function ChatPanel({
                       id="model-selection-explainer"
                       role="dialog"
                       aria-label="Model selection explainer details"
-                      className="absolute right-0 z-50 mt-2 w-80 rounded-2xl border border-white/10 bg-zinc-950/95 p-3 text-xs text-zinc-300 shadow-[0_18px_48px_rgba(0,0,0,0.45)] backdrop-blur"
+                      className="mt-2 w-full rounded-2xl border border-white/10 bg-zinc-950/95 p-3 text-xs text-zinc-300 shadow-[0_18px_48px_rgba(0,0,0,0.45)] backdrop-blur"
                     >
                       {isRoutingSelectionInFlight || !selectionExplainer ? (
                         <div className="space-y-2">
@@ -3351,105 +3445,26 @@ export function ChatPanel({
                   ) : null}
                 </div>
               ) : null}
-              {!managedAgentId && (
-                <button type="button"
-                  aria-label="Calibrate memory"
-                  aria-controls="chat-memory-calibration"
-                  aria-expanded={showMemoryCalibration}
-                  onClick={() => setShowMemoryCalibration(open => !open)}
-                  className="inline-flex h-9 items-center rounded-xl border border-white/15 bg-white/[0.05] px-3 text-[11px] font-medium text-zinc-200 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-emerald-500">
-                  Memory {showMemoryCalibration ? "▴" : "▾"}
-                </button>
-              )}
-              <ReviewModeControl
-                key={actorId}
-                actorId={actorId}
-                actorName={activeActorName}
-                managed={Boolean(managedAgentId)}
-              />
-              <button type="button"
-                aria-label="Open model selection settings" aria-controls="katie-status-rail"
-                onClick={() => window.dispatchEvent(new CustomEvent("katie:open-model-controls",{detail:{chatId}}))}
-                className="inline-flex h-9 max-w-[min(100%,260px)] items-center gap-1.5 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.06] px-3 text-[11px] font-medium text-emerald-100 hover:bg-emerald-500/10 focus-visible:ring-2 focus-visible:ring-emerald-500">
-                <span className="truncate">{selectedOverride
-                  ? `Manual · ${selectedOverride.providerName} / ${selectedOverride.modelId}`
-                  : `Auto · ${routingPreferences.value?.effective === "best_answer" ? "Best Answer" : "Best Value"}`}</span>
-                <span aria-hidden="true" className="text-emerald-400">⚙</span>
-              </button>
-            </div>
-          </div>
-
-        </div>
-      </header>
-
-      {showMemoryCalibration && !managedAgentId && (
-        <section id="chat-memory-calibration" aria-label="Long-term memory calibration"
-          className="min-h-0 max-h-[55vh] shrink-0 overflow-y-auto overscroll-contain border-b border-white/10 bg-zinc-950/95 px-3 py-3 sm:px-6">
-          <div className="mx-auto max-w-4xl">
-            <MemoryCalibration key={actorId+":"+chatId} actorId={actorId} actorName={activeActorName} chatId={chatId} inChat />
-          </div>
-        </section>
-      )}
-
-      {modelControlsMount ? createPortal(
-        <section id="model-controls" aria-label="Model selection and display settings" className="space-y-3 rounded-xl border border-white/10 bg-white/[0.025] p-3 text-xs text-zinc-300">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-zinc-100">Model selection</h3>
-            <button type="button" aria-expanded={showModelControls} aria-controls="model-selection-fields"
-              onClick={() => setShowModelControls(value => !value)}
-              className="min-h-9 rounded-lg px-2 text-xs text-zinc-300 underline focus-visible:ring-2 focus-visible:ring-emerald-500">{showModelControls ? "Collapse" : "Expand"}</button>
-          </div>
-          {showModelControls ? <div id="model-selection-fields" className="space-y-3">
-            <fieldset className="space-y-1">
-              <legend className="mb-1 font-semibold">Routing</legend>
-              <label className="flex min-h-9 items-center gap-2"><input type="radio" name={`routing-choice-${chatId}`} checked={!manualMode}
-                onChange={() => {setManualMode(false);setSelectedOverride(null);}} />Choose automatically</label>
-              <label className="flex min-h-9 items-center gap-2"><input type="radio" name={`routing-choice-${chatId}`} checked={manualMode}
-                onChange={() => setManualMode(true)} />Select a model manually</label>
-            </fieldset>
-            {!manualMode ? <RoutingPreferenceControls preferences={routingPreferences} /> : <div className="space-y-3">
-              <label className="block space-y-1">
-                <span className="block text-zinc-400">Provider</span>
-                <select aria-label="Model provider" value={manualProvider}
-                  onChange={event => {setManualProvider(event.target.value as ProviderName);setSelectedOverride(null);}}
-                  className="min-h-10 w-full min-w-0 rounded-lg border border-white/10 bg-zinc-950 px-2 text-sm text-zinc-100">
-                  {providerNames.map(name => <option key={name} value={name}>{name === "openai" ? "OpenAI" : name === "anthropic" ? "Anthropic" : name === "google" ? "Google" : "Grok"}</option>)}
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span className="block text-zinc-400">Model</span>
-                <select aria-label={`Answering model for ${manualProvider}`}
-                  value={selectedOverride?.providerName === manualProvider ? selectedOverride.modelId : ""}
-                  onChange={event => setSelectedOverride(event.target.value ? {providerName: manualProvider,modelId:event.target.value} : null)}
-                  className="min-h-10 w-full min-w-0 rounded-lg border border-white/10 bg-zinc-950 px-2 text-sm text-zinc-100">
-                  <option value="">Select a model</option>
-                  {(availableModels[manualProvider] ?? []).map(modelId => <option key={modelId} value={modelId}>{modelId}</option>)}
-                </select>
-              </label>
-              <p className="text-[11px] leading-4 text-zinc-500">{selectedOverride ? "Manual selection takes priority for the next response." : "Select a model to activate the override; Katie routes automatically until then."}</p>
-            </div>}
-            <details className="rounded-lg border border-white/10 p-2.5">
-              <summary className="cursor-pointer font-semibold">Display options</summary>
-              <div className="mt-2 space-y-2">
-                <label className="flex min-h-9 items-center gap-2"><input type="checkbox" checked={!modelExplainerHidden}
-                  onChange={event => handleModelExplainerVisibility(!event.target.checked)} aria-label="Show model selection explainer" />Model explainer</label>
-                <label className="flex min-h-9 items-center gap-2"><input type="checkbox" checked={showLiveReasoningExplainer}
-                  onChange={event => handleLiveReasoningVisibility(event.target.checked)} aria-label="Show live processing activity" />Live activity</label>
-              </div>
-            </details>
-          </div> : null}
         </section>,modelControlsMount
       ) : null}
 
       {attachmentSaveError&&<p role="alert" className="px-5 text-xs text-amber-200">Attachments are retained for this session; browser storage could not save them for refresh.</p>}
-      {draftReady && <p role="status" className="shrink-0 px-5 py-1 text-xs text-zinc-500">{draft.error?"Draft retained in this browser; server save unavailable.":draft.saving?"Saving draft…":input&&draft.state?.value.draft===input?"Draft saved":""}</p>}
+
+      <details name={`conversation-context-${chatId}`} className="conversation-approval-tray min-h-0 max-h-[28%] shrink-0 overflow-y-auto overscroll-contain border-b border-amber-400/20">
+        <summary className="sticky top-0 z-10 flex min-h-11 cursor-pointer list-none items-center gap-2 bg-zinc-950 px-4 text-xs text-amber-100 sm:px-6 [&::-webkit-details-marker]:hidden">
+          <span className="rounded-full bg-amber-400/15 px-2 py-1 font-medium text-amber-200">Needs you</span>
+          <span className="flex-1">Review approvals</span><span aria-hidden="true">⌄</span>
+        </summary>
       <section
         role="region"
         aria-label="Project approvals and recovery"
         tabIndex={0}
-        className="min-h-0 max-h-[45dvh] shrink overflow-y-auto overscroll-contain touch-pan-y px-3 py-2 empty:hidden sm:max-h-[55dvh] sm:px-6"
+        className="conversation-approvals min-h-0 touch-pan-y px-3 sm:px-6"
         style={{ WebkitOverflowScrolling: "touch" }}
       >
+        <div id="katie-mission-approvals" />
+      {spendingApprovalEnabled && !managedAgentId && <div id="katie-inline-spending-approval" className="shrink-0" />}
+      {spendingApprovalEnabled && !managedAgentId && !spendingApprovalHostedExternally && <StandaloneUsage inlinePendingOnly actorId={actorId} chatId={chatId} />}
         {chatId && chatId!=='e53defeb-16eb-457e-aa07-435141165ee8' && !managedAgentId ? <LifecycleOwnerApproval key={chatId} chatId={chatId} /> : null}
         {chatId && !managedAgentId ? <Task4aContinuationOwnerApproval key={'task4a:'+chatId} chatId={chatId} /> : null}
         {chatId && !managedAgentId ? <Task4aSavedSpecificationRecovery key={'task4a-spec:'+chatId} chatId={chatId} /> : null}
@@ -3489,6 +3504,7 @@ export function ChatPanel({
           />
         ) : null}
       </section>
+      </details>
 
       {statusRailOpen && statusMount ? createPortal(
         <div className="space-y-2 text-xs" aria-live="polite">
@@ -3497,27 +3513,17 @@ export function ChatPanel({
           {(loading || collaborationActivity.length > 0 || reasoningPopupVisible) && <ReasoningExplainerPanel loading={loading} state={reasoningState} statusMessage={statusMessage} processingActivity={processingActivity} collaborationActive={collaborationActive} collaborationActivity={collaborationActivity} collaborationSummary={collaborationSummary} onClose={() => { setReasoningPopupVisible(false); setReasoningPopupDismissed(true); }} />}
         </div>, statusMount
       ) : null}
-      {!statusRailOpen && showLiveReasoningExplainer && reasoningPopupVisible ? (
-        <div className="pointer-events-none absolute inset-x-[5%] bottom-24 z-40 sm:bottom-28">
-          <div className="pointer-events-auto mx-auto w-full">
-            <ReasoningExplainerPanel
-              loading={loading}
-              state={reasoningState}
-              statusMessage={statusMessage}
-              processingActivity={processingActivity}
-              collaborationActive={collaborationActive}
-              collaborationActivity={collaborationActivity}
-              collaborationSummary={collaborationSummary}
-              onClose={() => {
-                setReasoningPopupVisible(false);
-                setReasoningPopupDismissed(true);
-              }}
-            />
-          </div>
-        </div>
+      {!statusRailOpen && showLiveReasoningExplainer && loading ? (
+        <button type="button" onClick={() => onOpenSettings ? onOpenSettings("activity") : window.dispatchEvent(new CustomEvent("katie:open-model-controls",{detail:{chatId}}))}
+          className="flex min-h-9 shrink-0 items-center gap-2 px-4 text-left text-xs text-zinc-400 sm:px-6" aria-label="Open activity details">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+          <span>{/review/i.test(statusMessage) ? "Reviewing your answer…" : /upload/i.test(statusMessage) ? "Uploading your attachments…" : "Working on your request…"}</span>
+          <span aria-hidden="true" className="ml-auto">›</span>
+        </button>
       ) : null}
 
       <section
+        aria-label="Conversation messages"
         ref={messagesContainerRef}
         onScroll={event => {
           const container = event.currentTarget;
@@ -3525,7 +3531,7 @@ export function ChatPanel({
             void loadOlderHistory();
           }
         }}
-        className="relative min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3 pb-5 overscroll-contain sm:space-y-5 sm:px-6 sm:py-5 sm:pb-28"
+        className="relative min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3 pb-5 overscroll-contain sm:space-y-5 sm:px-6 sm:py-5 sm:pb-6"
       >
         {isHydratingMessages ? (
           <div className="max-w-2xl rounded-[28px] border border-white/10 bg-white/[0.035] p-6 shadow-[0_20px_60px_rgba(0,0,0,0.18)] backdrop-blur-sm">
@@ -3560,10 +3566,7 @@ export function ChatPanel({
             <div className="mb-2 flex items-center justify-between gap-2 sm:mb-3 sm:items-start">
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.24em] text-zinc-400">
-                  {message.role}
-                  {message.role === "assistant" && message.model
-                    ? ` (${message.model})`
-                    : ""}
+                  {message.role === "assistant" ? activeActorName || "Katie" : "You"}
                 </p>
                 {message.createdAt && !Number.isNaN(Date.parse(message.createdAt)) ? (
                   <time
@@ -3571,10 +3574,8 @@ export function ChatPanel({
                     title={new Date(message.createdAt).toISOString()}
                     className="text-[11px] tabular-nums text-zinc-500"
                   >
-                    {new Intl.DateTimeFormat(undefined, {
-                      dateStyle: "medium",
-                      timeStyle: "short",
-                    }).format(new Date(message.createdAt))}
+                    <span className="sm:hidden">{new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(new Date(message.createdAt))}</span>
+                    <span className="hidden sm:inline">{new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(message.createdAt))}</span>
                   </time>
                 ) : null}
               </div>
@@ -3632,15 +3633,18 @@ export function ChatPanel({
             })() : null}
             {message.content ? (
               message.role === "assistant" ? (
+                <ProjectUpdateMessage content={message.content}>
                 <div className="break-words text-zinc-100/95">
                   {!(message.presentation?.blocks.some(block => block.type === "markdown")) &&
                     <MemoizedAssistantMarkdown>{message.content}</MemoizedAssistantMarkdown>}
                   {message.presentation && <StructuredResponseView response={message.presentation} assets={message.assets} actorId={actorId} chatId={message.chatId} messageId={message.id} onDownload={url => void handleDownload(url, `katie-generated-${Date.now()}.png`)} ordered={message.presentation.blocks.some(block => block.type === "markdown")} />}
                 </div>
+                </ProjectUpdateMessage>
               ) : (
                 <p className="whitespace-pre-wrap break-words leading-7 text-zinc-100/95">{message.content}</p>
               )
             ) : null}
+            {message.role === "assistant" && message.model && <details className="mt-3 text-xs text-zinc-500"><summary className="cursor-pointer py-1">Response details</summary><p className="mt-1 break-all">Model: {message.model}</p></details>}
             {message.role === "assistant" && message.id && <MemoizedMessageReactions actorId={actorId} chatId={chatId} messageId={message.id} disabled={loading || Boolean(managedAgentId)} onReaction={onMessageReaction} />}
             {message.attachments?.length ? (
               <ul aria-label="Referenced files" className="mt-3 flex flex-wrap gap-2 text-xs text-zinc-300">
@@ -3759,8 +3763,7 @@ export function ChatPanel({
         <div ref={messagesEndRef} />
       </section>
 
-      {spendingApprovalEnabled && !managedAgentId && <div id="katie-inline-spending-approval" className="shrink-0" />}
-      {spendingApprovalEnabled && !managedAgentId && !spendingApprovalHostedExternally && <StandaloneUsage inlinePendingOnly actorId={actorId} chatId={chatId} />}
+
       {accountingResumeFailure && <p role="alert" className="mx-3 mb-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-100 sm:mx-6">{accountingResumeFailure}</p>}
       {failoverNotice && (
         <p role="status" className="mx-3 mb-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 sm:mx-6">
@@ -3770,10 +3773,12 @@ export function ChatPanel({
       {managedAgentId && <p className="border-t border-white/10 px-4 py-3 text-sm text-zinc-300">This is a managed agent workspace. <a href={`/agents?chat=${encodeURIComponent(chatId)}`} className="underline">Open Agents management to continue the saved task.</a></p>}
       {!managedAgentId && <SelfToolsOwnerSession chatId={chatId}
         recoverySignInRequired={Boolean(directorRecovery?.chatId===chatId && directorRecovery.offer.managementRetest?.stage==='retest')} />}
-      <form hidden={Boolean(managedAgentId)} onSubmit={onSubmit} className="shrink-0 border-t border-white/10 bg-zinc-950/92 px-2 py-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] backdrop-blur-xl sm:bg-transparent sm:px-6 sm:py-4 sm:backdrop-blur-none">
+      <form aria-label="Message composer" hidden={Boolean(managedAgentId)} onSubmit={onSubmit} className="chat-composer relative z-10 shrink-0 border-t border-white/10 bg-zinc-950/92 px-2 py-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] backdrop-blur-xl sm:bg-transparent sm:px-6 sm:py-4 sm:backdrop-blur-none">
+        {draftReady && (draft.error || draft.saving) && <p role="status" className="mb-1 px-2 text-xs text-zinc-500">{draft.error ? "Draft kept in this browser; server save unavailable." : "Saving draft…"}</p>}
         <p className="sr-only" role="status" aria-live="polite">
           {statusMessage}
         </p>
+        <div className="composer-extras max-h-[min(24vh,10rem)] overflow-y-auto overscroll-contain">
         {replyTo && <div className="mb-2 flex items-start justify-between gap-2 rounded-xl border border-sky-400/20 bg-sky-400/5 px-3 py-2 text-xs text-zinc-300">
           <div className="min-w-0"><span className="font-semibold text-sky-200">Replying to {replyTo.role === "assistant" ? activeActorName : "your message"}{replyTo.imageIndex !== undefined ? ` — image ${replyTo.imageIndex + 1}` : ""}</span><p className="mt-1 line-clamp-2 break-words">{replyTo.content.slice(0,260)}</p></div>
           <button type="button" aria-label="Cancel reply" onClick={()=>setReplyTo(null)} className="shrink-0 rounded px-2 py-1 hover:bg-white/10">✕</button>
@@ -3786,11 +3791,11 @@ export function ChatPanel({
 
         {attachmentError && <p role="alert" className="mb-3 text-sm text-amber-200">{attachmentError}</p>}
         {selectedImages.length > 0 ? (
-          <div className="mb-4 flex flex-wrap gap-3">
+          <div className="mb-2 flex gap-2 overflow-x-auto pb-1">
             {selectedImages.map((image, index) => (
               <div
                 key={`${image.preview.slice(0, 32)}-${index}`}
-                className="relative h-24 w-24 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04]"
+                className="relative h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04]"
               >
                 <Image
                   src={image.preview}
@@ -3839,6 +3844,7 @@ export function ChatPanel({
           </ul>
         ) : null}
 
+        </div>
         <ChatComposerInput
           key={chatId}
           externalValue={input}
@@ -3875,7 +3881,7 @@ export function ChatPanel({
               className="inline-flex h-11 w-11 flex-none items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] p-0 text-sm text-zinc-300 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:w-auto sm:rounded-2xl sm:px-3.5 sm:py-3"
               aria-label="Attach files"
             >
-              📷
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9" /></svg>
             </button>
           </>}
           emojiControl={<>
@@ -3889,18 +3895,20 @@ export function ChatPanel({
                 >
                   😊
                 </button>
-                {emojiPickerOpen ? (
-                  <div className="absolute bottom-12 right-0 z-20 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 shadow-[0_24px_60px_rgba(0,0,0,0.35)]">
+                {emojiPickerOpen ? createPortal(
+                  <div ref={emojiPopoverRef} role="dialog" aria-label="Emoji picker" className="emoji-picker-popup fixed left-1/2 z-40 max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 shadow-[0_24px_60px_rgba(0,0,0,0.35)] sm:left-auto sm:right-6 sm:translate-x-0">
                     <EmojiPicker
                       onEmojiClick={handleEmojiSelect}
                       theme={Theme.DARK}
+                      emojiStyle={EmojiStyle.NATIVE}
+                      previewConfig={{ showPreview: false }}
                       autoFocusSearch={false}
                       lazyLoadEmojis
                       skinTonesDisabled
                       width={320}
-                      height={400}
+                      height="min(400px, calc(var(--workspace-height, 100dvh) * .65))"
                     />
-                  </div>
+                  </div>, document.body
                 ) : null}
               </div>
           </>}
@@ -3917,6 +3925,6 @@ export function ChatPanel({
           onConfirm={() => void handleDeleteMessage(deleteCandidate)}
         />
       )}
-    </main>
+    </div>
   );
 }
