@@ -12,7 +12,7 @@ export async function assertLifecycleAuthorization(db,rival,{project,mission,tas
  await db.query("update agent_missions set status='blocked' where id=$1",[mission]);
  await db.query("update work_projects set status='blocked',lease=null,lease_until=null where id=$1",[project]);
  // This isolated accounting fixture predates durable Git evidence; bind its synthetic frozen contract explicitly.
- await db.query("update project_runs set binding=binding||jsonb_build_object('taskId',$2::text,'projectId',$3::text,'baselineSha',(select baseline_sha from benchmark_three_arm_trials where id=$4),'contractHash',repeat('b',64),'contract',jsonb_build_object('path','/pilot','scenarios',jsonb_build_array())) where mission_id=$1",[mission,task,project,trial]);
+ if(process.env.KATIE_TEST_LIFECYCLE_HOST!=='1')await db.query("update project_runs set binding=binding||jsonb_build_object('taskId',$2::text,'projectId',$3::text,'baselineSha',(select baseline_sha from benchmark_three_arm_trials where id=$4),'contractHash',repeat('b',64),'contract',jsonb_build_object('path','/pilot','scenarios',jsonb_build_array())) where mission_id=$1",[mission,task,project,trial]);
  await db.query('set role service_role');
  const snapshot=async()=> (await db.query('select benchmark_lifecycle_snapshot($1) s',[task])).rows[0].s;
  const hostFixture=process.env.KATIE_TEST_LIFECYCLE_HOST==='1'?await (await import('./qualify-lifecycle-continuation.mjs')).createLifecycleCheckpoint(db,{project,mission,task,trial,account,grant}):null;

@@ -10,10 +10,11 @@ import {join,resolve,dirname} from 'node:path';
 import {execFileSync,spawn} from 'node:child_process';
 import {encodeNativeHandoff,readNativeHandoff} from '../../scripts/benchmark/native-dispatch-contract.mjs';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
-import {projectMarker,contractHash} from '../../scripts/project-context.mjs';
+import {projectMarker} from '../../scripts/project-context.mjs';
 import {createNativeWipCheckpointer} from '../../scripts/benchmark/native-wip-checkpoint.mjs';
 import {loadRecoveryDiagnostics,validateRecoveryRecords} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {nativeVisualProviderFixture} from './native-visual-provider-fixture.mjs';
+import {nativeBenchmarkContext} from './native-benchmark-fixture.mjs';
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'}).trim();
 const write=(base,path,content)=>{mkdirSync(dirname(join(base,path)),{recursive:true});writeFileSync(join(base,path),content);};
 const quote=v=>"'"+v.replaceAll("'","'\"'\"'")+"'";
@@ -30,10 +31,14 @@ export async function createLifecycleCheckpoint(db,ids,{initial=false}={}){
  const ordinary=ids.authorityKind==='ordinary-developer';
  const trial=ordinary?null:await one('benchmark_three_arm_trials','id',ids.trial),project=await one('work_projects','id',ids.project),baseline=ordinary?project.baseline_sha:trial.baseline_sha;
  git(root,'init','--bare','-q',remote);git(root,'clone','--no-hardlinks','--no-checkout',repo,workspace);git(workspace,'fetch',repo,baseline);git(workspace,'checkout','--detach',baseline);git(workspace,'remote','set-url','origin',remote);git(workspace,'push','origin','HEAD:refs/heads/baseline');
- const contract={path:'/pilot',scenarios:[{name:'recovered state',steps:[{action:'expectText',selector:'#state',value:'Recovered'}]}]};
- const context=ordinary?Object.fromEntries(Object.entries((await one('project_runs','mission_id',ids.mission)).binding).filter(([key])=>key!=='scopeHash')):{version:1,projectId:ids.project,baselineSha:baseline,baseSha:baseline,allowedPaths:['app/pilot/'],contractHash:contractHash(contract),contract};
- if(!ordinary)await db.query('update project_runs set binding=$2 where mission_id=$1',[ids.mission,{...context,scopeHash:project.approved_hash}]);
- if(!ordinary)await db.query('update benchmark_development_dispatches set contract_hash=$2 where task_id=$1',[ids.task,context.contractHash]);
+ const savedBinding=(await one('project_runs','mission_id',ids.mission)).binding;
+ const context=Object.fromEntries(Object.entries(savedBinding).filter(([key])=>key!=='scopeHash'));
+ if(!ordinary){
+  assert.deepEqual(context,nativeBenchmarkContext(ids.project,baseline));
+  assert.equal(savedBinding.scopeHash,project.approved_hash);
+  assert.equal((await one('benchmark_development_dispatches','task_id',ids.task)).contract_hash,context.contractHash);
+ }
+ const pageFile=context.allowedPaths[0]+'page.tsx';
  if(initial){
   if(ordinary)return {root,remote,repo,context,baseline,one,trial};
   const task=await one('agent_tasks','id',ids.task),run=task.external.receipt.run_id,release='b'.repeat(40);
@@ -42,8 +47,8 @@ export async function createLifecycleCheckpoint(db,ids,{initial=false}={}){
   write(root,'artifacts.json',JSON.stringify({total_count:1,artifacts:[{id:1,name:'native-execution-diagnostics',expired:false,size_in_bytes:readFileSync(join(root,'artifact.zip')).length,workflow_run:{id:run,head_sha:release}}]}));
   return {root,remote,repo,context,baseline,one,trial};
  }
- write(workspace,'app/pilot/page.tsx','export default function Page(){return <div id="state">Broken</div>}\n');git(workspace,'add','app/pilot');git(workspace,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Synthetic completed implementation');const completed=git(workspace,'rev-parse','HEAD');
- write(workspace,'app/pilot/page.tsx','export default function Page(){return <div id="state">Interrupted repair</div>}\n');
+ write(workspace,pageFile,'export default function Page(){return <div id="state">Broken</div>}\n');git(workspace,'add',pageFile);git(workspace,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Synthetic completed implementation');const completed=git(workspace,'rev-parse','HEAD');
+ write(workspace,pageFile,'export default function Page(){return <div id="state">Interrupted repair</div>}\n');
  const historical=(await db.query('select * from benchmark_budget_calls where account_id=$1 and legacy_mission_call_id in(select id from mission_calls where lease=$2) order by created_at desc,id desc limit 1',[ids.account,ids.grant.id])).rows[0];
  const approval=ordinary?await one('benchmark_native_spending_approvals','id',ids.grant.developer_approval_id):(await db.query('select * from benchmark_native_spending_approvals where continuation_id=$1',[ids.grant.continuation_id])).rows[0];
  const request=join(root,'request.md');writeFileSync(request,projectMarker(context));
@@ -65,6 +70,7 @@ export async function createLifecycleCheckpoint(db,ids,{initial=false}={}){
 }
 export async function qualifyLifecycleContinuation(db,ids,fixture,amendment,options={}){
  const {root,remote,repo,context,baseline,one,trial}=fixture;const ordinary=ids.authorityKind==='ordinary-developer';
+ const pageFile=context.allowedPaths[0]+'page.tsx';
  const runtime=join(root,'runtime-'+(options.runId??132)),workspace=join(root,'runner-'+(options.runId??132)),bin=join(root,'bin');mkdirSync(runtime,{recursive:true});mkdirSync(bin,{recursive:true});
  cpSync(join(repo,'scripts'),join(runtime,'project-tools'),{recursive:true});cpSync(join(repo,'scripts/benchmark'),join(runtime,'native-host'),{recursive:true});
  git(root,'clone','-q','--branch','baseline',remote,workspace);mkdirSync(join(workspace,'node_modules'));execFileSync('cp',['-al',join(repo,'node_modules')+'/.',join(workspace,'node_modules')]);
@@ -83,7 +89,7 @@ export async function qualifyLifecycleContinuation(db,ids,fixture,amendment,opti
     // SDK emits a second request for tool completion, so the exact proposal must
     // include measured two-call phases rather than a one-call minimum.
     const n=phases.filter(p=>p===phase).length+1;phases.push(phase);assert.ok(n<=2,'Duplicate paid work');
-    const cmd=phase==='repair'?'node -e '+quote(`const f=require('node:fs'),a=require('node:assert/strict');a.match(f.readFileSync('app/pilot/page.tsx','utf8'),/Interrupted repair/);f.writeFileSync('app/pilot/page.tsx','export default function Page(){return <div id="state">Recovered</div>}\\n');`):'node -e '+quote(`require('node:assert/strict').match(require('node:fs').readFileSync('app/pilot/page.tsx','utf8'),/Recovered/);`);
+    const cmd=phase==='repair'?'node -e '+quote(`const f=require('node:fs'),a=require('node:assert/strict');a.match(f.readFileSync(${JSON.stringify(pageFile)},'utf8'),/Interrupted repair/);f.writeFileSync(${JSON.stringify(pageFile)},'export default function Page(){return <div id="state">Recovered</div>}\\n');`):'node -e '+quote(`require('node:assert/strict').match(require('node:fs').readFileSync(${JSON.stringify(pageFile)},'utf8'),/Recovered/);`);
     const item=n===1?{id:'fc_'+phases.length,type:'function_call',namespace:'functions',name:'exec_command',call_id:'call_'+phases.length,status:'completed',arguments:JSON.stringify({cmd,workdir:'/work'})}:{id:'msg_'+phases.length,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:phase==='final-review'?'PASS Independently inspected recovered source.':'DONE',annotations:[],logprobs:[]}]};
     const response={id:'synthetic-lifecycle-'+phases.length,object:'response',model:body.model,created_at:1,status:'completed',service_tier:'default',output:[item],usage:{input_tokens:3,output_tokens:2,total_tokens:5}};
     const stream=[['response.created',{type:'response.created',response:{...response,status:'in_progress',output:[]}}],['response.output_item.added',{type:'response.output_item.added',output_index:0,item}],['response.output_item.done',{type:'response.output_item.done',output_index:0,item}],['response.completed',{type:'response.completed',response}]].map(([e,d])=>'event: '+e+'\ndata: '+JSON.stringify(d)+'\n\n').join('')+'data: [DONE]\n\n';res.setHeader('content-type','text/event-stream');res.end(nativeVisualProviderFixture(stream,body,{runtime,workspace,context}));return;
@@ -119,7 +125,7 @@ export async function qualifyLifecycleContinuation(db,ids,fixture,amendment,opti
    baseline,scopeHash:fixture.record.approvedScopeHash,contract:context.contract,checkpoint:fixture.record,
    amendmentApprovalId:amendment.approval_id,phases,historicalCalls:history.length,historicalAccountingBefore:digest(history),historicalAccountingAfter:digest(retained),
    callsAfter:mission.calls+mission.routing_calls,protectedCompletionCalls:4,
-   sourceSha256:createHash('sha256').update(readFileSync(join(workspace,'app/pilot/page.tsx'))).digest('hex'),
+   sourceSha256:createHash('sha256').update(readFileSync(join(workspace,pageFile))).digest('hex'),
    completed,browser,limitations:['Synthetic provider and GitHub transports; actual PostgreSQL, pinned SDK and isolated host.','Host engineering completion is not final project assessment or Task 2C acceptance.']},null,2));
   console.log('LIFECYCLE_SAME_TASK_HOST_PASS: synthetic owner consent, original repair restored, implementation/review not repeated, four approved synthetic native requests, historical receipts unchanged, four completion calls protected, real isolated verification and Chromium passed');
  }finally{
