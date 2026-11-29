@@ -9,6 +9,7 @@ import {spawn,execFileSync} from 'node:child_process';
 import {createNativeHttpBridge} from './native-http-bridge.mjs';
 import {assertProjectScope} from '../project-scope.mjs';
 import {sharedNativeContainerArgs} from './shared-native-container.mjs';
+import {VISUAL_PROFILES,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview} from '../project-visual-check.mjs';
 import {assertTrustedBoundary,protectedNativeMounts} from './native-trust-boundary.mjs';
 const reviewMarker='KATIE_REVIEW_PROBE_'+randomUUID().replaceAll('-','');
 const sdkRoot=realpathSync(resolve('node_modules'));
@@ -45,6 +46,20 @@ const expectedTokens=capacityRenewal?192913:172823;
 const phaseLimits={implementation:capacityRenewal?4:3,review:2,repair:3,'final-review':2};
 const firstCounts={implementation:7139,review:7221,repair:7150,'final-review':7208};
 let currentInput=0,used=0,held=0,nativeCalls=0,dollars=capacityRenewal?5657365:5486348;
+// Real SDK image transport qualification: real JPEG bytes and production
+// profile/comparison dimensions, synthetic pixels/responses, no paid inference.
+const visualProbe=process.env.KATIE_NATIVE_PROBE_VISUAL==='1',visualEvidence=new Map(),acceptedVisual=new Map();
+if(visualProbe){
+ assert.equal(realistic,false);assert.equal(sourceWrite,false);assert.equal(expectedLogprobsDenial,false);
+ const {default:sharp}=await import('sharp');
+ const captures=await Promise.all(VISUAL_PROFILES.map(async p=>({...p,passed:true,issues:[],controlsInspected:1,image:await sharp({create:{width:p.width,height:p.height,channels:3,background:p.colorScheme==='dark'?'#151515':'#ffffff'}}).composite([{input:Buffer.from(`<svg width="${p.width}" height="${p.height}"><rect x="24" y="80" width="208" height="208" fill="#477899"/><text x="24" y="40" fill="${p.colorScheme==='dark'?'white':'black'}" font-size="20">${p.id} synthetic transport</text></svg>`)}]).jpeg({quality:75}).toBuffer()})));
+ const identity={projectId:'12345678-1234-4234-8234-123456789abc',headSha:baseline,contractHash:'b'.repeat(64)},plain=join(root,'visual-review'),prior=join(root,'visual-prior'),comparison=join(root,'visual-final-review');
+ saveVisualEvidence(plain,visualManifest(identity,captures),captures);saveVisualEvidence(comparison,visualManifest(identity,captures),captures);saveVisualEvidence(prior,visualManifest({...identity,headSha:baseline==='a'.repeat(40)?'c'.repeat(40):'a'.repeat(40)},captures),captures);
+ visualEvidence.set('review',{directory:plain,...readVisualEvidence(plain,identity)});visualEvidence.set('final-review',{directory:comparison,...await createVisualComparison(comparison,prior)});
+ for(const evidence of visualEvidence.values())for(const image of evidence.images){const m=await sharp(image.path).metadata();assert.ok(m.width<=2048&&m.height<=2048&&Math.ceil(m.width/32)*Math.ceil(m.height/32)<=2500);}
+}
+const imageProvenance=image=>Boolean(visualProbe&&visualEvidence.get(phase)?.images.some(allowed=>image.mimeType==='image/jpeg'&&allowed.sha256===image.sha256&&allowed.bytes===image.bytes));
+imageProvenance.accepted=images=>{assert.ok(visualProbe);const hashes=acceptedVisual.get(phase)??new Set();for(const image of images){assert.equal(imageProvenance(image),true);hashes.add(image.sha256);}acceptedVisual.set(phase,hashes);};
 const token='synthetic-bridge-token-not-a-provider-credential';
 const completionCountRequests=[];
 const calls=[],receipts=[],summaries=[],phaseRequests=new Map(),firstRequests=new Map();let phase='',forwarded=0,countedRequests=0;
@@ -89,7 +104,15 @@ const upstream=async request=>{
   assert.deepEqual(commentary.content,[{type:'output_text',text:'I will inspect the approved request and repository.',annotations:[],logprobs:[]}]);
  }
 
- const text=phase==='review'?'CHANGES_REQUESTED: synthetic defect':phase==='final-review'?'PASS synthetic repair verified':'DONE';
+ let text=phase==='review'?'CHANGES_REQUESTED: synthetic defect':phase==='final-review'?'PASS synthetic repair verified':'DONE';
+ if(visualProbe){
+  const images=request.input?.filter(item=>item.role==='user').flatMap(item=>item.content??[]).filter(item=>item.type==='input_image')??[];
+  assert.equal(images.length,reviewing?6:0,'All six local images must arrive in the actual SDK request, and only during independent review');
+  if(reviewing){const evidence=visualEvidence.get(phase);for(const [i,image]of images.entries()){assert.match(image.image_url,/^data:image\/jpeg;base64,/);const bytes=Buffer.from(image.image_url.split(',')[1],'base64');assert.equal(createHash('sha256').update(bytes).digest('hex'),evidence.images[i].sha256);assert.equal(bytes.length,evidence.images[i].bytes);}
+   const decision={headSha:baseline,profiles:VISUAL_PROFILES.map(p=>({id:p.id,passed:true,findings:'Synthetic transport fixture; no live visual judgment claimed.',comparison:phase==='final-review'?{regression:false,findings:'Synthetic comparison transport fixture.'}:null}))};
+   text+='\nVISUAL_REVIEW='+JSON.stringify(decision);
+  }
+ }
  const item=count<(realistic?phaseLimits[phase]:2)?{id:'fc_'+forwarded,type:'function_call',name:'exec_command',...(expectedLogprobsDenial?{}:{namespace:'functions'}),call_id:callId,
   arguments:JSON.stringify({cmd:(reviewing?reviewCommand:sourceWrite?"mkdir -p app/project-pilots/take-eleven tests/game-development && printf 'export const qualification = 1;\\n' > "+probePath+" && printf '// synthetic qualification only\\n' > "+testProbePath+(phase==='repair'?" && printf forbidden > "+outsideProbePath:'')+" && printf ACTUAL_NATIVE_TOOL_OK":'printf ACTUAL_NATIVE_TOOL_OK')+(sourceWrite&&phase==='repair'?'; false':'')+(realistic&&count===1?' ; cat /trusted/AGENT_REQUEST.md':''),workdir:'/work',...(realistic?{max_output_tokens:20000}:{})}),status:'completed'}:
   {id:'msg_'+forwarded,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[],logprobs:[]}]};
@@ -103,7 +126,7 @@ const upstream=async request=>{
 // Synthetic count result exercises the actual SDK count-before-reserve path;
 // the separate fixed-provider count job qualifies real model counting support.
 upstream.countInputTokens=async body=>{countedRequests++;if(realistic)completionCountRequests.push({phase,body});assert.ok(Object.isFrozen(body));if(!firstRequests.has(phase))firstRequests.set(phase,body);currentInput=realistic?Math.ceil(((phaseRequests.get(phase)??0)===0?firstCounts[phase]:12795)*1.25):7000;return {inputTokens:currentInput,requestHash:createHash('sha256').update(JSON.stringify(body)).digest('hex')};};
-const server=createNativeHttpBridge({db,grantToken:'synthetic-'+('z'.repeat(60)),trialId:'synthetic-trial',executionEpoch:1,providerNamespace:'openai',upperTokens:120000,upstream,recordReceipt:async r=>{receipts.push(r);if(realistic){used+=r.actualTokens;held=0;dollars+=capacityRenewal?Math.ceil(r.usage.input_tokens*1.75+r.usage.output_tokens*14):r.actualTokens*14;}},clientToken:token,fullMission:true,requireInputCount:true});
+const server=createNativeHttpBridge({db,grantToken:'synthetic-'+('z'.repeat(60)),trialId:'synthetic-trial',executionEpoch:1,providerNamespace:'openai',upperTokens:120000,upstream,recordReceipt:async r=>{receipts.push(r);if(realistic){used+=r.actualTokens;held=0;dollars+=capacityRenewal?Math.ceil(r.usage.input_tokens*1.75+r.usage.output_tokens*14):r.actualTokens*14;}},clientToken:token,fullMission:true,requireInputCount:true,...(visualProbe?{imageProvenance}:{})});
 // Observe structural metadata only. Never log prompts, auth headers or secrets.
 server.on('request',req=>{let raw='';req.on('data',chunk=>{if(raw.length<2000000)raw+=chunk;});req.on('end',()=>{
  try{const b=JSON.parse(raw);const nontextPaths=[];
@@ -132,8 +155,8 @@ try{
    extraMounts:[...protectedNativeMounts(assertTrustedBoundary(work)),
     '--ro-bind',sdkRoot,'/work/node_modules','--dir','/trusted',
     ...['native-development-child.mjs','native-execution-evidence.mjs','shared-native-phase.mjs','shared-native-policy.mjs'].flatMap(f=>['--ro-bind',resolve('scripts/benchmark',f),'/trusted/'+f]),
-    '--ro-bind',join(root,'AGENT_REQUEST.md'),'/trusted/AGENT_REQUEST.md','--ro-bind',join(root,'review-findings.txt'),'/trusted/review-findings.txt'],
-   extraEnv:['--setenv','KATIE_NATIVE_MODEL','gpt-5.3-codex','--setenv','KATIE_NATIVE_BRIDGE_TOKEN',token,'--setenv','KATIE_NATIVE_BASELINE_SHA',baseline]});
+    '--ro-bind',join(root,'AGENT_REQUEST.md'),'/trusted/AGENT_REQUEST.md','--ro-bind',join(root,'review-findings.txt'),'/trusted/review-findings.txt',...(visualProbe&&reviewing?['--ro-bind',visualEvidence.get(phase).directory,'/trusted/visual']:[])],
+   extraEnv:['--setenv','KATIE_NATIVE_MODEL','gpt-5.3-codex','--setenv','KATIE_NATIVE_BRIDGE_TOKEN',token,'--setenv','KATIE_NATIVE_BASELINE_SHA',baseline,...(visualProbe&&reviewing?['--setenv','KATIE_NATIVE_VISUAL_REVIEW','1']:[])]});
   const child=spawn('bwrap',args,{env:{PATH:process.env.PATH||''},stdio:['ignore','pipe','pipe']});
   let output='',errors='';child.stdout.on('data',x=>output+=x);child.stderr.on('data',x=>errors+=x);
   const timer=setTimeout(()=>child.kill('SIGKILL'),60000);
@@ -149,7 +172,7 @@ try{
   }
   assert.equal(code,0,phase+': '+errors+'\n'+output);
   for(const path of [work,join(work,'.git'),sdkRoot])assert.equal(existsSync(join(path,reviewMarker)),false,'Reviewer cannot mutate protected mount '+path);
-  if(reviewing){const marker=output.split('\n').find(x=>x.startsWith('NATIVE_REVIEW_RESULT='));assert.ok(marker);assert.equal(JSON.parse(marker.slice('NATIVE_REVIEW_RESULT='.length)).verdict,phase==='review'?'changes_requested':'pass');}
+  if(reviewing){const marker=output.split('\n').find(x=>x.startsWith('NATIVE_REVIEW_RESULT='));assert.ok(marker);const decision=JSON.parse(marker.slice('NATIVE_REVIEW_RESULT='.length));assert.equal(decision.verdict,phase==='review'?'changes_requested':'pass');if(visualProbe){assert.equal(acceptedVisual.get(phase)?.size,6,'Only settled actual SDK responses can acknowledge reviewable pixels');assert.equal(bindVisualReview(visualEvidence.get(phase),decision,acceptedVisual.get(phase)).passed,phase==='final-review');console.log('ACTUAL_NATIVE_VISUAL_IMAGE_TRANSPORT_PASS='+phase);}}
   else assert.match(output,/NATIVE_DEVELOPMENT_RETURNED_FOR_INDEPENDENT_VERIFICATION/);
   if(sourceWrite){
    const events=output.split('\n').filter(x=>x.startsWith('NATIVE_EXECUTION_EVENT=')).map(x=>JSON.parse(x.slice('NATIVE_EXECUTION_EVENT='.length)));

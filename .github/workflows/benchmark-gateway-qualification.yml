@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'scripts/project-ci.mjs'
+      - 'scripts/project-visual-check.mjs'
+      - 'scripts/project-browser-engine.mjs'
+      - 'tests/native-visual-review.test.mjs'
+      - 'tests/native-visual-admission.test.mjs'
       - 'scripts/project-postgres-fixture.mjs'
       - 'tests/project-postgres-fixture.test.mjs'
       - 'tests/standalone-uncertain-continuation-postgres.test.mjs'
@@ -123,6 +127,11 @@ jobs:
           node scripts/benchmark/native-development-child-contained-probe.mjs
       - name: Actual Full child and production model exercise all paid admission checks without billing
         env:
+          KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS: enabled
+        run: node scripts/benchmark/native-development-child-contained-probe.mjs
+      - name: Qualify all six actual SDK screenshot inputs and repair comparisons without inference
+        env:
+          KATIE_NATIVE_PROBE_VISUAL: '1'
           KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS: enabled
         run: node scripts/benchmark/native-development-child-contained-probe.mjs
       - name: Qualify actual child against immutable production benchmark baseline without billing
