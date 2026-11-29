@@ -167,7 +167,7 @@ jobs:
 
 
   native-verifier-environment:
-    name: Native verifier PostgreSQL and saved Task 4A acceptance
+    name: Native verifier PostgreSQL and historical visual rejection
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -205,7 +205,7 @@ jobs:
         env:
           KATIE_VERIFY_NATIVE_ENV: '1'
         run: node --test tests/project-verifier-environment.test.mjs tests/native-wip-checkpoint.test.mjs
-      - name: Verify unchanged saved application with trusted candidate verifier
+      - name: Qualify rejection of the unchanged historical mobile target defect
         run: |
           set -euo pipefail
           git fetch origin 1d51f2fa7f95fec1cb8c777c0525402e05f34f8e
@@ -224,7 +224,9 @@ jobs:
           tail -100 "$RUNNER_TEMP/task4a-verification.log"
           test "$(git rev-parse 'HEAD^{tree}')" = 26869fb977fd29b4f96652b9de3d47e0f0e0ffeb
           test -z "$(git status --porcelain)"
-          exit "$result"
+          # The saved app is deliberately NOT accepted: its 24px mobile target
+          # fails the current44px requirement. Any other failure remains red.
+          node "$GITHUB_WORKSPACE/tests/helpers/qualify-task4a-visual-rejection.mjs" --request "$RUNNER_TEMP/task4a-request.md" --report "$RUNNER_TEMP/task4a-acceptance.json" --log "$RUNNER_TEMP/task4a-verification.log" --exit "$result"
       - name: Preserve nonbillable verification evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -233,6 +235,9 @@ jobs:
           path: |
             ${{ runner.temp }}/task4a-verification.log
             ${{ runner.temp }}/task4a-acceptance.json
+            ${{ runner.temp }}/task4a-visual-rejection.json
+            ${{ runner.temp }}/project-visual-*/*.jpg
+            ${{ runner.temp }}/project-visual-*/manifest.json
             ${{ runner.temp }}/project-test-diagnostics-*/standalone-rail/*.png
           if-no-files-found: warn
           retention-days: 30

@@ -71,7 +71,8 @@ test('trusted host creates capability only after authenticated restoration; exis
  const block=host.slice(restore,host.indexOf('let capacityRecovery=recovery;',restore));
  for(const fails of [false,true]){
   const calls=[];const context={approval:{developer_authority:{task4aFinalSuccessor:true}},denied:reason=>{throw Error(reason);},recoveryPlan:{record,restore(){calls.push('restore');if(fails)throw Error('source authentication failed');return restored();}},createTask4aVerificationFirstCapability(r,w){calls.push('capability');return createTask4aVerificationFirstCapability(r,w);}};
-  if(fails)assert.throws(()=>vm.runInNewContext(block,context),/authentication failed/);else vm.runInNewContext(block,context);
+  const execute=()=>vm.runInNewContext('(async()=>{'+block+'})()',context);
+  if(fails)await assert.rejects(execute(),/authentication failed/);else await execute();
   assert.deepEqual(calls,fails?['restore']:['restore','capability']);
  }
  assert.match(host,/capacityCompletedStages=new Set\(recovery\?\.phase==='repair'\?\['implementation','initial_review'\]:verificationFirstCapability\?\['implementation'\]:\[\]\)/);

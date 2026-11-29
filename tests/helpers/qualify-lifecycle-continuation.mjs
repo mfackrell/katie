@@ -15,6 +15,7 @@ import {createNativeWipCheckpointer} from '../../scripts/benchmark/native-wip-ch
 import {loadRecoveryDiagnostics,validateRecoveryRecords} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {nativeVisualProviderFixture} from './native-visual-provider-fixture.mjs';
 import {nativeBenchmarkContext} from './native-benchmark-fixture.mjs';
+import {readRecoveryArtifact,installRecoveryGithubFixture} from './native-recovery-artifacts.mjs';
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'}).trim();
 const write=(base,path,content)=>{mkdirSync(dirname(join(base,path)),{recursive:true});writeFileSync(join(base,path),content);};
 const quote=v=>"'"+v.replaceAll("'","'\"'\"'")+"'";
@@ -62,7 +63,7 @@ export async function createLifecycleCheckpoint(db,ids,{initial=false}={}){
  const diagnostics={capacityObservations:observations,taskId:ids.task,runId:'131',completed:false,wipCheckpoint:record,snapshots:[{label:'final',head:completed}]};
  write(root,'artifact.zip',archive(diagnostics));const artifact={id:1,name:'native-execution-diagnostics',expired:false,size_in_bytes:readFileSync(join(root,'artifact.zip')).length,workflow_run:{id:131,head_sha:release}};
  write(root,'workflow.json',JSON.stringify(workflow));write(root,'artifacts.json',JSON.stringify({total_count:1,artifacts:[artifact]}));
- const task=await one('agent_tasks','id',ids.task),github=async(path,binary)=>binary?readFileSync(join(root,'artifact.zip')):path.includes('/artifacts?')?{total_count:1,artifacts:[artifact]}:workflow;
+ const task=await one('agent_tasks','id',ids.task),github=async(path,binary)=>readRecoveryArtifact(root,path,binary);
  assert.deepEqual((await loadRecoveryDiagnostics({task,repository:'mfackrell/katie',github})).record,record);
  await validateRecoveryRecords({record,task,context,project,trialId:ordinary?null:ids.trial,authorityKind:ordinary?'ordinary-developer':undefined,accountId:ids.account,readOne:one});
  rmSync(workspace,{recursive:true,force:true});
@@ -74,7 +75,7 @@ export async function qualifyLifecycleContinuation(db,ids,fixture,amendment,opti
  const runtime=join(root,'runtime-'+(options.runId??132)),workspace=join(root,'runner-'+(options.runId??132)),bin=join(root,'bin');mkdirSync(runtime,{recursive:true});mkdirSync(bin,{recursive:true});
  cpSync(join(repo,'scripts'),join(runtime,'project-tools'),{recursive:true});cpSync(join(repo,'scripts/benchmark'),join(runtime,'native-host'),{recursive:true});
  git(root,'clone','-q','--branch','baseline',remote,workspace);mkdirSync(join(workspace,'node_modules'));execFileSync('cp',['-al',join(repo,'node_modules')+'/.',join(workspace,'node_modules')]);
- write(bin,'gh',`#!/usr/bin/env node\nconst fs=require('node:fs'),p=require('node:path');if(process.argv[2]==='auth')process.exit(0);const path=process.argv[3],root=${JSON.stringify(root)};process.stdout.write(fs.readFileSync(p.join(root,path.endsWith('/zip')?'artifact.zip':path.includes('/artifacts?')?'artifacts.json':'workflow.json')));`);execFileSync('chmod',['700',join(bin,'gh')]);
+ installRecoveryGithubFixture(bin,root);
  const allowedTables=new Set(['benchmark_native_spending_approvals','benchmark_three_arm_trials','work_projects','benchmark_budget_accounts','benchmark_production_qualifications','agent_tasks','benchmark_development_dispatches','model_registry','benchmark_development_renewals','benchmark_development_resource_amendments','mission_assignments','project_runs','agent_missions','benchmark_execution_grants','benchmark_budget_calls','mission_calls']);
  const allowedRpcs=new Set(['benchmark_lifecycle_snapshot','developer_issue_execution_grant','developer_gateway_execution_live','developer_native_reserve','benchmark_continuation_live','benchmark_active_full_continuation','benchmark_full_task_provenance','benchmark_issue_development_amendment_grant','benchmark_gateway_execution_live','benchmark_full_native_reserve','benchmark_reconcile_provider_usage','benchmark_full_monetary_control','benchmark_effective_mission_allowance','benchmark_effective_mission_call_limit']);
  const phases=[],history=(await db.query('select to_jsonb(r) value from benchmark_budget_calls r where account_id=$1 order by id',[ids.account])).rows.map(r=>r.value);let host,log='';

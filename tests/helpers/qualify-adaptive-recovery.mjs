@@ -8,6 +8,7 @@ import {execFileSync} from 'node:child_process';
 import {createLifecycleCheckpoint,qualifyLifecycleContinuation,archive} from './qualify-lifecycle-continuation.mjs';
 import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,prepareRecovery,recoveryRefs} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {lifecycleProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
+import {archiveNativeVisualEvidence,readRecoveryArtifact} from './native-recovery-artifacts.mjs';
 const hash=v=>createHash('sha256').update(typeof v==='string'?v:JSON.stringify(v)).digest('hex');
 const quote=v=>"'"+v.replaceAll("'","'\"'\"'")+"'";
 const correct=[
@@ -89,15 +90,16 @@ export async function qualifyAdaptiveRecovery(db,rival,ids,authority){
    pending=null;
    writeFileSync(join(root,'artifact.zip'),archive(d));
    const workflow={id:run,status:'completed',conclusion:'failure',event:'workflow_dispatch',path:'.github/workflows/autonomous-development.yml',head_branch:'main',head_sha:authority.release_sha,run_attempt:1,repository:{full_name:'mfackrell/katie'},head_repository:{full_name:'mfackrell/katie'}};
-   const artifacts={total_count:1,artifacts:[{id:run,name:'native-execution-diagnostics',expired:false,size_in_bytes:readFileSync(join(root,'artifact.zip')).length,workflow_run:{id:run,head_sha:authority.release_sha}}]};
+   const visualArtifact=await archiveNativeVisualEvidence(result.runtime,root,workflow);
+   const artifacts={total_count:2,artifacts:[{id:run,name:'native-execution-diagnostics',expired:false,size_in_bytes:readFileSync(join(root,'artifact.zip')).length,workflow_run:{id:run,head_sha:authority.release_sha}},visualArtifact]};
    writeFileSync(join(root,'workflow.json'),JSON.stringify(workflow));writeFileSync(join(root,'artifacts.json'),JSON.stringify(artifacts));
    await db.query("update agent_tasks set status='blocked',external=external||jsonb_build_object('issueNumber',829,'receipt',jsonb_build_object('outcome','BLOCKED','run_id',$2::int,'repository','mfackrell/katie','issue_number',829)) where id=$1",[ids.task,run]);
    const task=await one('agent_tasks','id',ids.task),project=await one('work_projects','id',ids.project);
-   const github=async(path,binary)=>binary?readFileSync(join(root,'artifact.zip')):path.includes('/artifacts?')?artifacts:workflow;
+   const github=async(path,binary)=>readRecoveryArtifact(root,path,binary);
    const loaded=await loadRecoveryDiagnostics({task,repository:'mfackrell/katie',github});
    const completedEvidence=recoveryCompletedEvidence(loaded.record,loaded.diagnostics);
    await validateRecoveryRecords({completedEvidence,record:loaded.record,task,context,project,authorityKind:'ordinary-developer',trialId:null,accountId:ids.account,readOne:one});
-   // Destroy both environments. Only remote Git and trusted diagnostics survive.
+   // Destroy both environments. Only remote Git and authenticated artifacts survive.
    rmSync(result.workspace,{recursive:true,force:true});rmSync(result.runtime,{recursive:true,force:true});
    writeFileSync(join(root,'check-request.md'),result.request);
    const check=join(root,'restore-check-'+run);execFileSync('git',['clone','-q','--branch','baseline',remote,check]);
