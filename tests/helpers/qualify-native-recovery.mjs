@@ -12,8 +12,9 @@ import {encodeNativeHandoff,readNativeHandoff} from '../../scripts/benchmark/nat
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {projectMarker} from '../../scripts/project-context.mjs';
 import {nativeBenchmarkContext} from './native-benchmark-fixture.mjs';
-import {prepareRecovery,recoveryRefs,loadRecoveryDiagnostics,validateRecoveryRecords} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {prepareRecovery,recoveryRefs,loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {nativeVisualProviderFixture} from './native-visual-provider-fixture.mjs';
+import {archiveNativeVisualEvidence,readRecoveryArtifact,installRecoveryGithubFixture} from './native-recovery-artifacts.mjs';
 const quote=value=>"'"+value.replaceAll("'","'\"'\"'")+"'";
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'}).trim();
@@ -103,7 +104,7 @@ export async function qualifyNativeRecovery(db,ids){
   const signing='synthetic-only-handoff-key-with-no-production-value';
   const runtime=join(root,'runtime');mkdirSync(runtime);cpSync(join(repo,'scripts'),join(runtime,'project-tools'),{recursive:true});cpSync(join(repo,'scripts/benchmark'),join(runtime,'native-host'),{recursive:true});
   const bin=join(root,'bin');mkdirSync(bin);
-  write(bin,'gh',`#!/usr/bin/env node\nconst fs=require('node:fs'),p=require('node:path');if(process.argv[2]==='auth')process.exit(0);const path=process.argv[3];const root=${JSON.stringify(root)};if(path.endsWith('/zip'))process.stdout.write(fs.readFileSync(p.join(root,'artifact.zip')));else if(path.includes('/artifacts?'))process.stdout.write(fs.readFileSync(p.join(root,'artifacts.json')));else process.stdout.write(fs.readFileSync(p.join(root,'workflow.json')));`);execFileSync('chmod',['700',join(bin,'gh')]);
+  installRecoveryGithubFixture(bin,root);
   // Preserve the original failed receipt. Its synthetic historical model calls
   // produced no source, as attested by this separate immutable artifact fixture.
   const originalTask=await one('agent_tasks','id',ids.task),priorRun=originalTask.external.receipt.run_id;
@@ -173,10 +174,12 @@ export async function qualifyNativeRecovery(db,ids){
   write(root,'artifact.zip',archive(diagnostics));
   const workflow={id:run,status:'completed',conclusion:'failure',event:'workflow_dispatch',path:'.github/workflows/autonomous-development.yml',head_branch:'main',head_sha:ids.release,run_attempt:1,repository:{full_name:'mfackrell/katie'},head_repository:{full_name:'mfackrell/katie'}};
   const artifact={id:1,name:'native-execution-diagnostics',expired:false,size_in_bytes:readFileSync(join(root,'artifact.zip')).length,workflow_run:{id:run,head_sha:ids.release}};
-  write(root,'workflow.json',JSON.stringify(workflow));write(root,'artifacts.json',JSON.stringify({total_count:1,artifacts:[artifact]}));
+  const visualArtifact=await archiveNativeVisualEvidence(runtime,root,workflow);
+  const artifacts={total_count:2,artifacts:[artifact,visualArtifact]};
+  write(root,'workflow.json',JSON.stringify(workflow));write(root,'artifacts.json',JSON.stringify(artifacts));
   const failed={...ids.receipt,run_id:run};await db.query("update agent_tasks set status='blocked',external=jsonb_set(external,'{receipt}',$2::jsonb) where id=$1",[ids.task,failed]);
   const task=await one('agent_tasks','id',ids.task);
-  const github=async(path,binary)=>binary?readFileSync(join(root,'artifact.zip')):path.includes('/artifacts?')?{total_count:1,artifacts:[artifact]}:workflow;
+  const github=async(path,binary)=>readRecoveryArtifact(root,path,binary);
   const beforeRestore=await ledger();
   const originalGrant=await one('benchmark_execution_grants','id',record.grantId);
   const reserve='select benchmark_full_native_reserve($1,$2,$3,$4,$5,$6) id';
@@ -189,16 +192,17 @@ export async function qualifyNativeRecovery(db,ids){
   rmSync(workspace,{recursive:true,force:true});assert.equal(existsSync(workspace),false);trace.push({stage:'runner-destroyed',path:workspace});
   const fresh=()=>{const dir=join(root,'fresh-'+randomUUID());git(root,'clone','-q','--branch','baseline',remote,dir);return dir;};workspace=fresh();
   const authority=await one('work_projects','id',ids.project);
+  const restored=await loadRecoveryDiagnostics({task,repository:'mfackrell/katie',github});
+  const completedEvidence=recoveryCompletedEvidence(restored.record,restored.diagnostics);
   for(const [label,change] of [
    ['wrong task',{taskId:randomUUID()}],['wrong project',{projectId:randomUUID()}],
    ['changed original baseline',{originalBaselineSha:'a'.repeat(40)}],
    ['expanded scope',{approvedScope:{...record.approvedScope,allowedPaths:['app/']}}],
    ['changed contract',{approvedScope:{...record.approvedScope,contractHash:'b'.repeat(64)}}],
    ['missing execution provenance',{lastCompleted:{...record.lastCompleted,modelCall:null}}]
-  ]){await assert.rejects(validateRecoveryRecords({record:{...record,...change},task,context,project:authority,trialId:ids.trial,accountId:ids.account,readOne:one}));report.failures.push({case:label,result:'rejected against PostgreSQL task provenance'});}
-  const restored=await loadRecoveryDiagnostics({task,repository:'mfackrell/katie',github});
-  await validateRecoveryRecords({record:restored.record,task,context,project:await one('work_projects','id',ids.project),trialId:ids.trial,accountId:ids.account,readOne:one});
-  const prepare=(recordOverride=record,refs=recoveryRefs(workspace,ids.task))=>prepareRecovery({workspace,tempRoot:runtime,toolsRoot:join(runtime,'project-tools'),requestFile:first.requestFile,context,record:recordOverride,refs});
+  ]){const changed={...record,...change};await assert.rejects(async()=>validateRecoveryRecords({completedEvidence:recoveryCompletedEvidence(changed,restored.diagnostics),record:changed,task,context,project:authority,trialId:ids.trial,accountId:ids.account,readOne:one}));report.failures.push({case:label,result:'rejected against PostgreSQL task provenance'});}
+  await validateRecoveryRecords({completedEvidence,record:restored.record,task,context,project:await one('work_projects','id',ids.project),trialId:ids.trial,accountId:ids.account,readOne:one});
+  const prepare=(recordOverride=record,refs=recoveryRefs(workspace,ids.task))=>prepareRecovery({completedEvidence,workspace,tempRoot:runtime,toolsRoot:join(runtime,'project-tools'),requestFile:first.requestFile,context,record:recordOverride,refs});
   assert.throws(()=>prepare({...record,sourceTreeSha:'a'.repeat(40)}),/forged|altered|tree/);report.failures.push({case:'corrupted checkpoint',result:'rejected'});
   assert.throws(()=>prepare(record,[...recoveryRefs(workspace,ids.task),{ref:`refs/tags/katie-wip/${ids.task}/999999-1/1`,checkpointSha:record.checkpointSha}]),/latest remote checkpoint/);report.failures.push({case:'concurrent unanchored checkpoint',result:'ambiguity rejected'});
   // A structurally consistent but unsafe Git tree still fails the unchanged
@@ -223,7 +227,7 @@ export async function qualifyNativeRecovery(db,ids){
   report.failures.push({case:'interrupted recovery',result:'fresh runner restores original durable WIP; ledger unchanged'});
   // Retention is authoritative artifact expiry, not a local timestamp heuristic.
   await assert.rejects(loadRecoveryDiagnostics({task,repository:'mfackrell/katie',github:async(path,binary)=>path.includes('/artifacts?')?{total_count:0,artifacts:[]}:github(path,binary)}),/missing/);report.failures.push({case:'missing trusted evidence',result:'rejected'});
-  artifact.expired=true;await assert.rejects(loadRecoveryDiagnostics({task,repository:'mfackrell/katie',github}),/expired/);artifact.expired=false;
+  artifact.expired=true;write(root,'artifacts.json',JSON.stringify(artifacts));await assert.rejects(loadRecoveryDiagnostics({task,repository:'mfackrell/katie',github}),/expired/);artifact.expired=false;write(root,'artifacts.json',JSON.stringify(artifacts));
   report.failures.push({case:'seven-day trusted artifact expiry',result:'fail closed; Git WIP survives; automatic recovery unavailable'});
   rmSync(workspace,{recursive:true,force:true});workspace=fresh();assert.throws(()=>prepare(record,[]),/checkpoint/);report.failures.push({case:'missing checkpoint',result:'rejected'});
   // The final recovered host must discover and restore again itself.

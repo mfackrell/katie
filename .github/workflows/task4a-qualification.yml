@@ -97,6 +97,9 @@ on:
       - 'scripts/benchmark/native-development-host.mjs'
       - 'scripts/benchmark/native-development-lifecycle.mjs'
       - 'scripts/benchmark/native-wip-recovery.mjs'
+      - 'scripts/benchmark/native-visual-recovery.mjs'
+      - 'tests/native-visual-checkpoint.test.mjs'
+      - 'tests/native-visual-recovery.test.mjs'
       - 'tests/task4a-verification-first.test.mjs'
       - 'tests/fixtures/task4a-verification-first.json'
       - 'scripts/benchmark/native-dispatch-cli.mjs'
@@ -172,7 +175,7 @@ jobs:
       - name: Verify saved Task 4A specification repair and authenticated recovery endpoint
         run: node --experimental-test-isolation=none --test tests/task4a-saved-specification-recovery.test.mjs
       - name: Verify authenticated verification-first recovery
-        run: node --test tests/task4a-verification-first.test.mjs tests/native-wip-recovery.test.mjs tests/native-capacity-lifecycle.test.mjs tests/native-adaptive-repair.test.mjs
+        run: node --test tests/task4a-verification-first.test.mjs tests/native-wip-recovery.test.mjs tests/native-capacity-lifecycle.test.mjs tests/native-adaptive-repair.test.mjs tests/native-visual-checkpoint.test.mjs tests/native-visual-recovery.test.mjs
       - name: Verify exact failed-run link and replacement owner decision
         run: node --experimental-test-isolation=none --test tests/task4a-failed-run-link.test.mjs tests/task4a-replacement-owner.test.mjs tests/task4a-capacity-owner.test.mjs tests/task4a-capacity-execution.test.mjs
       - name: Verify Task 4A signed native gateway and unchanged legacy routes

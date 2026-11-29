@@ -147,7 +147,7 @@ export async function loadRecoveryDiagnostics({task,repository,github,emptyBasel
  const final=diagnostics.snapshots?.filter(snapshot=>snapshot.label==='final')??[];
  if(final.length!==1||!sha(final[0].head)||final[0].unavailable||final[0].head!==record.completedCheckpointSha)
   fail('unfinished WIP is unproven or superseded by a completed checkpoint; do not repeat completed engineering');
- return {record,diagnostics};
+ return {record,diagnostics,run};
 }
 
 export function recoveryCompletedEvidence(record,diagnostics){
@@ -155,20 +155,35 @@ export function recoveryCompletedEvidence(record,diagnostics){
  if(last?.adaptiveRepair?.version===2){
   const full=diagnostics?.lifecycleEvidence;
   const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const hydrate=(saved,value,field,pending=false)=>{
+   const hashKey=field+'Digest';
+   if(!value||typeof (value[field]??'')!=='string'||(value[field]??'').length>12000||
+      (!pending&&digest(value[field]??'')!==saved[hashKey]))fail('full lifecycle evidence missing or altered');
+   const expected={...value};
+   if(Object.hasOwn(saved,'visualEvidenceDigest')){
+    if(!value.visualEvidence||digest(value.visualEvidence)!==saved.visualEvidenceDigest)fail('full lifecycle visual evidence missing or altered');
+    delete expected.visualEvidence;expected.visualEvidenceDigest=saved.visualEvidenceDigest;
+   }
+   const omit=o=>Object.fromEntries(Object.entries(o).filter(([k])=>k!==field&&k!==hashKey));
+   same(omit(expected),omit(saved),'full lifecycle candidate or verdict mismatch');
+   return pending?saved:structuredClone(value);
+  };
   for(const key of ['verification','review','initialReview']){
    const saved=last[key];if(!saved)continue;
-   const value=full?.[key],field=key==='verification'?'detail':'findings',hashKey=field+'Digest';
+   const value=full?.[key],field=key==='verification'?'detail':'findings';
    // A pending checkpoint predates the verifier's failure output. Authenticate
-   // its own saved detail; later diagnostics must still describe the same
-   // unpassed candidate. Neither observation is completed verification evidence.
+   // its own saved detail; later diagnostics still identify the same candidate.
    const pending=key==='verification'&&last.adaptiveRepair.nextAction==='verification'&&saved.pending===true&&saved.passed===false;
    if(pending&&(saved.head!==record.completedCheckpointSha||typeof saved.detail!=='string'||saved.detail.length>12000||
       digest(saved.detail)!==saved.detailDigest))fail('pending verification checkpoint missing or altered');
-   if(!value||typeof (value[field]??'')!=='string'||(value[field]??'').length>12000||
-      (!pending&&digest(value[field]??'')!==saved[hashKey]))fail('full lifecycle evidence missing or altered');
-   const omit=o=>Object.fromEntries(Object.entries(o).filter(([k])=>k!==field&&k!==hashKey));
-   same(omit(value),omit(saved),'full lifecycle candidate or verdict mismatch');
-   if(!pending)last[key]={...saved,[field]:value[field]??''};
+   last[key]=hydrate(saved,value,field,pending);
+  }
+  if(last.lifecycle&&['review','finalReview'].some(key=>last.lifecycle[key]?.findingsDigest)){
+   const value=full?.lifecycle;
+   if(!value)fail('full completion lifecycle missing');
+   const restored={...last.lifecycle};
+   for(const key of ['review','finalReview'])restored[key]=hydrate(last.lifecycle[key],value[key],'findings');
+   same(restored,value,'full completion lifecycle mismatch');last.lifecycle=restored;
   }
   return last;
  }

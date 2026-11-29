@@ -1,12 +1,32 @@
 import {createHash} from 'node:crypto';
 import {task4aVerificationFirstTree} from './native-wip-recovery.mjs';
 
+// Full text and visual proof remain in the authenticated diagnostics artifact.
+// Git checkpoint metadata binds them without repeating six-profile evidence.
+export function compactNativeEvidence(value,field){
+ if(!value)return value;
+ const result={...value,[field]:Buffer.from(String(value[field]??''),'utf8').subarray(0,1600).toString('utf8'),
+  [field+'Digest']:createHash('sha256').update(JSON.stringify(value[field]??'')).digest('hex')};
+ if(value.visualEvidence!==undefined){
+  result.visualEvidenceDigest=createHash('sha256').update(JSON.stringify(value.visualEvidence)).digest('hex');
+  delete result.visualEvidence;
+ }
+ return result;
+}
+export function compactNativeLifecycle(value){
+ return {...value,review:compactNativeEvidence(value.review,'findings'),finalReview:compactNativeEvidence(value.finalReview,'findings')};
+}
+
 // Shared trusted control path. runPhase owns fresh authority/capacity admission;
 // neither this controller nor recovery can grant authority or mutate accounting.
 export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,onIteration=()=>{}}){
  const restoredTree=task4aVerificationFirstTree(recovery,verificationFirstCapability);
- const summary=value=>Buffer.from(String(value??''),'utf8').subarray(0,1600).toString('utf8');
- const findingsOf=review=>review?.verdict==='changes_requested'?String(review.findings).split('\n').map(s=>s.trim()).filter(Boolean).slice(0,32).map(s=>s.slice(0,240)):[];
+ const visualFindings=review=>review?.visualEvidence?.passed===false?review.visualEvidence.profiles.filter(p=>!p.passed||p.comparison?.regression).flatMap(p=>[
+  'Visual '+p.id+': '+(p.passed?'pass: ':'changes requested: ')+p.findings,
+  ...(p.comparison?['Visual comparison '+p.id+': '+(p.comparison.regression?'regression: ':'no regression: ')+p.comparison.findings]:[])
+ ]):[];
+ const findingsFor=review=>[String(review?.findings??''),...visualFindings(review)].join('\n');
+ const findingsOf=review=>review?.verdict==='changes_requested'?[...visualFindings(review),...String(review.findings).split('\n')].map(s=>s.trim()).filter(Boolean).slice(0,32).map(s=>s.slice(0,240)):[];
  const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
  if(recovery?.phase==='do_completion')return recovery.lastCompleted.lifecycle;
  const saved=recovery?.lastCompleted??{};
@@ -24,12 +44,12 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  const state=()=>({version:2,iteration,seen:seen.slice(-16),stagnant,failureSignature:previousFailure,nextAction,candidateHead,pendingRepair});
  const publish=(extra={})=>{
   const full={verification:{...verification,head:candidateHead},review:decision,initialReview:first};
-  return onCompleted({phase:'review',verification:{...verification,head:candidateHead,detail:summary(verification?.detail),detailDigest:digest(verification?.detail??'')},
-   initialReview:first&&{...first,findings:summary(first.findings),findingsDigest:digest(first.findings)},
-   review:decision&&{...decision,findings:summary(decision.findings),findingsDigest:digest(decision.findings)},repairPerformed,repairVerification,reviewRepair,adaptiveRepair:state(),...extra},full);
+  return onCompleted({phase:'review',verification:compactNativeEvidence(full.verification,'detail'),
+   initialReview:compactNativeEvidence(first,'findings'),
+   review:compactNativeEvidence(decision,'findings'),repairPerformed,repairVerification,reviewRepair,adaptiveRepair:state(),...extra},full);
  };
  const review=async phase=>{
-  const result=await runPhase(phase,'Previous independent findings: '+(decision?.findings??'none')+'\nTrusted deterministic verification: '+JSON.stringify(verification),{candidateHead});
+  const result=await runPhase(phase,'Previous independent findings: '+(decision?findingsFor(decision):'none')+'\nTrusted deterministic verification: '+JSON.stringify(verification),{candidateHead});
   if(!result||!['pass','changes_requested'].includes(result.verdict)||typeof result.findings!=='string'||!result.findings.trim())throw Error('NATIVE_REVIEW_INVALID');
   // Only the trusted read-only reviewer adapter can attest inspected source.
   if(result.reviewedHeadSha!==candidateHead)throw Error('NATIVE_REVIEW_CANDIDATE_MISMATCH');
@@ -38,7 +58,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  const finishRepairReview=async()=>{
   if(!pendingRepair)return;
   const {before,source,priorFindings}=pendingRepair;
-  const nextFailure=digest({findings:decision.verdict==='pass'?'':decision.findings,verification:verification.passed?null:verification.detail});
+  const nextFailure=digest({findings:decision.verdict==='pass'?'':findingsFor(decision),verification:verification.passed?null:verification.detail});
   stagnant=nextFailure===previousFailure?stagnant+1:0;
   const sourceHash=await candidateIdentity(candidateHead),outstandingFindings=findingsOf(decision);
   await onIteration({iteration,candidateHead,sourceHash,verification,review:decision,outstandingFindings,resolvedFindings:priorFindings.filter(f=>!outstandingFindings.includes(f)),newFindings:outstandingFindings.filter(f=>!priorFindings.includes(f)),reason:decision.verdict==='pass'&&verification.passed?'verified':'repair_required'});
@@ -75,7 +95,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   if(verification?.kind==='infrastructure')throw Error('NATIVE_VERIFICATION_INFRASTRUCTURE: trustworthy tests unavailable');
   if(iteration>=maxRepairIterations){publish({stopReason:'management_correction_required'});throw Error('NATIVE_MANAGEMENT_CORRECTION_REQUIRED: independent findings preserved for the responsible manager');}
   const source=await candidateIdentity(candidateHead);
-  const failure=digest({findings:decision?.verdict==='pass'?'':decision?.findings,verification:verification?.passed?null:verification?.detail});
+  const failure=digest({findings:decision?.verdict==='pass'?'':findingsFor(decision),verification:verification?.passed?null:verification?.detail});
   const signature=digest({source,failure});
   if(stagnant>=3||!resumedRepair&&seen.includes(signature)){publish({stopReason:'no_meaningful_progress'});throw Error('NATIVE_REPAIR_NO_PROGRESS: unresolved findings or deterministic acceptance repeat; source and failure evidence preserved');}
   if(!seen.includes(signature))seen=[...seen,signature].slice(-16);previousFailure=failure;nextAction='repair';
@@ -83,7 +103,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   const before={head:candidateHead,passed:verification.passed};
   if(decision.verdict==='changes_requested')reviewRepair={before:{head:candidateHead,verdict:decision.verdict}};
   const findings=recovery?.phase==='repair'&&saved.adaptiveRepair?.version!==2&&iteration===(saved.adaptiveRepair?.iteration??0)?recovery.reviewFindings:
-   decision.findings+'\nTrusted deterministic verification: '+JSON.stringify(verification);
+   findingsFor(decision)+'\nTrusted deterministic verification: '+JSON.stringify(verification);
   pendingRepair={iteration:iteration+1,before,source,priorFindings};publish({continueReason:'actionable_engineering_defects'});
   await runPhase('repair',findings);resumedRepair=false;iteration++;repairPerformed=true;
   candidateHead=await commitCandidate('native: checkpoint bounded repair');
