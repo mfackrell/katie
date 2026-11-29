@@ -74,6 +74,8 @@ test('Append-only renewal retains expired authority, hydrates without spending, 
   if(process.env.KATIE_TEST_PROJECT_ORGANIZATION!=='1')await installHistoricalProviderModeSchema(db);
   const actor=randomUUID(),chat=randomUUID(),repo=randomUUID(),trial=randomUUID(),exp=randomUUID(),project=randomUUID(),owner=randomUUID();
   const protocol={...config.protocol};
+  // Frozen benchmark identity remains unchanged. Native synthetic applications
+  // use its existing isolated /project-pilots route, declared before approval.
   await db.query('insert into actors(id,name) values($1,$2)',[actor,'Synthetic continuation fixture']);
   await db.query('insert into chats(id,actor_id,title) values($1,$2,$3)',[chat,actor,'Synthetic continuation fixture']);
   await db.query('insert into repo_sync_runs(id,repository_full_name) values($1,$2)',[repo,'mfackrell/katie']);
@@ -81,6 +83,11 @@ test('Append-only renewal retains expired authority, hydrates without spending, 
    values($1,$2,2,'full',$3,$4,$5,$6,$7,$8,$9,'qualified')`,[trial,exp,actor,protocol.baselineSha,protocol.contract_sha256,protocol.acceptance_sha256,protocol.model_policy_sha256,protocol.tool_profile_sha256,protocol.runtime_sha256]);
   const account=(await db.query(`insert into benchmark_budget_accounts(experiment_id,trial_id,arm,owner_actor_id,cap_tokens,spent_tokens) values($1,$2,'full',$3,350000,0) returning id`,[exp,trial,actor])).rows[0].id;
   await db.query('set role service_role');
+  if(process.env.KATIE_TEST_NATIVE_RECOVERY_LIFECYCLE==='1'||process.env.KATIE_TEST_LIFECYCLE_HOST==='1'){
+   await assert.rejects(db.query('select benchmark_create_full_game_project($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+    [project,'wrong-source-'+project,actor,chat,'Build Take Eleven',repo,trial,'a'.repeat(40),'gpt-5.3-codex']),/Full benchmark task identity mismatch/);
+   assert.equal((await db.query('select count(*)::int n from work_projects where id=$1',[project])).rows[0].n,0);
+  }
   const created=(await db.query('select benchmark_create_full_game_project($1,$2,$3,$4,$5,$6,$7,$8,$9) p',
    [project,'continuation-'+project,actor,chat,process.env.KATIE_TEST_TASK2C==='1'?'Synthetic Task 2C issue #715 regression: repair /pilot state to Recovered with frozen browser acceptance':'Build Take Eleven from approved original issue 650',repo,trial,protocol.baselineSha,'gpt-5.3-codex'])).rows[0].p;
   if(process.env.KATIE_TEST_TASK2C==='1'){

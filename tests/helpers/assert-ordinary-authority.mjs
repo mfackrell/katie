@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID,randomBytes} from 'node:crypto';
+import {accessibleNativeFixtureBaseline} from './native-accessible-fixture-baseline.mjs';
 import {lifecycleProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
 // Disposable PostgreSQL only. These authenticated identities represent synthetic
 // consent fixtures; they are never owner consent or production execution.
@@ -40,7 +41,11 @@ export async function assertOrdinaryAuthority(db,rival,options={}){
  await db.query('rollback to savepoint task4a_rejected_initial');
  await db.query('reset role');
  await db.query('rollback');
- const contract={path:'/pilot',scenarios:[{name:'Recovered',steps:[{action:'expectText',selector:'#state',value:'Recovered'}]}]},scope='a'.repeat(64),baseline=(process.env.KATIE_TEST_ORDINARY_HOST==='1'||options.initialLifecycle)?'0015bcdb8ac9ad94b7c74d1a4cd76737903b1319':'b'.repeat(40),contractHash='c'.repeat(64);
+ // initialLifecycle also drives SQL-only resource dimensions. Only actual
+ // source/host fixtures need the historical tree materialized before approval.
+ const nativeSource=process.env.KATIE_TEST_ORDINARY_HOST==='1'||options.nativeSource===true;
+ const declaredBaseline=nativeSource||options.initialLifecycle?'0015bcdb8ac9ad94b7c74d1a4cd76737903b1319':'b'.repeat(40);
+ const contract={path:'/pilot',scenarios:[{name:'Recovered',steps:[{action:'expectText',selector:'#state',value:'Recovered'}]}]},scope='a'.repeat(64),baseline=nativeSource?accessibleNativeFixtureBaseline(declaredBaseline):declaredBaseline,contractHash='c'.repeat(64);
  const spec={name:'Synthetic display',summary:'Repair displayed state',requirements:['Display Recovered'],allowedPaths:['app/pilot/'],milestones:[{title:'Display',instruction:'Implement approved display',contract}],finalContract:contract};
  // Declare a frozen fixture before approval; the actual scope approval RPC owns
  // the transition. No production scope or records are imported or changed.

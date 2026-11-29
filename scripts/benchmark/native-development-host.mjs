@@ -1,3 +1,4 @@
+import {pathToFileURL} from 'node:url';
 import {task4aVerifierReader,validateTask4aVerifierCheckpoint} from './task4a-verifier-recovery.mjs';
 import {task4aSuccessorRequestCap} from './task4a-successor-envelope.mjs';
 import {loadTask4aLinkedDiagnostics} from './task4a-failed-run-link.mjs';
@@ -7,8 +8,9 @@ import {PROVIDER_EXECUTION_MODEL,providerExecutionForwarder} from './provider-ex
 import {validateProviderFinalReviewHistory} from './provider-execution-recovery.mjs';
 import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity,classifyTask4aRecoveryHistory} from './ordinary-native-authority.mjs';
 import {readNativeLifecycleCapacity} from './native-capacity-forecast.mjs';
-import {executeNativeDevelopmentLifecycle} from './native-development-lifecycle.mjs';
+import {executeNativeDevelopmentLifecycle,compactNativeLifecycle} from './native-development-lifecycle.mjs';
 import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,loadRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,githubRecoveryReader} from './native-wip-recovery.mjs';
+import {restoreNativeVisualEvidence,stageNativeVisualRecovery} from './native-visual-recovery.mjs';
 import {createNativeWipCheckpointer} from './native-wip-checkpoint.mjs';
 import {sanitizeEvidence,worktreeEvidence,NATIVE_EXECUTION_EVIDENCE_VERSION} from './native-execution-evidence.mjs';
 import {NATIVE_ADMISSION_DIAGNOSTICS_VERSION} from './native-request-admission.mjs';
@@ -17,7 +19,7 @@ import {openNativeProductionRuntime} from './native-runtime-capsule.mjs';
 // Trusted GitHub Actions host. Never run this file from the candidate worktree.
 // For paid execution it requires a separate, previously owner-approved spending
 // record and an explicit privileged workflow switch; CI/synthetic jobs cannot pay.
-import {readFileSync,writeFileSync,mkdtempSync,mkdirSync,rmSync,statSync} from 'node:fs';
+import {existsSync,cpSync,readFileSync,writeFileSync,mkdtempSync,mkdirSync,rmSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
@@ -186,7 +188,7 @@ if(project.organization_version===1){
   if(JSON.stringify(wipContext[key])!==JSON.stringify(run.binding?.[key]))denied('director package dispatch context mismatch');
 }
 const priorRefs=recoveryRefs(boundary.root,task.id);
-let recoveryPlan=null,priorCapacityObservations=[],priorRepairIterations=[],priorLifecycleEvidence=null;
+let recoveryPlan=null,priorCapacityObservations=[],priorRepairIterations=[],priorLifecycleEvidence=null,priorVisualRecovery=null;
 // Only this exact owner-confirmed, pre-provider native-gate failure can start
 // from its unchanged baseline without a native WIP checkpoint. It had no
 // provider call or native source change; all ordinary failed tasks still
@@ -224,7 +226,7 @@ if(!providerExecution&&(priorRefs.length||(task.external?.receipt?.outcome==='BL
  }
  const rawHistoricalReader=githubRecoveryReader(process.env.GITHUB_REPOSITORY);
  const historicalReader=approval.developer_authority?.task4aVerifierRecovery?await task4aVerifierReader(rawHistoricalReader):rawHistoricalReader;
- const {record,diagnostics:priorDiagnostics}=linkedEvidence
+ const {record,diagnostics:priorDiagnostics,run:workflowRun}=linkedEvidence
   ?await loadTask4aLinkedDiagnostics({task,evidence:linkedEvidence,github:historicalReader})
   :await loadRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:historicalReader,emptyBaselineSha:!priorRefs.length&&wipContext.baseSha===wipContext.baselineSha?wipContext.baselineSha:null});
  // Authenticated diagnostics may carry measured history even when the accepted
@@ -235,6 +237,7 @@ if(!providerExecution&&(priorRefs.length||(task.external?.receipt?.outcome==='BL
  priorRepairIterations=Array.isArray(priorDiagnostics.repairIterations)?priorDiagnostics.repairIterations.slice(-64):[];
  if(approval.developer_authority?.task4aVerifierRecovery)validateTask4aVerifierCheckpoint(record,priorDiagnostics);
  if(record){
+ priorVisualRecovery={record,run:workflowRun,repository:process.env.GITHUB_REPOSITORY,github:historicalReader};
  const completedEvidence=recoveryCompletedEvidence(record,priorDiagnostics);
  await validateRecoveryRecords({completedEvidence,record,task,context:wipContext,project,trialId:ordinary?null:proof.trialId,authorityKind:ordinary?'ordinary-developer':undefined,accountId:account.id,readOne});
  recoveryPlan=prepareRecovery({completedEvidence,workspace:boundary.root,tempRoot:process.env.RUNNER_TEMP,toolsRoot:join(process.env.RUNNER_TEMP,'project-tools'),requestFile,context:wipContext,record,refs:priorRefs});
@@ -247,8 +250,9 @@ if(providerExecution&&proof.recovery){
     !authority.proof||Object.keys(authority.proof).length!==Object.keys(proof.recovery).length||Object.keys(proof.recovery).some(k=>authority.proof[k]!==proof.recovery[k]))
   denied('authenticated final-review continuation unavailable');
  if(!priorRefs.length)denied('retained native provider checkpoint missing');
- const {record,diagnostics:priorDiagnostics}=await loadRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:githubRecoveryReader(process.env.GITHUB_REPOSITORY)});
+ const {record,diagnostics:priorDiagnostics,run:workflowRun}=await loadRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:githubRecoveryReader(process.env.GITHUB_REPOSITORY)});
  if(!record)denied('retained final-review checkpoint missing');
+ priorVisualRecovery={record,run:workflowRun,repository:process.env.GITHUB_REPOSITORY,github:githubRecoveryReader(process.env.GITHUB_REPOSITORY)};
  const assigned=await readOne('mission_assignments','id',task.id);
  const run=await readOne('project_runs','mission_id',assigned.mission_id);
  const dispatch=await readOne('project_provider_dispatches','task_id',task.id);
@@ -261,6 +265,17 @@ if(providerExecution&&proof.recovery){
 }else if(providerExecution&&(priorRefs.length||task.external?.receipt))denied('provider execution does not replay a previous run');
 // Source restoration is nonbillable and must succeed before consuming consent.
 const recovery=recoveryPlan?.restore()??null;
+// Restore original pixels before consuming fresh consent or dispatching a review.
+// A completed review needs no new image transport or model request.
+const visualAction=recovery?.lastCompleted?.adaptiveRepair?.nextAction??recovery?.phase;
+const restoredVerification=recovery?.lastCompleted?.verification;
+const previousVisualReview=visualAction==='verification'&&restoredVerification?.pending&&recovery?.lastCompleted?.review?.reviewedHeadSha!==restoredVerification.head?recovery?.lastCompleted?.review:undefined;
+let restoredVisualEvidence=null;
+if(['review','final-review','repair','verification'].includes(visualAction)&&
+   (visualAction!=='verification'&&restoredVerification?.visualEvidence||previousVisualReview?.visualEvidence)){
+ if(!priorVisualRecovery?.run)denied('authenticated screenshot workflow unavailable');
+ restoredVisualEvidence=await restoreNativeVisualEvidence({...priorVisualRecovery,verification:restoredVerification,previousReview:previousVisualReview,temporaryRoot:process.env.RUNNER_TEMP});
+}
 const verificationFirstCapability=approval?.developer_authority?.task4aVerifierRecovery?createTask4aFailedVerifierCapability(recoveryPlan?.record,recovery):createTask4aVerificationFirstCapability(recoveryPlan?.record,recovery);
 if(approval?.developer_authority?.task4aFinalSuccessor&&!verificationFirstCapability)denied('Final successor requires exact verification-first restoration');
 let capacityRecovery=recovery;
@@ -322,6 +337,11 @@ snapshot('initial');saveDiagnostics();
 const git=(...args)=>execFileSync('git',[...protectedGitConfig,...args],{cwd:boundary.root,encoding:'utf8',timeout:20000}).trim();
 let trustedCheckpointSha=git('rev-parse','HEAD');
 let activeWipPhase=null,lastCompleted=recovery?.checkpointEvidence??recovery?.lastCompleted??{checkpointSha:trustedCheckpointSha};
+const {readVisualEvidence,createVisualComparison,bindVisualReview,assertVisualReviewAvailable}=await import(pathToFileURL(join(process.env.RUNNER_TEMP,'project-tools','project-visual-check.mjs')).href);
+let retainedVisualEvidence=restoredVisualEvidence,activeVisualReview=null;
+const imageProvenance=({mimeType,sha256,bytes})=>Boolean(activeVisualReview&&['review','final-review'].includes(activeVisualReview.phase)&&git('rev-parse','HEAD')===activeVisualReview.evidence.manifest.headSha&&mimeType==='image/jpeg'&&activeVisualReview.evidence.images.some(image=>image.sha256===sha256&&image.bytes===bytes));
+imageProvenance.accepted=images=>{if(!activeVisualReview||!Array.isArray(images)||images.some(image=>!imageProvenance(image)))denied('visual image response lost its trusted review binding');for(const image of images)activeVisualReview.acceptedHashes.add(image.sha256);};
+
 if(recovery){diagnostics.recovery={verification:'unverified',phase:recovery.phase,checkpointSha:recovery.checkpointSha,completedCheckpointSha:trustedCheckpointSha};saveDiagnostics();}
 const wip=createNativeWipCheckpointer({workspace:boundary.root,tempRoot:root,
  toolsRoot:join(process.env.RUNNER_TEMP,'project-tools'),requestFile,context:wipContext,
@@ -334,7 +354,12 @@ const preserveWip=()=>{
  try{
   const checkpoint=wip.save({...activeWipPhase,lastCompleted});
   if(checkpoint){diagnostics.wipCheckpoint=checkpoint;saveDiagnostics();}
- }catch{diagnostics.wipFailure='NATIVE_WIP_CHECKPOINT_DENIED';saveDiagnostics();throw Error('NATIVE_WIP_CHECKPOINT_DENIED');}
+ }catch(error){
+  diagnostics.wipFailure='NATIVE_WIP_CHECKPOINT_DENIED';delete diagnostics.wipFailureDetail;
+  if(error?.code==='NATIVE_WIP_METADATA_LIMIT'&&Number.isSafeInteger(error.bytes)&&error.limit===24000)
+   diagnostics.wipFailureDetail={code:error.code,bytes:error.bytes,limit:error.limit};
+  saveDiagnostics();throw Error('NATIVE_WIP_CHECKPOINT_DENIED'+(diagnostics.wipFailureDetail?': metadata '+diagnostics.wipFailureDetail.bytes+' bytes exceeds '+diagnostics.wipFailureDetail.limit:'') );
+ }
 };
 const pauseForCapacity=(phase,findings='')=>{
  if(latestCapacityForecast?.status!=='insufficient')return;
@@ -380,7 +405,7 @@ const recordProviderRequest=async ({id,operation,hash},receipt)=>{
  if(error||data!==true)throw Error('GATEWAY_EXECUTION_STOPPED');
 };
 const providerExecutionForward=providerExecution?providerExecutionForwarder({
- assertLive:assertProviderLive,upstream,begin:recordProviderRequest,resolve:recordProviderRequest,
+ assertLive:assertProviderLive,upstream,begin:recordProviderRequest,resolve:recordProviderRequest,imageProvenance,
  observe:({providerRequestId,actualTokens})=>{
   const usage=diagnostics.providerUsage??={responses:0,observedTokens:0,unknownUsage:0,receipts:[]};
   usage.responses++;
@@ -400,7 +425,7 @@ const server=createNativeHttpBridge({
  requireInputCount:true,
  db,grantToken,trialId:ordinary?null:proof.trialId,developerProjectId:ordinary?project.id:null,task4a,executionEpoch,
  providerNamespace:'openai-responses',upperTokens:perRequestCap,successorEnvelope:approval?.developer_authority?.task4aSuccessorEnvelope,providerExecutionForward,
- upstream,clientToken,fullMission:true,
+ upstream,clientToken,fullMission:true,imageProvenance,
  recordReceipt:async({requestKey,operationId,namespace,providerRequestId,actualTokens,usage})=>{
   const {data,error}=await db.rpc(task4a?'task4a_native_reconcile_provider_usage':'benchmark_reconcile_provider_usage',{
    p_call:requestKey,p_linked:true,
@@ -423,6 +448,10 @@ try{
   if(findings)writeFileSync(join(root,'review-findings.txt'),findings,{mode:0o600});
   const reviewing=phase==='review'||phase==='final-review';
   const reviewedHeadSha=reviewing?git('rev-parse','HEAD'):null;
+  const visual=reviewing&&retainedVisualEvidence?.evidence.manifest.headSha===reviewedHeadSha?retainedVisualEvidence:null;
+  assertVisualReviewAvailable(phase,lastCompleted.verification,visual);
+  const visualPhase=visual?{phase,evidence:readVisualEvidence(visual.directory,{projectId:proof.projectId,headSha:reviewedHeadSha,contractHash:proof.contractHash}),acceptedHashes:new Set()}:null;
+  activeVisualReview=visualPhase;
   activeWipPhase={phase,reviewFindings:findings,...(reviewing?{boundary:true}:{})};
   const command='socat TCP-LISTEN:43181,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/gateway/gateway.sock & p=$!; trap "kill $p 2>/dev/null || :" EXIT; node /trusted/native-development-child.mjs';
   const args=sharedNativeContainerArgs({
@@ -436,22 +465,25 @@ try{
     '--ro-bind',join(process.env.RUNNER_TEMP,'native-host','shared-native-phase.mjs'),'/trusted/shared-native-phase.mjs',
     '--ro-bind',join(process.env.RUNNER_TEMP,'native-host','shared-native-policy.mjs'),'/trusted/shared-native-policy.mjs',
     ...(findings?['--ro-bind',join(root,'review-findings.txt'),'/trusted/review-findings.txt']:[]),
+    ...(visual?['--ro-bind',visual.directory,'/trusted/visual']:[]),
     '--ro-bind',requestFile,'/trusted/AGENT_REQUEST.md'
    ],
    extraEnv:[
     '--setenv','KATIE_NATIVE_MODEL',providerExecution?PROVIDER_EXECUTION_MODEL:approval.model,
     '--setenv','KATIE_NATIVE_BRIDGE_TOKEN',clientToken,
     '--setenv','KATIE_NATIVE_BASELINE_SHA',proof.baselineSha
+    ,...(visual?['--setenv','KATIE_NATIVE_VISUAL_REVIEW','1']:[])
    ]
   });
   child=spawn('bwrap',args,{env:{PATH:process.env.PATH||''},stdio:['ignore','pipe','pipe']});
   let output='',pending='';
   const phaseEvidence={phase,events:[],dropped:0};diagnostics.phases.push(phaseEvidence);
-  child.stdout.on('data',x=>{output=(output+x).slice(-20000);pending=(pending+x).slice(-32768);let newline;while((newline=pending.indexOf('\n'))>=0){const line=pending.slice(0,newline);pending=pending.slice(newline+1);if(line.startsWith('NATIVE_EXECUTION_EVENT=')){try{const event=JSON.parse(line.slice('NATIVE_EXECUTION_EVENT='.length));if(event.itemType==='agent_message'&&event.event==='item.completed')phaseEvidence.finalMessage=sanitizeEvidence(event.message,diagnosticSecrets);if(['turn.failed','turn.completed','error'].includes(event.event))phaseEvidence.terminalEvent=event.event;if(phaseEvidence.events.length<120)phaseEvidence.events.push(JSON.parse(JSON.stringify(event,(_key,value)=>typeof value==='string'?sanitizeEvidence(value,diagnosticSecrets):value)));else phaseEvidence.dropped++;}catch{}saveDiagnostics();}}});
+  child.stdout.on('data',x=>{output=(output+x).slice(-192*1024);pending=(pending+x).slice(-192*1024);let newline;while((newline=pending.indexOf('\n'))>=0){const line=pending.slice(0,newline);pending=pending.slice(newline+1);if(line.startsWith('NATIVE_EXECUTION_EVENT=')){try{const event=JSON.parse(line.slice('NATIVE_EXECUTION_EVENT='.length));if(event.itemType==='agent_message'&&event.event==='item.completed')phaseEvidence.finalMessage=sanitizeEvidence(event.message,diagnosticSecrets);if(['turn.failed','turn.completed','error'].includes(event.event))phaseEvidence.terminalEvent=event.event;if(phaseEvidence.events.length<120)phaseEvidence.events.push(JSON.parse(JSON.stringify(event,(_key,value)=>typeof value==='string'?sanitizeEvidence(value,diagnosticSecrets):value)));else phaseEvidence.dropped++;}catch{}saveDiagnostics();}}});
   child.stderr.on('data',x=>{phaseEvidence.stderr=sanitizeEvidence(x.toString(),diagnosticSecrets);saveDiagnostics();});
   const outcome=await new Promise((resolve,reject)=>{
    child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));
   });
+  activeVisualReview=null;
   child=null;phaseEvidence.outcome=outcome;snapshot('after-'+phase);saveDiagnostics();
   preserveWip();
   if(outcome.code!==0||providerExecution&&gatewayFailure)throw Object.assign(new Error('NATIVE_HOST_DENIED: native '+phase+' failed; evidence retained'),{nativeChildOutcome:outcome});
@@ -465,6 +497,14 @@ try{
      typeof decision.findings!=='string'||!decision.findings.trim())
     denied('invalid independent review verdict');
   decision.findings=sanitizeEvidence(decision.findings,diagnosticSecrets,12000);
+  if(visualPhase){
+   decision.visualEvidence=bindVisualReview(visualPhase.evidence,decision,visualPhase.acceptedHashes);
+   // Preserve complete profile findings in visualEvidence; the lifecycle passes
+   // them separately to repair without overflowing the 12KB prose contract.
+   if(!decision.visualEvidence.passed)decision.verdict='changes_requested';
+   delete decision.visualReview;
+   phaseEvidence.visualEvidence=decision.visualEvidence;saveDiagnostics();
+  }
   if(git('rev-parse','HEAD')!==reviewedHeadSha||git('status','--porcelain'))denied('review candidate changed');
   return {...decision,reviewedHeadSha};
  };
@@ -532,12 +572,23 @@ try{
   const output=join(root,'project-acceptance.json');
   const failure=join(root,'project-verification-failure.json');
   rmSync(output,{force:true});rmSync(failure,{force:true});
+  const previousVisualEvidence=retainedVisualEvidence;
+  retainedVisualEvidence=null;
   const verifier=spawn(process.execPath,[join(process.env.RUNNER_TEMP,'project-tools','project-ci.mjs'),'--request',requestFile,'--output',output],{
    cwd:boundary.root,timeout:2100000,killSignal:'SIGKILL',env:{PATH:process.env.PATH||'',RUNNER_TEMP:process.env.RUNNER_TEMP,CI:'true'},stdio:['ignore','pipe','pipe']});
   child=verifier;let log='';
   for(const stream of [verifier.stdout,verifier.stderr])stream.on('data',x=>{log=(log+x).slice(-16000);});
   const code=await new Promise((resolve,reject)=>{verifier.once('error',reject);verifier.once('close',resolve);});child=null;
   const result={passed:code===0,detail:sanitizeEvidence(log,diagnosticSecrets,12000)};
+  const sourceVisual=join(root,'project-visual-'+candidateHead);
+  if(existsSync(join(sourceVisual,'manifest.json'))){
+   const directory=mkdtempSync(join(process.env.RUNNER_TEMP,'native-visual-'+candidateHead+'-'));
+   cpSync(sourceVisual,directory,{recursive:true});
+   if(previousVisualEvidence&&previousVisualEvidence.evidence.manifest.headSha!==candidateHead)await createVisualComparison(directory,previousVisualEvidence.directory);
+   const evidence=readVisualEvidence(directory,{projectId:proof.projectId,headSha:candidateHead,contractHash:proof.contractHash});
+   retainedVisualEvidence={directory,evidence};
+   result.visualEvidence={headSha:candidateHead,manifestHash:evidence.manifestHash,passed:evidence.manifest.passed,profiles:evidence.manifest.profiles.map(p=>({id:p.id,passed:p.passed,issues:p.issues,screenshot:p.screenshot}))};
+  }
   if(result.passed)capacityCompletedStages.add('verification');else capacityCompletedStages.delete('verification');
   diagnostics.verification??=[];diagnostics.verification.push({head:candidateHead,...result});saveDiagnostics();
   if(gatewayFailure||code===null)denied('deterministic verification interrupted');
@@ -551,7 +602,9 @@ try{
   candidateIdentity:()=>git('rev-parse','HEAD^{tree}'),
   onIteration:evidence=>{diagnostics.repairIterations??=[];if(!diagnostics.repairIterations.some(old=>old.iteration===evidence.iteration&&old.candidateHead===evidence.candidateHead))diagnostics.repairIterations.push(evidence);diagnostics.repairIterations=diagnostics.repairIterations.slice(-64);saveDiagnostics();},
   onCompleted:(evidence,full)=>{diagnostics.lifecycleEvidence=full;lastCompleted={...lastCompleted,...evidence};if(evidence.verification?.head){const action=evidence.adaptiveRepair?.nextAction;activeWipPhase={phase:action==='repair'?'repair':action==='verification'?'review':action==='complete'?'final-review':action??'review',reviewFindings:evidence.review?.findings??'',boundary:true};preserveWip();if(recovery)capacityRecovery={...recovery,phase:activeWipPhase.phase,checkpointSha:diagnostics.wipCheckpoint?.checkpointSha??recovery.checkpointSha,lastCompleted:evidence};}if(evidence.repairPerformed!==true&&recovery?.phase!=='repair'&&evidence.review?.verdict==='pass'&&evidence.verification?.passed)capacityNotRequiredStages.add('repair');}});
- lastCompleted={...lastCompleted,phase:'final-review',lifecycle:{...lifecycle,review:{...lifecycle.review,findings:String(lifecycle.review.findings??'').slice(0,1600)},finalReview:{...lifecycle.finalReview,findings:String(lifecycle.finalReview.findings??'').slice(0,1600)}}};
+ diagnostics.lifecycleEvidence={...diagnostics.lifecycleEvidence,lifecycle};
+ lastCompleted={...lastCompleted,phase:'final-review',lifecycle:compactNativeLifecycle(lifecycle)};
+ if(lifecycle.finalReview?.visualEvidence?.passed!==true||lifecycle.finalReview.visualEvidence.headSha!==lifecycle.candidateHead||lifecycle.finalReview.visualEvidence.contractHash!==proof.contractHash)denied('actual candidate screenshot review required for completion');
  await forecastCapacity('do_completion');diagnostics.capacityForecasts.push(latestCapacityForecast);saveDiagnostics();
  pauseForCapacity('do_completion');
  if(providerExecution)await assertProviderLive();
@@ -566,6 +619,18 @@ try{
  console.log('NATIVE_DEVELOPER_RETURNED_TO_EXISTING_TEST_REVIEW_PIPELINE');
 }catch(error){diagnostics.failure=sanitizeEvidence(error.message,diagnosticSecrets);throw error;}finally{
  try{preserveWip();}catch{/* Failure is retained; never masks the original denial. */}
+ // Upload only the exact capture needed by this durable checkpoint in the
+ // bounded recovery artifact; the existing full screenshot history is retained.
+ rmSync(join(process.env.RUNNER_TEMP,'native-recovery-visual-evidence'),{recursive:true,force:true});
+ try{
+  const record=diagnostics.wipCheckpoint,action=record?.lastCompleted?.adaptiveRepair?.nextAction??record?.phase;
+  const verification=diagnostics.lifecycleEvidence?.verification;
+  const previousReview=action==='verification'&&verification?.pending&&diagnostics.lifecycleEvidence?.review?.reviewedHeadSha!==verification.head?diagnostics.lifecycleEvidence?.review:undefined;
+  if(record&&['review','final-review','repair','verification'].includes(action)&&(action!=='verification'&&verification?.visualEvidence||previousReview?.visualEvidence)){
+   const staged=stageNativeVisualRecovery({record,verification,previousReview,temporaryRoot:process.env.RUNNER_TEMP});
+   diagnostics.visualRecoveryArtifact={name:'native-recovery-visual-evidence',headSha:staged.evidence.manifest.headSha,manifestHash:staged.evidence.manifestHash};
+  }
+ }catch(error){diagnostics.visualRecoveryFailure=sanitizeEvidence(error.message,diagnosticSecrets,240);}
  snapshot('final');saveDiagnostics();
  if(stopTimer)clearInterval(stopTimer);
  if(providerDeadlineTimer)clearTimeout(providerDeadlineTimer);

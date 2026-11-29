@@ -7,7 +7,7 @@ const MAX_OUTPUT_TOKENS=16000;
 
 // A per-request technical bound, independent of usage history or money.
 // Authority and deadlines are checked again immediately before contacting the provider.
-export function providerExecutionForwarder({assertLive,upstream,begin,resolve,stop,observe=()=>{}}){
+export function providerExecutionForwarder({assertLive,upstream,begin,resolve,stop,observe=()=>{},imageProvenance}){
  let terminal=false,inFlight=false;
  return async (request,provenance)=>{
   if(terminal||inFlight)throw Error('GATEWAY_EXECUTION_STOPPED');
@@ -19,7 +19,10 @@ export function providerExecutionForwarder({assertLive,upstream,begin,resolve,st
    const outputCap=request.max_output_tokens??4096;
    if(!Number.isSafeInteger(outputCap)||outputCap<1||outputCap>MAX_OUTPUT_TOKENS)
     throw Error('GATEWAY_OUTPUT_LIMIT_DENIED');
-   const {body,opaqueTokens}=admitNativeRequest({...request,max_output_tokens:outputCap},provenance);
+   const admitted=admitNativeRequest({...request,max_output_tokens:outputCap},provenance,imageProvenance);
+   const freeze=value=>{if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value);}return value;};
+   const body=freeze(JSON.parse(JSON.stringify(admitted.body))),opaqueTokens=admitted.opaqueTokens;
+   if(typeof upstream.countInputTokens!=='function')throw Error('GATEWAY_INPUT_COUNT_UNAVAILABLE');
    const bodyHash=createHash('sha256').update(JSON.stringify(body)).digest('hex');
    const count={id:randomUUID(),operation:'input-count',hash:bodyHash};
    await begin(count);
@@ -40,6 +43,7 @@ export function providerExecutionForwarder({assertLive,upstream,begin,resolve,st
    if(typeof result.providerRequestId!=='string'||!result.providerRequestId)throw Error('GATEWAY_AUTHORITATIVE_RECEIPT_MISSING');
    await resolve(inference,result.providerRequestId);
    providerAttempt=false;
+   if(admitted.imageCount>0)imageProvenance.accepted?.(admitted.images);
    provenance.remember(result,body.model,outputCap);
    return result;
   }catch(error){

@@ -46,7 +46,17 @@ test('each structural denial gives fixed reason and content-free known-field cla
 test('new plaintext fields cannot bypass quantitative bounds and nontext failures are diagnosed before reserve',async()=>{
  let reserves=0,upstream=0;const base={db:{rpc:async name=>{if(name==='benchmark_gateway_execution_live')return {data:true};reserves++;return {data:'op'};}},grantToken:'synthetic-long-grant-token-value',trialId:'trial',executionEpoch:1,model,upperTokens:120000,providerNamespace:'openai',recordReceipt:async()=>{},upstream:async()=>{upstream++;}};
  await assert.rejects(forwardAuthorizedModelRequest({...base,requestBody:{model,input:[{type:'function_call',name:'exec',call_id:'call',namespace:'x'.repeat(120000),arguments:'{}'}]}}),/EXCEEDS_GRANT/);
- try{await forwardAuthorizedModelRequest({...base,requestBody:{model,input:[{type:'input_image',image_url:'private-image'}]}});assert.fail();}catch(e){assert.equal(nativeAdmissionDiagnostic(e).reason,'nontext-input');assert.ok(!JSON.stringify(nativeAdmissionDiagnostic(e)).includes('private-image'));}
+ for(const [input,reason] of [
+  [[{type:'input_image',image_url:'private-image'}],'message-role'],
+  [[{type:'message',role:'user',content:[{type:'input_image',image_url:'private-image'}]}],'nontext-input'],
+ ]){
+  await assert.rejects(forwardAuthorizedModelRequest({...base,requestBody:{model,input}}),error=>{
+   assert.equal(error.message,'GATEWAY_UNBOUNDED_INPUT_DENIED');
+   assert.equal(nativeAdmissionDiagnostic(error).reason,reason);
+   assert.ok(!JSON.stringify(nativeAdmissionDiagnostic(error)).includes('private-image'));
+   return true;
+  });
+ }
  assert.equal(reserves,0);assert.equal(upstream,0);
 });
 test('incident forensics makes only fixed existing-response GETs and emits no content or credentials',async()=>{

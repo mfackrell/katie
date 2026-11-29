@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source=readFileSync('scripts/benchmark/native-development-child.mjs','utf8');
 const start=source.indexOf('const prompts='),end=source.indexOf('const {reviewMessage}=',start);
 assert.ok(start>=0&&end>start);
-const prompt=phase=>vm.runInNewContext(source.slice(start,end)+'anchored',{phase,baseline:'a'.repeat(40)});
+const prompt=phase=>vm.runInNewContext(source.slice(start,end)+'anchored',{phase,baseline:'a'.repeat(40),process:{env:{KATIE_NATIVE_VISUAL_REVIEW:'0'}}});
 
 test('implementation and repair explicitly create missing authorized paths without expanding authority',()=>{
  for(const phase of ['implementation','repair']){

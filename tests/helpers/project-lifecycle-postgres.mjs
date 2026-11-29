@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createServer} from 'node:http';
-import {runScenarios} from '../../scripts/project-browser-engine.mjs';
+import {runScenarioMatrix,runVisualChecks} from '../../scripts/project-browser-engine.mjs';
+import {visualManifest,visualHash,bindVisualReview} from '../../scripts/project-visual-check.mjs';
 import {modules} from './load-project-modules.mjs';
 import {installHistoricalProviderModeSchema} from './assert-project-organization-compatibility.mjs';
 
@@ -34,7 +35,7 @@ function zipJSON(body){const file=Buffer.from('agent-result.json'),content=Buffe
 export async function verifyProjectLifecyclePostgres(db){
  await db.query('begin');
  const envKeys=['GITHUB_TOKEN','PROJECT_PREVIEW_REPOSITORIES','PROJECT_PREVIEW_HOST_PATTERN','PROJECT_PREVIEW_BYPASS_SECRET'];
- const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end("<!doctype html><button id='add'>Add</button><p id='stock'></p><script>let n=Number(localStorage.getItem('stock')||0);const show=()=>document.querySelector('#stock').textContent=n;show();document.querySelector('#add').onclick=()=>{localStorage.setItem('stock',++n);show()};</script>");});
+ const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>body{background:white;color:black}button{min-width:48px;min-height:48px;background:white;color:black;border:2px solid black}</style><button id='add'>Add</button><p id='stock'></p><script>let n=Number(localStorage.getItem('stock')||0);const show=()=>document.querySelector('#stock').textContent=n;show();document.querySelector('#add').onclick=()=>{localStorage.setItem('stock',++n);show()};</script>");});
  await new Promise(done=>server.listen(0,'127.0.0.1',done));
  const origin='http://127.0.0.1:'+server.address().port;
  const old=Object.fromEntries(envKeys.map(k=>[k,process.env[k]]));
@@ -59,7 +60,7 @@ export async function verifyProjectLifecyclePostgres(db){
   const state=async()=>(await db.query('select * from work_projects where id=$1',[pid])).rows[0];
   const runs=async()=>(await db.query('select * from project_runs where project_id=$1 order by ordinal',[pid])).rows;
   const events=[],issues=[],receipts=new Map(),seenInputs=[],charges=[],fired=new Set();
-  let fault=null,assessmentRejected=false,latestHead='a'.repeat(40),browserCalls=0,parallelObserved=false;
+  let fault=null,assessmentRejected=false,latestHead='a'.repeat(40),browserCalls=0,nativeVisualCaptures=0,parallelObserved=false;
   const api=transport(db,async(when,name,args)=>{
    events.push({when,name,args});
    if(when==='before'&&name==='finish_work_project'&&args.p_action==='complete'&&!fired.has('assessment-binding-negatives')){
@@ -98,7 +99,14 @@ export async function verifyProjectLifecyclePostgres(db){
     const p=await state(),r=(await runs()).at(-1),number=issues.length+1;
     latestHead=number.toString(16).padStart(40,'0');
     const issue={...args,number,html_url:'https://github.com/owner/repo/issues/'+number,user:{login:'owner'}};issues.push(issue);
-    receipts.set(number,{version:1,repository:'owner/repo',run_id:number,issue_number:number,pr_url:'https://github.com/owner/repo/pull/'+number,outcome:'READY',checks:{build:'success',test:'true',review:'pass',repair:'skipped',retest:'',final_review:''},tested_head_sha:latestHead,reviewed_head_sha:latestHead,projectAcceptance:{version:1,projectId:pid,contractHash:r.binding.contractHash,headSha:latestHead,passed:true,checks:contract.scenarios.map(s=>({name:s.name,passed:true,detail:'Controlled external browser receipt; not live acceptance'}))}});
+    // The external workflow/reviewer remains an explicit fixture boundary. Its
+    // visual metadata binds actual six-profile Chromium bytes, never invented
+    // screenshot hashes or a claim that a live model reviewed this application.
+    const profiles=await runVisualChecks(contract,origin,{timeout:30000});nativeVisualCaptures++;
+    const manifest=visualManifest({projectId:pid,contractHash:r.binding.contractHash,headSha:latestHead},profiles);
+    assert.equal(manifest.passed,true);assert.equal(profiles.length,6);
+    const visualReview=bindVisualReview({manifest,manifestHash:visualHash(JSON.stringify(manifest))},{verdict:'pass',visualReview:{headSha:latestHead,profiles:profiles.map(p=>({id:p.id,passed:p.passed,findings:'Controlled external reviewer fixture for actual '+p.id+' inventory capture; no live-model judgment claimed.',comparison:null}))}},new Set(profiles.map(p=>visualHash(p.image))));
+    receipts.set(number,{version:1,repository:'owner/repo',run_id:number,issue_number:number,pr_url:'https://github.com/owner/repo/pull/'+number,outcome:'READY',checks:{build:'success',test:'true',review:'pass',repair:'skipped',retest:'',final_review:''},tested_head_sha:latestHead,reviewed_head_sha:latestHead,visualReview,projectAcceptance:{version:1,projectId:pid,contractHash:r.binding.contractHash,headSha:latestHead,passed:true,checks:contract.scenarios.map(s=>({name:s.name,passed:true,detail:'Controlled external browser receipt; not live acceptance'}))}});
     assert.equal(p.approved_hash,r.binding.scopeHash);return{data:issue};
    },listForRepo:async()=>({data:issues})};
    actions={getWorkflow:async()=>({data:{path:'.github/workflows/autonomous-development.yml',state:'active'}}),listWorkflowRuns:async()=>({data:{workflow_runs:[...receipts.keys()].reverse().map(id=>({id,status:'completed',conclusion:'success',event:'issues',repository:{full_name:'owner/repo'},head_repository:{full_name:'owner/repo'},head_branch:'main',path:'.github/workflows/autonomous-development.yml'}))}}),listWorkflowRunArtifacts:async({run_id})=>({data:{artifacts:[{id:run_id,name:'agent-completion',expired:false,size_in_bytes:5000}]}}),downloadArtifact:async({artifact_id})=>({data:zipJSON(receipts.get(artifact_id))}),listJobsForWorkflowRun:async()=>({data:{jobs:[{id:1,name:'build',conclusion:'success'}]}}),downloadJobLogsForWorkflowRun:async()=>({data:'PASS: controlled external build fixture'})};
@@ -124,7 +132,7 @@ export async function verifyProjectLifecyclePostgres(db){
       assert.equal(options.headers?.cookie,'_vercel_jwt=offline-fixture-host-cookie','Only host cookie may reach the app');
       assert.equal(options.headers?.['x-vercel-protection-bypass'],undefined);
       return new Response('Isolated synthetic application',{status:200});
-     },async contract=>runScenarios(contract,origin,{timeout:15000}));
+     },async contract=>runScenarioMatrix(contract,origin,{timeout:45000}),async contract=>runVisualChecks(contract,origin,{timeout:30000}));
    }},
   };
   // Fresh module instances below model process restarts; state lives only in PG.
@@ -192,6 +200,21 @@ await load('@/lib/missions/worker').runMissionBatch(model);};
     await rpc('control_work_project',{p_id:pid,p_actor:actor,p_chat:chat,p_action:'approve',p_hash:approved});
    }else assert.equal(['blocked','failed'].includes(p.status),false,JSON.stringify({iteration:i,phase:p.phase,status:p.status,detail:p.detail}));
    if(p.status==='completed'){completed=true;break;}
+   if(p.phase==='assessment'&&!p.active_mission_id&&!fired.has('missing-native-visual')){
+    const beforeMissions=(await runs()).length,beforeCharges=charges.length;
+    const beforeCalls=(await db.query('select count(*)::int n from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1',[pid])).rows[0].n;
+    await db.query('savepoint missing_native_visual');
+    try{
+     await db.query("update project_runs set outcome=outcome#-'{verification,visualReview}' where project_id=$1 and kind='development' and outcome->>'head'=$2",[pid,p.verified_sha]);
+     await load('@/lib/projects/worker').runProjectBatch();
+     const blocked=await state();assert.equal(blocked.status,'blocked');assert.equal(blocked.active_mission_id,null);
+     assert.match(blocked.detail,/lacks an authenticated independent screenshot review/);
+     assert.equal((await runs()).length,beforeMissions,'Missing native visual review cannot create an assessment child');
+     assert.equal(charges.length,beforeCharges);assert.equal(blocked.cycles,p.cycles);
+     assert.equal((await db.query('select count(*)::int n from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1',[pid])).rows[0].n,beforeCalls,'Missing native visual review cannot reserve a provider call');
+    }finally{await db.query('rollback to savepoint missing_native_visual');await db.query('release savepoint missing_native_visual');}
+    fired.add('missing-native-visual');
+   }
    if(p.phase==='development'&&!p.active_mission_id&&!fired.has('parent-lease')){
     const claim=await rpc('claim_work_project');assert.equal(claim.id,pid);
     assert.equal(await rpc('claim_work_project'),null,'controller lease excludes duplicates');
@@ -207,7 +230,7 @@ await load('@/lib/missions/worker').runMissionBatch(model);};
    await tick();load=modules(overrides);
   }
   assert.equal(parallelObserved,true,'independent permitted work runs in parallel');
-  for(const key of ['controller:child','controller:advance','controller:preview','controller:browser','controller:complete','specialist-receipt','specialist-completion','independent-review','browser-entry','parent-lease','specialist-lease'])assert.ok(fired.has(key),'fault actually exercised: '+key);
+  for(const key of ['controller:child','controller:advance','controller:preview','controller:browser','controller:complete','specialist-receipt','specialist-completion','independent-review','browser-entry','parent-lease','specialist-lease','missing-native-visual'])assert.ok(fired.has(key),'fault actually exercised: '+key);
   assert.equal(completed,true,'automatic ticks must reach verified fixture completion');
   const final=await state(),history=await runs();
   assert.equal(final.id,pid);assert.equal(final.approved_hash,approved);assert.equal(final.objective,'Build persistent inventory with an integrated stock report.');
@@ -215,6 +238,7 @@ await load('@/lib/missions/worker').runMissionBatch(model);};
   assert.equal(new Set(seenInputs.map(x=>x.jobId)).size,seenInputs.length,'lost acknowledgments never repeat completed provider work');
   assert.match(issues.at(-1).body,/Report does not read persisted stock/,'targeted integration findings reach the repair specialist');
   assert.equal(issues.length,4);assert.equal(browserCalls,2,'repaired head receives fresh acceptance');
+  assert.equal(nativeVisualCaptures,4,'Each synthetic external candidate receipt binds its actual six-profile capture');
   const dev=history.filter(r=>r.kind==='development');assert.deepEqual(dev.map(r=>r.milestone_index),[0,1,2,2]);
   for(let i=1;i<dev.length;i++)assert.equal(dev[i].binding.baseSha,dev[i-1].outcome.head,'each dependent increment starts from verified preceding work');
   assert.ok(seenInputs.some(x=>x.key==='integration'&&x.input.includes('model: controlled')&&x.input.includes('storage: controlled')));

@@ -51,9 +51,9 @@ export async function assertCapacityRenewal(db,rival,{am,ng,project,mission,task
   await db.query("select control_work_project($1,$2,$3,'stop')",[project,parked.actor_id,parked.chat_id]);
   await db.query('reset role');await db.query(readFileSync('supabase/migrations/20261101123639_lifecycle_owner_authorization.sql','utf8'));await db.query('set role service_role');
   if(process.env.KATIE_TEST_TASK3B==='1'||process.env.KATIE_TEST_TASK3C==='1'){
-   await (await import('./assert-ordinary-authority.mjs')).assertOrdinaryAuthority(db,rival,{limits:{cumulativeTokens:180000,developmentTokens:120000,developmentCalls:40,completionTokens:60000,completionCalls:4,assessmentTokens:60000,assessmentCalls:4,perCallMicrousd:500000,ceilingMicrousd:2000000,durationSeconds:7200},initialLifecycle:async(ids,authority)=>(await import('./qualify-adaptive-recovery.mjs')).qualifyAdaptiveRecovery(db,rival,ids,authority)});return;
+   await (await import('./assert-ordinary-authority.mjs')).assertOrdinaryAuthority(db,rival,{nativeSource:true,limits:{cumulativeTokens:180000,developmentTokens:120000,developmentCalls:40,completionTokens:60000,completionCalls:4,assessmentTokens:60000,assessmentCalls:4,perCallMicrousd:500000,ceilingMicrousd:2000000,durationSeconds:7200},initialLifecycle:async(ids,authority)=>(await import('./qualify-adaptive-recovery.mjs')).qualifyAdaptiveRecovery(db,rival,ids,authority)});return;
   }
-  await (await import('./assert-ordinary-authority.mjs')).assertOrdinaryAuthority(db,rival,{initialLifecycle:async(ids,authority)=>
+  await (await import('./assert-ordinary-authority.mjs')).assertOrdinaryAuthority(db,rival,{nativeSource:true,initialLifecycle:async(ids,authority)=>
    (await import('./qualify-resource-lifecycle.mjs')).qualifyResourceLifecycle(db,rival,ids,authority,{adequate:process.env.KATIE_TEST_TASK2C_MODE==='adequate'})});return;
  }
  const issue='select benchmark_issue_development_amendment_grant($1,$2,$3,$4,$5) r',grantArgs=[next.id,'c'.repeat(64),next.approval_id,task,release];

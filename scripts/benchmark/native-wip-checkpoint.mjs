@@ -72,10 +72,13 @@ export function createNativeWipCheckpointer({workspace,tempRoot,toolsRoot,reques
     ...identity,originalBaselineSha:context.baselineSha,baseSha:context.baseSha,
     approvedScope:{hash:identity.approvedScopeHash,allowedPaths:context.allowedPaths,contractHash:context.contractHash},
     phase,sourceTreeSha:tree,completedCheckpointSha:head,
-    reviewFindings:sanitizeEvidence(reviewFindings,secrets,12000),lastCompleted,
+    // Adaptive v2 reconstructs complete repair instructions from authenticated
+    // lifecycle evidence. This redundant display text is only a summary; legacy
+    // checkpoints retain their original 12KB instruction transport.
+    reviewFindings:sanitizeEvidence(reviewFindings,secrets,lastCompleted?.adaptiveRepair?.version===2?1600:12000),lastCompleted,
     savedAt:new Date().toISOString()};
    const message=JSON.stringify(metadata);
-   if(Buffer.byteLength(message)>24000)deny();
+   if(Buffer.byteLength(message)>24000)throw Object.assign(Error('NATIVE_WIP_CHECKPOINT_DENIED: metadata exceeds byte limit'),{code:'NATIVE_WIP_METADATA_LIMIT',bytes:Buffer.byteLength(message),limit:24000});
    if(last?.tree===tree&&last.phase===phase&&last.message===JSON.stringify({...metadata,savedAt:last.savedAt}))return last.record;
    const sha=git(['-c','user.name=katie-unverified-wip','-c','user.email=katie-native-checkpoint@users.noreply.github.com',
     'commit-tree',tree,'-p',head,...(last?['-p',last.record.checkpointSha]:[])],env,message+'\n');
