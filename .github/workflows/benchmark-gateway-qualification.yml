@@ -330,6 +330,8 @@ jobs:
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
       - name: Fetch immutable assignment baseline
         run: git fetch origin 0015bcdb8ac9ad94b7c74d1a4cd76737903b1319
+      - name: Verify the immutable benchmark's isolated synthetic route
+        run: node --test tests/helpers/qualify-native-benchmark-route.mjs
       - name: Forecast approval and actual same-task host continuation without inference
         env:
           KATIE_TEST_NATIVE_RECOVERY_LIFECYCLE: '0'

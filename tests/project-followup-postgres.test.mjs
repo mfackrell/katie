@@ -80,7 +80,7 @@ test('project changes atomically retain original software context and require fr
   const providerSql=readFileSync('supabase/migrations/20261110010000_provider_controlled_game_trial.sql','utf8');
   await db.query(providerSql.slice(providerSql.indexOf('create table public.project_provider_execution'),providerSql.indexOf('create table public.project_provider_dispatches')));
   await db.query(providerSql.slice(providerSql.indexOf('create table public.project_provider_requests'),providerSql.indexOf('create function public.project_provider_request_pending')));
-  await migration('20261128211500_project_followup_context.sql');
+  await migration('20261129000000_project_followup_context.sql');
   assert.deepEqual((await db.query("select proname,prosecdef from pg_proc where oid in ('create_work_project(uuid,text,uuid,uuid,text,uuid)'::regprocedure,'create_game_work_project(uuid,text,uuid,uuid,text,uuid)'::regprocedure,'project_followup_insert_guard()'::regprocedure) order by proname")).rows.map(row=>row.prosecdef),[false,false,false]);
   await db.query('insert into project_organization_authority values($1,$2,$3,7000000,500000,true,now())',[completed.id,randomUUID(),'a'.repeat(64)]);
   const snapshot=async source=>({
