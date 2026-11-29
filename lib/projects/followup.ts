@@ -1,6 +1,10 @@
 import {z} from 'zod';
-import {projectPlanSchema,digest} from './contract';
+import {projectPlanSchema,browserContract,digest} from './contract';
 import {projectRpc,type Project} from './store';
+import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
+import {readTask} from '@/lib/agents/store';
+import {parseCompletionReceipt,projectAcceptanceSchema} from '@/lib/agents/development';
+import {loadRetainedReviewSettlement} from '@/lib/agents/retained-review';
 
 const sha=z.string().regex(/^[a-f0-9]{40}$/);
 const sourceSchema=z.object({
@@ -13,7 +17,67 @@ const sourceSchema=z.object({
 });
 const followupSchema=z.object({sourceProjectId:z.string().uuid(),requestedChange:z.string().min(1).max(8000),
     verifiedSource:z.boolean(),acceptedOriginal:z.boolean(),source:sourceSchema});
-export type ProjectFollowupSource=z.infer<typeof followupSchema>;
+type PriorSource=z.infer<typeof followupSchema>;
+export type ProjectFollowupSource=PriorSource&{technicalHistory?:Awaited<ReturnType<typeof priorTechnicalHistory>>};
+const runSchema=z.object({mission_id:z.string().uuid(),project_id:z.string().uuid(),kind:z.literal('development'),
+    binding:z.object({version:z.literal(1),projectId:z.string().uuid(),baseSha:sha,baselineSha:sha,
+        scopeHash:z.string().regex(/^[a-f0-9]{64}$/),contractHash:z.string().regex(/^[a-f0-9]{64}$/),
+        allowedPaths:z.array(z.string()).min(1),cumulativePaths:z.array(z.string()).min(1).optional(),contract:browserContract}),
+    outcome:z.object({head:sha,taskId:z.string().uuid(),verification:z.record(z.unknown())}),
+});
+
+/** Historical evidence only. No provider, GitHub operation, grant or mutable task flag establishes a new acceptance. */
+async function priorTechnicalHistory(value:PriorSource){
+    const head=value.source.verifiedSha;if(!head)return null;
+    const db=getSupabaseAdminClient();
+    const {data,error}=await db.from('project_runs').select('project_id,mission_id,kind,binding,outcome')
+        .eq('project_id',value.sourceProjectId).eq('kind','development').eq('outcome->>head',head)
+        .order('ordinal',{ascending:false}).limit(1).maybeSingle();
+    if(error)throw Error('Prior technical verification history unavailable');
+    if(!data)return null;
+    const r=runSchema.parse(data),b=r.binding,v=r.outcome.verification;
+    const acceptance=projectAcceptanceSchema.parse(v.projectAcceptance);
+    if(r.project_id!==value.sourceProjectId || b.projectId!==value.sourceProjectId || r.outcome.head!==head
+        || digest(b.contract)!==b.contractHash || [v.observedHeadSha,v.testedHeadSha,v.reviewedHeadSha].some(h=>h!==head)
+        || !acceptance.passed || acceptance.projectId!==b.projectId || acceptance.headSha!==head || acceptance.contractHash!==b.contractHash
+        || acceptance.checks.length!==b.contract.scenarios.length || acceptance.checks.some((c,i)=>!c.passed||c.name!==b.contract.scenarios[i].name))
+        throw Error('Prior technical verification source binding changed');
+    const [mission,job,task]=await Promise.all([
+        db.from('agent_missions').select('id,project_id,project_kind,status').eq('id',r.mission_id).maybeSingle<{id:string;project_id:string;project_kind:string;status:string}>(),
+        db.from('mission_assignments').select('id,mission_id,role,status,result').eq('id',r.outcome.taskId).maybeSingle<{id:string;mission_id:string;role:string;status:string;result:{verification?:unknown}|null}>(),
+        readTask(r.outcome.taskId),
+    ]);
+    if(mission.error||job.error||mission.data?.id!==r.mission_id||job.data?.id!==r.outcome.taskId||mission.data?.project_id!==value.sourceProjectId||mission.data?.project_kind!=='development'
+        ||mission.data?.status!=='completed'||job.data?.mission_id!==r.mission_id||job.data?.role!=='development'||job.data?.status!=='completed'
+        ||digest(job.data.result?.verification??null)!==digest(v)||task.id!==r.outcome.taskId
+        ||task.repository_id!==value.source.repositoryId||task.repository_full_name!==value.source.repositoryFullName)
+        throw Error('Prior technical verification task association changed');
+    const project={projectId:b.projectId,contractHash:b.contractHash,scenarioNames:b.contract.scenarios.map(s=>s.name),
+        ...(b.cumulativePaths?{packageScope:{baseSha:b.baseSha,paths:b.allowedPaths}}:{})};
+    let review:Record<string,unknown>,workflowReceipt:unknown;
+    if(v.reviewSettlement){
+        const s=await loadRetainedReviewSettlement(task,project),reference=v.reviewSettlement as Record<string,unknown>;
+        if(!s||s.candidateSha!==head||s.missionId!==r.mission_id||s.scopeHash!==b.scopeHash||s.sourceTreeSha!==v.sourceTreeSha
+            ||s.receiptId!==reference.receiptId||s.authorizationId!==reference.authorizationId
+            ||!s.consumed||digest(s.consumed.verification)!==digest(v))throw Error('Prior retained technical review is not the consumed source receipt');
+        review={kind:'retained-final-review-settlement',receiptId:s.receiptId,authorizationId:s.authorizationId,qualification:s.qualification};
+        workflowReceipt=s.workflowReceipt;
+    }else{
+        if(task.status!=='ready')throw Error('Prior successful workflow receipt unavailable');
+        const raw=task.external.receipt as Record<string,unknown>|undefined;
+        const receipt=parseCompletionReceipt(raw,task.repository_full_name!,Number(task.external.issueNumber),Number(raw?.run_id),'success',project);
+        if(receipt.outcome!=='READY'||receipt.tested_head_sha!==head||receipt.reviewed_head_sha!==head
+            ||receipt.pr_url!==v.pullRequest||digest(receipt.projectAcceptance)!==digest(acceptance))throw Error('Prior workflow review does not identify the retained source');
+        workflowReceipt=receipt;review={kind:'successful-native-workflow',runId:receipt.run_id,checks:receipt.checks};
+    }
+    return {kind:'prior-source-technical-history' as const,sourceProjectId:value.sourceProjectId,developmentMissionId:r.mission_id,
+        taskId:r.outcome.taskId,headSha:head,reviewedScopeHash:b.scopeHash,reviewedContractHash:b.contractHash,
+        currentSourceScopeMatchesReview:value.source.approvedScopeHash===b.scopeHash,
+        verificationDigest:digest(v),verification:{observedHeadSha:v.observedHeadSha,testedHeadSha:v.testedHeadSha,reviewedHeadSha:v.reviewedHeadSha,
+            baseSha:v.baseSha,sourceTreeSha:v.sourceTreeSha,projectAcceptance:acceptance,validation:v.validation},
+        review,workflowReceipt,acceptsChangedCode:false as const,authorizesChild:false as const,
+        note:'Retained successful technical verification/review applies only to this exact historical commit and recorded scope. Do not purchase a repeat review of that unchanged original. Preserve its receipt, including any BLOCKED outer workflow. This is not whole-project, visual, or child acceptance. Independently test and review all new changes against the new approved scope; a different candidate cannot reuse this verdict as its own.'};
+}
 
 /** Read only the immutable, owner/chat/repository-bound server checkpoint. */
 export async function loadProjectFollowupSource(p:Project):Promise<ProjectFollowupSource|null>{
@@ -23,7 +87,7 @@ export async function loadProjectFollowupSource(p:Project):Promise<ProjectFollow
     if(value.sourceProjectId===p.id || s.repositoryId!==p.repository_id || p.repository_full_name!==null && s.repositoryFullName!==p.repository_full_name || s.profile!==(p.profile??'software'))
         throw Error('Follow-up source does not match the saved project repository/profile');
     if(value.acceptedOriginal && (!value.verifiedSource || s.status!=='completed')) throw Error('Follow-up acceptance evidence is inconsistent');
-    return value;
+    return {...value,technicalHistory:await priorTechnicalHistory(value)};
 }
 
 /** Retain a legitimate partial increment even when final delivery was not accepted. */
@@ -42,6 +106,7 @@ export function projectFollowupPlanningEvidence(value:ProjectFollowupSource){
         repository:{id:s.repositoryId,fullName:s.repositoryFullName},
         source:{baselineSha:s.baselineSha,verifiedSha:s.verifiedSha,startingCommit:projectFollowupBaseline(value)},
         approvedScopeHash:s.approvedScopeHash,preview:s.preview,
+        technicalHistory:value.technicalHistory??null,
         ...(spec?{savedSpecification:{scopeApproved:Boolean(s.approvedScopeHash&&s.approvalHash===s.approvedScopeHash),name:spec.name,summary:spec.summary,requirements:spec.requirements,
             allowedPaths:spec.allowedPaths,finalContractHash:digest(spec.finalContract),finalContract:spec.finalContract,
             ...(spec.game?{game:spec.game}:{})}}:{}),
