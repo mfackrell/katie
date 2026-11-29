@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,readdirSync,existsSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {runVisualChecks} from '../scripts/project-browser-engine.mjs';
+import {VISUAL_PROFILES,visualManifest,saveVisualEvidence,readVisualEvidence,visualHash} from '../scripts/project-visual-check.mjs';
+import {compactNativeEvidence} from '../scripts/benchmark/native-development-lifecycle.mjs';
+import {stageNativeVisualRecovery,restoreNativeVisualEvidence} from '../scripts/benchmark/native-visual-recovery.mjs';
+import {archiveNativeVisualEvidence,readRecoveryArtifact,installRecoveryGithubFixture} from './helpers/native-recovery-artifacts.mjs';
+
+test('resource-shortage recovery restores actual failed screenshot bytes after the old runtime is deleted',{timeout:90000},async t=>{
+ const root=mkdtempSync(join(tmpdir(),'resource-visual-artifacts-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const runtime=join(root,'old-runtime'),next=join(root,'new-runtime'),bin=join(root,'bin');for(const dir of [runtime,next,bin])mkdirSync(dir);
+ const html='<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:24px;background:white;color:black;font:16px sans-serif}button{width:12px;height:12px;background:white;color:black;border:1px solid black;padding:0}</style></head><body><h1>Repair pending</h1><button aria-label="Continue">x</button></body></html>';
+ const server=createServer((_req,res)=>{res.setHeader('content-type','text/html');res.end(html);});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ let captures;try{captures=await runVisualChecks({path:'/',scenarios:[{name:'Visible candidate',steps:[{action:'expectVisible',selector:'h1'}]}]},'http://127.0.0.1:'+server.address().port,{timeout:60000});}finally{await new Promise(resolve=>server.close(resolve));}
+ assert.deepEqual(captures.map(p=>p.id),VISUAL_PROFILES.map(p=>p.id));
+ for(const p of captures){assert.equal(p.passed,false);assert.ok(p.issues.some(i=>i.code==='control-size'));assert.ok(Buffer.isBuffer(p.image)&&p.image.length>1000);assert.equal(p.image.readUInt16BE(0),0xffd8);}
+ const head='a'.repeat(40),projectId='11111111-1111-4111-8111-111111111111',contractHash='c'.repeat(64),identity={headSha:head,projectId,contractHash};
+ const directory=join(runtime,'native-visual-'+head+'-ABC123');saveVisualEvidence(directory,visualManifest(identity,captures),captures);
+ const evidence=readVisualEvidence(directory,identity),expected=Object.fromEntries(readdirSync(directory).map(name=>[name,visualHash(readFileSync(join(directory,name)))]));
+ const verification={head,passed:false,detail:'Actual rendered controls are too small; repair remains pending.',visualEvidence:{headSha:head,manifestHash:evidence.manifestHash,passed:false,profiles:evidence.manifest.profiles.map(p=>({id:p.id,passed:p.passed,issues:p.issues,screenshot:p.screenshot}))}};
+ const run={id:131,run_attempt:1,status:'completed',conclusion:'failure',event:'issues',path:'.github/workflows/autonomous-development.yml',head_branch:'main',head_sha:'d'.repeat(40),repository:{full_name:'mfackrell/katie'},head_repository:{full_name:'mfackrell/katie'}};
+ const record={runId:'131',runAttempt:'1',completedCheckpointSha:head,projectId,approvedScope:{contractHash},phase:'repair',lastCompleted:{verification:compactNativeEvidence(verification,'detail'),adaptiveRepair:{version:2,candidateHead:head,nextAction:'repair',iteration:0}}};
+ stageNativeVisualRecovery({record,verification,temporaryRoot:runtime});
+ const visualArtifact=await archiveNativeVisualEvidence(runtime,root,run),diagnostics=Buffer.from('Separate retained diagnostic transport fixture');
+ const diagnosticArtifact={id:1,name:'native-execution-diagnostics',expired:false,size_in_bytes:diagnostics.length,workflow_run:{id:run.id,head_sha:run.head_sha}};
+ assert.notEqual(visualArtifact.id,diagnosticArtifact.id);assert.equal(visualArtifact.name,'native-recovery-visual-evidence');
+ writeFileSync(join(root,'artifact.zip'),diagnostics);writeFileSync(join(root,'workflow.json'),JSON.stringify(run));writeFileSync(join(root,'artifacts.json'),JSON.stringify({total_count:2,artifacts:[diagnosticArtifact,visualArtifact]}));
+ installRecoveryGithubFixture(bin,root);rmSync(runtime,{recursive:true});assert.equal(existsSync(runtime),false);
+ const requests=[],github=async(path,binary=false)=>{requests.push(path);const bytes=execFileSync(join(bin,'gh'),['api',path],{stdio:['ignore','pipe','pipe']});return binary?bytes:JSON.parse(bytes.toString('utf8'));};
+ const restored=await restoreNativeVisualEvidence({github,repository:'mfackrell/katie',run,record,verification,temporaryRoot:next});
+ assert.deepEqual(requests,['/repos/mfackrell/katie/actions/runs/131/artifacts?per_page=100','/repos/mfackrell/katie/actions/artifacts/'+visualArtifact.id+'/zip']);
+ assert.deepEqual(restored.evidence.manifest,evidence.manifest);assert.equal(restored.evidence.manifest.passed,false);
+ assert.deepEqual(Object.fromEntries(readdirSync(restored.directory).map(name=>[name,visualHash(readFileSync(join(restored.directory,name)))])),expected);
+ assert.deepEqual(readRecoveryArtifact(root,'/repos/mfackrell/katie/actions/artifacts/1/zip',true),diagnostics);
+ assert.throws(()=>readRecoveryArtifact(root,'/repos/mfackrell/katie/actions/artifacts/999/zip',true),/Unknown/);
+ await assert.rejects(()=>restoreNativeVisualEvidence({github:()=>assert.fail('Changed candidate must not fetch artifacts'),repository:'mfackrell/katie',run,record,verification:{...verification,head:'b'.repeat(40)},temporaryRoot:next}),/NATIVE_VISUAL_RECOVERY_DENIED/);
+});
+
+test('resource lifecycle archives the real staged subset before destroying the failed runner',()=>{
+ const source=readFileSync('tests/helpers/qualify-resource-lifecycle.mjs','utf8');
+ const archive=source.indexOf('await archiveNativeVisualEvidence(first.runtime,root,workflow)'),remove=source.indexOf('rmSync(first.runtime');
+ assert.ok(archive>=0&&remove>archive,'Archive existing screenshots before deleting the original runtime');
+ assert.match(source,/import\s*\{[^}]*archiveNativeVisualEvidence[^}]*\}\s*from ['"]\.\/native-recovery-artifacts\.mjs['"]/);
+ assert.match(source.slice(archive,remove),/total_count:2,artifacts:\[\{[\s\S]*?\},visualArtifact\]/);
+ assert.match(readFileSync('tests/helpers/qualify-lifecycle-continuation.mjs','utf8'),/installRecoveryGithubFixture\(bin,root\)/);
+});

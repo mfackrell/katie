@@ -3,8 +3,19 @@
 // of a deployed production task. No deployment or production mutation occurs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {readFileSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync,statSync,cpSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
+import {sanitizeEvidence} from '../../scripts/benchmark/native-execution-evidence.mjs';
+// Keep the exact trusted runner receipt after the disposable candidate/runtime
+// are removed by the outer qualification. No acceptance result is rewritten.
+export function preserveFinalBrowserEvidence(runtime,destination,label){
+ mkdirSync(destination,{recursive:true});
+ for(const name of ['final-project-browser.json','final-project-browser-attempt.json']){
+  const file=join(runtime,name);if(!existsSync(file))continue;
+  const stat=statSync(file);if(!stat.isFile()||stat.size>128*1024)throw Error('Final browser diagnostic exceeds bounds');
+  cpSync(file,join(destination,label+'-'+name));
+ }
+}
 export const syntheticPreviewOrigin='https://katie-123456789-synthetic.vercel.app';
 export function previewTransport(real,{fixture,trace}){
  return {...real,verifyDeployedPreview:async(preview,contract,projectId)=>{
@@ -19,9 +30,18 @@ export function previewTransport(real,{fixture,trace}){
    const code=`import {checkProject} from ${JSON.stringify(module)}; const r=await checkProject(JSON.parse(process.argv[1])); if(!r?.passed)process.exitCode=1;`;
    const child=spawn(process.execPath,['--input-type=module','-e',code,JSON.stringify({request:join(candidate.runtime,'request.md'),port:3110,output,dependencies:join(candidate.runtime,'project-dependencies/node_modules')})],{cwd:candidate.workspace,env:{PATH:process.env.PATH,HOME:'/tmp',TMPDIR:'/tmp',NODE_ENV:'production'},stdio:['ignore','pipe','pipe']});
    let log='';for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{log=(log+b).slice(-5000);});
-   const timer=setTimeout(()=>child.kill('SIGKILL'),180000);
-   const codeResult=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});clearTimeout(timer);
-   assert.equal(codeResult,0,log);const receipt=JSON.parse(readFileSync(output));
+   let timedOut=false;
+   const timer=setTimeout(()=>{timedOut=true;child.kill('SIGKILL');},180000);
+   const outcome=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});clearTimeout(timer);
+   let receipt,receiptReadError;
+   try{if(statSync(output).size>64*1024)throw Error('Final browser receipt exceeds64KiB');receipt=JSON.parse(readFileSync(output,'utf8'));}
+   catch(error){receiptReadError=String(error.message).slice(0,240);}
+   const attempt={version:1,...outcome,timedOut,log:sanitizeEvidence(log,[],5000),...(receipt?{receipt}:{receiptReadError})};
+   fixture.finalBrowserAttempt=attempt;
+   writeFileSync(join(candidate.runtime,'final-project-browser-attempt.json'),JSON.stringify(attempt,null,2)+'\n');
+   trace.push({boundary:'actual_local_final_browser_attempt',code:outcome.code,signal:outcome.signal,timedOut,passed:receipt?.passed});
+   assert.equal(outcome.code,0,JSON.stringify(attempt).slice(0,12000));
+   assert.ok(receipt,receiptReadError);
    assert.equal(receipt.passed,true);assert.equal(receipt.headSha,preview.headSha);assert.equal(receipt.contractHash,fixture.context.contractHash);
    fixture.finalBrowser=receipt;trace.push({boundary:'actual_local_final_browser',head:receipt.headSha,contractHash:receipt.contractHash});return receipt.checks;
   };

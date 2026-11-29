@@ -7,12 +7,14 @@ import {createHash,randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {NextRequest} from 'next/server.js';
 import {modules} from './load-project-modules.mjs';
-import {previewTransport} from './lifecycle-preview-transport.mjs';
+import {previewTransport,preserveFinalBrowserEvidence} from './lifecycle-preview-transport.mjs';
 import {completionTransport} from './lifecycle-completion-transport.mjs';
+import {archiveNativeVisualEvidence} from './native-recovery-artifacts.mjs';
 import {integratedOwnerBrowser} from './lifecycle-owner-integrated-browser.mjs';
 import {postgresClient,githubTransport} from './lifecycle-qualification-adapters.mjs';
 import {createLifecycleCheckpoint,qualifyLifecycleContinuation,archive} from './qualify-lifecycle-continuation.mjs';
 import {projectMarker} from '../../scripts/project-context.mjs';
+import {VISUAL_PROFILES} from '../../scripts/project-visual-check.mjs';
 import {encodeNativeHandoff} from '../../scripts/benchmark/native-dispatch-contract.mjs';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import config from '../../config/benchmark-715-production-qualification.json' with {type:'json'};
@@ -99,7 +101,7 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   assert.equal(initialBrowser.passed,false);assert.equal(initialBrowser.projectId,ids.project);assert.equal(initialBrowser.contractHash,context.contractHash);
   assert.equal(initialBrowser.headSha,record.lastCompleted.verification.head);
   assert.deepEqual(context.contract.scenarios[0].steps,[{action:'expectText',selector:'#state',value:'Recovered'}]);
-  assert.deepEqual(initialBrowser.checks,[{name:context.contract.scenarios[0].name,passed:false,detail:'Rendered text does not equal approved expected value'}]);
+  assert.deepEqual(initialBrowser.checks,[{name:context.contract.scenarios[0].name,passed:false,detail:VISUAL_PROFILES.map(profile=>profile.id+': Rendered text does not equal approved expected value').join('; ')}]);
   report.initialBrowserFailure=initialBrowser;
   report.checkpoint=record;report.forecasts=first.diagnostics.capacityForecasts;assert.equal(report.forecasts.at(-1).status,'insufficient');assert.notEqual(report.forecasts[0].status,'insufficient');
   historical=await ledger();for(const row of prior.calls??[])assert.deepEqual(historical.calls.find(c=>c.id===row.id),row);
@@ -108,7 +110,8 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
 
   writeFileSync(join(root,'artifact.zip'),archive(first.diagnostics));
   workflow={id:131,status:'completed',conclusion:'failure',event:ordinary?'issues':'workflow_dispatch',path:'.github/workflows/autonomous-development.yml',head_branch:'main',head_sha:initialAmendment.release_sha,created_at:new Date().toISOString(),html_url:'https://github.com/mfackrell/katie/actions/runs/131',run_attempt:1,repository:{full_name:'mfackrell/katie'},head_repository:{full_name:'mfackrell/katie'}};
-  writeFileSync(join(root,'workflow.json'),JSON.stringify(workflow));writeFileSync(join(root,'artifacts.json'),JSON.stringify({total_count:1,artifacts:[{id:1,name:'native-execution-diagnostics',expired:false,size_in_bytes:readFileSync(join(root,'artifact.zip')).length,workflow_run:{id:131,head_sha:workflow.head_sha}}]}));
+  const visualArtifact=await archiveNativeVisualEvidence(first.runtime,root,workflow);
+  writeFileSync(join(root,'workflow.json'),JSON.stringify(workflow));writeFileSync(join(root,'artifacts.json'),JSON.stringify({total_count:2,artifacts:[{id:1,name:'native-execution-diagnostics',expired:false,size_in_bytes:readFileSync(join(root,'artifact.zip')).length,workflow_run:{id:131,head_sha:workflow.head_sha}},visualArtifact]}));
   // Preserve evidence, then destroy both source and trusted scratch from the old
   // runner. The continuation must use only the durable remote/archive bindings.
   const disk=()=>{const value=statfsSync(root);return {availableBytes:value.bavail*value.bsize};};
@@ -232,7 +235,7 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   console.log('TASK2C_INTEGRATED_NATIVE_PASS mode='+report.mode);
  }finally{
   globalThis.fetch=oldFetch;for(const key of Object.keys(process.env))if(!(key in oldEnv))delete process.env[key];Object.assign(process.env,oldEnv);
-  const destination=join(process.env.RUNNER_TEMP??root,'task2c-qualification');mkdirSync(destination,{recursive:true});writeFileSync(join(destination,'report.json'),JSON.stringify(report,null,2));for(const [label,result]of(adequate?[['adequate',first]]:[['initial',first],['continued',second]]))if(result){writeFileSync(join(destination,label+'-host.log'),result.log);writeFileSync(join(destination,label+'-diagnostics.json'),JSON.stringify(result.diagnostics,null,2));for(const name of ['qualification-verifier-tail.json','qualification-browser-acceptance.json'])if(existsSync(join(result.runtime,name)))cpSync(join(result.runtime,name),join(destination,label+'-'+name));}
+  const destination=join(process.env.RUNNER_TEMP??root,'task2c-qualification');mkdirSync(destination,{recursive:true});writeFileSync(join(destination,'report.json'),JSON.stringify(report,null,2));for(const [label,result]of(adequate?[['adequate',first]]:[['initial',first],['continued',second]]))if(result){writeFileSync(join(destination,label+'-host.log'),result.log);writeFileSync(join(destination,label+'-diagnostics.json'),JSON.stringify(result.diagnostics,null,2));for(const name of ['qualification-verifier-tail.json','qualification-browser-acceptance.json'])if(existsSync(join(result.runtime,name)))cpSync(join(result.runtime,name),join(destination,label+'-'+name));preserveFinalBrowserEvidence(result.runtime,destination,label);}
   if(process.env.RUNNER_TEMP)rmSync(root,{recursive:true,force:true});
  }
 }
