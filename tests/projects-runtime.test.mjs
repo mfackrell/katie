@@ -418,13 +418,13 @@ test('a blocked coordination phase without a child is explicitly resumed, not si
 
 test('oversized game assessment is rejected before approval and large source excerpts retain all rules and receipts',async()=>{
  const {gameFixture}=await import('./fixtures/game-project.mjs');const g=gameFixture();
- const {validateGameAssessmentCapacity,gameAssessmentEvidence,jsonbTextSize}=modules()('@/lib/projects/game-evidence');
+ const {validateGameAssessmentCapacity,projectAssessmentEvidence,jsonbTextSize}=modules()('@/lib/projects/game-evidence');
  const spec={...plan,game:g.game,allowedPaths:g.allowedPaths,milestones:[{title:'Game',instruction:'Implement',contract:g.contract}],finalContract:g.contract};
  validateGameAssessmentCapacity(spec);
  const oversized=structuredClone(spec);oversized.game.rules.rules[0].description='x'.repeat(18000);
  assert.throws(()=>validateGameAssessmentCapacity(oversized),/before scope approval/);
  const p={...owner,profile:'game',spec},verification={observedHeadSha:'c'.repeat(40),testedHeadSha:'c'.repeat(40),reviewedHeadSha:'c'.repeat(40),projectAcceptance:{passed:true,checks:[{name:'browser',passed:true,detail:'1 rendered assertion passed'}]},changedFiles:Array.from({length:100},(_,i)=>({path:'app/counter/source-'+i+'.ts',status:'added',patch:'x'.repeat(12000)}))};
- const retained=gameAssessmentEvidence(p,[],{head:'c'.repeat(40),taskId:'task',verification,summary:'x'.repeat(12000)});
+ const retained=projectAssessmentEvidence(p,[],{head:'c'.repeat(40),taskId:'task',verification,summary:'x'.repeat(12000)});
  assert.ok(jsonbTextSize(retained)<=29000);
  assert.equal(retained.gameRules.rules[0].description,g.game.rules.rules[0].description);
  assert.equal(retained.finalIntegratedEvidence.verification.projectAcceptance.passed,true);
@@ -434,7 +434,7 @@ test('oversized game assessment is rejected before approval and large source exc
 
 test('final game assessment retains authenticated technical review when the outer workflow failed',async()=>{
  const {gameFixture}=await import('./fixtures/game-project.mjs');const g=gameFixture();
- const {gameAssessmentEvidence}=modules()('@/lib/projects/game-evidence');
+ const {projectAssessmentEvidence}=modules()('@/lib/projects/game-evidence');
  const head='c'.repeat(40),tree='d'.repeat(40),receipt=randomUUID();
  const p={...owner,profile:'game',verified_sha:head,spec:{...plan,game:g.game,finalContract:g.contract},
   preview:{url:'https://preview.vercel.app/counter',headSha:head,deploymentId:1,statusId:2,browserAcceptance:{passed:true,headSha:head}}};
@@ -442,7 +442,7 @@ test('final game assessment retains authenticated technical review when the oute
  const validation={kind:'retained-native-verification',runId:'42',artifactId:'99',artifactSha256:'e'.repeat(64),verificationDigest:'f'.repeat(64)};
  const outcome={head,taskId:randomUUID(),verification:{observedHeadSha:head,testedHeadSha:head,reviewedHeadSha:head,sourceTreeSha:tree,
   reviewSettlement,validation,projectAcceptance:{passed:true,headSha:head},changedFiles:[{path:'app/counter/page.tsx',patch:'+actual candidate'}]}};
- const evidence=gameAssessmentEvidence(p,[],outcome),v=evidence.finalIntegratedEvidence.verification;
+ const evidence=projectAssessmentEvidence(p,[],outcome),v=evidence.finalIntegratedEvidence.verification;
  assert.equal(JSON.stringify(v.reviewSettlement),JSON.stringify(reviewSettlement));
  assert.equal(JSON.stringify(v.validation),JSON.stringify(validation));assert.equal(v.sourceTreeSha,tree);
  assert.equal(v.reviewSettlement.workflowOutcome,'BLOCKED');assert.equal(v.pullRequest,undefined);
@@ -453,7 +453,7 @@ test('final game assessment retains authenticated technical review when the oute
 
 test('game capacity estimator counts shared browser evidence once and admits a bounded full receipt',async()=>{
  const {gameFixture}=await import('./fixtures/game-project.mjs');const g=gameFixture();
- const {validateGameAssessmentCapacity,gameAssessmentCapacity,gameAssessmentEvidence}=modules()('@/lib/projects/game-evidence');
+ const {validateGameAssessmentCapacity,gameAssessmentCapacity,projectAssessmentEvidence}=modules()('@/lib/projects/game-evidence');
  const spec={...plan,game:g.game,allowedPaths:g.allowedPaths,milestones:[{title:'Game',instruction:'Implement',contract:g.contract}],finalContract:g.contract};
  // The old estimate counted check details twice and reserved 7 KB in addition.
  const scenarioCount=spec.finalContract.scenarios.length;
@@ -462,7 +462,7 @@ test('game capacity estimator counts shared browser evidence once and admits a b
  assert.ok(capacity.requiredCharacters<=24000,'Valid source must not be rejected by duplicated synthetic browser checks');
  validateGameAssessmentCapacity(spec);
  const p={...owner,profile:'game',spec};
- const result=gameAssessmentEvidence(p,[],{head:'a'.repeat(40),taskId:'t',verification:{pullRequest:123,observedHeadSha:'a'.repeat(40),testedHeadSha:'a'.repeat(40),reviewedHeadSha:'a'.repeat(40),changedFiles:[],projectAcceptance:{passed:true,checks:[]}}});
+ const result=projectAssessmentEvidence(p,[],{head:'a'.repeat(40),taskId:'t',verification:{pullRequest:123,observedHeadSha:'a'.repeat(40),testedHeadSha:'a'.repeat(40),reviewedHeadSha:'a'.repeat(40),changedFiles:[],projectAcceptance:{passed:true,checks:[]}}});
  assert.ok(JSON.stringify(result,null,1).length<=24000);
  assert.equal(result.gameRules.rules[0].description,spec.game.rules.rules[0].description);
  assert.equal(result.approvedFinalContract.scenarios.length,scenarioCount);
@@ -720,4 +720,15 @@ test('scope ratification API requires owner authentication and accepts only immu
   assert.equal(rpcArgs.p_proposal,proposalId);assert.equal(rpcArgs.p_hash,scopeHash);
   assert.equal((await response.json()).approvedScopeHash,scopeHash);
  }finally{if(saved===undefined)delete process.env.KATIE_OWNER_AUTH_USER_ID;else process.env.KATIE_OWNER_AUTH_USER_ID=saved;}
+});
+
+test('assessment uses the approved contract for game and software profiles without inventing absent rules',()=>{
+ const {projectAssessmentEvidence}=modules()('@/lib/projects/game-evidence');
+ for(const profile of ['game','software']){
+  const p={...owner,profile,verified_sha:'c'.repeat(40)},before=JSON.stringify(p);
+  const result=projectAssessmentEvidence(p,[],{head:p.verified_sha,taskId:'retained-task',verification:{observedHeadSha:p.verified_sha,testedHeadSha:p.verified_sha,reviewedHeadSha:p.verified_sha,reviewSettlement:{receiptId:'retained-review'},sourceTreeSha:'d'.repeat(40),projectAcceptance:{passed:true},changedFiles:[]}});
+  assert.equal(result.gameRules,undefined);assert.equal(JSON.stringify(result.approvedFinalContract),JSON.stringify(p.spec.finalContract));assert.equal(result.finalIntegratedEvidence.verification.reviewSettlement.receiptId,'retained-review');assert.equal(JSON.stringify(p),before);
+ }
+ assert.throws(()=>projectAssessmentEvidence({...owner,spec:null},[],null),/specification is unavailable/);
+ assert.throws(()=>projectAssessmentEvidence({...owner,spec:{...plan,game:{}}},[],null),/missing its approved rules/);
 });
