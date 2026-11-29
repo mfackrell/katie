@@ -361,7 +361,7 @@ test('early task identity classification respects PDF source authorization befor
    ${part('    let contextClassification:', '    const pdfReviewContinuation =')}
    return pdfProgress;
   })()`),{
-   benchmarkRelay:false,imageFollowup:null,benchmarkIntake:false,...scope,...task,Map,Set,priorTaskProgress,message,newAttachments:fresh,catalog:[],timelineActive:false,
+   isProjectResumeIntent:()=>false,boundDeveloperModification:false,savedBenchmarkProject:null,benchmarkRelay:false,imageFollowup:null,benchmarkIntake:false,...scope,...task,Map,Set,priorTaskProgress,message,newAttachments:fresh,catalog:[],timelineActive:false,
    startProjectIntent:text=>/^Help me (?:apply|prepare a proposal)\b/i.test(text),followupProjectIntent:()=>false,
    attachmentHistory:[],freshVideoReferences:[],taskProgressUserMessageId:'current-turn',
    request:{headers:{get:()=> 'test-request'}},currentAgentTask:()=>null,

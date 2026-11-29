@@ -252,7 +252,7 @@ test('actual project worker permits clarified recovery but blocks identical cand
  const runtime=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
   '@/lib/projects/specialist-dispatch':{runSpecialistResourceBatch:async()=>{}},
   '@/lib/projects/recovery-budget':{announceBlockedRecoveryResources:async()=>{}},
-  '@/lib/projects/store':{projectRpc:async(name,args)=>{if(name==='claim_work_project')return p;if(name==='project_dispatch_recovery_candidates')return [];assert.equal(name,'finish_work_project');calls.push(args);return true;},projectRuns:async()=>runs,
+  '@/lib/projects/store':{projectRpc:async(name,args)=>{if(name==='claim_work_project')return p;if(name==='project_dispatch_recovery_candidates')return [];if(name==='project_followup_source'){assert.equal(args.p_project,p.id);return null;}assert.equal(name,'finish_work_project');calls.push(args);return true;},projectRuns:async()=>runs,
    milestoneEvidence:async()=>[{phase:'research',missionStatus:'completed',result:fixture.reviewedResearch.result,evidence:{}}]}})('@/lib/projects/worker');
  await runtime.runProjectBatch();assert.equal(calls.at(-1).p_action,'block');assert.match(calls.at(-1).p_data.detail,/already attempted/);
  p.clarifications+=' USER CLARIFICATION: PLAYING is the approved phase label.';

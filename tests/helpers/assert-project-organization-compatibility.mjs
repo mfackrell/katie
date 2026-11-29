@@ -9,6 +9,16 @@ export async function installHistoricalProviderModeSchema(db){
  const end=source.indexOf('create function public.project_provider_enable(');
  assert.ok(source.startsWith('begin;')&&end>0,'Provider lookup schema must precede activation');
  await db.query(source.slice('begin;'.length,end)+'revoke all on function public.project_provider_mode(uuid) from public,anon,authenticated,service_role; grant execute on function public.project_provider_mode(uuid) to service_role;');
+ // These frozen legacy projects have no follow-up provenance or organization
+ // schema. Install the exact current read-only RPC, preserving its real null
+ // result for original projects; full creation/guard DDL is qualified separately.
+ const followup=readFileSync('supabase/migrations/20261129000000_project_followup_context.sql','utf8');
+ const start=followup.indexOf('create function public.project_followup_source(p_project uuid)');
+ const stop=followup.indexOf('create function public.create_project_followup(');
+ assert.ok(start>0&&stop>start,'Follow-up reader must precede authenticated creation');
+ assert.equal((await db.query("select count(*)::int n from project_events where event='project_change_requested'")).rows[0].n,0,'Historical lookup fixture contains no successor projects');
+ await db.query(followup.slice(start,stop)+'revoke all on function public.project_followup_source(uuid) from public,anon,authenticated,service_role; grant execute on function public.project_followup_source(uuid) to service_role;');
+ assert.equal((await db.query('select count(*)::int n from work_projects where project_followup_source(id) is not null')).rows[0].n,0);
 }
 
 export async function assertProjectOrganizationCompatibility(db,rival){

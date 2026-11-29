@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { officialModelSpec, parseOfficialModelEvidence, fetchOfficialModelEvidence } from "../lib/models/provider-evidence";
 import { buildRegistryDiagnostic, buildRoutingRegistrySnapshot, computeRoutingEligibility, retainOfficialModelEvidence } from "../lib/models/registry";
 
@@ -82,6 +83,101 @@ function syntheticRecord(nowIso: string) {
     last_exception_at: null
   } as Parameters<typeof retainOfficialModelEvidence>[0];
 }
+
+// Exact factual blocks fetched 2026-11-29T15:29:37.111Z from the URL in the spec.
+// Its deprecated status is intentional; shutdown is scheduled for 2027-04-01:
+// https://developers.openai.com/api/docs/deprecations
+const codexDoc = readFileSync("tests/fixtures/model-docs/gpt-5.3-codex-20261129.md", "utf8");
+function codexRecord(nowIso: string) {
+  return {
+    ...syntheticRecord(nowIso), model_id: "gpt-5.3-codex", normalized_model_id: "gpt-5.3-codex",
+    pricing_input_per_1m: 1.75, pricing_output_per_1m: 14
+  };
+}
+
+test("current deprecated Codex documentation verifies published base rates without claiming account availability", async () => {
+  const spec = officialModelSpec("openai", "gpt-5.3-codex");
+  assert.ok(spec);
+  assert.equal(spec.documentUrl, "https://developers.openai.com/api/docs/models/gpt-5.3-codex.md");
+  assert.match(codexDoc, /^Status: Deprecated$/m);
+  assert.equal(officialModelSpec("openai", "gpt-5.3-codex-invented"), null);
+  let requests = 0;
+  const published = await fetchOfficialModelEvidence(spec, spec.modelId, async (url, options) => {
+    requests += 1;
+    assert.equal(url, spec.documentUrl);
+    assert.equal(options?.method, undefined);
+    assert.equal(options?.redirect, "error");
+    assert.deepEqual(options?.headers, { Accept: "text/markdown" });
+    return new Response(codexDoc, { status: 200 });
+  });
+  assert.equal(requests, 1);
+  assert.ok(published);
+  assert.equal(published.documentedModelId, "gpt-5.3-codex");
+  assert.equal(published.inputPer1m, 1.75);
+  assert.equal(published.outputPer1m, 14);
+  assert.equal(published.pricingMatchesApprovedSchedule, true);
+  assert.equal(published.pricingTier, "standard_base_per_1m");
+  assert.deepEqual(published.supportedEndpoints, ["responses"]);
+  assert.equal(published.contextWindowTokens, 400_000);
+  assert.equal(published.maxOutputTokens, 128_000);
+  const now = "2026-11-29T15:29:37.111Z";
+  const verified = retainOfficialModelEvidence(codexRecord(now), undefined, published, now);
+  assert.equal(verified.model_id, "gpt-5.3-codex");
+  assert.equal(verified.pricing_status, "verified");
+  assert.equal(verified.pricing_verified_at, now);
+  assert.equal(verified.capability_status, "verified");
+  assert.equal(verified.source_metadata.pricing_verification_source, spec.documentUrl);
+  assert.equal(verified.source_metadata.price_verified_scope, "published_base_standard_rates_only");
+  assert.equal(verified.source_metadata.inference_account_verified, false);
+  type Stored = Parameters<typeof buildRoutingRegistrySnapshot>[1][number];
+  const unavailable = { ...verified, is_active: false, routing_eligibility: "disabled" } as unknown as Stored;
+  const routing = buildRoutingRegistrySnapshot([{ name: "openai" }], [unavailable], now).get("openai")!;
+  assert.equal(routing[0].routing_eligibility, "disabled", "documentation cannot override an unavailable model");
+});
+
+test("Codex missing, malformed, wrong-model or changed-price documentation cannot verify pricing", () => {
+  const spec = officialModelSpec("openai", "gpt-5.3-codex")!;
+  const now = "2026-11-29T15:29:37.111Z";
+  for (const source of [
+    "",
+    codexDoc.replace("Model ID: `gpt-5.3-codex`", "Model ID: `gpt-6-sol`"),
+    codexDoc.replace("| Input | $1.75 | 1M tokens |", ""),
+    codexDoc.replace("| Output | $14 | 1M tokens |", ""),
+    codexDoc.replace("| Input | $1.75 |", "| Input | TBD |"),
+    codexDoc.replace("| Output | $14 |", "| Output | $NaN |")
+  ]) {
+    const parsed = parseOfficialModelEvidence(spec, source);
+    assert.equal(parsed, null);
+    const row = retainOfficialModelEvidence(codexRecord(now), undefined, parsed, now);
+    assert.equal(row.pricing_status, "estimated");
+    assert.equal(row.pricing_verified_at, null);
+    assert.equal(row.routing_eligibility, "restricted");
+  }
+  const changed = parseOfficialModelEvidence(spec, codexDoc.replace("| Output | $14 |", "| Output | $15 |"));
+  assert.ok(changed);
+  assert.equal(changed.pricingMatchesApprovedSchedule, false);
+  const row = retainOfficialModelEvidence(codexRecord(now), undefined, changed, now);
+  assert.equal(row.pricing_status, "estimated");
+  assert.equal(row.pricing_verified_at, null);
+  assert.equal(row.source_metadata.pricing_revalidation_status, "published_rates_changed_requires_review");
+});
+
+test("Codex documentation refresh failure cannot manufacture a fresh verification timestamp", async () => {
+  const spec = officialModelSpec("openai", "gpt-5.3-codex")!;
+  const original = "2026-11-29T15:29:37.111Z";
+  const published = parseOfficialModelEvidence(spec, codexDoc)!;
+  const verified = retainOfficialModelEvidence(codexRecord(original), undefined, published, original);
+  const missing = await fetchOfficialModelEvidence(spec, spec.modelId, async () => new Response(null, { status: 404 }));
+  assert.equal(missing, null);
+  const later = "2026-11-29T16:29:37.111Z";
+  const retained = retainOfficialModelEvidence(codexRecord(later), verified, missing, later);
+  assert.equal(retained.pricing_verified_at, original);
+  const expiredAt = "2026-11-30T15:29:37.111Z";
+  const expired = retainOfficialModelEvidence(codexRecord(expiredAt), verified, missing, expiredAt);
+  assert.equal(expired.pricing_status, "estimated");
+  assert.equal(expired.pricing_verified_at, null);
+  assert.equal(expired.routing_eligibility, "restricted");
+});
 
 test("official OpenAI documentation independently validates exact ID, two base rates, modalities and real endpoint", () => {
   const spec = officialModelSpec("openai", "gpt-6.2-astra");

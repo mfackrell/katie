@@ -18,6 +18,9 @@ const specs: readonly OfficialModelSpec[] = [
   { provider: "openai", modelId: "gpt-6-sol", documentUrl: "https://developers.openai.com/api/docs/models/gpt-6-sol.md", expectedInputPer1m: 2, expectedOutputPer1m: 10, reasoningTier: "high" },
   { provider: "openai", modelId: "gpt-5.5-pro", documentUrl: "https://developers.openai.com/api/docs/models/gpt-5.5-pro.md", expectedInputPer1m: 30, expectedOutputPer1m: 180, reasoningTier: "high", snapshots: ["gpt-5.5-pro-2026-04-23"] },
   { provider: "openai", modelId: "gpt-5.4-pro", documentUrl: "https://developers.openai.com/api/docs/models/gpt-5.4-pro.md", expectedInputPer1m: 30, expectedOutputPer1m: 180, reasoningTier: "high", snapshots: ["gpt-5.4-pro-2026-03-05"] },
+  // Deprecated, with shutdown scheduled for 2027-04-01 per /api/docs/deprecations.
+  // Current published pricing is evidence, not account availability or replacement authorization.
+  { provider: "openai", modelId: "gpt-5.3-codex", documentUrl: "https://developers.openai.com/api/docs/models/gpt-5.3-codex.md", expectedInputPer1m: 1.75, expectedOutputPer1m: 14, reasoningTier: "high" },
   { provider: "anthropic", modelId: "claude-opus-5-5", documentUrl: "https://platform.claude.com/docs/en/models/opus-5-5/overview.md", expectedInputPer1m: 4, expectedOutputPer1m: 20, reasoningTier: "high" },
   { provider: "anthropic", modelId: "claude-sonnet-5-5", documentUrl: "https://platform.claude.com/docs/en/models/sonnet-5-5/overview.md", expectedInputPer1m: 2, expectedOutputPer1m: 10, reasoningTier: "high" },
   // Fable is only promoted if its own first-party page becomes accessible and passes all checks.

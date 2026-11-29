@@ -191,9 +191,11 @@ export async function assertSinglePackageContinuation(db,{project,owner,packageI
  // it does not rely on the retained-source exception tested above.
  await db.query('reset role');
  for(const file of ['20261128195400_bind_project_owner_approval_terms.sql','20261128195641_direct_project_commissioning.sql',
-  '20261128202503_commissioned_package_initial_approval.sql','20261128203500_direct_package_assessed_closure.sql']){
+  '20261128202503_commissioned_package_initial_approval.sql','20261128203500_direct_package_assessed_closure.sql',
+  '20261129000000_project_followup_context.sql']){
   await install('supabase/migrations/'+file);
  }
+ assert.equal((await one('select project_followup_source($1) source',[project])).source,null,'Full-schema original project has no successor provenance');
  const {assertDirectProjectCompletion}=await import('./assert-direct-project-completion.mjs');
  const {assertDirectPackageClosure}=await import('./assert-direct-package-closure.mjs');
  for(const assessmentRevision of [false,true]){
