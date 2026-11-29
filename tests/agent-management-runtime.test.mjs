@@ -236,6 +236,24 @@ test('project receipts require every approved scenario and exact project, digest
  assert.equal(parse({...repaired,projectAcceptance:{...acceptance,passed:false}}).outcome,'BLOCKED','repair cannot waive browser retest');
 });
 
+test('actual emitted first and repaired visual review receipts survive the strict completion parser with exact bindings',async()=>{
+ const {VISUAL_PROFILES,bindVisualReview}=await import('../scripts/project-visual-check.mjs');
+ const {parseCompletionReceipt}=modules()('@/lib/agents/development');
+ const head='a'.repeat(40),projectId=randomUUID(),hash='b'.repeat(64),image='c'.repeat(64),previousImage='d'.repeat(64),reviewImage='e'.repeat(64);
+ const binding={projectId,contractHash:hash,scenarioNames:['Render approved application']};
+ const receipt={version:1,repository:'owner/repo',run_id:1,issue_number:2,pr_url:'https://github.com/owner/repo/pull/3',outcome:'READY',checks:{build:'success',test:'true',review:'pass',repair:'skipped',retest:'',final_review:''},tested_head_sha:head,reviewed_head_sha:head,projectAcceptance:{version:1,projectId,contractHash:hash,headSha:head,passed:true,checks:[{name:binding.scenarioNames[0],passed:true,detail:'Controlled parser fixture'}]}};
+ const parse=visualReview=>parseCompletionReceipt({...receipt,visualReview},'owner/repo',2,1,'success',binding);
+ for(const repaired of [false,true]){
+  const manifest={projectId,headSha:head,contractHash:hash,...(repaired?{previousHeadSha:'f'.repeat(40)}:{}),profiles:VISUAL_PROFILES.map(p=>({...p,screenshot:{sha256:image},...(repaired?{previousScreenshot:{sha256:previousImage},reviewScreenshot:{sha256:reviewImage}}:{})}))};
+  const decision={verdict:'pass',visualReview:{headSha:head,profiles:VISUAL_PROFILES.map(p=>({id:p.id,passed:true,findings:'Synthetic parser observation; no live review is claimed.',comparison:repaired?{regression:false,findings:'Synthetic comparison parser evidence.'}:null}))}};
+  const emitted=bindVisualReview({manifest,manifestHash:'1'.repeat(64)},decision,new Set([image,reviewImage]));
+  assert.equal(parse(emitted).outcome,'READY');
+  for(const changed of [{headSha:'2'.repeat(40)},{contractHash:'2'.repeat(64)},{projectId:randomUUID()},{passed:false},{profiles:emitted.profiles.map((p,i)=>({...p,passed:i!==0}))},{profiles:emitted.profiles.map((p,i)=>i===1?emitted.profiles[0]:p)}])assert.equal(parse({...emitted,...changed}).outcome,'BLOCKED');
+  if(repaired)assert.equal(parse({...emitted,profiles:emitted.profiles.map(p=>({...p,comparison:null}))}).outcome,'BLOCKED');
+  else assert.equal(parse({...emitted,profiles:emitted.profiles.map(p=>({...p,comparison:{regression:false,findings:'Unfounded baseline'}}))}).outcome,'BLOCKED');
+ }
+});
+
 test('preview URLs admit only HTTPS Vercel hosts or exact server-approved origins',()=>{
  const {verifiedPreviewUrl}=modules()('@/lib/agents/development');
  assert.equal(verifiedPreviewUrl('https://game-abc.vercel.app/'),'https://game-abc.vercel.app/');

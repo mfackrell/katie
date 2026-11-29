@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createServer} from 'node:http';
-import {runScenarios} from '../../scripts/project-browser-engine.mjs';
+import {runScenarioMatrix,runVisualChecks} from '../../scripts/project-browser-engine.mjs';
 import {modules} from './load-project-modules.mjs';
 import {installHistoricalProviderModeSchema} from './assert-project-organization-compatibility.mjs';
 
@@ -34,7 +34,7 @@ function zipJSON(body){const file=Buffer.from('agent-result.json'),content=Buffe
 export async function verifyProjectLifecyclePostgres(db){
  await db.query('begin');
  const envKeys=['GITHUB_TOKEN','PROJECT_PREVIEW_REPOSITORIES','PROJECT_PREVIEW_HOST_PATTERN','PROJECT_PREVIEW_BYPASS_SECRET'];
- const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end("<!doctype html><button id='add'>Add</button><p id='stock'></p><script>let n=Number(localStorage.getItem('stock')||0);const show=()=>document.querySelector('#stock').textContent=n;show();document.querySelector('#add').onclick=()=>{localStorage.setItem('stock',++n);show()};</script>");});
+ const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>body{background:white;color:black}button{min-width:48px;min-height:48px;background:white;color:black;border:2px solid black}</style><button id='add'>Add</button><p id='stock'></p><script>let n=Number(localStorage.getItem('stock')||0);const show=()=>document.querySelector('#stock').textContent=n;show();document.querySelector('#add').onclick=()=>{localStorage.setItem('stock',++n);show()};</script>");});
  await new Promise(done=>server.listen(0,'127.0.0.1',done));
  const origin='http://127.0.0.1:'+server.address().port;
  const old=Object.fromEntries(envKeys.map(k=>[k,process.env[k]]));
@@ -124,7 +124,7 @@ export async function verifyProjectLifecyclePostgres(db){
       assert.equal(options.headers?.cookie,'_vercel_jwt=offline-fixture-host-cookie','Only host cookie may reach the app');
       assert.equal(options.headers?.['x-vercel-protection-bypass'],undefined);
       return new Response('Isolated synthetic application',{status:200});
-     },async contract=>runScenarios(contract,origin,{timeout:15000}));
+     },async contract=>runScenarioMatrix(contract,origin,{timeout:45000}),async contract=>runVisualChecks(contract,origin,{timeout:30000}));
    }},
   };
   // Fresh module instances below model process restarts; state lives only in PG.
