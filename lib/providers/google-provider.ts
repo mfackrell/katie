@@ -1,3 +1,4 @@
+import { isControlPlanePreparationOnly } from "@/lib/router/control-plane-economics";
 import { googleGenerateContent, googleGenerateContentStream } from "./google-transport";
 import { planBestAnswerOutputTokens } from "./output-planning";
 import { nativeToolTurn } from "./native-tools";
@@ -238,6 +239,7 @@ export class GoogleProvider implements LlmProvider {
       assertProviderOutput(output);
       return output;
     } catch (error: unknown) {
+      if (isControlPlanePreparationOnly(error)) throw error;
       const detail = error instanceof Error ? error.message : String(error);
       console.error(`[GoogleProvider] Gemini error body for model ${selectedModel}: ${detail}`);
       throw error;
@@ -334,6 +336,7 @@ export class GoogleProvider implements LlmProvider {
       assertProviderOutput(output);
       return output;
     } catch (error: unknown) {
+      if (isControlPlanePreparationOnly(error)) throw error;
       const detail = error instanceof Error ? error.message : String(error);
       console.error(`[GoogleProvider] Gemini streaming error body for model ${selectedModel}: ${detail}`);
       throw error;

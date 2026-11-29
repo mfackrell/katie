@@ -1,3 +1,4 @@
+import { isCapturingControlPlanePreparation, isControlPlanePreparationOnly } from "@/lib/router/control-plane-economics";
 import { createAccountingFetch } from "@/lib/standalone-accounting/dispatch";
 import { planBestAnswerOutputTokens } from "./output-planning";
 import { ProviderResponseError } from "./response-errors";
@@ -288,6 +289,8 @@ export class OpenAiProvider implements LlmProvider {
       requestedModel?: string;
     }
   ): void {
+    // Serialized cost quotation never dispatches a provider request.
+    if (isCapturingControlPlanePreparation()) return;
     console.info(`[OpenAiProvider] ${message}`, details);
   }
 
@@ -578,6 +581,7 @@ export class OpenAiProvider implements LlmProvider {
         }
         return await this.generateStreamForModel(selectedModel, params, classification, handlers);
       } catch (error: unknown) {
+        if (isControlPlanePreparationOnly(error)) throw error;
         lastError = error;
         console.warn("[OpenAiProvider] streaming_attempt_failed", { model:selectedModel, endpoint:classification.endpoint,
           status: error && typeof error === "object" && "status" in error ? (error as {status:unknown}).status : null,
@@ -632,6 +636,7 @@ export class OpenAiProvider implements LlmProvider {
         }
         return await this.generateForModel(selectedModel, params, classification);
       } catch (error: unknown) {
+        if (isControlPlanePreparationOnly(error)) throw error;
         lastError = error;
         console.warn("[OpenAiProvider] attempt_failed", { model:selectedModel, endpoint:classification.endpoint,
           status: error && typeof error === "object" && "status" in error ? (error as {status:unknown}).status : null,
