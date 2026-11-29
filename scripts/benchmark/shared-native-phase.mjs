@@ -9,11 +9,12 @@ export function assertNativeArmPhase(arm,phase){
  if(!NATIVE_PHASES.includes(phase))throw Error('NATIVE_PHASE_INVALID');
 }
 export async function executeSharedNativePhase({Codex,arm,phase,gateway,bearer,model,
- home,state,root,prompt,onEvent=()=>{},sandboxMode}){
+ home,state,root,prompt,onEvent=()=>{},sandboxMode,reviewImages=[]}){
  assertNativeArmPhase(arm,phase);
  if(typeof Codex!=='function'||!bearer||!model||!gateway||!root||!home||!state||
     typeof prompt!=='string'||!prompt.trim())throw Error('SHARED_NATIVE_SESSION_INVALID');
  const reviewing=phase==='review'||phase==='final-review';
+ if(!Array.isArray(reviewImages)||reviewImages.length>6||reviewImages.length&&(!reviewing||reviewImages.length!==6||reviewImages.some(path=>typeof path!=='string'||!/^\/trusted\/visual\/(?:review-)?(?:mobile-(?:390|430)-(?:light|dark)|desktop-(?:light|dark))\.jpg$/.test(path))||new Set(reviewImages).size!==6))throw Error('NATIVE_VISUAL_INPUT_INVALID');
  const mode=sandboxMode??(reviewing?'read-only':'danger-full-access');
  if(reviewing&&mode!=='read-only')throw Error('NATIVE_REVIEW_MUST_BE_READ_ONLY');
  // The outer namespace already enforces review immutability. A second SDK
@@ -25,7 +26,7 @@ export async function executeSharedNativePhase({Codex,arm,phase,gateway,bearer,m
   PATH:process.env.PATH||'',HOME:home,CODEX_HOME:state,CODEX_SQLITE_HOME:state,
   CODEX_API_KEY:bearer}});
  const thread=codex.startThread({workingDirectory:root,skipGitRepoCheck:false,sandboxMode:sdkMode,model});
- const {events}=await thread.runStreamed(prompt);
+ const {events}=await thread.runStreamed(reviewImages.length?[{type:'text',text:prompt},...reviewImages.map(path=>({type:'local_image',path}))]:prompt);
  let completed=false,message='';
  for await(const event of events){
   await onEvent(event);

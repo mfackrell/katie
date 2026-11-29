@@ -1,3 +1,4 @@
+import {projectVisualAcceptance} from './visual-acceptance';
 import {organizationProjectEvidence} from './organization';
 import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
 import {verifyDeployedPreview,PreviewAccessUnavailable} from '@/lib/projects/preview';
@@ -9,6 +10,7 @@ import { developmentPreview, dispatchOwnerRenewedNativeDevelopment, recoverUnuse
 import { parseJSON } from '@/lib/missions/types';
 import { validateProjectPlan, digest, projectPlanSchema } from './contract';
 import {projectAssessmentEvidence} from './game-evidence';
+import {loadProjectFollowupSource,projectFollowupBaseline,projectFollowupPlanningEvidence} from './followup';
 import {loadSpecificationRecovery,specificationProjectAdmission,specificationRecoveryKey} from './specification-recovery';
 import {estimateProjectResources} from './resource-forecast.mjs';
 import {enrichResourceForecast} from './resource-economics.mjs';
@@ -43,6 +45,15 @@ export async function baseline(p: Project, providerControlled=false) {
   const content=(file:typeof contextTool)=>{if(Array.isArray(file.data)||!('content' in file.data))throw Error('Target game verification tools unavailable before coding approval');return Buffer.from(file.data.content,'base64').toString('utf8');};
   if(!/export const GAME_PROJECT_CONTEXT_VERSION\s*=\s*1\s*;/.test(content(contextTool))||!content(ciTool).includes('checkGameModel(context,root,dependencies)')||!content(modelTool).includes('runGameModelAcceptance')||!content(rulesTool).includes('export function validateGameAcceptance')||!content(rulesTool).includes('export function runGameModelAcceptance'))throw Error('Target game acceptance tools are incompatible; upgrade the connected target before coding approval');
  }
+ const followup=await loadProjectFollowupSource(p);
+ if(followup){
+  if(followup.source.repositoryFullName?.toLowerCase()!==r.repository_full_name.toLowerCase())throw Error('Follow-up source repository differs from the connected target');
+  const pinned=projectFollowupBaseline(followup);
+  if(p.baseline_sha&&p.baseline_sha!==pinned || fullBaseline&&fullBaseline!==pinned)throw Error('Follow-up baseline differs from the immutable source');
+  const commit=await gh.repos.getCommit({owner,repo,ref:pinned});
+  if(commit.data.sha!==pinned)throw Error('Exact follow-up source commit is unavailable');
+  return pinned;
+ }
  if(p.verified_sha&&p.baseline_sha)return p.baseline_sha;if(fullBaseline)return fullBaseline;const b = await gh.repos.getBranch({ owner, repo, branch: 'main' }); return b.data.commit.sha; }
 function bounded(text: string) { if (text.length > 12000)
     throw Error('Project milestone context exceeds its bounded input. Narrow the specification; original requirements have not been truncated.'); return text; }
@@ -60,6 +71,13 @@ async function advance(p: Project) {
     }
     const finish = (action: string, data: Record<string, unknown> = {}) => projectRpc<boolean>('finish_work_project', { p_id: p.id, p_lease: p.lease, p_action: action, p_data: ['block','input'].includes(action) ? {...data, impediment: data.impediment ?? projectImpediment(p,String(data.detail??'Required evidence unavailable'))} : data });
     const runs = await projectRuns(p.id);
+    const visualGate=async(verification:unknown)=>{
+      const checked=await projectVisualAcceptance(p,verification);
+      if(!checked.passed)await finish('block',{detail:checked.detail,visualAcceptance:checked.visualAcceptance,
+        impediment:projectImpediment(p,checked.detail,['Inspected the exact current deployed visual matrix and saved native screenshot-review receipt.'],'Resolve the documented visual failure or missing independent screenshot evidence within existing project authority. Additional scope, retries or budget are not authorized by this check.')});
+      return checked;
+    };
+    let assessmentVisual:Awaited<ReturnType<typeof projectVisualAcceptance>>|null=null;
     const game=p.profile==='game';
     let continuation:{id:string;plan_hash:string;deadline:string;plan:{version?:number;lifecycleProposalId?:string;capacityRenewal?:boolean;cumulativeTokenCap?:number;kind?:string;developmentRemainingTokens?:number;developmentSpentTokens?:number;specificationTokens:number;developmentTokens:number;assessmentTokens:number;additionalTokenCap:number}}|null=null;
     if(!providerControlled&&game&&process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT==='production'&&await loadFullBenchmarkBinding(getSupabaseAdminClient(),p.id,process.env)){
@@ -249,6 +267,7 @@ async function advance(p: Project) {
             const url = new URL(p.spec!.finalContract.path, live.url).href;
             if(!p.preview?.browserAcceptance?.passed)throw Error('Actual deployed browser evidence is required before completion');
             if(live.deploymentId!==p.preview.deploymentId||live.statusId!==p.preview.statusId||url!==p.preview.url){await finish('preview',{...live,url});return;}
+            if(!(await visualGate(finalRun.outcome.verification)).passed)return;
             await finish('complete', {
                 result: projectClosure(p,url), preview: { ...live, url },
                 verified_head: p.verified_sha, reviewedMissionId:m.id,
@@ -289,6 +308,11 @@ async function advance(p: Project) {
             await finish(!providerControlled&&p.cycles<p.max_cycles&&attempts<2?'retry':'block',{detail:'Actual deployed browser acceptance failed. Repair the unmet original requirements: '+failures,findings:result.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail)});
         }catch(error){if(error instanceof PreviewAccessUnavailable){await finish('block',{detail:error.message,impediment:projectImpediment(p,error.message,[`Attempted approved acceptance against ${p.preview.url}.`],`Restore access to the approved preview ${p.preview.url} through the existing authenticated connection.`)});return;}throw error;}
         return;
+    }
+    if(p.phase==='assessment'&&!p.active_mission_id){
+      const finalRun=[...runs].reverse().find(r=>r.kind==='development'&&r.outcome?.head===p.verified_sha);
+      assessmentVisual=await visualGate(finalRun?.outcome?.verification);
+      if(!assessmentVisual.passed)return;
     }
     const recovery=!providerControlled&&p.phase==='specification'&&!p.active_mission_id
       ? await loadSpecificationRecovery(p.id,runs,source) : null;
@@ -371,16 +395,18 @@ async function advance(p: Project) {
     }
     const evidence = await milestoneEvidence(runs);
     let objective: string;
-    let projectEvidence: unknown;
+    const priorSource=['research','specification'].includes(p.phase)?await loadProjectFollowupSource(p):null;
+    const priorProject=priorSource?projectFollowupPlanningEvidence(priorSource):null;
+    let projectEvidence: unknown = priorProject?{priorProject}:undefined;
     if (p.phase === 'research')
-        objective = bounded(`${source}\n\nPHASE: Research only; this is not project completion. ${gamePlanning} Find primary-source rules, APIs and constraints needed for this exact outcome. Do not invent requirements. Identify edition/version ambiguities or missing material decisions as essential clarification. Give concise source-supported findings in at most 700 words. Do not implement or change repositories.`);
+        objective = bounded(`${source}\n\nPHASE: Research only; this is not project completion. ${priorProject?'Prior source, approved requirements and any approved game rules are supplied in projectEvidence.priorProject. Preserve those paths and requirements; investigate the requested change and unresolved material questions only. Prior acceptance does not authorize this change.':''} ${gamePlanning} Find primary-source rules, APIs and constraints needed for this exact outcome. Do not invent requirements. Identify edition/version ambiguities or missing material decisions as essential clarification. Give concise source-supported findings in at most 700 words. Do not implement or change repositories.`);
     else if (p.phase === 'specification') {
         const research=[...evidence].reverse().find(e=>e.phase==='research'&&e.missionStatus==='completed'&&!e.evidence?.superseded);
         if(!research?.result)throw Error('Latest reviewed research is unavailable for specification');
         const previous=[...evidence].reverse().find(e=>e.phase==='development'&&e.evidence?.head===p.verified_sha);
         const v=previous?.evidence?.verification as {changedFiles?:Array<{path:string;status?:string;patch?:string}>}|undefined;let bytes=0;
         projectEvidence=p.verified_sha?{priorVerifiedImplementation:{head:p.verified_sha,baseline:p.baseline_sha,changedFiles:(v?.changedFiles??[]).slice(0,20).map(f=>{const include=typeof f.patch==='string'&&bytes+f.patch.length<=4000;if(include)bytes+=f.patch!.length;return{path:f.path,status:f.status,...(include?{patch:f.patch}:{patchOmitted:true})};}),omittedFileCount:Math.max(0,(v?.changedFiles?.length??0)-20),note:'Bounded planning evidence only; original requirements remain authoritative and native coding reads the complete inherited commit.'}}:undefined;
-        projectEvidence={...(projectEvidence as Record<string,unknown>??{}),...(game?{projectProfile:'game'}:{}),reviewedResearch:{text:research.result,reviewedMissionId:research.evidence?.reviewedMissionId??null,phase:'research'}};
+        projectEvidence={...(projectEvidence as Record<string,unknown>??{}),...(priorProject?{priorProject}:{}),...(game?{projectProfile:'game'}:{}),reviewedResearch:{text:research.result,reviewedMissionId:research.evidence?.reviewedMissionId??null,phase:'research'}};
         if(recovery?.checkpoint){
             const {text:_savedText,...checkpointReference}=recovery.checkpoint;
             void _savedText;
@@ -390,7 +416,7 @@ async function advance(p: Project) {
         // Keep the complete independently reviewed research as structured evidence,
         // not a second copy inside the 12 KB mission instruction. The original
         // user objective remains unchanged and authoritative.
-        objective = bounded(`${source}\n\nREVIEWED RESEARCH: The complete independently reviewed research is supplied in projectEvidence.reviewedResearch; use it without repeating it in the instruction.\n\n${gamePlanning} Produce ONLY the requested project specification JSON, not code. Preserve every original requirement. Use the fewest necessary cumulative coding milestones (one to six); prefer one complete increment when sufficient. Optional enhancements are not acceptance requirements. Each milestone needs a phase-specific real browser contract for that increment; the final milestone contract MUST equal finalContract and cover the entire integrated original goal, including all required AI, human play, persistence and backend behavior. Earlier contracts may test partial milestones; they never replace the final requirements. Use isolated app/source/test paths, no dependencies/secrets/production resources. Include concrete DOM selectors and expected exact rendered states, interaction sequences, invalid-action boundaries and reload behavior as appropriate. Each scenario must assert actual application state. Each scenario starts in a fresh browser context with empty application storage; navigation within the same scenario preserves localStorage, so test persistence with multiple steps in that one scenario. Output {name,summary,requirements,allowedPaths,milestones:[{title,instruction,contract:{path,scenarios:[{name,steps:[{action,selector?,value?,path?}]}]}}],finalContract}. Actions: goto(path), click(selector), fill(selector,value), expectVisible(selector), expectText(selector,value). At most 100 steps per contract, 20 scenarios, each scenario at least one assertion. All navigation local paths only. allowedPaths must be narrow filenames or isolated directory prefixes ending in /. Do not scope the entire Katie application. ${game?'Include game:{enginePath,rules,acceptance} validated by the server. Implement a pure transition(state,action) engine in a self-contained .ts or .mjs file without imports or side effects. Register full rules, sources, unknowns, invariants, state model and model/browser acceptance; every approved rule needs scenario coverage. Browser acceptance scenarios must exactly match finalContract.scenarios with full steps. Do not guess blocking mechanics, omit required assertions, or use unresolved questions as substitutes for requirements.':''} Return a complete specification satisfying the original user outcome; ambiguities require clarification rather than guessed gameplay.`);
+        objective = bounded(`${source}\n\nPRIOR PROJECT: ${priorProject?'projectEvidence.priorProject retains exact source, all prior requirements and any approved game rules. Preserve them unless this current request explicitly changes them. This new scope requires its own approval.':'No source-bound predecessor.'}\n\nREVIEWED RESEARCH: The complete independently reviewed research is supplied in projectEvidence.reviewedResearch; use it without repeating it in the instruction.\n\n${gamePlanning} Produce ONLY the requested project specification JSON, not code. Preserve every original requirement. Use the fewest necessary cumulative coding milestones (one to six); prefer one complete increment when sufficient. Optional enhancements are not acceptance requirements. Each milestone needs a phase-specific real browser contract for that increment; the final milestone contract MUST equal finalContract and cover the entire integrated original goal, including all required AI, human play, persistence and backend behavior. Earlier contracts may test partial milestones; they never replace the final requirements. Use isolated app/source/test paths, no dependencies/secrets/production resources. Include concrete DOM selectors and expected exact rendered states, interaction sequences, invalid-action boundaries and reload behavior as appropriate. Each scenario must assert actual application state. Each scenario starts in a fresh browser context with empty application storage; navigation within the same scenario preserves localStorage, so test persistence with multiple steps in that one scenario. Output {name,summary,requirements,allowedPaths,milestones:[{title,instruction,contract:{path,scenarios:[{name,steps:[{action,selector?,value?,path?}]}]}}],finalContract}. Actions: goto(path), click(selector), fill(selector,value), expectVisible(selector), expectText(selector,value). At most 100 steps per contract, 20 scenarios, each scenario at least one assertion. All navigation local paths only. allowedPaths must be narrow filenames or isolated directory prefixes ending in /. Do not scope the entire Katie application. ${game?'Include game:{enginePath,rules,acceptance} validated by the server. Implement a pure transition(state,action) engine in a self-contained .ts or .mjs file without imports or side effects. Register full rules, sources, unknowns, invariants, state model and model/browser acceptance; every approved rule needs scenario coverage. Browser acceptance scenarios must exactly match finalContract.scenarios with full steps. Do not guess blocking mechanics, omit required assertions, or use unresolved questions as substitutes for requirements.':''} Return a complete specification satisfying the original user outcome; ambiguities require clarification rather than guessed gameplay.`);
     }
     else if (p.phase === 'development') {
         if (!p.spec || !p.approved_hash || p.approved_hash !== p.approval_hash)
@@ -429,7 +455,8 @@ async function advance(p: Project) {
     }
     else if (p.phase === 'assessment') {
         const final = [...evidence].reverse().find(e => e.phase === 'development');
-        projectEvidence=projectAssessmentEvidence(p,evidence.map(e=>({phase:e.phase,index:e.index,status:e.missionStatus,head:e.evidence?.head})),final?.evidence??null);
+        const visual=assessmentVisual?.visualAcceptance&&!(p.preview?.browserAcceptance as Record<string,unknown>|undefined)?.visualAcceptance?assessmentVisual.visualAcceptance:undefined;
+        projectEvidence=projectAssessmentEvidence(p,evidence.map(e=>({phase:e.phase,index:e.index,status:e.missionStatus,head:e.evidence?.head})),final?.evidence??null,visual);
         objective = bounded(`${source}\n\nFINAL WHOLE-PROJECT DELIVERY: Independently check the ENTIRE original user outcome against all approved requirements and actual integrated evidence. A partial phase report, architecture document or loading page is not sufficient. Missing material evidence must remain blocked; do not invent test outcomes. Do not add features or checks beyond this contract unless actual evidence establishes a material failure of an existing requirement. If the complete outcome is supported, state completion, usable preview and actual verification briefly. Optional improvements belong only in optionalSuggestions, never prerequisites, unsolicited next steps or offers to continue.\nAPPROVED REQUIREMENTS:${JSON.stringify(p.spec!.requirements)}\nVERIFIED PREVIEW:${game?'See the full source-bound Preview receipt in projectEvidence.':JSON.stringify(p.preview)}\nActual head-bound milestone and final browser evidence are provided in projectEvidence.`);
     }
     else

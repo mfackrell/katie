@@ -26,7 +26,8 @@ import { PresentationStreamFilter, parsePresentationTail, PRESENTATION_GENERATIO
 import { quarantineUnavailableModel } from "@/lib/models/registry";
 import { runSelfInspection } from "@/lib/tools/self-inspection";
 import { authorizeSelfToolCaller } from "@/lib/tools/authorization";
-import {handleProjectChat, startProjectIntent, gameProjectIntent, followupProjectIntent, isProjectStopIntent} from '@/lib/developer/project-conversation';
+import {handleProjectChat, startProjectIntent, gameProjectIntent, followupProjectIntent, isProjectStopIntent, isProjectResumeIntent, projectModificationIntent, isProjectFollowupSource} from '@/lib/developer/project-conversation';
+import {projectConversationContext} from '@/lib/developer/project-context';
 import {executeExecutiveCommand} from '@/lib/executive/transport';
 import { maskPdfSourceNames, pdfPageTaskForSource } from "@/lib/uploads/pdf-inventory";
 import { pdfSourceOccurrence, selectFreshPdfSources, selectPdfEvidenceSource } from "@/lib/chat/pdf-source-selection";
@@ -920,9 +921,10 @@ async function executeChat(request: NextRequest) {
       ['https://iytvavgbaainnsrecmcx.supabase.co','https://barclcqataqyvifoeyop.supabase.co']
         .includes((process.env.NEXT_PUBLIC_SUPABASE_URL ?? '').replace(/\/+$/, ''));
     const savedBenchmarkProject = !isGuestSession && !currentAgentTask() ? await projectForChat(actorId,chatId) : null;
+    const boundDeveloperModification = Boolean(savedBenchmarkProject && projectModificationIntent(message) && !isProjectStopIntent(message));
     const benchmarkBinding = savedBenchmarkProject
       ? await loadFullBenchmarkBinding(getSupabaseAdminClient(),savedBenchmarkProject.id,process.env) : null;
-    const benchmarkRelay = benchmarkIntake || Boolean(benchmarkBinding);
+    const benchmarkRelay = benchmarkIntake || Boolean(benchmarkBinding) && !(boundDeveloperModification && isProjectFollowupSource(savedBenchmarkProject!));
     if (benchmarkRelay && (fileReferences?.length || requestImages?.length))
       return NextResponse.json({error:'The frozen Take Eleven benchmark accepts its approved text requirements only. Attachments cannot enter an unmetered classification path.'},{status:400});
     const repoInjectionEnabled = currentAgentTask() || isGuestSession ? false : repoInjectionEnabledFromPayload !== false;
@@ -1088,11 +1090,14 @@ async function executeChat(request: NextRequest) {
     const taskIdentityText = message + (freshTaskEvidence.length
       ? "\nFRESH USER-SUPPLIED SOURCE EVIDENCE (observations may be incomplete):\n" + JSON.stringify(freshTaskEvidence) : "");
     let softwareBuildIntent = benchmarkIntake;
+    let savedProjectChange = false;
+    let newSoftwareProject = false;
     // A scoped stop/pause controls existing durable work, not application identity.
     // Execute it below only after request tracking; do not let an unrelated task
     // clarification prevent cancellation or rewrite the application ledger.
     const isProjectStopRequest = !currentAgentTask() && !newAttachments.length && !requestImages?.length && isProjectStopIntent(message);
-    const standaloneFragment = !newAttachments.length && !requestImages?.length && /^\s*[\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+)?[.!?]?\s*$/u.test(message) && !startProjectIntent(message) && !followupProjectIntent(message) && !isProjectStopIntent(message);
+    const isProjectResumeRequest = !currentAgentTask() && !newAttachments.length && !requestImages?.length && isProjectResumeIntent(message);
+    const standaloneFragment = !newAttachments.length && !requestImages?.length && /^\s*[\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+)?[.!?]?\s*$/u.test(message) && !startProjectIntent(message) && !followupProjectIntent(message) && !isProjectStopIntent(message) && !isProjectResumeRequest && !boundDeveloperModification;
     // Stored projects are reference material, not a standing command to classify
     // every ordinary conversation as a project continuation. An explicit current
     // project reference or a fresh task source can still activate resolution.
@@ -1100,17 +1105,21 @@ async function executeChat(request: NextRequest) {
     // Ordinary standalone uploads are conversation evidence, not project intake.
     // Only explicit project requests may classify an attached source as project work.
     const explicitUploadProjectIntent = startProjectIntent(message) || followupProjectIntent(message) || explicitSavedProjectReference;
-    if (!benchmarkRelay && !isProjectStopRequest && !standaloneFragment && ((freshTaskEvidence.length && (!newAttachments.length || explicitUploadProjectIntent)) || startProjectIntent(message) || followupProjectIntent(message) || (contextProjects.length > 0 && explicitSavedProjectReference) || (priorTaskProgress.projectContext && (!newAttachments.length || explicitUploadProjectIntent) && classifyUserTurn(message) === "new_task")) && !currentAgentTask() &&
-        !(classifyUserTurn(message) === "conversation" && !newAttachments.length)) {
+    if (!benchmarkRelay && !isProjectStopRequest && !isProjectResumeRequest && !standaloneFragment && ((freshTaskEvidence.length && (!newAttachments.length || explicitUploadProjectIntent)) || boundDeveloperModification || startProjectIntent(message) || followupProjectIntent(message) || (contextProjects.length > 0 && explicitSavedProjectReference) || (priorTaskProgress.projectContext && (!newAttachments.length || explicitUploadProjectIntent) && classifyUserTurn(message) === "new_task")) && !currentAgentTask() &&
+        !(classifyUserTurn(message) === "conversation" && !newAttachments.length && !boundDeveloperModification)) {
       const contextProviders = getAvailableProviders();
       const entries = await Promise.all(contextProviders.map(async provider => ({provider, models: await provider.listModels()})));
+      const developerContext = boundDeveloperModification && savedBenchmarkProject
+        ? projectConversationContext(savedBenchmarkProject,actorId,chatId) : null;
       const projectTransition = await resolveProjectTransition(taskIdentityText,
-        {activeProject:priorTaskProgress.projectContext,savedProjects:contextProjects},
+        {activeProject:developerContext??priorTaskProgress.projectContext,savedProjects:developerContext?[{id:developerContext.userMessageId,text:developerContext.text,sourceChatId:chatId}]:contextProjects},
         {decisionProviders: selectControlPlaneDecisionModels(entries), authoritativeUserMessage:message,
          onExecutionKind: decision => { softwareBuildIntent = softwareBuildIntent || decision.kind === "software_build"; },
          requestId: request.headers.get("x-request-id") ?? taskProgressUserMessageId,
          conversationContext: JSON.stringify({recentUserTurns: attachmentHistory.filter(turn => turn.role === "user").slice(-6).map(turn => ({id:turn.id,text:turn.content}))})});
-      contextClassification = {intent:"general-text",preferredProvider:null,projectTransition};
+      newSoftwareProject = softwareBuildIntent && projectTransition?.action==='new';
+      savedProjectChange = Boolean(developerContext && softwareBuildIntent && (!projectTransition || projectTransition.action==='amend' || projectTransition.action==='resume' && projectTransition.projectId===developerContext.userMessageId));
+      contextClassification = {intent:"general-text",preferredProvider:null,projectTransition:savedProjectChange?undefined:projectTransition};
     }
     if (contextProjects.length && freshTaskDescriptions.size && !freshTaskEvidence.length && (!newAttachments.length || explicitUploadProjectIntent) &&
         !contextClassification?.projectTransition) {
@@ -1119,7 +1128,7 @@ async function executeChat(request: NextRequest) {
     }
     // Observed attachment text is evidence for the classifier, never a
     // firsthand user assignment or durable project identity.
-    const pdfProgress = isProjectStopRequest ? {...priorTaskProgress, projectClarification: undefined} : applyUserToTaskProgress(priorTaskProgress, {
+    const pdfProgress = isProjectStopRequest || isProjectResumeRequest || savedProjectChange ? {...priorTaskProgress, projectClarification: undefined} : applyUserToTaskProgress(priorTaskProgress, {
       messageId: taskProgressUserMessageId, text: message,
       projectRelation: contextClassification?.projectRelation,
       projectTransition: contextClassification?.projectTransition,
@@ -1555,9 +1564,9 @@ async function executeChat(request: NextRequest) {
     // Standalone Katie only RELAYS explicit commands to the Developer project
     // controller. Status, scoped approvals and amendments stay durable there.
     const savedDeveloperCommand = /^(?:(?:(?:what(?:'s| is)|show|check|give me|tell me|how(?:'s| is))\b.{0,36})?(?:project\s+(?:status|progress)|(?:the|my|this)\s+project\s+(?:status|progress)|project\s+(?:note|context|answer)\s*:)|(?:please\s+)?(?:resume|pause|stop|approve)\s+(?:(?:the|my|this)\s+)?project\b|(?:please\s+)?(?:add|change|fix|remove|update|keep|retain|preserve|support|enable)\b.{0,180}\b(?:game|app|website|project|software|multiplayer|keyboard|undo|button)\b)/i.test(message.trim());
-    const explicitProjectControl = !isGuestSession && (startProjectIntent(message) || followupProjectIntent(message) || isProjectStopIntent(message) || savedDeveloperCommand);
+    const explicitProjectControl = !isGuestSession && (startProjectIntent(message) || followupProjectIntent(message) || isProjectStopIntent(message) || isProjectResumeIntent(message) || savedDeveloperCommand || boundDeveloperModification);
     const projectReply = !isGuestSession && !pdfProgress.projectClarification && !executiveReply && (benchmarkRelay || explicitProjectControl || softwareBuildIntent) && (!standaloneFragment || benchmarkRelay) && !specialistReply && !financeReply && !developmentReply && !currentAgentTask() && savedDraftReply === null && !newAttachments.length && !requestImages?.length
-      ? await handleProjectChat({actorId,chatId,message,activeRepoId:effectiveRepoId ?? undefined,softwareBuildIntent},requestId,attachmentHistory,requestTracked) : null;
+      ? await handleProjectChat({actorId,chatId,message,activeRepoId:effectiveRepoId ?? undefined,softwareBuildIntent:boundDeveloperModification&&!benchmarkRelay?savedProjectChange||newSoftwareProject:softwareBuildIntent,newSoftwareProject,...(boundDeveloperModification&&savedBenchmarkProject?{savedProjectId:savedBenchmarkProject.id}:{})},requestId,attachmentHistory,requestTracked) : null;
     // A verified, file-only PDF upload has no drafting instruction. Respond
     // with a truthful, source-bound receipt before paid model routing. The
     // original is persisted below; never use a historical attachment here.

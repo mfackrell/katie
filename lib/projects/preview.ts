@@ -1,4 +1,5 @@
-import {runScenarios,type PreviewCookie} from '../../scripts/project-browser-engine.mjs';
+import {visualManifest} from '../../scripts/project-visual-check.mjs';
+import {runScenarioMatrix,runVisualChecks,type PreviewCookie} from '../../scripts/project-browser-engine.mjs';
 import {immutablePreviewUrl,verifiedPreviewUrl} from '@/lib/agents/development';
 import {browserContract,digest} from './contract';
 import type {BrowserContract} from './store';
@@ -30,17 +31,18 @@ export async function previewCookies(origin:string,request:typeof fetch=fetch):P
  const domainAttributePresent=attributes.has('domain');
  const maxAge=attributes.get('max-age');
  const expires=attributes.get('expires');
- // The deployed browser phase has a 75-second deadline; a cookie that expires
+ // The deployed browser phase has a 90-second shared deadline; a cookie that expires
  // before that bounded acceptance could finish is not usable authentication.
  const ttl=maxAge!==undefined?Number(maxAge):expires!==undefined?(Date.parse(expires)-Date.now())/1000:300;
  if(!attributes.has('httponly')||!attributes.has('secure')||
     domainAttributePresent||
     (attributes.has('path')&&attributes.get('path')!=='/')||
     (maxAge!==undefined&&!/^\d+$/.test(maxAge))||
-    !Number.isFinite(ttl)||ttl<90)throw new PreviewAccessUnavailable();
+    !Number.isFinite(ttl)||ttl<105)throw new PreviewAccessUnavailable();
  return[{name:'_vercel_jwt',value:jwt,url:origin+'/',httpOnly:true,secure:true,sameSite:'Lax',expires:Math.floor(Date.now()/1000)+Math.min(300,Math.floor(ttl))}];
 }
-export async function verifyDeployedPreview(preview:{url:string;headSha:string;deploymentId:number;statusId:number},contract:BrowserContract,projectId:string,request:typeof fetch=fetch,run=runScenarios){
+type PreviewCandidate={url:string;headSha:string;deploymentId:number;statusId:number};
+async function prepareDeployedPreview(preview:PreviewCandidate,contract:BrowserContract,request:typeof fetch){
  // Validate the contract before any credential minting or network request.
  // An absolute contract.path would otherwise redirect cookie-bearing fetch off-origin.
  browserContract.parse(contract);
@@ -54,6 +56,22 @@ export async function verifyDeployedPreview(preview:{url:string;headSha:string;d
  const cookies=await previewCookies(origin,request);
  const check=await request(new URL(contract.path,origin),{headers:cookies.length?{cookie:'_vercel_jwt='+cookies[0].value}:{},redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000)});await check.body?.cancel();
  if(check.status<200||check.status>=400||check.status>=300&&check.status<400&&(!check.headers.get('location')||!samePreviewOrigin(check.headers.get('location')!,origin)))throw new PreviewAccessUnavailable();
- const checks=await run(contract,origin,{deployed:true,cookies,timeout:75000});
- return{version:1,projectId,contractHash:digest(contract),headSha:preview.headSha,deploymentId:preview.deploymentId,statusId:preview.statusId,url:new URL(contract.path,origin).href,checkedAt:new Date().toISOString(),passed:checks.length===contract.scenarios.length&&checks.every((c,i)=>c.passed&&c.name===contract.scenarios[i].name),checks};
+ return{origin,cookies};
+}
+export async function verifyDeployedVisual(preview:PreviewCandidate,contract:BrowserContract,projectId:string,request:typeof fetch=fetch,run=runVisualChecks){
+ const deadline=Date.now()+90000;
+ const {origin,cookies}=await prepareDeployedPreview(preview,contract,request);
+ const profiles=await run(contract,origin,{deployed:true,cookies,timeout:Math.max(1,deadline-Date.now())});
+ const manifest=visualManifest({projectId,contractHash:digest(contract),headSha:preview.headSha,deploymentId:preview.deploymentId,statusId:preview.statusId,url:new URL(contract.path,origin).href},profiles);
+ // Transient image bytes stay outside database JSON and are not a visual PASS.
+ return{manifest,images:profiles.map((p,i)=>({profile:p.id,...manifest.profiles[i].screenshot,data:p.image}))};
+}
+export async function verifyDeployedPreview(preview:PreviewCandidate,contract:BrowserContract,projectId:string,request:typeof fetch=fetch,run=runScenarioMatrix,visualRun=runVisualChecks){
+ const deadline=Date.now()+90000;
+ const {origin,cookies}=await prepareDeployedPreview(preview,contract,request);
+ const checks=await run(contract,origin,{deployed:true,cookies,timeout:Math.max(1,deadline-Date.now()-20000)});
+ const profiles=await visualRun(contract,origin,{deployed:true,cookies,timeout:Math.max(1,deadline-Date.now())});
+ const visualAcceptance=visualManifest({projectId,contractHash:digest(contract),headSha:preview.headSha,deploymentId:preview.deploymentId,statusId:preview.statusId,url:new URL(contract.path,origin).href},profiles);
+ if(!visualAcceptance.passed&&checks.length){const failures=visualAcceptance.profiles.flatMap(p=>p.issues.map(i=>p.id+' '+i.element+': '+i.detail));checks[0]={...checks[0],passed:false,detail:('Rendered visual acceptance failed: '+failures.slice(0,8).join('; ')).slice(0,1900)};}
+ return{version:1,projectId,contractHash:digest(contract),headSha:preview.headSha,deploymentId:preview.deploymentId,statusId:preview.statusId,url:new URL(contract.path,origin).href,checkedAt:new Date().toISOString(),passed:visualAcceptance.passed&&checks.length===contract.scenarios.length&&checks.every((c,i)=>c.passed&&c.name===contract.scenarios[i].name),checks,visualAcceptance};
 }

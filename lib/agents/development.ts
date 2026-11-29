@@ -29,6 +29,10 @@ export const projectAcceptanceSchema = z.object({
   checks: z.array(z.object({ name: z.string().trim().min(1).max(200), passed: z.boolean(), detail: z.string().trim().min(1).max(2000) }).strict()).min(1).max(20),
 }).strict();
 export type ProjectAcceptanceBinding = { projectId: string; contractHash: string; scenarioNames: string[]; packageScope?:{baseSha:string;paths:string[]} };
+const visualReviewSchema=z.object({
+ version:z.literal(1),projectId:z.string().uuid(),headSha:z.string().regex(/^[a-f0-9]{40}$/),contractHash:z.string().regex(/^[a-f0-9]{64}$/),manifestHash:z.string().regex(/^[a-f0-9]{64}$/),passed:z.boolean(),previousHeadSha:z.string().regex(/^[a-f0-9]{40}$/).optional(),
+ profiles:z.array(z.object({id:z.enum(['mobile-390-light','mobile-390-dark','mobile-430-light','mobile-430-dark','desktop-light','desktop-dark']),screenshotSha256:z.string().regex(/^[a-f0-9]{64}$/),reviewImageSha256:z.string().regex(/^[a-f0-9]{64}$/),previousScreenshotSha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),passed:z.boolean(),findings:z.string().trim().min(1).max(1200),comparison:z.object({regression:z.boolean(),findings:z.string().trim().min(1).max(1200)}).strict().nullable()}).strict()).length(6)
+}).strict();
 const receiptSchema = z.object({
   version: z.literal(1), repository: z.string().max(200), run_id: z.number().int().positive(),
   issue_number: z.number().int().positive(), pr_url: z.string().max(500).nullable(), outcome: z.enum(["READY", "BLOCKED"]),
@@ -36,6 +40,7 @@ const receiptSchema = z.object({
   tested_head_sha:z.string().regex(/^[a-f0-9]{40}$/).nullable().optional(),
   reviewed_head_sha:z.string().regex(/^[a-f0-9]{40}$/).nullable().optional(),
   projectAcceptance: projectAcceptanceSchema.optional(),
+  visualReview:visualReviewSchema.optional(),
   providerExecutionEvidence:z.object({failure:z.string().max(400),findings:z.string().max(3200),verification:z.string().max(3200),
     candidateHead:z.string().regex(/^[a-f0-9]{40}$/).nullable(),responses:z.number().int().nonnegative(),
     observedTokens:z.number().int().nonnegative(),unknownUsage:z.number().int().nonnegative()}).strict().optional(),
@@ -48,12 +53,14 @@ export function parseCompletionReceipt(value: unknown, repo: string, issue: numb
   const passed = c.build === "success" && ((c.repair === "skipped" && c.test === "true" && c.review === "pass" && ["", "skipped"].includes(c.retest) && ["", "skipped"].includes(c.final_review)) || (c.repair === "success" && c.retest === "true" && c.final_review === "pass"));
   const boundHeads=receipt.tested_head_sha===undefined&&receipt.reviewed_head_sha===undefined||typeof receipt.tested_head_sha==='string'&&receipt.tested_head_sha===receipt.reviewed_head_sha;
   const acceptance = receipt.projectAcceptance;
+  const visual=receipt.visualReview;
+  const visualPassed=!visual||Boolean(project)&&visual.passed&&visual.projectId===project!.projectId&&visual.contractHash===project!.contractHash&&visual.headSha===receipt.tested_head_sha&&visual.headSha===receipt.reviewed_head_sha&&new Set(visual.profiles.map(p=>p.id)).size===6&&visual.profiles.every(p=>p.passed&&(visual.previousHeadSha?visual.previousHeadSha!==visual.headSha&&p.previousScreenshotSha256&&p.comparison?.regression===false:p.comparison===null&&!p.previousScreenshotSha256));
   const browserPassed = !acceptance ? !project : Boolean(project) && acceptance.passed && acceptance.checks.every(check => check.passed)
     && acceptance.headSha === receipt.tested_head_sha && acceptance.headSha === receipt.reviewed_head_sha
     && new Set(acceptance.checks.map(check => check.name)).size === acceptance.checks.length
     && (!project || acceptance.projectId === project.projectId && acceptance.contractHash === project.contractHash
       && project.scenarioNames.length === acceptance.checks.length && project.scenarioNames.every((name, index) => name === acceptance.checks[index].name));
-  return { ...receipt, outcome: conclusion === "success" && receipt.outcome === "READY" && receipt.pr_url && passed && boundHeads && browserPassed ? "READY" as const : "BLOCKED" as const };
+  return { ...receipt, outcome: conclusion === "success" && receipt.outcome === "READY" && receipt.pr_url && passed && boundHeads && browserPassed && visualPassed ? "READY" as const : "BLOCKED" as const };
 }
 // Read one fixed JSON file in a bounded GitHub artifact. No filesystem extraction or shell.
 export function completionJson(zip: Buffer, entryName = 'agent-result.json'): unknown {
@@ -1325,7 +1332,7 @@ export async function developmentEvidence(task: AgentTask, project?: ProjectAcce
   }
   const {data:after}=await client.pulls.get({owner:binding.owner,repo:binding.repo,pull_number:number});
   if(!after.draft||after.state!=='open'||after.merged||after.head.sha!==testedHead||after.base.sha!==pr.base.sha||after.head.repo?.full_name!==binding.fullName||after.base.repo.full_name!==binding.fullName)throw new Error('Draft changed while collecting immutable verification evidence');
-  return{pullRequest:pr.html_url,draft:pr.draft,branch:pr.head.ref,observedHeadSha:pr.head.sha,testedHeadSha:testedHead,reviewedHeadSha:reviewedHead,baseSha:pr.base.sha,changedFiles,...(packageDelta?{packageDelta}:{}),...(project?{projectAcceptance:receipt.projectAcceptance}:{}),
+  return{pullRequest:pr.html_url,draft:pr.draft,branch:pr.head.ref,observedHeadSha:pr.head.sha,testedHeadSha:testedHead,reviewedHeadSha:reviewedHead,baseSha:pr.base.sha,changedFiles,...(packageDelta?{packageDelta}:{}),...(project?{projectAcceptance:receipt.projectAcceptance}:{}),...(receipt.visualReview?{visualReview:receipt.visualReview}:{}),
     validation:{buildJob:build.html_url,conclusion:build.conclusion,excerpts,note:"Selected build-log excerpts, not the full log. Patches exceeding the 12 KB evidence allowance are explicitly omitted; the complete changed-file list is retained."}};
 }
 

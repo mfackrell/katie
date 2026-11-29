@@ -29,10 +29,17 @@ export function nativeAdmissionError(reason,node){
 }
 export const nativeAdmissionDiagnostic=error=>diagnosticRecords.get(error);
 const denied=(reason,node)=>{throw nativeAdmissionError(reason,node);};
-const textParts=x=>{
+const textParts=(x,imageProvenance,onImage)=>{
  if(!Array.isArray(x))denied('text-array',x);
  for(const p of x){
   if(!object(p))denied('text-part-object',p);
+  if(p.type==='input_image'){
+   if(typeof imageProvenance!=='function'||!allowed(p,['type','image_url','detail'])||typeof p.image_url!=='string'||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(p.image_url)||(p.detail!==undefined&&!['auto','low','high'].includes(p.detail)))denied('nontext-input',p);
+   const encoded=p.image_url.slice('data:image/jpeg;base64,'.length),bytes=Buffer.from(encoded,'base64');
+   const metadata={mimeType:'image/jpeg',sha256:createHash('sha256').update(bytes).digest('hex'),bytes:bytes.length};
+   if(bytes.length<4||bytes.length>250000||bytes.toString('base64')!==encoded||bytes[0]!==255||bytes[1]!==216||bytes.at(-2)!==255||bytes.at(-1)!==217||imageProvenance(metadata)!==true)denied('nontext-input',p);
+   onImage(metadata);continue;
+  }
   if(!['input_text','output_text','text'].includes(p.type))denied('text-part-type',p);
   if(typeof p.text!=='string')denied('text-part-text',p);
   if(!allowed(p,p.type==='output_text'?['type','text','annotations','logprobs']:['type','text']))denied('text-part-fields',p);
@@ -72,7 +79,7 @@ export function createNativeReasoningProvenance({usageOptional=false}={}){
  };
 }
 
-export function admitNativeRequest(request,provenance){
+export function admitNativeRequest(request,provenance,imageProvenance){
  if(!object(request))denied('request-object',request);
  const body={...request};
  // SDK correlation fields do not add model context and are not Responses input.
@@ -97,7 +104,7 @@ export function admitNativeRequest(request,provenance){
  if(body.store===true)denied('stored-context',body);
  if(body.truncation==='auto')denied('automatic-truncation',body);
  if(body.include!==undefined&&body.include!==null&&(!Array.isArray(body.include)||body.include.some(x=>x!=='reasoning.encrypted_content')))denied('include-fields',body.include);
- let opaqueTokens=0;
+ let opaqueTokens=0;const images=[];
  if(Array.isArray(body.input))body.input=body.input.map(original=>{
   if(!object(original))denied('input-item-object',original);const item={...original};
   if(item.type==='reasoning'){
@@ -119,14 +126,14 @@ export function admitNativeRequest(request,provenance){
   }
   if(!['user','assistant','developer','system','tool'].includes(item.role))denied('message-role',item);
   if(!allowed(item,['role','content','type','status','id','phase']))denied('message-fields',item);
-  textParts(item.content);
+  textParts(item.content,item.role==='user'?imageProvenance:undefined,metadata=>{images.push(metadata);if(images.length>6)denied('nontext-input',item);});
   if(item.type!==undefined&&item.type!=='message')denied('message-type',item);
   if(item.id!==undefined&&item.id!==null&&typeof item.id!=='string')denied('message-id',item);
   if(item.phase!==undefined&&item.phase!==null&&!['commentary','final_answer'].includes(item.phase))denied('message-phase',item);
   delete item.id;return item;
  });
  const counted={...body,...(Array.isArray(body.input)?{input:body.input.map(item=>item.type==='reasoning'?{...item,encrypted_content:''}:item)}:{})};
- return {body,opaqueTokens,plaintextBytes:Buffer.byteLength(JSON.stringify(counted),'utf8')};
+ return {body,opaqueTokens,imageCount:images.length,images,plaintextBytes:Buffer.byteLength(JSON.stringify(counted),'utf8')};
 }
 
 

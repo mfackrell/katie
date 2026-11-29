@@ -1,14 +1,15 @@
+import {visualManifest,saveVisualEvidence} from './project-visual-check.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join,dirname,resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:net';
-import {runScenarios,prepareTrustedChromium} from './project-browser-engine.mjs';
+import {runScenarioMatrix,runVisualChecks,prepareTrustedChromium} from './project-browser-engine.mjs';
 export {localRequestAllowed,runScenarios} from './project-browser-engine.mjs';
 import {sandboxArgs} from './project-sandbox.mjs';
 import { parseProjectContext } from './project-context.mjs';
 
-const TOTAL_MS = 150_000;
+const TOTAL_MS = 225_000;
 async function assertPortFree(port) {
   const server = createServer();
   await new Promise((done, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', done); });
@@ -58,7 +59,11 @@ export async function runIsolatedProjectCheck({ request, port, output, dependenc
     // The already prepared binary is read-only to generated app code.
     if (typeof browserExecutablePath !== 'string' || !browserExecutablePath.startsWith('/tmp/') || !existsSync(browserExecutablePath))
       throw Error('Trusted Chromium executable was not prepared before namespace entry');
-    report.checks = await runScenarios(metadata.contract, origin, { executablePath: browserExecutablePath, timeout: TOTAL_MS - (Date.now() - started) - 5000 });
+    report.checks = await runScenarioMatrix(metadata.contract, origin, { executablePath: browserExecutablePath, timeout: 150_000 - (Date.now() - started) - 5000 });
+    const profiles=await runVisualChecks(metadata.contract,origin,{executablePath:browserExecutablePath,timeout:Math.min(75000,TOTAL_MS-(Date.now()-started)-5000)});
+    const visual=visualManifest({projectId:metadata.projectId,contractHash:metadata.contractHash,headSha},profiles);
+    saveVisualEvidence(join(dirname(output),'project-visual-'+headSha),visual,profiles);
+    if(!visual.passed&&report.checks.length){const failures=visual.profiles.flatMap(p=>p.issues.map(i=>p.id+' '+i.element+': '+i.detail));report.checks[0]={...report.checks[0],passed:false,detail:('Rendered visual acceptance failed: '+failures.slice(0,8).join('; ')).slice(0,1900)};}
     const finalHead = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 }).trim();
     report.passed = !expired && finalHead === headSha && server.exitCode === null && report.checks.length === metadata.contract.scenarios.length && report.checks.every(c => c.passed);
   } catch (error) { report.checks.push({ name: 'browser runner', passed: false, detail: String(error.message).slice(0, 600) }); }

@@ -10,7 +10,7 @@ export const tokenDigest=token=>{
 };
 export async function forwardAuthorizedModelRequest({
  db,grantToken,trialId,executionEpoch,model,requestBody,
- upperTokens,upstream,providerNamespace,recordReceipt,fullMission=false,reasoningProvenance,requireInputCount=false,developerProjectId=null,task4a=false,successorEnvelope=null
+ upperTokens,upstream,providerNamespace,recordReceipt,fullMission=false,reasoningProvenance,imageProvenance,requireInputCount=false,developerProjectId=null,task4a=false,successorEnvelope=null
 }){
  if(!db||typeof db.rpc!=='function'||typeof upstream!=='function'||
     typeof recordReceipt!=='function'||(!trialId&&!developerProjectId)||(trialId&&developerProjectId)||!providerNamespace||
@@ -27,29 +27,22 @@ export async function forwardAuthorizedModelRequest({
  // Conservatively bound text input by its UTF-8 byte count (a token cannot
  // span fewer than one byte), plus output and a protocol safety margin.
  // Nontext inputs require a separate verified tokenizer/cost bound.
- const containsNontext=value=>{
-  if(!value||typeof value!=='object')return false;
-  if(Array.isArray(value))return value.some(containsNontext);
-  if(['input_image','input_audio','input_video','image_url','file_id'].includes(value.type))return true;
-  return Object.entries(value).some(([key,child])=>
-   ['image_url','input_audio','input_image','audio','file_id'].includes(key)||containsNontext(child));
- };
  const syntheticFixture=upstream.nonbillableFixture===true;
  if(successorEnvelope&&(!task4a||!requireInputCount||syntheticFixture))throw Error('TASK4A_SUCCESSOR_COUNT_REQUIRED');
- if(!requestBody||typeof requestBody!=='object'||Array.isArray(requestBody)||(!syntheticFixture&&containsNontext(requestBody.input)))
-  throw nativeAdmissionError(!requestBody||typeof requestBody!=='object'||Array.isArray(requestBody)?'request-object':'nontext-input',requestBody);
+ if(!requestBody||typeof requestBody!=='object'||Array.isArray(requestBody))
+  throw nativeAdmissionError('request-object',requestBody);
  const outputCap=requestBody.max_output_tokens==null?4096:requestBody.max_output_tokens;
  if(!syntheticFixture&&(!Number.isSafeInteger(outputCap)||outputCap<1||outputCap>upperTokens))
   throw Error('GATEWAY_OUTPUT_LIMIT_DENIED');
  const candidate={...requestBody,max_output_tokens:outputCap};
- const admission=syntheticFixture?{body:candidate}:admitNativeRequest(candidate,reasoningProvenance);
+ const admission=syntheticFixture?{body:candidate}:admitNativeRequest(candidate,reasoningProvenance,imageProvenance);
  // Freeze a detached payload: count and inference use exactly this context,
  // even if the caller mutates its input while the count is pending.
  const freeze=value=>{if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value);}return value;};
  const boundedBody=freeze(JSON.parse(JSON.stringify(admission.body)));
  if(Buffer.byteLength(JSON.stringify(boundedBody),'utf8')>2_000_000)throw Error('GATEWAY_REQUEST_EXCEEDS_GRANT');
  let admissionTokens=syntheticFixture?upperTokens:admission.plaintextBytes+admission.opaqueTokens+outputCap+1024;
- if(requireInputCount&&typeof upstream.countInputTokens!=='function')throw Error('GATEWAY_INPUT_COUNT_UNAVAILABLE');
+ if((requireInputCount||admission.imageCount>0)&&typeof upstream.countInputTokens!=='function')throw Error('GATEWAY_INPUT_COUNT_UNAVAILABLE');
  if(!syntheticFixture&&typeof upstream.countInputTokens==='function'){
   const counted=await upstream.countInputTokens(boundedBody);
   const requestHash=createHash('sha256').update(JSON.stringify(boundedBody)).digest('hex');
@@ -76,6 +69,7 @@ export async function forwardAuthorizedModelRequest({
    throw Error('GATEWAY_PROVIDER_RECEIPT_UNKNOWN');
   await recordReceipt({requestKey:key,operationId:id,namespace:providerNamespace,
    providerRequestId:response.providerRequestId,actualTokens:response.actualTokens,usage:response.usage});
+  if(admission.imageCount>0)imageProvenance.accepted?.(admission.images);
   if(!syntheticFixture)reasoningProvenance?.remember(response,model,outputCap);
   return response;
  } catch(error){

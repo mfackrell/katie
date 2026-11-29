@@ -9,6 +9,17 @@ import type { LlmProvider, ChatGenerateParams } from '@/lib/providers/types';
 type Candidate = { provider: LlmProvider; modelId: string };
 const preparation = new AsyncLocalStorage<{ prepared?: FrozenPreparedRequest }>();
 export const isCapturingControlPlanePreparation = () => preparation.getStore() !== undefined;
+/** An SDK-wrapped quote stop is expected only after its boundary captured data. */
+export function isControlPlanePreparationOnly(error: unknown): boolean {
+  if (!preparation.getStore()?.prepared) return false;
+  let current = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
+    const value = current as { code?: unknown; cause?: unknown };
+    if (value.code === 'standalone_preparation_only') return true;
+    current = value.cause;
+  }
+  return false;
+}
 
 /** Called at the serialized provider boundary, before admission or transmission.
  * A quote is not an attempt: it consumes no ordinal, reservation or provider call. */

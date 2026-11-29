@@ -9,6 +9,7 @@ import {recoveryCompletedEvidence,prepareRecovery,recoveryRefs,validateRecoveryR
 import {executeNativeDevelopmentLifecycle} from '../scripts/benchmark/native-development-lifecycle.mjs';
 import {createNativeHttpBridge} from '../scripts/benchmark/native-http-bridge.mjs';
 import {projectMarker,contractHash} from '../scripts/project-context.mjs';
+import {syntheticVisualReview} from './helpers/synthetic-visual-transport.mjs';
 
 // A bounded single-entry ZIP, matching the immutable GitHub artifact transport.
 function archive(value){
@@ -105,7 +106,8 @@ test('actual workflow completion accepts trusted deterministic repair without fa
   commitCandidate:()=> (++commits===1?'a':'b').repeat(40),verifyCandidate:async()=>({passed:checks++>0,detail:'synthetic deterministic result'})});
  const workflow=readFileSync('.github/workflows/autonomous-development.yml','utf8');
  const predicate=workflow.match(/jq -e --arg head "\$TEST_HEAD" --arg project "\$PROJECT_ID" --arg mode "\$PROVIDER_EXECUTION" '([\s\S]+?)'\s+"\$evidence"/)?.[1];assert.ok(predicate);
- const evidence={version:1,metered:true,completed:true,projectId:'project',reviewedHeadSha:lifecycle.candidateHead,...lifecycle};
+ const evidence={version:1,metered:true,completed:true,projectId:'project',reviewedHeadSha:lifecycle.candidateHead,...lifecycle,
+  finalReview:{...lifecycle.finalReview,visualEvidence:syntheticVisualReview({projectId:'project',headSha:lifecycle.candidateHead})}};
  const accepted=(value,mode='false')=>{try{execFileSync('jq',['-e','--arg','head',lifecycle.candidateHead,'--arg','project','project','--arg','mode',mode,predicate],{input:JSON.stringify(value),stdio:['pipe','pipe','pipe']});return true;}catch{return false;}};
  assert.equal(evidence.review.verdict,'pass');assert.equal(accepted(evidence),true);
  const trial={...evidence,metered:false,authorityKind:'provider-execution'};
@@ -115,7 +117,9 @@ test('actual workflow completion accepts trusted deterministic repair without fa
  assert.equal(accepted({...trial,finalReview:{...trial.finalReview,verdict:'changes_requested'}},'true'),false);
 
  assert.match(workflow,/REVIEW="\$\(jq -r '\.review.verdict' "\$evidence"\)"/);
- for(const alter of [e=>delete e.repairVerification,e=>e.repairVerification.before.passed=true,e=>e.repairVerification.before.head=e.reviewedHeadSha,
+ for(const alter of [e=>delete e.finalReview.visualEvidence,e=>e.finalReview.visualEvidence.passed=false,
+  e=>e.finalReview.visualEvidence.headSha='c'.repeat(40),e=>e.finalReview.visualEvidence.projectId='different-project',e=>e.finalReview.visualEvidence.profiles.pop(),
+  e=>delete e.repairVerification,e=>e.repairVerification.before.passed=true,e=>e.repairVerification.before.head=e.reviewedHeadSha,
   e=>e.repairVerification.after.head='c'.repeat(40),e=>e.repairVerification.after.passed=false,e=>e.finalReview.verdict='changes_requested']){
   const invalid=structuredClone(evidence);alter(invalid);assert.equal(accepted(invalid),false);
  }
