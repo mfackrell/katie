@@ -12,6 +12,7 @@ import {encodeNativeHandoff,readNativeHandoff} from '../../scripts/benchmark/nat
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {projectMarker,contractHash} from '../../scripts/project-context.mjs';
 import {prepareRecovery,recoveryRefs,loadRecoveryDiagnostics,validateRecoveryRecords} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {nativeVisualProviderFixture} from './native-visual-provider-fixture.mjs';
 const quote=value=>"'"+value.replaceAll("'","'\"'\"'")+"'";
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'}).trim();
@@ -119,7 +120,7 @@ export async function qualifyNativeRecovery(db,ids){
       // Admission denial AFTER the real tool writes. No reservation/provider call.
       res.setHeader('content-type','application/json');res.end(JSON.stringify({object:'response.input_tokens',input_tokens:!recovering&&phase==='repair'&&phaseCounts.get('repair')===1?120000:3}));return;
      }
-     assert.equal(url.pathname,'/provider/v1/responses');res.setHeader('content-type','text/event-stream');res.end(respond(body,phase));return;
+     assert.equal(url.pathname,'/provider/v1/responses');res.setHeader('content-type','text/event-stream');res.end(nativeVisualProviderFixture(respond(body,phase),body,{runtime,workspace,context}));return;
     }
     assert.ok(url.pathname.startsWith('/database/rest/v1/'));const name=url.pathname.split('/').at(-1);let data;
     if(url.pathname.includes('/rpc/')){

@@ -1,5 +1,5 @@
 import {VISUAL_PROFILES,type VisualManifest} from '../../scripts/project-visual-check.mjs';
-import {verifyDeployedVisual} from './preview';
+import {verifyDeployedVisual,PreviewAccessUnavailable} from './preview';
 import {digest} from './contract';
 import type {Project} from './store';
 
@@ -33,9 +33,15 @@ export async function projectVisualAcceptance(p:Project,verification:unknown){
  let manifest:VisualManifest;
  if(boundDeployedVisual(p,saved))manifest=saved;
  else{
-  const captured=await verifyDeployedVisual(p.preview,p.spec.finalContract,p.id);
-  if(!boundDeployedVisual(p,captured.manifest))return failed('Current deployed visual evidence does not match the exact project, candidate, contract and deployment.');
-  manifest=captured.manifest;
+  try{
+   const captured=await verifyDeployedVisual(p.preview,p.spec.finalContract,p.id);
+   if(!boundDeployedVisual(p,captured.manifest))return failed('Current deployed visual evidence does not match the exact project, candidate, contract and deployment.');
+   manifest=captured.manifest;
+  }catch(error){
+   // Capture/access failures are missing acceptance evidence, not coordinator
+   // failures. Do not echo transport errors, which can contain credentials.
+   return failed(error instanceof PreviewAccessUnavailable?'Current deployed visual evidence is unavailable: the protected Preview requires its authenticated acceptance connection. Final assessment is withheld.':'Current deployed visual evidence could not be captured. Final assessment is withheld; restore Preview access or resolve the browser capture failure before resuming.');
+  }
  }
  if(!manifest.passed){const findings=manifest.profiles.flatMap(profile=>profile.issues.map(issue=>profile.id+' '+issue.element+': '+issue.detail));return failed('Actual deployed visual acceptance failed: '+findings.slice(0,8).join('; '),manifest);}
  if(!boundVisualReview(p,object(verification)?.visualReview))return failed('The deployed visual checks passed, but this exact candidate lacks an authenticated independent screenshot review for all six mobile/desktop light/dark profiles. Saved interaction and technical review evidence remain intact; final assessment is withheld.',manifest);

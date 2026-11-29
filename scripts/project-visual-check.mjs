@@ -15,7 +15,7 @@ export const visualHash=value=>createHash('sha256').update(value).digest('hex');
 // These rendered checks supplement independent screenshot review. A heuristic
 // pass alone is deliberately not an attestation of visual quality.
 export async function inspectVisualPage(page,profile){
- return page.evaluate(({mobile,expectedWidth})=>{
+ return page.evaluate(async({mobile,expectedWidth})=>{
   const issues=[],limit=32;
   const add=(code,element,detail)=>{if(issues.length<limit)issues.push({code,element,detail});};
   const rgba=value=>{const v=String(value).match(/[\d.]+/g)?.map(Number);return v&&v.length>=3?[v[0],v[1],v[2],v[3]??1]:[0,0,0,0];};
@@ -31,7 +31,18 @@ export async function inspectVisualPage(page,profile){
   if(controls.length>250)add('control-limit','page','More than 250 rendered controls; complete inspection could not be bounded.');
   if(document.documentElement.scrollWidth>innerWidth+2)add('horizontal-overflow','page',`Rendered page width ${document.documentElement.scrollWidth}px exceeds viewport ${innerWidth}px.`);
   for(const e of controls.slice(0,250)){
+   // A CSS-clipped in-page skip link is intentionally hidden until keyboard
+   // focus. Inspect its actual revealed state; no button or generic offscreen
+   // control receives this exception. A link that stays clipped still fails.
+   const hiddenStyle=getComputedStyle(e),hiddenRect=e.getBoundingClientRect();
+   const destination=e.getAttribute('href');
+   const focusOnlyLink=e.tagName==='A'&&destination?.startsWith('#')&&destination.length>1&&document.getElementById(destination.slice(1))&&
+    ['absolute','fixed'].includes(hiddenStyle.position)&&hiddenRect.width<=1&&hiddenRect.height<=1&&hiddenStyle.overflow==='hidden'&&
+    (hiddenStyle.clip==='rect(0px, 0px, 0px, 0px)'||/^inset\(50%(?:\s+50%){0,3}\)$/.test(hiddenStyle.clipPath));
+   const previousFocus=document.activeElement;
+   if(focusOnlyLink){e.focus({preventScroll:true});await new Promise(requestAnimationFrame);}
    const s=getComputedStyle(e),r=e.getBoundingClientRect(),id=identify(e);
+   if(focusOnlyLink&&(document.activeElement!==e||!shown(e)||s.clip!=='auto'||s.clipPath!=='none'||r.top<0||r.left<0||r.bottom>innerHeight||r.right>innerWidth))add('focus-reveal',id,'Keyboard skip link does not reveal an unclipped, visible control inside the viewport when focused.');
    const label=(e.getAttribute('aria-label')||[...(e.getAttribute('aria-labelledby')||'').split(/\s+/)].map(id=>document.getElementById(id)?.textContent||'').join(' ')||e.labels&&[...e.labels].map(l=>l.textContent).join(' ')||e.textContent||e.getAttribute('alt')||e.getAttribute('title')||(['button','submit','reset'].includes(e.type)?e.value:'')||'').trim();
    if(!label)add('accessible-name',id,'Interactive control has no accessible name.');
    let opacity=1;for(let parent=e;parent;parent=parent.parentElement)opacity*=Number(getComputedStyle(parent).opacity);
@@ -46,6 +57,7 @@ export async function inspectVisualPage(page,profile){
    const bg=background(e),fg=rgba(s.color);
    if(text&&!bg.complex){const ratio=contrast(composite(fg,bg.color),bg.color),large=parseFloat(s.fontSize)>=24||(parseFloat(s.fontSize)>=18.66&&Number(s.fontWeight)>=700),minimum=large?3:4.5;if(ratio+.01<minimum)add('text-contrast',id,`Rendered control text contrast ${ratio.toFixed(2)}:1 is below ${minimum}:1.`);}
    if(!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&s.pointerEvents!=='none'&&r.top>=0&&r.bottom<=innerHeight){const top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);if(top&&top!==e&&!e.contains(top))add('covered-control',id,'Another rendered element covers the control centre.');}
+   if(focusOnlyLink){e.blur();if(previousFocus&&previousFocus!==document.body&&typeof previousFocus.focus==='function')previousFocus.focus({preventScroll:true});}
   }
   // Outcome/status text is acceptance UI too: white-on-white "Completed"
   // must not pass merely because it is not a button.

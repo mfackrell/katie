@@ -5,9 +5,11 @@ import {mkdtempSync,writeFileSync,rmSync,cpSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import sharp from 'sharp';
+import {chromium as playwright} from 'playwright-core';
+import chromium from '@sparticuz/chromium';
 import {modules} from './helpers/load-project-modules.mjs';
 import {runScenarios,runScenarioMatrix,runVisualChecks} from '../scripts/project-browser-engine.mjs';
-import {VISUAL_PROFILES,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview} from '../scripts/project-visual-check.mjs';
+import {VISUAL_PROFILES,inspectVisualPage,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview} from '../scripts/project-visual-check.mjs';
 const contract={path:'/',scenarios:[{name:'Board is rendered',steps:[{action:'expectVisible',selector:'#board'}]}]};
 const identity={projectId:'12345678-1234-4234-8234-123456789abc',headSha:'a'.repeat(40),contractHash:'b'.repeat(64)};
 const document=(paint,extra='')=>`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
@@ -54,4 +56,28 @@ test('actual rendered names, touch sizes, positions and contrast are acceptance 
 test('retained deployed visual-only inspection returns failed manifest without replaying historical interactions',{timeout:90000},async()=>{
  const keys=['PROJECT_PREVIEW_BYPASS_SECRET','PROJECT_PREVIEW_HOST_PATTERN'],prior=Object.fromEntries(keys.map(k=>[k,process.env[k]]));process.env.PROJECT_PREVIEW_BYPASS_SECRET='synthetic-transport-only';process.env.PROJECT_PREVIEW_HOST_PATTERN='^visual-([a-z0-9]{9})\\.vercel\\.app$';
  try{await withApp(document(false),async origin=>{const {verifyDeployedVisual}=modules()('@/lib/projects/preview'),preview={url:'https://visual-abcdef123.vercel.app/',headSha:identity.headSha,deploymentId:17,statusId:19};const retainedContract={path:'/',scenarios:[{name:'Historical interaction',steps:[{action:'click',selector:'#historical-only-control'},{action:'expectText',selector:'#historical-only-control',value:'Previously accepted'}]}]};const captured=await verifyDeployedVisual(preview,retainedContract,identity.projectId,async(_url,options)=>options.headers?.['x-vercel-protection-bypass']?new Response(null,{status:302,headers:{'set-cookie':'_vercel_jwt=fixture; Path=/; Secure; HttpOnly; Max-Age=105'}}):new Response('Synthetic edge transport',{status:200}),async(c,_origin,options)=>{assert.equal(c,retainedContract);assert.ok(options.timeout<=90000);return runVisualChecks(c,origin,{timeout:60000});});assert.equal(captured.manifest.passed,false);assert.equal(captured.manifest.headSha,identity.headSha);assert.equal(captured.manifest.deploymentId,17);assert.equal(captured.manifest.statusId,19);assert.equal(captured.images.length,6);assert.ok(captured.manifest.profiles.every(p=>p.issues.some(i=>i.code==='undiscernible-control')));assert.ok(captured.manifest.profiles.every(p=>p.issues.every(i=>!i.detail.includes('historical-only-control'))));});}finally{for(const key of keys)if(prior[key]===undefined)delete process.env[key];else process.env[key]=prior[key];}
+});
+
+test('focus-only skip links are inspected after reveal while hidden buttons and nonrevealing links still fail',{timeout:90000},async()=>{
+ const hidden='#skip{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}';
+ const reveal='#skip:focus{width:auto;height:auto;min-width:44px;min-height:44px;padding:16px;margin:0;overflow:visible;clip:auto;top:0;left:0;z-index:100;background:#111;color:white}';
+ const valid=await render(document(true,'<style>'+hidden+reveal+'</style><a id="skip" href="#main">Skip to content</a><main id="main">Application content</main>'));
+ for(const profile of valid)assert.equal(profile.passed,true,profile.id+JSON.stringify(profile.issues));
+ const invalid=await render(document(true,'<style>'+hidden+'</style><a id="skip" href="#main">Skip to content</a><main id="main">Application content</main>'));
+ for(const profile of invalid)assert.ok(profile.issues.some(i=>i.element==='#skip'&&i.code==='control-size'),profile.id+JSON.stringify(profile.issues));
+ const button=await render(document(true,'<style>'+hidden+reveal+'</style><button id="skip">Hidden action</button><main id="main">Application content</main>'));
+ for(const profile of button)assert.ok(profile.issues.some(i=>i.element==='#skip'&&i.code==='control-size'),profile.id+JSON.stringify(profile.issues));
+});
+
+test('skip-link reveal must actually focus, unclip and enter the viewport, then restore previous focus',{timeout:30000},async()=>{
+ const browser=await playwright.launch({executablePath:await chromium.executablePath(),args:chromium.args.filter(arg=>arg!=='--single-process'),headless:true});
+ try{for(const profile of VISUAL_PROFILES){const page=await browser.newPage({viewport:{width:profile.width,height:profile.height},colorScheme:profile.colorScheme,isMobile:profile.isMobile});
+  try{for(const variant of ['valid','clipped-offscreen','clipped','offscreen','focus-redirect']){
+   const clip=['clipped-offscreen','clipped'].includes(variant)?'rect(0,0,0,0)':'auto',top=['clipped-offscreen','offscreen'].includes(variant)?'-100px':'0';
+   const css='#skip{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0)}#skip:focus{width:160px;height:48px;margin:0;clip:'+clip+';left:0;top:'+top+';background:#111;color:white;z-index:100}';
+   await page.setContent(document(true,'<style>'+css+'</style><a id="skip" href="#main" '+(variant==='focus-redirect'?'onfocus="document.getElementById(\'reset\').focus()"':'')+'>Skip to content</a><main id="main">Application content</main>'));await page.locator('#reset').focus();
+   const result=await inspectVisualPage(page,profile);if(variant==='valid')assert.deepEqual(result.issues,[],profile.id+JSON.stringify(result.issues));else assert.ok(result.issues.some(i=>i.element==='#skip'&&i.code==='focus-reveal'),variant+profile.id+JSON.stringify(result.issues));
+   assert.equal(await page.evaluate(()=>document.activeElement?.id),'reset',variant+' must restore the prior focus');
+  }}finally{await page.close();}
+ }}finally{await browser.close();}
 });

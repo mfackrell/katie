@@ -22,3 +22,9 @@ test('saved exact visual evidence avoids replay; failed fresh visual-only captur
 test('assessment evidence retains authenticated native visual review instead of dropping its provenance',()=>{
  const {projectAssessmentEvidence}=load('@/lib/projects/game-evidence'),review=native();const result=projectAssessmentEvidence(p,[],{head,taskId:'task',verification:{observedHeadSha:head,testedHeadSha:head,reviewedHeadSha:head,visualReview:review,changedFiles:[]}});assert.deepEqual(JSON.parse(JSON.stringify(result.finalIntegratedEvidence.verification.visualReview)),review);assert.throws(()=>projectAssessmentEvidence(p,[],null,{detail:'x'.repeat(25000)}),/assessment envelope/,'New visual evidence cannot exceed the existing pre-approved envelope');
 });
+
+test('protected Preview capture failures return bounded missing evidence rather than throwing',async()=>{
+ class PreviewAccessUnavailable extends Error{}
+ const {projectVisualAcceptance}=modules({'@/lib/projects/preview':{PreviewAccessUnavailable,verifyDeployedVisual:async()=>{throw new PreviewAccessUnavailable('private token');}}})('@/lib/projects/visual-acceptance');
+ const result=await projectVisualAcceptance(p,{visualReview:native()});assert.equal(result.passed,false);assert.equal(result.visualAcceptance,null);assert.match(result.detail,/authenticated acceptance connection/);assert.doesNotMatch(result.detail,/private token/);
+});

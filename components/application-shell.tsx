@@ -122,7 +122,7 @@ export function ApplicationShell({
       <div className="mt-auto pt-10 text-xs leading-5 text-zinc-500">
         One conversation.
         <br />A coordinated team.
-        <Link className="mt-3 block underline" href="/settings">
+        <Link className="mt-3 flex min-h-11 items-center underline" href="/settings">
           Help & preferences
         </Link>
       </div>
@@ -151,7 +151,7 @@ export function ApplicationShell({
           >
             ☰
           </button>
-          <Link href="/" className="font-semibold">
+          <Link href="/" className="inline-flex min-h-11 min-w-11 items-center font-semibold">
             Katie
           </Link>
         </header>

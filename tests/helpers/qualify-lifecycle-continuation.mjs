@@ -13,6 +13,7 @@ import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtim
 import {projectMarker,contractHash} from '../../scripts/project-context.mjs';
 import {createNativeWipCheckpointer} from '../../scripts/benchmark/native-wip-checkpoint.mjs';
 import {loadRecoveryDiagnostics,validateRecoveryRecords} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {nativeVisualProviderFixture} from './native-visual-provider-fixture.mjs';
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'}).trim();
 const write=(base,path,content)=>{mkdirSync(dirname(join(base,path)),{recursive:true});writeFileSync(join(base,path),content);};
 const quote=v=>"'"+v.replaceAll("'","'\"'\"'")+"'";
@@ -75,7 +76,7 @@ export async function qualifyLifecycleContinuation(db,ids,fixture,amendment,opti
   try{
    const url=new URL(req.url,'http://localhost');let raw='';for await(const chunk of req){raw+=chunk;assert.ok(raw.length<2100000);}const body=raw?JSON.parse(raw):null;
    if(url.pathname.startsWith('/provider/')){
-    if(options.provider){const response=await options.provider(body,url.pathname);res.setHeader('content-type',response.type);res.end(response.body);return;}
+    if(options.provider){const response=await options.provider(body,url.pathname);res.setHeader('content-type',response.type);res.end(response.type==='text/event-stream'?nativeVisualProviderFixture(response.body,body,{runtime,workspace,context}):response.body);return;}
     if(url.pathname.endsWith('/input_tokens')){res.setHeader('content-type','application/json');res.end(JSON.stringify({object:'response.input_tokens',input_tokens:3}));return;}
     const text=JSON.stringify(body.input),phase=text.includes('prior findings remain')?'final-review':text.includes('Fix only the independent reviewer')?'repair':null;assert.ok(phase,'Completed engineering phase replayed');
     // One streamed response per remaining phase, including a real sandbox tool.
@@ -85,7 +86,7 @@ export async function qualifyLifecycleContinuation(db,ids,fixture,amendment,opti
     const cmd=phase==='repair'?'node -e '+quote(`const f=require('node:fs'),a=require('node:assert/strict');a.match(f.readFileSync('app/pilot/page.tsx','utf8'),/Interrupted repair/);f.writeFileSync('app/pilot/page.tsx','export default function Page(){return <div id="state">Recovered</div>}\\n');`):'node -e '+quote(`require('node:assert/strict').match(require('node:fs').readFileSync('app/pilot/page.tsx','utf8'),/Recovered/);`);
     const item=n===1?{id:'fc_'+phases.length,type:'function_call',namespace:'functions',name:'exec_command',call_id:'call_'+phases.length,status:'completed',arguments:JSON.stringify({cmd,workdir:'/work'})}:{id:'msg_'+phases.length,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:phase==='final-review'?'PASS Independently inspected recovered source.':'DONE',annotations:[],logprobs:[]}]};
     const response={id:'synthetic-lifecycle-'+phases.length,object:'response',model:body.model,created_at:1,status:'completed',service_tier:'default',output:[item],usage:{input_tokens:3,output_tokens:2,total_tokens:5}};
-    const stream=[['response.created',{type:'response.created',response:{...response,status:'in_progress',output:[]}}],['response.output_item.added',{type:'response.output_item.added',output_index:0,item}],['response.output_item.done',{type:'response.output_item.done',output_index:0,item}],['response.completed',{type:'response.completed',response}]].map(([e,d])=>'event: '+e+'\ndata: '+JSON.stringify(d)+'\n\n').join('')+'data: [DONE]\n\n';res.setHeader('content-type','text/event-stream');res.end(stream);return;
+    const stream=[['response.created',{type:'response.created',response:{...response,status:'in_progress',output:[]}}],['response.output_item.added',{type:'response.output_item.added',output_index:0,item}],['response.output_item.done',{type:'response.output_item.done',output_index:0,item}],['response.completed',{type:'response.completed',response}]].map(([e,d])=>'event: '+e+'\ndata: '+JSON.stringify(d)+'\n\n').join('')+'data: [DONE]\n\n';res.setHeader('content-type','text/event-stream');res.end(nativeVisualProviderFixture(stream,body,{runtime,workspace,context}));return;
    }
    assert.ok(url.pathname.startsWith('/database/rest/v1/'));const name=url.pathname.split('/').at(-1);let data;
    if(url.pathname.includes('/rpc/')){assert.ok(allowedRpcs.has(name),'Unexpected RPC '+name);const keys=Object.keys(body);assert.ok(keys.every(k=>/^p_[a-z_]+$/.test(k)));data=(await db.query(`select ${name}(${keys.map((k,i)=>k+'=>$'+(i+1)).join(',')}) answer`,keys.map(k=>body[k]))).rows[0].answer;}
@@ -106,6 +107,7 @@ export async function qualifyLifecycleContinuation(db,ids,fixture,amendment,opti
   assert.equal(code,0,log+'\n'+JSON.stringify(diagnostics)+'\n'+(existsSync(join(runtime,'qualification-verifier-tail.json'))?readFileSync(join(runtime,'qualification-verifier-tail.json'),'utf8'):''));
   assert.deepEqual(phases,['repair','repair','final-review','final-review']);
   const completed=JSON.parse(readFileSync(evidence));assert.equal(completed.completed,true);assert.equal(completed.finalReview.verdict,'pass');assert.equal(completed.taskId,ids.task);
+  assert.equal(completed.finalReview.visualEvidence.passed,true);assert.equal(completed.finalReview.visualEvidence.headSha,completed.reviewedHeadSha);assert.equal(completed.finalReview.visualEvidence.projectId,ids.project);assert.equal(completed.finalReview.visualEvidence.profiles.length,6);
   for(const old of history)assert.deepEqual(await one('benchmark_budget_calls','id',old.id),old);
   const mission=await one('agent_missions','id',ids.mission);assert.equal(mission.calls+mission.routing_calls,ordinary?15:32);
   const browser=JSON.parse(readFileSync(join(runtime,'qualification-browser-acceptance.json')));assert.equal(browser.passed,true);assert.equal(browser.headSha,completed.reviewedHeadSha);
