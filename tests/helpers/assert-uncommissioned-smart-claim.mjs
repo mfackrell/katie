@@ -121,4 +121,15 @@ export async function assertUncommissionedSmartClaim(db){
  await assertBoundReadonlySmartContext(db);
  const {assertManagementContextResume}=await import('./assert-management-context-resume.mjs');
  await assertManagementContextResume(db);
+ if(process.env.KATIE_TEST_SMART_IDEMPOTENCY==='1'){
+  const {assertDependencyReadySmartCommissioning}=await import('./assert-dependency-ready-smart-commissioning.mjs');
+  await assertDependencyReadySmartCommissioning(db);
+  await db.query('reset role');
+  await db.query('commit');
+  await new Promise(resolve=>{
+   process.on('message',message=>{if(message?.kind==='smart-idempotency-finished')resolve();});
+   process.send({kind:'smart-idempotency-ready'});
+  });
+  process.exit(0);
+ }
 }

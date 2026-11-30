@@ -303,10 +303,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   completeManagementRows<ManagementRow>(()=>db.from('project_organization_decisions').select('id,node_id,assignment_id,decision,created_at').eq('project_id',claim.mission.project_id).in('node_id',scope.decisionIds),'id'),
  ]);
  const statuses=await managementRowsByIds<AssignmentStatus>(bindings.map(b=>b.assignment_id),
-  ids=>db.from('mission_assignments').select('id,status,updated_at').in('id',ids),'id');
+  ids=>db.from('mission_assignments').select('id,status,updated_at,mission_id,job_key').in('id',ids),'id');
  const selectedIds=selectManagementEvidenceIds(bindings,statuses,scope.decisionIds);
  const [evidence,attempts]=await Promise.all([
-  managementRowsByIds<ManagementRow>(selectedIds,ids=>db.from('mission_assignments').select('id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies').in('id',ids),'id'),
+  managementRowsByIds<ManagementRow>(selectedIds,ids=>db.from('mission_assignments').select('id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies,lease,lease_until').in('id',ids),'id'),
   managementRowsByIds<ManagementRow>(packages.map(p=>String(p.id)),ids=>db.from('project_work_package_attempts').select('*').in('package_id',ids),['package_id','attempt']),
  ]);
  const pendingIds=pendingWorkerMissionIds(principalId,project.phase,bindings,evidence,focused);
