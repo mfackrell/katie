@@ -36,19 +36,22 @@ function fixture(approvals=false){return{
  messages:[
  {id:'message-user',role:'user',content:'Keep this conversation readable on my phone.',createdAt:'2026-11-20T10:00:00Z'},
  {id:'message-assistant',role:'assistant',content:'Saved fixture answer.\n\n'+Array.from({length:12},(_,i)=>`Paragraph ${i+1}: The message history should scroll while the composer stays reachable.`).join('\n\n')+'\n\n| Item | Very long value |\n| --- | --- |\n| Reference | '+'long-reference-'.repeat(20)+' |\n\n```text\n'+'wide-code-'.repeat(30)+'\n```',createdAt:'2026-11-20T10:01:00Z',provider:'openai',model:'fixture-model'},
- ],writes:[],unknown:[],external:[],errors:[],requests:[],
+ ],writes:[],unknown:[],external:[],errors:[],requests:[],startedAt:Date.now(),browserEvents:[],phase:'created',
 };}
 async function intercept(page,origin,f){
  page.on('pageerror',error=>f.errors.push(error.message));
+ const browserEvent=event=>f.browserEvents.push({event,atMs:Date.now()-f.startedAt,phase:f.phase});
+ page.on('domcontentloaded',()=>browserEvent('domcontentloaded'));page.on('load',()=>browserEvent('load'));
+ page.on('framenavigated',frame=>{if(frame===page.mainFrame())browserEvent('main-frame-navigated');});
  await page.route('**/*',async route=>{
   try{
    const request=route.request(),url=new URL(request.url()),method=request.method();
    if(url.origin!==origin){f.external.push(request.url());return route.abort('blockedbyclient');}
    if(!url.pathname.startsWith('/api/'))return route.continue();
    const body=request.postData()?request.postDataJSON():null;
-   f.requests.push({path:url.pathname,method});
+   const timing={path:url.pathname,method,requestedAtMs:Date.now()-f.startedAt,phase:f.phase};f.requests.push(timing);
    if(!['GET','HEAD'].includes(method))f.writes.push({path:url.pathname,method,body,requestId:request.headers()['x-request-id']});
-   const reply=(value,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
+   const reply=async(value,status=200)=>{timing.fulfillStartedAtMs=Date.now()-f.startedAt;await route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});timing.fulfilledAtMs=Date.now()-f.startedAt;};
    if(url.pathname==='/api/actors'&&method==='GET')return reply({actors:[{id:actorId,name:'Fixture Katie',purpose:'Mobile layout verification',actorKind:'standard',reviewMode:'adaptive'}]});
    if(url.pathname==='/api/chats'&&method==='GET')return reply({chats:[{id:chatId,actorId,title,createdAt:'2026-11-20T00:00:00Z',updatedAt:'2026-11-20T00:00:00Z'}]});
    if(url.pathname==='/api/admin/repos'&&method==='GET')return reply({repos:[{id:'fixture-repository',full_name:'fixture/a-long-repository-name-for-small-screens'}]});
@@ -143,11 +146,16 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
    // Subtest failures do not reach the outer catch. Retain the real failed page
    // before its context is closed, using the existing CI screenshot artifact.
    const failureDir=join(root,'test-artifacts/standalone-rail'),name=`mobile-conversation-failed-${label}`;
-   const diagnostics={case:label,error:String(error),url:page.url(),requests:f.requests.slice(-80),pageErrors:f.errors.slice(-20),unknown:f.unknown.slice(-20),external:f.external.slice(-20),serverLog:output};
+   const diagnostics={case:label,error:String(error),url:page.url(),phase:f.phase,failedAtMs:Date.now()-f.startedAt,browserEvents:f.browserEvents.slice(-40),requests:f.requests.slice(-80),pageErrors:f.errors.slice(-20),unknown:f.unknown.slice(-20),external:f.external.slice(-20),serverLog:output};
    try{
-    diagnostics.page=await page.locator('body').evaluate(el=>({text:el.innerText.slice(-12000),readyState:document.readyState,width:innerWidth,height:innerHeight,forms:document.querySelectorAll('form[aria-label="Message composer"]').length,inert:[...document.querySelectorAll('[inert]')].map(node=>({tag:node.tagName,id:node.id,composer:!!node.querySelector('form[aria-label="Message composer"]')}))}),undefined,{timeout:1000});
+    diagnostics.page=await page.locator('body').evaluate(el=>{
+     const describe=node=>{if(!node)return null;const rect=node.getBoundingClientRect(),style=getComputedStyle(node);return{tag:node.tagName,attributes:Object.fromEntries([...node.attributes].map(attribute=>[attribute.name,attribute.value])),rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height},style:{display:style.display,visibility:style.visibility,opacity:style.opacity,contentVisibility:style.contentVisibility},hidden:node.hidden,inert:node.inert};};
+     const composer=document.querySelector('form[aria-label="Message composer"]'),textarea=composer?.querySelector('textarea'),ancestors=[];
+     for(let node=composer?.parentElement;node;node=node.parentElement)ancestors.push(describe(node));
+     return{text:el.innerText.slice(-12000),readyState:document.readyState,width:innerWidth,height:innerHeight,visibilityState:document.visibilityState,forms:document.querySelectorAll('form[aria-label="Message composer"]').length,composer:describe(composer),textarea:describe(textarea),composerAncestors:ancestors,inert:[...document.querySelectorAll('[inert]')].map(node=>({tag:node.tagName,id:node.id,composer:!!node.querySelector('form[aria-label="Message composer"]')}))};
+    },undefined,{timeout:1000});diagnostics.pageCapturedAtMs=Date.now()-f.startedAt;
    }catch(captureError){diagnostics.pageCaptureError=String(captureError);}
-   try{await mkdir(failureDir,{recursive:true});await page.screenshot({path:join(failureDir,name+'.png'),timeout:10000});diagnostics.screenshot=name+'.png';}
+   try{await mkdir(failureDir,{recursive:true});await page.screenshot({path:join(failureDir,name+'.png'),timeout:10000});diagnostics.screenshot=name+'.png';diagnostics.screenshotCapturedAtMs=Date.now()-f.startedAt;}
    catch(captureError){diagnostics.screenshotCaptureError=String(captureError);}
    console.error('MOBILE_BROWSER_FAILURE '+JSON.stringify(diagnostics));
   };
@@ -155,7 +163,7 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
    const context=await browser.newContext({viewport,isMobile:viewport.width<1024,hasTouch:viewport.width<1024});
    await context.addInitScript(()=>{let override=null;if(window.visualViewport){Object.defineProperty(visualViewport,'height',{configurable:true,get:()=>override?.height??innerHeight});Object.defineProperty(visualViewport,'offsetTop',{configurable:true,get:()=>override?.offsetTop??0});window.__setFixtureVisualViewport=value=>{override=value;visualViewport.dispatchEvent(new Event('resize'));visualViewport.dispatchEvent(new Event('scroll'));};}});
    const page=await context.newPage();page.setDefaultTimeout(12000);await intercept(page,origin,f);
-   try{await page.goto(`${origin}/conversations/${chatId}`,{waitUntil:'domcontentloaded',timeout:65000});await page.getByRole('form',{name:'Message composer'}).locator('textarea').waitFor();await page.locator('#message-'+f.messages[0].id).waitFor();return{context,page};}
+   try{f.phase='initial navigation';await page.goto(`${origin}/conversations/${chatId}`,{waitUntil:'domcontentloaded',timeout:65000});f.phase='initial composer';await page.getByRole('form',{name:'Message composer'}).locator('textarea').waitFor();f.phase='initial messages';await page.locator('#message-'+f.messages[0].id).waitFor();f.phase='conversation actions';return{context,page};}
    catch(error){await captureFailure(page,f,`open-${viewport.width}`,error);await context.close();throw error;}
   };
   const evidence=async(page,name)=>{if(evidenceDir)await page.screenshot({path:join(evidenceDir,`${name}.png`),fullPage:false});};
@@ -176,7 +184,7 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
     }
     const textarea=page.getByRole('form',{name:'Message composer'}).locator('textarea'),draftText=`Saved mobile draft at ${viewport.width}px`;
     await textarea.fill(draftText);await page.waitForFunction(expected=>document.querySelector('textarea').value===expected,draftText);await page.waitForResponse(r=>new URL(r.url()).pathname==='/api/ui-state'&&r.request().method()==='PATCH');
-    assert.equal(f.state.value.draft,draftText);await page.reload({waitUntil:'domcontentloaded'});await textarea.waitFor();await page.waitForFunction(expected=>document.querySelector('textarea').value===expected,draftText);
+    assert.equal(f.state.value.draft,draftText);f.phase='draft reload';await page.reload({waitUntil:'domcontentloaded'});f.phase='draft reload composer';await textarea.waitFor();f.phase='restored draft';await page.waitForFunction(expected=>document.querySelector('textarea').value===expected,draftText);f.phase='restored draft actions';
     await page.getByRole('button',{name:'Send',exact:true}).click();await page.getByText('The synthetic mobile message was received.',{exact:true}).waitFor();assert.equal(f.writes.filter(w=>w.path==='/api/chat').length,1);assert.equal(f.writes.find(w=>w.path==='/api/chat').body.message,draftText);
     await geometry(page,{minimumMessages:viewport.height*.45,visibleHeight:viewport.height,label:'after-send'});
     if(viewport.width===390){const cdp=await context.newCDPSession(page);await cdp.send('Emulation.setSafeAreaInsetsOverride',{insets:{top:44,bottom:34,left:0,right:0}});await frames(page);const pads=await page.evaluate(()=>({top:parseFloat(getComputedStyle(document.querySelector('.conversation-header')).paddingTop),bottom:parseFloat(getComputedStyle(document.querySelector('.chat-composer')).paddingBottom)}));assert.ok(pads.top>=44&&pads.bottom>=34,JSON.stringify(pads));await geometry(page,{minimumMessages:200,visibleHeight:viewport.height,label:'safe-area'});await evidence(page,'safe-area-emulation-390');await cdp.send('Emulation.setSafeAreaInsetsOverride',{insets:{top:0,bottom:0,left:0,right:0}});await cdp.detach();}
@@ -204,7 +212,7 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
     await projectCard.getByRole('button',{name:'Approve & Start',exact:true}).click();await projectCard.waitFor({state:'hidden'});assert.deepEqual(f.writes.map(w=>({path:w.path,body:w.body})),[{path:'/api/projects',body:{actorId,chatId,approvalHash:projectProposal.hash}}]);
     await missionCard.getByRole('button',{name:'Approve coding for draft PR',exact:true}).click();await missionCard.getByRole('status').waitFor();assert.match(await missionCard.getByRole('status').innerText(),/draft PR only/);assert.equal(f.writes.filter(w=>w.path==='/api/missions').length,1);assert.equal(f.writes.filter(w=>w.path==='/api/chat').length,0);
     await spendingCard.getByRole('button',{name:'Approve selected model once',exact:true}).click();await page.getByText('The exact approved saved attempt completed.',{exact:true}).waitFor();assert.deepEqual(f.writes.map(w=>w.path),['/api/projects','/api/missions','/api/standalone-accounting/attempts','/api/chat']);assert.equal(f.writes[2].body.preparedHash,spendingProposal.preparedHash);assert.equal(f.writes[2].body.reservedMicrousd,spendingProposal.reservedMicrousd);assert.equal(f.writes[3].requestId,spendingProposal.requestId);
-    await page.reload({waitUntil:'domcontentloaded'});await page.getByRole('form',{name:'Message composer'}).waitFor();for(const name of ['Approve & Start','Approve coding for draft PR','Approve selected model once'])assert.equal(await page.getByRole('button',{name,exact:true}).count(),0);assert.equal(f.writes.length,4,'Reload never repeats a decision');
+    f.phase='approvals reload';await page.reload({waitUntil:'domcontentloaded'});f.phase='approvals reload composer';await page.getByRole('form',{name:'Message composer'}).waitFor();f.phase='restored approvals';for(const name of ['Approve & Start','Approve coding for draft PR','Approve selected model once'])assert.equal(await page.getByRole('button',{name,exact:true}).count(),0);assert.equal(f.writes.length,4,'Reload never repeats a decision');
     await geometry(page,{minimumMessages:300,visibleHeight:viewport.height,label:'approved-reloaded'});isolated(f);
    }catch(error){await captureFailure(page,f,`approvals-${viewport.width}`,error);throw error;}finally{await context.close();}
   });
