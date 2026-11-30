@@ -3568,6 +3568,9 @@ export function ChatPanel({
                 <p className="text-[11px] font-semibold uppercase tracking-[0.24em] text-zinc-400">
                   {message.role === "assistant" ? activeActorName || "Katie" : "You"}
                 </p>
+                {message.role === "assistant" && message.model && (
+                  <span className="min-w-0 break-all text-[11px] text-zinc-500" aria-label={`Model: ${message.model}`}>{message.model}</span>
+                )}
                 {message.createdAt && !Number.isNaN(Date.parse(message.createdAt)) ? (
                   <time
                     dateTime={message.createdAt}
@@ -3644,7 +3647,6 @@ export function ChatPanel({
                 <p className="whitespace-pre-wrap break-words leading-7 text-zinc-100/95">{message.content}</p>
               )
             ) : null}
-            {message.role === "assistant" && message.model && <details className="mt-3 text-xs text-zinc-500"><summary className="cursor-pointer py-1">Response details</summary><p className="mt-1 break-all">Model: {message.model}</p></details>}
             {message.role === "assistant" && message.id && <MemoizedMessageReactions actorId={actorId} chatId={chatId} messageId={message.id} disabled={loading || Boolean(managedAgentId)} onReaction={onMessageReaction} />}
             {message.attachments?.length ? (
               <ul aria-label="Referenced files" className="mt-3 flex flex-wrap gap-2 text-xs text-zinc-300">
