@@ -60,6 +60,7 @@ test("native suites get their declared test allowance plus cleanup", () => {
   assert.equal(nodeFileTimeout("tests/coding-capacity-native-postgres.test.mjs"), 330_000);
   assert.equal(nodeFileTimeout("tests/uncommissioned-smart-claim-postgres.test.mjs"), 510_000);
   assert.equal(nodeFileTimeout("tests/smart-contract-idempotency-postgres.test.mjs"), 630_000);
+  assert.equal(nodeFileTimeout("tests/commissioned-research-recovery-postgres.test.mjs"), 630_000);
   assert.equal(nodeFileTimeout("tests/google-routing.test.ts"), 180_000);
 });
 
