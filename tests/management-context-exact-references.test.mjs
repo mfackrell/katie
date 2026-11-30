@@ -144,3 +144,13 @@ test('only bound project-management evidence uses the existing 96k envelope; wor
  assert.ok(expanded.length>48000&&expanded.length<=96000);
  assert.deepEqual(restore(JSON.parse(expanded)),JSON.parse(buildManagementDecisionContext(x,1000000)));
 });
+
+test('signed continuation management retains 48k while the existing package exception retains 96k',()=>{
+ const {missionInputLimit}=modules()('@/lib/missions/request-budget');
+ const claim={mission:{project_id:'project',project_kind:'management',project_evidence:{organizationNodeId:'manager'}},job:{role:'work',payload:{organizationNodeId:'manager'}}};
+ assert.equal(missionInputLimit(claim),96000);
+ claim.mission.project_evidence.providerContinuationWindow=null;assert.equal(missionInputLimit(claim),96000);
+ claim.mission.project_evidence.providerContinuationWindow='saved-signed-window';assert.equal(missionInputLimit(claim),48000);
+ claim.mission.project_evidence.packageExecutionAuthorizationId='saved-package-authorization';assert.equal(missionInputLimit(claim),96000);
+ claim.mission.project_kind='research';assert.equal(missionInputLimit(claim),48000);
+});

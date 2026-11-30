@@ -182,3 +182,18 @@ for(const [role,payload,permitted] of [
  else assert.equal(JSON.stringify(pending).includes('48000'),false);
  assert.equal(f.mission.team[0].config.maxInputChars,16000);
 });
+
+test('continuation-bound manager preflight uses the same signed ceiling as runtime and preserves package fallback',async()=>{
+ const f=fixture(),budget=f.load('@/lib/missions/request-budget');
+ assert.equal((await f.preflight()).inputLimit,96000);assert.equal(budget.missionInputLimit(f.claim),96000);
+ f.claim.mission.project_evidence.providerContinuationWindow=randomUUID();
+ const continued=await f.preflight();assert.equal(continued.inputLimit,48000);assert.equal(budget.missionInputLimit(f.claim),48000);
+ await f.run();assert.equal(continued.sha256,createHash('sha256').update(f.input).digest('hex'));
+ f.mission.project_evidence.existingSoftware.source.files[0].content='Required unique source '+'q'.repeat(55000);
+ const calls=f.modelCalls;
+ await assert.rejects(f.preflight(),/exceeds bounded context/);await assert.rejects(f.run(),/exceeds bounded context/);
+ assert.equal(f.modelCalls,calls,'Signed 48k overflow must fail before inference');
+ f.claim.mission.project_evidence.packageExecutionAuthorizationId=randomUUID();
+ const packageView=await f.preflight();assert.equal(packageView.inputLimit,96000);assert.ok(packageView.chars>48000&&packageView.chars<=96000);
+ assert.equal(budget.missionInputLimit(f.claim),96000,'Existing signed package envelope remains applicable');
+});

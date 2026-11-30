@@ -8,9 +8,10 @@ const rejection=/Project changed after management context preflight|Existing own
 
 export async function assertManagementContextResume(db){
  await db.query('reset role');
- // The historical continuation fixture predates this production watchdog
- // correction. Install its existing definition before qualifying the extension.
- await db.query(readFileSync('supabase/migrations/20261028150650_project_paused_watchdog.sql','utf8'));
+ // The historical continuation fixture predates these production corrections.
+ // Qualify against the actual pause clock and revocable owner-binding rules.
+ for(const name of ['20261028150650_project_paused_watchdog.sql','20261029153000_standalone_deleted_scope_history.sql'])
+  await db.query(readFileSync('supabase/migrations/'+name,'utf8').replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
  await db.query(readFileSync('supabase/migrations/20261130023000_management_context_preparation_resume.sql','utf8').replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
  await db.query("insert into model_registry(provider_name,model_id,normalized_model_id,is_active,reasoning_tier,capability_status,pricing_status,routing_eligibility,capability_verified_at,pricing_verified_at,pricing_input_per_1m,pricing_output_per_1m) values('openai','preparation-retry-fixture','preparation-retry-fixture',true,'high','verified','verified','verified',now(),now(),2,8)");
  const c=await createUncommissionedResearchFixture(db),{one,project,mission,plan,actor,chat}=c;
