@@ -10,8 +10,12 @@ export async function assertManagementContextResume(db){
  await db.query('reset role');
  // The historical continuation fixture predates these production corrections.
  // Qualify against the actual pause clock and revocable owner-binding rules.
- for(const name of ['20261028150650_project_paused_watchdog.sql','20261029153000_standalone_deleted_scope_history.sql'])
+ // Validate deferred accounting before DDL, following the existing receipt
+ // qualification fixture. No constraint/trigger is disabled and no work commits.
+ await db.query('set constraints all immediate');
+ for(const name of ['20261028150650_project_paused_watchdog.sql','20261029153000_standalone_deleted_scope_history.sql','20261128204800_ordinary_mission_provider_receipts.sql'])
   await db.query(readFileSync('supabase/migrations/'+name,'utf8').replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
+ await db.query('set constraints all deferred');
  await db.query(readFileSync('supabase/migrations/20261130023000_management_context_preparation_resume.sql','utf8').replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
  await db.query("insert into model_registry(provider_name,model_id,normalized_model_id,is_active,reasoning_tier,capability_status,pricing_status,routing_eligibility,capability_verified_at,pricing_verified_at,pricing_input_per_1m,pricing_output_per_1m) values('openai','preparation-retry-fixture','preparation-retry-fixture',true,'high','verified','verified','verified',now(),now(),2,8)");
  const c=await createUncommissionedResearchFixture(db,{deadlineMinutes:90}),{one,project,mission,plan,actor,chat}=c;
@@ -81,6 +85,8 @@ export async function assertManagementContextResume(db){
   ["update work_projects set deadline=now()-interval '1 second' where id=$1",[project]],
   ["update agent_missions set deadline=now()-interval '1 second' where id=$1",[manager]],
   ["update agent_missions set deadline=now()-interval '1 second' where id=$1",[mission.id]],
+  ["update agent_missions set status='blocked',detail='Unrelated coordination failure with a live internal deadline' where id=$1",[mission.id]],
+  ["update agent_missions set status='stopped' where id=$1",[mission.id]],
   ["update agent_missions set calls=1 where id=$1",[manager]],
   ["update agent_missions set routing_calls=1 where id=$1",[manager]],
   ["update agent_missions set reserved_tokens=1 where id=$1",[manager]],
@@ -189,6 +195,22 @@ export async function assertManagementContextResume(db){
    assert.deepEqual((await one('select to_jsonb(a) a from project_organization_authority a where project_id=$1',[project])).a,expired.authority);
    assert.equal((await one('select to_jsonb(deadline) deadline from work_projects where id=$1',[project])).deadline,expired.project.deadline);
   }finally{await db.query('rollback to savepoint paused_clock_parent_clamp');await db.query('release savepoint paused_clock_parent_clamp');}
+  await db.query('savepoint paused_clock_before_expiry');
+  try{
+   await db.query('reset role');
+   await db.query("update work_projects set updated_at=now()-interval '20 minutes' where id=$1",[project]);
+   await db.query("update project_events set created_at=now()-interval '20 minutes' where id=$1",[pause.id]);
+   await db.query("update agent_missions set status='running',detail=null,deadline=now()+interval '5 seconds',updated_at=now()-interval '2 hours' where id=$1",[mission.id]);
+   const almostExpired=await snapshot();
+   const beforeHash='management-context-preparation-v1:'+createHash('sha256').update(JSON.stringify(['management-context-preparation-v1',project,almostExpired.project.status,manager,almostExpired.project.updated_at])).digest('hex');
+   await db.query('set role service_role');await resume(actor,chat,beforeHash);
+   const continued=await snapshot();
+   assert.equal((await one("select deadline=now()+interval '20 minutes 5 seconds' ok from agent_missions where id=$1",[mission.id])).ok,true,'Resuming just before expiry preserves the same unused pause interval');
+   for(const key of ['researchJobs','contracts','admissions','calls','authority'])assert.deepEqual(continued[key],almostExpired[key]);
+   assert.equal(continued.project.deadline,almostExpired.project.deadline);
+   assert.equal(continued.research.calls,almostExpired.research.calls);assert.equal(continued.research.actual_tokens,almostExpired.research.actual_tokens);assert.equal(continued.research.reserved_tokens,almostExpired.research.reserved_tokens);
+   assert.equal(await count(),beforeCount);
+  }finally{await db.query('rollback to savepoint paused_clock_before_expiry');await db.query('release savepoint paused_clock_before_expiry');}
   await resume(actor,chat,hash);
   const restored=await snapshot();
   assert.equal(restored.research.status,'running');

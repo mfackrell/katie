@@ -70,7 +70,7 @@ BEGIN
   select * into grant_event from project_events where project_id=p.id and event='organization_financial_authority'
    and created_at=grant_row.created_at order by id limit 1;
   preparation_deadline:=saved.deadline;
-  if saved.id is not null and saved.deadline<=now() then
+  if saved.id is not null then
    select * into preparation_pause from project_events where project_id=p.id and event='pause'
     and created_at=p.updated_at order by id limit 1;
    -- A pause is not execution time. Restore only the unused internal research
@@ -139,7 +139,8 @@ BEGIN
     and not exists(select 1 from project_organization_nodes n where n.project_id=p.id and n.created_at>preparation_pause.created_at)
     and not exists(select 1 from project_organization_contract_changes c where c.project_id=p.id and c.changed_at>preparation_pause.created_at)
    ),false) then
-    preparation_deadline:=least(p.deadline,now()+(saved.deadline-preparation_pause.created_at));
+    next_deadline:=least(p.deadline,now()+(saved.deadline-preparation_pause.created_at));
+    if next_deadline>saved.deadline then preparation_deadline:=next_deadline;end if;
    end if;
   end if;
   if not coalesce((
@@ -151,7 +152,7 @@ BEGIN
    and (coordinator.project_evidence->>'previousMissionId' is null or
     saved.project_id=p.id and saved.project_kind=p.phase and
      (saved.status in ('running','awaiting_approval','completed') and saved.deadline>now()
-      or preparation_pause.id is not null and preparation_deadline>now()))
+      or preparation_pause.id is not null and preparation_deadline>saved.deadline and preparation_deadline>now()))
    and grant_row.autonomous_execution and grant_row.ceiling_microusd>0
    and grant_row.per_call_microusd>0 and grant_row.per_call_microusd<=grant_row.ceiling_microusd
    and standalone_authorize_scope(grant_row.owner_id,p.actor_id,p.chat_id)
