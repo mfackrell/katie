@@ -322,7 +322,7 @@ export function expandWorkerResourceCorrections(stage:ReturnType<typeof workerRe
    typeof r.deadline!=='string'||!Number.isFinite(Date.parse(r.deadline))||!saved||
    createHash('sha256').update(canonical(saved)).digest('hex')!==selected.expectedContractHash)
    throw new ManagementCommandRejection('Resource proposal must match the exact saved contract and contain only bounded tokens, estimatedTokens and deadline','worker_resource_fields');
-  const {resources:_resources,...command}=c;
+  const command={...c};delete command.resources;
   return {...command,smart:{...saved,tokens:r.tokens,deadline:r.deadline,estimate:{...(saved.estimate as ManagementRow),tokens:r.estimatedTokens}}};
  });
 }
