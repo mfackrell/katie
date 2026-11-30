@@ -64,6 +64,37 @@ test('routine, foreign and closed exceptions cannot reach SQL escalation',()=>{
  assert.doesNotThrow(()=>assertManagementEvidenceCommands(principal,[principal],[command],{exceptions:[{id:'exception',reason:'scope',owner_id:'director',status:'open'}],bindings:[],evidence:[]}));
 });
 
+test('pending retained resource corrections restrict the decision to the applicable existing work',()=>{
+ const {workerResourceCorrectionStage,workerResourceCorrectionInstruction,assertWorkerResourceCorrectionCommands,expandWorkerResourceCorrections}=modules()('@/lib/projects/organization');
+ const now=Date.parse('2026-11-30T22:00:00Z');
+ const nodes=[{id:'worker',agent_id:'agent',parent_id:'director',kind:'worker',status:'active'}];
+ const detail='Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Verified authorized management model and pricing required"}';
+ const jobs=['a','b','c'].map((id,i)=>({id,mission_id:'retained',agent_id:'agent',role:'work',status:i?'queued':'failed',detail:i?null:detail,result:i?null:{detail}}));
+ const contracts=jobs.map(j=>({id:'contract-'+j.id,manager_id:'director',worker_id:'worker',target_assignment:j.id,
+  contract:{capability:'research',tokens:7000,deadline:'2026-11-30T18:00:00Z',instruction:'Original approved work '+j.id,estimate:{tokens:5000}}}));
+ const before=JSON.stringify({nodes,jobs,contracts});
+ const stage=workerResourceCorrectionStage('director','retained','research',nodes,jobs,contracts,now);
+ assert.deepEqual(Array.from(stage,s=>s.assignmentId),['a','b','c']);
+ assert.ok(stage.every(s=>s.expired&&s.underfunded&&/^[a-f0-9]{64}$/.test(s.expectedContractHash)));
+ const commands=Array.from(stage,s=>({action:'authorize_assignment',assignmentId:s.assignmentId,expectedContractHash:s.expectedContractHash,smart:{...contracts.find(c=>c.target_assignment===s.assignmentId).contract,tokens:25000,estimate:{tokens:22000},deadline:'2026-12-02T16:00:00Z'}}));
+ assert.doesNotThrow(()=>assertWorkerResourceCorrectionCommands(stage,[...commands,{action:'ready'}]));
+ const compact=commands.map(({smart,...command})=>({...command,resources:{tokens:smart.tokens,estimatedTokens:smart.estimate.tokens,deadline:smart.deadline}}));
+ assert.deepEqual(JSON.parse(JSON.stringify(expandWorkerResourceCorrections(stage,compact,contracts))),commands);
+ for(const resources of [{...compact[0].resources,instruction:'Substituted scope'},{...compact[0].resources,tokens:0},{...compact[0].resources,estimatedTokens:NaN},{...compact[0].resources,deadline:'invalid'}])
+  assert.throws(()=>expandWorkerResourceCorrections(stage,[{...compact[0],resources},...compact.slice(1)],contracts),e=>e.evidence.code==='worker_resource_fields');
+ assert.throws(()=>expandWorkerResourceCorrections(stage,[{...compact[0],smart:commands[0].smart},...compact.slice(1)],contracts),e=>e.evidence.code==='worker_resource_fields');
+ for(const batch of [[{action:'ready'}],commands.slice(1),[...commands,{action:'resolve',assignmentId:'completed-plan'}],[...commands,{action:'escalate'}],
+  [...commands,commands[0]],[{...commands[0],expectedContractHash:'0'.repeat(64)},...commands.slice(1)]])
+  assert.throws(()=>assertWorkerResourceCorrectionCommands(stage,batch),e=>e.evidence.code==='worker_resource_stage');
+ assert.match(workerResourceCorrectionInstruction(stage),/No resolve, escalate/);
+ assert.equal(JSON.stringify({nodes,jobs,contracts}),before,'Stage selection grants no resources and mutates no saved evidence');
+ for(const change of [j=>({...j,status:'completed'}),j=>({...j,lease:'live-lease'}),j=>({...j,agent_id:'foreign'}),j=>({...j,mission_id:'unrelated'})])
+  assert.equal(workerResourceCorrectionStage('director','retained','research',nodes,jobs.map(change),contracts,now).length,0);
+ assert.equal(workerResourceCorrectionStage('other','retained','research',nodes,jobs,contracts,now).length,0);
+ assert.equal(workerResourceCorrectionStage('director','retained','development',nodes,jobs,contracts,now).length,0);
+ assert.equal(workerResourceCorrectionStage('director','retained','research',nodes,jobs,contracts.map(c=>({...c,contract:{...c.contract,tokens:25000,deadline:'2026-12-02T16:00:00Z'}})),now).length,0);
+});
+
 test('research dispatch reserves and sends only the search calls admitted by the retained contract',async()=>{
  for(const remaining of [7000,13000,25000,37000]){
   const events=[],requests=[];
