@@ -2,6 +2,11 @@
 -- failed to commission it. Use the existing authenticated project control;
 -- preserve owner authority, usage, all failures and the worker admission gate.
 BEGIN;
+create unique index project_unstarted_research_one_resume on public.project_events(project_id,(data->>'checkpointMissionId'))
+ where event='resume' and data->>'recovery'='unstarted-research-commissioning';
+create trigger project_unstarted_research_resume_immutable before update or delete on public.project_events
+ for each row when (old.event='resume' and old.data->>'recovery'='unstarted-research-commissioning')
+ execute function public.project_org_change_immutable();
 DO $patch$
 DECLARE body text; anchor text;
 BEGIN
@@ -37,6 +42,12 @@ BEGIN
      'limits',jsonb_build_object('codingJobs',p.max_cycles,'missions',p.max_missions,'modelTokens',p.token_allowance)))
    and (grant_event.data#>>'{terms,deadline}')::timestamptz=p.deadline
    and coordinator.project_id=p.id and coordinator.calls>0
+   and exists(select 1 from mission_assignments j join project_organization_assignments b on b.assignment_id=j.id
+    join project_organization_nodes n on n.id=b.node_id
+    where j.mission_id=coordinator.id and j.role='work' and j.status='failed' and j.attempts>0
+     and j.agent_id=n.agent_id and n.project_id=p.id and n.id::text=coordinator.project_evidence->>'organizationNodeId'
+     and j.payload->>'organizationNodeId'=n.id::text
+     and b.contract_hash=encode(sha256(convert_to(project_canonical(n.acceptance),'UTF8')),'hex'))
    and coordinator.created_at>=saved.created_at and block_event.created_at>=coordinator.created_at
    and block_event.data->>'detail'='Project management cannot achieve its objective within bounded retry authority'
    and p.impediment->>'impediment'=block_event.data->>'detail' and p.impediment->>'step'='research'
@@ -45,22 +56,30 @@ BEGIN
    and (p.status='blocked' and p.detail=block_event.data->>'detail'
     or p.status='paused' and exists(select 1 from project_events e where e.project_id=p.id and e.event='pause'
       and e.created_at=p.updated_at and e.created_at>=block_event.created_at and e.data->>'previous_status'='blocked'))
-   and saved.project_id=p.id and saved.project_kind='research'
+   and saved.project_id=p.id and saved.project_kind='research' and saved.repository_id is null
    and (saved.status='running' and saved.deadline>now() or saved.status='blocked'
     and saved.deadline<=now() and saved.detail='Mission deadline reached. Inspect partial results; no new work will start.')
    and saved.deadline>saved.created_at and saved.deadline<=p.deadline
-   and saved.calls=0 and saved.reserved_tokens=0 and saved.actual_tokens=0
-   and saved_run.kind='research' and saved_run.outcome is null and saved_run.milestone_index=p.milestone_index
+   and saved.calls=0 and saved.routing_calls=0 and saved.reserved_tokens=0 and saved.actual_tokens=0 and saved.result is null
+   and not exists(select 1 from jsonb_array_elements(saved.team) member where not exists(
+    select 1 from managed_agents a join project_organization_nodes n on n.agent_id=a.id
+     where a.id::text=member->>'id' and a.version=(member->>'version')::integer and a.config=member->'config' and not a.archived
+      and n.project_id=p.id and n.kind='worker' and n.parent_id::text=coordinator.project_evidence->>'organizationNodeId'
+      and n.status='active' and n.deadline>now()))
+   and saved_run.kind='research' and saved_run.binding is null and saved_run.outcome is null and saved_run.milestone_index=p.milestone_index
    and saved_run.ordinal=(select max(r.ordinal) from project_runs r where r.project_id=p.id)
    and checkpoint_event.data->>'kind'='research' and checkpoint_event.data->>'objective'=saved.objective
    and checkpoint_event.data->'evidence'=saved.project_evidence
    and (select count(*) from mission_assignments j where j.mission_id=saved.id)=1
    and exists(select 1 from mission_assignments j where j.mission_id=saved.id and j.role='plan' and j.job_key='plan'
     and j.status='queued' and j.attempts=0 and j.result is null and j.detail is null and j.lease is null and j.lease_until is null
-    and j.payload='{}'::jsonb and cardinality(j.dependencies)=0 and j.agent_id=any(p.team)
+    and j.payload='{}'::jsonb and cardinality(j.dependencies)=0 and j.heartbeat_at is null
+    and j.instruction='Decompose the objective into bounded assignments and verifiable deliverables.'
     and exists(select 1 from jsonb_array_elements(saved.team) member where member->>'id'=j.agent_id::text)
     and exists(select 1 from project_organization_nodes n where n.project_id=p.id and n.agent_id=j.agent_id and n.kind='worker'
-     and n.parent_id::text=coordinator.project_evidence->>'organizationNodeId' and n.status='active' and n.deadline>now()))
+     and n.parent_id::text=coordinator.project_evidence->>'organizationNodeId' and n.status='active' and n.deadline>now()
+     and exists(select 1 from project_organization_assignments b where b.assignment_id=j.id and b.node_id=n.id
+      and b.contract_hash=encode(sha256(convert_to(project_canonical(n.acceptance),'UTF8')),'hex'))))
    and not exists(select 1 from mission_calls c join mission_assignments j on j.id=c.job_id where j.mission_id=saved.id)
    and not exists(select 1 from project_worker_contracts c where c.project_id=p.id)
    and not exists(select 1 from agent_tasks t join mission_assignments j on j.id=t.id where j.mission_id=saved.id)
@@ -68,7 +87,10 @@ BEGIN
    and not exists(select 1 from mission_assignments j join agent_missions m on m.id=j.mission_id where m.project_id=p.id
     and (j.lease is not null or j.lease_until is not null or j.status in ('running','waiting_external')))
    and not exists(select 1 from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id
-    where m.project_id=p.id and c.actual_tokens is null)
+    where m.project_id=p.id and (c.status<>'completed' or c.actual_tokens is null or c.organization_exposure_microusd is null))
+   and not exists(select 1 from benchmark_budget_calls c join benchmark_budget_accounts a on a.id=c.account_id
+    where a.developer_project_id=p.id and (c.state<>'settled' or c.actual_tokens is null
+      or not exists(select 1 from benchmark_dollar_exposures e where e.call_id=c.id)))
    and not project_provider_request_pending(p.id)
    and not exists(select 1 from project_events e where e.project_id=p.id and e.event='resume'
     and e.data->>'recovery'='unstarted-research-commissioning' and e.data->>'checkpointMissionId'=saved.id::text)
@@ -109,7 +131,7 @@ BEGIN
  epoch:=$epoch$select max(e.created_at) from project_events e where e.project_id=p.id and e.event='resume'
   and e.data->>'recovery'='unstarted-research-commissioning' and e.data->>'managerId'=n.id::text
   and e.data->>'checkpointMissionId'=(select project_evidence->>'previousMissionId' from agent_missions where id=p.active_mission_id)$epoch$;
- replacement:=replace(anchor,')>=2 then', ' and created_at>=coalesce(('||epoch||'),''-infinity''::timestamptz))>=case when ('||epoch||') is null then 2 else 1 end then');
+ replacement:=replace(anchor,')>=2 then', ' and created_at>=coalesce(('||epoch||'),''-infinity''::timestamptz))>=(case when ('||epoch||') is null then 2 else 1 end) then');
  IF (length(body)-length(replace(body,anchor,'')))/length(anchor)<>1 THEN RAISE EXCEPTION 'Unexpected management retry epoch';END IF;
  EXECUTE replace(body,anchor,replacement);
 END $patch$;

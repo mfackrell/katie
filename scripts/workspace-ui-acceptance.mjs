@@ -326,8 +326,11 @@ try {
   await page.getByText("Operations analysis", { exact: true }).click();
   await page.getByPlaceholder("Ask Executive Orchestrator…").waitFor();
   const composer = page.getByPlaceholder("Ask Executive Orchestrator…");
-  await page.getByRole("button", {name:"Open model selection settings",exact:true}).click();
-  const modelPanel = page.getByRole("region", {name:"Model selection and display settings"});
+  const settingsTrigger = page.getByRole("button", { name: "Conversation settings", exact: true });
+  const settingsDialog = page.getByRole("dialog", { name: "Conversation settings", exact: true });
+  await settingsTrigger.click();
+  await settingsDialog.waitFor();
+  const modelPanel = settingsDialog.getByRole("region", {name:"Model selection and display settings"});
   await modelPanel.waitFor();
   assert.equal(await modelPanel.getByRole("button", {name:"Collapse",exact:true}).getAttribute("aria-expanded"),"true");
   await modelPanel.getByRole("radio", {name:"Select a model manually"}).check();
@@ -337,8 +340,18 @@ try {
   await modelPanel.getByRole("radio", {name:"Choose automatically"}).check();
   await modelPanel.getByRole("button", {name:"Collapse",exact:true}).click();
   await modelPanel.getByRole("button", {name:"Expand",exact:true}).click();
-  await composer.fill("Keep this draft without executing.");
-  await page.getByText("Draft saved", { exact: true }).waitFor();
+  await settingsDialog.getByRole("button", { name: "Close conversation settings", exact: true }).click();
+  await settingsDialog.waitFor({ state: "hidden" });
+  // The compact composer shows saving/errors only; verify the saved draft itself.
+  await Promise.all([
+    page.waitForResponse(response => {
+      const request = response.request();
+      if (new URL(response.url()).pathname !== "/api/ui-state" || request.method() !== "PATCH" || !response.ok()) return false;
+      const body = request.postDataJSON();
+      return body.key === "chat:" + c && body.value?.draft === "Keep this draft without executing.";
+    }),
+    composer.fill("Keep this draft without executing."),
+  ]);
   assert.equal(
     states.get("chat:" + c).value.draft,
     "Keep this draft without executing.",
@@ -440,14 +453,13 @@ try {
     .click();
   await page.getByText("Operations analysis", { exact: true }).click();
   await composer.waitFor();
-  // Desktop sidebar preference must not cover the conversation on mobile navigation.
-  const mobileRail = page.locator("#katie-status-rail");
-  await mobileRail.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "Open model selection settings", exact: true }).click();
-  await mobileRail.waitFor({ state: "visible" });
-  await mobileRail.getByRole("region", { name: "Model selection and display settings" }).waitFor();
-  await mobileRail.getByRole("button", { name: "Hide", exact: true }).click();
-  await mobileRail.waitFor({ state: "hidden" });
+  // Settings must not cover the conversation on mobile navigation.
+  await settingsDialog.waitFor({ state: "hidden" });
+  await settingsTrigger.click();
+  await settingsDialog.waitFor({ state: "visible" });
+  await settingsDialog.getByRole("region", { name: "Model selection and display settings" }).waitFor();
+  await settingsDialog.getByRole("button", { name: "Close conversation settings", exact: true }).click();
+  await settingsDialog.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Delete chat: Operations analysis", exact: true }).click();
   const mobileDeleteDialog = page.getByRole("alertdialog", { name: "Delete conversation?" });
   await mobileDeleteDialog.waitFor();

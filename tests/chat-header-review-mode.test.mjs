@@ -106,14 +106,14 @@ test("owner cannot change guest actors, and managed actors still reject ordinary
   assert.equal(managed.calls.some(call => call.type === "write"), false);
 });
 
-test("review selector stays in the header while model controls move to the right sidebar", () => {
+test("review selector remains available inside consolidated conversation settings", () => {
   const chatPanel = readFileSync("components/chat-panel.tsx","utf8");
   const workspace = readFileSync("components/chat-workspace.tsx","utf8");
   const control = readFileSync("components/review-mode-control.tsx","utf8");
   const selector = chatPanel.indexOf("<ReviewModeControl");
-  const settingsButton = chatPanel.indexOf('aria-label="Open model selection settings"');
+  const settingsButton = chatPanel.indexOf('aria-label="Conversation settings"');
   const sidebarModels = chatPanel.indexOf('id="model-controls"');
-  assert.ok(selector >= 0 && selector < settingsButton && settingsButton < sidebarModels);
+  assert.ok(settingsButton >= 0 && settingsButton < sidebarModels && sidebarModels < selector);
   assert.match(chatPanel,/createPortal\([\s\S]*modelControlsMount/);
   assert.match(workspace,/id="katie-model-controls"/);
   assert.match(workspace,/katie:open-model-controls/);

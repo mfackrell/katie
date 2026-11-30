@@ -103,6 +103,7 @@ export const ChatComposerInput = memo(function ChatComposerInput(props: Props) {
           <textarea
             ref={props.textareaRef}
             rows={1}
+            aria-label="Message"
             enterKeyHint="send"
             autoComplete="off"
             autoCorrect="on"
@@ -112,7 +113,7 @@ export const ChatComposerInput = memo(function ChatComposerInput(props: Props) {
             onKeyDown={props.onKeyDown}
             onPaste={props.onPaste}
             placeholder={`Ask ${props.actorName || "Katie"}…`}
-            className="min-h-[44px] max-h-36 w-full resize-none overflow-y-auto rounded-xl border border-white/10 bg-zinc-950/80 px-3 py-2.5 text-[16px] leading-6 text-zinc-100 outline-none ring-emerald-500 placeholder:text-zinc-500 focus:ring sm:min-h-[48px] sm:max-h-48 sm:rounded-2xl sm:px-4 sm:py-3 sm:pr-14 sm:text-sm"
+            className="min-h-[44px] max-h-36 w-full resize-none overflow-y-auto rounded-xl border border-white/10 bg-zinc-950/80 px-3 py-2.5 pr-12 text-[16px] leading-6 text-zinc-100 outline-none ring-emerald-500 placeholder:text-zinc-500 focus:ring sm:min-h-[48px] sm:max-h-48 sm:rounded-2xl sm:px-4 sm:py-3 sm:pr-14 sm:text-sm"
           />
           {props.emojiControl}
         </div>
@@ -123,13 +124,10 @@ export const ChatComposerInput = memo(function ChatComposerInput(props: Props) {
               Cancel
             </button>
           ) : null}
-          <button type="submit" disabled={!canSend}
-            className="h-11 min-w-16 flex-none rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 px-4 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(16,185,129,0.25)] transition active:scale-95 disabled:opacity-50 sm:rounded-2xl sm:px-5 sm:py-3">
-            {props.uploadingFiles ? "Uploading..." : props.loading
-              ? props.collaborationActive ? "Collaborating..."
-                : props.routingInFlight ? "Routing..."
-                : props.statusMessage.toLowerCase().includes("synthes") ? "Synthesizing..." : "Thinking..."
-              : "Send"}
+          <button type="submit" disabled={!canSend} aria-label="Send"
+            className="flex h-11 w-11 flex-none items-center justify-center sm:w-auto sm:min-w-16 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 p-0 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(16,185,129,0.25)] transition active:scale-95 disabled:opacity-50 sm:rounded-2xl sm:px-5 sm:py-3">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" className="sm:hidden"><path d="m6 11 6-6 6 6M12 5v14" /></svg>
+            <span className="hidden sm:inline">{props.uploadingFiles ? "Uploading…" : props.loading ? "Working…" : "Send"}</span>
           </button>
         </div>
       </div>

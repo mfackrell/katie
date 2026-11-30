@@ -75,7 +75,7 @@ function harness({ reply = async () => ({ ok: true, status: 200 }), loading = fa
 function all(node) {
   if (Array.isArray(node)) return node.flatMap(all);
   if (!node || typeof node !== "object") return [];
-  return [node, ...all(node.props?.children)];
+  return [node, ...all(node.props?.children), ...all(node.props?.conversationActions)];
 }
 function deleteButton(tree) {
   const button = all(tree).find(node => node.type === "button" && node.props["aria-label"] === `Delete chat: ${chat.title}`);
@@ -94,7 +94,7 @@ function startDelete(h) {
 test("delete is visible outside the collapsed settings and identifies this chat", () => {
   const h = harness(), tree = h.render(), button = deleteButton(tree);
   assert.equal(button.props.type, "button");
-  assert.equal(button.props.children, "Delete chat");
+  assert.ok(all(button).some(node => node.type === "span" && node.props.children === "Delete chat"));
   assert.equal(button.props.disabled, false);
   assert.match(button.props.className, /min-h-11/);
   for (const details of all(tree).filter(node => node.type === "details")) {
@@ -144,7 +144,7 @@ test("in-flight deletion disables the button and ignores repeated clicks", async
   dialog.props.onConfirm();
   const pendingButton = deleteButton(h.render());
   assert.equal(pendingButton.props.disabled, true);
-  assert.equal(pendingButton.props.children, "Deleting…");
+  assert.ok(all(pendingButton).some(node => node.type === "span" && node.props.children === "Deleting…"));
   pendingButton.props.onClick();
   assert.equal(h.requests.length, 1);
   assert.equal(h.routes.length, 0);

@@ -19,10 +19,33 @@ export default function ChatWorkspace({
   const deleteInFlight = useRef(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  const [railOpen, setRailOpen] = useState(true);
-  const [railReady, setRailReady] = useState(false);
-  useEffect(() => { try { const stored = window.localStorage.getItem("katie.statusRail.open"); const desktop = window.matchMedia("(min-width: 1024px)").matches; setRailOpen(desktop && (stored === null || stored === "true")); } catch {} setRailReady(true); }, []);
-  function toggleRail() { const next = !railOpen; setRailOpen(next); try { window.localStorage.setItem("katie.statusRail.open", String(next)); } catch {} }
+  const [railOpen, setRailOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"activity" | null>(null);
+  const settings = useRef<HTMLElement>(null);
+  const conversation = useRef<HTMLDivElement>(null);
+  useEffect(() => setRailOpen(false), [conversationId]);
+  useEffect(() => {
+    if (!railOpen || settingsSection !== "activity") return;
+    const activity = settings.current?.querySelector<HTMLDetailsElement>("#conversation-activity");
+    if (activity) { activity.open = true; activity.scrollIntoView({ block: "nearest" }); }
+  }, [railOpen, settingsSection]);
+  useEffect(() => {
+    if (!railOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const content = conversation.current;
+    if (content) content.inert = true;
+    const frame = requestAnimationFrame(() => settings.current?.querySelector<HTMLButtonElement>("button")?.focus());
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); setRailOpen(false); }
+      if (event.key !== "Tab") return;
+      const controls = [...(settings.current?.querySelectorAll<HTMLElement>('a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex="0"]') ?? [])].filter(el => el.getClientRects().length > 0);
+      const first = controls[0], last = controls.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    };
+    document.addEventListener("keydown", keyboard);
+    return () => { cancelAnimationFrame(frame); document.removeEventListener("keydown", keyboard); if (content) content.inert = false; previous?.focus(); };
+  }, [railOpen]);
   useEffect(() => {
     const open = (event: Event) => {
       if ((event as CustomEvent<{chatId:string}>).detail?.chatId !== conversationId) return;
@@ -137,17 +160,37 @@ export default function ChatWorkspace({
     );
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      {error && (
-        <p role="alert" className="m-4 text-red-200">
-          {error}
-        </p>
-      )}
-      <div className="flex shrink-0 items-start border-b border-white/10">
-      <details className="min-w-0 flex-1 px-5 py-3 text-sm">
+      {error && <p role="alert" className="m-4 text-red-200">{error}</p>}
+      <div ref={conversation} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <ChatPanel key={chat.id} statusRailOpen={railOpen}
+          onOpenSettings={section => { setSettingsSection(section ?? null); setRailOpen(true); }}
+          workspaceNavigation conversationWork={<ConversationWork chatId={chat.id} />}
+          conversationActions={<button type="button" aria-label={`Delete chat: ${chat.title}`} title="Delete conversation"
+            className="flex min-h-11 w-11 shrink-0 items-center justify-center rounded-xl text-zinc-500 hover:bg-red-500/10 hover:text-red-300 disabled:opacity-40"
+            disabled={deleting} onClick={() => { setError(""); setDeleteConfirmOpen(true); }}>
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5" /></svg>
+            <span className="sr-only">{deleting ? "Deleting…" : "Delete chat"}</span>
+          </button>}
+          spendingApprovalHostedExternally={railOpen && !actor.managedAgentId && actor.actorKind !== 'executive'}
+          spendingApprovalEnabled={!actor.managedAgentId && actor.actorKind !== 'executive'}
+          actorId={actor.id} chatId={chat.id} managedAgentId={actor.managedAgentId}
+          activeActorName={actor.name} activeChatTitle={chat.title} activeRepoId={repoId} repoInjectionEnabled={source}
+        />
+      </div>
+      {railOpen && <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm" onClick={() => setRailOpen(false)}>
+        <aside ref={settings} id="katie-status-rail" role="dialog" aria-modal="true" aria-label="Conversation settings"
+          className="conversation-settings absolute inset-y-0 right-0 flex w-full max-w-md min-w-0 flex-col border-l border-white/10 bg-[#121316] shadow-2xl" onClick={event => event.stopPropagation()}>
+          <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+            <h2 className="font-semibold">Conversation settings</h2>
+            <button type="button" className="flex h-11 w-11 items-center justify-center rounded-xl text-xl text-zinc-400 hover:bg-white/5 hover:text-white" aria-label="Close conversation settings" onClick={() => setRailOpen(false)}>×</button>
+          </div>
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <div id="katie-model-controls" className="min-w-0" />
+      <details className="min-w-0 rounded-xl border border-white/10 p-3 text-sm">
         <summary className="cursor-pointer text-zinc-300">
-          Context & conversation settings
+          Conversation & context
         </summary>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div className="mt-3 grid min-w-0 gap-3">
           <p>
             With {actor.name}. Memory belongs to this specialist; this
             discussion uses its own conversation history. Attachments are shown
@@ -157,7 +200,7 @@ export default function ChatWorkspace({
             Repository
             <select
               aria-label="Conversation repository"
-              className="ml-2 max-w-full rounded bg-zinc-900 p-2"
+              className="mt-2 min-h-11 w-full min-w-0 rounded-lg border border-white/10 bg-zinc-900 p-2"
               value={repoId}
               disabled={!contextReady || saved.saving}
               onChange={(e) => void updateContext(e.target.value, source)}
@@ -221,16 +264,11 @@ export default function ChatWorkspace({
           )}
         </div>
       </details>
-      <button
-        type="button"
-        className="my-1 mr-3 min-h-11 shrink-0 rounded-lg px-3 text-sm text-zinc-400 hover:bg-red-500/10 hover:text-red-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-300 disabled:opacity-40"
-        aria-label={`Delete chat: ${chat.title}`}
-        disabled={deleting}
-        onClick={() => { setError(""); setDeleteConfirmOpen(true); }}
-      >
-        {deleting ? "Deleting…" : "Delete chat"}
-      </button>
-      </div>
+            <details id="conversation-activity" className="rounded-xl border border-white/10 p-3"><summary className="min-h-6 cursor-pointer text-sm font-medium">Activity details</summary><div id="katie-live-status" className="mt-3 min-w-0 break-words text-xs text-zinc-300" /></details>
+            {!actor.managedAgentId && actor.actorKind !== "executive" && <details className="min-w-0 rounded-xl border border-white/10 p-3"><summary className="cursor-pointer text-sm font-medium">Usage & costs</summary><div className="mt-3"><StandaloneUsage rail actorId={actor.id} chatId={chat.id} /></div></details>}
+          </div>
+        </aside>
+      </div>}
       {deleteConfirmOpen && (
         <DeleteConfirmationDialog
           title="Delete conversation?"
@@ -242,34 +280,6 @@ export default function ChatWorkspace({
           onConfirm={() => void remove()}
         />
       )}
-      <ConversationWork chatId={chat.id} />
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          {!railOpen && <button type="button" onClick={toggleRail} className="absolute right-3 top-2 z-30 rounded border border-white/20 bg-zinc-950/90 px-2 py-1 text-xs text-zinc-200" aria-expanded={railOpen} aria-controls="katie-status-rail">Status / Usage</button>}
-      <ChatPanel
-        key={chat.id}
-        statusRailOpen={railOpen && railReady}
-        spendingApprovalHostedExternally={railOpen && !actor.managedAgentId && actor.actorKind !== 'executive'}
-        spendingApprovalEnabled={!actor.managedAgentId && actor.actorKind !== 'executive'}
-        actorId={actor.id}
-        chatId={chat.id}
-        managedAgentId={actor.managedAgentId}
-        activeActorName={actor.name}
-        activeChatTitle={chat.title}
-        activeRepoId={repoId}
-        repoInjectionEnabled={source}
-      />
-        </div>
-        {railOpen && <><div className="fixed inset-0 z-40 bg-black/60 lg:hidden" onClick={toggleRail} aria-hidden="true" />
-        <aside id="katie-status-rail" aria-label="Katie status rail" className="fixed inset-y-0 right-0 z-50 flex w-[min(370px,90vw)] min-w-0 flex-col border-l border-white/10 bg-zinc-950 lg:static lg:z-10 lg:w-[350px] lg:shrink-0">
-          <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-3"><strong className="text-sm">Controls & usage</strong><button type="button" className="text-xs underline" onClick={toggleRail}>Hide</button></div>
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 sm:p-4">
-            <div id="katie-model-controls" className="min-w-0" />
-            <section className="space-y-2 rounded-xl border border-white/10 p-3"><h3 className="text-sm font-semibold">Live status</h3><div id="katie-live-status" className="min-w-0 break-words text-xs text-zinc-300" /></section>
-            {!actor.managedAgentId && actor.actorKind !== "executive" && <details open className="min-w-0 rounded-xl border border-white/10 p-3"><summary className="cursor-pointer text-sm font-semibold">Usage & costs</summary><div className="mt-3"><StandaloneUsage rail actorId={actor.id} chatId={chat.id} /></div></details>}
-          </div>
-        </aside></>}
-      </div>
     </div>
   );
 }
