@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ManagedAgent } from '@/lib/agents/policy';
 export const RESEARCH_TOOL_TOKEN_RESERVE=32000;
+export const RESEARCH_TOOL_TOKENS_PER_CALL=RESEARCH_TOOL_TOKEN_RESERVE/4;
 export const DEFAULT_WORK_OUTPUT_TOKENS=3000;
 export type Mission = { project_id?:string|null;project_kind?:string|null;project_evidence?:unknown; id:string;objective:string;team:ManagedAgent[];status:string;max_calls:number;calls:number;token_allowance:number;reserved_tokens:number;actual_tokens:number;max_minutes:number;deadline:string|null;result:string|null;detail:string|null;repository_id:string|null };
 export type Assignment = {id:string;mission_id:string;job_key:string;role:'plan'|'work'|'compose'|'review'|'revise'|'development';agent_id:string;instruction:string;dependencies:string[];payload:Record<string,unknown>;status:string;attempts:number;lease:string;lease_until:string;result:Record<string,unknown>|null;detail:string|null};

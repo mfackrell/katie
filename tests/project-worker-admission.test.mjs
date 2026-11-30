@@ -2,6 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {modules} from './helpers/load-project-modules.mjs';
 
+test('native research search count fits exact retained worker capacity without dropping required research',()=>{
+ const {researchToolCalls}=modules()('@/lib/missions/request-budget');
+ assert.equal(researchToolCalls(7000,2000,3000),0);
+ assert.equal(researchToolCalls(25000,2000,3000),2);
+ assert.equal(researchToolCalls(12999,2000,3000),0);
+ assert.equal(researchToolCalls(13000,2000,3000),1);
+ assert.equal(researchToolCalls(37000,2000,3000),4);
+ assert.equal(researchToolCalls(600000,2000,3000),4);
+ assert.equal(researchToolCalls(NaN,2000,3000),0);
+});
+
 test('project research excludes unpriced models from decision and execution inventories',async()=>{
  const fresh=new Date().toISOString();
  const rows=[
@@ -51,4 +62,33 @@ test('routine, foreign and closed exceptions cannot reach SQL escalation',()=>{
   assert.throws(()=>assertManagementEvidenceCommands(principal,[principal],[command],{exceptions:[{id:'exception',...e}],bindings:[],evidence:[]}),error=>error.evidence.code==='exception_escalation');
  }
  assert.doesNotThrow(()=>assertManagementEvidenceCommands(principal,[principal],[command],{exceptions:[{id:'exception',reason:'scope',owner_id:'director',status:'open'}],bindings:[],evidence:[]}));
+});
+
+test('research dispatch reserves and sends only the search calls admitted by the retained contract',async()=>{
+ for(const remaining of [7000,13000,25000,37000]){
+  const events=[],requests=[];
+  const load=modules({
+   '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:()=>{const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:null,error:null})};return q;}})},
+   '@/lib/orchestration/routing':{orchestrationChoices:async()=>[{provider:{name:'openai'},modelId:'gpt-5.4',reasoning:'Controlled research fixture'}],orchestrationFailure:async()=>assert.fail('Budget denial is not a provider outage')},
+   '@/lib/orchestration/bounded-provider':{boundedProvider:()=>({post:async()=>({input_tokens:1744}),responses:{create:async request=>{
+    requests.push(request);return {id:'resp_research_fixture',status:'completed',output_text:'Verified primary evidence.',output:[{content:[{annotations:[{type:'url_citation',url:'https://example.com/primary',title:'Fixture evidence'}]}]}],usage:{total_tokens:100}};
+   }}})},
+   '@/lib/missions/store':{rpc:async(name,args)=>{
+    events.push({name,...args});
+    if(name==='project_provider_mode')return false;
+    if(name==='developer_bound_mission_authority')return null;
+    if(name==='mission_call_capacity')return {authorized:true,remainingTokens:remaining,callsRemaining:10,routingCallsRemaining:10};
+    if(name==='reserve_mission_call'){assert.ok(args.p_tokens<=remaining);return true;}
+    if(name==='finish_mission_call')return true;
+    assert.fail('Unexpected RPC '+name);
+   }},
+  });
+  const claim={mission:{id:'m',project_id:'p',project_kind:'research',objective:'Read primary evidence',team:[{id:'worker',config:{research:true}}],deadline:new Date(Date.now()+600000).toISOString()},job:{id:'j',agent_id:'worker',role:'work',instruction:'Inspect primary sources',payload:{},lease:'l',lease_until:new Date(Date.now()+360000).toISOString()}};
+  const run=()=>load('@/lib/missions/model').missionModel(claim,'Consult primary evidence','Bounded evidence','research');
+  if(remaining===7000){await assert.rejects(run(),e=>e.partial?.admissionDenied===true);assert.equal(requests.length,0);assert.equal(events.filter(e=>e.name==='reserve_mission_call').length,0);continue;}
+  const result=await run(),searchCalls=Math.floor((remaining-5000)/8000);
+  assert.equal(requests.length,1);assert.equal(requests[0].max_tool_calls,searchCalls);assert.equal(requests[0].tool_choice,'required');
+  assert.equal(events.find(e=>e.name==='reserve_mission_call').p_tokens,5000+searchCalls*8000);
+  assert.equal(result.sources.length,1);
+ }
 });

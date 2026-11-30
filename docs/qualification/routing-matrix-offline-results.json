@@ -1,0 +1,523 @@
+{
+  "version": "routing-matrix-reviewed-offline-evidence-v1",
+  "scope": "Observed local payload and tokenizer measurements only. No live selection/response-quality acceptance.",
+  "baselineCommit": "55807ab9",
+  "candidateCaptureSource": "Production standalone_provider_attempts; read-only",
+  "candidateCaptureObservedAt": "2026-11-30 15:46:54.927839+00",
+  "registryObservedAt": "2026-11-30T16:10:12.028Z",
+  "registryProjection": "Offline projection of the reviewed evidence through the existing registry refresh; no database write or live refresh was performed",
+  "projectedRoutingRegistrySha256": "d2e1fcdb1ccbe4397cee0b95cfa9e7e3f56c7b898f76f9e8c1b6eda3f558569a",
+  "offlineReportGeneratedAt": "2026-11-30T16:53:10.487Z",
+  "candidateCount": 123,
+  "sourceReportedPostgresFormattedCandidateCharacters": 117772,
+  "sourceReportedFullRoutingInputCharacters": 130996,
+  "candidateInput": {
+    "baseline": {
+      "characters": 111463,
+      "utf8Bytes": 111463,
+      "sha256": "60ca5254a5ed0de53a683cb90bb3403321aa151f59ed1546dfe2a1fce3d2ec53"
+    },
+    "optimized": {
+      "characters": 10608,
+      "utf8Bytes": 10612,
+      "sha256": "780a73790cb43677a21783be017a6e1eb42235d64413520bc054665b8b90fdbd"
+    },
+    "reductionFraction": 0.9048294052734989,
+    "meets90PercentTarget": true
+  },
+  "candidateTokenizer": {
+    "version": "routing-candidate-token-count-v1",
+    "model": "gpt-4.1-mini",
+    "encoding": "o200k_base",
+    "tokenizer": "tiktoken",
+    "tokenizerVersion": "0.14.0",
+    "mappingSource": "https://github.com/openai/tiktoken/blob/main/tiktoken/model.py",
+    "scope": "Literal serialized candidate text only, including complete matrix definitions and dictionaries; excludes shared routing instructions, conversation, tools and provider request framing.",
+    "notMeasured": "Full provider input, other judges' tokenizer counts, billed usage, latency, cost, selection quality or answer quality.",
+    "paidCalls": 0,
+    "baseline": {
+      "tokens": 27097,
+      "charactersUtf16": 111463,
+      "utf8Bytes": 111463,
+      "sha256": "60ca5254a5ed0de53a683cb90bb3403321aa151f59ed1546dfe2a1fce3d2ec53"
+    },
+    "optimized": {
+      "tokens": 4585,
+      "charactersUtf16": 10608,
+      "utf8Bytes": 10612,
+      "sha256": "780a73790cb43677a21783be017a6e1eb42235d64413520bc054665b8b90fdbd"
+    },
+    "tokenReductionFraction": 0.8307930767243606
+  },
+  "controlledCases": [
+    {
+      "caseId": "casual-continuity",
+      "category": "casual_conversation",
+      "routingMode": "best_answer",
+      "identicalRequestSha256": "f643a2c0e94cf9f5b316b440769e919e095b173e1de19e2641473d9c9187c925",
+      "candidateOrderSha256": "a6a6a2c30481c2e8e8631e9007102613726cba2be844507f93ad76e2c7225346",
+      "localProfilePreparation": {
+        "baseline": {
+          "samples": 30,
+          "meanMs": 0.49655526666666866,
+          "p50Ms": 0.4208230000000128,
+          "p95Ms": 1.0234009999999785
+        },
+        "optimized": {
+          "samples": 30,
+          "meanMs": 1.679021533333336,
+          "p50Ms": 1.3574140000000057,
+          "p95Ms": 2.440643999999992
+        },
+        "scope": "In-memory profile construction plus JSON serialization; excludes candidate eligibility, native token counting, history reads and provider/network latency.",
+        "sharedAcrossRoutingModes": true
+      }
+    },
+    {
+      "caseId": "casual-continuity",
+      "category": "casual_conversation",
+      "routingMode": "best_value",
+      "identicalRequestSha256": "df028c311efcd86ae98415accb904605ee7404ab76f3c2d1cb1b01c8442f1c99",
+      "candidateOrderSha256": "a6a6a2c30481c2e8e8631e9007102613726cba2be844507f93ad76e2c7225346",
+      "localProfilePreparation": {
+        "baseline": {
+          "samples": 30,
+          "meanMs": 0.49655526666666866,
+          "p50Ms": 0.4208230000000128,
+          "p95Ms": 1.0234009999999785
+        },
+        "optimized": {
+          "samples": 30,
+          "meanMs": 1.679021533333336,
+          "p50Ms": 1.3574140000000057,
+          "p95Ms": 2.440643999999992
+        },
+        "scope": "In-memory profile construction plus JSON serialization; excludes candidate eligibility, native token counting, history reads and provider/network latency.",
+        "sharedAcrossRoutingModes": true
+      }
+    },
+    {
+      "caseId": "reasoning-resource-schedule",
+      "category": "complex_reasoning",
+      "routingMode": "best_answer",
+      "identicalRequestSha256": "779c64b3b19ef751b9b48bf3335922e50c6e500f48577299f5efce33bf51ed80",
+      "candidateOrderSha256": "a6a6a2c30481c2e8e8631e9007102613726cba2be844507f93ad76e2c7225346",
+      "localProfilePreparation": {
+        "baseline": {
+          "samples": 30,
+          "meanMs": 0.5739143666666696,
+          "p50Ms": 0.3992409999999609,
+          "p95Ms": 1.1238619999999742
+        },
+        "optimized": {
+          "samples": 30,
+          "meanMs": 2.337457533333325,
+          "p50Ms": 1.1744090000000256,
+          "p95Ms": 5.457095999999979
+        },
+        "scope": "In-memory profile construction plus JSON serialization; excludes candidate eligibility, native token counting, history reads and provider/network latency.",
+        "sharedAcrossRoutingModes": true
+      }
+    },
+    {
+      "caseId": "reasoning-resource-schedule",
+      "category": "complex_reasoning",
+      "routingMode": "best_value",
+      "identicalRequestSha256": "4e196e992cce4cadc1c9a9c30a0f7563e82306fdfd85294461b2694b3a3a24f4",
+      "candidateOrderSha256": "a6a6a2c30481c2e8e8631e9007102613726cba2be844507f93ad76e2c7225346",
+      "localProfilePreparation": {
+        "baseline": {
+          "samples": 30,
+          "meanMs": 0.5739143666666696,
+          "p50Ms": 0.3992409999999609,
+          "p95Ms": 1.1238619999999742
+        },
+        "optimized": {
+          "samples": 30,
+          "meanMs": 2.337457533333325,
+          "p50Ms": 1.1744090000000256,
+          "p95Ms": 5.457095999999979
+        },
+        "scope": "In-memory profile construction plus JSON serialization; excludes candidate eligibility, native token counting, history reads and provider/network latency.",
+        "sharedAcrossRoutingModes": true
+      }
+    },
+    {
+      "caseId": "coding-first-success",
+      "category": "coding",
+      "routingMode": "best_answer",
+      "identicalRequestSha256": "bf4b9ea3a0ccda757871344d2b52d98b92f6cbc4d87f2629fe7f3d716a38ffc1",
+      "candidateOrderSha256": "a6a6a2c30481c2e8e8631e9007102613726cba2be844507f93ad76e2c7225346",
+      "localProfilePreparation": {
+        "baseline": {
+          "samples": 30,
+          "meanMs": 0.4262064333333342,
+          "p50Ms": 0.3967169999999669,
+          "p95Ms": 0.5826080000000502
+        },
+        "optimized": {
+          "samples": 30,
+          "meanMs": 1.3550599000000072,
+          "p50Ms": 1.230101999999988,
+          "p95Ms": 2.1727920000000154
+        },
+        "scope": "In-memory profile construction plus JSON serialization; excludes candidate eligibility, native token counting, history reads and provider/network latency.",
+        "sharedAcrossRoutingModes": true
+      }
+    },
+    {
+      "caseId": "coding-first-success",
+      "category": "coding",
+      "routingMode": "best_value",
+      "identicalRequestSha256": "fe72c802730d69fb67e493905679d1473a3c034ce8199fd0bc05bf30110393d5",
+      "candidateOrderSha256": "a6a6a2c30481c2e8e8631e9007102613726cba2be844507f93ad76e2c7225346",
+      "localProfilePreparation": {
+        "baseline": {
+          "samples": 30,
+          "meanMs": 0.4262064333333342,
+          "p50Ms": 0.3967169999999669,
+          "p95Ms": 0.5826080000000502
+        },
+        "optimized": {
+          "samples": 30,
+          "meanMs": 1.3550599000000072,
+          "p50Ms": 1.230101999999988,
+          "p95Ms": 2.1727920000000154
+        },
+        "scope": "In-memory profile construction plus JSON serialization; excludes candidate eligibility, native token counting, history reads and provider/network latency.",
+        "sharedAcrossRoutingModes": true
+      }
+    },
+    {
+      "caseId": "financial-accrual-cash",
+      "category": "financial_analysis",
+      "routingMode": "best_answer",
+      "identicalRequestSha256": "c0969d8495aa53e767d5a06763461479e979fc8c5a9d9d5feb4156dc36853bf9",
+      "candidateOrderSha256": "a6a6a2c30481c2e8e8631e9007102613726cba2be844507f93ad76e2c7225346",
+      "localProfilePreparation": {
+        "baseline": {
+          "samples": 30,
+          "meanMs": 0.41673739999999576,
+          "p50Ms": 0.3854400000000169,
+          "p95Ms": 0.5357060000000047
+        },
+        "optimized": {
+          "samples": 30,
+          "meanMs": 1.2318127333333337,
+          "p50Ms": 1.1497999999999706,
+          "p95Ms": 1.9136290000000145
+        },
+        "scope": "In-memory profile construction plus JSON serialization; excludes candidate eligibility, native token counting, history reads and provider/network latency.",
+        "sharedAcrossRoutingModes": true
+      }
+    },
+    {
+      "caseId": "financial-accrual-cash",
+      "category": "financial_analysis",
+      "routingMode": "best_value",
+      "identicalRequestSha256": "029b7da229e7e52565536a3559c5022087f9b5b14e8d464512ed4b2dcb799a68",
+      "candidateOrderSha256": "a6a6a2c30481c2e8e8631e9007102613726cba2be844507f93ad76e2c7225346",
+      "localProfilePreparation": {
+        "baseline": {
+          "samples": 30,
+          "meanMs": 0.41673739999999576,
+          "p50Ms": 0.3854400000000169,
+          "p95Ms": 0.5357060000000047
+        },
+        "optimized": {
+          "samples": 30,
+          "meanMs": 1.2318127333333337,
+          "p50Ms": 1.1497999999999706,
+          "p95Ms": 1.9136290000000145
+        },
+        "scope": "In-memory profile construction plus JSON serialization; excludes candidate eligibility, native token counting, history reads and provider/network latency.",
+        "sharedAcrossRoutingModes": true
+      }
+    },
+    {
+      "caseId": "emotional-nuance-boundary",
+      "category": "emotionally_nuanced",
+      "routingMode": "best_answer",
+      "identicalRequestSha256": "fed22ca99f79df0a57c1af9e5539dd07022f8a6ed6fa2ebcba7f1607a3cb5a6f",
+      "candidateOrderSha256": "a6a6a2c30481c2e8e8631e9007102613726cba2be844507f93ad76e2c7225346",
+      "localProfilePreparation": {
+        "baseline": {
+          "samples": 30,
+          "meanMs": 0.43458839999999366,
+          "p50Ms": 0.39233100000001286,
+          "p95Ms": 0.7946359999999686
+        },
+        "optimized": {
+          "samples": 30,
+          "meanMs": 1.275539833333329,
+          "p50Ms": 1.1914029999999798,
+          "p95Ms": 1.9791179999999713
+        },
+        "scope": "In-memory profile construction plus JSON serialization; excludes candidate eligibility, native token counting, history reads and provider/network latency.",
+        "sharedAcrossRoutingModes": true
+      }
+    },
+    {
+      "caseId": "emotional-nuance-boundary",
+      "category": "emotionally_nuanced",
+      "routingMode": "best_value",
+      "identicalRequestSha256": "0af3e564c48f666874f8e635c249a5dc2da6cdd3cdd5b6c08f0a9a22f1714347",
+      "candidateOrderSha256": "a6a6a2c30481c2e8e8631e9007102613726cba2be844507f93ad76e2c7225346",
+      "localProfilePreparation": {
+        "baseline": {
+          "samples": 30,
+          "meanMs": 0.43458839999999366,
+          "p50Ms": 0.39233100000001286,
+          "p95Ms": 0.7946359999999686
+        },
+        "optimized": {
+          "samples": 30,
+          "meanMs": 1.275539833333329,
+          "p50Ms": 1.1914029999999798,
+          "p95Ms": 1.9791179999999713
+        },
+        "scope": "In-memory profile construction plus JSON serialization; excludes candidate eligibility, native token counting, history reads and provider/network latency.",
+        "sharedAcrossRoutingModes": true
+      }
+    }
+  ],
+  "liveMeasurements": {
+    "candidatePreparationMs": null,
+    "routingDecisionMs": null,
+    "totalResponseMs": null,
+    "routingInputTokens": null,
+    "totalInferenceCostMicroUsd": null,
+    "modelSelectionQuality": null,
+    "actualResponseQuality": null
+  },
+  "sizeTargetPassed": true,
+  "paidCalls": 0,
+  "deployQualification": "INCOMPLETE_REQUIRES_LIVE_PAIRED_MEASUREMENTS_AND_INDEPENDENT_REVIEW",
+  "independentStructuralTests": {
+    "harnessTestsPassed": 7,
+    "matrixContractTestsPassed": 5,
+    "failed": 0,
+    "skipped": 0
+  },
+  "actualBaselineCapturesWithOfflineOptimizedSerialization": {
+    "schemaVersion": 1,
+    "source": "Actual live baseline candidate captures; offline optimized serialization only",
+    "cases": [
+      {
+        "caseId": "casual-conversation",
+        "candidateCount": 123,
+        "baseline": {
+          "characters": 108253,
+          "utf8Bytes": 108253,
+          "sha256": "56259ee98d31bb86f855fb74adb2a6718893e0dfe3febba0e305ae91e39cea2f"
+        },
+        "optimized": {
+          "characters": 10189,
+          "utf8Bytes": 10193,
+          "sha256": "134acc024dd59a5cb66424078677ac2b1b83bcb1ea3cca46789cf99fcd9b9927"
+        },
+        "reductionFraction": 0.905877897148347,
+        "meets90Percent": true,
+        "remainingCharsTo90Percent": 0,
+        "registryObservedAt": "2026-11-30T16:10:12.028Z",
+        "registryProjection": "offline reviewed evidence through existing pure registry refresh",
+        "candidateTokenizer": {
+          "version": "routing-candidate-token-count-v1",
+          "model": "gpt-4.1-mini",
+          "encoding": "o200k_base",
+          "tokenizer": "tiktoken",
+          "tokenizerVersion": "0.14.0",
+          "mappingSource": "https://github.com/openai/tiktoken/blob/main/tiktoken/model.py",
+          "scope": "Literal serialized candidate text only, including complete matrix definitions and dictionaries; excludes shared routing instructions, conversation, tools and provider request framing.",
+          "notMeasured": "Full provider input, other judges' tokenizer counts, billed usage, latency, cost, selection quality or answer quality.",
+          "paidCalls": 0,
+          "baseline": {
+            "tokens": 24939,
+            "charactersUtf16": 108253,
+            "utf8Bytes": 108253,
+            "sha256": "56259ee98d31bb86f855fb74adb2a6718893e0dfe3febba0e305ae91e39cea2f"
+          },
+          "optimized": {
+            "tokens": 4393,
+            "charactersUtf16": 10189,
+            "utf8Bytes": 10193,
+            "sha256": "134acc024dd59a5cb66424078677ac2b1b83bcb1ea3cca46789cf99fcd9b9927"
+          },
+          "tokenReductionFraction": 0.8238501944745178
+        }
+      },
+      {
+        "caseId": "coding-debugging",
+        "candidateCount": 123,
+        "baseline": {
+          "characters": 108253,
+          "utf8Bytes": 108253,
+          "sha256": "c28aae8d2463f4a34877cb3099ff2f7704f94369c7f2ee641c6fcbb121f6ce95"
+        },
+        "optimized": {
+          "characters": 10189,
+          "utf8Bytes": 10193,
+          "sha256": "be50c2f43c0dc443ed95255d1e78478d27461e6a17f6181ddbac660254cc06d7"
+        },
+        "reductionFraction": 0.905877897148347,
+        "meets90Percent": true,
+        "remainingCharsTo90Percent": 0,
+        "registryObservedAt": "2026-11-30T16:10:12.028Z",
+        "registryProjection": "offline reviewed evidence through existing pure registry refresh",
+        "candidateTokenizer": {
+          "version": "routing-candidate-token-count-v1",
+          "model": "gpt-4.1-mini",
+          "encoding": "o200k_base",
+          "tokenizer": "tiktoken",
+          "tokenizerVersion": "0.14.0",
+          "mappingSource": "https://github.com/openai/tiktoken/blob/main/tiktoken/model.py",
+          "scope": "Literal serialized candidate text only, including complete matrix definitions and dictionaries; excludes shared routing instructions, conversation, tools and provider request framing.",
+          "notMeasured": "Full provider input, other judges' tokenizer counts, billed usage, latency, cost, selection quality or answer quality.",
+          "paidCalls": 0,
+          "baseline": {
+            "tokens": 24907,
+            "charactersUtf16": 108253,
+            "utf8Bytes": 108253,
+            "sha256": "c28aae8d2463f4a34877cb3099ff2f7704f94369c7f2ee641c6fcbb121f6ce95"
+          },
+          "optimized": {
+            "tokens": 4392,
+            "charactersUtf16": 10189,
+            "utf8Bytes": 10193,
+            "sha256": "be50c2f43c0dc443ed95255d1e78478d27461e6a17f6181ddbac660254cc06d7"
+          },
+          "tokenReductionFraction": 0.8236640301923154
+        }
+      },
+      {
+        "caseId": "complex-reasoning",
+        "candidateCount": 90,
+        "baseline": {
+          "characters": 89887,
+          "utf8Bytes": 89887,
+          "sha256": "89e142587fb22cbec5fe796545c225d1a8fa1e85e854394d21a15566ae2c2b24"
+        },
+        "optimized": {
+          "characters": 8979,
+          "utf8Bytes": 8983,
+          "sha256": "2609f3f4afe0bef718bbb728a4f95782a722ac7bb02d212125f171746ef2bef6"
+        },
+        "reductionFraction": 0.9001079132688821,
+        "meets90Percent": true,
+        "remainingCharsTo90Percent": 0,
+        "registryObservedAt": "2026-11-30T16:10:12.028Z",
+        "registryProjection": "offline reviewed evidence through existing pure registry refresh",
+        "candidateTokenizer": {
+          "version": "routing-candidate-token-count-v1",
+          "model": "gpt-4.1-mini",
+          "encoding": "o200k_base",
+          "tokenizer": "tiktoken",
+          "tokenizerVersion": "0.14.0",
+          "mappingSource": "https://github.com/openai/tiktoken/blob/main/tiktoken/model.py",
+          "scope": "Literal serialized candidate text only, including complete matrix definitions and dictionaries; excludes shared routing instructions, conversation, tools and provider request framing.",
+          "notMeasured": "Full provider input, other judges' tokenizer counts, billed usage, latency, cost, selection quality or answer quality.",
+          "paidCalls": 0,
+          "baseline": {
+            "tokens": 20849,
+            "charactersUtf16": 89887,
+            "utf8Bytes": 89887,
+            "sha256": "89e142587fb22cbec5fe796545c225d1a8fa1e85e854394d21a15566ae2c2b24"
+          },
+          "optimized": {
+            "tokens": 3813,
+            "charactersUtf16": 8979,
+            "utf8Bytes": 8983,
+            "sha256": "2609f3f4afe0bef718bbb728a4f95782a722ac7bb02d212125f171746ef2bef6"
+          },
+          "tokenReductionFraction": 0.81711353062497
+        }
+      },
+      {
+        "caseId": "emotionally-nuanced",
+        "candidateCount": 123,
+        "baseline": {
+          "characters": 108253,
+          "utf8Bytes": 108253,
+          "sha256": "cba7c1d9d4b0b7f9418d7f915b35b4cc2d0f1229f94f8b2b1ae688d1e4b03b15"
+        },
+        "optimized": {
+          "characters": 10189,
+          "utf8Bytes": 10193,
+          "sha256": "b78338f8256291fdadcf46c9fb332c201a26a439a0238b4ea9350d44efe46bea"
+        },
+        "reductionFraction": 0.905877897148347,
+        "meets90Percent": true,
+        "remainingCharsTo90Percent": 0,
+        "registryObservedAt": "2026-11-30T16:10:12.028Z",
+        "registryProjection": "offline reviewed evidence through existing pure registry refresh",
+        "candidateTokenizer": {
+          "version": "routing-candidate-token-count-v1",
+          "model": "gpt-4.1-mini",
+          "encoding": "o200k_base",
+          "tokenizer": "tiktoken",
+          "tokenizerVersion": "0.14.0",
+          "mappingSource": "https://github.com/openai/tiktoken/blob/main/tiktoken/model.py",
+          "scope": "Literal serialized candidate text only, including complete matrix definitions and dictionaries; excludes shared routing instructions, conversation, tools and provider request framing.",
+          "notMeasured": "Full provider input, other judges' tokenizer counts, billed usage, latency, cost, selection quality or answer quality.",
+          "paidCalls": 0,
+          "baseline": {
+            "tokens": 24917,
+            "charactersUtf16": 108253,
+            "utf8Bytes": 108253,
+            "sha256": "cba7c1d9d4b0b7f9418d7f915b35b4cc2d0f1229f94f8b2b1ae688d1e4b03b15"
+          },
+          "optimized": {
+            "tokens": 4391,
+            "charactersUtf16": 10189,
+            "utf8Bytes": 10193,
+            "sha256": "b78338f8256291fdadcf46c9fb332c201a26a439a0238b4ea9350d44efe46bea"
+          },
+          "tokenReductionFraction": 0.823774932776819
+        }
+      },
+      {
+        "caseId": "financial-analysis",
+        "candidateCount": 123,
+        "baseline": {
+          "characters": 108253,
+          "utf8Bytes": 108253,
+          "sha256": "2ddee76db10519b71ab144b8e8dee61688f0d35a94c49f38cec3a1b8092383f4"
+        },
+        "optimized": {
+          "characters": 10189,
+          "utf8Bytes": 10193,
+          "sha256": "e9f70af9dd3d5e56858ed1d07a5a95adab2692a6c54ac935792d9ba0c3884645"
+        },
+        "reductionFraction": 0.905877897148347,
+        "meets90Percent": true,
+        "remainingCharsTo90Percent": 0,
+        "registryObservedAt": "2026-11-30T16:10:12.028Z",
+        "registryProjection": "offline reviewed evidence through existing pure registry refresh",
+        "candidateTokenizer": {
+          "version": "routing-candidate-token-count-v1",
+          "model": "gpt-4.1-mini",
+          "encoding": "o200k_base",
+          "tokenizer": "tiktoken",
+          "tokenizerVersion": "0.14.0",
+          "mappingSource": "https://github.com/openai/tiktoken/blob/main/tiktoken/model.py",
+          "scope": "Literal serialized candidate text only, including complete matrix definitions and dictionaries; excludes shared routing instructions, conversation, tools and provider request framing.",
+          "notMeasured": "Full provider input, other judges' tokenizer counts, billed usage, latency, cost, selection quality or answer quality.",
+          "paidCalls": 0,
+          "baseline": {
+            "tokens": 24955,
+            "charactersUtf16": 108253,
+            "utf8Bytes": 108253,
+            "sha256": "2ddee76db10519b71ab144b8e8dee61688f0d35a94c49f38cec3a1b8092383f4"
+          },
+          "optimized": {
+            "tokens": 4393,
+            "charactersUtf16": 10189,
+            "utf8Bytes": 10193,
+            "sha256": "e9f70af9dd3d5e56858ed1d07a5a95adab2692a6c54ac935792d9ba0c3884645"
+          },
+          "tokenReductionFraction": 0.823963133640553
+        }
+      }
+    ]
+  }
+}

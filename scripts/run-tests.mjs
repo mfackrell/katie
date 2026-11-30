@@ -44,7 +44,7 @@ export function nodeFileTimeout(file) {
   // Native PostgreSQL suites declare longer deadlines for full-schema coverage.
   // Give each its declared allowance plus cleanup, above the generic deadline.
   if (basename(file) === "uncommissioned-smart-claim-postgres.test.mjs") return 510_000;
-  if (["smart-contract-idempotency-postgres.test.mjs", "commissioned-research-recovery-postgres.test.mjs"].includes(basename(file))) return 630_000;
+  if (["smart-contract-idempotency-postgres.test.mjs", "commissioned-research-recovery-postgres.test.mjs", "worker-resource-admission-postgres.test.mjs"].includes(basename(file))) return 630_000;
   return basename(file) === "coding-capacity-native-postgres.test.mjs" ? 330_000 : 180_000;
 }
 

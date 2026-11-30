@@ -47,7 +47,7 @@ async function fixture(primary,metadataFailure,run,{project=true}={}){
    assert.fail('Unexpected accounting RPC '+name);
   };
   const load=modules({
-   '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:()=>{const query={select:()=>query,eq:()=>query,maybeSingle:async()=>({data:null,error:null})};return query;}})},
+   '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:table=>{if(table==='model_registry')return {select:async()=>({data:providers.map(p=>({provider_name:p.name,model_id:models[p.name],pricing_status:'verified',pricing_verified_at:new Date().toISOString(),pricing_input_per_1m:1,pricing_output_per_1m:1})),error:null})};const query={select:()=>query,eq:()=>query,maybeSingle:async()=>({data:null,error:null})};return query;}})},
    '@/lib/providers':{getAvailableProviders:()=>providers},
    '@/lib/missions/store':{rpc},
    '@/lib/router/provider-health':{filterProvidersBySharedHealth:async current=>({providers:current}),recordSharedProviderFailure:async(name,error)=>failures.push({name,error})},

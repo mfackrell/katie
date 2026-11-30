@@ -14,8 +14,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { rpc } from './store';
 import {finishMissionCall} from './provider-receipt';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
-import { calculate,planSchema,missionDeliverableSchema,missionRevisionPatchSchema,parseJSON,RESEARCH_TOOL_TOKEN_RESERVE,type Claim } from './types';
-import {MissionAdmissionError,explainAdmissionDenial,missionExecutionDeadline,missionAttemptTimeout,fitsMissionEnvelope,missionInputLimit,missionOutputLimit,assertSpecificationStageCapacity,specificationRoutingOutputFloor,specificationRetryOutputLimit} from './request-budget';
+import { calculate,planSchema,missionDeliverableSchema,missionRevisionPatchSchema,parseJSON,RESEARCH_TOOL_TOKENS_PER_CALL,type Claim } from './types';
+import {MissionAdmissionError,explainAdmissionDenial,missionExecutionDeadline,missionAttemptTimeout,fitsMissionEnvelope,missionInputLimit,missionOutputLimit,assertSpecificationStageCapacity,specificationRoutingOutputFloor,specificationRetryOutputLimit,researchToolCalls,type MissionCapacity} from './request-budget';
 
 const calculator={type:'function',name:'calculate',description:'Execute a deterministic arithmetic calculation. Numbers must come from supplied evidence or explicitly labeled assumptions.',strict:true,parameters:{type:'object',properties:{operation:{type:'string',enum:['add','subtract','multiply','divide','power']},values:{type:'array',items:{type:'number'},minItems:2,maxItems:12}},required:['operation','values'],additionalProperties:false}};
 export class MissionModelFailure extends Error { constructor(message:string,readonly partial:Record<string,unknown>){super(message);this.name='MissionModelFailure';} }
@@ -273,7 +273,14 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   const inputTokens=counted&&Number.isSafeInteger(counted.input_tokens)&&counted.input_tokens>=0?counted.input_tokens+256:Buffer.byteLength(JSON.stringify(request),'utf8');
   if(!providerControlled)outputTokens=await specificationRetryOutputLimit(claim,inputTokens,outputTokens);
   request.max_output_tokens=outputTokens;
-  const reserve=inputTokens+outputTokens+(tools==='research'?RESEARCH_TOOL_TOKEN_RESERVE:0);
+  let searchCalls=tools==='research'?4:0;
+  if(tools==='research'&&claim.mission.project_id&&!providerControlled&&!fullBenchmark){
+   const capacity=await rpc<MissionCapacity>('mission_call_capacity',{p_id:claim.job.id,p_lease:claim.job.lease});
+   searchCalls=capacity?.authorized?researchToolCalls(capacity.remainingTokens,inputTokens,outputTokens):0;
+   if(searchCalls<1)throw new MissionAdmissionError(inputTokens+outputTokens+RESEARCH_TOOL_TOKENS_PER_CALL,capacity);
+   if('max_tool_calls' in request)request.max_tool_calls=searchCalls;
+  }
+  const reserve=inputTokens+outputTokens+searchCalls*RESEARCH_TOOL_TOKENS_PER_CALL;
   const inferenceTimeout=tools==='calculate'?Math.min(90_000,calculationDeadline-Date.now()-5000):missionAttemptTimeout(executionDeadline,outputTokens);
   if(inferenceTimeout<1000)throw Error('Mission execution time window exhausted before dispatch; saved work remains intact');
   if(!providerControlled){

@@ -176,7 +176,32 @@ test('Best Value rejects other-model feedback and bounds repeated invalid select
         provider:'openai',model:p.modelId!};
       reranks++;
       assert.match(p.user,/"routing_mode":"best_value"/,'prompt contains the actual mode JSON');
-      assert.match(p.user,/"candidates":\[/,'prompt contains a real candidate list');
+      const brief=p.user.split('\nCORRECTION:')[0];
+      const payload=JSON.parse(brief.slice(brief.lastIndexOf('\n\n')+2)) as {
+        candidate_matrix: import('@/lib/router/capability-matrix').RoutingCapabilityMatrix;
+      };
+      const matrix=payload.candidate_matrix;
+      assert.equal(matrix.version,'routing-capability-matrix-v2');
+      const candidates=matrix.rows.map(row=>({
+        key:`${matrix.providers[Number(row[0])]}:${row[1]}`,
+        facts:matrix.facts[Number(row[2])],
+        observed:typeof row[5]==='number'?matrix.observed?.[row[5]]:undefined,
+      }));
+      assert.deepEqual(candidates.map(candidate=>candidate.key).sort(),['openai:gpt-5-mini','openai:gpt-5.4']);
+      assert.ok(candidates.every(candidate=>candidate.facts[0]==='10000'&&candidate.facts[1]===1),
+        'both real candidates retain their verified text-only capability facts');
+      assert.equal(candidates.find(candidate=>candidate.key==='openai:gpt-5-mini')?.observed?.feedback,undefined,
+        'the selected model has no attributed feedback');
+      const feedback=candidates.find(candidate=>candidate.key==='openai:gpt-5.4')?.observed?.feedback as {
+        positive:number;negative:number;ambiguous:number;events:Array<Record<string,unknown>>;
+      };
+      assert.deepEqual([feedback.positive,feedback.negative,feedback.ambiguous],[1,0,0]);
+      assert.equal(feedback.events.length,1);
+      assert.equal(feedback.events[0].source_id,'praise-for-other-model');
+      assert.equal(feedback.events[0].source,'message_reaction');
+      assert.equal(feedback.events[0].outcome,'positive');
+      assert.equal(feedback.events[0].confidence,'direct_response_reaction');
+      assert.equal(feedback.events[0].task_excerpt,'Prior unrelated task');
       returnedDecisionJson++;
       return {text:JSON.stringify({
         selected:{provider:'openai',model:'gpt-5-mini'},

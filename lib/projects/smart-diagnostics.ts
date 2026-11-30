@@ -1,6 +1,6 @@
 // Diagnostic preflight only. Lease-bound PostgreSQL admission remains authoritative
 // for identity, scope, context sizing, cumulative resources, deadlines and dispatch.
-import {RESEARCH_TOOL_TOKEN_RESERVE,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/missions/types';
+import {RESEARCH_TOOL_TOKENS_PER_CALL,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/missions/types';
 type Row=Record<string,unknown>;
 const text=(v:unknown):string|null=>v==null?null:typeof v==='string'?v:JSON.stringify(v);
 const length=(v:unknown)=>Array.from((text(v)??'').replace(/^ +| +$/g,'')).length;
@@ -35,7 +35,7 @@ export function smartContractFields(c:unknown, parentObjective:unknown, projectO
  // nonempty input. Reject mathematically impossible contracts before saving
  // them. This is a lower bound, not an estimate or permission to spend.
  if(c.capability==='research'&&(role===undefined||role==='work')){
-  const floor=RESEARCH_TOOL_TOKEN_RESERVE+DEFAULT_WORK_OUTPUT_TOKENS;
+  const floor=RESEARCH_TOOL_TOKENS_PER_CALL+DEFAULT_WORK_OUTPUT_TOKENS;
   check(Number(c.tokens)>floor,'tokens.researchExecutionFloor');
   check(Number(estimate.tokens)>floor,'estimate.tokens.researchExecutionFloor');
  }

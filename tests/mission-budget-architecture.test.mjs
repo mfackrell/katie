@@ -60,6 +60,7 @@ test('counting failure remains conservative and does not remove live-research to
  await assert.rejects(client.post('/responses/input_tokens',{body:research,timeout:5000}),/search token count unavailable/);
  assert.equal(calls.length,0);
  await client.responses.create(research,{timeout:5000});assert.equal(calls[0].tools[0].max_uses,4);
+ await client.responses.create({...research,max_tool_calls:2},{timeout:5000});assert.equal(calls[1].tools[0].max_uses,2);
 });
 
 function fixture({counts=[10000,10000],failFirst=false,remaining=120000,authorized=true}={}){
@@ -73,7 +74,7 @@ function fixture({counts=[10000,10000],failFirst=false,remaining=120000,authoriz
   'openai':unusedOpenAI,'openai/helpers/zod':{zodTextFormat:()=>({})},
   '@/lib/projects/contract':{projectPlanSchema:{omit:()=>({})}},
   [resolve('scripts/project-game-rules.mjs')]:{GAME_RULE_CATEGORIES:['setup','action']},
-  '@/lib/missions/types':{planSchema:{},calculate:()=>{throw Error('not used');}},
+  '@/lib/missions/types':{DEFAULT_WORK_OUTPUT_TOKENS:3000,RESEARCH_TOOL_TOKENS_PER_CALL:8000,planSchema:{},calculate:()=>{throw Error('not used');}},
   '@/lib/orchestration/routing':{orchestrationChoices:async input=>{routes++;events.push({kind:'route',planning:input.planning});return choices;},orchestrationFailure:async()=> 'provider'},
   '@/lib/missions/store':{rpc:async(name,args)=>{
    events.push({kind:name,...args});

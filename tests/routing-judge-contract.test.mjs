@@ -6,7 +6,7 @@ import ts from "typescript";
 
 const source = fs.readFileSync("lib/router/model-intent.ts", "utf8");
 const parserStart = source.indexOf("const parseRoutingJudgeResponse = (raw: string) => {");
-const parserEnd = source.indexOf("\n  const judgeBrief", parserStart);
+const parserEnd = source.indexOf("\n  const inputPreparationStarted", parserStart);
 assert.ok(parserStart >= 0 && parserEnd > parserStart, "exercise the real production routing parser");
 const parserScript = ts.transpileModule(
   source.slice(parserStart, parserEnd) + "\nglobalThis.parseJudge = parseRoutingJudgeResponse;",

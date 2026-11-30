@@ -2,6 +2,10 @@ import { isNonConversationalModel } from "./non-conversational";
 import { getSupabaseAdminClient } from "@/lib/data/supabase/admin";
 import type { LlmProvider } from "@/lib/providers/types";
 import { fetchOfficialModelEvidence, officialModelSpec, type PublishedModelEvidence, type OfficialModelSpec } from "./provider-evidence";
+import { capabilityRatingSources, readCapabilityRatingSnapshot, refreshCapabilityRatingMetadata, retainCapabilityRatingMetadata,
+  type CapabilityRatingSnapshot, type CapabilityRatingSource } from "./capability-ratings";
+import { reviewedCapabilityOutcomes } from "./capability-outcomes";
+import { getAccountingScope } from "@/lib/standalone-accounting/context";
 
 export type RoutingEligibility = "verified" | "restricted" | "manual_override_only" | "disabled";
 export type ConfidenceTier = "high" | "medium" | "low";
@@ -60,7 +64,15 @@ export type RegistryRoutingModel = Pick<
   | "reasoning_tier"
   | "speed_tier"
   | "cost_tier"
->;
+> & {
+  capability_ratings?: CapabilityRatingSnapshot;
+  capability_rating_sources?: Record<string, CapabilityRatingSource>;
+  context_window_tokens?: number;
+  max_output_tokens?: number;
+  supported_endpoints?: string[];
+  structured_output_documented?: boolean;
+  tool_calling_documented?: boolean;
+};
 
 const LITELLM_PRICING_URL =
   "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
@@ -447,7 +459,13 @@ export async function quarantineUnavailableModel(providerName: LlmProvider["name
 }
 
 export type ModelRefreshOutcome = {provider:LlmProvider["name"];ok:boolean;discovered:number;disabled:number;reason?:string};
-export async function refreshModelRegistry(providers: LlmProvider[], options?: { verifyPublishedSources?: boolean }): Promise<ModelRefreshOutcome[]> {
+export async function refreshModelRegistry(providers: LlmProvider[], options?: {
+  verifyPublishedSources?: boolean;
+  /** Existing internal/cron maintenance only; never conversational discovery. */
+  refreshCapabilityRatings?: boolean;
+}): Promise<ModelRefreshOutcome[]> {
+  if (options?.refreshCapabilityRatings && getAccountingScope())
+    throw new Error("Capability ratings may only refresh outside conversational accounting");
   const client = getSupabaseAdminClient();
   const nowIso = new Date().toISOString();
   const pricingCatalog = await fetchLiteLlmPricingCatalog();
@@ -516,14 +534,26 @@ export async function refreshModelRegistry(providers: LlmProvider[], options?: {
       const rows = discovered.filter((modelId) => !quarantinedIds.has(normalizeModelId(modelId)))
         .map((modelId) => {
           const normalized = normalizeModelId(modelId);
-          return retainOfficialModelEvidence(
+          const row = retainOfficialModelEvidence(
             retainTrustedPricing(enrichModelRecord(provider.name, modelId, pricingCatalog, nowIso),
               verifiedById.get(normalized), nowIso),
             priorById.get(normalized),
             publishedById.get(normalized) ?? null,
             nowIso
           );
+          const priorMetadata = priorById.get(normalized)?.source_metadata;
+          const retainedRatings = retainCapabilityRatingMetadata(row.source_metadata, priorMetadata);
+          row.source_metadata = options?.refreshCapabilityRatings
+            ? refreshCapabilityRatingMetadata(provider.name, modelId, retainedRatings, nowIso, priorMetadata)
+            : retainedRatings;
+          return row;
         });
+
+      if (options?.refreshCapabilityRatings) {
+        await Promise.all(rows.map(async row => {
+          row.source_metadata = await reviewedCapabilityOutcomes.refresh(provider.name, row.model_id, row.source_metadata, nowIso);
+        }));
+      }
 
       if (rows.length) {
         const { error } = await client.from("model_registry").upsert(rows, { onConflict: "provider_name,normalized_model_id" });
@@ -684,6 +714,13 @@ export function buildRoutingRegistrySnapshot(
 
   for (const persisted of persistedRows) {
     // Construct only the router's approved fields; provenance never leaks.
+    const meta = persisted.source_metadata ?? {};
+    const publicRatings = readCapabilityRatingSnapshot(persisted.provider_name, persisted.model_id, meta, nowIso);
+    const scopedRatings = reviewedCapabilityOutcomes.read(persisted.provider_name, persisted.model_id, meta, nowIso);
+    const ratingSnapshot = publicRatings && scopedRatings
+      ? {...publicRatings,scoped_ratings:scopedRatings.ratings} : publicRatings;
+    const positiveInteger = (value: unknown): number | undefined =>
+      typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
     const effective: RegistryRoutingModel = {
       provider_name: persisted.provider_name,
       model_id: persisted.model_id,
@@ -701,7 +738,16 @@ export function buildRoutingRegistrySnapshot(
       supports_video: persisted.supports_video,
       reasoning_tier: persisted.reasoning_tier,
       speed_tier: persisted.speed_tier,
-      cost_tier: persisted.cost_tier
+      cost_tier: persisted.cost_tier,
+      ...(ratingSnapshot ? {capability_ratings: ratingSnapshot, capability_rating_sources:
+        {...capabilityRatingSources(publicRatings),...scopedRatings?.sources}} : {}),
+      ...(positiveInteger(meta.context_window_tokens) ? {context_window_tokens: positiveInteger(meta.context_window_tokens)} : {}),
+      ...(positiveInteger(meta.max_output_tokens) ? {max_output_tokens: positiveInteger(meta.max_output_tokens)} : {}),
+      ...(Array.isArray(meta.supported_endpoints) && meta.supported_endpoints.every(value =>
+        typeof value === "string" && ["responses", "chat_completions", "messages"].includes(value))
+        ? {supported_endpoints: [...meta.supported_endpoints] as string[]} : {}),
+      ...(typeof meta.structured_output_documented === "boolean" ? {structured_output_documented: meta.structured_output_documented} : {}),
+      ...(typeof meta.tool_calling_documented === "boolean" ? {tool_calling_documented: meta.tool_calling_documented} : {})
     };
     const existing = grouped.get(effective.provider_name);
     if (existing) existing.push(effective);
