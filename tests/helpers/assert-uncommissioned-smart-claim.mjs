@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 // Shared ordinary-project fixture: genuine owner authorization, the existing
 // direct Director/worker commands, and an untouched read-only research plan.
 // No model/provider transmission, game source or production records are used.
-export async function createUncommissionedResearchFixture(db){
+export async function createUncommissionedResearchFixture(db,{deadlineMinutes}={}){
  const one=async(sql,args=[])=> (await db.query(sql,args)).rows[0];
  await db.query('reset role');
  const actor=randomUUID(),chat=randomUUID(),owner=randomUUID(),project=randomUUID(),repo=randomUUID();
@@ -14,6 +14,11 @@ export async function createUncommissionedResearchFixture(db){
  await db.query('select standalone_bind_scope($1,$2,$3)',[owner,actor,chat]);
  await db.query('set role service_role');
  await db.query('select create_work_project($1,$2,$3,$4,$5,$6)',[project,'research-'+project,actor,chat,'Inspect the existing application and improve its accessible controls',repo]);
+ if(deadlineMinutes!==undefined){
+  await db.query('reset role');
+  await db.query('update work_projects set deadline=now()+make_interval(mins=>$2) where id=$1',[project,deadlineMinutes]);
+  await db.query('set role service_role');
+ }
  const p=(await one('select to_jsonb(p) p from work_projects p where id=$1',[project])).p;
  const hash=(await one("select encode(sha256(convert_to(objective||clarifications,'UTF8')),'hex') h from work_projects where id=$1",[project])).h;
  const terms={objective:p.objective,clarifications:p.clarifications,repositoryId:p.repository_id,repository:p.repository_full_name,deadline:p.deadline,limits:{codingJobs:p.max_cycles,missions:p.max_missions,modelTokens:p.token_allowance}};
@@ -114,4 +119,6 @@ export async function assertUncommissionedSmartClaim(db){
  await assertUnstartedResearchResume(db);
  const {assertBoundReadonlySmartContext}=await import('./assert-bound-readonly-smart-context.mjs');
  await assertBoundReadonlySmartContext(db);
+ const {assertManagementContextResume}=await import('./assert-management-context-resume.mjs');
+ await assertManagementContextResume(db);
 }

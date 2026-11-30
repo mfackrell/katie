@@ -2,6 +2,7 @@ import { getSupabaseAdminClient } from '@/lib/data/supabase/admin';
 import type { Message } from '@/lib/types/chat';
 import { projectForChat, projectRpc, type Project } from '@/lib/projects/store';
 import { projectId, projectMessage } from '@/lib/projects/contract';
+import { preflightManagementResume } from '@/lib/projects/management-context-preflight';
 import { fullBenchmarkProjectDecision } from '../../scripts/benchmark/full-project-gate.mjs';
 /** Explicit instruction to modify Katie's own connected source, never mere
  * architecture discussion, inspection, or a quoted example. */
@@ -86,7 +87,10 @@ export async function handleProjectChat(input: {
     if (p && (p.actor_id !== input.actorId || p.chat_id !== input.chatId)) throw Error('Saved project ownership changed');
     if (input.savedProjectId && p?.id !== input.savedProjectId) throw Error('Saved project changed; retry against the current project');
     const reply = (p: Project, body: string) => projectMessage(p.id, p.status, body);
-    const mutate = async (action: string, opts: Record<string, unknown> = {}) => projectRpc<Project>('control_work_project', { p_id: p!.id, p_actor: input.actorId, p_chat: input.chatId, p_action: action, ...opts });
+    const mutate = async (action: string, opts: Record<string, unknown> = {}) => {
+        const resumeHash = action === 'resume' ? await preflightManagementResume(p!) : null;
+        return projectRpc<Project>('control_work_project', { p_id: p!.id, p_actor: input.actorId, p_chat: input.chatId, p_action: action, ...opts, ...(resumeHash ? {p_hash: resumeHash} : {}) });
+    };
     if (p?.status==='failed' && projectControl(text)==='resume') {
         if(!tracked)throw Error('Durable tracking is required for project resumption');
         const resumed=await mutate('resume');return reply(resumed,resumed.detail??'Saved project resumption checked.');

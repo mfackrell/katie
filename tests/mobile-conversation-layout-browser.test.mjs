@@ -36,19 +36,22 @@ function fixture(approvals=false){return{
  messages:[
  {id:'message-user',role:'user',content:'Keep this conversation readable on my phone.',createdAt:'2026-11-20T10:00:00Z'},
  {id:'message-assistant',role:'assistant',content:'Saved fixture answer.\n\n'+Array.from({length:12},(_,i)=>`Paragraph ${i+1}: The message history should scroll while the composer stays reachable.`).join('\n\n')+'\n\n| Item | Very long value |\n| --- | --- |\n| Reference | '+'long-reference-'.repeat(20)+' |\n\n```text\n'+'wide-code-'.repeat(30)+'\n```',createdAt:'2026-11-20T10:01:00Z',provider:'openai',model:'fixture-model'},
- ],writes:[],unknown:[],external:[],errors:[],requests:[],
+ ],writes:[],unknown:[],external:[],errors:[],requests:[],startedAt:Date.now(),browserEvents:[],phase:'created',
 };}
 async function intercept(page,origin,f){
  page.on('pageerror',error=>f.errors.push(error.message));
+ const browserEvent=event=>f.browserEvents.push({event,atMs:Date.now()-f.startedAt,phase:f.phase});
+ page.on('domcontentloaded',()=>browserEvent('domcontentloaded'));page.on('load',()=>browserEvent('load'));
+ page.on('framenavigated',frame=>{if(frame===page.mainFrame())browserEvent('main-frame-navigated');});
  await page.route('**/*',async route=>{
   try{
    const request=route.request(),url=new URL(request.url()),method=request.method();
    if(url.origin!==origin){f.external.push(request.url());return route.abort('blockedbyclient');}
    if(!url.pathname.startsWith('/api/'))return route.continue();
    const body=request.postData()?request.postDataJSON():null;
-   f.requests.push({path:url.pathname,method});
+   const timing={path:url.pathname,method,requestedAtMs:Date.now()-f.startedAt,phase:f.phase};f.requests.push(timing);
    if(!['GET','HEAD'].includes(method))f.writes.push({path:url.pathname,method,body,requestId:request.headers()['x-request-id']});
-   const reply=(value,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
+   const reply=async(value,status=200)=>{timing.fulfillStartedAtMs=Date.now()-f.startedAt;await route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});timing.fulfilledAtMs=Date.now()-f.startedAt;};
    if(url.pathname==='/api/actors'&&method==='GET')return reply({actors:[{id:actorId,name:'Fixture Katie',purpose:'Mobile layout verification',actorKind:'standard',reviewMode:'adaptive'}]});
    if(url.pathname==='/api/chats'&&method==='GET')return reply({chats:[{id:chatId,actorId,title,createdAt:'2026-11-20T00:00:00Z',updatedAt:'2026-11-20T00:00:00Z'}]});
    if(url.pathname==='/api/admin/repos'&&method==='GET')return reply({repos:[{id:'fixture-repository',full_name:'fixture/a-long-repository-name-for-small-screens'}]});
@@ -120,10 +123,23 @@ async function settings(page){
  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});assert.equal(await trigger.evaluate(el=>document.activeElement===el),true);
 }
 function isolated(f){assert.deepEqual(f.external,[]);assert.deepEqual(f.unknown,[]);assert.deepEqual(f.errors,[]);}
+function isReloadRead(response,navigationRequest,path){
+ const navigationStart=navigationRequest?.timing().startTime??0;
+ return navigationStart>0&&new URL(response.url()).pathname===path&&response.request().method()==='GET'&&response.request().timing().startTime>=navigationStart;
+}
 
 test('mobile conversation: actual layout, explicit approvals and keyboard viewport proxies',{timeout:170000},async t=>{
- const root=resolve('.'),project=await mkdtemp(join(tmpdir(),'katie-mobile-next-')),evidenceDir=process.env.KATIE_MOBILE_SCREENSHOT_DIR;
- if(evidenceDir)await mkdir(evidenceDir,{recursive:true});
+ await t.test('reload approval reads reject previous-document responses and uninitialized navigation timing',()=>{
+  let navigationStart=0;
+  const navigation={timing:()=>({startTime:navigationStart})},response=startTime=>({url:()=>`http://fixture/api/projects`,request:()=>({method:()=>'GET',timing:()=>({startTime})})});
+  assert.equal(isReloadRead(response(100),navigation,'/api/projects'),false);
+  navigationStart=200;
+  assert.equal(isReloadRead(response(100),navigation,'/api/projects'),false);
+  assert.equal(isReloadRead(response(300),navigation,'/api/projects'),true);
+  assert.equal(isReloadRead(response(300),navigation,'/api/missions/pending'),false);
+ });
+ const root=resolve('.'),project=await mkdtemp(join(tmpdir(),'katie-mobile-next-')),evidenceDir=process.env.KATIE_MOBILE_SCREENSHOT_DIR||join(root,'test-artifacts/standalone-rail');
+ await mkdir(evidenceDir,{recursive:true});
  const socket=createServer();socket.listen(0,'127.0.0.1');await once(socket,'listening');const port=socket.address().port;await new Promise(done=>socket.close(done));
  const origin=`http://127.0.0.1:${port}`;let server,browser,output='';
  try{
@@ -138,16 +154,25 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
   server=spawn(process.execPath,[join(root,'node_modules/next/dist/bin/next'),'dev','--hostname','127.0.0.1','--port',String(port)],{cwd:project,env:{PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'development',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
   for(const stream of [server.stdout,server.stderr])stream.on('data',chunk=>{output=(output+chunk).slice(-14000);});
   const deadline=Date.now()+65000;while(!output.includes('Ready in')){if(server.exitCode!==null||Date.now()>deadline)throw Error('Disposable Next server failed: '+output);await new Promise(done=>setTimeout(done,100));}
-  browser=await chromium.launch({executablePath:process.env.KATIE_TEST_CHROMIUM||await bundledChromium.executablePath(),args:bundledChromium.args.filter(arg=>arg!=='--single-process'),headless:true});
+  // This 2D interface fixture uses software rendering. The packaged SwiftShader
+  // compositor blocks renderer execution during desktop reload on two-CPU CI;
+  // CPU rasterization alone still blocks. Keep real pixel/layout assertions and
+  // the existing deadlines; this does not change generated-app/WebGL verification.
+  browser=await chromium.launch({executablePath:process.env.KATIE_TEST_CHROMIUM||await bundledChromium.executablePath(),args:[...bundledChromium.args.filter(arg=>arg!=='--single-process'),'--disable-gpu'],headless:true});
   const captureFailure=async(page,f,label,error)=>{
    // Subtest failures do not reach the outer catch. Retain the real failed page
    // before its context is closed, using the existing CI screenshot artifact.
    const failureDir=join(root,'test-artifacts/standalone-rail'),name=`mobile-conversation-failed-${label}`;
-   const diagnostics={case:label,error:String(error),url:page.url(),requests:f.requests.slice(-80),pageErrors:f.errors.slice(-20),unknown:f.unknown.slice(-20),external:f.external.slice(-20),serverLog:output};
+   const diagnostics={case:label,error:String(error),url:page.url(),phase:f.phase,failedAtMs:Date.now()-f.startedAt,browserEvents:f.browserEvents.slice(-40),requests:f.requests.slice(-80),pageErrors:f.errors.slice(-20),unknown:f.unknown.slice(-20),external:f.external.slice(-20),serverLog:output};
    try{
-    diagnostics.page=await page.locator('body').evaluate(el=>({text:el.innerText.slice(-12000),readyState:document.readyState,width:innerWidth,height:innerHeight,forms:document.querySelectorAll('form[aria-label="Message composer"]').length,inert:[...document.querySelectorAll('[inert]')].map(node=>({tag:node.tagName,id:node.id,composer:!!node.querySelector('form[aria-label="Message composer"]')}))}),undefined,{timeout:1000});
+    diagnostics.page=await page.locator('body').evaluate(el=>{
+     const describe=node=>{if(!node)return null;const rect=node.getBoundingClientRect(),style=getComputedStyle(node);return{tag:node.tagName,attributes:Object.fromEntries([...node.attributes].map(attribute=>[attribute.name,attribute.value])),rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height},style:{display:style.display,visibility:style.visibility,opacity:style.opacity,contentVisibility:style.contentVisibility},hidden:node.hidden,inert:node.inert};};
+     const composer=document.querySelector('form[aria-label="Message composer"]'),textarea=composer?.querySelector('textarea'),ancestors=[];
+     for(let node=composer?.parentElement;node;node=node.parentElement)ancestors.push(describe(node));
+     return{text:el.innerText.slice(-12000),readyState:document.readyState,width:innerWidth,height:innerHeight,visibilityState:document.visibilityState,forms:document.querySelectorAll('form[aria-label="Message composer"]').length,composer:describe(composer),textarea:describe(textarea),composerValue:textarea?.value,composerSelection:textarea?{start:textarea.selectionStart,end:textarea.selectionEnd,focused:document.activeElement===textarea}:null,composerAncestors:ancestors,inert:[...document.querySelectorAll('[inert]')].map(node=>({tag:node.tagName,id:node.id,composer:!!node.querySelector('form[aria-label="Message composer"]')}))};
+    },undefined,{timeout:1000});diagnostics.pageCapturedAtMs=Date.now()-f.startedAt;
    }catch(captureError){diagnostics.pageCaptureError=String(captureError);}
-   try{await mkdir(failureDir,{recursive:true});await page.screenshot({path:join(failureDir,name+'.png'),timeout:10000});diagnostics.screenshot=name+'.png';}
+   try{await mkdir(failureDir,{recursive:true});await page.screenshot({path:join(failureDir,name+'.png'),timeout:10000});diagnostics.screenshot=name+'.png';diagnostics.screenshotCapturedAtMs=Date.now()-f.startedAt;}
    catch(captureError){diagnostics.screenshotCaptureError=String(captureError);}
    console.error('MOBILE_BROWSER_FAILURE '+JSON.stringify(diagnostics));
   };
@@ -155,10 +180,10 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
    const context=await browser.newContext({viewport,isMobile:viewport.width<1024,hasTouch:viewport.width<1024});
    await context.addInitScript(()=>{let override=null;if(window.visualViewport){Object.defineProperty(visualViewport,'height',{configurable:true,get:()=>override?.height??innerHeight});Object.defineProperty(visualViewport,'offsetTop',{configurable:true,get:()=>override?.offsetTop??0});window.__setFixtureVisualViewport=value=>{override=value;visualViewport.dispatchEvent(new Event('resize'));visualViewport.dispatchEvent(new Event('scroll'));};}});
    const page=await context.newPage();page.setDefaultTimeout(12000);await intercept(page,origin,f);
-   try{await page.goto(`${origin}/conversations/${chatId}`,{waitUntil:'domcontentloaded',timeout:65000});await page.getByRole('form',{name:'Message composer'}).locator('textarea').waitFor();await page.locator('#message-'+f.messages[0].id).waitFor();return{context,page};}
+   try{f.phase='initial navigation';await page.goto(`${origin}/conversations/${chatId}`,{waitUntil:'domcontentloaded',timeout:65000});f.phase='initial composer';await page.getByRole('form',{name:'Message composer'}).locator('textarea').waitFor();f.phase='initial messages';await page.locator('#message-'+f.messages[0].id).waitFor();f.phase='conversation actions';return{context,page};}
    catch(error){await captureFailure(page,f,`open-${viewport.width}`,error);await context.close();throw error;}
   };
-  const evidence=async(page,name)=>{if(evidenceDir)await page.screenshot({path:join(evidenceDir,`${name}.png`),fullPage:false});};
+  const evidence=async(page,name)=>{await page.screenshot({path:join(evidenceDir,`${name}.png`),fullPage:false});};
   const viewports=[{width:390,height:844},{width:430,height:932},{width:1440,height:1000}];
   for(const viewport of viewports)await t.test(`${viewport.width}px conversation, settings, draft and keyboard`,async()=>{
    const f=fixture(),{context,page}=await open(viewport,f);
@@ -176,7 +201,7 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
     }
     const textarea=page.getByRole('form',{name:'Message composer'}).locator('textarea'),draftText=`Saved mobile draft at ${viewport.width}px`;
     await textarea.fill(draftText);await page.waitForFunction(expected=>document.querySelector('textarea').value===expected,draftText);await page.waitForResponse(r=>new URL(r.url()).pathname==='/api/ui-state'&&r.request().method()==='PATCH');
-    assert.equal(f.state.value.draft,draftText);await page.reload({waitUntil:'domcontentloaded'});await textarea.waitFor();await page.waitForFunction(expected=>document.querySelector('textarea').value===expected,draftText);
+    assert.equal(f.state.value.draft,draftText);f.phase='draft reload';await page.reload({waitUntil:'domcontentloaded'});f.phase='draft reload composer';await textarea.waitFor();f.phase='restored draft';await page.waitForFunction(expected=>document.querySelector('textarea').value===expected,draftText);f.phase='restored draft actions';
     await page.getByRole('button',{name:'Send',exact:true}).click();await page.getByText('The synthetic mobile message was received.',{exact:true}).waitFor();assert.equal(f.writes.filter(w=>w.path==='/api/chat').length,1);assert.equal(f.writes.find(w=>w.path==='/api/chat').body.message,draftText);
     await geometry(page,{minimumMessages:viewport.height*.45,visibleHeight:viewport.height,label:'after-send'});
     if(viewport.width===390){const cdp=await context.newCDPSession(page);await cdp.send('Emulation.setSafeAreaInsetsOverride',{insets:{top:44,bottom:34,left:0,right:0}});await frames(page);const pads=await page.evaluate(()=>({top:parseFloat(getComputedStyle(document.querySelector('.conversation-header')).paddingTop),bottom:parseFloat(getComputedStyle(document.querySelector('.chat-composer')).paddingBottom)}));assert.ok(pads.top>=44&&pads.bottom>=34,JSON.stringify(pads));await geometry(page,{minimumMessages:200,visibleHeight:viewport.height,label:'safe-area'});await evidence(page,'safe-area-emulation-390');await cdp.send('Emulation.setSafeAreaInsetsOverride',{insets:{top:0,bottom:0,left:0,right:0}});await cdp.detach();}
@@ -184,7 +209,11 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
      await page.setViewportSize({width:viewport.width,height:400});await textarea.focus();await geometry(page,{minimumMessages:100,visibleHeight:400,label:'resized-keyboard'});await evidence(page,`reduced-viewport-keyboard-proxy-${viewport.width}`);await page.setViewportSize(viewport);
      await page.evaluate(()=>window.__setFixtureVisualViewport({height:400,offsetTop:24}));await geometry(page,{minimumMessages:100,visibleHeight:400,visibleTop:24,label:'visual-keyboard'});await evidence(page,`visual-viewport-keyboard-proxy-${viewport.width}`);await settings(page);
      if(viewport.width===390){
-      const emoji=page.getByRole('button',{name:'Insert emoji'});await emoji.click();const picker=page.getByRole('dialog',{name:'Emoji picker',exact:true});await picker.waitFor();const box=await picker.boundingBox();assert.ok(box.height>=200&&box.y>=24&&box.y+box.height<=424,JSON.stringify(box));await picker.getByPlaceholder('Search').fill('grinning face');await evidence(page,'emoji-visual-viewport-keyboard-proxy-390');await picker.getByRole('button',{name:'grinning face',exact:true}).click();await picker.waitFor({state:'hidden'});assert.equal(await textarea.inputValue(),'😀');assert.equal(f.writes.filter(w=>w.path==='/api/chat').length,1);
+      const emoji=page.getByRole('button',{name:'Insert emoji'});await emoji.click();const picker=page.getByRole('dialog',{name:'Emoji picker',exact:true});await picker.waitFor();const box=await picker.boundingBox();assert.ok(box.height>=200&&box.y>=24&&box.y+box.height<=424,JSON.stringify(box));await picker.getByPlaceholder('Search').fill('grinning face');await evidence(page,'emoji-visual-viewport-keyboard-proxy-390');await picker.getByRole('button',{name:'grinning face',exact:true}).click();await picker.waitFor({state:'hidden'});
+      // Closing the picker and applying the isolated composer's external reset
+      // are separate React commits. Verify the exact committed value.
+      f.phase='emoji composer update';await page.waitForFunction(expected=>document.querySelector('form[aria-label="Message composer"] textarea')?.value===expected,'😀');
+      assert.equal(await textarea.inputValue(),'😀');assert.equal(f.writes.filter(w=>w.path==='/api/chat').length,1);
       await emoji.click();await picker.waitFor();await page.keyboard.press('Escape');await picker.waitFor({state:'hidden'});await emoji.click();await picker.waitFor();await page.evaluate(()=>window.dispatchEvent(new Event('katie:open-navigation')));await page.getByRole('dialog',{name:'Navigation'}).waitFor();await picker.waitFor({state:'hidden'});await page.keyboard.press('Escape');
      }
      await textarea.fill(Array.from({length:12},(_,i)=>`Draft line ${i}`).join('\n'));await geometry(page,{minimumMessages:40,visibleHeight:400,visibleTop:24,label:'multiline-keyboard'});await page.evaluate(()=>window.__setFixtureVisualViewport(null));
@@ -204,7 +233,24 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
     await projectCard.getByRole('button',{name:'Approve & Start',exact:true}).click();await projectCard.waitFor({state:'hidden'});assert.deepEqual(f.writes.map(w=>({path:w.path,body:w.body})),[{path:'/api/projects',body:{actorId,chatId,approvalHash:projectProposal.hash}}]);
     await missionCard.getByRole('button',{name:'Approve coding for draft PR',exact:true}).click();await missionCard.getByRole('status').waitFor();assert.match(await missionCard.getByRole('status').innerText(),/draft PR only/);assert.equal(f.writes.filter(w=>w.path==='/api/missions').length,1);assert.equal(f.writes.filter(w=>w.path==='/api/chat').length,0);
     await spendingCard.getByRole('button',{name:'Approve selected model once',exact:true}).click();await page.getByText('The exact approved saved attempt completed.',{exact:true}).waitFor();assert.deepEqual(f.writes.map(w=>w.path),['/api/projects','/api/missions','/api/standalone-accounting/attempts','/api/chat']);assert.equal(f.writes[2].body.preparedHash,spendingProposal.preparedHash);assert.equal(f.writes[2].body.reservedMicrousd,spendingProposal.reservedMicrousd);assert.equal(f.writes[3].requestId,spendingProposal.requestId);
-    await page.reload({waitUntil:'domcontentloaded'});await page.getByRole('form',{name:'Message composer'}).waitFor();for(const name of ['Approve & Start','Approve coding for draft PR','Approve selected model once'])assert.equal(await page.getByRole('button',{name,exact:true}).count(),0);assert.equal(f.writes.length,4,'Reload never repeats a decision');
+    // A composer can appear before saved history and approvals finish loading.
+    // Observe responses to requests issued after this document's navigation,
+    // excluding any last refresh from the previous document.
+    let reloadNavigation;
+    // Playwright fills Request timing when its response arrives, not at request.
+    const recordReload=request=>{if(request.isNavigationRequest()&&request.frame()===page.mainFrame())reloadNavigation=request;};
+    page.on('request',recordReload);
+    const restoredReads=Promise.all(['/api/projects','/api/missions/pending','/api/standalone-accounting/usage'].map(path=>page.waitForResponse(response=>isReloadRead(response,reloadNavigation,path))));
+    void restoredReads.catch(()=>{}); // Preserve the original reload failure if it precedes a response timeout.
+    try{
+     f.phase='approvals reload';await page.reload({waitUntil:'domcontentloaded'});f.phase='approvals reload composer';await page.getByRole('form',{name:'Message composer'}).waitFor();
+     f.phase='restored approval history';await page.getByText('The exact approved saved attempt completed.',{exact:true}).waitFor();
+     const [project,missions,spending]=await Promise.all((await restoredReads).map(response=>response.json()));
+     assert.equal(project.approval,null);assert.deepEqual(missions.approvals,[]);assert.deepEqual(spending.pending,[]);
+     f.phase='restored approvals';await page.locator('summary').filter({hasText:'Review approvals'}).waitFor({state:'hidden'});
+     for(const name of ['Approve & Start','Approve coding for draft PR','Approve selected model once'])assert.equal(await page.getByRole('button',{name,exact:true}).count(),0);
+     assert.equal(f.writes.length,4,'Reload never repeats a decision');
+    }finally{page.off('request',recordReload);}
     await geometry(page,{minimumMessages:300,visibleHeight:viewport.height,label:'approved-reloaded'});isolated(f);
    }catch(error){await captureFailure(page,f,`approvals-${viewport.width}`,error);throw error;}finally{await context.close();}
   });
@@ -235,7 +281,7 @@ test('mobile conversation: actual layout, explicit approvals and keyboard viewpo
   });
  }catch(error){throw new Error(`${error.message}\nDisposable Next log: ${output}`,{cause:error});}
  finally{
-  if(evidenceDir)await writeFile(join(evidenceDir,'measurements.json'),JSON.stringify({keyboardQualification:'Headless Chromium viewport proxies and safe-area emulation only; no physical mobile keyboard qualification.',measurements},null,2));
+  await writeFile(join(evidenceDir,'measurements.json'),JSON.stringify({keyboardQualification:'Headless Chromium viewport proxies and safe-area emulation only; no physical mobile keyboard qualification.',measurements},null,2));
   await browser?.close();if(server&&server.exitCode===null){server.kill('SIGTERM');await Promise.race([once(server,'exit'),new Promise(done=>setTimeout(done,4000))]);if(server.exitCode===null)server.kill('SIGKILL');}await rm(project,{recursive:true,force:true});
  }
 });

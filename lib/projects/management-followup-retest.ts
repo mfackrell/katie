@@ -48,7 +48,7 @@ export async function followupManagementRetestOffer(projectId:string):Promise<Fo
     ||!offer.stateHash||!/^[a-f0-9]{64}$/.test(offer.stateHash)
     ||!offer.failureDigest||!/^[a-f0-9]{64}$/.test(offer.failureDigest))
     throw Error('Followup management source or evidence changed');
-  const current=await preflightManagementContext(projectId,offer.principalId);
+  const current=await preflightManagementContext(projectId,offer.principalId,false,false,48000);
   if(current.inputLimit!==48000||current.organizationNodes!==13
     ||current.principalId!==offer.principalId||current.chars>48000)
     throw Error('Current management context cannot fit without losing required evidence');

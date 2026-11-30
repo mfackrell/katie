@@ -121,7 +121,7 @@ function restorePacked(c){
  }
  if(result.reporting.immediateSuperior?.objective?.$ref)
   result.reporting.immediateSuperior.objective=pointer(result.reporting.immediateSuperior.objective.$ref);
- delete result.exceptionFields;delete result.exceptionNodeIds;delete result.contextReferencePolicy;
+ delete result.exceptionFields;delete result.exceptionNodeIds;delete result.contextReferencePolicy;delete result.contextReferencePaths;
  return result;
 }
 test('Mission85 recurring context overflow: lossless exception identity table preserves every open case',()=>{

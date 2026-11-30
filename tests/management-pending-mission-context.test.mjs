@@ -25,18 +25,156 @@ function fixture(phase='research'){
    return Promise.resolve({data:single?data[0]??null:data,error:null}).then(ok);
   }};return q;}};
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{rpcCalls.push({name,args});return name==='project_provider_mode'?false:true;}}});
- const claim={mission:{id:randomUUID(),project_id:projectId,project_kind:'management',calls:0},job:{id:randomUUID(),agent_id:principal.agent_id,lease:randomUUID(),payload:{organizationNodeId:principal.id}}};
+ const claim={mission:{id:randomUUID(),project_id:projectId,project_kind:'management',project_evidence:{organizationNodeId:principal.id},objective:'Manage this project.',calls:0},job:{id:randomUUID(),agent_id:principal.agent_id,role:'work',status:'running',instruction:'Manage the current project.',dependencies:[],lease:randomUUID(),payload:{organizationNodeId:principal.id}}};
+ claim.job.mission_id=claim.mission.id;project.active_mission_id=claim.mission.id;
+ rows.agent_missions.push(claim.mission);rows.mission_assignments.push(claim.job);
+ rows.project_organization_assignments.push({assignment_id:claim.job.id,node_id:principal.id,created_at:'2026-11-30T01:00:00Z'});
  const preflight=()=>load('@/lib/projects/management-context-preflight').preflightManagementContext(projectId,principal.id);
  const run=()=>load('@/lib/projects/organization').executeManagementClaim(claim,async(_c,instruction,input)=>{modelCalls++;seenInput=input;seenInstruction=instruction;return {text:'[{"action":"ready"}]'};});
- return {projectId,principal,developer,reviewer,project,mission,assignment,binding,rows,queries,rpcCalls,load,run,preflight,get modelCalls(){return modelCalls;},get input(){return seenInput;},get instruction(){return seenInstruction;}};
+ return {projectId,principal,developer,reviewer,project,mission,assignment,binding,rows,queries,rpcCalls,load,run,preflight,claim,get modelCalls(){return modelCalls;},get input(){return seenInput;},get instruction(){return seenInstruction;}};
 }
+
+function retryFixture(oldDetail='An earlier management operation failed; its evidence remains required.'){
+ const f=fixture(),missionId=randomUUID();
+ f.rows.mission_assignments=f.rows.mission_assignments.filter(j=>j.id!==f.claim.job.id);
+ f.rows.project_organization_assignments=f.rows.project_organization_assignments.filter(b=>b.assignment_id!==f.claim.job.id);
+ const current={id:randomUUID(),mission_id:missionId,agent_id:f.principal.agent_id,role:'work',status:'failed',instruction:'Manage the current project.',payload:{organizationNodeId:f.principal.id},dependencies:[],detail:'Required management decision evidence exceeds bounded context; do not omit current contracts, unresolved exceptions, or necessary assignment results.',result:{failure:'preserved preparation diagnostic'}};
+ const previous={...current,id:randomUUID(),mission_id:randomUUID(),detail:oldDetail,result:{failure:'preceding failure remains unresolved'}};
+ f.rows.mission_assignments.push(previous,current);
+ f.rows.project_organization_assignments.push(
+  {assignment_id:previous.id,node_id:f.principal.id,created_at:'2026-11-29T18:00:00Z'},
+  {assignment_id:current.id,node_id:f.principal.id,created_at:'2026-11-30T01:54:00Z'},
+ );
+ f.project.active_mission_id=missionId;f.claim.mission.id=missionId;f.claim.job.id=current.id;
+ return {...f,current,previous,f,projected:()=>f.load('@/lib/projects/management-context-preflight').preflightManagementContext(f.projectId,f.principal.id,false,false,undefined,current.id)};
+}
+
+test('retry preflight selects the next claimed context including the preceding failed manager without changing durable evidence',async()=>{
+ const {f,current,previous,projected}=retryFixture(),before=JSON.stringify(f.rows);
+ const report=await projected();assert.equal(report.inputLimit,96000);assert.equal(JSON.stringify(f.rows),before);assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
+ assert.ok(f.queries.some(q=>q.table==='mission_assignments'&&q.columns.includes('result')&&q.filters.some(filter=>filter.op==='in'&&filter.value.includes(previous.id))),'previous failure is fetched after status projection');
+ current.status='running';await f.run();
+ assert.equal(report.sha256,createHash('sha256').update(f.input).digest('hex'),'preflight matches the actual native management assembler after claim');
+ assert.ok(f.input.includes('preserved preparation diagnostic'));assert.ok(f.input.includes('preceding failure remains unresolved'));
+});
+
+function pausedClockFixture(){
+ const retry=retryFixture();
+ retry.f.project.status='paused';retry.f.claim.mission.project_evidence.previousMissionId=retry.f.mission.id;
+ retry.f.mission.deadline='2026-11-30T03:52:01.156213+00:00';
+ return retry;
+}
+
+test('paused research recovery bounds the complete future context without fabricating an exact clock hash',async()=>{
+ const {f,current,previous,projected}=pausedClockFixture(),before=JSON.stringify(f.rows);
+ const module=f.load('@/lib/projects/management-context'),build=module.buildManagementDecisionContext;
+ let captured,raw;module.buildManagementDecisionContext=(input,limit)=>{captured=input;raw=build(input,limit);return raw;};
+ const report=await projected(),sizingInput=captured,sizing=JSON.parse(raw);
+ assert.equal(report.inputLimit,96000);assert.equal(report.sha256,null);assert.equal(report.capacityBound.kind,'paused-research-clock');
+ assert.equal(report.capacityBound.checkpointMissionId,f.mission.id);assert.equal(report.capacityBound.rawChars,raw.length);
+ assert.equal(report.chars,raw.length+40-JSON.stringify(f.mission.deadline).length);
+ assert.equal(sizing.pendingWorkerMissions[0].status,'running');assert.equal(sizing.pendingWorkerMissions[0].deadline,f.mission.deadline);
+ assert.deepEqual(sizing.pendingWorkerMissions[0].projectEvidence,f.mission.project_evidence);
+ assert.equal(sizing.evidence.find(e=>e.id===current.id).status,'running');assert.ok(sizing.evidence.some(e=>e.id===previous.id));
+ assert.equal(sizing.evidence.find(e=>e.id===f.assignment.id).status,'queued','No worker assignment is revived or consumed');
+ assert.equal(sizing.principal.objective,f.principal.objective);assert.equal(sizing.project.deadline,f.project.deadline);
+ assert.equal(JSON.stringify(f.rows),before);assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
+ f.mission.status='running';const beforeSweep=await projected();assert.equal(beforeSweep.chars,report.chars);assert.equal(beforeSweep.sha256,null);f.mission.status='blocked';
+ // Compare complete serialized projections, independently of timestamp-sensitive
+ // exact-value deduplication, across finite PostgreSQL timestamp text shapes.
+ for(const deadline of ['2026-11-30T05:47:12+00:00','2026-11-30T05:47:12.123456+00:00','294276-12-31T23:59:59.999999+00:00']){
+  const actualInput={...sizingInput,pendingMissions:sizingInput.pendingMissions.map(m=>m.id===f.mission.id?{...m,deadline}:m)};
+  const actualRaw=build(actualInput,Number.MAX_SAFE_INTEGER);assert.ok(actualRaw.length<=report.chars);
+  const restored=JSON.parse(actualRaw);restored.pendingWorkerMissions[0].deadline=f.mission.deadline;assert.deepEqual(restored,sizing);
+  assert.ok(build(actualInput,report.inputLimit).length<=report.chars);
+ }
+ current.status='running';f.mission.status='running';f.mission.deadline='2026-11-30T05:47:12.123456+00:00';
+ await f.run();assert.ok(f.input.length<=report.chars,'Actual management runtime fits the independently bounded envelope');
+});
+
+test('paused initial manager retry without a predecessor preserves exact runtime context',async()=>{
+ for(const previous of [undefined,null]){
+  const {f,current,projected}=retryFixture();f.project.status='paused';f.claim.mission.project_evidence.previousMissionId=previous;
+  const report=await projected();assert.equal(report.capacityBound,undefined);assert.match(report.sha256,/^[a-f0-9]{64}$/);
+  current.status='running';await f.run();assert.equal(report.sha256,createHash('sha256').update(f.input).digest('hex'));
+ }
+});
+
+test('paused recovery preserves exact context semantics for an already completed predecessor',async()=>{
+ const {f,current,projected}=pausedClockFixture();f.mission.status='completed';f.mission.deadline=f.project.deadline;f.assignment.status='completed';
+ const report=await projected();assert.equal(report.capacityBound,undefined);assert.match(report.sha256,/^[a-f0-9]{64}$/);
+ current.status='running';await f.run();assert.equal(report.sha256,createHash('sha256').update(f.input).digest('hex'));
+ assert.equal(JSON.parse(f.input).pendingWorkerMissions.length,0);
+});
+
+test('paused clock capacity rejects raw evidence overflow even when the saved repeated values compact',async()=>{
+ const {f,current,projected}=pausedClockFixture();
+ const repeated='Complete preserved repeated evidence '+ 'x'.repeat(49000);
+ f.mission.project_evidence.duplicateA=repeated;f.mission.project_evidence.duplicateB=repeated;
+ const ordinary=await f.preflight();assert.ok(ordinary.chars<96000,'Existing exact compaction still fits saved state');
+ await assert.rejects(projected(),/exceeds bounded context/);assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
+ assert.equal(current.status,'failed');assert.equal(f.mission.status,'blocked');
+});
+
+test('paused clock capacity reserves timestamp growth even when the saved raw projection exactly fills the ceiling',async()=>{
+ const {f,projected}=pausedClockFixture();f.mission.project_evidence.capacityPadding='x';
+ const measured=await projected();
+ f.mission.project_evidence.capacityPadding='x'.repeat(1+measured.inputLimit-measured.capacityBound.rawChars);
+ const ordinary=await f.preflight();assert.ok(ordinary.chars<=96000);
+ await assert.rejects(projected(),/exceeds bounded context/);assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
+});
+
+test('paused research capacity projection refuses missing or altered checkpoint bindings before mutation',async()=>{
+ for(const change of [
+  f=>{f.claim.mission.project_evidence.previousMissionId='';},
+  f=>{f.claim.mission.project_evidence.previousMissionId=randomUUID();},
+  f=>{f.mission.deadline='not a saved timestamp';},
+  f=>{f.mission.project_id=randomUUID();},
+  f=>{f.mission.project_kind='specification';},
+ ]){
+  const {f,projected}=pausedClockFixture();change(f);
+  await assert.rejects(projected(),/checkpoint|pending mission/);assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
+ }
+});
+
+test('retry preflight refuses when the current failed state fits but the next claimed evidence exceeds the same bound',async()=>{
+ const {f,projected}=retryFixture('Required historical diagnostic: '+'x'.repeat(97000));
+ const failedState=await f.preflight();assert.ok(failedState.chars<96000);
+ await assert.rejects(projected(),/exceeds bounded context/);assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
+});
+
+test('retry preflight binds the saved failed job to its exact current project and management principal',async()=>{
+ for(const change of [
+  ({current})=>{current.status='completed';},
+  ({current})=>{current.role='plan';},
+  ({current})=>{current.agent_id=randomUUID();},
+  ({current})=>{current.payload.organizationNodeId=randomUUID();},
+  ({f})=>{f.project.active_mission_id=randomUUID();},
+  ({f})=>{f.claim.mission.project_evidence.organizationNodeId=randomUUID();},
+  ({f,current})=>{f.rows.project_organization_assignments.find(b=>b.assignment_id===current.id).node_id=f.developer.id;},
+ ]){
+  const fixture=retryFixture();change(fixture);await assert.rejects(fixture.projected(),/retry (binding|assignment) changed|retry mission principal changed/);
+  assert.equal(fixture.f.modelCalls,0);assert.equal(fixture.f.rpcCalls.length,0);
+ }
+});
+
+test('management preflight derives scoped runtime capacity while unrelated diagnostics and workers retain 48k',async()=>{
+ const f=fixture(),budget=f.load('@/lib/missions/request-budget');
+ assert.equal((await f.preflight()).inputLimit,budget.missionInputLimit(f.claim));
+ assert.equal((await f.preflight()).inputLimit,96000);
+ f.claim.mission.project_evidence={};assert.equal((await f.preflight()).inputLimit,48000);
+ f.project.active_mission_id=null;assert.equal((await f.preflight()).inputLimit,48000);
+ const diagnostic=await f.load('@/lib/projects/management-context-preflight').preflightManagementContext(f.projectId,f.principal.id,false,false,120000);
+ assert.equal(diagnostic.inputLimit,120000,'explicit read-only diagnostic ceilings remain available');
+ assert.equal(budget.missionInputLimit({mission:f.mission,job:f.assignment}),48000);
+});
 
 for(const phase of ['research','specification','assessment'])test(`${phase}: preflight and runtime use the same complete bound mission context before coding scope exists`,async()=>{
  const f=fixture(phase),before=JSON.stringify(f.rows);
  const preflight=await f.preflight();assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
  await f.run();
  assert.equal(preflight.sha256,createHash('sha256').update(f.input).digest('hex'));
- assert.equal(preflight.chars,f.input.length);assert.equal(preflight.inputLimit,48000);
+ assert.equal(preflight.chars,f.input.length);assert.equal(preflight.inputLimit,96000);
  const ctx=JSON.parse(f.input),pending=ctx.pendingWorkerMissions;
  assert.equal(pending.length,1);assert.equal(pending[0].id,f.mission.id);assert.equal(pending[0].phase,phase);
  assert.equal(pending[0].objective,f.mission.objective);assert.deepEqual(pending[0].projectEvidence,f.mission.project_evidence);
@@ -55,7 +193,7 @@ for(const phase of ['research','specification','assessment'])test(`${phase}: pre
  assert.match(f.instruction,/assignment instruction alone is not its objective/);
  assert.match(f.instruction,/smart.parentObjective EXACTLY/);
  assert.match(f.instruction,/Resolve only your assigned open exceptions with actual completed subordinate assignment evidence/);
- const reads=f.queries.filter(q=>q.table==='agent_missions');assert.equal(reads.length,2);
+ const reads=f.queries.filter(q=>q.table==='agent_missions'&&q.filters.some(f=>f.op==='in'));assert.equal(reads.length,2);
  for(const q of reads){assert.deepEqual(JSON.parse(JSON.stringify(q.filters)),[{op:'eq',key:'project_id',value:f.projectId},{op:'in',key:'id',value:[f.mission.id]}]);}
  assert.equal(JSON.stringify(f.rows),before,'Context projection must not mutate saved authority or evidence');
  assert.equal(f.modelCalls,1);assert.equal(f.rpcCalls.filter(c=>c.name==='project_org_decide').length,1);
@@ -76,7 +214,7 @@ test('multiple pending assignments share their complete mission evidence once, w
 });
 
 for(const [name,change,error] of [
- ['missing mission',f=>f.rows.agent_missions=[],/pending mission project binding/],
+ ['missing mission',f=>f.rows.agent_missions=f.rows.agent_missions.filter(m=>m.id!==f.mission.id),/pending mission project binding/],
  ['wrong project',f=>f.mission.project_id=randomUUID(),/pending mission project binding/],
  ['wrong phase',f=>f.mission.project_kind='development',/pending mission phase binding/],
  ['wrong assigned worker',f=>f.assignment.agent_id=f.reviewer.agent_id,/pending assignment worker mismatch/],
@@ -91,18 +229,18 @@ for(const [name,change,error] of [
 
 test('large complete source and predecessor history are preserved; overflow refuses rather than truncates',async()=>{
  const f=fixture();f.mission.project_evidence.existingSoftware.source.files[0].content='Source retained in full: '+'x'.repeat(23000);
- const report=await f.preflight();assert.ok(report.chars>23000&&report.chars<48000);await f.run();
+ const report=await f.preflight();assert.ok(report.chars>23000&&report.chars<96000);await f.run();
  assert.deepEqual(JSON.parse(f.input).pendingWorkerMissions[0].projectEvidence,f.mission.project_evidence);
- const before=f.modelCalls;f.mission.project_evidence.existingSoftware.history.push({commit:'required-large-predecessor',source:'y'.repeat(48000)});
+ const before=f.modelCalls;f.mission.project_evidence.existingSoftware.history.push({commit:'required-large-predecessor',source:'y'.repeat(96000)});
  await assert.rejects(f.preflight(),/exceeds bounded context/);await assert.rejects(f.run(),/exceeds bounded context/);
  assert.equal(f.modelCalls,before);
 });
 
 test('development work keeps its existing package context and input limits',async()=>{
- const f=fixture('development');f.rows.agent_missions=[];
+ const f=fixture('development');f.rows.agent_missions=f.rows.agent_missions.filter(m=>m.id===f.claim.mission.id);
  await f.preflight();await f.run();
  assert.deepEqual(JSON.parse(f.input).pendingWorkerMissions,[]);
- assert.equal(f.queries.filter(q=>q.table==='agent_missions').length,0);
+ assert.equal(f.queries.filter(q=>q.table==='agent_missions'&&q.filters.some(f=>f.op==='in')).length,0);
  const budget=f.load('@/lib/missions/request-budget');assert.equal(budget.DEFAULT_MISSION_INPUT_LIMIT,48000);
  assert.equal(budget.missionInputLimit({mission:{},job:{role:'plan'}}),48000);
  assert.equal(f.mission.team[0].config.maxInputChars,16000);
@@ -122,4 +260,19 @@ for(const [role,payload,permitted] of [
  if(permitted){assert.deepEqual(pending.smartContextPolicy.targetAssignmentIds,[f.assignment.id]);assert.equal(pending.smartContextPolicy.boundReadOnlyLimitChars,48000);}
  else assert.equal(JSON.stringify(pending).includes('48000'),false);
  assert.equal(f.mission.team[0].config.maxInputChars,16000);
+});
+
+test('continuation-bound manager preflight uses the same signed ceiling as runtime and preserves package fallback',async()=>{
+ const f=fixture(),budget=f.load('@/lib/missions/request-budget');
+ assert.equal((await f.preflight()).inputLimit,96000);assert.equal(budget.missionInputLimit(f.claim),96000);
+ f.claim.mission.project_evidence.providerContinuationWindow=randomUUID();
+ const continued=await f.preflight();assert.equal(continued.inputLimit,48000);assert.equal(budget.missionInputLimit(f.claim),48000);
+ await f.run();assert.equal(continued.sha256,createHash('sha256').update(f.input).digest('hex'));
+ f.mission.project_evidence.existingSoftware.source.files[0].content='Required unique source '+'q'.repeat(55000);
+ const calls=f.modelCalls;
+ await assert.rejects(f.preflight(),/exceeds bounded context/);await assert.rejects(f.run(),/exceeds bounded context/);
+ assert.equal(f.modelCalls,calls,'Signed 48k overflow must fail before inference');
+ f.claim.mission.project_evidence.packageExecutionAuthorizationId=randomUUID();
+ const packageView=await f.preflight();assert.equal(packageView.inputLimit,96000);assert.ok(packageView.chars>48000&&packageView.chars<=96000);
+ assert.equal(budget.missionInputLimit(f.claim),96000,'Existing signed package envelope remains applicable');
 });

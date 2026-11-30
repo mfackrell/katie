@@ -103,14 +103,6 @@ jobs:
           path: test-artifacts/documents/
           if-no-files-found: error
 
-      - name: Upload standalone status rail Chromium screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: standalone-status-rail-screenshots
-          path: test-artifacts/standalone-rail/*.png
-          if-no-files-found: ignore
-
       - name: Workspace navigation and continuity in Chromium
         env:
           KATIE_UI_START_SERVER: "1"
@@ -124,6 +116,16 @@ jobs:
 
       - name: Presentation renderer browser acceptance
         run: node scripts/presentation-browser-acceptance.mjs
+
+      - name: Upload browser acceptance screenshots and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-status-rail-screenshots
+          path: |
+            test-artifacts/standalone-rail/*.png
+            test-artifacts/presentation/
+          if-no-files-found: ignore
 
   review-completion:
     runs-on: ubuntu-24.04
