@@ -14,7 +14,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { rpc } from './store';
 import {finishMissionCall} from './provider-receipt';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
-import { calculate,planSchema,missionDeliverableSchema,missionRevisionPatchSchema,parseJSON,type Claim } from './types';
+import { calculate,planSchema,missionDeliverableSchema,missionRevisionPatchSchema,parseJSON,RESEARCH_TOOL_TOKEN_RESERVE,type Claim } from './types';
 import {MissionAdmissionError,explainAdmissionDenial,missionExecutionDeadline,missionAttemptTimeout,fitsMissionEnvelope,missionInputLimit,missionOutputLimit,assertSpecificationStageCapacity,specificationRoutingOutputFloor,specificationRetryOutputLimit} from './request-budget';
 
 const calculator={type:'function',name:'calculate',description:'Execute a deterministic arithmetic calculation. Numbers must come from supplied evidence or explicitly labeled assumptions.',strict:true,parameters:{type:'object',properties:{operation:{type:'string',enum:['add','subtract','multiply','divide','power']},values:{type:'array',items:{type:'number'},minItems:2,maxItems:12}},required:['operation','values'],additionalProperties:false}};
@@ -173,7 +173,7 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
   `CURRENT EXECUTION STAGE: ${claim.job.role}. Available tools for THIS call: ${effectiveTools}. Complete input size: ${instruction.length+input.length} characters; select a model with sufficient context capacity. `+
   (['compose','revise'].includes(claim.job.role)?'Synthesize the saved worker evidence; research has already been delegated. Do not classify this as a new web search. ':'')+
   (claim.job.role==='review'?'Independently verify the saved work and original objective. ':'')+claim.job.instruction,
-  management:claim.mission.project_kind==='management',requestId:claim.job.id,accounting:metered?{
+  management:claim.mission.project_kind==='management',projectPricing:Boolean(claim.mission.project_id)&&!metered&&!continuation,requestId:claim.job.id,accounting:metered?{
    reserve:async(model,tokens)=>{if(Date.now()>=executionDeadline-5000)throw Error('Mission execution time window exhausted before routing dispatch');await assertSpecificationStageCapacity(claim,tokens,specificationRoutingOutputFloor(claim,input));return fullBenchmarkAccounting(claim,ordinary).reserve(model,tokens,true);},
    finish:async(id,tokens,receipt)=>{
     if(receipt){if(!receipt.id||!receipt.usage)throw Error('Full routing provider receipt missing');await rpc('benchmark_reconcile_provider_usage',{p_call:id,p_provider_request:receipt.id,p_usage:receipt.usage,p_linked:true});}
@@ -273,7 +273,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   const inputTokens=counted&&Number.isSafeInteger(counted.input_tokens)&&counted.input_tokens>=0?counted.input_tokens+256:Buffer.byteLength(JSON.stringify(request),'utf8');
   if(!providerControlled)outputTokens=await specificationRetryOutputLimit(claim,inputTokens,outputTokens);
   request.max_output_tokens=outputTokens;
-  const reserve=inputTokens+outputTokens+(tools==='research'?32000:0);
+  const reserve=inputTokens+outputTokens+(tools==='research'?RESEARCH_TOOL_TOKEN_RESERVE:0);
   const inferenceTimeout=tools==='calculate'?Math.min(90_000,calculationDeadline-Date.now()-5000):missionAttemptTimeout(executionDeadline,outputTokens);
   if(inferenceTimeout<1000)throw Error('Mission execution time window exhausted before dispatch; saved work remains intact');
   if(!providerControlled){

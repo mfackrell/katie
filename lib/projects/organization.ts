@@ -5,6 +5,7 @@ import type {Claim} from '@/lib/missions/types';
 import type {ModelResult} from '@/lib/missions/model';
 import type {OrchestrationChoice} from '@/lib/orchestration/routing';
 import {missionInputLimit} from '@/lib/missions/request-budget';
+import {RESEARCH_TOOL_TOKEN_RESERVE,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/missions/types';
 import {canonical} from './contract';
 import {smartContractFields,smartSqlRejection,commissioningSmartCapacity,commissioningSmartCapacityInstruction,smartPackageCapacityFields,type SmartCapacityDiagnostic} from './smart-diagnostics';
 import {managementScope,selectManagementEvidenceIds,buildManagementDecisionContext,pendingWorkerMissionIds,type ManagementNode,type ManagementRow,type AssignmentBinding,type AssignmentStatus} from './management-context';
@@ -59,6 +60,7 @@ export async function executiveChoices(choices:OrchestrationChoice[]):Promise<Or
  return result;
 }
 export const MANAGEMENT_INSTRUCTION=`You are a management-only agent in a persistent software organization. Return ONLY a JSON array of management commands. Never write code, perform research, run tests, or substitute your own technical output for execution workers. Managers manage; workers execute.
+Native research reserves ${RESEARCH_TOOL_TOKEN_RESERVE} search tokens and ${DEFAULT_WORK_OUTPUT_TOKENS} output tokens, PLUS actual input and routing. Research SMART estimates and token limits must cover that complete workload within existing delegated authority. Do not commission a contract below that execution floor; use analysis only when supplied evidence actually suffices, never to relabel required live research.
 Use saved rejection field paths to correct the next contract against the supplied schema and exact parent objective; never repeat an unchanged rejected proposal. An owned open exception requires a substantive corrective decision, authenticated resolution or escalation. A ready-only response cannot dispose of it.
 Interpret the original owner objective. Define goals, architecture responsibilities and measurable acceptance. For a bounded objective covered by one approved milestone and its full final contract, the Project Director may directly appoint one developer with analysis/development authority and one distinct analysis-capable reviewer without development authority. The developer also composes; those two workers perform research, specification and assessment under separate SMART contracts. Functional Directors (kind manager) are optional when separate functional responsibilities justify them. Functional Directors commission subordinate directors, managers or workers. Managers organize workstreams and commission managers, supervisors or workers. Supervisors commission only individual workers. All leadership levels remain management-only; workers cannot delegate. Appoint only needed organizations; there is no predetermined count or depth. Establish purpose and direction before commissioning work. Independent QA must remain separate from development. Use the supplied existing execution team where appropriate through reuseAgentId. Reuse does not change worker permissions.
 Before assigning any worker, decompose the objective until it is suitable for one agent. SMART admission requires one objective, one deliverable, explicit inventory (coding requires exact files, never directories or wildcards), measurable acceptance with verification evidence, the exact parentObjective, current capabilities, deadline, token cap and bounded assignment attempts. Sizing is an uncertain management estimate, not proof that the worker will succeed. Record workload/context inventory, estimation rationale and uncertainty. Oversized work must be decomposed; never inflate estimates or invent evidence. Auto-generated planning/revision assignments without a separately authorized contract fail closed.
@@ -78,7 +80,7 @@ repair_package: {action:"repair_package",packageId}. Commission a bounded correc
 dependency: {action:"dependency",nodeId:directChildUUID,dependsOn:directChildUUID}.
 exception: {action:"exception",reason:"routine"|"authority"|"scope"|"resources"|"dependency"|"security"|"objective",detail}. Routine problems stay in your organization. Escalate only insufficient authority, material changes, cross-organization dependencies, policy boundaries or inability to achieve objectives.
 resolve: {action:"resolve",exceptionId,assignmentId,evidence}. Resolve only your assigned open exceptions with actual completed subordinate assignment evidence. Historical open exceptions do not prohibit lawful implementation work to obtain that evidence. Never treat management activity as technical completion, or resolve with a failed assignment or an invented ID.
-escalate: {action:"escalate",exceptionId}. Moves to your immediate superior only; owner involvement is a last-resort material decision.
+escalate: {action:"escalate",exceptionId}. Requires an owned open non-routine exception. Routine worker failures stay local and cannot be escalated. Moves to your immediate superior, or to the owner when you are the root; owner involvement is a last-resort material decision.
 submit_component: {action:"submit_component",assignmentId:UUID,checks:[{criterion:"exact delegated criterion",passed:true,assignmentId:UUID,evaluation:"how the verified organization fulfills its contract"}]}. Functional Directors and subordinate managers certify their OWN complete organizational objective after accepting all subordinates. This submits evidence to the immediate superior; it does not accept your own component. Root cannot submit.
 certify: {action:"certify",nodeId:directChildUUID,assignmentId:UUID,checks:[{criterion:"exact delegated criterion",passed:true,assignmentId:UUID,evaluation:"how the actual artifact satisfies it"}]}. Evaluate every original delegated criterion; activity reports are not component acceptance. Evidence must be actual completed work from that organization. Never invent evidence IDs. For a management component, require its current completion_submission first and independently evaluate its original contract; accepted worker tasks alone are insufficient. Component completion is not project completion.
 reject: {action:"reject",nodeId:directChildUUID,findings}. Return incomplete outcomes to the responsible subordinate for corrective action.
@@ -665,6 +667,11 @@ export function assertManagementCommands(principal:{id:string;kind:string;manage
 export function assertManagementEvidenceCommands(principal:ReportingNode,nodes:ReportingNode[],
  commands:ManagementRow[],context:{exceptions:ManagementRow[];bindings:AssignmentBinding[];evidence:ManagementRow[]}){
  for(const [index,c] of commands.entries()){
+  if(c.action==='escalate'){
+   if(!context.exceptions.some(e=>e.id===c.exceptionId&&e.owner_id===principal.id&&e.status==='open'&&typeof e.reason==='string'&&e.reason!=='routine'))
+    throw new ManagementCommandRejection('Escalation requires an owned open non-routine exception; repair routine worker failures locally','exception_escalation',index+1,c.action);
+   continue;
+  }
   if(c.action!=='resolve')continue;
   const exception=context.exceptions.find(e=>e.id===c.exceptionId&&e.owner_id===principal.id&&e.status==='open');
   const assignment=context.evidence.find(e=>e.id===c.assignmentId&&e.status==='completed'&&e.result!=null);

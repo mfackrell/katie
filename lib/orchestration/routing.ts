@@ -16,10 +16,21 @@ export class ProviderAvailabilityError extends Error {
 export type OrchestrationChoice={provider:LlmProvider;modelId:string;reasoning:string};
 /** Shared by EO management and ALL mission-backed child orchestrators. No saved model pins. */
 type Accounting={reserve:(model:string,tokens:number)=>Promise<string>;finish:(id:string,tokens:number|null,receipt?:MissionProviderReceipt)=>Promise<void>};
-export async function orchestrationChoices(input:{objective:string;instruction:string;requestId:string;research?:boolean;review?:boolean;planning?:boolean;management?:boolean;synthesis?:boolean;accounting?:Accounting;fixedModel?:{provider:string;modelId:string}}):Promise<OrchestrationChoice[]>{
- const registry=input.management?await getSupabaseAdminClient().from('model_registry').select('provider_name,model_id,is_active,reasoning_tier,capability_status,pricing_status,routing_eligibility,capability_verified_at,pricing_verified_at'):null;
+type PricedModel=ExecutiveModel&{pricing_input_per_1m:unknown;pricing_output_per_1m:unknown};
+export function eligibleProjectPrice(m:PricedModel,now=Date.now()):boolean{
+ const verified=Date.parse(m.pricing_verified_at??'');
+ const rate=(v:unknown)=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v))&&Number(v)>=0;
+ return m.pricing_status==='verified'&&Number.isFinite(verified)&&verified<=now&&now-verified<86400000
+  &&rate(m.pricing_input_per_1m)&&rate(m.pricing_output_per_1m);
+}
+export async function orchestrationChoices(input:{objective:string;instruction:string;requestId:string;research?:boolean;review?:boolean;planning?:boolean;management?:boolean;projectPricing?:boolean;synthesis?:boolean;accounting?:Accounting;fixedModel?:{provider:string;modelId:string}}):Promise<OrchestrationChoice[]>{
+ const registry=input.management||input.projectPricing?await getSupabaseAdminClient().from('model_registry').select('provider_name,model_id,is_active,reasoning_tier,capability_status,pricing_status,routing_eligibility,capability_verified_at,pricing_verified_at,pricing_input_per_1m,pricing_output_per_1m'):null;
  if(registry?.error)throw Error('Executive model verification unavailable');
  const executiveRegistry=(registry?.data??[]) as ExecutiveModel[];
+ // Apply the same price prerequisite as project_org_call_guard before either
+ // routing inference or execution selection. SQL still admits every request.
+ const priceAllowed=(provider:string,id:string)=>!input.projectPricing||(registry?.data as PricedModel[]??[])
+  .some(m=>m.provider_name===provider&&m.model_id===id&&eligibleProjectPrice(m));
  const configured=getAvailableProviders().filter(p=>!input.management||executiveRegistry.some(m=>m.provider_name===p.name&&eligibleExecutiveModel(m)));
  const health=await filterProvidersBySharedHealth(configured);
  const failures:ProviderAvailabilityFailure[]=(health.blocked??[]).filter(b=>!input.fixedModel||b.provider===input.fixedModel.provider).map(b=>({kind:'cooldown',provider:b.provider,reason:b.reason,retryAfter:b.blockedUntil}));
@@ -30,7 +41,7 @@ export async function orchestrationChoices(input:{objective:string;instruction:s
  const eligibleProviders=input.fixedModel?health.providers.filter(provider=>provider.name===input.fixedModel!.provider):health.providers;
  const discovered=await Promise.allSettled(eligibleProviders.map(async provider=>{
   const models=await provider.listModels();
-  return{provider,models:new Set(models.map(id=>id.replace(/^models\//,'')).filter(id=>boundedModelSupported(provider.name,id)&&(!input.management||executiveRegistry.some(m=>m.provider_name===provider.name&&m.model_id===id&&eligibleExecutiveModel(m)))&&(!input.fixedModel||id===input.fixedModel.modelId)))};
+  return{provider,models:new Set(models.map(id=>id.replace(/^models\//,'')).filter(id=>boundedModelSupported(provider.name,id)&&priceAllowed(provider.name,id)&&(!input.management||executiveRegistry.some(m=>m.provider_name===provider.name&&m.model_id===id&&eligibleExecutiveModel(m)))&&(!input.fixedModel||id===input.fixedModel.modelId)))};
  }));
  for(const [index,result] of discovered.entries()){
   if(result.status==='fulfilled'){

@@ -1,6 +1,6 @@
 import {rpc} from './store';
 import {measureDeliverable} from './review-length';
-import {readOnlyRepositoryObjective,type Claim} from './types';
+import {readOnlyRepositoryObjective,DEFAULT_WORK_OUTPUT_TOKENS,type Claim} from './types';
 import {SPECIFICATION_STAGE_TOKENS} from '@/lib/projects/specification-recovery';
 
 export const CONTINUATION_SPECIFICATION_TOKENS={compose:30000,review:18000,revision:24000,review_again:18000} as const;
@@ -59,7 +59,7 @@ export function missionOutputLimit(claim:Claim,input:string):number {
   // acceptance checks while reserving a proportional structured verdict.
   return limit!==null&&limit<=1200?6000:10000;
  }
- return 3000;
+ return DEFAULT_WORK_OUTPUT_TOKENS;
 }
 export function fitsMissionEnvelope(instruction:string,input:string,inputLimit=48000){return instruction.length<=48000&&input.length<=inputLimit;}
 
