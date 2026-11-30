@@ -9,7 +9,7 @@ export type ManagementNode=ManagementRow&{
  management_level?:string;area?:string;status?:string;depth?:number;
 };
 export type AssignmentBinding={assignment_id:string;node_id:string;created_at?:string};
-export type AssignmentStatus={id:string;status:string;updated_at?:string};
+export type AssignmentStatus={id:string;status:string;updated_at?:string;mission_id?:string;job_key?:string};
 type Inputs={
  principalId:string;
  topology:ManagementNode[];
@@ -260,6 +260,19 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    inProgress:rows.filter(b=>!['completed','failed','blocked','stopped','cancelled','canceled'].includes(statusMap.get(b.assignment_id)??'')).length};
  });
  const immediate=scope.directIds.map(id=>scoped.get(id)!);
+ const assignmentExecution=chosenIds.map(id=>{
+  const job=evidenceById.get(id)!;
+  const contracts=input.workerContracts.filter(c=>c.role===job.role&&(
+   c.target_assignment===id||c.package_id&&input.workPackageAttempts.some(a=>a.package_id===c.package_id&&a.mission_id===job.mission_id)||
+   c.work_id&&input.work.some(w=>w.id===c.work_id&&w.mission_id===job.mission_id)));
+  const dependencies=Array.isArray(job.dependencies)?job.dependencies:[];
+  const dependenciesCompleted=dependencies.every(dependency=>input.statuses.some(s=>s.mission_id===job.mission_id&&s.job_key===dependency&&s.status==='completed'));
+  const queued=['queued','awaiting_approval'].includes(String(job.status));
+  return {assignmentId:id,status:job.status,contractIds:contracts.map(c=>c.id),dependenciesCompleted,
+   commissioningRequired:queued&&!job.lease&&!job.lease_until&&contracts.length===0&&dependenciesCompleted&&input.bindings.some(b=>b.assignment_id===id&&immediate.some(n=>n.id===b.node_id&&n.kind==='worker'&&n.status==='active')),
+   executionState:job.status==='completed'?'completed':job.status==='running'||job.lease?'active':
+    queued?(contracts.length?'commissioned_awaiting_execution':'uncommissioned'):String(job.status)};
+ });
  const pendingIds=pendingWorkerMissionIds(principalId,project.phase,input.bindings,
   chosenIds.map(id=>evidenceById.get(id)!),input.scopedNodes);
  const pendingById=new Map((input.pendingMissions??[]).map(m=>[m.id,m]));
@@ -369,7 +382,8 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    })),
    directManagerIds:immediate.filter(n=>n.kind!=='worker'&&n.status==='active').map(n=>n.id),
    rule:'assign and commission_package target only the listed active DIRECT workers. '+ 
-    'authorize_assignment requires an existing queued assignment for a direct worker. '+
+    'authorize_assignment is only for direct-worker assignmentExecution rows with commissioningRequired=true. '+
+    'Commissioned queued work is awaiting execution, not awaiting authorization; do not recommission active or completed work. '+
     'If directWorkerIds is empty, none of these execution commands is permitted from this manager. '+
     'An indirect worker belongs to its immediate manager. Do not invent an appointment or authority.'
   },
@@ -386,11 +400,11 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    .filter((d,i,all)=>all.findIndex(other=>other.id===d.id)===i).map(decisionReference),
   exceptionPolicy:'Open historical exceptions are not resolved by age, replacement, ready or management activity. Continue authorized work to obtain actual subordinate evidence; only then propose resolution. Do not repeat accepted work or invent evidence IDs.',
   delegationPolicy:'Scope grants and capabilities are separate. Before commissioning implementation, the immediate parent must delegate BOTH development and the approved scope. QA and its descendants never receive development. Exact file inventories must fit the target worker grant; directories are not SMART file inventories. Read-only research, specification and assessment may use paths:[]; an empty writable scope is not a reason to block that work or grant coding scope before owner approval.',
-  pendingWorkerMissions,
+  pendingWorkerMissions,assignmentExecution,
   workerContracts:currentContracts,workPackages:activePackages,
   acceptedPackageCount:acceptedPackages.length,workPackageAttempts:attempts,work:currentWork,
   assignments:input.bindings.filter(b=>chosen.has(b.assignment_id)),
-  evidence:chosenIds.map(id=>evidenceById.get(id)),
+  evidence:chosenIds.map(id=>{const {lease,...row}=evidenceById.get(id)!;return {...row,hasActiveLease:Boolean(lease)};}),
   historyReferences:{source:'PostgreSQL immutable assignment/decision and provider ledgers',
    byNode:counts,selectedAssignmentIds:chosenIds,
    omittedHistoricalAssignments:input.bindings.length-chosenIds.length,

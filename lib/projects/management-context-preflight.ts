@@ -64,7 +64,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
       .in('node_id',scope.decisionIds),'id'),
   ]);
   const savedStatuses=await rowsByIds<AssignmentStatus>(bindings.map(b=>b.assignment_id),
-    ids=>db.from('mission_assignments').select('id,status,updated_at').in('id',ids),'id');
+    ids=>db.from('mission_assignments').select('id,status,updated_at,mission_id,job_key').in('id',ids),'id');
   if(preparingRetryAssignmentId && (!bindings.some(b=>b.assignment_id===preparingRetryAssignmentId&&b.node_id===principalId)
     ||savedStatuses.find(s=>s.id===preparingRetryAssignmentId)?.status!=='failed'))
     throw Error('Failed management retry binding changed');
@@ -74,7 +74,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
   const chosen=selectManagementEvidenceIds(bindings,statuses,scope.decisionIds);
   const [savedEvidence,attempts]=await Promise.all([
     rowsByIds<ManagementRow>(chosen,ids=>db.from('mission_assignments')
-      .select('id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies')
+      .select('id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies,lease,lease_until')
       .in('id',ids),'id'),
     rowsByIds<ManagementRow>(packages.map(p=>String(p.id)),ids=>db.from('project_work_package_attempts')
       .select('*').in('package_id',ids),['package_id','attempt']),

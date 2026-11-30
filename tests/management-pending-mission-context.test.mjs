@@ -276,3 +276,43 @@ test('continuation-bound manager preflight uses the same signed ceiling as runti
  const packageView=await f.preflight();assert.equal(packageView.inputLimit,96000);assert.ok(packageView.chars>48000&&packageView.chars<=96000);
  assert.equal(budget.missionInputLimit(f.claim),96000,'Existing signed package envelope remains applicable');
 });
+
+test('persisted commissioning state distinguishes authorization from queued execution and completed work',async()=>{
+ for(const [status,contract,state,required] of [
+  ['queued',false,'uncommissioned',true],['queued',true,'commissioned_awaiting_execution',false],
+  ['running',true,'active',false],['completed',true,'completed',false],
+ ]){
+  const f=fixture();f.assignment.status=status;
+  if(contract)f.rows.project_worker_contracts=[{id:'saved-contract',project_id:f.projectId,manager_id:f.principal.id,worker_id:f.developer.id,target_assignment:f.assignment.id,role:f.assignment.role,contract:{instruction:f.assignment.instruction}}];
+  await f.run();const row=JSON.parse(f.input).assignmentExecution.find(x=>x.assignmentId===f.assignment.id);
+  assert.equal(row.executionState,state);assert.equal(row.commissioningRequired,required);
+  assert.deepEqual(row.contractIds,contract?['saved-contract']:[]);
+ }
+ const f=fixture();f.assignment.dependencies=['uncompleted-dependency'];
+ await f.run();const row=JSON.parse(f.input).assignmentExecution.find(x=>x.assignmentId===f.assignment.id);
+ assert.equal(row.dependenciesCompleted,false);assert.equal(row.commissioningRequired,false);
+});
+
+test('runtime and preflight resolve completed dependencies by same-mission job key',async()=>{
+ const f=fixture();f.assignment.dependencies=['source'];
+ const predecessor={...f.assignment,id:randomUUID(),job_key:'source',status:'completed',dependencies:[],result:{text:'Saved evidence'}};
+ f.rows.mission_assignments.push(predecessor);
+ f.rows.project_organization_assignments.push({...f.binding,assignment_id:predecessor.id});
+ const report=await f.preflight();await f.run();
+ assert.equal(report.sha256,createHash('sha256').update(f.input).digest('hex'));
+ let row=JSON.parse(f.input).assignmentExecution.find(x=>x.assignmentId===f.assignment.id);
+ assert.equal(row.dependenciesCompleted,true);assert.equal(row.commissioningRequired,true);
+ predecessor.mission_id=randomUUID();await f.run();
+ row=JSON.parse(f.input).assignmentExecution.find(x=>x.assignmentId===f.assignment.id);
+ assert.equal(row.dependenciesCompleted,false);assert.equal(row.commissioningRequired,false);
+});
+
+test('commissioning projection never exposes execution lease credentials',async()=>{
+ const f=fixture(),nonce=randomUUID();f.assignment.lease=nonce;f.assignment.lease_until='2099-01-01T00:00:00Z';
+ const report=await f.preflight();await f.run();
+ assert.equal(report.sha256,createHash('sha256').update(f.input).digest('hex'));
+ assert.equal(f.input.includes(nonce),false);
+ const parsed=JSON.parse(f.input),row=parsed.assignmentExecution.find(x=>x.assignmentId===f.assignment.id);
+ assert.equal(row.commissioningRequired,false);assert.equal(row.executionState,'active');
+ assert.equal(parsed.evidence.find(x=>x.id===f.assignment.id).hasActiveLease,true);
+});
