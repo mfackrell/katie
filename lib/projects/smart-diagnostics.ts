@@ -1,5 +1,6 @@
 // Diagnostic preflight only. Lease-bound PostgreSQL admission remains authoritative
 // for identity, scope, context sizing, cumulative resources, deadlines and dispatch.
+import {RESEARCH_TOOL_TOKENS_PER_CALL,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/missions/types';
 type Row=Record<string,unknown>;
 const text=(v:unknown):string|null=>v==null?null:typeof v==='string'?v:JSON.stringify(v);
 const length=(v:unknown)=>Array.from((text(v)??'').replace(/^ +| +$/g,'')).length;
@@ -30,6 +31,14 @@ export function smartContractFields(c:unknown, parentObjective:unknown, projectO
  check(/^[1-9][0-9]{0,8}$/.test(text(c.tokens)??''),'tokens');
  check(/^[1-9][0-9]{0,3}$/.test(text(c.maxAssignments)??''),'maxAssignments');
  check(c.deadline!=null,'deadline');
+ // Research is dispatched with a fixed search reservation plus output and
+ // nonempty input. Reject mathematically impossible contracts before saving
+ // them. This is a lower bound, not an estimate or permission to spend.
+ if(c.capability==='research'&&(role===undefined||role==='work')){
+  const floor=RESEARCH_TOOL_TOKENS_PER_CALL+DEFAULT_WORK_OUTPUT_TOKENS;
+  check(Number(c.tokens)>floor,'tokens.researchExecutionFloor');
+  check(Number(estimate.tokens)>floor,'estimate.tokens.researchExecutionFloor');
+ }
  // authorize_assignment's role/worker are resolved by SQL, never guessed here.
  if(role&&worker){
   const capability=role==='development'?'development':['compose','review','revise'].includes(role)?'analysis':c.capability==='writing'?'analysis':text(c.capability);

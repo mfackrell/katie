@@ -1,6 +1,6 @@
 import {rpc} from './store';
 import {measureDeliverable} from './review-length';
-import {readOnlyRepositoryObjective,type Claim} from './types';
+import {readOnlyRepositoryObjective,DEFAULT_WORK_OUTPUT_TOKENS,RESEARCH_TOOL_TOKENS_PER_CALL,type Claim} from './types';
 import {SPECIFICATION_STAGE_TOKENS} from '@/lib/projects/specification-recovery';
 
 export const CONTINUATION_SPECIFICATION_TOKENS={compose:30000,review:18000,revision:24000,review_again:18000} as const;
@@ -59,7 +59,7 @@ export function missionOutputLimit(claim:Claim,input:string):number {
   // acceptance checks while reserving a proportional structured verdict.
   return limit!==null&&limit<=1200?6000:10000;
  }
- return 3000;
+ return DEFAULT_WORK_OUTPUT_TOKENS;
 }
 export function fitsMissionEnvelope(instruction:string,input:string,inputLimit=48000){return instruction.length<=48000&&input.length<=inputLimit;}
 
@@ -72,6 +72,10 @@ export class MissionAdmissionError extends Error {
   this.name='MissionAdmissionError';
  }
  get canTryAlternative(){return this.capacity?.authorized===true&&this.capacity.callsRemaining>0&&this.capacity.remainingTokens>0;}
+}
+export function researchToolCalls(remaining:number,inputTokens:number,outputTokens:number):number{
+ if(![remaining,inputTokens,outputTokens].every(Number.isSafeInteger)||inputTokens<0||outputTokens<1)return 0;
+ return Math.max(0,Math.min(4,Math.floor((remaining-inputTokens-outputTokens)/RESEARCH_TOOL_TOKENS_PER_CALL)));
 }
 // A schema retry may reserve less output, never more authority. Keep a useful
 // minimum and protect every later stage exactly as on the first attempt.

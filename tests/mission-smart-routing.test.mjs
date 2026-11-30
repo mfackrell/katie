@@ -27,7 +27,7 @@ function loadRouterFixture({failPrimary=false,incompletePrimary=false,emptyTrunc
  :name==='openai'?{default:class{}}:name==='openai/helpers/zod'?{zodTextFormat:()=>({})}
  :name==='../../scripts/project-game-rules.mjs'?{GAME_RULE_CATEGORIES:[]}
  :name==='@/lib/projects/contract'?{projectPlanSchema:{omit:()=>({})}}
- :name==='./types'?{planSchema:{}}:{};
+ :name==='./types'?{planSchema:{},RESEARCH_TOOL_TOKENS_PER_CALL:8000}:{};
  vm.runInNewContext(out,{exports,require,process,Buffer,console,setTimeout,clearTimeout},{filename:'model.js'});
  const claim={mission:{id:'m',project_id:'p',objective:acceptance?'[SYNTHETIC PROVIDER FAILOVER ACCEPTANCE] Validate a bounded operations memo':'Implement an original game',project_evidence:specificationV2?{projectProfile:'game',specificationBudget:{version:2}}:acceptance?{syntheticFaultAcceptance:true}:undefined,team:[{id:'agent',config:{research:false}}],project_kind:'specification'},job:{id:'job',agent_id:'agent',lease:'lease',role:specificationV2?'compose':acceptance||emptyTruncation?'work':'review'}};
  return{run:()=>exports.missionModel(claim,'Review independent specification','Saved exact candidate'),requests,calls,reserve,rpcEvents,chosen:()=>chosen,routing:()=>routingOptions};
