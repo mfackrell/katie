@@ -1,11 +1,12 @@
 import {createHash} from 'node:crypto';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
+import {DEFAULT_MISSION_INPUT_LIMIT} from '@/lib/missions/request-budget';
 import {commissioningSmartCapacity,type CommissioningSmartCapacity} from './smart-diagnostics';
 import {
   completeManagementRows,eligibleCommissioningAgents,requireCommissioningAgentPair,codingCapacityManagerStage,committedCommissioningPackageRoles,type CommissioningPackageRoles,
 } from './organization';
 import {
-  buildManagementDecisionContext,managementScope,selectManagementEvidenceIds,
+  buildManagementDecisionContext,managementScope,selectManagementEvidenceIds,pendingWorkerMissionIds,
   type ManagementNode,type ManagementRow,type AssignmentBinding,type AssignmentStatus,
 } from './management-context';
 
@@ -23,13 +24,13 @@ export type ManagementContextPreflight={
 
 // The exact production assembler, fed from its ordinary durable data sources.
 // This never calls a model, reserves tokens or mutates database state.
-export async function preflightManagementContext(projectId:string,principalId:string,commissioningAppointment=false,commissioningPackage=false,inputLimit=48000):Promise<ManagementContextPreflight>{
+export async function preflightManagementContext(projectId:string,principalId:string,commissioningAppointment=false,commissioningPackage=false,inputLimit=DEFAULT_MISSION_INPUT_LIMIT):Promise<ManagementContextPreflight>{
   const db=getSupabaseAdminClient();
   const [topology,projectRecord]=await Promise.all([
     completeManagementRows<ManagementNode>(()=>db.from('project_organization_nodes')
       .select('id,agent_id,kind,management_level,parent_id,area,depth,status,decision_needed')
       .eq('project_id',projectId),'id'),
-    db.from('work_projects').select('objective,team,approved_hash,verified_sha,phase,deadline,spec,milestone_index,max_cycles')
+    db.from('work_projects').select('id,objective,team,approved_hash,verified_sha,phase,deadline,spec,milestone_index,max_cycles')
       .eq('id',projectId).single(),
   ]);
   if(projectRecord.error||!projectRecord.data)throw Error('Current project contract unavailable');
@@ -67,6 +68,10 @@ export async function preflightManagementContext(projectId:string,principalId:st
     rowsByIds<ManagementRow>(packages.map(p=>String(p.id)),ids=>db.from('project_work_package_attempts')
       .select('*').in('package_id',ids),['package_id','attempt']),
   ]);
+  const pendingIds=pendingWorkerMissionIds(principalId,project.phase,bindings,evidence,focused);
+  const pendingMissions=await rowsByIds<ManagementRow>(pendingIds,ids=>db.from('agent_missions')
+    .select('id,project_id,project_kind,status,objective,project_evidence,deadline,team,repository_id')
+    .eq('project_id',projectId).in('id',ids),'id');
   const exceptions=[...owned,...origin].filter((e,i,a)=>a.findIndex(v=>v.id===e.id)===i);
   const eligible=commissioningAppointment?eligibleCommissioningAgents(topology,team):null;
   if(eligible)requireCommissioningAgentPair(eligible);
@@ -82,7 +87,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
   const serialized=buildManagementDecisionContext({
     principalId,topology,scopedNodes:focused,project,executionTeam:eligible??team,
     exceptions,bindings,statuses,evidence,plans,dependencies,scopeGrants:grants,
-    workerContracts:contracts,workPackages:packages,workPackageAttempts:attempts,work,decisions,
+    workerContracts:contracts,workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,
   },inputLimit);
   return {
     principalId,chars:serialized.length,

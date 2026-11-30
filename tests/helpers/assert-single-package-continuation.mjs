@@ -58,6 +58,7 @@ export async function assertSinglePackageContinuation(db,{project,owner,packageI
  // consumer or signed final assessment. The encompassing fixture owns its
  // savepoint, so remove only migration transaction wrappers.
  const install=async(file)=>db.query(readFileSync(file,'utf8').replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
+ if(process.env.KATIE_TEST_UNCOMMISSIONED_SMART_CLAIM==='1')await install('supabase/migrations/20261129210000_uncommissioned_smart_claim.sql');
  await install('supabase/migrations/20261128192855_nonbillable_release_continuity.sql');
  assert.ok((await one('select project_org_package_nonbillable_checkpoint($1) cp',[project])).cp);
  await db.query("select project_org_retest_set_release_gate($1,$2,$3,'closed',$4)",[project,release,deployment,generation]);
@@ -200,5 +201,11 @@ export async function assertSinglePackageContinuation(db,{project,owner,packageI
  const {assertDirectPackageClosure}=await import('./assert-direct-package-closure.mjs');
  for(const assessmentRevision of [false,true]){
   await assertDirectProjectCompletion(db,db,c=>assertDirectPackageClosure(db,c),{transactional:true,assessmentRevision});
+ }
+ if(process.env.KATIE_TEST_UNCOMMISSIONED_SMART_CLAIM==='1'){
+  await db.query('reset role');
+  await install('supabase/migrations/20261129193000_initial_financial_approval_wait.sql');
+  const {assertUncommissionedSmartClaim}=await import('./assert-uncommissioned-smart-claim.mjs');
+  await assertUncommissionedSmartClaim(db);
  }
 }
