@@ -7,8 +7,18 @@ export const CONTINUATION_SPECIFICATION_TOKENS={compose:30000,review:18000,revis
 function specificationStages(claim:Claim){return (claim.mission.project_evidence as {specificationBudget?:{version?:number}}|null)?.specificationBudget?.version===2?CONTINUATION_SPECIFICATION_TOKENS:SPECIFICATION_STAGE_TOKENS;}
 export type MissionCapacity={authorized:boolean;remainingTokens:number;callsRemaining:number;routingCallsRemaining:number;reason?:string};
 export const DEFAULT_MISSION_INPUT_LIMIT=48000;
+export const PROJECT_MANAGEMENT_INPUT_LIMIT=96000;
 export function missionInputLimit(claim:Claim):number {
- const evidence=claim.mission.project_evidence as {projectProfile?:string;gameContract?:unknown;gameRules?:unknown;savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown}|null;
+ const evidence=claim.mission.project_evidence as {projectProfile?:string;gameContract?:unknown;gameRules?:unknown;savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown;organizationNodeId?:unknown}|null;
+ // Management evidence includes source history, current SMART contracts and
+ // worker results. Reuse the existing evidence envelope only for a project-
+ // bound management assignment; native claim/node and financial admission still
+ // validate the actual reporting identity before inference. Raw tasks and
+ // worker SMART admission retain their separate original bounds.
+ const management=Boolean(claim.mission.project_id)&&claim.mission.project_kind==='management'&&claim.job.role==='work'&&
+  typeof claim.job.payload?.organizationNodeId==='string'&&claim.job.payload.organizationNodeId.length>0&&
+  evidence?.organizationNodeId===claim.job.payload.organizationNodeId;
+ if(management)return PROJECT_MANAGEMENT_INPUT_LIMIT;
  const finalStage=['compose','review','revise'].includes(claim.job.role);
  // Immutable source excerpts, a full candidate and independently scoped live
  // traces must fit together. This changes input capacity, not token authority:

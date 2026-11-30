@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
@@ -94,4 +94,77 @@ test('semantic new software in a terminal project chat creates a fresh ordinary 
  const active=fixture({...project(),status:'running',phase:'development'},{action:'new'}),out=await active.run('I want a new inventory dashboard');assert.equal(active.calls.length,0);assert.match(out.projectReply,/Start a separate chat/);
  const untracked=fixture(project(),{action:'new',tracked:false});await assert.rejects(untracked.run('I want a new inventory dashboard'),/Durable chat request tracking/);assert.equal(untracked.calls.length,0);
  const denied=fixture(project(),{action:'new',rpcError:'Another active project prevents creation'});await assert.rejects(denied.run('I want a new inventory dashboard'),/active project/);assert.deepEqual(denied.calls.map(c=>c.name),['create_work_project']);
+});
+
+const contextOverflow='Required management decision evidence exceeds bounded context; do not omit current contracts, unresolved exceptions, or necessary assignment results.';
+function managementResumeFixture(options={}){
+ const missionId=randomUUID(),jobId=randomUUID(),principalId=randomUUID(),agentId=randomUUID();
+ const p={...project(),status:'paused',phase:'research',organization_version:1,active_mission_id:missionId,updated_at:'2026-11-30T01:56:49.225758+00:00',...options.project};
+ const tables={
+  work_projects:[{...p}],
+  agent_missions:[{id:missionId,project_id:id,project_kind:'management',project_evidence:{organizationNodeId:principalId},status:'blocked',detail:contextOverflow,calls:0,routing_calls:0,actual_tokens:0,reserved_tokens:0}],
+  mission_assignments:[{id:jobId,mission_id:missionId,role:'work',status:'failed',detail:contextOverflow,agent_id:agentId,payload:{organizationNodeId:principalId}}],
+  project_organization_assignments:[{assignment_id:jobId,node_id:principalId}],
+  project_organization_nodes:[{id:principalId,project_id:id,agent_id:agentId,kind:'director',status:'active'}],
+ };
+ options.change?.(tables);
+ const calls=[],preflights=[],order=[],reads=[];
+ const db={from(table){
+  reads.push(table);const filters=[];let rowLimit,range;
+  const result=()=>{let data=(tables[table]??[]).filter(row=>filters.every(([key,value,op])=>op==='in'?value.includes(row[key]):row[key]===value));if(range)data=data.slice(range[0],range[1]+1);return {data:data.slice(0,rowLimit),error:null};};
+  return {select(){return this;},eq(key,value){filters.push([key,value]);return this;},in(key,value){filters.push([key,value,'in']);return this;},order(){return this;},range(a,b){range=[a,b];return this;},limit(n){rowLimit=n;return this;},async returns(){return result();},async maybeSingle(){const out=result();return {...out,data:out.data[0]??null};},async single(){const out=result();return {...out,data:out.data[0]??null};},then(ok){return Promise.resolve(result()).then(ok);}};
+ }};
+ const {handleProjectChat}=modules({
+  '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
+  '@/lib/projects/store':{projectForChat:async()=>p,projectRpc:async(name,args)=>{order.push('resume');calls.push({name,args:plain(args)});return {...p,status:'running',detail:'Continuing the saved work.'};}},
+  '@/lib/projects/management-context':{...modules()('@/lib/projects/management-context'),buildManagementDecisionContext:(input)=>{
+   order.push('preflight');preflights.push([input.project.id,input.principalId]);
+   assert.equal(input.evidence.find(e=>e.id===jobId).status,'running');
+   options.onPreflight?.(tables);if(options.preflightError)throw Error(options.preflightError);
+   return 'x'.repeat(options.preflightChars??95000);
+  }},
+ })('@/lib/developer/project-conversation');
+ const expectedHash='management-context-preparation-v1:'+createHash('sha256').update(JSON.stringify(['management-context-preparation-v1',p.id,p.status,p.active_mission_id,p.updated_at])).digest('hex');
+ return {calls,preflights,order,reads,principalId,expectedHash,run:(message='Resume this project.')=>handleProjectChat({actorId:actor,chatId:chat,message},'same-project-resume',[],true)};
+}
+
+test('ordinary resume preflights the exact bound management principal before the existing writer',async()=>{
+ const f=managementResumeFixture();assert.match(await f.run(),/Continuing the saved work/);
+ assert.deepEqual(f.preflights,[[id,f.principalId]]);assert.deepEqual(f.order,['preflight','resume']);
+ assert.deepEqual(f.calls,[{name:'control_work_project',args:{p_id:id,p_actor:actor,p_chat:chat,p_action:'resume',p_hash:f.expectedHash}}]);
+});
+test('management resume cannot write while required context still exceeds its existing bound',async()=>{
+ for(const options of [{preflightError:contextOverflow},{preflightChars:96001}]){
+  const f=managementResumeFixture(options);await assert.rejects(f.run(),/bounded context|cannot fit/);
+  assert.equal(f.preflights.length,1);assert.equal(f.calls.length,0);
+ }
+});
+test('resume snapshot retains the original owner state and timestamp precision across async preflight',async()=>{
+ const f=managementResumeFixture({onPreflight:t=>{t.work_projects[0].updated_at='2026-11-30T01:56:49.225759+00:00';}});
+ await f.run();assert.equal(f.calls[0].args.p_hash,f.expectedHash,'SQL must receive the original snapshot and reject a later owner action');
+ const missing=managementResumeFixture({project:{updated_at:undefined}});await assert.rejects(missing.run(),/recovery version/);assert.equal(missing.calls.length,0);
+});
+test('management resume refuses mismatched assignment, principal and prior inference before preflight or writes',async()=>{
+ for(const change of [
+  t=>{t.project_organization_assignments[0].node_id=randomUUID();},
+  t=>{t.project_organization_nodes[0].project_id=randomUUID();},
+  t=>{t.project_organization_nodes[0].agent_id=randomUUID();},
+  t=>{t.project_organization_nodes[0].kind='worker';},
+  t=>{t.project_organization_nodes[0].status='retired';},
+  t=>{t.mission_assignments[0].detail='Different operation failed';},
+  t=>{t.mission_assignments.push({...t.mission_assignments[0],id:randomUUID()});},
+  t=>{t.agent_missions[0].project_id=randomUUID();},
+  t=>{t.agent_missions[0].project_evidence.organizationNodeId=randomUUID();},
+  ...['calls','routing_calls','actual_tokens','reserved_tokens'].map(key=>t=>{t.agent_missions[0][key]=1;}),
+ ]){
+  const f=managementResumeFixture({change});await assert.rejects(f.run(),/recovery|assignment|principal/);
+  assert.equal(f.preflights.length,0);assert.equal(f.calls.length,0);
+ }
+});
+test('unrelated saved resume and pause controls retain their existing path',async()=>{
+ const ordinary=managementResumeFixture({change:t=>{t.agent_missions[0].project_kind='research';}});
+ await ordinary.run();assert.equal(ordinary.preflights.length,0);assert.equal(ordinary.calls[0].args.p_action,'resume');
+ for(const message of ['Pause this project.','Stop this project.']){
+  const f=managementResumeFixture();await f.run(message);assert.equal(f.reads.length,0);assert.equal(f.preflights.length,0);assert.equal(f.calls.length,1);
+ }
 });

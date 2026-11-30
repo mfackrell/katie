@@ -1,4 +1,4 @@
-import {DEFAULT_MISSION_INPUT_LIMIT} from '@/lib/missions/request-budget';
+import {DEFAULT_MISSION_INPUT_LIMIT,PROJECT_MANAGEMENT_INPUT_LIMIT} from '@/lib/missions/request-budget';
 import {compactExceptionLedgerText} from './exception-ledger-text';
 
 // Read-only, decision-scoped projection of the durable management ledger.
@@ -114,7 +114,7 @@ function decisionReference(d:ManagementRow){
 // Lossless, read-only compaction ONLY after the original decision context
 // exceeds its existing limit. Never omit an exception, evidence outcome, node,
 // contract, or approved milestone. The canonical value is in this SAME JSON.
-function compactRepeatedManagementEvidence(payload:Record<string,unknown>):Record<string,unknown>{
+function compactRepeatedManagementEvidence(payload:Record<string,unknown>,referencePaths:string[]=[]):Record<string,unknown>{
  const node=(value:ManagementNode,path:string):ManagementNode=>{
   const contract=value.management_contract;
   if(!contract||typeof contract!=='object'||Array.isArray(contract))return value;
@@ -123,11 +123,13 @@ function compactRepeatedManagementEvidence(payload:Record<string,unknown>):Recor
   let compacted=false;
   if(Array.isArray(c.objectives)&&c.objectives.length===1&&c.objectives[0]===value.objective){
    next.objectives=[{$ref:path+'/objective'}];
+   referencePaths.push(path+'/management_contract/objectives/0');
    compacted=true;
   }
   if(Array.isArray(c.acceptance)&&Array.isArray(value.acceptance)&&
    JSON.stringify(c.acceptance)===JSON.stringify(value.acceptance)){
    next.acceptance={$ref:path+'/acceptance'};
+   referencePaths.push(path+'/management_contract/acceptance');
    compacted=true;
   }
   return compacted?{...value,management_contract:next}:value;
@@ -144,6 +146,7 @@ function compactRepeatedManagementEvidence(payload:Record<string,unknown>):Recor
  const current=payload.reporting as ManagementRow;
  const superior=current.immediateSuperior as ManagementRow|null;
  const project=payload.project as ManagementRow;
+ if(superior&&superior.objective===project.objective)referencePaths.push('#/reporting/immediateSuperior/objective');
  const compactSuperior=superior&&superior.objective===project.objective?
   {...superior,objective:{$ref:'#/project/objective'}}:superior;
  return {
@@ -152,7 +155,8 @@ function compactRepeatedManagementEvidence(payload:Record<string,unknown>):Recor
   organization:(payload.organization as ManagementNode[]).map((n,i)=>node(n,'#/organization/'+i)),
   reporting:{...current,immediateSuperior:compactSuperior},
   exceptions:records,
-  contextReferencePolicy:'Lossless in-document references only. Resolve every {$ref:"#/path"} to the exact value at that JSON path, including array contracts. For exception[i].detailRef, read exceptions[detailRef].detail verbatim. Every exception is separate; never discard a referenced contract, detail, or evidence.',
+  contextReferencePaths:referencePaths,
+  contextReferencePolicy:'Only contextReferencePaths contain generated JSON Pointer $ref values; other $ref objects are literal source data. Resolve generated references recursively. For exception[i].detailRef, read exceptions[detailRef].detail verbatim. Every exception remains separate.',
  };
 }
 
@@ -190,6 +194,44 @@ function compactExceptionRows(payload:Record<string,unknown>):Record<string,unkn
    ' origin_id and owner_id are integer indexes into exceptionNodeIds (look up the exact UUID). '+
    ' A detail array [i] means the exact detail of prior exceptions row i; resolve it before acting. '+
    ' A missing resolution element means no resolution. Preserve every distinct exception id and status.'};
+}
+
+// Final lossless fallback for repeated source, SMART and assignment values.
+// Start from the original payload, never from an already-referenced subtree.
+// Track generated locations so literal JSON-schema $ref data stays opaque.
+function compactExactManagementValues(payload:ManagementRow,aliasedFinalContract:boolean):ManagementRow{
+ const principal=payload.principal as ManagementRow;
+ let project=payload.project as ManagementRow;
+ if(aliasedFinalContract){
+  const approved=project.approvedContract as ManagementRow;
+  project={...project,approvedContract:{...approved,finalContract:(approved.currentMilestone as ManagementRow).contract}};
+ }
+ const original={principal:{objective:principal.objective,...principal},...payload,project};
+ original.principal={objective:principal.objective,...principal};
+ const seen=new Map<string,string>(),referencePaths:string[]=[];
+ const compact=(value:unknown,path:string):unknown=>{
+  if(value&&typeof value==='object'&&Object.prototype.hasOwnProperty.call(value,'$ref'))return value;
+  const key=JSON.stringify(value);
+  if(key===undefined)return value;
+  const previous=seen.get(key);
+  if(path!=='#/principal'&&path!=='#/principal/objective'&&previous){
+   const reference={$ref:previous};
+   if(JSON.stringify(reference).length+JSON.stringify(path).length+1<key.length){
+    referencePaths.push(path);return reference;
+   }
+  }
+  const result=value&&typeof value==='object'
+   ?Array.isArray(value)?value.map((v,i)=>compact(v,path+'/'+i))
+    :Object.fromEntries(Object.entries(value).map(([k,v])=>[k,compact(v,path+'/'+k.replace(/~/g,'~0').replace(/\//g,'~1'))]))
+   :value;
+  // Register only fully traversed values: later references cannot point to a
+  // forward value, an ancestor or a path removed by parent deduplication.
+  if(!previous)seen.set(key,path);
+  return result;
+ };
+ const result=compact(original,'#') as ManagementRow;
+ return {...result,contextReferencePaths:referencePaths,
+  contextReferencePolicy:'Only contextReferencePaths contain generated JSON Pointer $ref values; resolve them recursively. All other $ref objects are literal source data.'};
 }
 
 export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSION_INPUT_LIMIT):string{
@@ -285,8 +327,8 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
  const currentWork=input.work.filter(w=>!['completed','accepted','cancelled','canceled','closed'].includes(String(w.status)));
  const activeWorkIds=new Set(currentWork.map(w=>String(w.id)));
  const currentContracts=sortedLatest(input.workerContracts.filter(c=>
-   (!c.package_id&&!c.work_id)||activePackageIds.has(String(c.package_id))||activeWorkIds.has(String(c.work_id))))
-  .filter((c,i,all)=>all.findIndex(x=>x.worker_id===c.worker_id&&x.role===c.role&&x.package_id===c.package_id&&x.work_id===c.work_id)===i);
+   (!c.package_id&&!c.work_id&&(!c.target_assignment||chosen.has(String(c.target_assignment))))||activePackageIds.has(String(c.package_id))||activeWorkIds.has(String(c.work_id))))
+  .filter((c,i,all)=>all.findIndex(x=>x.worker_id===c.worker_id&&x.role===c.role&&x.package_id===c.package_id&&x.work_id===c.work_id&&x.target_assignment===c.target_assignment)===i);
  const directLineage=scope.ancestorIds.map(id=>{const n=topology.find(x=>x.id===id)!;
   return {id:n.id,kind:n.kind,area:n.area,status:n.status,parentId:n.parent_id};});
  // Parent historical submissions and project roster IDs are not authority or
@@ -358,19 +400,30 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
  };
  const serialized=JSON.stringify(payload);
  required(Number.isSafeInteger(limit)&&limit>0,'configured management input limit');
- if(serialized.length<=limit)return serialized;
- const deduplicated=compactRepeatedManagementEvidence(payload);
+ // Preserve explicit diagnostic ceilings; the native expanded management
+ // envelope still compacts evidence at the ordinary 48k threshold.
+ const compactLimit=limit===PROJECT_MANAGEMENT_INPUT_LIMIT?DEFAULT_MISSION_INPUT_LIMIT:limit;
+ if(serialized.length<=compactLimit)return serialized;
+ const candidates=[serialized];
+ const deduplicated=compactRepeatedManagementEvidence(payload,finalContractProjection!==finalContract?['#/project/approvedContract/finalContract']:[]);
  const compact=JSON.stringify(deduplicated);
- if(compact.length<=limit)return compact;
+ if(compact.length<=compactLimit)return compact;
+ candidates.push(compact);
  const compressed=compactExceptionRows(deduplicated);
  if(compressed){
   const table=JSON.stringify(compressed);
-  if(table.length<=limit)return table;
+  if(table.length<=compactLimit)return table;
+  candidates.push(table);
   const factored=compactExceptionLedgerText(compressed);
   if(factored){
    const final=JSON.stringify(factored);
-   if(final.length<=limit)return final;
+   if(final.length<=compactLimit)return final;
+   candidates.push(final);
   }
  }
+ const exact=JSON.stringify(compactExactManagementValues(payload,finalContractProjection!==finalContract));
+ candidates.push(exact);
+ const smallest=candidates.reduce((a,b)=>a.length<=b.length?a:b);
+ if(smallest.length<=limit)return smallest;
  throw Error('Required management decision evidence exceeds bounded context; do not omit current contracts, unresolved exceptions, or necessary assignment results.');
 }

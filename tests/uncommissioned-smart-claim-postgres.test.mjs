@@ -21,7 +21,7 @@ test('native claim waits for genuine SMART commissioning without starving other 
   child.on('error',reject);child.on('close',code=>resolve({code,output}));
  });
  assert.equal(result.code,0,result.output);
- for(const marker of ['UNCOMMISSIONED_SMART_CLAIM_NATIVE_PASS','UNSTARTED_RESEARCH_MANAGEMENT_RESUME_NATIVE_PASS','BOUND_READONLY_SMART_CONTEXT_NATIVE_PASS',
+ for(const marker of ['UNCOMMISSIONED_SMART_CLAIM_NATIVE_PASS','UNSTARTED_RESEARCH_MANAGEMENT_RESUME_NATIVE_PASS','BOUND_READONLY_SMART_CONTEXT_NATIVE_PASS','MANAGEMENT_CONTEXT_SAME_ASSIGNMENT_RESUME_NATIVE_PASS',
   'SINGLE_PACKAGE_CONSUMED_LIFECYCLE_NATIVE_PASS','SINGLE_PACKAGE_ACTUAL_FINAL_ASSESSMENT_NATIVE_PASS',
   'DIRECT_PACKAGE_ACTUAL_FINAL_CLOSURE_NATIVE_PASS','DIRECT_PACKAGE_REVISED_FINAL_CLOSURE_NATIVE_PASS']){
   assert.ok(result.output.includes(marker),marker+' must execute on the effective claim schema');

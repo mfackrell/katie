@@ -282,7 +282,7 @@ test('Mission83 saved pre-inference overflow: exact lossless references fit 48k 
  assert.equal(compact.reporting.organizationNodeCount,13);
  assert.deepEqual(compact.project.approvedContract.currentMilestone.contract,contract);
  assert.ok(compact.exceptions.some(e=>Number.isInteger(e.detailRef)));
- assert.match(compact.contextReferencePolicy,/Resolve every/);
+ assert.match(compact.contextReferencePolicy,/Only contextReferencePaths/);
  const exact=structuredClone(compact);
  const resolvePointer=pointer=>{
   assert.match(pointer,/^#\//);
@@ -302,7 +302,7 @@ test('Mission83 saved pre-inference overflow: exact lossless references fit 48k 
   e.detail=compact.exceptions[e.detailRef].detail;
   delete e.detailRef;
  }
- delete exact.contextReferencePolicy;
+ delete exact.contextReferencePolicy;delete exact.contextReferencePaths;
  assert.deepEqual(exact,originalContext,'All current node contracts, exception IDs/details, outcomes, original owner contract and authority round-trip without information loss');
  assert.equal(failed.providerCalls,0);
  console.log('MISSION83_CONTEXT_LOSSLESS_PASS '+JSON.stringify({

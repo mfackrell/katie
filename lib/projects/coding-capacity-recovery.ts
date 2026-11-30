@@ -46,7 +46,7 @@ export async function codingCapacityOffer(projectId:string):Promise<CodingCapaci
   ?o.remainingMissions!==(finalPackage?0:2)||o.minAdditionalMissions!==count||o.recommendedAdditionalMissions!==count||o.maxAdditionalMissions!==count||!o.failure
   :o.remainingMissions!==0||o.minAdditionalMissions!==1||o.recommendedAdditionalMissions!==4||o.maxAdditionalMissions!==8))
   throw Error('Original exhausted-project state changed');
- const [d,m]=await Promise.all([resumed?Promise.resolve(null):preflightManagementContext(projectId,o.directorId),preflightManagementContext(projectId,o.managerId,!finalPackage,finalPackage)]);
+ const [d,m]=await Promise.all([resumed?Promise.resolve(null):preflightManagementContext(projectId,o.directorId,false,false,48000),preflightManagementContext(projectId,o.managerId,!finalPackage,finalPackage,48000)]);
  if(m.inputLimit!==48000||m.chars>48000||m.organizationNodes!==o.nodeCount||m.principalId!==o.managerId
   ||(finalPackage&&(m.packageRoles?.workerId!==o.coderId||m.packageRoles?.writerId!==o.writerId||m.packageRoles?.reviewerId!==o.reviewerId||m.packageRoles?.milestoneIndex!==0||JSON.stringify(m.packageRoles?.paths)!==JSON.stringify(o.paths)))
   ||(smartRecovery&&(!m.packageCapacity||m.packageCapacity.workers.length!==2||m.packageCapacity.workers.some(w=>w.remainingSizingTokens<=0||w.contextChars<=0)))

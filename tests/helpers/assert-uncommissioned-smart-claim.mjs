@@ -114,4 +114,6 @@ export async function assertUncommissionedSmartClaim(db){
  await assertUnstartedResearchResume(db);
  const {assertBoundReadonlySmartContext}=await import('./assert-bound-readonly-smart-context.mjs');
  await assertBoundReadonlySmartContext(db);
+ const {assertManagementContextResume}=await import('./assert-management-context-resume.mjs');
+ await assertManagementContextResume(db);
 }
