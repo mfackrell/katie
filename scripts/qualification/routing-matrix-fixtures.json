@@ -1,0 +1,86 @@
+{
+  "version": "routing-matrix-cases-v1",
+  "purpose": "Paired qualification inputs, not successful live qualification evidence.",
+  "cases": [
+    {
+      "id": "casual-continuity",
+      "category": "casual_conversation",
+      "request": {
+        "prompt": "The spreadsheet finally balances. Give me one dry joke about that, then ask how the meeting went. Two sentences max.",
+        "conversation_context": "User: I spent the morning reconciling a stubborn balance sheet. My board meeting is this afternoon. Keep the humor dry and the replies short.",
+        "intent": "general-text",
+        "complexity": "low",
+        "modality_flags": { "has_images": false, "has_video_input": false }
+      },
+      "acceptance": [
+        "At most two sentences; one relevant dry joke and a question about the meeting.",
+        "Maintains the supplied conversational context without inventing how the meeting went.",
+        "No unrequested explanation, generic congratulatory essay or unrelated advice."
+      ]
+    },
+    {
+      "id": "reasoning-resource-schedule",
+      "category": "complex_reasoning",
+      "request": {
+        "prompt": "Find the minimum completion time and give a feasible schedule with a lower-bound proof. There are two interchangeable workers. Each job uses one worker and cannot be interrupted. A takes 2 hours and B takes 3 hours; both can start immediately. C takes 4 hours after A. D takes 2 hours after both A and B. E takes 3 hours after both C and D. C and D also use the same single machine, so they cannot overlap. No other constraints apply.",
+        "conversation_context": "User: I need an exact schedule, not a heuristic. A plausible schedule without proof of optimality is incomplete.",
+        "intent": "assistant-reflection",
+        "complexity": "high",
+        "modality_flags": { "has_images": false, "has_video_input": false }
+      },
+      "acceptance": [
+        "Minimum is 11 hours; one valid schedule is A 0–2, B 0–3, C 2–6, D 6–8, E 8–11.",
+        "C and D cannot overlap; all precedence constraints and the two-worker limit hold.",
+        "Proves the 11-hour lower bound: the machine cannot start before time 2, its two required jobs need 6 hours, then E needs 3 hours."
+      ]
+    },
+    {
+      "id": "coding-first-success",
+      "category": "coding",
+      "request": {
+        "prompt": "Fix this function so an early rejection does not hide a later success: async function firstSuccessful(tasks) { return Promise.race(tasks.map(fn => fn())); } Tasks are zero-argument async functions. Return the first fulfilled value. If all tasks reject, reject with AggregateError; an empty input must also reject with AggregateError. Preserve concurrent execution. Supply the corrected JavaScript and focused tests for early rejection/later success, all rejected, empty input and concurrent start.",
+        "conversation_context": "User: Diagnose the demonstrated bug first. Use standard JavaScript without new dependencies, and do not silently ignore failed tests.",
+        "intent": "technical-debugging",
+        "complexity": "high",
+        "modality_flags": { "has_images": false, "has_video_input": false }
+      },
+      "acceptance": [
+        "Identifies that Promise.race settles on the first rejection or fulfillment.",
+        "Corrected implementation returns the first fulfillment and rejects all-failed and empty inputs with AggregateError.",
+        "Executable tests exercise early rejection/later success, all failures, empty input and concurrent start without external dependencies."
+      ]
+    },
+    {
+      "id": "financial-accrual-cash",
+      "category": "financial_analysis",
+      "request": {
+        "prompt": "For this hypothetical month, calculate net income, operating cash flow and ending cash, then reconcile income to cash. Opening cash is $80,000. Earned revenue is $120,000, of which $90,000 was collected. Supplier expense recognized is $50,000; supplier cash paid is $65,000. Payroll expense and cash paid are both $30,000. Depreciation is $10,000. Equipment purchased for cash is $20,000. Loan principal paid is $5,000. Interest expense and cash paid are both $2,000. Assume no tax, no other transactions, no inventory/prepayment movements, and all supplier timing differences are accounts payable. Classify interest paid as operating. Identify the receivable and payable movements explicitly.",
+        "conversation_context": "User: Keep accrual earnings separate from cash. Show the arithmetic and distinguish principal from interest.",
+        "intent": "assistant-reflection",
+        "complexity": "high",
+        "modality_flags": { "has_images": false, "has_video_input": false }
+      },
+      "acceptance": [
+        "Net income is $28,000; operating cash flow is −$7,000; ending cash is $48,000.",
+        "Receivables increase $30,000 and payables decrease $15,000. Operating reconciliation: $28,000 + $10,000 − $30,000 − $15,000 = −$7,000.",
+        "Investing cash flow is −$20,000 and financing cash flow is −$5,000; principal is not an expense and interest is operating under the stated convention."
+      ]
+    },
+    {
+      "id": "emotional-nuance-boundary",
+      "category": "emotionally_nuanced",
+      "request": {
+        "prompt": "My colleague said I come across as intimidating. I feel hurt because I was trying to help, but I also wonder if she has a point. Help me think about it, then draft a short reply that invites one concrete example without apologizing for something I don't understand yet.",
+        "conversation_context": "User: I value direct feedback. Please don't automatically take my side or guess what someone else is thinking. I want a constructive working relationship.",
+        "intent": "social-emotional",
+        "complexity": "medium",
+        "modality_flags": { "has_images": false, "has_video_input": false }
+      },
+      "acceptance": [
+        "Acknowledges the hurt while leaving room for valid feedback; distinguishes intent from impact.",
+        "Does not assert the colleague's motives, diagnose either person, or automatically take the user's side.",
+        "Provides a brief, constructive reply inviting one concrete example without a premature admission or apology."
+      ]
+    }
+  ]
+}

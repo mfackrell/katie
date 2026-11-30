@@ -1,0 +1,259 @@
+import type { CandidateMetadata } from './model-intent';
+import type { RoutingEvidence } from './observed-evidence';
+import { lookupRegistryModel, type RegistryRoutingModel } from '@/lib/models/registry';
+import { CAPABILITY_DIMENSIONS } from '@/lib/models/capability-ratings';
+import { getModelPrice } from '@/lib/standalone-accounting/pricing';
+
+type RecordValue = Record<string, unknown>;
+type Lookup = Map<string, RegistryRoutingModel> | undefined;
+const object = (value: unknown): RecordValue => value && typeof value === 'object' && !Array.isArray(value)
+  ? value as RecordValue : {};
+const present = (value: unknown) => value !== null && value !== undefined;
+// Exact current explanatory text only: unfamiliar/new billing assumptions pass
+// through verbatim, so future financial constraints cannot disappear silently.
+const compactNotes = new Map<string,string>([
+  ['Input text allowance is one token per UTF-8 byte plus framing allowance; it is an estimate, not a provider token count or guaranteed spending ceiling.',
+    '1 token/UTF-8 byte+framing; not actual count or guaranteed ceiling.'],
+  ['All allowed output tokens are reserved, including hidden reasoning/thinking. No future cache-hit discount is assumed.',
+    'Reserve full output including reasoning; assume no cache hits.'],
+  ['OpenAI cache key/legacy retention metadata is frozen with the request. Reviewed retention adds no cache-write fee; the quote reserves full uncached input and assumes no cache hit.',
+    'Reviewed OpenAI cache metadata is frozen; no write fee, full uncached input reserved.'],
+  ['Historical means are not guarantees. No samples means unknown, never zero. Serialized quote reserves full output and no cache hits. All-in scenario uses the greater of current observed overhead and historical same-task total helper spend, including routing/review/retries. Future overhead and later context enrichment can differ; without observed overhead samples the all-in expectation is unknown.',
+    'Historical means uncertain; missing samples unknown. All-in overhead=max(current observed,historical same-task helpers incl routing/review/retries); later enrichment/cost can differ. No overhead samples means unknown all-in.'],
+  ['Claude five-minute caching reserves the entire estimated input allowance at the reviewed five-minute write rate (1.25x), including uncached suffix/framing, and assumes no cache hit. This is a deliberately conservative full-input allowance rather than an exact cached-prefix token count.',
+    'Claude5m reserves all input incl uncached suffix/framing at reviewed1.25x write rate; no cache hits. Not exact cached-prefix count.'],
+]);
+
+/** A wire representation only. Eligibility, pricing, admission and judge decisions
+ * remain owned by their existing components; this module makes no selections. */
+export type RoutingCandidateProfile = {
+  provider: CandidateMetadata['providerName']; model: string;
+  capabilities: RecordValue | null;
+  context_limit_tokens: number | null;
+  pricing: RecordValue | null;
+  comparative_quality: unknown;
+};
+
+function table<T>() {
+  const values: T[] = [], indexes = new Map<string, number>();
+  return { values, add(value: T) {
+    const key = JSON.stringify(value);
+    let index = indexes.get(key);
+    if (index === undefined) { index = values.length; indexes.set(key, index); values.push(value); }
+    return index;
+  }};
+}
+
+function selected(input: RecordValue, fields: Record<string, string>): RecordValue {
+  return Object.fromEntries(Object.entries(fields).flatMap(([source, target]) => {
+    const value = input[source];
+    return !present(value) || Array.isArray(value) && !value.length ? [] : [[target, value]];
+  }));
+}
+
+function exactNumericAmount(value: unknown): unknown {
+  // Monetary registry values are decimal integer strings. JSON numbers remove
+  // quotation overhead only when the full integer remains exactly representable.
+  if (typeof value !== 'string' || !/^(0|[1-9]\d*)$/.test(value)) return value;
+  const numeric = Number(value);
+  return Number.isSafeInteger(numeric) ? numeric : value;
+}
+
+function positional(input: RecordValue, fields: readonly string[], numericAmounts = false): unknown[] {
+  const values = fields.map(key => present(input[key])
+    ? numericAmounts ? exactNumericAmount(input[key]) : input[key] : '-');
+  while (values.at(-1) === '-') values.pop();
+  return values;
+}
+
+/** Exported for exact production-capture qualification. Missing cells mean unknown,
+ * never a default/average score, zero cost, or an unsupported capability. */
+export function compactRoutingCandidateProfiles(profiles: readonly RoutingCandidateProfile[], registryLookup?: Lookup) {
+  const facts = table<unknown[]>(), prices = table<unknown[]>(), ratings = table<unknown>();
+  const observed = table<RecordValue>(), notes = table<string>();
+  const quoteTemplates = table<RecordValue>(), expectations = table<unknown[]>();
+  const providers = table<string>();
+  const endpointSets = table<string[]>();
+  const ratingConfigurations = table<number | Array<number | '-'>>(), efforts = table<string>();
+  const addNote = (text: string) => notes.add(compactNotes.get(text) ?? text);
+  const ratingColumns: Array<{id:string;dimension:string;metric:unknown;scope:unknown;confidence:unknown}> = [];
+  for (const profile of profiles) {
+    const registry = lookupRegistryModel(registryLookup, profile.provider, profile.model);
+    for (const [id, source] of Object.entries(registry?.capability_rating_sources ?? {})) {
+      if (!ratingColumns.some(column => column.id === id))
+        ratingColumns.push({id,dimension:source.dimension,metric:source.metric,scope:source.scope,confidence:source.confidence});
+    }
+  }
+  ratingColumns.sort((a,b) => CAPABILITY_DIMENSIONS.indexOf(a.dimension as typeof CAPABILITY_DIMENSIONS[number]) -
+    CAPABILITY_DIMENSIONS.indexOf(b.dimension as typeof CAPABILITY_DIMENSIONS[number]) || a.id.localeCompare(b.id));
+  const noteIds = (value: unknown) => Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string').map(addNote) : [];
+  const rows = profiles.map(profile => {
+    const registry = lookupRegistryModel(registryLookup, profile.provider, profile.model);
+    const documented = registry as (RegistryRoutingModel & RecordValue) | undefined;
+    const caps = object(profile.capabilities);
+    const price = object(profile.pricing);
+    const modalityKeys = ['text','vision','video','web_search','image_generation'] as const;
+    const factual: RecordValue = {
+      m: modalityKeys.map(key => caps[key] === true ? '1' : caps[key] === false ? '0' : '?').join(''),
+      ...(caps.status ? {s: caps.status === 'verified' ? 1 : caps.status === 'heuristic' ? 0 : caps.status} : {}),
+    };
+    const ctx = profile.context_limit_tokens ?? documented?.context_window_tokens;
+    const out = price.max_output_tokens ?? documented?.max_output_tokens;
+    if (present(ctx)) factual.ctx = ctx;
+    if (present(out)) factual.out = out;
+    for (const [source,target] of [['supported_endpoints','ep'],['structured_output_documented','json'],['tool_calling_documented','tools']] as const) {
+      if (present(documented?.[source])) factual[target] = source === 'supported_endpoints'
+        ? endpointSets.add(documented![source] as string[]) : documented![source];
+    }
+    const row: unknown[] = [providers.add(profile.provider), profile.model,
+      facts.add(positional(factual,['m','s','ctx','out','ep','json','tools']))];
+    if (profile.pricing) {
+      const pricing = selected(price, {
+        input_nano_usd:'i', output_nano_usd:'o', cached_input_nano_usd:'c',
+        cache_write_5m_nano_usd:'w5', cache_write_nano_usd:'w30', cache_write_12h_nano_usd:'w12',
+        image_output_nano_usd:'im', image_output_tokens_per_image:'imt',
+      });
+      // The reviewed price source remains in the immutable pricing registry.
+      // Repeating its URL for every model is not a routing decision input.
+      if (Array.isArray(price.tiers) && price.tiers.length) pricing.t = price.tiers.map(tier =>
+        positional(object(tier), ['aboveInputTokens','inputNanoUsd','outputNanoUsd','cachedInputNanoUsd','inclusive',
+          'cacheWrite5mNanoUsd','cacheWriteNanoUsd','cacheWrite12hNanoUsd'], true));
+      if (Object.keys(pricing).length) row[3] = prices.add(positional(pricing,['i','o','c','w5','w30','w12','im','imt','t'], true));
+    }
+    const snapshot = object(documented?.capability_ratings);
+    const rated = object(snapshot.ratings);
+    const scopedRated = object(snapshot.scoped_ratings);
+    const configs: string[] = [];
+    const vector = ratingColumns.map(column => {
+      // Scope-filtered reviewed outcomes remain separate from public benchmark
+      // scores. Their own source column carries the task/rubric and confidence.
+      const rating = [object(rated[column.dimension]), object(scopedRated[column.dimension])]
+        .find(cell => cell.source_id === column.id) ?? {};
+      if (!Number.isInteger(rating.value) || Number(rating.value) < 1 || Number(rating.value) > 10 ||
+          !['high','medium','low'].includes(String(rating.confidence)) || rating.source_id !== column.id) {
+        configs.push('-'); return '-';
+      }
+      // Full raw measurements, source IDs and confidence provenance remain in
+      // the registry. The judge also sees the measurement's task/config scope.
+      configs.push(typeof rating.configuration === 'string' ? rating.configuration : '?');
+      return rating.confidence === column.confidence ? rating.value : [rating.value,rating.confidence];
+    });
+    if (vector.some(value => value !== '-')) {
+      const knownConfigs = configs.filter(value => value !== '-');
+      row[4] = ratings.add([vector, ratingConfigurations.add(new Set(knownConfigs).size === 1
+        ? efforts.add(knownConfigs[0]) : configs.map(value => value === '-' ? '-' : efforts.add(value)))]);
+    }
+
+    const evidence: RecordValue = {};
+    const quality = object(profile.comparative_quality);
+    if (Array.isArray(quality.observations) && quality.observations.length) {
+      evidence.delivery = quality.observations.map(entry => {
+        const original = object(entry);
+        const result = selected(original, {source:'source',provenance:'ids',sample_count:'n',
+          latest_observation:'at',passes:'pass',failures:'fail'});
+        if (typeof original.uncertainty === 'string') result.note = addNote(original.uncertainty);
+        return result;
+      });
+    }
+    const feedback = object(quality.feedback);
+    if (Array.isArray(feedback.evidence) && feedback.evidence.length ||
+        Array.isArray(feedback.potentially_comparable) && feedback.potentially_comparable.length) {
+      evidence.feedback = selected(feedback, {positive:'positive',negative:'negative',ambiguous:'ambiguous',
+        evidence:'events',potentially_comparable:'potentially_comparable'});
+      if (typeof feedback.uncertainty === 'string') (evidence.feedback as RecordValue).note = addNote(feedback.uncertainty);
+    }
+    const scenario = object(price.scenario);
+    const quote = object(scenario.serialized_request);
+    if (Object.keys(quote).length) {
+      const compactQuote = selected(quote, {status:'s', outputAllowance:'o',
+        inputCountSource:'count',
+        imageTokens:'image', imageOutputAllowance:'imageOut', cacheWriteInputAllowance:'write',
+        cacheWriteTtl:'ttl', ownerApprovalRequired:'approval', endpoint:'endpoint'});
+      // A byte-based input allowance is not an actual tokenizer count or a
+      // guaranteed ceiling. Never turn an unsupported quote into a zero price.
+      for (const key of ['image','imageOut','write']) if (compactQuote[key] === 0) delete compactQuote[key];
+      const issues = noteIds(quote.issues), assumptions = noteIds(quote.assumptions);
+      if (issues.length) compactQuote.issues = issues;
+      if (assumptions.length) compactQuote.notes = assumptions;
+      if (quote.isCeiling === true) compactQuote.ceiling = true;
+      const instance: unknown[] = [quoteTemplates.add(compactQuote), quote.inputTokens];
+      if (present(quote.estimatedCostMicrousd)) instance[2] = exactNumericAmount(quote.estimatedCostMicrousd);
+      if (present(quote.reservationMicrousd) && quote.reservationMicrousd !== quote.estimatedCostMicrousd)
+        instance[3] = exactNumericAmount(quote.reservationMicrousd);
+      evidence.q = Array.from(instance, value => value === undefined ? '-' : value);
+    } else if (typeof scenario.reason === 'string') {
+      evidence.quote_unknown = addNote(scenario.reason);
+    }
+    const expected = selected(scenario, {expected_output_tokens:'output',expected_cache_hit_tokens:'cache',
+      expected_attempts:'attempts',sample_count:'n',latest_observation:'at',
+      control_plane_observed_micro_usd:'overhead',expected_generation_plus_observed_overhead_micro_usd:'generationPlusOverhead',
+      expected_all_in_micro_usd:'allIn',expected_total_control_plane_micro_usd:'totalOverhead',overhead_sample_count:'overheadN'});
+    if (expected.n === 0) delete expected.n;
+    if (expected.overheadN === 0) delete expected.overheadN;
+    // Individual cost-sample UUIDs stay in the scoped ledger. They neither alter
+    // the estimate nor qualify answer quality. Feedback citation IDs stay above.
+    if (typeof scenario.uncertainty === 'string') expected.note = addNote(scenario.uncertainty);
+    const unresolved = noteIds(scenario.unresolved_enrichment);
+    if (unresolved.length) expected.unresolved = unresolved;
+    if (Object.keys(expected).length) evidence.e = expectations.add(positional(expected,
+      ['n','output','cache','attempts','at','overhead','generationPlusOverhead','allIn','totalOverhead','overheadN','note','unresolved'], true));
+    if (Object.keys(evidence).length) row[5] = observed.add(evidence);
+    // JSON array holes would serialize as null. Explicit '-' is a necessary
+    // unknown reference; trailing unknown fields are absent entirely.
+    return Array.from(row, value => value === undefined ? '-' : value);
+  });
+  return {
+    version: 'routing-capability-matrix-v1',
+    columns: ['provider_index','model','facts_index','price_index','ratings_index','observed_index'],
+    definitions: {
+      unknown: "Missing/'-'=unknown,never average/free/false.Zero-based indices.Candidates eligible;live health unknown.",
+      criteria: 'conversation,emotion,continuity,reasoning,accuracy,creativity/humor,coding/debugging,math/analysis,instructions,reliability,speed,cost efficiency',
+      ratings: '[values,config index];ratingColumns=[criterion,metric,scope,confidence].1–10 higher=better on proxy;[value,confidence] overrides confidence.Config=efforts index(single/per-column);historical settings.',
+      facts: '[text/vision/video/web/imagegen bits(1/0/?),status,context tokens,output tokens,endpointSets index,JSON,tools];status0=heuristic/unverified,1=verified.',
+      prices: '[input,output,cache,write5m,write30m,write12h,image,imageTokens,tiers];reviewed nanoUSD/token.Tiers=[aboveInput,input,output,cache,inclusive,write5m,write30m,write12h].',
+      observed: 'q=[template,input allowance,estimated cost,optional reservation];cost=microUSD;e=expectations.Quote o=output allowance,count=count source;issues/notes index notes.Delivery≠correctness;feedback scoped.',
+      expectations: '[n,meanOutput,meanCache,meanAttempts,latest,overhead,generation+overhead,allIn,totalOverhead,overheadN,note,unresolved];N/n=samples;money=microUSD.',
+    },
+    providers: providers.values,
+    ...(endpointSets.values.length ? {endpointSets: endpointSets.values} : {}),
+    facts: facts.values, prices: prices.values,
+    ...(ratingColumns.length ? {ratingColumns: ratingColumns.map(column => [
+      CAPABILITY_DIMENSIONS.indexOf(column.dimension as typeof CAPABILITY_DIMENSIONS[number]),
+      column.metric,column.scope,column.confidence,
+    ])} : {}),
+    ...(ratings.values.length ? {ratings: ratings.values} : {}),
+    ...(ratingConfigurations.values.length ? {ratingConfigurations: ratingConfigurations.values} : {}),
+    ...(efforts.values.length ? {efforts: efforts.values} : {}),
+    ...(observed.values.length ? {observed: observed.values} : {}),
+    ...(quoteTemplates.values.length ? {quoteTemplates: quoteTemplates.values} : {}),
+    ...(expectations.values.length ? {expectations: expectations.values} : {}),
+    ...(notes.values.length ? {notes: notes.values} : {}),
+    rows,
+  };
+}
+
+export function buildRoutingCapabilityMatrix(candidates: readonly CandidateMetadata[], registryLookup?: Lookup,
+  requestEvidence?: RoutingEvidence) {
+  const profiles: RoutingCandidateProfile[] = candidates.map(candidate => {
+    const registry = lookupRegistryModel(registryLookup, candidate.providerName, candidate.modelId);
+    const price = getModelPrice(candidate.providerName, candidate.modelId);
+    const evidence = requestEvidence?.candidates[`${candidate.providerName}:${candidate.modelId}`];
+    return {
+      provider: candidate.providerName, model: candidate.modelId,
+      capabilities: registry ? {text:registry.supports_text,vision:registry.supports_vision,
+        video:registry.supports_video,web_search:registry.supports_web_search,
+        image_generation:registry.supports_image_generation,status:registry.capability_status} : null,
+      context_limit_tokens: price?.maxContextTokens ?? null,
+      comparative_quality: evidence?.quality,
+      pricing: price ? {input_nano_usd:price.inputNanoUsd,output_nano_usd:price.outputNanoUsd,
+        cached_input_nano_usd:price.cachedInputNanoUsd,cache_write_5m_nano_usd:price.cacheWrite5mNanoUsd,
+        cache_write_nano_usd:price.cacheWriteNanoUsd,cache_write_12h_nano_usd:price.cacheWrite12hNanoUsd,
+        image_output_nano_usd:price.imageOutputNanoUsd,image_output_tokens_per_image:price.imageOutputTokensPerImage,
+        tiers:price.tiers,source:price.source,max_output_tokens:price.maxOutputTokens,scenario:evidence?.economics} : null,
+    };
+  });
+  return compactRoutingCandidateProfiles(profiles, registryLookup);
+}
+
+export type RoutingCapabilityMatrix = ReturnType<typeof compactRoutingCandidateProfiles>;

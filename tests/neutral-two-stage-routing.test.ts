@@ -11,6 +11,19 @@ import { createNeutralActorRoutingProfile } from '@/lib/router/actor-routing-pro
 
 const owner = {userId:'owner-test', actorId:'actor-test', chatId:'chat-test', requestId:'request-test'};
 const models = {openai:['gpt-5.4','gpt-5-mini','gpt-4o-mini'], anthropic:['claude-sonnet-4-6'], google:['gemini-2.5-flash'], grok:['grok-4.3']} as const;
+function matrixCandidates(payload: {candidate_matrix: import('@/lib/router/capability-matrix').RoutingCapabilityMatrix}) {
+  const matrix = payload.candidate_matrix;
+  assert.equal(matrix.version,'routing-capability-matrix-v1');
+  return matrix.rows.map(row => {
+    const facts = matrix.facts[Number(row[2])];
+    const bits = String(facts[0]);
+    const observed = typeof row[5] === 'number' ? matrix.observed?.[row[5]] : undefined;
+    return {provider:matrix.providers[Number(row[0])],model:row[1],
+      capabilities:{vision:bits[1]==='1',video:bits[2]==='1'},
+      comparative_quality:observed?.feedback ? {feedback:observed.feedback} : {status:'unknown',observations:[]},
+    };
+  });
+}
 function registry(): Map<LlmProvider['name'], RegistryRoutingModel[]> {
   return new Map(Object.entries(models).map(([provider, ids]) => [provider as LlmProvider['name'], ids.map(model => ({
     provider_name:provider, model_id:model, pricing_status:'verified', capability_status:'verified',
@@ -53,8 +66,8 @@ for (const mode of ['best_value','best_answer'] as const) {
       assert.equal(payload.understanding.intent, fixture.intent);
       assert.equal(payload.understanding.complexity, fixture.complexity);
       assert.equal(payload.understanding.decisionEvidence.classification_provider, classifierProvider, "all judges must see the original classifier source, not their own provider");
-      assert.equal(payload.candidates.length,6,'per-provider shortlist must not hide models');
-      assert.deepEqual(new Set(payload.candidates.map((c:{provider:string})=>c.provider)),new Set(Object.keys(models)));
+      assert.equal(matrixCandidates(payload).length,6,'per-provider shortlist must not hide models');
+      assert.deepEqual(new Set(matrixCandidates(payload).map(c=>c.provider)),new Set(Object.keys(models)));
       assert.doesNotMatch(JSON.stringify(payload),/prior_score|score_breakdown|providerBoosts|specialization_tags|preference_profile/);
       if(fixture.context) assert.match(payload.conversation_context,/Memory|voice/);
       return {text:JSON.stringify({selected:{provider:'grok',model:'grok-4.3'},selection_justification:'Mock evidence chooses a different provider from historical rankings',quality_qualification:mockBestValueQualification,alternatives:[{provider:'openai',model:'gpt-4o-mini',why_not_selected:'Lower cost alone does not establish equivalent task-specific response quality.'}]}),provider:name,model:params.modelId!};
@@ -123,8 +136,8 @@ for(const video of [false,true]) test(`${video?'video':'image'} compatibility co
   const providers=Object.entries(models).map(([name,ids])=>({name,listModels:async()=>[...ids],generate:async p=>{
     if(p.user.includes('CURRENT_USER_MESSAGE:'))return {text:JSON.stringify(understanding('Describe this')),provider:name,model:p.modelId!};
     const payload=JSON.parse(p.user.slice(p.user.lastIndexOf('\n\n')+2));
-    assert.ok(payload.candidates.every((c:{capabilities:{vision:boolean;video:boolean}})=>video?c.capabilities.video:c.capabilities.vision));
-    if(video)assert.deepEqual(payload.candidates.map((c:{provider:string})=>c.provider),['google']);
+    assert.ok(matrixCandidates(payload).every(c=>video?c.capabilities.video:c.capabilities.vision));
+    if(video)assert.deepEqual(matrixCandidates(payload).map(c=>c.provider),['google']);
     return {text:'{"selected":{"provider":"google","model":"gemini-2.5-flash"},"selection_justification":"Eligible multimedia capability meets the observed task requirements.","alternatives":[{"provider":"openai","model":"gpt-5.4","why_not_selected":"Alternative can handle images but is less economical for the current mocked task."}],"quality_qualification":{"required_quality":"Maintain the requested content, continuity, and task-specific rigor.","selected_fit":"Selected candidate can meet the fixture quality threshold using the reported capabilities.","evidence_basis_kind":"reasoned_inference","evidence_basis":"Offline fixture has no independently verified comparative outcomes; capabilities inform a provisional choice.","comparative_uncertainty":"Comparative response quality is unknown without direct evidence.","cost_after_qualification":"Among eligible candidates judged qualified for the fixture, use the lower expected cost only after meeting quality."}}',provider:name,model:p.modelId!};
   }} as LlmProvider));
   try {
@@ -265,10 +278,10 @@ test('user objective, constraints and model-specific outcome evidence reach the 
     const payload=JSON.parse(p.user.slice(p.user.lastIndexOf('\n\n')+2));
     assert.equal(payload.understanding.decisionEvidence.primary_objective,original);
     assert.match(payload.understanding.decisionEvidence.response_constraints,/policy and safety/);
-    assert.equal(payload.candidates.find((c:{provider:string;model:string;comparative_quality:{feedback?:{positive:number}}})=>c.provider==='grok'&&c.model==='grok-4.3')
-      .comparative_quality.feedback.positive,2);
-    assert.deepEqual(payload.candidates.find((c:{provider:string;model:string;comparative_quality:{feedback?:{positive:number}}})=>c.provider==='openai'&&c.model==='gpt-5-mini')
-      .comparative_quality,{status:'unknown',observations:[]});
+    const feedbackCandidate = matrixCandidates(payload).find(c=>c.provider==='grok'&&c.model==='grok-4.3');
+    assert.equal((feedbackCandidate?.comparative_quality.feedback as {positive:number}).positive,2);
+    assert.deepEqual(matrixCandidates(payload).find(c=>c.provider==='openai'&&c.model==='gpt-5-mini')
+      ?.comparative_quality,{status:'unknown',observations:[]});
     return {text:JSON.stringify({selected:{provider:'grok',model:'grok-4.3'},
       selection_justification:'Task-specific direct user reaction favors Grok; price and reasoning metadata do not establish better quality for alternatives.',
       quality_qualification:{...mockBestValueQualification,evidence_basis_kind:'attributed_feedback',evidence_basis:'Direct reaction reaction-1 reports satisfaction with Grok on this exact creative task.'},

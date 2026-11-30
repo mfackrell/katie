@@ -14,6 +14,7 @@ import { isTerminalAttemptError, withProviderAttemptTimeout } from "@/lib/collab
 import { recordProviderTrace, runProviderAttemptTrace } from "@/lib/diagnostics/provider-attempt-timing";
 import { getAccountingScope, isStandaloneAccountingError, runWithStandaloneActivity } from "@/lib/standalone-accounting/context";
 import { rankControlPlaneByActualCost } from "@/lib/router/control-plane-economics";
+import { buildRoutingCapabilityMatrix } from "@/lib/router/capability-matrix";
 
 export type RoutingMode = "best_answer" | "best_value";
 export type ProviderName = "openai" | "google" | "grok" | "anthropic";
@@ -2371,7 +2372,7 @@ export async function chooseRoutingWithLLM(args: {
   }
   const candidateKeySet = new Set(args.candidates.map((candidate) => `${candidate.providerName}:${candidate.modelId}`));
   const neutral = getAccountingScope()?.kind === "standalone";
-  const candidateList = args.candidates.map((candidate) => ({
+  const candidateList = neutral ? undefined : args.candidates.map((candidate) => ({
     provider: candidate.providerName,
     model: candidate.modelId,
     supports_text: candidate.supports_text,
@@ -2639,7 +2640,10 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
       return { selectedProvider, selectedModel, selectionJustification, selectionComparisons };
   };
 
-  const judgeBrief = `${systemPrompt}${bestValueQualityContract}\n\n${JSON.stringify({
+  const inputPreparationStarted = performance.now();
+  const candidateMatrix = neutral
+    ? buildRoutingCapabilityMatrix(args.candidates, args.registryLookup, args.requestEvidence) : undefined;
+  const judgeBrief = `${systemPrompt}${bestValueQualityContract}${neutral ? "\nCandidate input uses candidate_matrix: one shared column definition, exact eligible provider:model IDs, factual capability/pricing tables, and sparse evidence-based 1–10 ratings. Choose which dimensions matter for this request; no fixed weights. Missing ratings mean unknown, never average. Scores are configuration-specific historical measurements, NOT model capability ceilings; lower-effort or different-tool results do not establish inferiority under the current task/settings. A benchmark proxy is not general conversational quality. Numerical registry ratings do not by themselves supply the event IDs required for attributed_feedback or verified_outcome; they can inform reasoned_inference with uncertainty. Read confidence, measurement scope, actual contextual feedback and uncertainty before comparing candidates. All original hard constraints and quality-first Best Answer/Best Value rules still apply." : ""}\n\n${JSON.stringify({
     prompt: args.prompt,
     intent: args.intent,
     secondary_intents: args.secondaryIntents ?? [],
@@ -2653,10 +2657,15 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
       routing_overhead: args.requestEvidence?.overhead ?? { status: "unknown", reason: "No observed control-plane receipts available" },
       ...(args.routing_mode === "best_answer" ? {} : { current_turn_feedback: args.currentTurnFeedback ?? null }) }
       : { preference_profile: args.preferenceProfile }),
-    candidates: neutral ? args.candidates.map(candidate =>
-      buildNeutralDecisionEvidence(candidate, args.prompt, args.conversationContext, args.registryLookup,
-        args.requestEvidence?.candidates[`${candidate.providerName}:${candidate.modelId}`])) : candidateList
+    ...(neutral ? {candidate_matrix: candidateMatrix} : {candidates: candidateList})
   })}`;
+  if (neutral) console.info("[RoutingInput]", {
+    format: candidateMatrix!.version, candidates: args.candidates.length,
+    candidateCharacters: JSON.stringify(candidateMatrix).length,
+    promptCharacters: judgeBrief.length, promptUtf8Bytes: Buffer.byteLength(judgeBrief, "utf8"),
+    serializationMs: Math.round((performance.now() - inputPreparationStarted) * 1000) / 1000,
+    // Token counts/costs belong to actual provider receipts, not char/4 guesses.
+  });
 
   // The four-judge fan-out is for normal standalone Katie conversations.
   // Preserve the existing one-at-a-time decision contract for orchestrated
