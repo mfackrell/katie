@@ -51,7 +51,11 @@ export default function PresentationAcceptancePage() {
 
 let server;
 let browser;
+let page;
 let serverOutput = "";
+const startedAt = Date.now();
+const diagnostics = { phase: "startup", events: [], savedStateRequests: [], pageErrors: [] };
+const recordEvent = event => diagnostics.events.push({ event, phase: diagnostics.phase, atMs: Date.now() - startedAt });
 const url = `http://127.0.0.1:${port}/presentation-acceptance-fixture`;
 async function ready() {
   for (let attempt = 0; attempt < 75; attempt++) {
@@ -84,12 +88,17 @@ try {
     args: chromium.args,
     headless: true,
   });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  page.on("pageerror", error => diagnostics.pageErrors.push(String(error)));
+  page.on("domcontentloaded", () => recordEvent("domcontentloaded"));
+  page.on("load", () => recordEvent("load"));
   let historySize = 0;
   let stalledRecoveryFixture = false;
-  await page.route("**/api/**", route => {
+  await page.route("**/api/**", async route => {
     const url = new URL(route.request().url());
     const body = route.request().postDataJSON();
+    const savedStateRequest = url.pathname === "/api/ui-state" ? { method: route.request().method(), body, requestedAtMs: Date.now() - startedAt } : null;
+    if (savedStateRequest) diagnostics.savedStateRequests.push(savedStateRequest);
     const payload = url.pathname === "/api/models" ? { openai: ["fixture"] }
       : url.pathname === "/api/chat/status" && stalledRecoveryFixture ? {
         requestId:url.searchParams.get("requestId"),
@@ -109,7 +118,8 @@ try {
       ] }
       : url.pathname === "/api/ui-state" ? { state: { key: body?.key ?? url.searchParams.get("key"), version: 1, value: body?.value ?? {} } }
       : url.pathname === "/api/version" ? { version: "fixture" } : {};
-    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(payload) });
+    if (savedStateRequest) Object.assign(savedStateRequest, { response: payload.state, fulfilledAtMs: Date.now() - startedAt });
   });
   // A gated fetch stream verifies the real ChatPanel before the final event,
   // without a provider call or a timing-dependent sleep.
@@ -152,6 +162,7 @@ try {
     status: 200, contentType: "image/png",
     body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==", "base64"),
   }));
+  diagnostics.phase = "presentation rendering";
   await page.goto(url);
   await page.locator('[data-testid="presentation-fixture"]').waitFor();
   const getText = () => page.locator('[data-testid="presentation-fixture"]').innerText();
@@ -256,7 +267,12 @@ try {
   await page.waitForTimeout(1000);
   const recoveredDraft = await page.evaluate(() => sessionStorage.getItem("katie.draft.v1.22222222-2222-4222-8222-222222222222"));
   if (recoveredDraft !== shortTyping.text) throw new Error("Debounced composer draft not persisted");
+  diagnostics.expectedDraft = shortTyping.text;
+  diagnostics.phase = "draft reload";
+  recordEvent("reload started");
   await page.reload();
+  diagnostics.phase = "draft restoration";
+  recordEvent("reload completed; draft wait started");
   // Saved draft restoration is asynchronous; verify eventual recovery rather
   // than inspecting the initial empty textarea before hydration finishes.
   await page.waitForFunction(expected =>
@@ -264,6 +280,8 @@ try {
     shortTyping.text,
     { timeout: 10_000 },
   );
+  recordEvent("exact draft restored");
+  diagnostics.phase = "long history and recovery";
   historySize = 160;
   await page.reload();
   await page.getByText("Historical answer 159", { exact: false }).waitFor();
@@ -300,8 +318,38 @@ try {
   const stalledCalls=await page.evaluate(() => window.__stalledChatCalls ?? 0);
   if(recoveredCopies!==1 || stalledCalls!==1) throw Error("Stalled stream recovery duplicate/missing reply: "+JSON.stringify({recoveredCopies,stalledCalls}));
   if(await page.getByRole("button",{name:"Cancel",exact:true}).count()) throw Error("Recovered request left a stuck spinner or Cancel control");
+  if(diagnostics.pageErrors.length) throw Error("Presentation browser errors: " + JSON.stringify(diagnostics.pageErrors));
   console.log(JSON.stringify({ passed: true, ordered: true, donut: true, image: true, math: true, interaction: true, reload: true, mobile: true, streamingPreview: true, centralProgressStream: true, noRightRailDuplication: true, savedReplyRecovery:true, composerPerformance: { shortTyping, longTyping, persistedDraft: true, quickEnter: true } }));
-
+} catch (error) {
+  const failure = { ...diagnostics, error: String(error), failedAtMs: Date.now() - startedAt,
+    captureWindow: "Events and saved-state responses include progress during failure capture; timestamps distinguish it from the failed wait." };
+  const failureDir = resolve(root, "test-artifacts/presentation");
+  try {
+    await mkdir(failureDir, { recursive: true });
+    if (page) {
+      try {
+        failure.page = await page.locator("body").evaluate(body => ({
+          readyState: document.readyState, visibilityState: document.visibilityState,
+          composerValue: document.querySelector('textarea[placeholder="Ask Acceptance…"]')?.value,
+          savedDraft: sessionStorage.getItem("katie.draft.v1.22222222-2222-4222-8222-222222222222"),
+          pendingRequest: localStorage.getItem("chat:pending-request:22222222-2222-4222-8222-222222222222"),
+          text: body.innerText.slice(-6000),
+        }), undefined, { timeout: 1000 });
+        failure.pageCapturedAtMs = Date.now() - startedAt;
+      } catch (captureError) { failure.pageCaptureError = String(captureError); }
+      try {
+        await page.screenshot({ path: resolve(failureDir, "presentation-failure.png"), timeout: 10000 });
+        failure.screenshotCapturedAtMs = Date.now() - startedAt;
+      } catch (captureError) { failure.screenshotCaptureError = String(captureError); }
+    }
+    failure.events = structuredClone(diagnostics.events);
+    failure.savedStateRequests = structuredClone(diagnostics.savedStateRequests);
+    failure.pageErrors = [...diagnostics.pageErrors];
+    failure.captureCompletedAtMs = Date.now() - startedAt;
+    await writeFile(resolve(failureDir, "presentation-failure.json"), JSON.stringify(failure, null, 2));
+  } catch (captureError) { failure.artifactError = String(captureError); }
+  console.error("PRESENTATION_BROWSER_FAILURE " + JSON.stringify(failure));
+  throw error;
 } finally {
   await cleanup();
 }

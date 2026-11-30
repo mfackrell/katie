@@ -37,7 +37,7 @@ function ChartBlock({ block }: { block: Extract<VisualBlock, { type: "chart" }> 
         return <circle key={index} cx="130" cy="108" r={radius} fill="none" stroke={`hsl(${(index * 57 + 145) % 360} 65% 55%)`}
           strokeWidth="28" strokeDasharray={`${length} ${circumference - length}`}
           strokeDashoffset={offset} transform="rotate(-90 130 108)">
-          <title>{point.label}: {point.value.toLocaleString()} {block.unit ?? ""}</title>
+          <title>{`${point.label}: ${point.value.toLocaleString()} ${block.unit ?? ""}`}</title>
         </circle>;
       })}
       <circle cx="130" cy="108" r="45" fill="none" />
@@ -50,9 +50,9 @@ function ChartBlock({ block }: { block: Extract<VisualBlock, { type: "chart" }> 
         const center = inset + (index + 0.5) * band;
         return <rect key={index} x={center - barWidth / 2} y={Math.min(y(point.value), y(0))}
           height={Math.max(1, Math.abs(y(0) - y(point.value)))} width={barWidth}
-          fill="currentColor" opacity="0.7"><title>{point.label}: {point.value} {block.unit ?? ""}</title></rect>;
+          fill="currentColor" opacity="0.7"><title>{`${point.label}: ${point.value} ${block.unit ?? ""}`}</title></rect>;
       })}
-      {block.chart === "line" && block.points.map((point, index) => <circle key={index} cx={x(index)} cy={y(point.value)} r="4" fill="currentColor"><title>{point.label}: {point.value} {block.unit ?? ""}</title></circle>)}
+      {block.chart === "line" && block.points.map((point, index) => <circle key={index} cx={x(index)} cy={y(point.value)} r="4" fill="currentColor"><title>{`${point.label}: ${point.value} ${block.unit ?? ""}`}</title></circle>)}
     </svg>}
     <details className="mt-2 text-sm"><summary className="cursor-pointer">View chart data</summary>
       <table className="mt-2 w-full"><thead><tr><th scope="col" className="text-left">Label</th><th scope="col" className="text-right">Value</th></tr></thead><tbody>
