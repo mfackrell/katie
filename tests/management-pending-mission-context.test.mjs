@@ -30,7 +30,10 @@ function fixture(phase='research'){
  rows.agent_missions.push(claim.mission);rows.mission_assignments.push(claim.job);
  rows.project_organization_assignments.push({assignment_id:claim.job.id,node_id:principal.id,created_at:'2026-11-30T01:00:00Z'});
  const preflight=()=>load('@/lib/projects/management-context-preflight').preflightManagementContext(projectId,principal.id);
- const run=()=>load('@/lib/projects/organization').executeManagementClaim(claim,async(_c,instruction,input)=>{modelCalls++;seenInput=input;seenInstruction=instruction;return {text:'[{"action":"ready"}]'};});
+ const run=()=>load('@/lib/projects/organization').executeManagementClaim(claim,async(_c,instruction,input)=>{modelCalls++;seenInput=input;seenInstruction=instruction;
+  const smart={objective:'Inspect the retained source',deliverable:'Bounded source findings',instruction:assignment.instruction,parentObjective:principal.objective,capability:'analysis',acceptance:[{criterion:'Source inspected',evidence:'Source references'}],inventory:[{item:'Saved mission source',contextChars:1000}],estimate:{basis:'declared_inventory',rationale:'Bounded source inspection',uncertainty:'Source findings',tokens:1000,seconds:60},tokens:5000,maxAssignments:1,paths:[],deadline};
+  return {text:JSON.stringify(instruction.includes('CURRENT DECISION: COMMISSION PENDING WORK')?[{action:'authorize_assignment',assignmentId:assignment.id,smart}]:[{action:'ready'}])};
+ });
  return {projectId,principal,developer,reviewer,project,mission,assignment,binding,rows,queries,rpcCalls,load,run,preflight,claim,get modelCalls(){return modelCalls;},get input(){return seenInput;},get instruction(){return seenInstruction;}};
 }
 

@@ -95,6 +95,28 @@ test('pending retained resource corrections restrict the decision to the applica
  assert.equal(workerResourceCorrectionStage('director','retained','research',nodes,jobs,contracts.map(c=>({...c,contract:{...c.contract,tokens:25000,deadline:'2026-12-02T16:00:00Z'}})),now).length,0);
 });
 
+test('ordinary composition and review commissioning follows completed dependencies without exception closure',()=>{
+ const {pendingWorkerCommissioningStage,assertWorkerResourceCorrectionCommands}=modules()('@/lib/projects/organization');
+ const nodes=[{id:'coder',agent_id:'coder-agent',parent_id:'director',kind:'worker',status:'active'},
+  {id:'reviewer',agent_id:'review-agent',parent_id:'director',kind:'worker',status:'active'}];
+ const jobs=[{id:'compose',mission_id:'research',agent_id:'coder-agent',role:'compose',status:'queued',dependencies:['source'],payload:{}},
+  {id:'review',mission_id:'research',agent_id:'review-agent',role:'review',status:'queued',dependencies:['compose'],payload:{}}];
+ const bindings=[{assignment_id:'compose',node_id:'coder'},{assignment_id:'review',node_id:'reviewer'}];
+ const statuses=[{id:'source',mission_id:'research',job_key:'source',status:'completed'},
+  ...jobs.map(j=>({id:j.id,mission_id:j.mission_id,job_key:j.role,status:j.status}))];
+ const select=(contracts=[])=>pendingWorkerCommissioningStage('director','research','research',nodes,jobs,statuses,contracts,bindings);
+ assert.deepEqual(Array.from(select(),s=>s.assignmentId),['compose']);
+ const command={action:'authorize_assignment',assignmentId:'compose',smart:{}};
+ assert.doesNotThrow(()=>assertWorkerResourceCorrectionCommands(select(),[command]));
+ for(const extra of [{action:'resolve',assignmentId:'source'},{action:'escalate'},{action:'appoint'}])
+  assert.throws(()=>assertWorkerResourceCorrectionCommands(select(),[command,extra]),e=>e.evidence.code==='worker_resource_stage');
+ assert.equal(select([{target_assignment:'compose'}]).length,0,'Commissioned work runs without a repeated manager decision');
+ statuses[1].status='completed';jobs[0].status='completed';
+ assert.deepEqual(Array.from(select(),s=>s.assignmentId),['review']);
+ statuses[0].status='failed';statuses[1].status='queued';jobs[0].status='queued';
+ assert.equal(select().length,0,'Unfinished dependencies cannot be commissioned');
+});
+
 test('research dispatch reserves and sends only the search calls admitted by the retained contract',async()=>{
  for(const remaining of [7000,13000,25000,37000]){
   const events=[],requests=[];

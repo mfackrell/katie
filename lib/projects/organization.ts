@@ -300,16 +300,33 @@ export function workerResourceCorrectionInstruction(stage:ReturnType<typeof work
  return '\nCURRENT DECISION: CORRECT EXISTING WORKER RESOURCES. The application has selected the applicable commissioning operation from saved execution state. Return exactly one authorize_assignment for EACH listed assignment, optionally followed by ready: '+JSON.stringify(stage)+
   '. Use the compact resource proposal {action:"authorize_assignment",assignmentId:"listed UUID",expectedContractHash:"listed hash",resources:{tokens:positiveInteger,estimatedTokens:positiveInteger,deadline:"ISO8601"}}. Do not repeat the SMART contract: the application copies its exact saved fields and changes only tokens, estimate.tokens and deadline to your proposed values. Size the real input, routing, required research and output within the current worker allocation, its other contracts and future independent review; choose a live deadline within the existing worker, manager and project deadlines. These are existing assignments, not new work. No resolve, escalate, exception, plan, appointments, new assignments, scope changes or completion commands are available in this turn. The completed plan belongs to an unfinished mission and cannot close an exception. Historical exceptions remain open while their workers produce actual evidence. Native lease, owner authorization, cumulative budgets and unchanged-work checks still govern admission.';
 }
-export function assertWorkerResourceCorrectionCommands(stage:ReturnType<typeof workerResourceCorrectionStage>,batch:ManagementRow[]){
+export function pendingWorkerCommissioningStage(principalId:string,previousMissionId:unknown,phase:unknown,
+ nodes:ManagementNode[],evidence:ManagementRow[],statuses:AssignmentStatus[],contracts:ManagementRow[],bindings:AssignmentBinding[]){
+ if(typeof previousMissionId!=='string'||!['research','specification','assessment'].includes(String(phase)))return [];
+ return evidence.flatMap(job=>{
+  const binding=bindings.find(b=>b.assignment_id===job.id);
+  const worker=nodes.find(n=>n.id===binding?.node_id&&n.parent_id===principalId&&n.kind==='worker'&&n.status==='active'&&n.agent_id===job.agent_id);
+  if(!worker||job.mission_id!==previousMissionId||!['queued','awaiting_approval'].includes(String(job.status))||
+   job.lease||job.lease_until||job.result!=null||!['plan','work','compose','review','revise'].includes(String(job.role))||
+   !Array.isArray(job.dependencies)||!job.dependencies.every(key=>statuses.some(s=>s.mission_id===previousMissionId&&s.job_key===key&&s.status==='completed'))||
+   contracts.some(c=>c.target_assignment===job.id)||Object.prototype.hasOwnProperty.call(job.payload??{},'development_input'))return [];
+  return [{assignmentId:String(job.id),workerId:worker.id,role:String(job.role)}];
+ }).sort((a,b)=>a.assignmentId.localeCompare(b.assignmentId)).slice(0,15);
+}
+export function pendingWorkerCommissioningInstruction(stage:ReturnType<typeof pendingWorkerCommissioningStage>){
+ return '\nCURRENT DECISION: COMMISSION PENDING WORK. The existing lifecycle has selected these dependency-ready assignments of your already-appointed workers: '+JSON.stringify(stage)+
+  '. Return exactly one authorize_assignment {action:"authorize_assignment",assignmentId:"listed UUID",smart:SingleWorkerContract} for EACH listed assignment, optionally followed by ready. Use the saved mission objective, source evidence, completed dependencies and exact assigned worker to define and size each SMART contract. Preserve the existing workflow and independent review. No new assignments, appointments, scope grants, resolve, escalate, exception, plan or completion commands are available in this turn. Completed assignments inside this unfinished mission cannot close its exceptions. The application runs the commissioned work and its established dependencies; do not purchase another management decision merely to start them. Native authorization remains authoritative.';
+}
+export function assertWorkerResourceCorrectionCommands(stage:Array<{assignmentId:string;expectedContractHash?:string}>,batch:ManagementRow[]){
  const pending=new Map(stage.map(s=>[s.assignmentId,s]));
  for(const [index,c] of batch.entries()){
   if(c.action==='ready'&&index===batch.length-1&&pending.size===0)continue;
   const target=pending.get(String(c.assignmentId));
   if(c.action!=='authorize_assignment'||!target||c.expectedContractHash!==target.expectedContractHash)
-   throw new ManagementCommandRejection('This decision must correct only the listed existing worker resources before exception resolution','worker_resource_stage',index+1,c.action);
+   throw new ManagementCommandRejection('This decision must commission only the listed existing work before exception resolution','worker_resource_stage',index+1,c.action);
   pending.delete(String(c.assignmentId));
  }
- if(pending.size)throw new ManagementCommandRejection('Each pending worker resource correction must be included in the commissioning decision','worker_resource_stage');
+ if(pending.size)throw new ManagementCommandRejection('Each listed pending assignment must be included in the commissioning decision','worker_resource_stage');
 }
 export function expandWorkerResourceCorrections(stage:ReturnType<typeof workerResourceCorrectionStage>,batch:ManagementRow[],contracts:ManagementRow[]){
  assertWorkerResourceCorrectionCommands(stage,batch);
@@ -419,8 +436,11 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const signedPackage=typeof (claim.mission.project_evidence as ManagementRow|null)?.packageExecutionAuthorizationId==='string';
  const resourceStage=!providerControlled&&!recovery
   ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts):[];
+ const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
+  ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings):[];
  let decisionInstruction=instruction;
  if(resourceStage.length)decisionInstruction+=workerResourceCorrectionInstruction(resourceStage);
+ else if(pendingStage.length)decisionInstruction+=pendingWorkerCommissioningInstruction(pendingStage);
  if(signedPackage){
   if(!providerControlled||!await rpc<boolean>('project_org_package_execution_assignment',{p_job:claim.job.id}))throw Error('Native signed package management authority unavailable');
   const stage=signedPackageDecisionStage(principalId,(claim.mission.project_evidence as ManagementRow).previousMissionId,packages,attempts);
@@ -443,6 +463,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const proposalHash=createHash('sha256').update(JSON.stringify(commands)).digest('hex');
  if(resourceStage.length){
   try{batch=expandWorkerResourceCorrections(resourceStage,batch,workerContracts);commands=batch;}
+  catch(error){if(error instanceof ManagementCommandRejection)error.evidence.proposalHash=proposalHash;throw error;}
+ }
+ else if(pendingStage.length){
+  try{assertWorkerResourceCorrectionCommands(pendingStage,batch);}
   catch(error){if(error instanceof ManagementCommandRejection)error.evidence.proposalHash=proposalHash;throw error;}
  }
  // Never forward a mixed appointment/grant or an ineligible grant to SQL.
