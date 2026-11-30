@@ -7,6 +7,9 @@ result; equivalent answer quality requires separate evidence.
 
 ## Recorded offline result — November 30, 2026
 
+The following offline measurements describe the original `v1` representation.
+They remain recorded evidence, not a qualification of the revised `v2` input.
+
 The retained production pool contains 123 eligible candidates. The legacy
 builder reproduces the captured profiles exactly after JSON key-order
 normalization. The optimized measurement includes the proposed reviewed ratings
@@ -58,6 +61,35 @@ OpenAI candidate-text tokenizer described above; other judges are not counted.
 These cases used Best Value in the live baseline. The offline five-category,
 both-mode fixtures do not substitute for actual Best Answer qualification.
 Final response-quality and production-timing comparisons remain separate gates.
+
+## Live v1 regression and input correction
+
+The first authenticated staged casual-conversation pair used all 188 reviewed
+rating cells. Candidate characters fell from 108,253 to 10,214; four-judge input
+tokens fell from 137,214 to 37,864. Settled inference cost, including memory calls,
+fell from $0.079173 to $0.037771. Workflow creation through recorded completion was
+47.425 seconds before and 48.644 seconds after. Both answers exceeded the requested
+two-sentence limit. These are observations from one pair, not a quality pass.
+The visible request and routing conversation context matched exactly. The full
+answer persona changed between runs, limiting causal response-quality comparisons.
+
+Independent review found a material selection-evidence defect: judges described
+nonexistent conversational scores and mixed prices across model lookup entries.
+The actual prompt only supplied four benchmark dimensions. One accepted winner
+vote used invented conversational ratings. A later-settled, timed-out judge also
+invented numeric scores and combined prices from different models. The original
+request and its failure evidence are retained; a replacement run must be labeled
+separately, not substituted silently.
+
+The `routing-capability-matrix-v2` correction changes only selection input:
+each row directly contains its own price vector and rating vector, measured
+dimensions use their full names, and unlisted dimensions are explicitly unmeasured.
+Shared definitions and judge instructions prohibit borrowing another model's
+values or treating an absent price as cheapness. Configuration, confidence, proxy
+scope, exact prices and unknown cells remain intact. The same four judges, parser,
+aggregation, deadlines, financial controls and recovery mechanisms remain in use.
+Revised-input size, live response quality and selection grounding require their
+own measurements before promotion.
 
 ## Offline measurement
 

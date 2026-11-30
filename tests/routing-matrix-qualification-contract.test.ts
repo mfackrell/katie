@@ -21,6 +21,11 @@ function index(row: unknown[], column: number): number {
   assert.equal(typeof row[column], 'number');
   return row[column] as number;
 }
+function inline(row: unknown[], column: number): unknown[] {
+  const values = row[column];
+  assert.ok(Array.isArray(values), 'the candidate owns its actual values, not an index into another candidate table');
+  return values;
+}
 
 test('matrix retains zero prices, unknown prices and exact tier-boundary semantics separately', () => {
   const candidates = [profile('priced-fixture', {
@@ -33,16 +38,17 @@ test('matrix retains zero prices, unknown prices and exact tier-boundary semanti
   }), profile('unknown-fixture'),
   profile('heuristic-fixture', { capabilities: { text: true, status: 'heuristic' } }),
   profile('conflict-fixture', { capabilities: { text: true, status: 'conflict' } }),
-  profile('unsafe-price-fixture', { pricing: { input_nano_usd: '9007199254740993' } })];
+  profile('unsafe-price-fixture', { pricing: { input_nano_usd: '9007199254740993' } }),
+  profile('other-price-fixture', { pricing: { input_nano_usd: '300', output_nano_usd: '2500' } })];
   const before = JSON.stringify(candidates);
   const lookup = new Map([['openai:priced-fixture', registry('priced-fixture', {
     supported_endpoints: ['responses'], structured_output_documented: true, tool_calling_documented: false,
   })]]);
   const matrix = compactRoutingCandidateProfiles(candidates, lookup);
-  const price = matrix.prices[index(matrix.rows[0], matrix.columns.indexOf('price_index'))];
+  const price = inline(matrix.rows[0], matrix.columns.indexOf('prices'));
   assert.deepEqual(price, [0, 12000, '-', 17, '-', '-', '-', '-',
     [[200000, 2000, 4000, 0, false]]]);
-  assert.equal(matrix.rows[1][matrix.columns.indexOf('price_index')], undefined,
+  assert.equal(matrix.rows[1][matrix.columns.indexOf('prices')], undefined,
     'unknown prices do not become free');
   const factual = matrix.facts[index(matrix.rows[0], matrix.columns.indexOf('facts_index'))];
   assert.deepEqual(factual, ['10?0?', 1, 4096, 1024, 0, true, false]);
@@ -53,8 +59,10 @@ test('matrix retains zero prices, unknown prices and exact tier-boundary semanti
     'heuristic evidence remains explicitly unverified');
   assert.deepEqual(matrix.facts[index(matrix.rows[3], matrix.columns.indexOf('facts_index'))], ['1????', 'conflict'],
     'other evidence states must survive without being upgraded to verified');
-  assert.equal(matrix.prices[index(matrix.rows[4], matrix.columns.indexOf('price_index'))][0], '9007199254740993',
+  assert.equal(inline(matrix.rows[4], matrix.columns.indexOf('prices'))[0], '9007199254740993',
     'amounts beyond Number.MAX_SAFE_INTEGER retain exact decimal strings');
+  assert.deepEqual(inline(matrix.rows[5], matrix.columns.indexOf('prices')), [300, 2500],
+    'input and output prices stay on their own model row, without borrowing another model price');
   assert.equal(JSON.stringify(candidates), before, 'serialization never mutates retained evidence');
 });
 
@@ -78,17 +86,16 @@ test('matrix keeps benchmark scope, distinct effort settings and confidence over
   const matrix = compactRoutingCandidateProfiles([profile('rated-fixture'), profile('unknown-fixture')],
     new Map([['openai:rated-fixture', rated]]));
   assert.deepEqual(matrix.ratingColumns, [
-    [3, 'science-test', 'Science multiple choice only', 'medium'],
-    [4, 'facts-test', 'Short factual answers only', 'low'],
+    ['reasoning_depth', 'science-test', 'Science multiple choice only', 'medium'],
+    ['factual_accuracy', 'facts-test', 'Short factual answers only', 'low'],
   ]);
-  const rating = matrix.ratings?.[index(matrix.rows[0], matrix.columns.indexOf('ratings_index'))];
-  assert.ok(Array.isArray(rating));
+  const rating = inline(matrix.rows[0], matrix.columns.indexOf('ratings'));
   assert.deepEqual(rating[0], [[8, 'high'], 1]);
   const configuration = matrix.ratingConfigurations?.[index(rating, 1)];
   assert.ok(Array.isArray(configuration));
   assert.deepEqual(configuration.map(value => typeof value === 'number' ? matrix.efforts?.[value] : value), ['max', 'none'],
     'different evaluation settings must not collapse into a single shared setting');
-  assert.equal(matrix.rows[1][matrix.columns.indexOf('ratings_index')], undefined,
+  assert.equal(matrix.rows[1][matrix.columns.indexOf('ratings')], undefined,
     'missing model evidence is not an average score');
 });
 
@@ -155,14 +162,14 @@ test('same-dimension public benchmarks and scoped reviewed outcomes retain separ
   const matrix = compactRoutingCandidateProfiles([profile('scoped-fixture'), profile('other-fixture')],
     new Map([['openai:scoped-fixture', model]]));
   assert.equal(matrix.ratingColumns?.length, 2, 'one dimension can have two differently scoped evidence sources');
-  assert.deepEqual(matrix.ratingColumns?.map(column => column[0]), [6, 6]);
+  assert.deepEqual(matrix.ratingColumns?.map(column => column[0]), ['coding_debugging', 'coding_debugging']);
   const publicColumn = matrix.ratingColumns!.findIndex(column => column[1] === 'public-code-v1');
   const scopedColumn = matrix.ratingColumns!.findIndex(column => column[1] === 'reviewed-task-v1');
   assert.ok(publicColumn >= 0 && scopedColumn >= 0 && publicColumn !== scopedColumn);
-  const rating = matrix.ratings?.[index(matrix.rows[0], matrix.columns.indexOf('ratings_index'))];
-  assert.ok(Array.isArray(rating));
-  assert.equal(rating[0][publicColumn], 8);
-  assert.equal(rating[0][scopedColumn], 3, 'the task-specific failure score must not overwrite the public benchmark or disappear');
+  const rating = inline(matrix.rows[0], matrix.columns.indexOf('ratings'));
+  const values = inline(rating, 0);
+  assert.equal(values[publicColumn], 8);
+  assert.equal(values[scopedColumn], 3, 'the task-specific failure score must not overwrite the public benchmark or disappear');
   assert.equal(matrix.ratingColumns![publicColumn][3], 'medium');
   assert.equal(matrix.ratingColumns![scopedColumn][3], 'low');
   assert.match(String(matrix.ratingColumns![scopedColumn][2]), /inventory-import.*duplicate-row-handling-v2.*scoped/);
@@ -170,6 +177,6 @@ test('same-dimension public benchmarks and scoped reviewed outcomes retain separ
   assert.ok(Array.isArray(configuration));
   assert.deepEqual(configuration.map(value => typeof value === 'number' ? matrix.efforts?.[value] : value),
     ['max; benchmark harness', 'inventory-import task; duplicate-row-handling-v2']);
-  assert.equal(matrix.rows[1][matrix.columns.indexOf('ratings_index')], undefined,
+  assert.equal(matrix.rows[1][matrix.columns.indexOf('ratings')], undefined,
     'a different model never inherits scoped outcomes or average scores');
 });

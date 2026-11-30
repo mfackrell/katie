@@ -69,7 +69,7 @@ function positional(input: RecordValue, fields: readonly string[], numericAmount
 /** Exported for exact production-capture qualification. Missing cells mean unknown,
  * never a default/average score, zero cost, or an unsupported capability. */
 export function compactRoutingCandidateProfiles(profiles: readonly RoutingCandidateProfile[], registryLookup?: Lookup) {
-  const facts = table<unknown[]>(), prices = table<unknown[]>(), ratings = table<unknown>();
+  const facts = table<unknown[]>();
   const observed = table<RecordValue>(), notes = table<string>();
   const quoteTemplates = table<RecordValue>(), expectations = table<unknown[]>();
   const providers = table<string>();
@@ -119,7 +119,9 @@ export function compactRoutingCandidateProfiles(profiles: readonly RoutingCandid
       if (Array.isArray(price.tiers) && price.tiers.length) pricing.t = price.tiers.map(tier =>
         positional(object(tier), ['aboveInputTokens','inputNanoUsd','outputNanoUsd','cachedInputNanoUsd','inclusive',
           'cacheWrite5mNanoUsd','cacheWriteNanoUsd','cacheWrite12hNanoUsd'], true));
-      if (Object.keys(pricing).length) row[3] = prices.add(positional(pricing,['i','o','c','w5','w30','w12','im','imt','t'], true));
+      // Keep a model's prices beside its identity. Live qualification found
+      // judges mixing prices across the former independent numeric references.
+      if (Object.keys(pricing).length) row[3] = positional(pricing,['i','o','c','w5','w30','w12','im','imt','t'], true);
     }
     const snapshot = object(documented?.capability_ratings);
     const rated = object(snapshot.ratings);
@@ -141,8 +143,10 @@ export function compactRoutingCandidateProfiles(profiles: readonly RoutingCandid
     });
     if (vector.some(value => value !== '-')) {
       const knownConfigs = configs.filter(value => value !== '-');
-      row[4] = ratings.add([vector, ratingConfigurations.add(new Set(knownConfigs).size === 1
-        ? efforts.add(knownConfigs[0]) : configs.map(value => value === '-' ? '-' : efforts.add(value)))]);
+      // Nearly every vector is unique. Inlining both removes a misleading
+      // numeric lookup and makes the actual measured scores smaller to send.
+      row[4] = [vector, ratingConfigurations.add(new Set(knownConfigs).size === 1
+        ? efforts.add(knownConfigs[0]) : configs.map(value => value === '-' ? '-' : efforts.add(value)))];
     }
 
     const evidence: RecordValue = {};
@@ -204,25 +208,23 @@ export function compactRoutingCandidateProfiles(profiles: readonly RoutingCandid
     return Array.from(row, value => value === undefined ? '-' : value);
   });
   return {
-    version: 'routing-capability-matrix-v1',
-    columns: ['provider_index','model','facts_index','price_index','ratings_index','observed_index'],
+    version: 'routing-capability-matrix-v2',
+    columns: ['provider_index','model','facts_index','prices','ratings','observed_index'],
     definitions: {
       unknown: "Missing/'-'=unknown,never average/free/false.Zero-based indices.Candidates eligible;live health unknown.",
-      criteria: 'conversation,emotion,continuity,reasoning,accuracy,creativity/humor,coding/debugging,math/analysis,instructions,reliability,speed,cost efficiency',
-      ratings: '[values,config index];ratingColumns=[criterion,metric,scope,confidence].1–10 higher=better on proxy;[value,confidence] overrides confidence.Config=efforts index(single/per-column);historical settings.',
+      ratings: '[values,config index];values follow named ratingColumns=[dimension,metric,scope,confidence].Unlisted dimensions are UNMEASURED.1–10 higher=better on proxy;[value,confidence] overrides confidence.Config indexes ratingConfigurations, then efforts(single/per-column);historical settings.',
       facts: '[text/vision/video/web/imagegen bits(1/0/?),status,context tokens,output tokens,endpointSets index,JSON,tools];status0=heuristic/unverified,1=verified.',
-      prices: '[input,output,cache,write5m,write30m,write12h,image,imageTokens,tiers];reviewed nanoUSD/token.Tiers=[aboveInput,input,output,cache,inclusive,write5m,write30m,write12h].',
+      prices: 'Inline for this model:[input,output,cache,write5m,write30m,write12h,image,imageTokens,tiers];nanoUSD/token.No price means unknown,not cheap.Tiers=[aboveInput,input,output,cache,inclusive,write5m,write30m,write12h].',
       observed: 'q=[template,input allowance,estimated cost,optional reservation];cost=microUSD;e=expectations.Quote o=output allowance,count=count source;issues/notes index notes.Delivery≠correctness;feedback scoped.',
       expectations: '[n,meanOutput,meanCache,meanAttempts,latest,overhead,generation+overhead,allIn,totalOverhead,overheadN,note,unresolved];N/n=samples;money=microUSD.',
     },
     providers: providers.values,
     ...(endpointSets.values.length ? {endpointSets: endpointSets.values} : {}),
-    facts: facts.values, prices: prices.values,
+    facts: facts.values,
     ...(ratingColumns.length ? {ratingColumns: ratingColumns.map(column => [
-      CAPABILITY_DIMENSIONS.indexOf(column.dimension as typeof CAPABILITY_DIMENSIONS[number]),
+      column.dimension,
       column.metric,column.scope,column.confidence,
     ])} : {}),
-    ...(ratings.values.length ? {ratings: ratings.values} : {}),
     ...(ratingConfigurations.values.length ? {ratingConfigurations: ratingConfigurations.values} : {}),
     ...(efforts.values.length ? {efforts: efforts.values} : {}),
     ...(observed.values.length ? {observed: observed.values} : {}),

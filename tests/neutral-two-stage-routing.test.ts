@@ -13,7 +13,7 @@ const owner = {userId:'owner-test', actorId:'actor-test', chatId:'chat-test', re
 const models = {openai:['gpt-5.4','gpt-5-mini','gpt-4o-mini'], anthropic:['claude-sonnet-4-6'], google:['gemini-2.5-flash'], grok:['grok-4.3']} as const;
 function matrixCandidates(payload: {candidate_matrix: import('@/lib/router/capability-matrix').RoutingCapabilityMatrix}) {
   const matrix = payload.candidate_matrix;
-  assert.equal(matrix.version,'routing-capability-matrix-v1');
+  assert.equal(matrix.version,'routing-capability-matrix-v2');
   return matrix.rows.map(row => {
     const facts = matrix.facts[Number(row[2])];
     const bits = String(facts[0]);
