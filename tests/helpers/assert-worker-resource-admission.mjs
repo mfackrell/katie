@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createUncommissionedResearchFixture} from './assert-uncommissioned-smart-claim.mjs';
+import {modules} from './load-project-modules.mjs';
 
 export async function assertWorkerResourceAdmission(db,rival){
  await db.query('reset role');
@@ -53,9 +54,68 @@ export async function assertWorkerResourceAdmission(db,rival){
  }
  const resumed=(await resume()).rows[0].p;assert.equal(resumed.active_mission_id,mission.id);assert.equal(resumed.cycles,0);
  assert.deepEqual(await one('select * from project_worker_contracts where target_assignment=$1',[worker.id]),oldContract,'resume cannot amend worker resources');
- const correction=await c.session();
+ const rejectedSchedule=await c.schedule(),rejectedClaim=await claim();
+ assert.equal(rejectedClaim.mission.id,rejectedSchedule.missionId);
+ const rejectedCorrection={job:rejectedClaim.job.id,lease:rejectedClaim.job.lease,missionId:rejectedClaim.mission.id};
  const hash=(await one("select encode(sha256(convert_to(project_canonical(contract),'UTF8')),'hex') hash from project_worker_contracts where id=$1",[oldContract.id])).hash;
  const amended={...underfunded,tokens:25000,estimate:{...underfunded.estimate,tokens:22000}};
+ // Reproduce the next production failure: a completed plan still belongs to a
+ // blocked research mission. Mixing its resolution with the valid amendment
+ // must roll back the entire decision and preserve the native evidence guard.
+ const pendingException=(await one("select id from project_organization_exceptions where project_id=$1 and owner_id=$2 and status='open' order by created_at desc limit 1",[project,c.director.id])).id;
+ const premature={action:'resolve',exceptionId:pendingException,assignmentId:plan.id,evidence:'The plan is complete'};
+ await assert.rejects(c.decide(rejectedCorrection,[{action:'authorize_assignment',assignmentId:worker.id,expectedContractHash:hash,smart:amended},premature]),/authenticated subordinate evidence/);
+ assert.deepEqual(await one('select * from project_worker_contracts where id=$1',[oldContract.id]),oldContract);
+ await pay({id:rejectedCorrection.job,lease:rejectedCorrection.lease});
+ const evidenceDetail='Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Exception resolution requires authenticated subordinate evidence"}';
+ await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[rejectedCorrection.job,rejectedCorrection.lease,{detail:evidenceDetail,diagnostic:{stage:'work',errorType:'Error',acceptedIssue:false}}]);
+ await db.query("select finish_work_project($1,$2,'block',$3)",[project,await c.leaseProject(),{detail:'Project management cannot achieve its objective within bounded retry authority'}]);
+ const rejectedHistory=await one('select to_jsonb(j) job from mission_assignments j where id=$1',[rejectedCorrection.job]);
+ await db.query('reset role');
+ await db.query(readFileSync('supabase/migrations/20261130221500_worker_commissioning_evidence.sql','utf8'));
+ await db.query('set role service_role');
+ await assert.rejects(resume(randomUUID()),/unavailable|no rows|scope/i);
+ for(const sql of [
+  "update work_projects set deadline=now()-interval '1 second' where id=$1",
+  "update project_organization_authority set ceiling_microusd=299000000 where project_id=$1",
+  "update work_projects set approved_hash='unauthorized' where id=$1",
+ ]){
+  await db.query('begin');await db.query('reset role');await db.query(sql,[project]);await db.query('set role service_role');
+  await assert.rejects(resume(),/not eligible/);await db.query('rollback');
+ }
+ const resumedEvidence=(await resume()).rows[0].p;
+ assert.equal(resumedEvidence.active_mission_id,mission.id);assert.equal(resumedEvidence.cycles,0);
+ assert.deepEqual(await one('select * from project_worker_contracts where id=$1',[oldContract.id]),oldContract);
+ assert.deepEqual(await one('select to_jsonb(j) job from mission_assignments j where id=$1',[rejectedCorrection.job]),rejectedHistory);
+ const evidenceReceipt=await one("select * from project_events where project_id=$1 and event='resume' and data->>'recovery'='commissioned-research-evidence-recovery'",[project]);
+ assert.equal(evidenceReceipt.data.sourceMissionId,rejectedCorrection.missionId);
+ await db.query('reset role');
+ await assert.rejects(db.query("update project_events set data='{}' where id=$1",[evidenceReceipt.id]),/append-only/i);
+ await db.query('set role service_role');
+ const correction=await c.session();
+ const runCorrection=async(client,commands,session=correction,stage='resources')=>{
+  const adapter={from(table){
+   assert.match(table,/^[a-z_]+$/);let columns='*',where=[],values=[],orders=[],single=false,range;
+   const q={select(v){assert.match(v,/^[a-z_,*]+$/);columns=v;return q;},eq(k,v){values.push(v);where.push(k+'=$'+values.length);return q;},in(k,v){values.push(v);where.push(k+'=any($'+values.length+')');return q;},order(k,o){orders.push(k+(o.ascending?' asc':' desc'));return q;},range(a,b){range=[a,b];return q;},single(){single=true;return q;},then(ok,bad){
+    return client.query('select '+columns+' from '+table+(where.length?' where '+where.join(' and '):'')+(orders.length?' order by '+orders.join(','):'')+(range?' limit '+(range[1]-range[0]+1)+' offset '+range[0]:''),values)
+     .then(r=>({data:JSON.parse(JSON.stringify(single?r.rows[0]:r.rows)),error:null})).then(ok,bad);
+   }};return q;
+  }};
+  const {executeManagementClaim}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>adapter},'@/lib/missions/store':{rpc:async(name,args)=>{
+   if(name==='project_provider_mode')return false;
+   assert.equal(name,'project_org_decide');return client.query('select project_org_decide($1,$2,$3)',[args.p_job,args.p_lease,JSON.stringify(args.p_commands)]);
+  }}})('@/lib/projects/organization');
+  const currentMission=(await client.query('select * from agent_missions where id=$1',[session.missionId])).rows[0];
+  const currentJob=(await client.query('select * from mission_assignments where id=$1',[session.job])).rows[0];
+  await executeManagementClaim(JSON.parse(JSON.stringify({mission:currentMission,job:currentJob})),async(_claim,instruction)=>{
+   assert.match(instruction,stage==='resources'?/CURRENT DECISION: CORRECT EXISTING WORKER RESOURCES/:/CURRENT DECISION: COMMISSION PENDING WORK/);
+   assert.ok(instruction.includes(commands[0].assignmentId??worker.id));
+   if(stage==='resources')assert.ok(instruction.includes(hash));
+   return {text:JSON.stringify(commands)};
+  });
+ };
+ await assert.rejects(runCorrection(db,[{action:'authorize_assignment',assignmentId:worker.id,expectedContractHash:hash,smart:amended},premature]),e=>e.evidence?.code==='worker_resource_stage');
+ await assert.rejects(runCorrection(db,[{action:'ready'}]),e=>e.evidence?.code==='worker_resource_stage');
  const decide=(smart,client=db,expectedContractHash=hash)=>client.query('select project_org_decide($1,$2,$3)',[correction.job,correction.lease,JSON.stringify([{action:'authorize_assignment',assignmentId:worker.id,expectedContractHash,smart}])]);
  await assert.rejects(decide(amended,db,'0'.repeat(64)),/Resource amendment/);
  for(const smart of [{...amended,instruction:'Changed technical work'},{...amended,capability:'analysis'},
@@ -63,7 +123,8 @@ export async function assertWorkerResourceAdmission(db,rival){
   await assert.rejects(decide(smart),/Resource amendment|conflicts/);
  // Both contenders use the genuine lease-bound decision; only one may commit.
  await rival.query('set role service_role');
- const race=await Promise.allSettled([decide(amended),decide(amended,rival)]);
+ const commands=[{action:'authorize_assignment',assignmentId:worker.id,expectedContractHash:hash,resources:{tokens:amended.tokens,estimatedTokens:amended.estimate.tokens,deadline:amended.deadline}}];
+ const race=await Promise.allSettled([runCorrection(db,commands),runCorrection(rival,commands)]);
  assert.equal(race.filter(r=>r.status==='fulfilled').length,1);
  const changed=await one('select * from project_worker_contracts where id=$1',[oldContract.id]);
  const savedDecision=(await one('select decision from project_organization_decisions where assignment_id=$1',[correction.job])).decision;
@@ -78,7 +139,8 @@ export async function assertWorkerResourceAdmission(db,rival){
  const after=await one(`select (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
   (select jsonb_agg(to_jsonb(c) order by c.id) from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls,
   (select to_jsonb(j) from mission_assignments j where id=$2) manager`,[project,manager.job]);
- assert.deepEqual(after,history,'authorization, all charges, and failed management history are immutable');
+ assert.deepEqual(after.authority,history.authority);assert.deepEqual(after.manager,history.manager);
+ assert.deepEqual(after.calls.filter(call=>call.job_id!==rejectedCorrection.job),history.calls,'all previous charges remain immutable');
  await db.query('set role service_role');
  await c.schedule();
  const executable=await claim();assert.equal(executable.job.id,worker.id);assert.equal(executable.job.attempts,2);
@@ -87,10 +149,40 @@ export async function assertWorkerResourceAdmission(db,rival){
  await assert.rejects(db.query('select reserve_mission_call($1,$2,$3,$4,$5)',[worker.id,executable.job.lease,randomUUID(),'openai:preparation-retry-fixture',25001]),/SMART cumulative token authority exhausted/);
  await pay(executable.job,12000);
  assert.equal((await one('select mission_call_capacity($1,$2) c',[worker.id,executable.job.lease])).c.remainingTokens,13000);
+ await db.query('begin');
  await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[worker.id,executable.job.lease,{detail,diagnostic:{stage:'work',errorType:'Error',acceptedIssue:false}}]);
  const paidCorrection=await c.session();
  const paidHash=(await one("select encode(sha256(convert_to(project_canonical(contract),'UTF8')),'hex') hash from project_worker_contracts where id=$1",[oldContract.id])).hash;
+ await db.query('savepoint paid_amendment_rejection');
  await assert.rejects(c.decide(paidCorrection,[{action:'authorize_assignment',assignmentId:worker.id,expectedContractHash:paidHash,smart:{...amended,tokens:30000}}]),/Resource amendment.*execution evidence/);
+ await db.query('rollback to savepoint paid_amendment_rejection');
  assert.equal((await one('select token_limit from project_worker_contracts where id=$1',[oldContract.id])).token_limit,'25000');
+ // Neither a repeated closure failure nor a paid worker can re-open this gate.
+ await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[paidCorrection.job,paidCorrection.lease,{detail:evidenceDetail,diagnostic:{stage:'work',errorType:'Error',acceptedIssue:false}}]);
+ await db.query("select finish_work_project($1,$2,'block',$3)",[project,await c.leaseProject(),{detail:'Project management cannot achieve its objective within bounded retry authority'}]);
+ await assert.rejects(resume(),/not eligible/);
+ await db.query('rollback');
+ // Continue this same fixture through dependency-ready composition and the
+ // independent reviewer. Pending work is selected by code; the mocked model
+ // supplies only its required SMART contract, never an exception resolution.
+ await db.query("select commit_mission_work($1,$2,$3,'[]','completed',null,null)",[worker.id,executable.job.lease,{text:'Synthetic source findings from the retained research assignment.'}]);
+ for(const role of ['compose','review']){
+  const job=await one('select * from mission_assignments where mission_id=$1 and role=$2',[mission.id,role]);
+  const scheduled=await c.schedule(),managerClaim=await claim();
+  assert.equal(managerClaim.mission.id,scheduled.missionId);
+  const session={job:managerClaim.job.id,lease:managerClaim.job.lease,missionId:managerClaim.mission.id};
+  const smart={...c.contract,instruction:job.instruction,objective:role==='compose'?'Synthesize the completed research findings':'Independently verify the completed research synthesis'};
+  await assert.rejects(runCorrection(db,[{action:'authorize_assignment',assignmentId:job.id,smart},premature],session,'pending'),e=>e.evidence?.code==='worker_resource_stage');
+  await runCorrection(db,[{action:'authorize_assignment',assignmentId:job.id,smart}],session,'pending');
+  assert.equal(await c.schedule(),null,'An already commissioned dependency-ready worker needs no further management inference');
+  const next=await claim();assert.equal(next.job.id,job.id);assert.equal(next.job.attempts,1);
+  if(role==='compose'){
+   await pay(next.job);
+   await db.query("select commit_mission_work($1,$2,$3,'[]','completed',null,null)",[job.id,next.job.lease,{text:'Synthetic composed findings for independent review.'}]);
+  }else assert.equal(next.job.agent_id,c.reviewer.agent_id,'The distinct reviewer retains the independent review assignment');
+ }
+ assert.equal((await one('select count(*)::int n from project_organization_nodes where project_id=$1',[project])).n,3);
+ assert.equal((await one("select count(*)::int n from project_organization_exceptions where project_id=$1 and status='resolved'",[project])).n,0);
+ console.log('WORKER_COMMISSIONING_EVIDENCE_PASS: real rollback, mission-completion guard, retained paid history, one bounded authenticated resume, deterministic research/compose/review commissioning, no extra management dispatch');
  console.log('WORKER_RESOURCE_ADMISSION_PASS: retained identities, authenticated correction, concurrent lease fence, immutable history, exact worker capacity, no live inference');
 }

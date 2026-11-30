@@ -359,11 +359,12 @@ test('claimed scoped root receives durable approved paths and proposes only vali
 test('exception preflight admits only observed completed subordinate evidence and preserves SQL authority',()=>{
  const {assertManagementEvidenceCommands}=modules()('@/lib/projects/organization');
  const parent={id:randomUUID()},child={id:randomUUID(),parent_id:parent.id},outsider={id:randomUUID()},job=randomUUID(),exception=randomUUID();
- const context={exceptions:[{id:exception,owner_id:parent.id,status:'open'}],bindings:[{assignment_id:job,node_id:child.id}],evidence:[{id:job,status:'completed',result:{output:'Synthetic test evidence'}}]};
+ const context={exceptions:[{id:exception,owner_id:parent.id,status:'open'}],bindings:[{assignment_id:job,node_id:child.id}],evidence:[{id:job,mission_id:'completed-mission',status:'completed',result:{output:'Synthetic test evidence'}}],missions:[{id:'completed-mission',status:'completed'}]};
  const commands=[{action:'resolve',exceptionId:exception,assignmentId:job}];
  assert.doesNotThrow(()=>assertManagementEvidenceCommands(parent,[parent,child,outsider],commands,context));
  for(const changed of [
-  {...context,exceptions:[]},{...context,evidence:[]},
+  {...context,exceptions:[]},{...context,evidence:[]},{...context,missions:[]},
+  {...context,missions:[{id:'completed-mission',status:'blocked'}]},
   {...context,evidence:[{...context.evidence[0],status:'failed'}]},
   {...context,evidence:[{...context.evidence[0],result:null}]},
   {...context,bindings:[{assignment_id:job,node_id:outsider.id}]},

@@ -272,6 +272,78 @@ export function signedPackageDecisionInstruction(stage:ReturnType<typeof signedP
  return prefix+'The only substantive command available now is repair_package: {action:"repair_package",packageId:'+JSON.stringify(stage.packageId)+'}. The prior rejection is already recorded. Commission only the bounded correction of this same package, with the original SMART scope, workers, findings and attempt history intact. Do not change the saved findings or assert acceptance.';
 }
 
+// Select the applicable operation from saved state before asking management to
+// size resources. Resolving historical exceptions cannot make blocked work run.
+export function workerResourceCorrectionStage(principalId:string,previousMissionId:unknown,phase:unknown,
+ nodes:ManagementNode[],evidence:ManagementRow[],contracts:ManagementRow[],now=Date.now()){
+ if(typeof previousMissionId!=='string'||!['research','specification','assessment'].includes(String(phase)))return [];
+ const localFailures=new Set([
+  'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Verified authorized management model and pricing required"}',
+  'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART cumulative token authority exhausted"}',
+ ]);
+ return contracts.flatMap(c=>{
+  const worker=nodes.find(n=>n.id===c.worker_id&&n.parent_id===principalId&&n.kind==='worker'&&n.status==='active');
+  const job=evidence.find(e=>e.id===c.target_assignment&&e.mission_id===previousMissionId&&e.agent_id===worker?.agent_id);
+  const smart=c.contract as ManagementRow|undefined;
+  if(!worker||c.manager_id!==principalId||c.package_id||c.work_id||!smart||!job||job.lease||job.lease_until||
+   !['plan','work','compose','review','revise'].includes(String(job.role))||
+   !(['queued','awaiting_approval'].includes(String(job.status))&&job.result==null||
+     job.status==='failed'&&job.role==='work'&&localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail))return [];
+  const expired=Number.isFinite(Date.parse(String(smart.deadline)))&&Date.parse(String(smart.deadline))<=now;
+  const underfunded=smart.capability==='research'&&Number.isSafeInteger(smart.tokens)&&Number(smart.tokens)<=RESEARCH_TOOL_TOKENS_PER_CALL+DEFAULT_WORK_OUTPUT_TOKENS;
+  if(!expired&&!underfunded)return [];
+  return [{assignmentId:String(job.id),workerId:worker.id,contractId:String(c.id),
+   expectedContractHash:createHash('sha256').update(canonical(smart)).digest('hex'),expired,underfunded}];
+ }).sort((a,b)=>a.assignmentId.localeCompare(b.assignmentId)).slice(0,15);
+}
+export function workerResourceCorrectionInstruction(stage:ReturnType<typeof workerResourceCorrectionStage>){
+ return '\nCURRENT DECISION: CORRECT EXISTING WORKER RESOURCES. The application has selected the applicable commissioning operation from saved execution state. Return exactly one authorize_assignment for EACH listed assignment, optionally followed by ready: '+JSON.stringify(stage)+
+  '. Use the compact resource proposal {action:"authorize_assignment",assignmentId:"listed UUID",expectedContractHash:"listed hash",resources:{tokens:positiveInteger,estimatedTokens:positiveInteger,deadline:"ISO8601"}}. Do not repeat the SMART contract: the application copies its exact saved fields and changes only tokens, estimate.tokens and deadline to your proposed values. Size the real input, routing, required research and output within the current worker allocation, its other contracts and future independent review; choose a live deadline within the existing worker, manager and project deadlines. These are existing assignments, not new work. No resolve, escalate, exception, plan, appointments, new assignments, scope changes or completion commands are available in this turn. The completed plan belongs to an unfinished mission and cannot close an exception. Historical exceptions remain open while their workers produce actual evidence. Native lease, owner authorization, cumulative budgets and unchanged-work checks still govern admission.';
+}
+export function pendingWorkerCommissioningStage(principalId:string,previousMissionId:unknown,phase:unknown,
+ nodes:ManagementNode[],evidence:ManagementRow[],statuses:AssignmentStatus[],contracts:ManagementRow[],bindings:AssignmentBinding[]){
+ if(typeof previousMissionId!=='string'||!['research','specification','assessment'].includes(String(phase)))return [];
+ return evidence.flatMap(job=>{
+  const binding=bindings.find(b=>b.assignment_id===job.id);
+  const worker=nodes.find(n=>n.id===binding?.node_id&&n.parent_id===principalId&&n.kind==='worker'&&n.status==='active'&&n.agent_id===job.agent_id);
+  if(!worker||job.mission_id!==previousMissionId||!['queued','awaiting_approval'].includes(String(job.status))||
+   job.lease||job.lease_until||job.result!=null||!['plan','work','compose','review','revise'].includes(String(job.role))||
+   !Array.isArray(job.dependencies)||!job.dependencies.every(key=>statuses.some(s=>s.mission_id===previousMissionId&&s.job_key===key&&s.status==='completed'))||
+   contracts.some(c=>c.target_assignment===job.id)||Object.prototype.hasOwnProperty.call(job.payload??{},'development_input'))return [];
+  return [{assignmentId:String(job.id),workerId:worker.id,role:String(job.role)}];
+ }).sort((a,b)=>a.assignmentId.localeCompare(b.assignmentId)).slice(0,15);
+}
+export function pendingWorkerCommissioningInstruction(stage:ReturnType<typeof pendingWorkerCommissioningStage>){
+ return '\nCURRENT DECISION: COMMISSION PENDING WORK. The existing lifecycle has selected these dependency-ready assignments of your already-appointed workers: '+JSON.stringify(stage)+
+  '. Return exactly one authorize_assignment {action:"authorize_assignment",assignmentId:"listed UUID",smart:SingleWorkerContract} for EACH listed assignment, optionally followed by ready. Use the saved mission objective, source evidence, completed dependencies and exact assigned worker to define and size each SMART contract. Preserve the existing workflow and independent review. No new assignments, appointments, scope grants, resolve, escalate, exception, plan or completion commands are available in this turn. Completed assignments inside this unfinished mission cannot close its exceptions. The application runs the commissioned work and its established dependencies; do not purchase another management decision merely to start them. Native authorization remains authoritative.';
+}
+export function assertWorkerResourceCorrectionCommands(stage:Array<{assignmentId:string;expectedContractHash?:string}>,batch:ManagementRow[]){
+ const pending=new Map(stage.map(s=>[s.assignmentId,s]));
+ for(const [index,c] of batch.entries()){
+  if(c.action==='ready'&&index===batch.length-1&&pending.size===0)continue;
+  const target=pending.get(String(c.assignmentId));
+  if(c.action!=='authorize_assignment'||!target||c.expectedContractHash!==target.expectedContractHash)
+   throw new ManagementCommandRejection('This decision must commission only the listed existing work before exception resolution','worker_resource_stage',index+1,c.action);
+  pending.delete(String(c.assignmentId));
+ }
+ if(pending.size)throw new ManagementCommandRejection('Each listed pending assignment must be included in the commissioning decision','worker_resource_stage');
+}
+export function expandWorkerResourceCorrections(stage:ReturnType<typeof workerResourceCorrectionStage>,batch:ManagementRow[],contracts:ManagementRow[]){
+ assertWorkerResourceCorrectionCommands(stage,batch);
+ return batch.map(c=>{
+  if(c.action==='ready'||c.resources===undefined)return c;
+  const r=c.resources as ManagementRow,selected=stage.find(s=>s.assignmentId===c.assignmentId)!;
+  const saved=contracts.find(s=>s.id===selected.contractId)?.contract as ManagementRow|undefined;
+  if(c.smart!==undefined||!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).sort().join(',')!=='deadline,estimatedTokens,tokens'||
+   !Number.isSafeInteger(r.tokens)||Number(r.tokens)<1||!Number.isSafeInteger(r.estimatedTokens)||Number(r.estimatedTokens)<1||
+   typeof r.deadline!=='string'||!Number.isFinite(Date.parse(r.deadline))||!saved||
+   createHash('sha256').update(canonical(saved)).digest('hex')!==selected.expectedContractHash)
+   throw new ManagementCommandRejection('Resource proposal must match the exact saved contract and contain only bounded tokens, estimatedTokens and deadline','worker_resource_fields');
+  const command={...c};delete command.resources;
+  return {...command,smart:{...saved,tokens:r.tokens,deadline:r.deadline,estimate:{...(saved.estimate as ManagementRow),tokens:r.estimatedTokens}}};
+ });
+}
+
 export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruction:string,input:string,tools:'none')=>Promise<ModelResult>) {
  const recovery=directorRecoveryRelease(claim);
  if(recovery&&(process.env.VERCEL_ENV!=='production'||recovery!==process.env.VERCEL_GIT_COMMIT_SHA))
@@ -362,7 +434,13 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,
  },missionInputLimit(claim));
  const signedPackage=typeof (claim.mission.project_evidence as ManagementRow|null)?.packageExecutionAuthorizationId==='string';
+ const resourceStage=!providerControlled&&!recovery
+  ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts):[];
+ const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
+  ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings):[];
  let decisionInstruction=instruction;
+ if(resourceStage.length)decisionInstruction+=workerResourceCorrectionInstruction(resourceStage);
+ else if(pendingStage.length)decisionInstruction+=pendingWorkerCommissioningInstruction(pendingStage);
  if(signedPackage){
   if(!providerControlled||!await rpc<boolean>('project_org_package_execution_assignment',{p_job:claim.job.id}))throw Error('Native signed package management authority unavailable');
   const stage=signedPackageDecisionStage(principalId,(claim.mission.project_evidence as ManagementRow).previousMissionId,packages,attempts);
@@ -381,8 +459,16 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  catch{throw new ManagementCommandRejection('Management response is not a JSON command batch','invalid_json');}
  if(signedPackage&&(!Array.isArray(commands)||commands.length<1||commands.length>2))throw new ManagementCommandRejection('Saved package decision must contain one applicable action and at most one ready','package_decision_shape');
  assertManagementCommands(node,topology,commands,Boolean(recovery));
- const batch=commands as ManagementRow[];
+ let batch=commands as ManagementRow[];
  const proposalHash=createHash('sha256').update(JSON.stringify(commands)).digest('hex');
+ if(resourceStage.length){
+  try{batch=expandWorkerResourceCorrections(resourceStage,batch,workerContracts);commands=batch;}
+  catch(error){if(error instanceof ManagementCommandRejection)error.evidence.proposalHash=proposalHash;throw error;}
+ }
+ else if(pendingStage.length){
+  try{assertWorkerResourceCorrectionCommands(pendingStage,batch);}
+  catch(error){if(error instanceof ManagementCommandRejection)error.evidence.proposalHash=proposalHash;throw error;}
+ }
  // Never forward a mixed appointment/grant or an ineligible grant to SQL.
  // The unchanged database still independently enforces original roster,
  // reporting, scope, deadlines, capability, SMART, and package admission.
@@ -425,9 +511,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   .filter((id):id is string=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
  const [resolutionBindings,resolutionEvidence]=await Promise.all([
   managementRowsByIds<AssignmentBinding>(resolutionIds,ids=>db.from('project_organization_assignments').select('assignment_id,node_id').in('assignment_id',ids),'assignment_id'),
-  managementRowsByIds<ManagementRow>(resolutionIds,ids=>db.from('mission_assignments').select('id,status,result').in('id',ids),'id'),
+  managementRowsByIds<ManagementRow>(resolutionIds,ids=>db.from('mission_assignments').select('id,status,result,mission_id').in('id',ids),'id'),
  ]);
- assertManagementEvidenceCommands(node,topology,commands as ManagementRow[],{exceptions,bindings:resolutionBindings,evidence:resolutionEvidence});
+ const resolutionMissions=await managementRowsByIds<ManagementRow>(resolutionEvidence.map(e=>String(e.mission_id)),ids=>db.from('agent_missions').select('id,status,project_id').eq('project_id',claim.mission.project_id).in('id',ids),'id');
+ assertManagementEvidenceCommands(node,topology,commands as ManagementRow[],{exceptions,bindings:resolutionBindings,evidence:resolutionEvidence,missions:resolutionMissions});
  try{await rpc('project_org_decide',{p_job:claim.job.id,p_lease:claim.job.lease,p_commands:commands});}
  catch(error){
   const diagnostic=smartSqlRejection(error);if(!diagnostic)throw error;
@@ -666,7 +753,7 @@ export function assertManagementCommands(principal:{id:string;kind:string;manage
 // Context preflight adds useful diagnostics; SQL remains the authenticated
 // authority and checks mission completion, subtree membership and the lease.
 export function assertManagementEvidenceCommands(principal:ReportingNode,nodes:ReportingNode[],
- commands:ManagementRow[],context:{exceptions:ManagementRow[];bindings:AssignmentBinding[];evidence:ManagementRow[]}){
+ commands:ManagementRow[],context:{exceptions:ManagementRow[];bindings:AssignmentBinding[];evidence:ManagementRow[];missions?:ManagementRow[]}){
  for(const [index,c] of commands.entries()){
   if(c.action==='escalate'){
    if(!context.exceptions.some(e=>e.id===c.exceptionId&&e.owner_id===principal.id&&e.status==='open'&&typeof e.reason==='string'&&e.reason!=='routine'))
@@ -675,7 +762,8 @@ export function assertManagementEvidenceCommands(principal:ReportingNode,nodes:R
   }
   if(c.action!=='resolve')continue;
   const exception=context.exceptions.find(e=>e.id===c.exceptionId&&e.owner_id===principal.id&&e.status==='open');
-  const assignment=context.evidence.find(e=>e.id===c.assignmentId&&e.status==='completed'&&e.result!=null);
+  const assignment=context.evidence.find(e=>e.id===c.assignmentId&&e.status==='completed'&&e.result!=null&&
+   context.missions?.some(m=>m.id===e.mission_id&&m.status==='completed'));
   const binding=context.bindings.find(b=>b.assignment_id===c.assignmentId);
   let node=nodes.find(n=>n.id===binding?.node_id);
   const seen=new Set<string>();
