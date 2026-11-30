@@ -58,6 +58,85 @@ test('retry preflight selects the next claimed context including the preceding f
  assert.ok(f.input.includes('preserved preparation diagnostic'));assert.ok(f.input.includes('preceding failure remains unresolved'));
 });
 
+function pausedClockFixture(){
+ const retry=retryFixture();
+ retry.f.project.status='paused';retry.f.claim.mission.project_evidence.previousMissionId=retry.f.mission.id;
+ retry.f.mission.deadline='2026-11-30T03:52:01.156213+00:00';
+ return retry;
+}
+
+test('paused research recovery bounds the complete future context without fabricating an exact clock hash',async()=>{
+ const {f,current,previous,projected}=pausedClockFixture(),before=JSON.stringify(f.rows);
+ const module=f.load('@/lib/projects/management-context'),build=module.buildManagementDecisionContext;
+ let captured,raw;module.buildManagementDecisionContext=(input,limit)=>{captured=input;raw=build(input,limit);return raw;};
+ const report=await projected(),sizingInput=captured,sizing=JSON.parse(raw);
+ assert.equal(report.inputLimit,96000);assert.equal(report.sha256,null);assert.equal(report.capacityBound.kind,'paused-research-clock');
+ assert.equal(report.capacityBound.checkpointMissionId,f.mission.id);assert.equal(report.capacityBound.rawChars,raw.length);
+ assert.equal(report.chars,raw.length+40-JSON.stringify(f.mission.deadline).length);
+ assert.equal(sizing.pendingWorkerMissions[0].status,'running');assert.equal(sizing.pendingWorkerMissions[0].deadline,f.mission.deadline);
+ assert.deepEqual(sizing.pendingWorkerMissions[0].projectEvidence,f.mission.project_evidence);
+ assert.equal(sizing.evidence.find(e=>e.id===current.id).status,'running');assert.ok(sizing.evidence.some(e=>e.id===previous.id));
+ assert.equal(sizing.evidence.find(e=>e.id===f.assignment.id).status,'queued','No worker assignment is revived or consumed');
+ assert.equal(sizing.principal.objective,f.principal.objective);assert.equal(sizing.project.deadline,f.project.deadline);
+ assert.equal(JSON.stringify(f.rows),before);assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
+ f.mission.status='running';const beforeSweep=await projected();assert.equal(beforeSweep.chars,report.chars);assert.equal(beforeSweep.sha256,null);f.mission.status='blocked';
+ // Compare complete serialized projections, independently of timestamp-sensitive
+ // exact-value deduplication, across finite PostgreSQL timestamp text shapes.
+ for(const deadline of ['2026-11-30T05:47:12+00:00','2026-11-30T05:47:12.123456+00:00','294276-12-31T23:59:59.999999+00:00']){
+  const actualInput={...sizingInput,pendingMissions:sizingInput.pendingMissions.map(m=>m.id===f.mission.id?{...m,deadline}:m)};
+  const actualRaw=build(actualInput,Number.MAX_SAFE_INTEGER);assert.ok(actualRaw.length<=report.chars);
+  const restored=JSON.parse(actualRaw);restored.pendingWorkerMissions[0].deadline=f.mission.deadline;assert.deepEqual(restored,sizing);
+  assert.ok(build(actualInput,report.inputLimit).length<=report.chars);
+ }
+ current.status='running';f.mission.status='running';f.mission.deadline='2026-11-30T05:47:12.123456+00:00';
+ await f.run();assert.ok(f.input.length<=report.chars,'Actual management runtime fits the independently bounded envelope');
+});
+
+test('paused initial manager retry without a predecessor preserves exact runtime context',async()=>{
+ for(const previous of [undefined,null]){
+  const {f,current,projected}=retryFixture();f.project.status='paused';f.claim.mission.project_evidence.previousMissionId=previous;
+  const report=await projected();assert.equal(report.capacityBound,undefined);assert.match(report.sha256,/^[a-f0-9]{64}$/);
+  current.status='running';await f.run();assert.equal(report.sha256,createHash('sha256').update(f.input).digest('hex'));
+ }
+});
+
+test('paused recovery preserves exact context semantics for an already completed predecessor',async()=>{
+ const {f,current,projected}=pausedClockFixture();f.mission.status='completed';f.mission.deadline=f.project.deadline;f.assignment.status='completed';
+ const report=await projected();assert.equal(report.capacityBound,undefined);assert.match(report.sha256,/^[a-f0-9]{64}$/);
+ current.status='running';await f.run();assert.equal(report.sha256,createHash('sha256').update(f.input).digest('hex'));
+ assert.equal(JSON.parse(f.input).pendingWorkerMissions.length,0);
+});
+
+test('paused clock capacity rejects raw evidence overflow even when the saved repeated values compact',async()=>{
+ const {f,current,projected}=pausedClockFixture();
+ const repeated='Complete preserved repeated evidence '+ 'x'.repeat(49000);
+ f.mission.project_evidence.duplicateA=repeated;f.mission.project_evidence.duplicateB=repeated;
+ const ordinary=await f.preflight();assert.ok(ordinary.chars<96000,'Existing exact compaction still fits saved state');
+ await assert.rejects(projected(),/exceeds bounded context/);assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
+ assert.equal(current.status,'failed');assert.equal(f.mission.status,'blocked');
+});
+
+test('paused clock capacity reserves timestamp growth even when the saved raw projection exactly fills the ceiling',async()=>{
+ const {f,projected}=pausedClockFixture();f.mission.project_evidence.capacityPadding='x';
+ const measured=await projected();
+ f.mission.project_evidence.capacityPadding='x'.repeat(1+measured.inputLimit-measured.capacityBound.rawChars);
+ const ordinary=await f.preflight();assert.ok(ordinary.chars<=96000);
+ await assert.rejects(projected(),/exceeds bounded context/);assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
+});
+
+test('paused research capacity projection refuses missing or altered checkpoint bindings before mutation',async()=>{
+ for(const change of [
+  f=>{f.claim.mission.project_evidence.previousMissionId='';},
+  f=>{f.claim.mission.project_evidence.previousMissionId=randomUUID();},
+  f=>{f.mission.deadline='not a saved timestamp';},
+  f=>{f.mission.project_id=randomUUID();},
+  f=>{f.mission.project_kind='specification';},
+ ]){
+  const {f,projected}=pausedClockFixture();change(f);
+  await assert.rejects(projected(),/checkpoint|pending mission/);assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
+ }
+});
+
 test('retry preflight refuses when the current failed state fits but the next claimed evidence exceeds the same bound',async()=>{
  const {f,projected}=retryFixture('Required historical diagnostic: '+'x'.repeat(97000));
  const failedState=await f.preflight();assert.ok(failedState.chars<96000);

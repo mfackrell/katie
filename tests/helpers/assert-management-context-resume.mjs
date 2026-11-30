@@ -14,7 +14,7 @@ export async function assertManagementContextResume(db){
   await db.query(readFileSync('supabase/migrations/'+name,'utf8').replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
  await db.query(readFileSync('supabase/migrations/20261130023000_management_context_preparation_resume.sql','utf8').replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
  await db.query("insert into model_registry(provider_name,model_id,normalized_model_id,is_active,reasoning_tier,capability_status,pricing_status,routing_eligibility,capability_verified_at,pricing_verified_at,pricing_input_per_1m,pricing_output_per_1m) values('openai','preparation-retry-fixture','preparation-retry-fixture',true,'high','verified','verified','verified',now(),now(),2,8)");
- const c=await createUncommissionedResearchFixture(db),{one,project,mission,plan,actor,chat}=c;
+ const c=await createUncommissionedResearchFixture(db,{deadlineMinutes:90}),{one,project,mission,plan,actor,chat}=c;
  await db.query('reset role');
  await db.query("update work_projects set status='paused' where id<>$1 and status='running'",[project]);
  await db.query("update agent_missions set status='stopped' where project_id is distinct from $1 and status='running'",[project]);
@@ -114,6 +114,91 @@ export async function assertManagementContextResume(db){
   admissions:(await db.query('select to_jsonb(a) a from project_worker_admissions a join mission_assignments j on j.id=a.assignment_id join agent_missions m on m.id=j.mission_id where m.project_id=$1 order by a.assignment_id',[project])).rows,
   calls:(await db.query('select to_jsonb(c) c from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1 order by c.id',[project])).rows,
   authority:(await one('select to_jsonb(a) a from project_organization_authority a where project_id=$1',[project])).a,
+ });
+ // Reproduce a technical phase clock expiring while the authenticated owner
+ // pause prevents all admission. Move only local fixture timestamps; retain
+ // the actual native plan completion, contract, admission and paid receipt.
+ await probe(async()=>{
+  await db.query('reset role');
+  await db.query("update agent_missions set created_at=created_at-interval '2 hours',updated_at=updated_at-interval '2 hours' where project_id=$1",[project]);
+  await db.query("update mission_assignments set created_at=created_at-interval '2 hours',updated_at=updated_at-interval '2 hours',heartbeat_at=heartbeat_at-interval '2 hours',available_at=available_at-interval '2 hours' where mission_id=any($1::uuid[])",[[mission.id,manager]]);
+  for(const table of ['project_worker_contracts','project_organization_decisions','project_organization_nodes','project_runs','project_events'])
+   await db.query('update '+table+" set created_at=created_at-interval '2 hours' where project_id=$1",[project]);
+  await db.query("update project_organization_authority set created_at=created_at-interval '2 hours' where project_id=$1",[project]);
+  for(const table of ['mission_calls','project_worker_admissions','project_organization_assignments']){
+   const key=table==='mission_calls'?'job_id':'assignment_id';
+   await db.query('update '+table+" set created_at=created_at-interval '2 hours' where "+key+' in(select j.id from mission_assignments j join agent_missions m on m.id=j.mission_id where m.project_id=$1)',[project]);
+  }
+  await db.query("update work_projects set created_at=created_at-interval '2 hours',updated_at=now()-interval '90 minutes' where id=$1",[project]);
+  await db.query("update project_events set created_at=now()-interval '90 minutes' where project_id=$1 and event='pause'",[project]);
+  await db.query("update agent_missions set deadline=now()-interval '30 minutes' where id=$1",[mission.id]);
+  await db.query('set role service_role');
+  assert.equal(await claim(),null,'Paused project cannot admit work while its internal clock expires');
+  const expired=await snapshot();assert.equal(expired.research.status,'blocked');
+  const hash='management-context-preparation-v1:'+createHash('sha256').update(JSON.stringify(['management-context-preparation-v1',project,expired.project.status,manager,expired.project.updated_at])).digest('hex');
+  // This valid paused checkpoint is the regression: the former resume refused
+  // it solely because the internal clock elapsed while no work was permitted.
+  await db.query('savepoint paused_clock_positive');
+  await resume(actor,chat,hash);
+  await db.query('rollback to savepoint paused_clock_positive');await db.query('release savepoint paused_clock_positive');
+  const pause=await one("select id,created_at from project_events where project_id=$1 and event='pause'",[project]);
+  const rejectClock=async(sql,args=[])=>{
+   await db.query('savepoint paused_clock_negative');
+   try{
+    await db.query('reset role');await db.query(sql,args);await db.query('set role service_role');
+    const state=(await one('select to_jsonb(p) p from work_projects p where id=$1',[project])).p;
+    const currentHash='management-context-preparation-v1:'+createHash('sha256').update(JSON.stringify(['management-context-preparation-v1',project,state.status,state.active_mission_id,state.updated_at])).digest('hex');
+    await assert.rejects(()=>resume(actor,chat,currentHash),rejection);
+   }finally{await db.query('rollback to savepoint paused_clock_negative');await db.query('release savepoint paused_clock_negative');}
+  };
+  for(const [sql,args] of [
+   ["delete from project_events where id=$1",[pause.id]],
+   ["insert into project_events(project_id,event,data,created_at) select project_id,event,data,created_at from project_events where id=$1",[pause.id]],
+   ["update agent_missions set status='stopped' where id=$1",[mission.id]],
+   ["update agent_missions set detail='A different execution failure' where id=$1",[mission.id]],
+   ["update mission_assignments set result=null where id=$1",[plan.id]],
+   ["update mission_assignments set updated_at=now() where id=$1",[plan.id]],
+   ["delete from project_organization_assignments where assignment_id=$1",[plan.id]],
+   ["update project_worker_admissions set created_at=now() where assignment_id=$1",[plan.id]],
+   ["update project_worker_contracts set created_at=now() where target_assignment=$1",[plan.id]],
+   ["update mission_calls set created_at=now() where id=$1",[planCall]],
+   ["update mission_calls set provider_receipt=jsonb_build_object('observedAt',now()) where id=$1",[planCall]],
+   ["update project_organization_decisions set created_at=now() where project_id=$1",[project]],
+   ["update work_projects set deadline=now()-interval '1 second' where id=$1",[project]],
+   ["update project_organization_authority set ceiling_microusd=ceiling_microusd+1 where project_id=$1",[project]],
+  ])await rejectClock(sql,args);
+  for(const [sql,args] of [
+   ["update agent_missions set repository_id=$2 where id=$1",[mission.id,c.repo]],
+   ["update agent_missions set team=jsonb_set(team,'{0,version}',to_jsonb((team->0->>'version')::int+1)) where id=$1",[mission.id]],
+  ]){
+   await db.query('savepoint paused_clock_immutable');
+   try{await db.query('reset role');await assert.rejects(()=>db.query(sql,args),/Admitted SMART mission context is immutable/);}
+   finally{await db.query('rollback to savepoint paused_clock_immutable');await db.query('release savepoint paused_clock_immutable');}
+  }
+  await rejectClock("update agent_missions set deadline=(select created_at from project_events where id=$2) where id=$1",[mission.id,pause.id]);
+  await db.query('savepoint paused_clock_parent_clamp');
+  try{
+   await db.query('reset role');
+   await db.query("update work_projects set updated_at=now()-interval '100 minutes' where id=$1",[project]);
+   await db.query("update project_events set created_at=now()-interval '100 minutes' where id=$1",[pause.id]);
+   await db.query("update agent_missions set deadline=now()-interval '1 minute' where id=$1",[mission.id]);
+   const clamped=(await one('select to_jsonb(p) p from work_projects p where id=$1',[project])).p;
+   const clampHash='management-context-preparation-v1:'+createHash('sha256').update(JSON.stringify(['management-context-preparation-v1',project,clamped.status,manager,clamped.updated_at])).digest('hex');
+   await db.query('set role service_role');await resume(actor,chat,clampHash);
+   assert.equal((await one('select to_jsonb(deadline) deadline from agent_missions where id=$1',[mission.id])).deadline,expired.project.deadline,'The original owner deadline caps unused internal time');
+   assert.deepEqual((await one('select to_jsonb(a) a from project_organization_authority a where project_id=$1',[project])).a,expired.authority);
+   assert.equal((await one('select to_jsonb(deadline) deadline from work_projects where id=$1',[project])).deadline,expired.project.deadline);
+  }finally{await db.query('rollback to savepoint paused_clock_parent_clamp');await db.query('release savepoint paused_clock_parent_clamp');}
+  await resume(actor,chat,hash);
+  const restored=await snapshot();
+  assert.equal(restored.research.status,'running');
+  assert.equal((await one("select deadline=least($2::timestamptz,now()+interval '60 minutes') ok from agent_missions where id=$1",[mission.id,expired.project.deadline])).ok,true,'Only the unused internal interval at pause is restored');
+  for(const key of ['researchJobs','contracts','admissions','calls','authority'])assert.deepEqual(restored[key],expired[key],key+' must survive paused phase expiry');
+  const audit=(await one("select data from project_events where project_id=$1 and event='resume' and data->>'recovery'='management-context-preparation'",[project])).data;
+  assert.equal(audit.checkpointPauseEventId,pause.id);assert.equal(audit.previousCheckpointDeadline,expired.research.deadline);assert.equal(audit.checkpointDeadline,restored.research.deadline);
+  assert.deepEqual(audit.priorCheckpoint,expired.research);
+  assert.deepEqual(audit.priorCheckpointAssignments,expired.researchJobs.map(r=>r.j));
+  assert.deepEqual(Object.fromEntries(Object.entries(restored.research).filter(([k])=>!['status','deadline','updated_at'].includes(k))),Object.fromEntries(Object.entries(expired.research).filter(([k])=>!['status','deadline','updated_at'].includes(k))));
  });
  const before=await snapshot();await resume();const after=await snapshot();
  const omit=(value,keys)=>Object.fromEntries(Object.entries(value).filter(([key])=>!keys.includes(key)));
