@@ -203,6 +203,8 @@ export async function assertSinglePackageContinuation(db,{project,owner,packageI
   await assertDirectProjectCompletion(db,db,c=>assertDirectPackageClosure(db,c),{transactional:true,assessmentRevision});
  }
  if(process.env.KATIE_TEST_UNCOMMISSIONED_SMART_CLAIM==='1'){
+  await db.query('reset role');
+  await install('supabase/migrations/20261129193000_initial_financial_approval_wait.sql');
   const {assertUncommissionedSmartClaim}=await import('./assert-uncommissioned-smart-claim.mjs');
   await assertUncommissionedSmartClaim(db);
  }

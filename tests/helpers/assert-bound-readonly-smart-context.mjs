@@ -16,8 +16,13 @@ export async function assertBoundReadonlySmartContext(db){
   assert.equal((await one('select count(*)::int n from project_worker_contracts where target_assignment=$1',[plan.id])).n,1);
   assert.equal((await one('select config from managed_agents where id=$1',[plan.agent_id])).config.maxInputChars,16000,'Raw owner-message limit is unchanged');
  });
- for(const kind of ['specification','assessment'])await probe(async()=>{
+ for(const [kind,role] of [['specification','compose'],['assessment','review']])await probe(async()=>{
   await db.query('reset role');await db.query('update work_projects set phase=$2 where id=$1',[project,kind]);await db.query('update agent_missions set project_kind=$2 where id=$1',[mission.id,kind]);
+  await db.query('update mission_assignments set role=$2 where id=$1',[plan.id,role]);
+  await db.query('set role service_role');await command();
+ });
+ await probe(async()=>{
+  await db.query('reset role');await db.query("update mission_assignments set role='work',payload='{\"capability\":\"analysis\"}' where id=$1",[plan.id]);
   await db.query('set role service_role');await command();
  });
  await probe(async()=>{
@@ -35,8 +40,10 @@ export async function assertBoundReadonlySmartContext(db){
   ["update mission_assignments set payload='{\"development_input\":\"code\"}' where id=$1",[plan.id]],
   ["update mission_assignments set agent_id=$2 where id=$1",[plan.id,c.reviewer.agent_id]],
  ])await probe(async()=>{
-  await db.query('reset role');await db.query(sql,args);await db.query('set role service_role');
-  await assert.rejects(command,/SMART estimated workload exceeds|Immediate worker reporting|Execution outside/);
+  await assert.rejects(async()=>{
+   await db.query('reset role');await db.query(sql,args);await db.query('set role service_role');
+   await command();
+  },/SMART estimated workload exceeds|Immediate worker reporting|Execution outside|Coding scope not delegated to worker/);
  });
  // The private contract body is called as fixture administrator for these
  // otherwise unreachable invalid bindings. Public commands never acquire this
@@ -46,7 +53,7 @@ export async function assertBoundReadonlySmartContext(db){
   [c.reviewer.id,plan.id,null,null],[c.coder.id,null,null,null],
   [c.coder.id,plan.id,randomUUID(),null],[c.coder.id,plan.id,null,randomUUID()]
  ])await probe(async()=>{await db.query('reset role');await assert.rejects(()=>privateContract(worker,target,pkg,work),/SMART estimated workload exceeds/);});
- await probe(async()=>{await db.query("select control_work_project($1,$2,$3,'pause')",[project,c.actor,c.chat]);await assert.rejects(command,/Active management assignment lease required|active|lease/i);});
+ await probe(async()=>{await db.query("select control_work_project($1,$2,$3,'pause')",[project,c.actor,c.chat]);await assert.rejects(command,/Live management assignment required/);});
  assert.equal((await one('select count(*)::int n from project_worker_contracts where target_assignment=$1',[plan.id])).n,0);
  await command();
  assert.equal((await one('select active_mission_id from work_projects where id=$1',[project])).active_mission_id,mission.id);

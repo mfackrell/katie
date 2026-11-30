@@ -33,7 +33,7 @@ BEGIN
    and p.cycles=0 and p.milestone_index=0 and p.verified_sha is null and p.preview is null
    and grant_row.autonomous_execution and grant_row.ceiling_microusd>0
    and grant_row.per_call_microusd>0 and grant_row.per_call_microusd<=grant_row.ceiling_microusd
-   and standalone_verify_scope(grant_row.owner_id,p.actor_id,p.chat_id)
+   and standalone_authorize_scope(grant_row.owner_id,p.actor_id,p.chat_id)
    and grant_row.objective_hash=encode(sha256(convert_to(p.objective||p.clarifications,'UTF8')),'hex')
    and grant_event.data=jsonb_build_object('owner',grant_row.owner_id,'objectiveHash',grant_row.objective_hash,
     'ceilingMicrousd',grant_row.ceiling_microusd,'perCallMicrousd',grant_row.per_call_microusd,'autonomousExecution',true,

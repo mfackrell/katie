@@ -236,9 +236,23 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   const teamIds=team.map(agent=>agent.id);
   required(assignmentIds.every(assignmentId=>teamIds.includes(evidenceById.get(assignmentId)?.agent_id)),
    'pending mission worker roster '+id);
+  const readOnlyAssignmentIds=assignmentIds.filter(assignmentId=>{
+   const job=evidenceById.get(assignmentId)!;
+   const payload=job.payload as ManagementRow|null|undefined;
+   return !Object.prototype.hasOwnProperty.call(payload??{},'development_input')&&
+    !Object.prototype.hasOwnProperty.call(payload??{},'reviewModelCheckpoint')&&
+    (['plan','compose','review','revise'].includes(String(job.role))||
+     job.role==='work'&&['analysis','research','writing','repository_review'].includes(String(payload?.capability)));
+  });
   return {id,phase:m.project_kind,status:m.status,deadline:m.deadline,objective:m.objective,
    repositoryId:m.repository_id,teamIds,projectEvidence:m.project_evidence,
    assignmentIds,
+   ...(readOnlyAssignmentIds.length?{smartContextPolicy:{
+    targetAssignmentIds:readOnlyAssignmentIds,boundReadOnlyLimitChars:DEFAULT_MISSION_INPUT_LIMIT,
+    formula:'length(SMART::jsonb::text) + SUM(inventory[].contextChars) <= boundReadOnlyLimitChars',
+    applicability:'Conditional authorize_assignment ceiling only, with no package or organization-work binding. Native admission must still authenticate the active management predecessor, live matching lifecycle mission, queued unleased/unadmitted target, worker binding/hash, permitted read-only role and current roster version. This projection is not admission; otherwise the saved worker maxInputChars SMART limit applies.',
+    accounting:'PostgreSQL JSONB text includes separator spaces and counts Unicode characters. Include the complete contract plus every required inventory item; do not undercount or truncate evidence. The saved worker maxInputChars raw task limit is unchanged. This evidence ceiling grants no additional tokens, spending, deadline or attempts.',
+   }}:{}),
    measuredSourceChars:{objective:m.objective.length,projectEvidence:JSON.stringify(m.project_evidence??null).length,
     planningTeam:JSON.stringify(team.map(agent=>({id:agent.id,config:agent.config}))).length},
    sizingNote:'These are measured saved source components, not the whole model request. Include the SMART contract, team, assignment, dependencies and prior results in the sizing estimate. Native request counting and existing token/cost limits remain authoritative.'};

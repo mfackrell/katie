@@ -6,12 +6,13 @@ import {createUncommissionedResearchFixture} from './assert-uncommissioned-smart
 export async function assertUnstartedResearchResume(db){
  await db.query('reset role');
  await db.query(readFileSync('supabase/migrations/20261129213000_unstarted_research_management_resume.sql','utf8').replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
+ await db.query("insert into model_registry(provider_name,model_id,normalized_model_id,is_active,reasoning_tier,capability_status,pricing_status,routing_eligibility,capability_verified_at,pricing_verified_at,pricing_input_per_1m,pricing_output_per_1m) values('openai','research-resume-fixture','research-resume-fixture',true,'high','verified','verified','verified',now(),now(),2,8)");
  const c=await createUncommissionedResearchFixture(db),{one,project,mission,plan,actor,chat}=c;
  const failed=[],calls=[];
  const fail=async()=>{
   const s=await c.session();failed.push(s);
   const call=randomUUID();calls.push(call);
-  assert.equal((await one('select benchmark_reserve_mission_call($1,$2,$3,$4,100,false) ok',[s.job,s.lease,call,'openai:gpt-5.3-codex'])).ok,call);
+  assert.equal((await one('select reserve_mission_call($1,$2,$3,$4,100) ok',[s.job,s.lease,call,'openai:research-resume-fixture'])).ok,true);
   await db.query('select finish_mission_call($1,100)',[call]);
   await db.query('reset role');
   await db.query("update mission_assignments set status='failed',attempts=1,lease=null,lease_until=null,detail='Scope grant exceeds approved parent' where id=$1",[s.job]);
@@ -59,13 +60,9 @@ export async function assertUnstartedResearchResume(db){
   ["update project_runs set binding='{}' where mission_id=$1",[mission.id]],
   ["delete from project_organization_assignments where assignment_id=$1",[plan.id]],
   ["delete from project_organization_assignments where assignment_id=$1",[failed[1].job]],
-  ["update work_projects set token_allowance=token_allowance+1 where id=$1",[project]],
+  ["update work_projects set token_allowance=token_allowance-1 where id=$1",[project]],
   ["update work_projects set deadline=now()-interval '1 second' where id=$1",[project]],
-  ["update work_projects set actor_id=$2 where id=$1",[project,randomUUID()]],
  ]){
-  // Actor FK requires a real alternate actor; wrong authenticated actor was
-  // already checked above, so leave record ownership itself untouched.
-  if(sql.includes('actor_id='))continue;
   await reject(sql,args);
  }
  await probe(async()=>{

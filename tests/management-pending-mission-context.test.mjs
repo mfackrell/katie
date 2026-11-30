@@ -42,6 +42,14 @@ for(const phase of ['research','specification','assessment'])test(`${phase}: pre
  assert.equal(pending[0].objective,f.mission.objective);assert.deepEqual(pending[0].projectEvidence,f.mission.project_evidence);
  assert.deepEqual(pending[0].assignmentIds,[f.assignment.id]);assert.deepEqual(pending[0].teamIds,f.mission.team.map(a=>a.id));
  assert.equal(pending[0].measuredSourceChars.projectEvidence,JSON.stringify(f.mission.project_evidence).length);
+ const policy=pending[0].smartContextPolicy;
+ assert.equal(policy.boundReadOnlyLimitChars,f.load('@/lib/missions/request-budget').DEFAULT_MISSION_INPUT_LIMIT);
+ assert.deepEqual(policy.targetAssignmentIds,[f.assignment.id]);
+ assert.equal(policy.formula,'length(SMART::jsonb::text) + SUM(inventory[].contextChars) <= boundReadOnlyLimitChars');
+ assert.match(policy.applicability,/Conditional authorize_assignment ceiling only, with no package or organization-work binding/);
+ assert.match(policy.applicability,/This projection is not admission/);
+ assert.match(policy.accounting,/saved worker maxInputChars raw task limit is unchanged/);
+ assert.match(policy.accounting,/no additional tokens, spending, deadline or attempts/);
  assert.deepEqual(ctx.organization.map(n=>n.scope_paths),[[],[]]);
  assert.match(f.instruction,/Research, specification and assessment are read-only lifecycle work and may use paths:\[\]/);
  assert.match(f.instruction,/assignment instruction alone is not its objective/);
@@ -97,5 +105,21 @@ test('development work keeps its existing package context and input limits',asyn
  assert.equal(f.queries.filter(q=>q.table==='agent_missions').length,0);
  const budget=f.load('@/lib/missions/request-budget');assert.equal(budget.DEFAULT_MISSION_INPUT_LIMIT,48000);
  assert.equal(budget.missionInputLimit({mission:{},job:{role:'plan'}}),48000);
+ assert.equal(f.mission.team[0].config.maxInputChars,16000);
+});
+
+for(const [role,payload,permitted] of [
+ ['plan',{},true],['compose',{},true],['review',{},true],['revise',{},true],
+ ...['analysis','research','writing','repository_review'].map(capability=>['work',{capability},true]),
+ ['development',{},false],['work',{capability:'development'},false],['work',{},false],
+ ['plan',{development_input:null},false],['review',{reviewModelCheckpoint:{}},false],
+])test(`48k policy is conditional and restricted to read-only target role=${role}, payload=${JSON.stringify(payload)}`,async()=>{
+ const f=fixture();f.assignment.role=role;f.assignment.payload=payload;
+ const preflight=await f.preflight();await f.run();
+ assert.equal(preflight.sha256,createHash('sha256').update(f.input).digest('hex'));
+ const pending=JSON.parse(f.input).pendingWorkerMissions[0];
+ assert.equal(Boolean(pending.smartContextPolicy),permitted);
+ if(permitted){assert.deepEqual(pending.smartContextPolicy.targetAssignmentIds,[f.assignment.id]);assert.equal(pending.smartContextPolicy.boundReadOnlyLimitChars,48000);}
+ else assert.equal(JSON.stringify(pending).includes('48000'),false);
  assert.equal(f.mission.team[0].config.maxInputChars,16000);
 });
