@@ -155,6 +155,8 @@ export async function assertWorkerResourceAdmission(db,rival){
  // Roll back only this isolated fixture branch so existing paid-execution
  // rejection and dependency checks below still run from their original state.
  await db.query('reset role');
+ if(!(await one("select to_regprocedure('public.finish_mission_call(uuid,integer,jsonb)') receipt")).receipt)
+  await db.query(readFileSync('supabase/migrations/20261128204800_ordinary_mission_provider_receipts.sql','utf8'));
  await db.query(readFileSync('supabase/migrations/20261201003000_worker_request_admission.sql','utf8'));
  await db.query('set role service_role');
  await db.query('begin');
