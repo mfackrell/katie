@@ -168,7 +168,7 @@ export async function assertWorkerResourceAdmission(db,rival){
  const remaining=21006,requested=37288;
  const denied={detail:requestDetail,diagnostic:{stage:'work',errorType:'MissionModelFailure',acceptedIssue:false},
   admissionDenied:true,admissionReason:`Model request requires ${requested} reserved tokens; ${remaining} remain in the authorized allowance.`,
-  attemptedModels:['openai:'+routingModel],remainingTokens:remaining,requestedTokens:requested};
+  attemptedModels:['openai:distinct-execution-model'],remainingTokens:remaining,requestedTokens:requested};
  await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[worker.id,executable.job.lease,denied]);
  const nativeCorrection=(await one('select project_worker_request_correction($1) c',[worker.id])).c;
  assert.equal(nativeCorrection.resources.tokens,45276);assert.equal(nativeCorrection.resources.estimatedTokens,37288);
@@ -178,6 +178,15 @@ export async function assertWorkerResourceAdmission(db,rival){
   await db.query('set role service_role');
   assert.equal((await one('select project_worker_request_correction($1) c',[worker.id])).c,null);
   await db.query('rollback to savepoint invalid_request_evidence');
+ }
+ // Routing's decision model is independent of the unexecuted candidate.
+ // The receipt must still prove routing: a paid execution is not amendable.
+ for(const operation of ['execution',null]){
+  await db.query('savepoint invalid_routing_receipt');await db.query('reset role');
+  await db.query("update mission_calls set provider_receipt=jsonb_set(provider_receipt,'{receipt,operation}',$2::jsonb) where id=$1",[routingCall,JSON.stringify(operation)]);
+  await db.query('set role service_role');
+  assert.equal((await one('select project_worker_request_correction($1) c',[worker.id])).c,null);
+  await db.query('rollback to savepoint invalid_routing_receipt');
  }
  const sizingScheduled=await c.schedule(),sizingClaim=await claim();assert.equal(sizingClaim.mission.id,sizingScheduled.missionId);
  const failedSizing={job:sizingClaim.job.id,lease:sizingClaim.job.lease,missionId:sizingClaim.mission.id};await pay({id:failedSizing.job,lease:failedSizing.lease});

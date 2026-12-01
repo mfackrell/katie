@@ -36,7 +36,6 @@ begin
    or length(mc.provider_receipt#>>'{receipt,id}')=0
    or mc.model is distinct from (mc.provider_receipt#>>'{receipt,provider}')||':'||(mc.provider_receipt#>>'{receipt,model}')
    or mc.actual_tokens::text is distinct from mc.provider_receipt#>>'{receipt,usage,total_tokens}'
-   or not (j.result->'attemptedModels') ? mc.model
    or mc.created_at>j.updated_at
   ),true))
  ),false) then return null;end if;
