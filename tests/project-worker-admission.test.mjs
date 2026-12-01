@@ -123,7 +123,7 @@ test('research dispatch reserves and sends only the search calls admitted by the
   const load=modules({
    '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:()=>{const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:null,error:null})};return q;}})},
    '@/lib/orchestration/routing':{orchestrationChoices:async()=>[{provider:{name:'openai'},modelId:'gpt-5.4',reasoning:'Controlled research fixture'}],orchestrationFailure:async()=>assert.fail('Budget denial is not a provider outage')},
-   '@/lib/orchestration/bounded-provider':{boundedProvider:()=>({post:async()=>({input_tokens:1744}),responses:{create:async request=>{
+   '@/lib/orchestration/bounded-provider':{boundedProvider:()=>({post:async(path,{body})=>{assert.equal(path,'/responses/input_tokens');for(const field of ['include','max_tool_calls','max_output_tokens','store','service_tier'])assert.equal(Object.hasOwn(body,field),false,'Generation-only field '+field+' must not invalidate token counting');assert.equal(body.tool_choice,'required');assert.equal(body.tools[0].type,'web_search');return {input_tokens:1744};},responses:{create:async request=>{
     requests.push(request);return {id:'resp_research_fixture',status:'completed',output_text:'Verified primary evidence.',output:[{content:[{annotations:[{type:'url_citation',url:'https://example.com/primary',title:'Fixture evidence'}]}]}],usage:{total_tokens:100}};
    }}})},
    '@/lib/missions/store':{rpc:async(name,args)=>{
@@ -140,7 +140,7 @@ test('research dispatch reserves and sends only the search calls admitted by the
   const run=()=>load('@/lib/missions/model').missionModel(claim,'Consult primary evidence','Bounded evidence','research');
   if(remaining===7000){await assert.rejects(run(),e=>e.partial?.admissionDenied===true);assert.equal(requests.length,0);assert.equal(events.filter(e=>e.name==='reserve_mission_call').length,0);continue;}
   const result=await run(),searchCalls=Math.floor((remaining-5000)/8000);
-  assert.equal(requests.length,1);assert.equal(requests[0].max_tool_calls,searchCalls);assert.equal(requests[0].tool_choice,'required');
+  assert.equal(requests.length,1);assert.equal(requests[0].max_tool_calls,searchCalls);assert.equal(requests[0].tool_choice,'required');assert.deepEqual(Array.from(requests[0].include),['web_search_call.action.sources'],'Generation retains native source evidence');
   assert.equal(events.find(e=>e.name==='reserve_mission_call').p_tokens,5000+searchCalls*8000);
   assert.equal(result.sources.length,1);
  }

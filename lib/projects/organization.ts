@@ -274,8 +274,10 @@ export function signedPackageDecisionInstruction(stage:ReturnType<typeof signedP
 
 // Select the applicable operation from saved state before asking management to
 // size resources. Resolving historical exceptions cannot make blocked work run.
+type WorkerRequestCorrection={assignmentId:string;workerId:string;contractId:string;expectedContractHash:string;
+ resources:{tokens:number;estimatedTokens:number;deadline:string}};
 export function workerResourceCorrectionStage(principalId:string,previousMissionId:unknown,phase:unknown,
- nodes:ManagementNode[],evidence:ManagementRow[],contracts:ManagementRow[],now=Date.now()){
+ nodes:ManagementNode[],evidence:ManagementRow[],contracts:ManagementRow[],now=Date.now(),requestCorrections:WorkerRequestCorrection[]=[]){
  if(typeof previousMissionId!=='string'||!['research','specification','assessment'].includes(String(phase)))return [];
  const localFailures=new Set([
   'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Verified authorized management model and pricing required"}',
@@ -285,15 +287,16 @@ export function workerResourceCorrectionStage(principalId:string,previousMission
   const worker=nodes.find(n=>n.id===c.worker_id&&n.parent_id===principalId&&n.kind==='worker'&&n.status==='active');
   const job=evidence.find(e=>e.id===c.target_assignment&&e.mission_id===previousMissionId&&e.agent_id===worker?.agent_id);
   const smart=c.contract as ManagementRow|undefined;
+  const requestCorrection=requestCorrections.find(r=>r.assignmentId===job?.id&&r.workerId===worker?.id&&r.contractId===c.id&&r.expectedContractHash===createHash('sha256').update(canonical(smart)).digest('hex'));
   if(!worker||c.manager_id!==principalId||c.package_id||c.work_id||!smart||!job||job.lease||job.lease_until||
    !['plan','work','compose','review','revise'].includes(String(job.role))||
    !(['queued','awaiting_approval'].includes(String(job.status))&&job.result==null||
-     job.status==='failed'&&job.role==='work'&&localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail))return [];
+     job.status==='failed'&&job.role==='work'&&(requestCorrection||localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail)))return [];
   const expired=Number.isFinite(Date.parse(String(smart.deadline)))&&Date.parse(String(smart.deadline))<=now;
   const underfunded=smart.capability==='research'&&Number.isSafeInteger(smart.tokens)&&Number(smart.tokens)<=RESEARCH_TOOL_TOKENS_PER_CALL+DEFAULT_WORK_OUTPUT_TOKENS;
-  if(!expired&&!underfunded)return [];
+  if(!expired&&!underfunded&&!requestCorrection)return [];
   return [{assignmentId:String(job.id),workerId:worker.id,contractId:String(c.id),
-   expectedContractHash:createHash('sha256').update(canonical(smart)).digest('hex'),expired,underfunded}];
+   expectedContractHash:createHash('sha256').update(canonical(smart)).digest('hex'),expired,underfunded,requestCorrection}];
  }).sort((a,b)=>a.assignmentId.localeCompare(b.assignmentId)).slice(0,15);
 }
 export function workerResourceCorrectionInstruction(stage:ReturnType<typeof workerResourceCorrectionStage>){
@@ -434,8 +437,17 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,
  },missionInputLimit(claim));
  const signedPackage=typeof (claim.mission.project_evidence as ManagementRow|null)?.packageExecutionAuthorizationId==='string';
+ // Native read-only evidence identifies a settled routing-only admission failure.
+ // Its measured shortfall is arithmetic, not another model decision.
+ const requestCorrections:WorkerRequestCorrection[]=[];
+ if(!providerControlled&&!recovery){
+  for(const job of evidence.filter(e=>e.status==='failed'&&e.role==='work'&&(e.result as ManagementRow|undefined)?.admissionDenied===true)){
+   const correction=await rpc<WorkerRequestCorrection|null>('project_worker_request_correction',{p_target:String(job.id)});
+   if(correction)requestCorrections.push(correction);
+  }
+ }
  const resourceStage=!providerControlled&&!recovery
-  ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts):[];
+  ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts,Date.now(),requestCorrections):[];
  const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
   ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings):[];
  let decisionInstruction=instruction;
@@ -453,7 +465,9 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    decisionInstruction=signedPackageDecisionInstruction(stage,null,{attemptLimit:limit,projectCycles:project.cycles??NaN,projectCycleLimit:project.max_cycles??NaN,now:Date.now()});
   }
  }
- const response=await model(claim,decisionInstruction,input,'none');
+ const deterministic=resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
+  ?resourceStage.map(s=>({action:'authorize_assignment',assignmentId:s.assignmentId,expectedContractHash:s.expectedContractHash,resources:s.requestCorrection!.resources})):null;
+ const response=deterministic?{text:JSON.stringify(deterministic)}:await model(claim,decisionInstruction,input,'none');
  let commands:unknown;
  try{commands=JSON.parse(response.text.trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, ''));}
  catch{throw new ManagementCommandRejection('Management response is not a JSON command batch','invalid_json');}
