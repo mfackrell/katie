@@ -155,7 +155,8 @@ export function compactRoutingCandidateProfiles(profiles: readonly RoutingCandid
       evidence.delivery = quality.observations.map(entry => {
         const original = object(entry);
         const result = selected(original, {source:'source',provenance:'ids',sample_count:'n',
-          latest_observation:'at',passes:'pass',failures:'fail'});
+          latest_observation:'at',passes:'pass',failures:'fail',
+          source_intent:'source_intent',comparability:'comparability'});
         if (typeof original.uncertainty === 'string') result.note = addNote(original.uncertainty);
         return result;
       });

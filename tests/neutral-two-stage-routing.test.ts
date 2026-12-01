@@ -35,6 +35,7 @@ function registry(): Map<LlmProvider['name'], RegistryRoutingModel[]> {
 }
 function understanding(message:string, intent:RequestIntent = 'general-text', complexity:'low'|'high' = 'low') {
   return {intent, complexity, response_purpose:'deliverable', provider_refusal_risk:'low',
+    response_constraints:'Existing response and financial constraints remain binding.', required_capabilities:['text'],
     quality_requirements:'Match the requested rigor, tone and specialized needs; disclose uncertainty.',
     primary_objective:'Respond to the supplied request', objective_evidence:[message],
     context_influence:'Consider supplied context when relevant; otherwise none.',
@@ -54,31 +55,30 @@ const fixtures: Array<{message:string; intent:RequestIntent; complexity:'low'|'h
 for (const mode of ['best_value','best_answer'] as const) {
   for (const fixture of fixtures) test(`${mode}: LLM has both authorities: ${fixture.message}`, async () => {
     const rank = mock.method(economics,'rankControlPlaneByActualCost', async (candidates: unknown[]) => candidates);
-    const calls:string[]=[]; let classifierProvider:string|null=null;
+    const calls:string[]=[];
     const judgeInputs=new Map<string,string>();
     const providers = Object.entries(models).map(([name, ids]) => ({name, listModels:async()=>[...ids], generate:async(params) => {
       calls.push(params.user);
-      if (params.user.includes('CURRENT_USER_MESSAGE:')) {classifierProvider ??= name; return {text:JSON.stringify(understanding(fixture.message, fixture.intent, fixture.complexity)),provider:name,model:params.modelId!};}
+      assert.doesNotMatch(params.user, /CURRENT_USER_MESSAGE:/, 'no separate classifier call');
       judgeInputs.set(name,params.user);
       const payload=JSON.parse(params.user.slice(params.user.lastIndexOf('\n\n')+2));
       assert.equal(payload.routing_mode, mode);
       assert.equal(params.user.includes('BEST VALUE ONLY — QUALITY QUALIFICATION BEFORE COST:'),mode==='best_value');
-      assert.equal(payload.understanding.intent, fixture.intent);
-      assert.equal(payload.understanding.complexity, fixture.complexity);
-      assert.equal(payload.understanding.decisionEvidence.classification_provider, classifierProvider, "all judges must see the original classifier source, not their own provider");
+      assert.equal(payload.understanding, undefined, 'no provisional understanding is supplied');
+      assert.equal(payload.intent, undefined, 'each judge independently determines intent');
       assert.equal(matrixCandidates(payload).length,6,'per-provider shortlist must not hide models');
       assert.deepEqual(new Set(matrixCandidates(payload).map(c=>c.provider)),new Set(Object.keys(models)));
       assert.doesNotMatch(JSON.stringify(payload),/prior_score|score_breakdown|providerBoosts|specialization_tags|preference_profile/);
       if(fixture.context) assert.match(payload.conversation_context,/Memory|voice/);
-      return {text:JSON.stringify({selected:{provider:'grok',model:'grok-4.3'},selection_justification:'Mock evidence chooses a different provider from historical rankings',quality_qualification:mockBestValueQualification,alternatives:[{provider:'openai',model:'gpt-4o-mini',why_not_selected:'Lower cost alone does not establish equivalent task-specific response quality.'}]}),provider:name,model:params.modelId!};
+      return {text:JSON.stringify({understanding:understanding(fixture.message,fixture.intent,fixture.complexity),selected:{provider:'grok',model:'grok-4.3'},selection_justification:'Mock evidence chooses a different provider from historical rankings',quality_qualification:mockBestValueQualification,alternatives:[{provider:'openai',model:'gpt-4o-mini',why_not_selected:'Lower cost alone does not establish equivalent task-specific response quality.'}]}),provider:name,model:params.modelId!};
     }} as LlmProvider));
     const actor = createNeutralActorRoutingProfile();actor.providerBoosts.anthropic=3;
     try {
       const result=await runWithStandaloneAccounting(owner,()=>chooseProvider(fixture.message,fixture.context??'',providers,{
         modelRegistrySnapshot:registry(), routing_mode:mode, actorRoutingProfile:actor, decisionCandidatesPerProvider:1,
       }));
-      assert.equal(calls.length,5,'one source-linked understanding and four independent one-shot judges');
-      assert.notEqual(classifierProvider,'grok','the fourth judge must not change stage-one classifier selection');
+      assert.equal(calls.length,4,'four independent joint understanding and selection judgments');
+      assert.ok(result.resolvedIntent.decisionEvidence?.classification_provider, 'winning joint decision retains source');
       assert.deepEqual([...judgeInputs.keys()].sort(),['anthropic','google','grok','openai']);
       assert.equal(new Set(judgeInputs.values()).size,1,'every judge receives exactly the same complete decision payload');
       assert.equal(result.resolvedIntent.intent,fixture.intent);
@@ -89,20 +89,20 @@ for (const mode of ['best_value','best_answer'] as const) {
   });
 }
 
-test('invalid selection is corrected once; unavailable decision models disclose fallback',async()=>{
+test('invalid joint selection is not replayed; unavailable judges disclose fallback',async()=>{
   const rank=mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
-  let selections=0;
+  const calls:string[]=[];
   const provider:LlmProvider={name:'openai',listModels:async()=>[...models.openai],generate:async p=>{
-    if(p.user.includes('CURRENT_USER_MESSAGE:'))return {text:JSON.stringify(understanding('Hi')),provider:'openai',model:p.modelId!};
-    assert.match(p.user, /"routing_mode":"best_value"/);
-    selections++;
-    if(selections===1)return {text:'{"selected":{"provider":"anthropic","model":"not-eligible"}}',provider:'openai',model:p.modelId!};
-    assert.match(p.user,/CORRECTION:/);
-    return {text:'{"selected":{"provider":"openai","model":"gpt-5-mini"},"selection_justification":"Meets the task quality requirements at the supplied estimated cost; comparative quality is uncertain.","alternatives":[{"provider":"openai","model":"gpt-5.4","why_not_selected":"Additional reasoning capacity is unnecessary given the task requirements."}],"quality_qualification":{"required_quality":"Maintain the requested content, continuity, and task-specific rigor.","selected_fit":"Selected candidate can meet the fixture quality threshold using the reported capabilities.","evidence_basis_kind":"reasoned_inference","evidence_basis":"Offline fixture has no independently verified comparative outcomes; capabilities inform a provisional choice.","comparative_uncertainty":"Comparative response quality is unknown without direct evidence.","cost_after_qualification":"Among eligible candidates judged qualified for the fixture, use the lower expected cost only after meeting quality."}}',provider:'openai',model:p.modelId!};
+    assert.doesNotMatch(p.user,/CURRENT_USER_MESSAGE:|CORRECTION:/);
+    calls.push(p.modelId!);
+    return {text:JSON.stringify({understanding:understanding('Hi'),
+      selected:{provider:'anthropic',model:'not-eligible'},selection_justification:'Ineligible mocked selection.'}),provider:'openai',model:p.modelId!};
   }};
   try {
     const result=await runWithStandaloneAccounting(owner,()=>chooseProvider('Hi','',[provider],{modelRegistrySnapshot:registry()}));
-    assert.equal(result.modelId,'gpt-5-mini');assert.equal(selections,2);
+    assert.equal(result.explainer?.selected_source,'deterministic-fallback');
+    assert.ok(calls.length>0 && calls.length<=4);
+    assert.equal(new Set(calls).size,calls.length,'no judge repeats an invalid paid judgment');
     rank.mock.mockImplementation(async()=>[]);
     const failed=await runWithStandaloneAccounting(owner,()=>chooseProvider('Hi','',[provider],{modelRegistrySnapshot:registry()}));
     assert.equal(failed.explainer?.selected_source,'deterministic-fallback');
@@ -138,7 +138,7 @@ for(const video of [false,true]) test(`${video?'video':'image'} compatibility co
     const payload=JSON.parse(p.user.slice(p.user.lastIndexOf('\n\n')+2));
     assert.ok(matrixCandidates(payload).every(c=>video?c.capabilities.video:c.capabilities.vision));
     if(video)assert.deepEqual(matrixCandidates(payload).map(c=>c.provider),['google']);
-    return {text:'{"selected":{"provider":"google","model":"gemini-2.5-flash"},"selection_justification":"Eligible multimedia capability meets the observed task requirements.","alternatives":[{"provider":"openai","model":"gpt-5.4","why_not_selected":"Alternative can handle images but is less economical for the current mocked task."}],"quality_qualification":{"required_quality":"Maintain the requested content, continuity, and task-specific rigor.","selected_fit":"Selected candidate can meet the fixture quality threshold using the reported capabilities.","evidence_basis_kind":"reasoned_inference","evidence_basis":"Offline fixture has no independently verified comparative outcomes; capabilities inform a provisional choice.","comparative_uncertainty":"Comparative response quality is unknown without direct evidence.","cost_after_qualification":"Among eligible candidates judged qualified for the fixture, use the lower expected cost only after meeting quality."}}',provider:name,model:p.modelId!};
+    return {text:JSON.stringify({...JSON.parse('{"selected":{"provider":"google","model":"gemini-2.5-flash"},"selection_justification":"Eligible multimedia capability meets the observed task requirements.","alternatives":[{"provider":"openai","model":"gpt-5.4","why_not_selected":"Alternative can handle images but is less economical for the current mocked task."}],"quality_qualification":{"required_quality":"Maintain the requested content, continuity, and task-specific rigor.","selected_fit":"Selected candidate can meet the fixture quality threshold using the reported capabilities.","evidence_basis_kind":"reasoned_inference","evidence_basis":"Offline fixture has no independently verified comparative outcomes; capabilities inform a provisional choice.","comparative_uncertainty":"Comparative response quality is unknown without direct evidence.","cost_after_qualification":"Among eligible candidates judged qualified for the fixture, use the lower expected cost only after meeting quality."}}'),understanding:{...understanding('Describe this','vision-analysis'),required_capabilities:video?['text','video']:['text','vision']}}),provider:name,model:p.modelId!};
   }} as LlmProvider));
   try {
     const result=await runWithStandaloneAccounting(owner,()=>chooseProvider('Describe this','',providers,{modelRegistrySnapshot:registry(),hasImages:!video,hasVideoInput:video}));
@@ -166,7 +166,7 @@ test('every eligible provider can win without a family or provider override',asy
   const rank=mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
   let selected='';
   const providers=Object.entries(models).map(([name,ids])=>({name,listModels:async()=>[...ids],generate:async p=>({
-    text:p.user.includes('CURRENT_USER_MESSAGE:')?JSON.stringify(understanding('Continue the scene in my voice','rewrite','high')):JSON.stringify({selected:{provider:selected,model:models[selected as keyof typeof models][0]},selection_justification:"Task-specific mock evidence supports this selection with uncertain comparative quality.",quality_qualification:mockBestValueQualification,alternatives:[{provider:selected==='openai'?'anthropic':'openai',model:selected==='openai'?'claude-sonnet-4-6':'gpt-5.4',why_not_selected:'Alternative is eligible, but evidence for equivalent quality in this mocked task is uncertain.'}]}),
+    text:p.user.includes('CURRENT_USER_MESSAGE:')?JSON.stringify(understanding('Continue the scene in my voice','rewrite','high')):JSON.stringify({understanding:understanding('Continue the scene in my voice','rewrite','high'),selected:{provider:selected,model:models[selected as keyof typeof models][0]},selection_justification:"Task-specific mock evidence supports this selection with uncertain comparative quality.",quality_qualification:mockBestValueQualification,alternatives:[{provider:selected==='openai'?'anthropic':'openai',model:selected==='openai'?'claude-sonnet-4-6':'gpt-5.4',why_not_selected:'Alternative is eligible, but evidence for equivalent quality in this mocked task is uncertain.'}]}),
     provider:name,model:p.modelId!,
   })} as LlmProvider));
   try {
@@ -180,30 +180,25 @@ test('every eligible provider can win without a family or provider override',asy
 });
 
 for (const field of ['quality_requirements','complexity','response_purpose','provider_refusal_risk','primary_objective','objective_evidence','context_influence','selection_justification','intent-only','unquoted-evidence']) {
-  test(`incomplete understanding (${field}) is corrected before stage two`,async()=>{
+  test(`legacy explicit classifier still repairs incomplete understanding (${field})`,async()=>{
     const rank=mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
-    let analyses=0;let selections=0;
+    let analyses=0;
     const provider:LlmProvider={name:'openai',listModels:async()=>[...models.openai],generate:async p=>{
-      if(p.user.includes('CURRENT_USER_MESSAGE:')) {
-        analyses++;
-        const analysis:Record<string,unknown>=understanding('Hi');
-        if(analyses===1) {
-          if(field==='intent-only')for(const key of Object.keys(analysis)){if(key!=='intent')delete analysis[key];}
-          else if(field==='unquoted-evidence')analysis.objective_evidence=['invented user request'];
-          else delete analysis[field];
-        }else assert.match(p.user,/CORRECTION:/);
-        return {text:JSON.stringify(analysis),provider:'openai',model:p.modelId!};
-      }
-      selections++;
-      const payload=JSON.parse(p.user.slice(p.user.lastIndexOf('\n\n')+2));
-      assert.equal(analyses,2);
-      assert.equal(payload.understanding.complexity,'low');
-      assert.equal(payload.understanding.decisionEvidence.primary_objective,understanding('Hi').primary_objective);
-      return {text:'{"selected":{"provider":"openai","model":"gpt-5-mini"},"selection_justification":"Meets the task quality requirements at the supplied estimated cost; comparative quality is uncertain.","alternatives":[{"provider":"openai","model":"gpt-5.4","why_not_selected":"Additional reasoning capacity is unnecessary given the task requirements."}],"quality_qualification":{"required_quality":"Maintain the requested content, continuity, and task-specific rigor.","selected_fit":"Selected candidate can meet the fixture quality threshold using the reported capabilities.","evidence_basis_kind":"reasoned_inference","evidence_basis":"Offline fixture has no independently verified comparative outcomes; capabilities inform a provisional choice.","comparative_uncertainty":"Comparative response quality is unknown without direct evidence.","cost_after_qualification":"Among eligible candidates judged qualified for the fixture, use the lower expected cost only after meeting quality."}}',provider:'openai',model:p.modelId!};
+      assert.match(p.user,/CURRENT_USER_MESSAGE:/);
+      analyses++;
+      const analysis:Record<string,unknown>=understanding('Hi');
+      if(analyses===1) {
+        if(field==='intent-only')for(const key of Object.keys(analysis)){if(key!=='intent')delete analysis[key];}
+        else if(field==='unquoted-evidence')analysis.objective_evidence=['invented user request'];
+        else delete analysis[field];
+      }else assert.match(p.user,/CORRECTION:/);
+      return {text:JSON.stringify(analysis),provider:'openai',model:p.modelId!};
     }};
     try {
-      const result=await runWithStandaloneAccounting(owner,()=>chooseProvider('Hi','',[provider],{modelRegistrySnapshot:registry()}));
-      assert.equal(result.authority,'llm');assert.equal(analyses,2);assert.equal(selections,1);
+      const result=await runWithStandaloneAccounting(owner,()=>inferRequestClassificationWithSource('Hi',false,
+        {decisionProviders:[{provider,modelId:'gpt-5.4'}]}));
+      assert.equal(result.source,'llm');assert.equal(analyses,2);
+      assert.equal(result.classification.decisionEvidence?.primary_objective,understanding('Hi').primary_objective);
     }finally{rank.mock.restore();}
   });
 }
@@ -221,31 +216,31 @@ test('persistently incomplete understanding exhausts bounded correction and disc
   }finally{rank.mock.restore();}
 });
 
-test('stage two never sees a fallback category as validated understanding', async () => {
+test('joint selection never accepts a bare fallback category as validated understanding', async () => {
   const rank=mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
   let analyses=0;
   const provider:LlmProvider={name:'openai',listModels:async()=>['gpt-5.4'],generate:async p=>{
-    assert.match(p.user,/CURRENT_USER_MESSAGE:/,'selection must not execute after inadequate understanding');
+    assert.doesNotMatch(p.user,/CURRENT_USER_MESSAGE:|CORRECTION:/,'no serial classifier or correction is dispatched');
     analyses++;
     return {text:'{"intent":"general-text"}',provider:'openai',model:p.modelId!};
   }};
   try {
     const result=await runWithStandaloneAccounting(owner,()=>chooseProvider('Hi','',[provider],{modelRegistrySnapshot:registry()}));
-    assert.equal(analyses,3, 'two eligible helper models plus one correction');
+    assert.equal(analyses,2, 'each of two eligible judges gets one attempt');
     assert.equal(result.explainer?.selected_source,'deterministic-fallback');
-    assert.equal(result.explainer?.fallback_reason,'stage_one_understanding_unavailable');
+    assert.equal(result.explainer?.fallback_reason,'llm_router_rejected:all_decision_providers_failed');
     assert.equal(result.explainer?.fallback_used,true);
   } finally {rank.mock.restore();}
 });
 
-test('terminal Stage 1 accounting denial cannot enter a local fallback', async () => {
+test('terminal joint-decision accounting denial cannot enter a local fallback', async () => {
   const rank=mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
   const terminal=Object.assign(new Error('budget exhausted'),{terminal:true,code:'standalone_budget_exhausted'});
   let calls=0;
   const provider:LlmProvider={name:'openai',listModels:async()=>['gpt-5.4'],generate:async()=>{calls++;throw terminal;}};
   try {
     await assert.rejects(runWithStandaloneAccounting(owner,()=>chooseProvider('Hi','',[provider],{modelRegistrySnapshot:registry()})), error=>error===terminal);
-    assert.equal(calls,1);
+    assert.equal(calls,2,'both eligible independent judges retain their financial boundary');
   } finally {rank.mock.restore();}
 });
 
@@ -253,15 +248,15 @@ test('terminal Stage 1 accounting denial cannot enter a local fallback', async (
 test('user objective, constraints and model-specific outcome evidence reach the LLM selector unchanged',async()=>{
   const rank = mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
   const original = 'Continue the established creative story in my voice';
-  const evidence = mock.method(qualityEvidence,'resolveRoutingEvidence',async(candidates:Array<{providerName:string;modelId:string}>,_providers:unknown,_params:unknown,intent:string)=>{
-    assert.equal(intent,'rewrite');
+  const evidence = mock.method(qualityEvidence,'resolveRoutingEvidence',async(candidates:Array<{providerName:string;modelId:string}>,_providers:unknown,_params:unknown,intent:string|undefined)=>{
+    assert.equal(intent,undefined,'no provisional intent scopes evidence before the joint decision');
     return {overhead:{status:'unknown'},candidates:Object.fromEntries(candidates.map(candidate=>{
       const grok=candidate.providerName==='grok' && candidate.modelId==='grok-4.3';
       return [candidate.providerName+':'+candidate.modelId,{
         quality:grok?{status:'limited, model-attributed task feedback',observations:[],
-          feedback:{positive:2,negative:0,ambiguous:0,evidence:[
+          feedback:{positive:0,negative:0,ambiguous:0,evidence:[],potentially_comparable:[
             {source:'message_reaction',source_id:'reaction-1',observed_at:new Date().toISOString(),
-              dimension:'user_satisfaction',outcome:'positive',confidence:'direct_response_reaction',task_excerpt:original}
+              dimension:'user_satisfaction',outcome:'positive',confidence:'direct_response_reaction',task_excerpt:original,source_intent:'rewrite'}
           ],uncertainty:'Task-specific, not a universal quality ranking'}}:{status:'unknown',observations:[]},
         economics:{status:'unknown'}
       }];
@@ -276,15 +271,15 @@ test('user objective, constraints and model-specific outcome evidence reach the 
     };
     selections++;
     const payload=JSON.parse(p.user.slice(p.user.lastIndexOf('\n\n')+2));
-    assert.equal(payload.understanding.decisionEvidence.primary_objective,original);
-    assert.match(payload.understanding.decisionEvidence.response_constraints,/policy and safety/);
+    assert.equal(payload.prompt,original);
+    assert.equal(payload.understanding,undefined,'no first-stage interpretation biases a judge');
     const feedbackCandidate = matrixCandidates(payload).find(c=>c.provider==='grok'&&c.model==='grok-4.3');
-    assert.equal((feedbackCandidate?.comparative_quality.feedback as {positive:number}).positive,2);
+    assert.equal((feedbackCandidate?.comparative_quality.feedback as {positive:number}).positive,0,'source task comparability is not pre-scored');
     assert.deepEqual(matrixCandidates(payload).find(c=>c.provider==='openai'&&c.model==='gpt-5-mini')
       ?.comparative_quality,{status:'unknown',observations:[]});
-    return {text:JSON.stringify({selected:{provider:'grok',model:'grok-4.3'},
+    return {text:JSON.stringify({understanding:{...understanding(original,'rewrite','high'),primary_objective:original},selected:{provider:'grok',model:'grok-4.3'},
       selection_justification:'Task-specific direct user reaction favors Grok; price and reasoning metadata do not establish better quality for alternatives.',
-      quality_qualification:{...mockBestValueQualification,evidence_basis_kind:'attributed_feedback',evidence_basis:'Direct reaction reaction-1 reports satisfaction with Grok on this exact creative task.'},
+      quality_qualification:{...mockBestValueQualification,evidence_basis_kind:'attributed_feedback',evidence_basis:'Direct reaction reaction-1 reports satisfaction with Grok on this exact creative task.',feedback_comparability:[{source_id:'reaction-1',task_similarity:'The same request asks for a continuation of this creative story in the same voice.'}]},
       alternatives:[{provider:'openai',model:'gpt-5-mini',
         why_not_selected:'No comparable feedback for this model; not selected merely for lower expense.'}]}),
       provider:name,model:p.modelId!};

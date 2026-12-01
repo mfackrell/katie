@@ -11,6 +11,22 @@ import { canonicalJson, type JsonValue } from './estimate';
 type Workflow = {owner_id:string;actor_id:string;chat_id:string;request_id:string;request_hash:string;request_body:Record<string,unknown>;status:string;lease_token:string;created_at:string;checkpoints:Record<string,unknown>;claimed?:boolean;blocked?:string;result?:{body:string;status:number;headers:[string,string][]}};
 const workflowScope = new AsyncLocalStorage<{workflow:Workflow;resumed:boolean}>();
 export const currentStandaloneWorkflow = () => workflowScope.getStore();
+export const STANDALONE_ROUTING_CONTRACT_CHECKPOINT = 'routing-decision-contract:v1';
+export type StandaloneRoutingDecisionContract = 'two-stage-v1' | 'consolidated-four-judge-v1';
+
+/** Old saved judge responses contain selection only. Preserve their original
+ * classifier/judge contract and attempt keys instead of reinterpreting or
+ * retransmitting them after a deployment. The marker is server-owned workflow
+ * state, never an instruction or version supplied in the user's request. */
+export function standaloneRoutingDecisionContract(): StandaloneRoutingDecisionContract {
+  const scope = workflowScope.getStore();
+  // Direct server/unit-test routing without a persisted workflow is new work.
+  if (!scope) return 'consolidated-four-judge-v1';
+  const value = scope.workflow.checkpoints?.[STANDALONE_ROUTING_CONTRACT_CHECKPOINT];
+  if (value === 'two-stage-v1' || value === 'consolidated-four-judge-v1') return value;
+  throw new StandaloneAccountingError('routing_contract_unavailable',
+    'The saved routing decision contract is missing or unsupported.');
+}
 export function workflowMessageId(label:string):string|undefined {
   const scope = workflowScope.getStore();
   if (!scope) return undefined;
@@ -91,8 +107,13 @@ async function executeScopedStandaloneWorkflow(
     : resumed&&assertCronAuth(request)
       ? await verifiedCronQwenOwner(actorId,chatId,requestId)
       : await authorizeStandaloneCaller(request,actorId,chatId);
+  // A non-resume retry may reclaim an expired lease, so the browser resume flag
+  // alone cannot distinguish new work from an older saved provider contract.
+  // Reuse the existing owner-scoped loader; the fenced claim below remains the
+  // authority for identity, original body/hash, cancellation and execution.
+  const priorWorkflow=await rpc<Workflow|null>('load_workflow',{p_owner:ownerId,p_request:requestId});
   if(resumed) {
-    const saved=await rpc<Workflow|null>('load_workflow',{p_owner:ownerId,p_request:requestId});
+    const saved=priorWorkflow;
     if(!saved||saved.actor_id!==actorId||saved.chat_id!==chatId)throw new StandaloneAccountingError('resume_denied','Saved request not found for this owner and conversation.');
     payload=saved.request_body;
   }
@@ -107,6 +128,11 @@ async function executeScopedStandaloneWorkflow(
   const original=new NextRequest(request.url,{method:'POST',headers,body:JSON.stringify(payload),signal:request.signal});
   try {
     return await workflowScope.run({workflow,resumed},()=>runWithStandaloneAccounting({userId:ownerId,actorId,chatId,requestId,resumed,signal:request.signal,activity:'chat',reason:'Original standalone user request'},async()=>{
+      await cachedWorkflowValue<StandaloneRoutingDecisionContract>(STANDALONE_ROUTING_CONTRACT_CHECKPOINT,
+        async()=>priorWorkflow ? 'two-stage-v1' : 'consolidated-four-judge-v1');
+      // Validate even a pre-existing marker before any application/provider
+      // work. An unknown version must never silently choose a paid pipeline.
+      standaloneRoutingDecisionContract();
       const response=await execute(original);
       // Consume in the originating scope even after HTTP return. The durable
       // result also makes reconnects independent of browser memory.

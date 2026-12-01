@@ -7,6 +7,8 @@ import {
   chooseRoutingWithLLM,
   CandidateScoreBreakdown,
   filterCandidatesForIntent,
+  filterConsolidatedCandidates,
+  inferRequestClassificationFallback,
   inferRequestClassificationWithSource,
   inferRequestIntent,
   LlmRoutingResult,
@@ -34,6 +36,7 @@ import {
 } from "@/lib/models/registry";
 import type { ActorRoutingProfile } from "@/lib/types/chat";
 import { getAccountingScope } from "@/lib/standalone-accounting/context";
+import { standaloneRoutingDecisionContract } from "@/lib/standalone-accounting/workflow";
 import { deriveCurrentTurnFeedbackProvenance, type CurrentTurnFeedbackProvenanceV1 } from "@/lib/router/current-turn-feedback";
 
 export type RoutingDecision = {
@@ -732,6 +735,10 @@ export async function chooseProvider(
     rerouteContext?: RoutingRerouteContext | null;
   }
 ): Promise<RoutingDecision> {
+  const routingStartedAt = performance.now();
+  const neutral = getAccountingScope()?.kind === "standalone";
+  const consolidatedDecision = neutral && standaloneRoutingDecisionContract() === "consolidated-four-judge-v1";
+  let judgesStartedAt: number | null = null;
   let rankedCandidates: Array<{ provider: LlmProvider; modelId: string; score: number }> = [];
   let llmPrimaryUsed = false;
   let deterministicFallbackUsed = false;
@@ -749,7 +756,10 @@ export async function chooseProvider(
 
   if (!registrySnapshot) {
     try {
-      await refreshModelRegistry(providers);
+      // Existing scheduled maintenance owns discovery, factual verification and
+      // ratings. A conversation reads the current admitted registry; it does not
+      // repeat provider discovery and registry writes before every decision.
+      if (!consolidatedDecision) await refreshModelRegistry(providers);
       registrySnapshot = await getRoutingRegistryByProvider(providers);
       console.info(`[ModelRegistry] requestId=${traceRequestId} snapshot_loaded=true`);
     } catch (error) {
@@ -780,8 +790,8 @@ export async function chooseProvider(
   }));
 
   const controlPlaneDecisionProviders = selectControlPlaneDecisionModels(modelEntries, registryLookup, traceRequestId);
-  // Grok 4.3 joins only the final model-selection judges. The stage-one
-  // classifier and other control-plane workflows retain their existing pool.
+  // Preserve the four existing independent judge models. Other control-plane
+  // workflows and Developer Orchestrator retain their existing pool.
   const grokJudgeEntry = modelEntries.find(({provider, models}) =>
     provider.name === "grok" && models.includes("grok-4.3") &&
     !isBlockedRoutingModel("grok", "grok-4.3") &&
@@ -799,9 +809,9 @@ export async function chooseProvider(
 
   let requestClassification: Awaited<ReturnType<typeof inferRequestClassificationWithSource>>["classification"] | null = null;
   let classificationSource: "llm" | "router-fallback" | null = null;
-  let intentAuthority: RoutingDecision["authority"] = upstreamResolvedIntent ? "override" : "llm";
-  let intentResolutionReason = upstreamResolvedIntent ? "upstream-lock" : "chosen-by-llm";
-  if (!upstreamResolvedIntent) {
+  let intentAuthority: RoutingDecision["authority"] = upstreamResolvedIntent ? "override" : consolidatedDecision ? "fallback" : "llm";
+  let intentResolutionReason = upstreamResolvedIntent ? "upstream-lock" : consolidatedDecision ? "no-valid-joint-understanding" : "chosen-by-llm";
+  if (!upstreamResolvedIntent && !consolidatedDecision) {
     try {
       const classified = await inferRequestClassificationWithSource(
         prompt,
@@ -835,7 +845,7 @@ export async function chooseProvider(
   const bestHint = [...(options?.routingHints ?? [])]
     .filter((hint) => Boolean(hint.hintIntent))
     .sort((a, b) => (b.hintConfidence ?? 0) - (a.hintConfidence ?? 0))[0];
-  const resolvedIntent: ResolvedRoutingIntent = upstreamResolvedIntent ?? (requestClassification
+  let resolvedIntent: ResolvedRoutingIntent = upstreamResolvedIntent ?? (requestClassification
     ? classificationSource === "llm"
       ? {
           intent: requestClassification.intent,
@@ -872,7 +882,7 @@ export async function chooseProvider(
           intentSource: "heuristic"
         }
       : {
-          intent: "general-text",
+          intent: options?.hasImages || options?.hasVideoInput ? "vision-analysis" : "general-text",
           preferredProvider: null,
           intentSource: "fallback"
         });
@@ -880,13 +890,14 @@ export async function chooseProvider(
     intentAuthority = "heuristic";
     intentResolutionReason = "llm-failed-used-heuristic";
   }
-  console.info(
-    `[Route Intent] caller_request_intent=${options?.requestIntent ?? options?.resolvedIntent?.intent ?? "none"} classifier_intent=${requestClassification?.intent ?? "skipped"} effective_intent=${resolvedIntent.intent} intent_source=${resolvedIntent.intentSource}`
-  );
-  console.info(`[Route Intent Resolved] ${JSON.stringify(resolvedIntent)}`);
-  const intent = resolvedIntent.intent;
-  const preferredProvider = resolvedIntent.preferredProvider;
-  const neutral = getAccountingScope()?.kind === "standalone";
+  if (!consolidatedDecision) {
+    console.info(
+      `[Route Intent] caller_request_intent=${options?.requestIntent ?? options?.resolvedIntent?.intent ?? "none"} classifier_intent=${requestClassification?.intent ?? "skipped"} effective_intent=${resolvedIntent.intent} intent_source=${resolvedIntent.intentSource}`
+    );
+    console.info(`[Route Intent Resolved] ${JSON.stringify(resolvedIntent)}`);
+  }
+  let intent = resolvedIntent.intent;
+  let preferredProvider = resolvedIntent.preferredProvider;
   // Current feedback may not yet be persisted when selection occurs.
   // Read from the authenticated request, never from the NEXT model's identity.
   // Best Answer receives only this optional context field; its selection is untouched.
@@ -946,10 +957,14 @@ export async function chooseProvider(
     hardRouteRule = "video-input-google-only";
   }
 
-  availableByProvider = filterCandidatesForIntent(availableByProvider, intent, {
-    hasVideoInput: Boolean(options?.hasVideoInput),
-    registryLookup
-  });
+  availableByProvider = consolidatedDecision
+    ? filterConsolidatedCandidates(availableByProvider, upstreamResolvedIntent?.intent, {
+        hasImages: Boolean(options?.hasImages), hasVideoInput: Boolean(options?.hasVideoInput), registryLookup,
+        requiredCapabilities: upstreamResolvedIntent?.decisionEvidence?.required_capabilities,
+      })
+    : filterCandidatesForIntent(availableByProvider, intent, {
+        hasVideoInput: Boolean(options?.hasVideoInput), registryLookup,
+      });
 
   if (neutral && options?.hasImages) {
     availableByProvider = availableByProvider.map(entry => ({...entry, models: entry.models.filter(modelId =>
@@ -960,7 +975,7 @@ export async function chooseProvider(
   // reviewed token price and the one-turn server-search accounting policy.
   // This only constrains standalone paid chat; project-orchestrator routing
   // retains its separate authorization and accounting lifecycle.
-  if (getAccountingScope()?.kind === "standalone" &&
+  if (!consolidatedDecision && getAccountingScope()?.kind === "standalone" &&
       (intent === "web-search" || intent === "news-summary")) {
     availableByProvider = availableByProvider
       .map(entry => ({
@@ -1197,7 +1212,7 @@ export async function chooseProvider(
 
   let selected: Selection;
 
-  if (neutral && (resolvedIntent.intentSource !== "llm" && resolvedIntent.intentSource !== "upstream"
+  if (neutral && !consolidatedDecision && (resolvedIntent.intentSource !== "llm" && resolvedIntent.intentSource !== "upstream"
       || !resolvedIntent.decisionEvidence?.classification_model)) {
     selected = fallbackToDeterministic("stage_one_understanding_unavailable");
   } else if (!rankedCandidates.length) {
@@ -1259,11 +1274,22 @@ export async function chooseProvider(
       }
     }
 
+    // Never memoize a provisional classification into generation context.
+    // Unit prices are already in the matrix; exact request pricing and financial
+    // admission occur at the actual selected provider's unchanged boundary.
+    const requestEvidence = neutral ? await resolveRoutingEvidence(llmCandidatesUsed, providers,
+      consolidatedDecision ? undefined : typeof options?.routingRequestParams === "function"
+        ? await options.routingRequestParams(resolvedIntent) : options?.routingRequestParams,
+      consolidatedDecision ? undefined : intent, options?.routing_mode !== "best_answer", currentTurnFeedback,
+      consolidatedDecision ? {mode: "consolidated"} : undefined) : undefined;
+    judgesStartedAt = performance.now();
     const llmRouting: LlmRoutingResult = await chooseRoutingWithLLM({
-      requestEvidence: neutral ? await resolveRoutingEvidence(llmCandidatesUsed, providers, typeof options?.routingRequestParams === "function" ? await options.routingRequestParams(resolvedIntent) : options?.routingRequestParams, intent, options?.routing_mode !== "best_answer", currentTurnFeedback) : undefined,
+      consolidatedDecision,
+      lockedUnderstanding: upstreamResolvedIntent,
+      requestEvidence,
       currentTurnFeedback: options?.routing_mode === "best_answer" ? undefined : currentTurnFeedback,
       routing_mode: options?.routing_mode,
-      understanding: requestClassification ?? resolvedIntent,
+      understanding: consolidatedDecision ? undefined : requestClassification ?? resolvedIntent,
       prompt,
       intent,
       secondaryIntents: resolvedIntent.secondaryIntents ?? [],
@@ -1287,11 +1313,52 @@ export async function chooseProvider(
     });
     console.info(`[LLM Router] requestId=${traceRequestId} output_accepted=${llmRouting.accepted}`);
 
+    if (consolidatedDecision) {
+      if (llmRouting.understanding) {
+        requestClassification = llmRouting.understanding;
+        resolvedIntent = {...llmRouting.understanding,
+          intentSource: upstreamResolvedIntent?.intentSource ?? "llm"};
+        intent = resolvedIntent.intent;
+        preferredProvider = resolvedIntent.preferredProvider;
+        if (!options?.hasVideoInput) intentAuthority = upstreamResolvedIntent ? "override" : "llm";
+        intentResolutionReason = upstreamResolvedIntent ? "upstream-lock" : "consolidated-judge-decision";
+      } else if (!upstreamResolvedIntent) {
+        // All joint judgments failed understanding validation. Preserve the
+        // existing local recovery rules without a fifth paid classification.
+        const local = inferRequestClassificationFallback(prompt, {
+          hasImages: Boolean(options?.hasImages), hasVideoInput: Boolean(options?.hasVideoInput),
+        });
+        const localIntent = local.intent === "general-text" && bestHint?.hintIntent ? bestHint.hintIntent : local.intent;
+        resolvedIntent = {...local, intent: localIntent, intentSource: "router-fallback"};
+        intent = resolvedIntent.intent;
+        preferredProvider = resolvedIntent.preferredProvider;
+        if (!options?.hasVideoInput) intentAuthority = localIntent === "general-text" ? "fallback" : "heuristic";
+        intentResolutionReason = "joint-decision-unavailable-used-local-recovery";
+      }
+      // Validate the atomic winning understanding and every recovery candidate
+      // against the same mandatory capability and accounting constraints.
+      availableByProvider = filterConsolidatedCandidates(availableByProvider, intent, {
+        hasImages: Boolean(options?.hasImages), hasVideoInput: Boolean(options?.hasVideoInput), registryLookup,
+        requiredCapabilities: resolvedIntent.decisionEvidence?.required_capabilities,
+      });
+      if (!availableByProvider.some(entry => entry.models.length)) {
+        const error = new Error("No eligible model satisfies the consolidated request capabilities.");
+        error.name = "NoEligibleRoutingCandidatesError";
+        throw error;
+      }
+      rankedCandidates = availableByProvider.flatMap(({provider,models}) =>
+        models.map(modelId => ({provider,modelId,score:0})));
+      console.info(`[Route Intent Resolved] ${JSON.stringify(resolvedIntent)}`);
+    }
+
     if (!llmRouting.accepted) {
       selected = fallbackToDeterministic(`llm_router_rejected:${llmRouting.reason}`);
     } else {
       const providerLookup = new Map(availableByProvider.map(({ provider }) => [provider.name, provider]));
+      const eligibleKeys = new Set(availableByProvider.flatMap(entry =>
+        entry.models.map(model => entry.provider.name + ":" + model)));
       rankedCandidates = llmRouting.ranking
+        .filter(candidate => eligibleKeys.has(candidate.providerName + ":" + candidate.modelId))
         .map((candidate) => {
           const provider = providerLookup.get(candidate.providerName);
           if (!provider) {
@@ -1391,5 +1458,12 @@ export async function chooseProvider(
     finalDecision.explainer.top_factors = [];
     finalDecision.explainer.top_candidate_score = null;
   }
+  if (consolidatedDecision) console.info("[RoutingPipeline]", {
+    requestId: traceRequestId, stage: "consolidated", separateClassifierCalls: 0,
+    preparationMs: Math.round(((judgesStartedAt ?? performance.now()) - routingStartedAt) * 1000) / 1000,
+    decisionMs: judgesStartedAt === null ? 0 : Math.round((performance.now() - judgesStartedAt) * 1000) / 1000,
+    totalMs: Math.round((performance.now() - routingStartedAt) * 1000) / 1000,
+    source: llmPrimaryUsed ? "llm-primary" : "deterministic-fallback",
+  });
   return finalDecision;
 }
