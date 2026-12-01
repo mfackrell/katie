@@ -78,7 +78,7 @@ test('native preference migration denies browser roles and enforces durable scop
         updated_at timestamptz default now());`);
     await client.query(readFileSync('supabase/migrations/20261118163000_routing_quality_evidence.sql','utf8'));
     await client.query(readFileSync('supabase/migrations/20261118191500_best_value_quality_feedback.sql','utf8'));
-    await client.query(readFileSync('supabase/migrations/20261201150011_consolidated_routing_observations.sql','utf8'));
+    await client.query(readFileSync('supabase/migrations/20261201173000_consolidated_routing_observations.sql','utf8'));
     await client.query('insert into standalone_owner_bindings(owner_id,actor_id,chat_id) values($1,$2,$3)',[owner,actor,chat]);
     const compiled = createRequire(new URL('../.test-dist/routing-postgres.cjs', import.meta.url));
     const {auditRoutingDelivery} = compiled('./lib/router/routing-delivery-audit');

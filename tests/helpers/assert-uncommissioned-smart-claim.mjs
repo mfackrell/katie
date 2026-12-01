@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 // Shared ordinary-project fixture: genuine owner authorization, the existing
 // direct Director/worker commands, and an untouched read-only research plan.
 // No model/provider transmission, game source or production records are used.
-export async function createUncommissionedResearchFixture(db,{deadlineMinutes,reviewerTools=['analysis','repository_review']}={}){
+export async function createUncommissionedResearchFixture(db,{deadlineMinutes,reviewerTools=['analysis','repository_review'],reviewerTokens=100000}={}){
  const one=async(sql,args=[])=> (await db.query(sql,args)).rows[0];
  await db.query('reset role');
  const actor=randomUUID(),chat=randomUUID(),owner=randomUUID(),project=randomUUID(),repo=randomUUID();
@@ -40,7 +40,7 @@ export async function createUncommissionedResearchFixture(db,{deadlineMinutes,re
  const s=await session(),director=s.node;
  const deadline=new Date(Date.parse(p.deadline)-1000).toISOString();
  const appoint=(name,tokens,tools)=>({action:'appoint',name,kind:'worker',managementLevel:'worker',area:name.toLowerCase(),objective:'Deliver '+name,acceptance:['Verified '+name],tokens,deadline,tools,paths:[]});
- await decide(s,[{action:'plan',purpose:p.objective,direction:'One developer with separate independent review',outcomes:[{criterion:'Existing controls are accessible',verification:'Independent source and visual checks'}],milestones:[{objective:'One integrated improvement'}],organizations:[]},appoint('Developer',300000,['analysis','development','repository_review']),appoint('Reviewer',100000,reviewerTools),{action:'ready'}]);
+ await decide(s,[{action:'plan',purpose:p.objective,direction:'One developer with separate independent review',outcomes:[{criterion:'Existing controls are accessible',verification:'Independent source and visual checks'}],milestones:[{objective:'One integrated improvement'}],organizations:[]},appoint('Developer',300000,['analysis','development','repository_review']),appoint('Reviewer',reviewerTokens,reviewerTools),{action:'ready'}]);
  const rows=await nodes(),coder=rows.find(n=>n.name==='Developer'),reviewer=rows.find(n=>n.name==='Reviewer');
  assert.equal(rows.length,3);assert.ok(rows.every(n=>n.kind!=='manager'));
  assert.equal(await schedule(),null);
