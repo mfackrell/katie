@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
+import {assertExpiredAssessmentRelease} from './assert-expired-assessment-release.mjs';
 
 // Continue the native release fixture through the real retained-review RPC,
 // then exercise the real assignment/request predicates on the new runtime.
@@ -64,6 +65,7 @@ export async function assertFinalAssessmentRelease({db,ids,contract,contractHash
  await db.query("update work_projects set phase='assessment'");assert.equal(await live(),false,'assessment requires real candidate-bound browser proof');
  await db.query('update work_projects set preview=$1',[{...preview,browserAcceptance:browser}]);assert.equal(await live(),true);
  await deny("update work_projects set preview=jsonb_set(preview,'{browserAcceptance,contractHash}','\"wrong\"')");
+ await assertExpiredAssessmentRelease({db,ids,newSha,newDeployment});
  const mission=randomUUID(),plan=randomUUID(),compose=randomUUID(),review=randomUUID();
  await db.query("insert into agent_missions(id,project_id,project_kind,status,deadline,project_evidence) values($1,$2,'assessment','running',(select cutoff from project_package_checkpoint_continuations),$3)",[mission,ids.project,{packageExecutionAuthorizationId:ids.authorization,checkpointRecoveryAuthorizationId:ids.authorization,approvedScopeHash:binding.scopeHash,approvedFinalContract:contract,preview:{...preview,browserAcceptance:browser},finalIntegratedEvidence:{head:proof.candidateSha,taskId:ids.task,verification:evidence}}]);
  for(const [id,role,agent,status] of [[plan,'plan',ids.worker,'completed'],[compose,'compose',ids.worker,'queued'],[review,'review',ids.reviewer,'queued']])await db.query('insert into mission_assignments(id,mission_id,role,agent_id,status,attempts,job_key) values($1,$2,$3,$4,$5,0,$3)',[id,mission,role,agent,status]);
