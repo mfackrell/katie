@@ -194,8 +194,8 @@ export async function assertWorkerResourceAdmission(db,rival){
  await db.query('savepoint worker_commitment_branch');
  const requestSession=await c.session();await db.query('reset role');
  await db.query('update mission_assignments set attempts=1 where id=$1',[requestSession.job]);
- await db.query('set role service_role');
  assert.equal((await one('select project_org_remaining_tokens($1) n',[c.reviewer.id])).n,'42006');
+ await db.query('set role service_role');
  await db.query('savepoint old_commitment_failure');
  await assert.rejects(runCorrection(db,[],requestSession,'request'),/Resource amendment exceeds existing authority or has execution evidence/);
  await db.query('rollback to savepoint old_commitment_failure');

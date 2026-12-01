@@ -213,7 +213,7 @@ begin
  insert into project_worker_contracts(project_id,manager_id,worker_id,decision_assignment,package_id,work_id,target_assignment,role,contract,scope_hash,parent_hash,agent_version,token_limit,deadline,max_assignments)
  values(p.id,n.id,w.id,p_job,p_package,p_work,p_target,p_role,c,p.approved_hash,encode(sha256(convert_to(n.objective,'UTF8')),'hex'),a.version,budget,(c->>'deadline')::timestamptz,(c->>'maxAssignments')::int) returning id into v;
  return v;
-end $function$
+end $function$;
 
 -- The existing authenticated request-recovery path also accepts a retained,
 -- zero-inference resource-amendment failure. Its receipt, authority, routing-only
@@ -518,7 +518,7 @@ begin
   perform project_publish(p.id,p.detail);return to_jsonb(p);
  end if;
  return null;
-end $function$
+end $function$;
 
 COMMIT;
 
