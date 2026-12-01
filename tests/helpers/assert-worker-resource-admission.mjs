@@ -218,6 +218,96 @@ export async function assertWorkerResourceAdmission(db,rival){
  await db.query('rollback');
  console.log('WORKER_REQUEST_ADMISSION_PASS: paid routing receipt, exact deficit, retained attempts and charges, paused authenticated recovery, deterministic correction without management inference');
 
+ // The provider rejects before inference. First prove the scheduler preserves
+ // that checkpoint without commissioning a manager. Then reproduce the older
+ // manager-stranded state and recover it through authenticated owner control.
+ await db.query('begin');await db.query('reset role');
+ await db.query(`create table if not exists provider_health(provider_name text primary key,status text,reason text,updated_at timestamptz,blocked_until timestamptz)`);
+ await db.query("delete from provider_health where provider_name='openai'");
+ await db.query("insert into provider_health(provider_name,status,reason,updated_at,blocked_until) values('openai','blocked','provider billing or quota is unavailable',now()-interval '1 second',now()+interval '15 minutes')");
+ await db.query('set role service_role');
+ const creditCall=randomUUID();
+ assert.equal((await one('select reserve_mission_call($1,$2,$3,$4,$5) ok',[worker.id,executable.job.lease,creditCall,'openai:preparation-retry-fixture',20000])).ok,true);
+ await db.query('select finish_mission_call($1,0)',[creditCall]);
+ const creditDetail='429 You have no credits remaining. Add credits to continue using the API.';
+ const creditResult={detail:creditDetail,diagnostic:{stage:'work',errorType:'MissionModelFailure',acceptedIssue:false},providerFailure:true,attemptedModels:['openai:preparation-retry-fixture']};
+ await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[worker.id,executable.job.lease,creditResult]);
+ const beforeProviderHold=await one('select count(*)::int n from agent_missions where project_id=$1',[project]);
+ await db.query('savepoint direct_provider_hold');await db.query('reset role');
+ await db.query(readFileSync('supabase/migrations/20261201022000_provider_failure_checkpoint.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+ await db.query('set role service_role');
+ const providerHold=await c.schedule();assert.match(providerHold.blocked,/Provider unavailable.*no credits remaining/);
+ assert.deepEqual(await one('select count(*)::int n from agent_missions where project_id=$1',[project]),beforeProviderHold);
+ assert.equal((await one('select active_mission_id from work_projects where id=$1',[project])).active_mission_id,mission.id);
+ await db.query('rollback to savepoint direct_provider_hold');
+ // The old scheduler bought management inference after the same provider
+ // failure. Its failed decision must remain intact across the corrected resume.
+ const stranded=await c.session();await pay({id:stranded.job,lease:stranded.lease});
+ await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[stranded.job,stranded.lease,
+  {detail:'Exception resolution needs an owned open exception and authenticated completed assignment evidence from the reporting subtree',managementCommandRejection:{code:'exception_evidence',action:'resolve',position:1,targets:[],priorAppointments:0}}]);
+ await db.query("select finish_work_project($1,$2,'block',$3)",[project,await c.leaseProject(),{detail:'Project management cannot achieve its objective within bounded retry authority'}]);
+ await db.query('reset role');
+ await db.query(readFileSync('supabase/migrations/20261201022000_provider_failure_checkpoint.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+ await db.query('set role service_role');
+ const creditHistory=await one(`select (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+  (select jsonb_agg(to_jsonb(c) order by c.id) from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls,
+  (select to_jsonb(j) from mission_assignments j where id=$2) manager,
+  (select to_jsonb(c) from project_worker_contracts c where target_assignment=$3) contract,
+  (select attempts from mission_assignments where id=$3) attempts,
+  (select failures from work_projects where id=$1) failures`,[project,stranded.job,worker.id]);
+ await db.query('savepoint active_cooldown');
+ assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,'Active billing cooldown cannot authorize a retry');
+ await assert.rejects(resume(),/Only an authorized, never-executed research checkpoint stranded by bounded commissioning failure can resume/);await db.query('rollback to savepoint active_cooldown');
+ await db.query('reset role');await db.query("update provider_health set blocked_until=now() where provider_name='openai'");await db.query('set role service_role');
+ for(const sql of [
+  "update project_organization_authority set ceiling_microusd=299000000 where project_id=$1",
+  "update work_projects set deadline=now()-interval '1 second' where id=$1",
+  "update mission_calls set actual_tokens=null where id=$2",
+  "update mission_assignments set result=result||'{\"text\":\"Partial paid work\"}'::jsonb where id=$3",
+  "update provider_health set reason='credentials are unavailable' where provider_name='openai'",
+  "update project_worker_contracts set deadline=now()-interval '1 second' where target_assignment=$3",
+ ]){
+  await db.query('savepoint invalid_provider_recovery');await db.query('reset role');
+  await db.query(sql.replaceAll('$3',"'"+worker.id+"'").replaceAll('$2',"'"+creditCall+"'"),sql.includes('$1')?[project]:[]);
+  await db.query('set role service_role');
+  assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false);
+  await db.query('rollback to savepoint invalid_provider_recovery');
+ }
+ await db.query('savepoint foreign_credit_resume');await assert.rejects(resume(randomUUID()),/unavailable|no rows|scope/i);await db.query('rollback to savepoint foreign_credit_resume');
+ const creditResume=(await resume()).rows[0].p;
+ assert.equal(creditResume.active_mission_id,mission.id);assert.equal(creditResume.status,'running');
+ const afterCredit=await one(`select (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+  (select jsonb_agg(to_jsonb(c) order by c.id) from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls,
+  (select to_jsonb(j) from mission_assignments j where id=$2) manager,
+  (select to_jsonb(c) from project_worker_contracts c where target_assignment=$3) contract,
+  (select attempts from mission_assignments where id=$3) attempts,
+  (select failures from work_projects where id=$1) failures`,[project,stranded.job,worker.id]);
+ assert.deepEqual(afterCredit,creditHistory);
+ const providerReceipt=await one("select * from project_events where project_id=$1 and event='mission_provider_availability_recovered'",[project]);
+ assert.equal(providerReceipt.data.retainedManagerMissionId,stranded.missionId);assert.equal(providerReceipt.data.availabilityVerified,false);
+ assert.deepEqual(providerReceipt.data.priorResult,creditResult);
+ await db.query('savepoint immutable_provider_receipt');await db.query('reset role');
+ await assert.rejects(db.query("update project_events set data='{}' where id=$1",[providerReceipt.id]),/append-only/i);
+ await db.query('rollback to savepoint immutable_provider_receipt');
+ const afterCreditMissions=(await one('select count(*)::int n from agent_missions where project_id=$1',[project])).n;
+ assert.equal(await c.schedule(),null,'An authorized requeued provider assignment needs no management inference');
+ assert.equal((await one('select count(*)::int n from agent_missions where project_id=$1',[project])).n,afterCreditMissions);
+ const creditRetry=await claim();assert.equal(creditRetry.job.id,worker.id);assert.equal(creditRetry.job.attempts,3);
+ assert.equal((await one('select mission_call_capacity($1,$2) c',[worker.id,creditRetry.job.lease])).c.remainingTokens,25000,'Confirmed zero-token rejection consumes no worker tokens');
+ await db.query('savepoint uncertain_provider_charge');
+ const uncertainProviderCall=randomUUID();
+ assert.equal((await one('select reserve_mission_call($1,$2,$3,$4,$5) ok',[worker.id,creditRetry.job.lease,uncertainProviderCall,'openai:preparation-retry-fixture',2000])).ok,true);
+ await db.query('select finish_mission_call($1,null)',[uncertainProviderCall]);
+ assert.equal((await one('select mission_call_capacity($1,$2) c',[worker.id,creditRetry.job.lease])).c.remainingTokens,23000,'Uncertain requests retain their reservation');
+ await db.query('rollback to savepoint uncertain_provider_charge');
+ const admittedAfterCredit=randomUUID();assert.equal((await one('select reserve_mission_call($1,$2,$3,$4,$5) ok',[worker.id,creditRetry.job.lease,admittedAfterCredit,'openai:preparation-retry-fixture',22000])).ok,true);
+ await db.query('select finish_mission_call($1,0)',[admittedAfterCredit]);
+ await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[worker.id,creditRetry.job.lease,creditResult]);
+ await db.query("select finish_work_project($1,$2,'block',$3)",[project,await c.leaseProject(),{detail:creditDetail}]);
+ assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,'Persistent provider failure cannot loop');
+ await db.query('rollback');
+ console.log('PROVIDER_CHECKPOINT_PASS: no management inference on outage; authenticated same-worker recovery; no changed budget, contract, attempts, charges or failed manager history; uncertain usage and repeat retry rejected');
+
  await pay(executable.job,12000);
  assert.equal((await one('select mission_call_capacity($1,$2) c',[worker.id,executable.job.lease])).c.remainingTokens,13000);
  await db.query('begin');

@@ -5,6 +5,7 @@ on:
       - 'lib/projects/organization.ts'
       - 'lib/missions/model.ts'
       - 'supabase/migrations/20261201003000_worker_request_admission.sql'
+      - 'supabase/migrations/20261201022000_provider_failure_checkpoint.sql'
       - 'tests/project-worker-admission.test.mjs'
       - 'tests/helpers/assert-worker-resource-admission.mjs'
       - 'tests/worker-resource-admission-postgres.test.mjs'
