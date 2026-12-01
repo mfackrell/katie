@@ -405,3 +405,8 @@ declare n project_organization_nodes;used bigint;remaining bigint:=9223372036854
  end loop;return greatest(0,remaining);
 end $function$
 ;
+
+-- The existing one-shot availability receipt is authorization history.
+create trigger project_provider_availability_recovery_immutable before update or delete on public.project_events
+ for each row when (old.event in ('mission_credit_fallback_recovered','mission_provider_availability_recovered'))
+ execute function public.project_org_change_immutable();
