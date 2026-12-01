@@ -291,7 +291,7 @@ export function workerResourceCorrectionStage(principalId:string,previousMission
   if(!worker||c.manager_id!==principalId||c.package_id||c.work_id||!smart||!job||job.lease||job.lease_until||
    !['plan','work','compose','review','revise'].includes(String(job.role))||
    !(['queued','awaiting_approval'].includes(String(job.status))&&job.result==null||
-     job.status==='failed'&&job.role==='work'&&(requestCorrection||localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail)))return [];
+     job.status==='failed'&&(requestCorrection||job.role==='work'&&localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail)))return [];
   const expired=Number.isFinite(Date.parse(String(smart.deadline)))&&Date.parse(String(smart.deadline))<=now;
   const underfunded=smart.capability==='research'&&Number.isSafeInteger(smart.tokens)&&Number(smart.tokens)<=RESEARCH_TOOL_TOKENS_PER_CALL+DEFAULT_WORK_OUTPUT_TOKENS;
   if(!expired&&!underfunded&&!requestCorrection)return [];
@@ -441,7 +441,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  // Its measured shortfall is arithmetic, not another model decision.
  const requestCorrections:WorkerRequestCorrection[]=[];
  if(!providerControlled&&!recovery){
-  for(const job of evidence.filter(e=>e.status==='failed'&&e.role==='work'&&(e.result as ManagementRow|undefined)?.admissionDenied===true)){
+  for(const job of evidence.filter(e=>e.status==='failed'&&['plan','work','compose','review','revise'].includes(String(e.role))&&(e.result as ManagementRow|undefined)?.admissionDenied===true)){
    const correction=await rpc<WorkerRequestCorrection|null>('project_worker_request_correction',{p_target:String(job.id)});
    if(correction)requestCorrections.push(correction);
   }

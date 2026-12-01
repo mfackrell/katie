@@ -7,6 +7,7 @@ on:
       - 'supabase/migrations/20261201003000_worker_request_admission.sql'
       - 'supabase/migrations/20261201022000_provider_failure_checkpoint.sql'
       - 'supabase/migrations/20261201153000_worker_commitment_accounting.sql'
+      - 'supabase/migrations/20261201174500_lifecycle_request_admission.sql'
       - 'tests/project-worker-admission.test.mjs'
       - 'tests/helpers/assert-worker-resource-admission.mjs'
       - 'tests/worker-resource-admission-postgres.test.mjs'
@@ -48,5 +49,5 @@ jobs:
           fi
       - name: Native package persistence, negative authority and original continuation
         run: node --test tests/coding-commissioning-native.test.mjs
-      - name: Research request admission and deterministic retained correction
-        run: node --test tests/project-worker-admission.test.mjs tests/worker-resource-admission-postgres.test.mjs
+      - name: Lifecycle request admission and deterministic retained correction
+        run: node --test tests/orchestration-routing.test.mjs tests/project-worker-admission.test.mjs tests/worker-resource-admission-postgres.test.mjs

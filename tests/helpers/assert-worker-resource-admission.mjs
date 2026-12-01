@@ -397,11 +397,95 @@ export async function assertWorkerResourceAdmission(db,rival){
   const scheduled=await c.schedule(),managerClaim=await claim();
   assert.equal(managerClaim.mission.id,scheduled.missionId);
   const session={job:managerClaim.job.id,lease:managerClaim.job.lease,missionId:managerClaim.mission.id};
-  const smart={...c.contract,instruction:job.instruction,objective:role==='compose'?'Synthesize the completed research findings':'Independently verify the completed research synthesis'};
+  const smart={...c.contract,instruction:job.instruction,objective:role==='compose'?'Synthesize the completed research findings':'Independently verify the completed research synthesis',...(role==='compose'?{tokens:20000,estimate:{...c.contract.estimate,tokens:16000}}:{})};
   await assert.rejects(runCorrection(db,[{action:'authorize_assignment',assignmentId:job.id,smart},premature],session,'pending'),e=>e.evidence?.code==='worker_resource_stage');
   await runCorrection(db,[{action:'authorize_assignment',assignmentId:job.id,smart}],session,'pending');
   assert.equal(await c.schedule(),null,'An already commissioned dependency-ready worker needs no further management inference');
   const next=await claim();assert.equal(next.job.id,job.id);assert.equal(next.job.attempts,1);
+  // Composition's real production failure: a settled routing receipt followed
+  // by an atomic SMART refusal incorrectly reported as a provider outage.
+  // Keep this branch isolated; the established composition/review flow below
+  // continues from its original claim after all new positive/negative checks.
+  await db.query('begin');await db.query('reset role');
+  for(const migration of ['20261201022000_provider_failure_checkpoint.sql','20261201153000_worker_commitment_accounting.sql'])
+   await db.query(readFileSync('supabase/migrations/'+migration,'utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+  await db.query('set role service_role');
+  const routeCharge=role==='compose'?4717:100;
+  const route=async(active)=>{
+   const id=randomUUID();
+   assert.equal((await one('select reserve_mission_routing_call($1,$2,$3,$4,$5) ok',[job.id,active.lease,id,'openai:preparation-retry-fixture',routeCharge])).ok,true);
+   await db.query('select finish_mission_call($1,$2)',[id,50]);
+   await db.query('select finish_mission_call($1,$2,$3)',[id,50,{provider:'openai',model:'preparation-retry-fixture',operation:'routing',id:'resp_lifecycle_'+id,usage:{input_tokens:40,output_tokens:10,total_tokens:50}}]);
+   return id;
+  };
+  let active=next.job;
+  const routingId=await route(active);
+  if(role==='compose'){
+   const localDetail='Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART cumulative token authority exhausted"}';
+   const localFailure={detail:localDetail,diagnostic:{stage:role,errorType:'MissionModelFailure',acceptedIssue:false},attemptedModels:['openai:preparation-retry-fixture'],providerFailure:true};
+   await db.query('savepoint native_atomic_refusal');
+   await assert.rejects(db.query('select reserve_mission_call($1,$2,$3,$4,$5)',[job.id,active.lease,randomUUID(),'openai:preparation-retry-fixture',20000]),/SMART cumulative token authority exhausted/);
+   await db.query('rollback to savepoint native_atomic_refusal');
+   await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[job.id,active.lease,localFailure]);
+   const held=await c.schedule();assert.match(held.blocked,/Provider unavailable.*SMART cumulative/);
+   await db.query("select finish_work_project($1,$2,'block',$3)",[project,await c.leaseProject(),{detail:held.blocked}]);
+   assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,'Old recovery cannot classify local SMART refusal');
+   const beforeLocal=await one(`select
+    (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+    (select to_jsonb(c) from project_worker_contracts c where target_assignment=$2) contract,
+    (select jsonb_agg(to_jsonb(c) order by id) from mission_calls c where job_id=$2) calls,
+    (select attempts from mission_assignments where id=$2) attempts`,[project,job.id]);
+   await db.query('reset role');
+   await db.query(readFileSync('supabase/migrations/20261201174500_lifecycle_request_admission.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+   await db.query('set role service_role');
+   for(const sql of [
+    "update mission_assignments set result=result||'{\"partialText\":\"paid output\"}'::jsonb where id=$1",
+    "update mission_calls set provider_receipt=jsonb_set(provider_receipt,'{receipt,operation}','\"execution\"'::jsonb) where job_id=$1",
+    "update mission_calls set actual_tokens=null where job_id=$1",
+   ]){
+    await db.query('savepoint invalid_local_recovery');await db.query('reset role');await db.query(sql,[job.id]);await db.query('set role service_role');
+    assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false);
+    await db.query('rollback to savepoint invalid_local_recovery');
+   }
+   await db.query('savepoint foreign_local_resume');await assert.rejects(resume(randomUUID()),/unavailable|no rows|scope/i);await db.query('rollback to savepoint foreign_local_resume');
+   const localResume=(await resume()).rows[0].p;assert.equal(localResume.active_mission_id,mission.id);assert.equal(localResume.status,'running');
+   const afterLocal=await one(`select
+    (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+    (select to_jsonb(c) from project_worker_contracts c where target_assignment=$2) contract,
+    (select jsonb_agg(to_jsonb(c) order by id) from mission_calls c where job_id=$2) calls,
+    (select attempts from mission_assignments where id=$2) attempts`,[project,job.id]);
+   assert.deepEqual(afterLocal,beforeLocal);
+   const receipt=await one("select data from project_events where project_id=$1 and event='mission_provider_availability_recovered' and data->>'jobId'=$2",[project,job.id]);
+   assert.equal(receipt.data.localAdmissionRecovery,true);assert.deepEqual(receipt.data.priorResult,localFailure);
+   assert.equal(await c.schedule(),null);active=(await claim()).job;assert.equal(active.id,job.id);assert.equal(active.attempts,2);
+   await route(active);
+   await db.query('savepoint local_recovery_replay');
+   await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[job.id,active.lease,localFailure]);
+   await db.query("select finish_work_project($1,$2,'block',$3)",[project,await c.leaseProject(),{detail:held.blocked}]);
+   assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,'Local recovery is one-shot');
+   await db.query('rollback to savepoint local_recovery_replay');
+  }else{
+   await db.query('reset role');
+   await db.query(readFileSync('supabase/migrations/20261201174500_lifecycle_request_admission.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+   await db.query('set role service_role');
+  }
+  const remaining=(await one('select mission_call_capacity($1,$2) c',[job.id,active.lease])).c.remainingTokens;
+  const requested=role==='compose'?20000:6000;
+  const measured={detail:requestDetail,diagnostic:{stage:role,errorType:'MissionModelFailure',acceptedIssue:false},admissionDenied:true,
+   admissionReason:`Model request requires ${requested} reserved tokens; ${remaining} remain in the authorized allowance.`,remainingTokens:remaining,requestedTokens:requested,attemptedModels:['openai:preparation-retry-fixture']};
+  await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[job.id,active.lease,measured]);
+  const correction=(await one('select project_worker_request_correction($1) c',[job.id])).c;
+  assert.equal(correction.assignmentId,job.id);assert.equal(correction.resources.tokens,role==='compose'?38868:6200);
+  await db.query('savepoint paid_lifecycle_rejection');await db.query('reset role');
+  await db.query("update mission_calls set provider_receipt=jsonb_set(provider_receipt,'{receipt,operation}','\"execution\"'::jsonb) where id=$1",[routingId]);
+  await db.query('set role service_role');assert.equal((await one('select project_worker_request_correction($1) c',[job.id])).c,null);
+  await db.query('rollback to savepoint paid_lifecycle_rejection');
+  const measuredSession=await c.session();await runCorrection(db,[],measuredSession,'request');
+  assert.equal((await one('select count(*)::int n from mission_calls where job_id=$1',[measuredSession.job])).n,0);
+  await c.schedule();const admitted=await claim();assert.equal(admitted.job.id,job.id);assert.equal(admitted.job.attempts,role==='compose'?3:2);
+  await pay(admitted.job,requested);
+  await db.query('rollback');
+  console.log('LIFECYCLE_REQUEST_ADMISSION_PASS: '+role+' authenticated retained recovery, deterministic measured correction, paid/uncertain/foreign/replay rejection and native executable capacity');
   if(role==='compose'){
    await pay(next.job);
    await db.query("select commit_mission_work($1,$2,$3,'[]','completed',null,null)",[job.id,next.job.lease,{text:'Synthetic composed findings for independent review.'}]);

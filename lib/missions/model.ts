@@ -228,7 +228,7 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
    // response and diagnose capacity instead of buying the same failure six times.
    if(truncated&&!emptyTruncation)throw new MissionModelFailure(error.message,{...error.partial,attemptedModels});
    const incompleteReview=shouldFallbackIncompleteReview(claim.job.role,error);
-   if(/allowance exhausted|no longer authorized|permission denied|Invalid tool|Unpermitted|tool arguments instead|execution time window/i.test(detail)||
+   if(detail.startsWith('Mission state operation failed: ')||/allowance exhausted|no longer authorized|permission denied|Invalid tool|Unpermitted|tool arguments instead|execution time window/i.test(detail)||
       (error instanceof MissionModelFailure&&!truncated&&!incompleteReview&&
        !['server_error','rate_limit_exceeded','insufficient_quota'].includes(String(error.partial.providerErrorCode))))throw error;
    if(!emptyTruncation&&(await orchestrationFailure(choice,error)==='provider'||isCreditExhaustion(error)))failedProviders.add(choice.provider.name);
@@ -285,9 +285,18 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   if(inferenceTimeout<1000)throw Error('Mission execution time window exhausted before dispatch; saved work remains intact');
   if(!providerControlled){
    await assertSpecificationStageCapacity(claim,reserve);
-   const admitted=fullBenchmark
-    ?await fullBenchmarkAccounting(claim,ordinary).reserve(choice.provider.name+':'+selectedModel,reserve,false,callId)
-    :await rpc<boolean>('reserve_mission_call',{p_id:claim.job.id,p_lease:claim.job.lease,p_call:callId,p_model:choice.provider.name+':'+selectedModel,p_tokens:reserve});
+   let admitted:boolean|string;
+   try{
+    admitted=fullBenchmark
+     ?await fullBenchmarkAccounting(claim,ordinary).reserve(choice.provider.name+':'+selectedModel,reserve,false,callId)
+     :await rpc<boolean>('reserve_mission_call',{p_id:claim.job.id,p_lease:claim.job.lease,p_call:callId,p_model:choice.provider.name+':'+selectedModel,p_tokens:reserve});
+   }catch(error){
+    // SMART admission raises before inserting a call. Preserve the exact
+    // measured deficit for every lifecycle role; this is not a provider outage.
+    if(!fullBenchmark&&error instanceof Error&&error.message==='Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART cumulative token authority exhausted"}')
+     await explainAdmissionDenial(claim,reserve);
+    throw error;
+   }
    if(!admitted)await explainAdmissionDenial(claim,reserve);
   }
   const started=Date.now();
