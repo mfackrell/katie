@@ -7,7 +7,7 @@ import {modules} from './load-project-modules.mjs';
 export async function assertWorkerResourceAdmission(db,rival){
  await db.query('reset role');
  await db.query('alter table agent_missions alter column created_at set default now()');
- const c=await createUncommissionedResearchFixture(db,{reviewerTools:['analysis','repository_review','research']}),{one,project,mission,plan,actor,chat}=c;
+ const c=await createUncommissionedResearchFixture(db,{reviewerTools:['analysis','repository_review','research'],reviewerTokens:46000}),{one,project,mission,plan,actor,chat}=c;
  await db.query('reset role');
  await db.query("update work_projects set status='paused' where id<>$1 and status='running'",[project]);
  await db.query("update agent_missions set status='stopped' where project_id is distinct from $1 and status='running'",[project]);
@@ -188,6 +188,68 @@ export async function assertWorkerResourceAdmission(db,rival){
   assert.equal((await one('select project_worker_request_correction($1) c',[worker.id])).c,null);
   await db.query('rollback to savepoint invalid_routing_receipt');
  }
+ {
+ // Mission 15: cumulative contract ceilings were compared with an already
+ // reduced worker balance. Reproduce that exact failure before applying DDL.
+ await db.query('savepoint worker_commitment_branch');
+ const requestSession=await c.session();await db.query('reset role');
+ await db.query('update mission_assignments set attempts=1 where id=$1',[requestSession.job]);
+ assert.equal((await one('select project_org_remaining_tokens($1) n',[c.reviewer.id])).n,'42006');
+ await db.query('set role service_role');
+ await db.query('savepoint old_commitment_failure');
+ await assert.rejects(runCorrection(db,[],requestSession,'request'),/Resource amendment exceeds existing authority or has execution evidence/);
+ await db.query('rollback to savepoint old_commitment_failure');
+ const allocationDetail='Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Resource amendment exceeds existing authority or has execution evidence"}';
+ await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[requestSession.job,requestSession.lease,
+  {detail:allocationDetail,diagnostic:{stage:'work',errorType:'Error',acceptedIssue:false}}]);
+ await db.query("select finish_work_project($1,$2,'block',$3)",[project,await c.leaseProject(),{detail:'Project management cannot achieve its objective within bounded retry authority'}]);
+ const allocationHistory=await one(`select
+  (select to_jsonb(j) from mission_assignments j where id=$2) failed_manager,
+  (select to_jsonb(j) from mission_assignments j where id=$3) worker,
+  (select to_jsonb(n) from project_organization_nodes n where id=$4) worker_node,
+  (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+  (select jsonb_agg(to_jsonb(call) order by call.id) from mission_calls call join mission_assignments j on j.id=call.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls`,[project,requestSession.job,worker.id,c.reviewer.id]);
+ await db.query('reset role');
+ await db.query(readFileSync('supabase/migrations/20261201022000_provider_failure_checkpoint.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+ await db.query(readFileSync('supabase/migrations/20261201153000_worker_commitment_accounting.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+ await db.query('set role service_role');
+ await db.query('savepoint allocation_wrong_owner');
+ await assert.rejects(resume(randomUUID()),/unavailable|no rows|scope/i);await db.query('rollback to savepoint allocation_wrong_owner');
+ await db.query('savepoint allocation_changed_evidence');await db.query('reset role');
+ await db.query("update mission_assignments set result=result||'{\"output\":\"already executed\"}'::jsonb where id=$1",[worker.id]);
+ await db.query('set role service_role');await assert.rejects(resume(),/not eligible/);
+ await db.query('rollback to savepoint allocation_changed_evidence');
+ const allocationResume=(await resume()).rows[0].p;assert.equal(allocationResume.active_mission_id,mission.id);assert.equal(allocationResume.cycles,0);
+ assert.deepEqual((await one('select to_jsonb(j) j from mission_assignments j where id=$1',[worker.id])).j,allocationHistory.worker);
+ const allocationSession=await c.session();
+ // New contracts use the same remaining-commitment accounting. The cumulative
+ // worker ceiling still rejects even a one-token over-allocation.
+ await db.query('savepoint new_commitment');await db.query('reset role');
+ await db.query('set role service_role');
+ const pendingReview=await one("select * from mission_assignments where mission_id=$1 and role='review'",[mission.id]);
+ const reviewContract={...c.contract,instruction:pendingReview.instruction,tokens:21000,estimate:{...c.contract.estimate,tokens:500}};
+ const commissionReview=smart=>c.decide(allocationSession,[{action:'authorize_assignment',assignmentId:pendingReview.id,smart}]);
+ await db.query('savepoint excess_commitment');
+ await assert.rejects(commissionReview({...reviewContract,tokens:21001}),/resources or execution window/);
+ await db.query('rollback to savepoint excess_commitment');
+ await commissionReview(reviewContract);
+ assert.equal((await one('select project_worker_unspent_commitments($1) n',[c.reviewer.id])).n,'42006');
+ await db.query('rollback to savepoint new_commitment');
+ await runCorrection(db,[],allocationSession,'request');
+ assert.equal((await one('select count(*)::int n from mission_calls where job_id=any($1)',[[requestSession.job,allocationSession.job]])).n,0);
+ assert.equal((await one('select token_limit from project_worker_contracts where id=$1',[oldContract.id])).token_limit,'45276');
+ assert.equal((await one('select project_worker_unspent_commitments($1) n',[c.reviewer.id])).n,'41282');
+ const allocationAfter=await one(`select
+  (select to_jsonb(j) from mission_assignments j where id=$2) failed_manager,
+  (select to_jsonb(n) from project_organization_nodes n where id=$3) worker_node,
+  (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+  (select jsonb_agg(to_jsonb(call) order by call.id) from mission_calls call join mission_assignments j on j.id=call.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls`,[project,requestSession.job,c.reviewer.id]);
+ for(const key of ['failed_manager','worker_node','authority','calls'])assert.deepEqual(allocationAfter[key],allocationHistory[key]);
+ await c.schedule();const allocationClaim=await claim();assert.equal(allocationClaim.job.id,worker.id);assert.equal(allocationClaim.job.attempts,3);
+ assert.equal((await one('select mission_call_capacity($1,$2) c',[worker.id,allocationClaim.job.lease])).c.remainingTokens,41282);
+ await db.query('rollback to savepoint worker_commitment_branch');
+ console.log('WORKER_COMMITMENT_ACCOUNTING_PASS: reproduced double-counted usage; authenticated retained resume; deterministic amendment and new commissioning within cumulative ceilings; unchanged charges, worker, authority and failed manager');
+ }
  const sizingScheduled=await c.schedule(),sizingClaim=await claim();assert.equal(sizingClaim.mission.id,sizingScheduled.missionId);
  const failedSizing={job:sizingClaim.job.id,lease:sizingClaim.job.lease,missionId:sizingClaim.mission.id};await pay({id:failedSizing.job,lease:failedSizing.lease});
  const sizingDetail='Correct SMART fields against the contract schema: smart.estimate.tokens.researchExecutionFloor';
@@ -203,6 +265,9 @@ export async function assertWorkerResourceAdmission(db,rival){
  const requestResume=(await resume()).rows[0].p;assert.equal(requestResume.active_mission_id,mission.id);
  assert.deepEqual((await one('select to_jsonb(j) job from mission_assignments j where id=$1',[worker.id])).job,requestHistory.job);
  const requestSession=await c.session();
+ await db.query('reset role');
+ await db.query(readFileSync('supabase/migrations/20261201153000_worker_commitment_accounting.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+ await db.query('set role service_role');
  await runCorrection(db,[],requestSession,'request');
  assert.equal((await one('select count(*)::int n from mission_calls where job_id=$1',[requestSession.job])).n,0);
  const fixedContract=await one('select * from project_worker_contracts where id=$1',[oldContract.id]);
