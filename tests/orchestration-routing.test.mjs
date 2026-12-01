@@ -90,6 +90,40 @@ test('budget denial prevents every native provider from dispatching or falling b
  assert.deepEqual(h.ledger.map(x=>x.name),['reserve_mission_call','mission_call_capacity']);
 });
 
+test('atomic SMART refusal retains measured composition and review deficits without provider failure',async()=>{
+ const detail='Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART cumulative token authority exhausted"}';
+ for(const role of ['compose','review']){
+  let reservations=0,sends=0,healthFailures=0;
+  const load=modules({
+   '@/lib/orchestration/routing':{orchestrationChoices:async()=>[choice('anthropic','first'),choice('google','second')],orchestrationFailure:async()=>{healthFailures++;}},
+   '@/lib/orchestration/bounded-provider':{boundedProvider:()=>({post:async()=>({input_tokens:16000}),responses:{create:async()=>{sends++;assert.fail('Atomic refusal must prevent dispatch');}}})},
+   '@/lib/missions/store':{rpc:async(name)=>{
+    if(name==='reserve_mission_call'){reservations++;throw Error(detail);}
+    if(name==='mission_call_capacity')return {authorized:true,remainingTokens:15283,callsRemaining:8,routingCallsRemaining:8};
+    assert.fail('Unexpected RPC '+name);
+   }},
+  },{Error});
+  await assert.rejects(load('@/lib/missions/model').missionModel(claim(role),'Use retained findings','Complete saved evidence'),e=>{
+   assert.equal(e.partial.admissionDenied,true);assert.equal(e.partial.providerFailure,undefined);
+   assert.equal(e.partial.remainingTokens,15283);assert.equal(e.partial.requestedTokens,16256+(role==='compose'?6000:5000));
+   assert.match(e.partial.admissionReason,/reserved tokens; 15283 remain/);return true;
+  });
+  assert.equal(reservations,2);assert.equal(sends,0);assert.equal(healthFailures,0);
+ }
+});
+
+test('other native authorization errors stop immediately without degrading provider health',async()=>{
+ const detail='Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART authority changed or expired"}';
+ let reservations=0;
+ const load=modules({
+  '@/lib/orchestration/routing':{orchestrationChoices:async()=>[choice('anthropic','first'),choice('google','second')],orchestrationFailure:async()=>assert.fail('Native authority is not provider health')},
+  '@/lib/orchestration/bounded-provider':{boundedProvider:()=>({post:async()=>({input_tokens:100}),responses:{create:async()=>assert.fail('No dispatch authorized')}})},
+  '@/lib/missions/store':{rpc:async name=>{assert.equal(name,'reserve_mission_call');reservations++;throw Error(detail);}},
+ },{Error});
+ await assert.rejects(load('@/lib/missions/model').missionModel(claim('compose'),'Compose','Evidence'),e=>e.message===detail);
+ assert.equal(reservations,1);
+});
+
 test('Anthropic calculator executes deterministic typed tools and returns native tool results',async()=>{
  const h=harness([choice('anthropic','math-model')],[anthropic('',{stop_reason:'tool_use',content:[{type:'tool_use',id:'calc-1',name:'calculate',input:{operation:'multiply',values:[12,175]}}]}),anthropic('Cost is 2100.')]);
  const result=await h.run(claim(),'Analyze','Costs','calculate');
