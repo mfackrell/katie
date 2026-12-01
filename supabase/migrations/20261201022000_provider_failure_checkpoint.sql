@@ -1,3 +1,4 @@
+BEGIN;
 -- Keep confirmed provider outages on their retained worker checkpoint.
 -- Reuse the existing provider-health cooldown and one-shot recovery receipt.
 CREATE OR REPLACE FUNCTION public.recover_mission_credit_failure(p_id uuid)
@@ -410,3 +411,5 @@ end $function$
 create trigger project_provider_availability_recovery_immutable before update or delete on public.project_events
  for each row when (old.event in ('mission_credit_fallback_recovered','mission_provider_availability_recovered'))
  execute function public.project_org_change_immutable();
+
+COMMIT;

@@ -234,7 +234,7 @@ export async function assertWorkerResourceAdmission(db,rival){
  await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[worker.id,executable.job.lease,creditResult]);
  const beforeProviderHold=await one('select count(*)::int n from agent_missions where project_id=$1',[project]);
  await db.query('savepoint direct_provider_hold');await db.query('reset role');
- await db.query(readFileSync('supabase/migrations/20261201022000_provider_failure_checkpoint.sql','utf8'));
+ await db.query(readFileSync('supabase/migrations/20261201022000_provider_failure_checkpoint.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
  await db.query('set role service_role');
  const providerHold=await c.schedule();assert.match(providerHold.blocked,/Provider unavailable.*no credits remaining/);
  assert.deepEqual(await one('select count(*)::int n from agent_missions where project_id=$1',[project]),beforeProviderHold);
@@ -247,7 +247,7 @@ export async function assertWorkerResourceAdmission(db,rival){
   {detail:'Exception resolution needs an owned open exception and authenticated completed assignment evidence from the reporting subtree',managementCommandRejection:{code:'exception_evidence',action:'resolve',position:1,targets:[],priorAppointments:0}}]);
  await db.query("select finish_work_project($1,$2,'block',$3)",[project,await c.leaseProject(),{detail:'Project management cannot achieve its objective within bounded retry authority'}]);
  await db.query('reset role');
- await db.query(readFileSync('supabase/migrations/20261201022000_provider_failure_checkpoint.sql','utf8'));
+ await db.query(readFileSync('supabase/migrations/20261201022000_provider_failure_checkpoint.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
  await db.query('set role service_role');
  const creditHistory=await one(`select (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
   (select jsonb_agg(to_jsonb(c) order by c.id) from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls,
