@@ -228,7 +228,7 @@ export async function assertWorkerResourceAdmission(db,rival){
  await db.query('set role service_role');
  const pendingReview=await one("select * from mission_assignments where mission_id=$1 and role='review'",[mission.id]);
  const reviewContract={...c.contract,instruction:pendingReview.instruction,tokens:21000,estimate:{...c.contract.estimate,tokens:500}};
- const commissionReview=smart=>db.query('select project_smart_contract($1,$2,$3,\'review\',$4,null,null,$5)',[allocationSession.job,allocationSession.lease,c.reviewer.id,smart,pendingReview.id]);
+ const commissionReview=smart=>c.decide(allocationSession,[{action:'authorize_assignment',assignmentId:pendingReview.id,smart}]);
  await db.query('savepoint excess_commitment');
  await assert.rejects(commissionReview({...reviewContract,tokens:21001}),/resources or execution window/);
  await db.query('rollback to savepoint excess_commitment');
