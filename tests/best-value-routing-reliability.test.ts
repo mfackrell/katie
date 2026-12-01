@@ -1,6 +1,8 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import * as economics from "@/lib/router/control-plane-economics";
+import * as observedEvidence from "@/lib/router/observed-evidence";
+import * as turnFeedback from "@/lib/router/current-turn-feedback";
 import { chooseProvider } from "@/lib/router/master-router";
 import { scoreModelsForIntent } from "@/lib/router/model-intent";
 import { runWithStandaloneAccounting } from "@/lib/standalone-accounting/context";
@@ -23,6 +25,8 @@ const classification = {
   primary_objective: "Continue a deeply personal conversation about the user's relationship with Lindsey.",
   objective_evidence: [incidentMessage],
   context_influence: "The earlier relationship discussion supplies context, not evidence of prior model success.",
+  response_constraints: "Keep the reply conversational and preserve the established relationship context.",
+  required_capabilities: ["text"],
   selection_justification: "The user supplied a personal relationship disclosure requiring conversational sensitivity.",
 };
 const qualification = {
@@ -34,6 +38,7 @@ const qualification = {
   cost_after_qualification: "Compare costs only among models reasonably meeting the personal-conversation quality threshold.",
 };
 const validBestValue = {
+  understanding: classification,
   selected: { provider: "anthropic", model: "claude-sonnet-4-6" },
   selection_justification: "The task requires sensitive conversational continuity. Sonnet is a plausible fit; matched model outcomes are unverified.",
   alternatives: [{ provider: "openai", model: "gpt-5.3-codex",
@@ -72,10 +77,11 @@ async function routeIncident(routing_mode: "best_value" | "best_answer", mode: J
       };
       const isOpenAiJudge = name === "openai";
       assert.equal(params.user.includes("BEST VALUE ONLY — QUALITY QUALIFICATION BEFORE COST:"),
-        routing_mode === "best_value", "Best Answer's existing prompt is unchanged");
+        routing_mode === "best_value", "Best Answer does not receive Best Value qualification rules");
       if (isOpenAiJudge) {
         if (mode === "best-answer-valid") return {
           provider: name, model: params.modelId!, text: JSON.stringify({
+            understanding: classification,
             selected: { provider: "openai", model: "gpt-5.4" },
             selection_justification: "Best Answer chooses a general-purpose text model for this conversation.",
             alternatives: [{ provider: "anthropic", model: "claude-sonnet-4-6",
@@ -95,6 +101,9 @@ async function routeIncident(routing_mode: "best_value" | "best_answer", mode: J
   );
   const ranking = mock.method(economics, "rankControlPlaneByActualCost",
     async (candidates: unknown[]) => candidates);
+  const evidence = mock.method(observedEvidence, "resolveRoutingEvidence", async () =>
+    ({ overhead: { status: "unknown" }, candidates: {} }));
+  const feedback = mock.method(turnFeedback, "deriveCurrentTurnFeedbackProvenance", async () => null);
   try {
     const result = await runWithStandaloneAccounting({
       userId: "bv-reliability-owner", actorId: "bv-reliability-actor", chatId: "bv-reliability-chat",
@@ -107,6 +116,8 @@ async function routeIncident(routing_mode: "best_value" | "best_answer", mode: J
       }));
     return { result, transmissions, actualScoring };
   } finally {
+    feedback.mock.restore();
+    evidence.mock.restore();
     ranking.mock.restore();
   }
 }
@@ -121,7 +132,9 @@ function assertOneShotJudges(calls: Awaited<ReturnType<typeof routeIncident>>["t
   assert.equal(judges.length, 4, "all four independent judges are invoked exactly once");
   assert.equal(new Set(judges.map(call => call.prompt)).size, 1,
     "all four judges receive the exact same routing context, inventory, and instructions");
-  assert.equal(calls.filter(call => call.stage === "classification").length, 1);
+  assert.equal(calls.filter(call => call.stage === "classification").length, 0,
+    "understanding and selection must share the existing one-shot judge calls");
+  assert.equal(calls.length, 4);
 }
 
 test("Nov 20: one source-honest Sonnet recommendation survives the other three unavailable judges", async () => {

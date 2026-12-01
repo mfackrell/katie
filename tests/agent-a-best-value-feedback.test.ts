@@ -138,16 +138,24 @@ test('Best Value consumes current negative feedback only for the producing model
   }finally{m.mock.restore();}
 });
 
-function registeredModels():Map<LlmProvider['name'],RegistryRoutingModel[]>{
-  return new Map([['openai',['gpt-5-mini','gpt-5.4'].map(id=>({
+function registeredModels(includeIndependentJudges=false):Map<LlmProvider['name'],RegistryRoutingModel[]>{
+  const snapshot=new Map<LlmProvider['name'],RegistryRoutingModel[]>([['openai',['gpt-5-mini','gpt-5.4'].map(id=>({
     provider_name:'openai',model_id:id,routing_eligibility:'verified',
     capability_status:'verified',pricing_status:'verified',supports_text:true,
     supports_vision:false,supports_video:false,supports_image_generation:false,supports_web_search:false,
     reasoning_tier:'high',speed_tier:'medium',cost_tier:'medium',confidence_score:1,confidence_tier:'high',
   } as RegistryRoutingModel))]]);
+  if(includeIndependentJudges){
+    for(const [provider,model] of [
+      ['anthropic','claude-sonnet-4-6'],['google','gemini-2.5-flash'],['grok','grok-4.3'],
+    ] as const){
+      snapshot.set(provider,[{...snapshot.get('openai')![0],provider_name:provider,model_id:model}]);
+    }
+  }
+  return snapshot;
 }
 
-test('Best Value rejects other-model feedback and bounds repeated invalid selections',async()=>{
+test('Best Value rejects other-model feedback across four one-shot consolidated judgments',async()=>{
   const rank=mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
   const quote=mock.method(evidence,'resolveRoutingEvidence',async(candidates:Parameters<typeof evidence.resolveRoutingEvidence>[0])=>
     ({overhead:{status:'unknown'},candidates:Object.fromEntries(candidates.map(x=>
@@ -165,17 +173,20 @@ test('Best Value rejects other-model feedback and bounds repeated invalid select
     }) as Awaited<ReturnType<typeof evidence.resolveRoutingEvidence>>);
   let reranks=0;
   let returnedDecisionJson=0;
-  const provider:LlmProvider={name:'openai',listModels:async()=>['gpt-5-mini','gpt-5.4'],
+  let classifierCalls=0;
+  const snapshot=registeredModels(true);
+  const providers:LlmProvider[]=[...snapshot.entries()].map(([name,records])=>({name,listModels:async()=>records.map(row=>row.model_id),
     generate:async p=>{
-      if(p.user.includes('CURRENT_USER_MESSAGE:'))return {
+      if(p.user.includes('CURRENT_USER_MESSAGE:')){classifierCalls++;return {
         text:JSON.stringify({intent:'social-emotional',complexity:'high',
           response_purpose:'conversation',provider_refusal_risk:'low',
           quality_requirements:'Distinctive voice, initiative, continuity.',
           primary_objective:'Continue conversation',objective_evidence:['Continue conversation'],
           context_influence:'Relevant prior context',selection_justification:'Quality objective recognized'}),
-        provider:'openai',model:p.modelId!};
+        provider:name,model:p.modelId!};}
       reranks++;
       assert.match(p.user,/"routing_mode":"best_value"/,'prompt contains the actual mode JSON');
+      assert.doesNotMatch(p.user,/\nCORRECTION:/,'each independent judge gets one attempt');
       const brief=p.user.split('\nCORRECTION:')[0];
       const payload=JSON.parse(brief.slice(brief.lastIndexOf('\n\n')+2)) as {
         candidate_matrix: import('@/lib/router/capability-matrix').RoutingCapabilityMatrix;
@@ -187,9 +198,11 @@ test('Best Value rejects other-model feedback and bounds repeated invalid select
         facts:matrix.facts[Number(row[2])],
         observed:typeof row[5]==='number'?matrix.observed?.[row[5]]:undefined,
       }));
-      assert.deepEqual(candidates.map(candidate=>candidate.key).sort(),['openai:gpt-5-mini','openai:gpt-5.4']);
+      assert.deepEqual(candidates.map(candidate=>candidate.key).sort(),[
+        'anthropic:claude-sonnet-4-6','google:gemini-2.5-flash','grok:grok-4.3','openai:gpt-5-mini','openai:gpt-5.4',
+      ]);
       assert.ok(candidates.every(candidate=>candidate.facts[0]==='10000'&&candidate.facts[1]===1),
-        'both real candidates retain their verified text-only capability facts');
+        'all fixture candidates retain their verified text-only capability facts');
       assert.equal(candidates.find(candidate=>candidate.key==='openai:gpt-5-mini')?.observed?.feedback,undefined,
         'the selected model has no attributed feedback');
       const feedback=candidates.find(candidate=>candidate.key==='openai:gpt-5.4')?.observed?.feedback as {
@@ -204,6 +217,11 @@ test('Best Value rejects other-model feedback and bounds repeated invalid select
       assert.equal(feedback.events[0].task_excerpt,'Prior unrelated task');
       returnedDecisionJson++;
       return {text:JSON.stringify({
+        understanding:{intent:'social-emotional',complexity:'high',response_purpose:'conversation',
+          provider_refusal_risk:'low',quality_requirements:'Distinctive voice, initiative, continuity.',
+          primary_objective:'Continue conversation',objective_evidence:['Continue conversation'],
+          context_influence:'Relevant prior context',response_constraints:'Preserve continuity and take initiative.',
+          required_capabilities:['text']},
         selected:{provider:'openai',model:'gpt-5-mini'},
         selection_justification:'Claims another model\'s satisfaction as direct evidence',
         quality_qualification:{required_quality:'Maintain continuity',
@@ -213,14 +231,15 @@ test('Best Value rejects other-model feedback and bounds repeated invalid select
           cost_after_qualification:'Low cost'},
         alternatives:[{provider:'openai',model:'gpt-5.4',
           why_not_selected:'Higher price and uncertain quality difference'}]
-      }),provider:'openai',model:p.modelId!};
-    }};
+      }),provider:name,model:p.modelId!};
+    }}));
   try{
     const result=await runWithStandaloneAccounting(owner,()=>chooseProvider(
-      'Continue conversation','Previous conversation was creative',[provider],
-      {modelRegistrySnapshot:registeredModels(),routing_mode:'best_value'}));
-    assert.equal(reranks,3,'one initial, one correction, and one alternate; no unlimited cycling');
-    assert.equal(returnedDecisionJson,3,'actual decision JSON must be returned; mock exceptions are not validation evidence');
+      'Continue conversation','Previous conversation was creative',providers,
+      {modelRegistrySnapshot:snapshot,routing_mode:'best_value'}));
+    assert.equal(classifierCalls,0,'the four judges also own understanding');
+    assert.equal(reranks,4,'exactly one transmission per independent judge; no correction replay');
+    assert.equal(returnedDecisionJson,4,'actual decision JSON must be returned; mock exceptions are not validation evidence');
     assert.equal(result.explainer?.selected_source,'deterministic-fallback');
   }finally{rank.mock.restore();quote.mock.restore();}
 });

@@ -18,18 +18,21 @@ export type ObservedModelFeedback = {
   dimension: string; outcome: 'positive' | 'negative' | 'ambiguous';
   confidence: string; source_id: string; task_excerpt?: string | null;
 };
-type Quality = {status: string; observations: Array<{source: string; provenance: string[]; sample_count: number;
-  latest_observation: string; passes: number; failures: number; uncertainty: string}>;
+type FeedbackEvent = {source: string; source_id: string; request_id?: string; observed_at: string;
+  dimension: string; outcome: string; confidence: string; task_excerpt: string | null; source_intent?: string};
+export type RoutingQualityEvidence = {status: string; observations: Array<{source: string; provenance: string[]; sample_count: number;
+  latest_observation: string; passes: number; failures: number; uncertainty: string;
+  source_intent?: string; comparability?: 'unassessed'}>;
   feedback?: {
     positive: number; negative: number; ambiguous: number;
-    evidence: Array<{source: string; source_id: string; observed_at: string; dimension: string;
-      outcome: string; confidence: string; task_excerpt: string | null; source_intent?: string}>;
-    potentially_comparable?: Array<{source: string; source_id: string; observed_at: string; dimension: string;
-      outcome: string; confidence: string; task_excerpt: string | null; source_intent: string}>;
+    evidence: FeedbackEvent[];
+    potentially_comparable?: Array<FeedbackEvent & {source_intent: string}>;
     uncertainty: string;
   };
 };
+type Quality = RoutingQualityEvidence;
 export type RoutingEvidence = {overhead: unknown; candidates: Record<string, {quality: Quality; economics: unknown}>};
+export type RoutingEvidenceOptions = {mode: 'consolidated'};
 
 /** Only categorical server audits for this task, actor and conversation are admitted.
  * Selection frequency, registry tiers and provider reputation are never quality scores. */
@@ -102,6 +105,42 @@ export function modelAttributedFeedback(
   };
 }
 
+/** Before the joint decision there is no trusted current-task intent. Preserve
+ * each source task without converting a delivery audit or reaction into a
+ * current-task quality score. The existing judges must assess comparability. */
+export function unclassifiedModelEvidence(
+  rows: ObservedRoutingRow[], feedbackRows: ObservedModelFeedback[],
+  provider: string, model: string, now = Date.now(),
+): Quality {
+  const observations = [...new Set(rows.filter(row => row.provider === provider && row.model === model)
+    .map(row => row.intent))].flatMap(intent => qualityFromObservations(rows, provider, model, intent, now)
+    .observations.map(observation => ({...observation, source_intent: intent, comparability: 'unassessed' as const,
+      uncertainty: 'Source task comparability is unassessed. ' + observation.uncertainty})));
+  const matchesModel = (observed: string) => observed === model ||
+    (observed.startsWith(model + '-') && /^\d{4}-\d{2}-\d{2}$/.test(observed.slice(model.length+1)));
+  const possible = feedbackRows.filter(row => row.provider === provider && matchesModel(row.model) &&
+    ['positive','negative','ambiguous'].includes(row.outcome) &&
+    Number.isFinite(Date.parse(row.observed_at)) &&
+    Date.parse(row.observed_at) <= now && Date.parse(row.observed_at) >= now - 30 * 86400000)
+    .sort((a,b) => Date.parse(b.observed_at) - Date.parse(a.observed_at)).slice(0,12)
+    .map(row => ({source:row.source, source_id:row.source_id, request_id:row.request_id,
+      observed_at:row.observed_at, dimension:row.dimension, outcome:row.outcome,
+      confidence:row.confidence, task_excerpt:row.task_excerpt?.slice(0,160) ?? null,
+      source_intent:row.intent}));
+  return {
+    status: observations.length || possible.length
+      ? 'limited source-task evidence; current-task comparability and answer correctness unknown' : 'unknown',
+    observations,
+    ...(possible.length ? {feedback: {
+      positive:0, negative:0, ambiguous:0, evidence:[], potentially_comparable:possible,
+      uncertainty:'All events are unscored source-task observations. No current intent has been assumed. ' +
+        'Use only the selected model\'s explicit source IDs after explaining objective and quality-requirement comparability. ' +
+        'Missing task context is not proof of comparability. Reactions can be ambiguous; internal reviews are selection-biased. ' +
+        'No event establishes global model superiority or a numeric capability rating.',
+    }} : {}),
+  };
+}
+
 export function expectedCost(provider: LlmProvider['name'], model: string,
   quote: NonNullable<Awaited<ReturnType<typeof quoteSerializedRoutingRequest>>>, rows: ObservedRoutingRow[], overhead: string | null) {
   const price = getModelPrice(provider, model);
@@ -141,36 +180,35 @@ export function expectedCost(provider: LlmProvider['name'], model: string,
 }
 
 export async function resolveRoutingEvidence(candidates: CandidateMetadata[], providers: LlmProvider[],
-  params: Omit<ChatGenerateParams, 'modelId'> | undefined, intent: string,
+  params: Omit<ChatGenerateParams, 'modelId'> | undefined, intent: string | undefined,
   bestValueQuality = false,
-  currentTurnFeedback?: CurrentTurnFeedbackProvenanceV1 | null): Promise<RoutingEvidence> {
+  currentTurnFeedback?: CurrentTurnFeedbackProvenanceV1 | null,
+  options?: RoutingEvidenceOptions): Promise<RoutingEvidence> {
   const scope = getAccountingScope();
+  const consolidated = options?.mode === 'consolidated';
   const result: RoutingEvidence = {overhead: {status: 'unknown'}, candidates: {}};
-  if (scope?.kind !== 'standalone') return result;
+  if (scope?.kind !== 'standalone' || !consolidated && !intent) return result;
   let rows: ObservedRoutingRow[] = [], overhead: string | null = null;
   let feedbackRows: ObservedModelFeedback[] = [];
-  try {
-    const {data,error} = await getSupabaseAdminClient().rpc<{observations: ObservedRoutingRow[]; overhead_micro_usd: string | null; quality_feedback?: ObservedModelFeedback[]}>(
+  // These independent, bounded reads share the existing verified owner/actor/
+  // chat scope. Neither depends on AI classification or provider preparation.
+  const [observed, broaderFeedback] = await Promise.allSettled([
+    (async () => getSupabaseAdminClient().rpc<{observations: ObservedRoutingRow[]; overhead_micro_usd: string | null; quality_feedback?: ObservedModelFeedback[]}>(
       'standalone_routing_observations', {p_owner: scope.context.userId, p_actor: scope.context.actorId,
-        p_chat: scope.context.chatId, p_request: scope.context.requestId, p_intent: intent});
-    if (!error && data) { rows = data.observations ?? []; overhead = data.overhead_micro_usd; feedbackRows = data.quality_feedback ?? []; }
-  } catch { /* Missing/unavailable evidence must never invent quality or block chat. */ }
-  // Best Value alone receives broader, explicitly attributed conversational
-  // feedback. This private read-only RPC does not modify the legacy evidence
-  // payload or inputs used by Best Answer.
-  if (bestValueQuality) {
-    try {
-      const {data,error} = await getSupabaseAdminClient().rpc<ObservedModelFeedback[]>(
+        p_chat: scope.context.chatId, p_request: scope.context.requestId, p_intent: consolidated ? null : intent}))(),
+    (async () => bestValueQuality ? getSupabaseAdminClient().rpc<ObservedModelFeedback[]>(
         'standalone_best_value_quality_feedback', {p_owner:scope.context.userId,
-          p_actor:scope.context.actorId,p_chat:scope.context.chatId,p_request:scope.context.requestId});
-      if (!error && Array.isArray(data)) {
-        const keyed = new Map<string,ObservedModelFeedback>();
-        for (const row of [...feedbackRows,...data]) {
-          keyed.set(`${row.source}:${row.source_id}:${row.request_id}`, row);
-        }
-        feedbackRows=[...keyed.values()];
-      }
-    } catch { /* Unavailable quality feedback must not break routing. */ }
+          p_actor:scope.context.actorId,p_chat:scope.context.chatId,p_request:scope.context.requestId}) : null)(),
+  ]);
+  if (observed.status === 'fulfilled' && !observed.value.error && observed.value.data) {
+    const data = observed.value.data;
+    rows = Array.isArray(data.observations) ? data.observations.filter(row => row.request_id !== scope.context.requestId) : [];
+    overhead = data.overhead_micro_usd;
+    feedbackRows = Array.isArray(data.quality_feedback) ? data.quality_feedback : [];
+  }
+  if (broaderFeedback.status === 'fulfilled' && broaderFeedback.value && !broaderFeedback.value.error &&
+      Array.isArray(broaderFeedback.value.data)) {
+    feedbackRows = [...feedbackRows,...broaderFeedback.value.data];
   }
   // The present correction may arrive before saveMessage. Admit it only when
   // the trusted scoped provenance links it to a prior completed assistant.
@@ -182,7 +220,7 @@ export async function resolveRoutingEvidence(candidates: CandidateMetadata[], pr
     const {source,target}=currentTurnFeedback;
     feedbackRows=[...feedbackRows,{
       request_id:target.priorRequestId, observed_at:new Date().toISOString(),
-      provider:target.provider, model:target.model, intent:target.priorIntent ?? intent,
+      provider:target.provider, model:target.model, intent:target.priorIntent ?? (consolidated ? 'unknown' : intent!),
       source:'adjacent_user_feedback',
       dimension:source.dimension, outcome:currentPolarity,
       confidence:'direct_current_turn_scoped_settled_reply',
@@ -190,16 +228,30 @@ export async function resolveRoutingEvidence(candidates: CandidateMetadata[], pr
       task_excerpt:source.textExcerpt,
     }];
   }
+  const keyed = new Map<string,ObservedModelFeedback>();
+  for (const row of feedbackRows) {
+    if (row.request_id !== scope.context.requestId) keyed.set(`${row.source}:${row.source_id}:${row.request_id}`,row);
+  }
+  feedbackRows = [...keyed.values()];
   result.overhead = {source: 'standalone_provider_attempts settled receipts for current scoped request',
-    observed_micro_usd: overhead, remaining_overhead: 'unknown; stage two and later helpers have not completed'};
+    observed_micro_usd: overhead, remaining_overhead: consolidated
+      ? 'unknown; concurrent routing judges and later helpers have not completed'
+      : 'unknown; stage two and later helpers have not completed'};
   for (const candidate of candidates) {
+    if (consolidated) {
+      result.candidates[`${candidate.providerName}:${candidate.modelId}`] = {
+        quality:unclassifiedModelEvidence(rows,feedbackRows,candidate.providerName,candidate.modelId),
+        economics:{status:'unknown',reason:'Candidate unit tariffs are factual; request-total cost is unknown until the selected provider payload is prepared. No candidate-native quote or synthetic text-only estimate was made.'},
+      };
+      continue;
+    }
     const provider = providers.find(p => p.name === candidate.providerName);
-    const quote = provider && params ? await quoteSerializedRoutingRequest(provider, {...params, modelId: candidate.modelId, requestIntent: intent}) : null;
+    const quote = provider && params ? await quoteSerializedRoutingRequest(provider, {...params, modelId: candidate.modelId, requestIntent: intent!}) : null;
     result.candidates[`${candidate.providerName}:${candidate.modelId}`] = {
       quality: (() => {
-        const delivery = qualityFromObservations(rows, candidate.providerName, candidate.modelId, intent);
+        const delivery = qualityFromObservations(rows, candidate.providerName, candidate.modelId, intent!);
         const feedback = modelAttributedFeedback(feedbackRows, candidate.providerName, candidate.modelId,
-          intent, Date.now(), bestValueQuality);
+          intent!, Date.now(), bestValueQuality);
         return feedback ? {...delivery, status: 'limited, model-attributed task feedback; answer quality not independently verified', feedback} : delivery;
       })(),
       economics: quote ? expectedCost(candidate.providerName, candidate.modelId, quote, rows.filter(row => row.intent === intent), overhead)

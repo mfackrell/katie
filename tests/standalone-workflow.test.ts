@@ -15,7 +15,7 @@ beforeEach(()=>{
  globalThis.__KATIE_SUPABASE_ADMIN_CLIENT__={rpc:async(name:string,args:any)=>{
   let data:any;
   if(name==='standalone_authorize_scope')data=allowed&&args.p_owner===owner&&args.p_actor===actorId&&args.p_chat===chatId;
-  else if(name==='standalone_load_workflow')data=stored;
+  else if(name==='standalone_load_workflow')data=stored??null;
   else if(name==='standalone_claim_workflow'){
    if(stored&&stored.request_hash!==args.p_hash)return {data:null,error:{message:'STANDALONE_WORKFLOW_CONFLICT'}};
    if(!stored)stored={owner_id:owner,actor_id:actorId,chat_id:chatId,request_id:args.p_request,request_body:JSON.parse(canonicalJson(args.p_body)),request_hash:args.p_hash,status:'pending',created_at:'2026-10-28T00:00:00Z',checkpoints:{}};
@@ -43,7 +43,7 @@ test('durable pause and fresh resume replay immutable inputs and execution conte
   return new Response(executions===1?'{"type":"accounting_pause","code":"standalone_runpod_in_progress"}\n':'{"type":"content","text":"completed"}\n',{headers:{'content-type':'application/x-ndjson'}});
  };
  await (await executeStandaloneWorkflow(request(),payload,execute)).text();assert.equal(stored.status,'paused');assert.equal(executions,1);
- const resumed=await executeStandaloneWorkflow(request(true),{actorId,chatId,standaloneResume:true},execute);assert.match(await resumed.text(),/completed/);assert.equal(stored.status,'completed');assert.equal(loads,1);assert.equal(checkpoints,1);
+ const resumed=await executeStandaloneWorkflow(request(true),{actorId,chatId,standaloneResume:true},execute);assert.match(await resumed.text(),/completed/);assert.equal(stored.status,'completed');assert.equal(loads,1);assert.equal(checkpoints,2,'one immutable routing contract and one cached context');
  const replay=await executeStandaloneWorkflow(request(true),{actorId,chatId,standaloneResume:true},execute);assert.match(await replay.text(),/completed/);assert.equal(executions,2,'completed request does not reexecute');
 });
 test('cached token count absence is durable across approved workflow resume',async()=>{
@@ -60,7 +60,7 @@ test('cached token count absence is durable across approved workflow resume',asy
  const resumed=await executeStandaloneWorkflow(request(true),{actorId,chatId,standaloneResume:true},execute);
  assert.match(await resumed.text(),/confirmed/);
  assert.equal(stored.status,'completed');assert.equal(countCalls,1,'resume reuses the saved unavailability decision');
- assert.equal(checkpoints,1);
+ assert.equal(checkpoints,2,'one immutable routing contract and one cached token-count result');
 });
 test('simultaneous reconnect returns existing fenced workflow without running twice',async()=>{
  let unblock!:()=>void;const gate=new Promise<void>(resolve=>{unblock=resolve});

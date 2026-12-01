@@ -1872,8 +1872,9 @@ async function executeChat(request: NextRequest) {
     let responsePurposeHint: "conversation" | "deliverable" | undefined;
     let projectRelationHint: "new_project" | "same_project" | undefined;
     let routingHints: RoutingHint[] = [];
-    // Stage two quotes the same prepared context and request builder as generation.
-    // Stage one supplies intent before continuity loads any reference image bytes.
+    // Prepare generation once after the consolidated routing decision. Its final
+    // intent governs continuity and any reference image loads; no provisional
+    // judge understanding may populate this memoized context.
     let generationContext: Awaited<ReturnType<typeof computeGenerationContext>> | undefined;
     const computeGenerationContext = async (classification?: ResolvedRoutingIntent, fallbackIntent = resolvedRequestIntent, fallbackResponsePurpose = responsePurposeHint) => {
       const resolvedRequestIntent = classification?.intent ?? fallbackIntent;

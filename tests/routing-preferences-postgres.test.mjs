@@ -15,6 +15,7 @@ test('native preference migration denies browser roles and enforces durable scop
   assert.ok(bin && existsSync(join(bin, 'initdb')), 'Install PostgreSQL or set KATIE_TEST_PG_BIN; this required regression must run.');
   const root = mkdtempSync(join(tmpdir(), 'katie-routing-preferences-'));
   const data = join(root, 'data'), log = join(root, 'postgres.log');
+  const tcp=process.env.KATIE_TEST_PG_TCP==='1';
   let started = false, client;
   const run = (name, args) => {
     const result = spawnSync(join(bin, name), args, {encoding: 'utf8', timeout: 30000});
@@ -23,9 +24,9 @@ test('native preference migration denies browser roles and enforces durable scop
   };
   try {
     run('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '--no-locale', '-E', 'UTF8']);
-    run('pg_ctl', ['-D', data, '-l', log, '-o', `-h '' -k ${root} -p 55496`, '-w', 'start']);
+    run('pg_ctl', ['-D', data, '-l', log, '-o', tcp ? "-h 127.0.0.1 -k '' -p 55496" : `-h '' -k ${root} -p 55496`, '-w', 'start']);
     started = true;
-    client = new pg.Client({host: root, port: 55496, user: 'postgres', database: 'postgres', connectionTimeoutMillis: 5000});
+    client = new pg.Client({host: tcp ? '127.0.0.1' : root, port: 55496, user: 'postgres', database: 'postgres', connectionTimeoutMillis: 5000});
     await client.connect();
     await client.query(`create role anon nologin; create role authenticated nologin;
       create role service_role nologin bypassrls;
@@ -77,6 +78,7 @@ test('native preference migration denies browser roles and enforces durable scop
         updated_at timestamptz default now());`);
     await client.query(readFileSync('supabase/migrations/20261118163000_routing_quality_evidence.sql','utf8'));
     await client.query(readFileSync('supabase/migrations/20261118191500_best_value_quality_feedback.sql','utf8'));
+    await client.query(readFileSync('supabase/migrations/20261201173000_consolidated_routing_observations.sql','utf8'));
     await client.query('insert into standalone_owner_bindings(owner_id,actor_id,chat_id) values($1,$2,$3)',[owner,actor,chat]);
     const compiled = createRequire(new URL('../.test-dist/routing-postgres.cjs', import.meta.url));
     const {auditRoutingDelivery} = compiled('./lib/router/routing-delivery-audit');
@@ -99,6 +101,7 @@ test('native preference migration denies browser roles and enforces durable scop
     for (const role of ['anon','authenticated']) {
       await client.query(`set role ${role}`);
       await assert.rejects(client.query(rpc,args),{code:'42501'});
+      await assert.rejects(client.query(rpc,[owner,actor,chat,'current',null]),{code:'42501'});
       await client.query('reset role');
     }
     await client.query('set role service_role');
@@ -107,6 +110,11 @@ test('native preference migration denies browser roles and enforces durable scop
     assert.equal(observed.observations[0].output_tokens,null,'no receipts means unknown usage');
     assert.equal(observed.observations[0].overhead_micro_usd,null,'no helper receipts means unknown overhead');
     assert.equal(observed.overhead_micro_usd,null,'no current receipts means unknown overhead');
+    const unclassified=(await client.query(rpc,[owner,actor,chat,'current',null])).rows[0].evidence;
+    assert.deepEqual(unclassified.observations.map(row=>row.request_id).sort(),['other-task','relevant']);
+    assert.equal(unclassified.observations.find(row=>row.request_id==='relevant').intent,'rewrite');
+    assert.equal(unclassified.observations.find(row=>row.request_id==='other-task').intent,'code-generation',
+      'NULL current intent retains real source intent rather than relabeling every task');
     await client.query('reset role');
     await client.query("insert into standalone_pricing_versions(version,metadata) values('test','{}')");
     const receipt = async (request, key, category, usage, cost) => client.query(`
@@ -142,6 +150,27 @@ test('native preference migration denies browser roles and enforces durable scop
       && event.outcome==='negative'));
     assert.ok(quality.some(event => event.source==='internal_review' && event.outcome==='ambiguous'));
     assert.ok(quality.every(event=>event.provider==='openai' && event.model==='gpt-4o-mini'));
+    // A neighboring chat for the same actor must not enter either the exact or
+    // unclassified receipt/feedback read, even with a valid owner binding.
+    const otherChat='abababab-abab-4bab-8bab-abababababab';
+    const otherAssistant='acacacac-acac-4cac-8cac-acacacacacac';
+    await client.query('insert into chats(id,actor_id) values($1,$2)',[otherChat,actor]);
+    await client.query('insert into standalone_owner_bindings(owner_id,actor_id,chat_id) values($1,$2,$3)',[owner,actor,otherChat]);
+    await client.query(`insert into standalone_workflows(owner_id,actor_id,chat_id,request_id,request_hash,request_body,status,checkpoints)
+      values($1,$2,$3,'other-chat',repeat('c',64),'{}','completed',$4)`,
+      [owner,actor,otherChat,JSON.stringify({'routing-delivery-audit:v1':audit})]);
+    await client.query(`insert into messages(id,actor_id,chat_id,role,content)
+      values($1,$2,$3,'assistant','Unrelated task')`,[otherAssistant,actor,otherChat]);
+    await client.query(`insert into chat_requests(request_id,actor_id,chat_id,assistant_message_id,status,review_audit)
+      values('other-chat',$1,$2,$3,'completed','{"status":"approved"}')`,[actor,otherChat,otherAssistant]);
+    await client.query(`insert into message_reactions(message_id,actor_id,chat_id,reaction)
+      values($1,$2,$3,'love')`,[otherAssistant,actor,otherChat]);
+    for (const intent of ['rewrite',null]) {
+      const scoped=(await client.query(rpc,[owner,actor,chat,'current',intent])).rows[0].evidence;
+      assert.ok(scoped.observations.every(row=>row.request_id!=='other-chat'));
+      assert.ok(scoped.quality_feedback.every(row=>row.request_id!=='other-chat'));
+      assert.ok(scoped.quality_feedback.some(row=>row.source_id===assistant));
+    }
     // Distinct Best Value-only attribution: explicit negative, positive, neutral,
     // and missing assistant-row recovery. No production database is touched.
     await client.query(`update chat_requests
@@ -221,7 +250,19 @@ test('native preference migration denies browser roles and enforces durable scop
     } finally {database.mock.restore();}
     await assert.rejects(client.query(rpc,[owner,'44444444-4444-4444-8444-444444444444',chat,'current','rewrite']),/STANDALONE_SCOPE_DENIED/);
     await assert.rejects(client.query(rpc,['44444444-4444-4444-8444-444444444444',actor,chat,'current','rewrite']),/STANDALONE_SCOPE_DENIED/);
+    await assert.rejects(client.query(rpc,[owner,'44444444-4444-4444-8444-444444444444',chat,'current',null]),/STANDALONE_SCOPE_DENIED/);
+    await assert.rejects(client.query(rpc,['44444444-4444-4444-8444-444444444444',actor,chat,'current',null]),/STANDALONE_SCOPE_DENIED/);
     await client.query('reset role');
+    // The NULL-intent scan is bounded before per-request ledger aggregates;
+    // many recent tasks must neither exceed its bound nor erase legacy filtering.
+    await client.query(`insert into standalone_workflows(owner_id,actor_id,chat_id,request_id,request_hash,request_body,status,checkpoints,updated_at)
+      select $1,$2,$3,'bounded-'||n,repeat('d',64),'{}','completed',$4,now()-n*interval '1 second'
+      from generate_series(1,105) n`,[owner,actor,chat,JSON.stringify({'routing-delivery-audit:v1':{...audit,classifiedIntent:'code-generation'}})]);
+    const bounded=(await client.query(rpc,[owner,actor,chat,'bounded-1',null])).rows[0].evidence;
+    assert.equal(bounded.observations.length,100);
+    assert.ok(bounded.observations.every(row=>row.intent==='code-generation' && row.request_id!=='bounded-1'));
+    const exactAfterBound=(await client.query(rpc,args)).rows[0].evidence;
+    assert.deepEqual(exactAfterBound.observations.map(row=>row.request_id),['relevant']);
     // Remove private ledger references before checking preference FK cascades.
     await client.query('delete from standalone_attempt_events');
     await client.query('delete from standalone_provider_attempts');

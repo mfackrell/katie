@@ -5,7 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 
 const source = fs.readFileSync("lib/router/model-intent.ts", "utf8");
-const parserStart = source.indexOf("const parseRoutingJudgeResponse = (raw: string) => {");
+const parserStart = source.indexOf("const parseRoutingJudgeResponse = (raw: string, sourceLabel = \"unknown:unknown\") => {");
 const parserEnd = source.indexOf("\n  const inputPreparationStarted", parserStart);
 assert.ok(parserStart >= 0 && parserEnd > parserStart, "exercise the real production routing parser");
 const parserScript = ts.transpileModule(
@@ -111,7 +111,7 @@ test("required qualification appears in PRIMARY prompt schema and parser agrees"
   assert.match(source, /\.\.\.\(bestValueRequiresQualification \? \{ quality_qualification: \{/);
   assert.match(source, /MANDATORY COMPLETE RESPONSE SHAPE/);
   assert.match(source, /JSON\.stringify\(neutralResponseShape\)/);
-  assert.match(source, /if \(bestValueRequiresQualification\) \{/);
+  assert.match(source, /if \(bestValueRequiresQualification \|\| \(args\.consolidatedDecision && parsed\.quality_qualification\)\) \{/);
   assert.match(source, /singleAttempt: true/);
   assert.match(source, /Promise\.allSettled\(judges\.map\(/);
 });

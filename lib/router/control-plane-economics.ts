@@ -77,6 +77,10 @@ export async function rankControlPlaneByActualCost(
       runWithStandaloneActivity(activity, () => nextStandaloneAttempt());
     }
   }
+  // A fixed independent judge has no competing candidate to price-rank.
+  // The saved-attempt/replay checks above still run; its actual provider call
+  // still freezes, prices and admits the exact payload at the paid boundary.
+  if (candidates.length < 2 && activity?.startsWith('control_plane_routing-rerank_judge_')) return candidates;
   const pricing = snapshot ?? await loadStandalonePricing(createStandaloneLedger());
   const priced: Array<{candidate: Candidate; cost: bigint; index: number}> = [];
   const unpriced: Candidate[] = [];
