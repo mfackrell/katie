@@ -67,17 +67,17 @@ begin
    and (j.result->>'providerFailure' is distinct from 'true'
     or jsonb_typeof(j.result->'attemptedModels')='array' and jsonb_array_length(j.result->'attemptedModels')>0)
    and exists(select 1 from project_worker_admissions a
-    join project_worker_contracts c on c.id=a.contract_id
-    join project_organization_nodes w on w.id=c.worker_id
-    join project_organization_nodes manager on manager.id=c.manager_id
+    join project_worker_contracts worker_contract on worker_contract.id=a.contract_id
+    join project_organization_nodes w on w.id=worker_contract.worker_id
+    join project_organization_nodes manager on manager.id=worker_contract.manager_id
     join managed_agents agent on agent.id=w.agent_id
-    where a.assignment_id=j.id and c.target_assignment=j.id and c.project_id=p.id
-     and c.role=j.role and c.scope_hash is not distinct from p.approved_hash
-     and c.deadline>now() and c.deadline<=least(w.deadline,manager.deadline,p.deadline)
+    where a.assignment_id=j.id and worker_contract.target_assignment=j.id and worker_contract.project_id=p.id
+     and worker_contract.role=j.role and worker_contract.scope_hash is not distinct from p.approved_hash
+     and worker_contract.deadline>now() and worker_contract.deadline<=least(w.deadline,manager.deadline,p.deadline)
      and w.parent_id=manager.id and w.agent_id=j.agent_id and w.status='active' and manager.status='active'
-     and c.agent_version=agent.version and not agent.archived
-     and c.contract->>'instruction'=j.instruction
-     and c.parent_hash=encode(sha256(convert_to(manager.objective,'UTF8')),'hex')
+     and worker_contract.agent_version=agent.version and not agent.archived
+     and worker_contract.contract->>'instruction'=j.instruction
+     and worker_contract.parent_hash=encode(sha256(convert_to(manager.objective,'UTF8')),'hex')
      and a.fingerprint=encode(sha256(convert_to(jsonb_build_object('mission',j.mission_id,'worker',j.agent_id,
       'role',j.role,'instruction',j.instruction,'payload',j.payload-'development_input'-'reviewModelCheckpoint',
       'dependencies',j.dependencies)::text,'UTF8')),'hex'))
@@ -168,10 +168,10 @@ declare p work_projects; n project_organization_nodes; mid uuid; j uuid; previou
  -- Provider availability is infrastructure state, not a management decision.
  -- Preserve the actual blocked mission so its existing one-shot recovery can
  -- recheck the same authorized assignment without another management call.
- if not project_provider_mode(p.id) and exists(select 1 from agent_missions m
+ if not project_provider_mode(p.id) and p.approved_hash is null and exists(select 1 from agent_missions m
   join mission_assignments j on j.mission_id=m.id
   where m.id=p.active_mission_id and m.project_id=p.id and m.status='blocked'
-   and m.project_kind in ('research','specification','assessment') and j.status='failed'
+   and m.project_kind in ('research','specification') and j.status='failed'
    and (j.result->>'providerFailure'='true'
     or jsonb_typeof(j.result#>'{diagnostic,providerAvailability}')='array'
      and jsonb_array_length(j.result#>'{diagnostic,providerAvailability}')>0)) then
