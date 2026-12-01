@@ -103,11 +103,13 @@ export async function assertWorkerResourceAdmission(db,rival){
   }};
   const {executeManagementClaim}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>adapter},'@/lib/missions/store':{rpc:async(name,args)=>{
    if(name==='project_provider_mode')return false;
+   if(name==='project_worker_request_correction')return (await client.query('select project_worker_request_correction($1) value',[args.p_target])).rows[0].value;
    assert.equal(name,'project_org_decide');return client.query('select project_org_decide($1,$2,$3)',[args.p_job,args.p_lease,JSON.stringify(args.p_commands)]);
   }}})('@/lib/projects/organization');
   const currentMission=(await client.query('select * from agent_missions where id=$1',[session.missionId])).rows[0];
   const currentJob=(await client.query('select * from mission_assignments where id=$1',[session.job])).rows[0];
   await executeManagementClaim(JSON.parse(JSON.stringify({mission:currentMission,job:currentJob})),async(_claim,instruction)=>{
+   assert.notEqual(stage,'request','Measured request admission correction must not purchase management inference');
    assert.match(instruction,stage==='resources'?/CURRENT DECISION: CORRECT EXISTING WORKER RESOURCES/:/CURRENT DECISION: COMMISSION PENDING WORK/);
    assert.ok(instruction.includes(commands[0].assignmentId??worker.id));
    if(stage==='resources')assert.ok(instruction.includes(hash));
@@ -147,6 +149,75 @@ export async function assertWorkerResourceAdmission(db,rival){
  const capacity=(await one('select mission_call_capacity($1,$2) c',[worker.id,executable.job.lease])).c;
  assert.equal(capacity.remainingTokens,25000);
  await assert.rejects(db.query('select reserve_mission_call($1,$2,$3,$4,$5)',[worker.id,executable.job.lease,randomUUID(),'openai:preparation-retry-fixture',25001]),/SMART cumulative token authority exhausted/);
+
+ // Reproduce production's routing-only admission failure through the real
+ // ledger, terminal worker commit, failed manager, pause and native resume.
+ // Roll back only this isolated fixture branch so existing paid-execution
+ // rejection and dependency checks below still run from their original state.
+ await db.query('reset role');
+ if(!(await one("select to_regprocedure('public.finish_mission_call(uuid,integer,jsonb)') receipt")).receipt)
+  await db.query(readFileSync('supabase/migrations/20261128204800_ordinary_mission_provider_receipts.sql','utf8'));
+ await db.query(readFileSync('supabase/migrations/20261201003000_worker_request_admission.sql','utf8'));
+ await db.query('set role service_role');
+ await db.query('begin');
+ const routingCall=randomUUID(),routingModel='preparation-retry-fixture';
+ assert.equal((await one('select reserve_mission_routing_call($1,$2,$3,$4,$5) ok',[worker.id,executable.job.lease,routingCall,'openai:'+routingModel,3994])).ok,true);
+ await db.query('select finish_mission_call($1,$2)',[routingCall,1820]);
+ await db.query('select finish_mission_call($1,$2,$3)',[routingCall,1820,{provider:'openai',model:routingModel,operation:'routing',id:'resp_fixture_routing',usage:{input_tokens:1500,output_tokens:320,total_tokens:1820}}]);
+ const requestDetail='No eligible model request fits the remaining mission allowance. Saved work and all usage are preserved.';
+ const remaining=21006,requested=37288;
+ const denied={detail:requestDetail,diagnostic:{stage:'work',errorType:'MissionModelFailure',acceptedIssue:false},
+  admissionDenied:true,admissionReason:`Model request requires ${requested} reserved tokens; ${remaining} remain in the authorized allowance.`,
+  attemptedModels:['openai:distinct-execution-model'],remainingTokens:remaining,requestedTokens:requested};
+ await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[worker.id,executable.job.lease,denied]);
+ const nativeCorrection=(await one('select project_worker_request_correction($1) c',[worker.id])).c;
+ assert.equal(nativeCorrection.resources.tokens,45276);assert.equal(nativeCorrection.resources.estimatedTokens,37288);
+ for(const patch of [{remainingTokens:21007},{requestedTokens:20000},{text:'Execution actually produced work'},{diagnostic:{stage:'work',errorType:'Error',acceptedIssue:false}}]){
+  await db.query('savepoint invalid_request_evidence');await db.query('reset role');
+  await db.query('update mission_assignments set result=result||$2::jsonb where id=$1',[worker.id,patch]);
+  await db.query('set role service_role');
+  assert.equal((await one('select project_worker_request_correction($1) c',[worker.id])).c,null);
+  await db.query('rollback to savepoint invalid_request_evidence');
+ }
+ // Routing's decision model is independent of the unexecuted candidate.
+ // The receipt must still prove routing: a paid execution is not amendable.
+ for(const operation of ['execution',null]){
+  await db.query('savepoint invalid_routing_receipt');await db.query('reset role');
+  await db.query("update mission_calls set provider_receipt=jsonb_set(provider_receipt,'{receipt,operation}',$2::jsonb) where id=$1",[routingCall,JSON.stringify(operation)]);
+  await db.query('set role service_role');
+  assert.equal((await one('select project_worker_request_correction($1) c',[worker.id])).c,null);
+  await db.query('rollback to savepoint invalid_routing_receipt');
+ }
+ const sizingScheduled=await c.schedule(),sizingClaim=await claim();assert.equal(sizingClaim.mission.id,sizingScheduled.missionId);
+ const failedSizing={job:sizingClaim.job.id,lease:sizingClaim.job.lease,missionId:sizingClaim.mission.id};await pay({id:failedSizing.job,lease:failedSizing.lease});
+ const sizingDetail='Correct SMART fields against the contract schema: smart.estimate.tokens.researchExecutionFloor';
+ await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[failedSizing.job,failedSizing.lease,
+  {detail:sizingDetail,managementCommandRejection:{code:'smart_contract_fields',action:'authorize_assignment',smartFields:['smart.estimate.tokens.researchExecutionFloor']}}]);
+ await db.query("select finish_work_project($1,$2,'block',$3)",[project,await c.leaseProject(),{detail:'Project management cannot achieve its objective within bounded retry authority'}]);
+ await db.query("select control_work_project($1,$2,$3,'pause','Hold unexecuted work')",[project,actor,chat]);
+ const requestHistory=await one(`select (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+  (select jsonb_agg(to_jsonb(c) order by c.id) from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls,
+  (select to_jsonb(j) from mission_assignments j where id=$2) job`,[project,worker.id]);
+ await db.query('savepoint foreign_resume');
+ await assert.rejects(resume(randomUUID()),/unavailable|no rows|scope/i);await db.query('rollback to savepoint foreign_resume');
+ const requestResume=(await resume()).rows[0].p;assert.equal(requestResume.active_mission_id,mission.id);
+ assert.deepEqual((await one('select to_jsonb(j) job from mission_assignments j where id=$1',[worker.id])).job,requestHistory.job);
+ const requestSession=await c.session();
+ await runCorrection(db,[],requestSession,'request');
+ assert.equal((await one('select count(*)::int n from mission_calls where job_id=$1',[requestSession.job])).n,0);
+ const fixedContract=await one('select * from project_worker_contracts where id=$1',[oldContract.id]);
+ assert.equal(fixedContract.token_limit,'45276');assert.equal(fixedContract.target_assignment,worker.id);
+ assert.equal((await one('select attempts from mission_assignments where id=$1',[worker.id])).attempts,2);
+ const preserved=await one(`select (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+  (select jsonb_agg(to_jsonb(c) order by c.id) from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls`,[project]);
+ assert.deepEqual(preserved.authority,requestHistory.authority);assert.deepEqual(preserved.calls,requestHistory.calls);
+ await c.schedule();const retry=await claim();assert.equal(retry.job.id,worker.id);assert.equal(retry.job.attempts,3);
+ assert.equal((await one('select mission_call_capacity($1,$2) c',[worker.id,retry.job.lease])).c.remainingTokens,41282,'Prior routing stays charged');
+ await db.query('savepoint replay_recovery');
+ await assert.rejects(resume(),/not eligible|cannot|not paused|running|unavailable/i);await db.query('rollback to savepoint replay_recovery');
+ await db.query('rollback');
+ console.log('WORKER_REQUEST_ADMISSION_PASS: paid routing receipt, exact deficit, retained attempts and charges, paused authenticated recovery, deterministic correction without management inference');
+
  await pay(executable.job,12000);
  assert.equal((await one('select mission_call_capacity($1,$2) c',[worker.id,executable.job.lease])).c.remainingTokens,13000);
  await db.query('begin');

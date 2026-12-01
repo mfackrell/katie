@@ -3,6 +3,11 @@ on:
   pull_request:
     paths:
       - 'lib/projects/organization.ts'
+      - 'lib/missions/model.ts'
+      - 'supabase/migrations/20261201003000_worker_request_admission.sql'
+      - 'tests/project-worker-admission.test.mjs'
+      - 'tests/helpers/assert-worker-resource-admission.mjs'
+      - 'tests/worker-resource-admission-postgres.test.mjs'
       - 'supabase/migrations/20261124165000_coding_commissioning_continuation.sql'
       - 'tests/management-direct-worker-authority.test.mjs'
       - 'tests/coding-commissioning-native.test.mjs'
@@ -41,3 +46,5 @@ jobs:
           fi
       - name: Native package persistence, negative authority and original continuation
         run: node --test tests/coding-commissioning-native.test.mjs
+      - name: Research request admission and deterministic retained correction
+        run: node --test tests/project-worker-admission.test.mjs tests/worker-resource-admission-postgres.test.mjs

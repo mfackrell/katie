@@ -61,7 +61,7 @@ export async function executiveChoices(choices:OrchestrationChoice[]):Promise<Or
 }
 export const MANAGEMENT_INSTRUCTION=`You are a management-only agent in a persistent software organization. Return ONLY a JSON array of management commands. Never write code, perform research, run tests, or substitute your own technical output for execution workers. Managers manage; workers execute.
 Native research reserves ${RESEARCH_TOOL_TOKENS_PER_CALL} tokens per permitted search call (one to four calls) and ${DEFAULT_WORK_OUTPUT_TOKENS} output tokens, PLUS actual input and routing. Research SMART estimates and token limits must cover that complete workload within existing delegated authority. Do not commission a contract below that execution floor; use analysis only when supplied evidence actually suffices, never to relabel required live research.
-For an existing unexecuted ordinary lifecycle assignment, authorize_assignment may correct resources by including expectedContractHash on the command equal to the supplied current contractHash. Copy the complete saved contract, changing only tokens, estimate.tokens and deadline. Preserve instruction, capability, scope, acceptance and all other fields. The corrected limits must fit the worker's existing delegation including its other contracts and future review. No paid or externally dispatched assignment can use this correction. Do not create replacement assignments or repeat the planning stage.
+For an existing unexecuted ordinary lifecycle assignment, authorize_assignment may correct resources by including expectedContractHash on the command equal to the supplied current contractHash. Copy the complete saved contract, changing only tokens, estimate.tokens and deadline. Preserve instruction, capability, scope, acceptance and all other fields. The corrected limits must fit the worker's existing delegation including its other contracts and future review. Substantive paid execution or external dispatch cannot use this correction. A native-verified routing-only request denial is corrected deterministically by the application, preserving every paid routing receipt. Do not create replacement assignments or repeat the planning stage.
 Use saved rejection field paths to correct the next contract against the supplied schema and exact parent objective; never repeat an unchanged rejected proposal. An owned open exception requires a substantive corrective decision, authenticated resolution or escalation. A ready-only response cannot dispose of it.
 Interpret the original owner objective. Define goals, architecture responsibilities and measurable acceptance. For a bounded objective covered by one approved milestone and its full final contract, the Project Director may directly appoint one developer with analysis/development authority and one distinct analysis-capable reviewer without development authority. The developer also composes; those two workers perform research, specification and assessment under separate SMART contracts. Functional Directors (kind manager) are optional when separate functional responsibilities justify them. Functional Directors commission subordinate directors, managers or workers. Managers organize workstreams and commission managers, supervisors or workers. Supervisors commission only individual workers. All leadership levels remain management-only; workers cannot delegate. Appoint only needed organizations; there is no predetermined count or depth. Establish purpose and direction before commissioning work. Independent QA must remain separate from development. Use the supplied existing execution team where appropriate through reuseAgentId. Reuse does not change worker permissions.
 Before assigning any worker, decompose the objective until it is suitable for one agent. SMART admission requires one objective, one deliverable, explicit inventory (coding requires exact files, never directories or wildcards), measurable acceptance with verification evidence, the exact parentObjective, current capabilities, deadline, token cap and bounded assignment attempts. Sizing is an uncertain management estimate, not proof that the worker will succeed. Record workload/context inventory, estimation rationale and uncertainty. Oversized work must be decomposed; never inflate estimates or invent evidence. Auto-generated planning/revision assignments without a separately authorized contract fail closed.
@@ -274,8 +274,10 @@ export function signedPackageDecisionInstruction(stage:ReturnType<typeof signedP
 
 // Select the applicable operation from saved state before asking management to
 // size resources. Resolving historical exceptions cannot make blocked work run.
+type WorkerRequestCorrection={assignmentId:string;workerId:string;contractId:string;expectedContractHash:string;
+ resources:{tokens:number;estimatedTokens:number;deadline:string}};
 export function workerResourceCorrectionStage(principalId:string,previousMissionId:unknown,phase:unknown,
- nodes:ManagementNode[],evidence:ManagementRow[],contracts:ManagementRow[],now=Date.now()){
+ nodes:ManagementNode[],evidence:ManagementRow[],contracts:ManagementRow[],now=Date.now(),requestCorrections:WorkerRequestCorrection[]=[]){
  if(typeof previousMissionId!=='string'||!['research','specification','assessment'].includes(String(phase)))return [];
  const localFailures=new Set([
   'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Verified authorized management model and pricing required"}',
@@ -285,15 +287,16 @@ export function workerResourceCorrectionStage(principalId:string,previousMission
   const worker=nodes.find(n=>n.id===c.worker_id&&n.parent_id===principalId&&n.kind==='worker'&&n.status==='active');
   const job=evidence.find(e=>e.id===c.target_assignment&&e.mission_id===previousMissionId&&e.agent_id===worker?.agent_id);
   const smart=c.contract as ManagementRow|undefined;
+  const requestCorrection=requestCorrections.find(r=>r.assignmentId===job?.id&&r.workerId===worker?.id&&r.contractId===c.id&&r.expectedContractHash===createHash('sha256').update(canonical(smart)).digest('hex'));
   if(!worker||c.manager_id!==principalId||c.package_id||c.work_id||!smart||!job||job.lease||job.lease_until||
    !['plan','work','compose','review','revise'].includes(String(job.role))||
    !(['queued','awaiting_approval'].includes(String(job.status))&&job.result==null||
-     job.status==='failed'&&job.role==='work'&&localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail))return [];
+     job.status==='failed'&&job.role==='work'&&(requestCorrection||localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail)))return [];
   const expired=Number.isFinite(Date.parse(String(smart.deadline)))&&Date.parse(String(smart.deadline))<=now;
   const underfunded=smart.capability==='research'&&Number.isSafeInteger(smart.tokens)&&Number(smart.tokens)<=RESEARCH_TOOL_TOKENS_PER_CALL+DEFAULT_WORK_OUTPUT_TOKENS;
-  if(!expired&&!underfunded)return [];
+  if(!expired&&!underfunded&&!requestCorrection)return [];
   return [{assignmentId:String(job.id),workerId:worker.id,contractId:String(c.id),
-   expectedContractHash:createHash('sha256').update(canonical(smart)).digest('hex'),expired,underfunded}];
+   expectedContractHash:createHash('sha256').update(canonical(smart)).digest('hex'),expired,underfunded,requestCorrection}];
  }).sort((a,b)=>a.assignmentId.localeCompare(b.assignmentId)).slice(0,15);
 }
 export function workerResourceCorrectionInstruction(stage:ReturnType<typeof workerResourceCorrectionStage>){
@@ -434,8 +437,17 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,
  },missionInputLimit(claim));
  const signedPackage=typeof (claim.mission.project_evidence as ManagementRow|null)?.packageExecutionAuthorizationId==='string';
+ // Native read-only evidence identifies a settled routing-only admission failure.
+ // Its measured shortfall is arithmetic, not another model decision.
+ const requestCorrections:WorkerRequestCorrection[]=[];
+ if(!providerControlled&&!recovery){
+  for(const job of evidence.filter(e=>e.status==='failed'&&e.role==='work'&&(e.result as ManagementRow|undefined)?.admissionDenied===true)){
+   const correction=await rpc<WorkerRequestCorrection|null>('project_worker_request_correction',{p_target:String(job.id)});
+   if(correction)requestCorrections.push(correction);
+  }
+ }
  const resourceStage=!providerControlled&&!recovery
-  ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts):[];
+  ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts,Date.now(),requestCorrections):[];
  const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
   ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings):[];
  let decisionInstruction=instruction;
@@ -453,7 +465,9 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    decisionInstruction=signedPackageDecisionInstruction(stage,null,{attemptLimit:limit,projectCycles:project.cycles??NaN,projectCycleLimit:project.max_cycles??NaN,now:Date.now()});
   }
  }
- const response=await model(claim,decisionInstruction,input,'none');
+ const deterministic=resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
+  ?resourceStage.map(s=>({action:'authorize_assignment',assignmentId:s.assignmentId,expectedContractHash:s.expectedContractHash,resources:s.requestCorrection!.resources})):null;
+ const response=deterministic?{text:JSON.stringify(deterministic)}:await model(claim,decisionInstruction,input,'none');
  let commands:unknown;
  try{commands=JSON.parse(response.text.trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, ''));}
  catch{throw new ManagementCommandRejection('Management response is not a JSON command batch','invalid_json');}

@@ -266,7 +266,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
    ...(tools==='research'?{tools:[{type:'web_search',search_context_size:'low'}],include:['web_search_call.action.sources'],tool_choice:'required',max_tool_calls:4}:calculatorAvailable?{tools:[calculator],tool_choice:'auto'}:{}),
   };
   const countInput:Record<string,unknown>={...request};
-  delete countInput.service_tier;delete countInput.max_output_tokens;delete countInput.store;delete countInput.max_tool_calls;
+  delete countInput.service_tier;delete countInput.max_output_tokens;delete countInput.store;delete countInput.max_tool_calls;delete countInput.include;
   const countingTimeout=Math.min(15000,executionDeadline-Date.now()-5000);
   if(countingTimeout<1000)throw Error('Mission execution time window exhausted before dispatch; saved work remains intact');
   const counted=providerControlled?null:await client.post('/responses/input_tokens',{body:countInput,timeout:countingTimeout}).catch(()=>null);
