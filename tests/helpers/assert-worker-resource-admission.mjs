@@ -256,7 +256,8 @@ export async function assertWorkerResourceAdmission(db,rival){
   (select attempts from mission_assignments where id=$3) attempts,
   (select failures from work_projects where id=$1) failures`,[project,stranded.job,worker.id]);
  await db.query('savepoint active_cooldown');
- await assert.rejects(resume(),/not eligible|blocked|unavailable/i);await db.query('rollback to savepoint active_cooldown');
+ assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,'Active billing cooldown cannot authorize a retry');
+ await assert.rejects(resume(),/Only an authorized, never-executed research checkpoint stranded by bounded commissioning failure can resume/);await db.query('rollback to savepoint active_cooldown');
  await db.query('reset role');await db.query("update provider_health set blocked_until=now() where provider_name='openai'");await db.query('set role service_role');
  for(const sql of [
   "update project_organization_authority set ceiling_microusd=299000000 where project_id=$1",
