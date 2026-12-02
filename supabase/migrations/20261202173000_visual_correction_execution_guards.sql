@@ -126,7 +126,7 @@ BEGIN
  v:=j.result->'verification'; receipt:=t.external->'receipt';
  review_proof:=project_org_package_visual_correction_review(m.id);
  IF NOT COALESCE((
-  w.status IN('review','accepted') AND w.scope_hash=p.approved_hash AND w.milestone_index=0
+  w.status IN('running','review','accepted') AND w.scope_hash=p.approved_hash AND w.milestone_index=0
   AND w.contract->'milestone'->'contract'=p.spec->'finalContract'
   AND root.project_id=p.id AND root.kind IN('manager','project_director')
   AND root.status IN('active','accepted') 
@@ -426,7 +426,7 @@ BEGIN
    if w.evidence IS DISTINCT FROM schedule_result then return jsonb_build_object('blocked','Accepted visual correction evidence changed');end if;
    return null;
   end if;
-  if w.status<>'review' then return jsonb_build_object('blocked','The fifth correction is not ready for deterministic evidence acceptance');end if;
+  if w.status not in('running','review') then return jsonb_build_object('blocked','The fifth correction is not ready for deterministic evidence acceptance');end if;
   insert into project_events(project_id,event,data) values(p.id,'visual_correction_package_accepted',jsonb_build_object(
    'authorizationId',project_org_package_visual_correction_window(p.id)->>'authorizationId',
    'projectLease',p_lease,'priorPackage',to_jsonb(w),'evidence',schedule_result,'additionalManagementInference',0));

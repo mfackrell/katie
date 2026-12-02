@@ -7,7 +7,11 @@ import {VISUAL_PROFILES} from '../../scripts/project-visual-check.mjs';
 // confined to this disposable savepoint. No external provider is contacted.
 export async function assertAcceptedVisualCorrection(db,{project}){
  const one=async(sql,args=[])=> (await db.query(sql,args)).rows[0];
- const install=async file=>db.query(readFileSync('supabase/migrations/'+file,'utf8').replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
+ const install=async file=>{
+  const source=readFileSync('supabase/migrations/'+file,'utf8');
+  await db.query(source.replace(/^(?:BEGIN|COMMIT);\s*$/gmi,''));
+  if(file.startsWith('2026120217'))console.log('VISUAL_NATIVE_IMPORTED',file,createHash('sha256').update(source).digest('hex'));
+ };
  const reject=async(action,pattern)=>{
   await db.query('savepoint rejected_visual_renewal');
   try{await assert.rejects(action(),pattern);}finally{await db.query('rollback to savepoint rejected_visual_renewal');await db.query('release savepoint rejected_visual_renewal');}
@@ -246,7 +250,18 @@ export async function assertAcceptedVisualCorrection(db,{project}){
    try{await db.query(mutation,[fifth.job.id]);assert.equal((await one('select project_org_package_visual_correction_evidence($1) value',[project])).value,null);}
    finally{await db.query('rollback to savepoint invalid_correction_evidence');await db.query('release savepoint invalid_correction_evidence');}
   }
-  await db.query('set role service_role');assert.equal((await schedule()).value,null);
+  await db.query('set role service_role');const scheduled=(await schedule()).value;
+  if(scheduled!==null){
+   await db.query('reset role');
+   console.log('VISUAL_CORRECTION_DIAGNOSTIC',JSON.stringify((await one(`select jsonb_build_object(
+    'project',(select jsonb_build_object('status',status,'phase',phase,'cycles',cycles,'repository',repository_full_name,'active',active_mission_id) from work_projects where id=$1),
+    'package',(select jsonb_build_object('status',status,'manager',manager_id,'worker',worker_id,'writer',writer_id,'reviewer',reviewer_id) from project_work_packages where id=$2),
+    'nodes',(select jsonb_agg(jsonb_build_object('id',id,'parent',parent_id,'kind',kind,'status',status,'tools',tools)) from project_organization_nodes where id in(select unnest(array[manager_id,worker_id,writer_id,reviewer_id]) from project_work_packages where id=$2)),
+    'jobs',(select jsonb_agg(jsonb_build_object('id',id,'role',role,'status',status,'attempts',attempts,'model',result->>'model')) from mission_assignments where mission_id=$3),
+    'independentReview',project_org_package_visual_correction_review($3),
+    'task',(select jsonb_build_object('status',status,'repository',repository_full_name,'receipt',external->'receipt') from agent_tasks where id=$4)) value`,[project,checkpoint.package_id,fifth.mission.id,fifth.job.id])).value));
+  }
+  assert.equal(scheduled,null);await db.query('set role service_role');
   assert.equal((await one('select status from project_work_packages where id=$1',[checkpoint.package_id])).status,'accepted');
   assert.equal((await one("select finish_work_project($1,$2,'advance',$3) value",[project,advancementLease,{head,taskId:fifth.job.id,verification,summary:deliverable}])).value,true);
   assert.equal((await one("select finish_work_project($1,$2,'preview',$3) value",[project,await leaseProject(),preview])).value,true);

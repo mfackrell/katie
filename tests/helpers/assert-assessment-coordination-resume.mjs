@@ -124,6 +124,7 @@ export async function assertAssessmentCoordinationResume(db,{project}){
  };
  const rpc=async(name,args={})=>{
   if(name==='project_dispatch_recovery_candidates')return [];
+  if(name==='project_org_accepted_assessment_visual_context')return null; // This legacy branch has no renewed owner assessment window.
   assert.ok(['claim_work_project','finish_work_project','project_provider_mode','project_org_schedule'].includes(name),'Unexpected coordinator RPC '+name);
   const entries=Object.entries(args);return (await one('select '+ident(name)+'('+entries.map(([key],i)=>ident(key)+'=>$'+(i+1)).join(',')+') value',entries.map(([,v])=>v))).value;
  };
