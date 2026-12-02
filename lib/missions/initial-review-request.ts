@@ -21,8 +21,9 @@ export function staticResearchReviewEvidence(objective:string){
 
 export function initialResearchReviewRequest(claim:Claim,jobs:Assignment[]){
  const {mission,job}=claim;
+ const priorReviews=(mission.project_evidence as {specificationRecovery?:{priorReviews?:unknown}}|null)?.specificationRecovery?.priorReviews;
  if(!mission.project_id||mission.project_kind!=='research'||!staticResearchReviewEvidence(mission.objective)||job.role!=='review'||job.job_key!=='review'
-  ||!mission.team[0]||jobs.some(j=>j.role==='review'&&j.status==='completed'))
+  ||!mission.team[0]||jobs.some(j=>j.role==='review'&&j.status==='completed')||Array.isArray(priorReviews)&&priorReviews.length)
   throw Error('Initial project research review required');
  const completed=jobs.filter(j=>j.status==='completed');
  const target=completed.find(j=>j.job_key==='compose');
@@ -49,7 +50,7 @@ export function initialResearchReviewRequest(claim:Claim,jobs:Assignment[]){
  return {instruction,input,outputTokens:missionOutputLimit(claim,input)};
 }
 
-export function initialReviewCapacity(request:ReturnType<typeof initialResearchReviewRequest>,availableTokens:number,
+export function initialReviewCapacity(request:ReturnType<typeof initialResearchReviewRequest>,availableTokens:number|null,
  counted?:{inputTokens:number;provider:string;model:string;requestHash:string},routingTokens=0){
  // No provider count has been purchased or inferred here. This is the native
  // conservative byte fallback, including structured-output transport. Actual
@@ -60,7 +61,7 @@ export function initialReviewCapacity(request:ReturnType<typeof initialResearchR
  const validCount=counted&&Number.isSafeInteger(counted.inputTokens)&&counted.inputTokens>=0;
  const minimumTokens=(validCount?counted.inputTokens+256:requestBytes)+request.outputTokens+routingTokens;
  return {requestBytes,outputTokens:request.outputTokens,minimumTokens,availableTokens,
-  fits:Boolean(validCount)&&Number.isSafeInteger(routingTokens)&&routingTokens>0&&Number.isSafeInteger(availableTokens)&&availableTokens>=minimumTokens,
+  fits:Boolean(validCount)&&Number.isSafeInteger(routingTokens)&&routingTokens>0&&typeof availableTokens==='number'&&Number.isSafeInteger(availableTokens)&&availableTokens>=minimumTokens,
   basis:validCount?'provider-input-count-with-retained-routing-reservation':'conservative-request-bytes',
   counted,routingTokens,routingRequiresRemainingCapacity:true};
 }
