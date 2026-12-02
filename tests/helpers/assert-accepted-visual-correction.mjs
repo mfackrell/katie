@@ -90,7 +90,7 @@ export async function assertAcceptedVisualCorrection(db,{project}){
   const visual={version:1,projectId:project,headSha:initial.verified_sha,contractHash:initial.preview.browserAcceptance.contractHash,
    deploymentId:initial.preview.deploymentId,statusId:initial.preview.statusId,url:initial.preview.url,checkedAt,passed:false,independentReviewRequired:true,
    profiles:VISUAL_PROFILES.map(profile=>({...profile,passed:false,controlsInspected:9,
-    issues:[{code:'undiscernible-control',element:'button',detail:'Synthetic fixture: empty board control is invisible.'}],
+    issues:[{code:'undiscernible-control',element:'button[data-native-visual-fixture]',detail:'Synthetic fixture: empty board control is invisible.'}],
     screenshot:{file:profile.id+'.jpg',mimeType:'image/jpeg',bytes:4,sha256:hash(profile.id)}}))};
   await db.query('select project_org_package_nonbillable_release_qualify($1,$2,$3,$4,$5)',[project,release,generation,deployment,
    {releaseSha:release,deploymentId:deployment,canonicalAlias:'katie-mu.vercel.app',conclusion:'success',candidateSha:initial.verified_sha,
@@ -138,6 +138,8 @@ export async function assertAcceptedVisualCorrection(db,{project}){
   assert.deepEqual(await immutable(),before);
   console.log('ACCEPTED_VISUAL_PENDING_OWNER_NATIVE_PASS');
   await install('20261202173000_visual_correction_execution_guards.sql');
+  assert.equal((await one('select project_org_package_checkpoint_live($1) value',[randomUUID()])).value,false,'Missing authority must return false, never SQL NULL');
+  assert.equal((await one('select project_org_package_checkpoint_live($1) value',[project])).value,false,'Pending owner receipt cannot reopen the expired original project');
   // Model a separately delivered child, including its saved final assessment.
   // This tests consumption of the prerequisite; child execution has its own
   // ordinary native lifecycle suite and is never simulated in production.
@@ -167,7 +169,15 @@ export async function assertAcceptedVisualCorrection(db,{project}){
   assert.equal(attempt.attempt,5);assert.equal(attempt.package_id,checkpoint.package_id);assert.equal(attempt.base_sha,initial.verified_sha);
   const binding=(await one('select binding from project_runs where mission_id=$1',[fifth.mission.id])).binding;
   assert.equal(binding.baseSha,initial.verified_sha);assert.deepEqual(binding.contract,initial.spec.finalContract);
-  assert.equal((await one('select mission_development_task($1,$2) value',[fifth.job.id,fifth.job.lease])).value.id,fifth.job.id);
+  const nativeTask=(await one('select mission_development_task($1,$2) value',[fifth.job.id,fifth.job.lease])).value;
+  assert.equal(nativeTask.id,fifth.job.id);
+  assert.ok(nativeTask.initial_input.includes(initial.verified_sha),'The retained accepted candidate reaches actual native input');
+  assert.ok(nativeTask.initial_input.includes('undiscernible-control'),'The exact captured failure reaches actual native input');
+  assert.ok(nativeTask.initial_input.includes('button[data-native-visual-fixture]'),'The exact failed element reaches actual native input');
+  assert.ok(nativeTask.initial_input.includes('Synthetic fixture: empty board control is invisible.'));
+  for(const profile of VISUAL_PROFILES)assert.ok(nativeTask.initial_input.includes(profile.id),'All failed visual profiles reach native input: '+profile.id);
+  assert.equal((await one('select project_provider_mode($1) value',[project])).value,true,'The fifth job retains the provider-execution mode with zero native automatic repairs');
+  assert.equal(new Date((await one('select deadline from project_provider_execution where project_id=$1',[project])).deadline).toISOString(),cutoff);
   assert.equal((await one("select transition_agent_task($1,'start') value",[fifth.job.id])).value.status,'dispatching');
   assert.equal((await one('select claim_project_dispatch($1,$2,$3) value',[fifth.job.id,fifth.job.lease,initial.approved_hash])).value,true);
   assert.equal((await one('select project_provider_dispatch_start($1,$2,$3) value',[fifth.job.id,initial.approved_hash,'654321'])).value,true);

@@ -304,7 +304,12 @@ DECLARE body text; anchor text:=$old$if (n.deadline<=now() and not exists($old$;
 BEGIN
  body:=pg_get_functiondef('public.project_org_bind_assignment()'::regprocedure);
  IF (length(body)-length(replace(body,anchor,'')))/length(anchor)<>1 THEN RAISE EXCEPTION 'Unexpected visual correction boundary in public.project_org_bind_assignment()';END IF;
- EXECUTE replace(body,anchor,$new$if (n.deadline<=now() and not exists(
+ EXECUTE replace(body,anchor,$new$if (n.deadline<=now() and not (
+  TG_OP='UPDATE' AND new.id=old.id
+   AND ROW(new.mission_id,new.agent_id,new.role,new.job_key) IS NOT DISTINCT FROM ROW(old.mission_id,old.agent_id,old.role,old.job_key)
+   AND new.attempts BETWEEN old.attempts AND 1
+   AND project_org_package_visual_correction_assignment(old.id)
+ ) and not exists(
   select 1 from agent_missions m join work_projects p on p.id=m.project_id
   join project_package_checkpoint_continuations c on c.project_id=p.id join project_work_packages w on w.id=c.package_id
   where m.id=new.mission_id and m.project_kind in('development','assessment') and p.active_mission_id is null
@@ -315,6 +320,34 @@ BEGIN
     or new.role in('compose','review') and new.job_key=new.role)
    and n.id=case new.role when 'development' then w.worker_id when 'compose' then w.writer_id when 'review' then w.reviewer_id end
  ) and not exists($new$);
+END $patch$;
+
+-- The native dispatch freezes the ordinary objective, assignment and dependencies.
+-- Carry every authenticated measured issue into that same bounded input; identical
+-- issue objects are grouped only by the profiles that observed them, never omitted.
+DO $patch$
+DECLARE body text; anchor text:=$old$if length(package)>least(16000,(a->'config'->>'maxInputChars')::integer)$old$;
+BEGIN
+ body:=pg_get_functiondef('public.prepare_mission_development(uuid,uuid)'::regprocedure);
+ IF (length(body)-length(replace(body,anchor,'')))/length(anchor)<>1 THEN RAISE EXCEPTION 'Unexpected visual correction native input boundary';END IF;
+ EXECUTE replace(body,anchor,$new$if project_org_package_visual_correction_assignment(j.id) then
+  package:=package||E'\n\nAUTHENTICATED VISUAL CORRECTION FINDINGS (measured source evidence; preserve the approved scope):\n'||(
+   WITH authority AS (SELECT project_org_package_visual_correction_window(m.project_id) value),
+   observations AS (
+    SELECT profile->>'id' profile_id,issue
+    FROM authority CROSS JOIN LATERAL jsonb_array_elements(value#>'{visualFailure,profiles}') profile
+    CROSS JOIN LATERAL jsonb_array_elements(profile->'issues') issue
+   ), grouped AS (
+    SELECT issue,jsonb_agg(profile_id ORDER BY profile_id) profiles FROM observations GROUP BY issue
+   )
+   SELECT project_canonical(jsonb_build_object(
+    'authorizationId',value->>'authorizationId','sourceCandidateSha',value->>'sourceCandidateSha',
+    'cutoff',value->>'cutoff','developmentAttempt',value#>'{terms,developmentAttempt}',
+    'findings',(SELECT jsonb_agg(jsonb_build_object('issue',issue,'profiles',profiles) ORDER BY issue::text) FROM grouped)))
+   FROM authority
+  );
+ end if;
+ if length(package)>least(16000,(a->'config'->>'maxInputChars')::integer)$new$);
 END $patch$;
 
 DO $patch$
