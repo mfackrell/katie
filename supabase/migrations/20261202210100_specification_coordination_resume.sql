@@ -58,10 +58,10 @@ BEGIN
     and exists(select 1 from project_organization_nodes root
      join project_organization_nodes developer on developer.parent_id=root.id and developer.project_id=p.id
      join project_organization_nodes reviewer on reviewer.parent_id=root.id and reviewer.project_id=p.id and reviewer.id<>developer.id
-     where root.project_id=p.id and root.kind='project_director' and root.parent_id is null and root.status='active' and root.deadline=p.deadline
-      and developer.kind='worker' and developer.agent_id=composer.agent_id and developer.status in('active','accepted') and developer.deadline=p.deadline
+     where root.project_id=p.id and root.kind='project_director' and root.parent_id is null and root.status='active' and root.deadline>now() and root.deadline<=p.deadline
+      and developer.kind='worker' and developer.agent_id=composer.agent_id and developer.status in('active','accepted') and developer.deadline>now() and developer.deadline<=p.deadline
       and array['analysis','development']::text[]<@developer.tools
-      and reviewer.kind='worker' and reviewer.agent_id=reviewed.agent_id and reviewer.status in('active','accepted') and reviewer.deadline=p.deadline
+      and reviewer.kind='worker' and reviewer.agent_id=reviewed.agent_id and reviewer.status in('active','accepted') and reviewer.deadline>now() and reviewer.deadline<=p.deadline
       and 'analysis'=any(reviewer.tools) and not 'development'=any(reviewer.tools))
     and (select count(*) from project_organization_nodes where project_id=p.id)=3
     and not exists(select 1 from agent_missions where project_id=p.id and project_kind in('specification','development','assessment'))

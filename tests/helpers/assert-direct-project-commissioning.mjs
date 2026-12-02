@@ -42,7 +42,7 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
  assert.equal(director.kind,'project_director');
  await rejects(async()=>db.query('select project_org_assert_execution($1)',[director.agent_id]),/cannot execute/);
  await rejects(async()=>db.query("select create_agent_task($1,$2,'Write the application','general',null)",[randomUUID(),director.agent_id]),/cannot create execution/);
- const deadline=process.env.KATIE_TEST_SPECIFICATION_EXECUTION_OWNER==='1'?p.deadline:new Date(Date.parse(p.deadline)-1000).toISOString();
+ const deadline=new Date(Date.parse(p.deadline)-1000).toISOString();
  const appoint=(name,tokens,tools,extra={})=>({action:'appoint',name,kind:'worker',managementLevel:'worker',area:name.toLowerCase(),objective:'Deliver '+name,acceptance:['Verified '+name],tokens,deadline,tools,paths:[],...extra});
  await rejects(()=>decide(s,[appoint('Overallocated',p.token_allowance+1,['analysis'])]),/resources exceed/);
  await rejects(()=>decide(s,[appoint('Escaped capability',1000,['production_deploy'])]),/authority exceeds/);
