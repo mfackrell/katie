@@ -66,4 +66,10 @@ $renew$||anchor;
  source:=replace(source,anchor,replacement);
  EXECUTE source;
 END $patch$;
+-- Recovery alone may update its verified retained contract. Runtime callers
+-- retain SELECT-only table access and the existing service-only RPC privilege.
+ALTER FUNCTION public.recover_mission_credit_failure(uuid) SECURITY DEFINER;
+ALTER FUNCTION public.recover_mission_credit_failure(uuid) SET search_path TO public, pg_temp;
+REVOKE ALL ON FUNCTION public.recover_mission_credit_failure(uuid) FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.recover_mission_credit_failure(uuid) TO service_role;
 COMMIT;

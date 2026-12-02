@@ -452,8 +452,18 @@ export async function assertWorkerResourceAdmission(db,rival){
    await db.query('rollback to savepoint expired_predecessor');
    await db.query('reset role');
    const recoveryAcl=(await one("select proacl from pg_proc where oid='recover_mission_credit_failure(uuid)'::regprocedure")).proacl;
+   const contractAcl=(await one("select relacl from pg_class where oid='project_worker_contracts'::regclass")).relacl;
    await db.query(readFileSync('supabase/migrations/20261202150000_local_admission_deadline_continuity.sql','utf8').replace(/^BEGIN;\n/m,'').replace(/\nCOMMIT;\s*$/,''));
    assert.deepEqual((await one("select proacl from pg_proc where oid='recover_mission_credit_failure(uuid)'::regprocedure")).proacl,recoveryAcl);
+   assert.deepEqual((await one("select relacl from pg_class where oid='project_worker_contracts'::regclass")).relacl,contractAcl);
+   const recoverySecurity=await one(`select prosecdef,proconfig,
+    has_function_privilege('anon','recover_mission_credit_failure(uuid)','EXECUTE') anon_execute,
+    has_function_privilege('authenticated','recover_mission_credit_failure(uuid)','EXECUTE') authenticated_execute,
+    has_function_privilege('service_role','recover_mission_credit_failure(uuid)','EXECUTE') service_execute,
+    has_table_privilege('service_role','project_worker_contracts','SELECT') contract_read,
+    has_table_privilege('service_role','project_worker_contracts','INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') contract_write
+    from pg_proc where oid='recover_mission_credit_failure(uuid)'::regprocedure`);
+   assert.deepEqual(recoverySecurity,{prosecdef:true,proconfig:['search_path=public, pg_temp'],anon_execute:false,authenticated_execute:false,service_execute:true,contract_read:true,contract_write:false});
    await db.query('set role service_role');
    await db.query('savepoint expired_mission_only');await db.query('reset role');
    await db.query("update agent_missions set deadline=now()-interval '1 hour' where id=$1",[mission.id]);
