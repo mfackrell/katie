@@ -65,7 +65,7 @@ export function fitsMissionEnvelope(instruction:string,input:string,inputLimit=4
 
 /** A rejected reservation is NOT a provider call or a failed mission. */
 export class MissionAdmissionError extends Error {
- constructor(readonly requestedTokens:number,readonly capacity:MissionCapacity|null){
+ constructor(readonly requestedTokens:number,readonly capacity:MissionCapacity|null,readonly admissionDiagnostic?:Record<string,unknown>){
   super(capacity?.reason??(capacity?.authorized
    ? `Model request requires ${requestedTokens} reserved tokens; ${capacity.remainingTokens} remain in the authorized allowance.`
    : 'Worker no longer authorized or mission allowance exhausted'));
@@ -98,11 +98,11 @@ export async function specificationRetryOutputLimit(claim:Claim,inputTokens:numb
  if(!Number.isSafeInteger(available)||available<minimum)throw new MissionAdmissionError(inputTokens+minimum+future,capacity?{...capacity,reason:`Specification retry cannot fit: counted input ${inputTokens}, minimum output ${minimum}, stage remaining ${capacity.stageRemainingTokens}, mission remaining ${capacity.remainingTokens}, protected future stages ${future}. No provider call was authorized.`}:capacity);
  return Math.min(desired,available);
 }
-export async function explainAdmissionDenial(claim:Claim,requestedTokens:number):Promise<never>{
+export async function explainAdmissionDenial(claim:Claim,requestedTokens:number,diagnostic?:Record<string,unknown>):Promise<never>{
  const value=await rpc<MissionCapacity|null>('mission_call_capacity',{p_id:claim.job.id,p_lease:claim.job.lease});
  const capacity=value&&typeof value==='object'&&typeof value.authorized==='boolean'
   &&Number.isFinite(value.remainingTokens)&&Number.isFinite(value.callsRemaining)?value:null;
- throw new MissionAdmissionError(requestedTokens,capacity);
+ throw new MissionAdmissionError(requestedTokens,capacity,diagnostic);
 }
 /** A paid draft/retry cannot consume the allowance for its required reviewers.
  * The DB still atomically reserves each native-counted request and aggregate cost. */

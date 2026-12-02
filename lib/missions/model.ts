@@ -215,8 +215,8 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
    last=error;
    if(error instanceof MissionAdmissionError){
     if(!error.canTryAlternative){
-     if(incomplete)throw new MissionModelFailure(error.message,{...incomplete,admissionDenied:true,requestedTokens:error.requestedTokens,remainingTokens:error.capacity?.remainingTokens,attemptedModels});
-     throw error;
+     throw new MissionModelFailure(error.message,{...incomplete,admissionDenied:true,requestedTokens:error.requestedTokens,
+      remainingTokens:error.capacity?.remainingTokens,admissionDiagnostic:error.admissionDiagnostic,attemptedModels});
     }
     console.info('[Missions] Candidate not admitted; no provider call made',{jobId:claim.job.id,model:choice.modelId,requested:error.requestedTokens,remaining:error.capacity?.remainingTokens});
     continue;
@@ -235,7 +235,7 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
    console.warn('[Missions] Model attempt failed; trying next eligible provider',{jobId:claim.job.id,provider:choice.provider.name,model:choice.modelId,error:detail.slice(0,350)});
   }
  }
- if(last instanceof MissionAdmissionError)throw new MissionModelFailure('No eligible model request fits the remaining mission allowance. Saved work and all usage are preserved.',{...incomplete,admissionDenied:true,admissionReason:last.message,requestedTokens:last.requestedTokens,remainingTokens:last.capacity?.remainingTokens,attemptedModels});
+ if(last instanceof MissionAdmissionError)throw new MissionModelFailure('No eligible model request fits the remaining mission allowance. Saved work and all usage are preserved.',{...incomplete,admissionDenied:true,admissionReason:last.message,requestedTokens:last.requestedTokens,remainingTokens:last.capacity?.remainingTokens,admissionDiagnostic:last.admissionDiagnostic,attemptedModels});
  if(last instanceof MissionModelFailure)throw new MissionModelFailure(last.message,{...last.partial,attemptedModels,providerFailure:true});
  if(last instanceof Error)throw new MissionModelFailure(last.message,{...incomplete,attemptedModels,providerFailure:true});
  throw Error('No eligible orchestration model could execute this assignment');
@@ -269,8 +269,16 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   delete countInput.service_tier;delete countInput.max_output_tokens;delete countInput.store;delete countInput.max_tool_calls;delete countInput.include;
   const countingTimeout=Math.min(15000,executionDeadline-Date.now()-5000);
   if(countingTimeout<1000)throw Error('Mission execution time window exhausted before dispatch; saved work remains intact');
-  const counted=providerControlled?null:await client.post('/responses/input_tokens',{body:countInput,timeout:countingTimeout}).catch(()=>null);
-  const inputTokens=counted&&Number.isSafeInteger(counted.input_tokens)&&counted.input_tokens>=0?counted.input_tokens+256:Buffer.byteLength(JSON.stringify(request),'utf8');
+  let countFailure:{code:string;httpStatus?:number}|undefined;
+  const counted=providerControlled?null:await client.post('/responses/input_tokens',{body:countInput,timeout:countingTimeout}).catch(error=>{
+   const raw=error as {code?:unknown;status?:unknown}|null;
+   countFailure={code:typeof raw?.code==='string'&&/^[a-zA-Z0-9_.-]{1,64}$/.test(raw.code)?raw.code:'token_count_unavailable',
+    ...(typeof raw?.status==='number'&&Number.isInteger(raw.status)&&raw.status>=100&&raw.status<=599?{httpStatus:raw.status}:{})};
+   console.info('[Missions] Input token count unavailable',{jobId:claim.job.id,provider:choice.provider.name,model:selectedModel,...countFailure});
+   return null;
+  });
+  const validCount=Boolean(counted&&Number.isSafeInteger(counted.input_tokens)&&counted.input_tokens>=0);
+  const inputTokens=validCount?counted!.input_tokens+256:Buffer.byteLength(JSON.stringify(request),'utf8');
   if(!providerControlled)outputTokens=await specificationRetryOutputLimit(claim,inputTokens,outputTokens);
   request.max_output_tokens=outputTokens;
   let searchCalls=tools==='research'?4:0;
@@ -291,10 +299,17 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
      ?await fullBenchmarkAccounting(claim,ordinary).reserve(choice.provider.name+':'+selectedModel,reserve,false,callId)
      :await rpc<boolean>('reserve_mission_call',{p_id:claim.job.id,p_lease:claim.job.lease,p_call:callId,p_model:choice.provider.name+':'+selectedModel,p_tokens:reserve});
    }catch(error){
-    // SMART admission raises before inserting a call. Preserve the exact
-    // measured deficit for every lifecycle role; this is not a provider outage.
-    if(!fullBenchmark&&error instanceof Error&&error.message==='Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART cumulative token authority exhausted"}')
-     await explainAdmissionDenial(claim,reserve);
+    // Both SMART and delegated-resource triggers reject before inserting a
+    // call. Preserve the measured refusal and try only the already-selected
+    // alternatives that can pass the same unchanged native authorization.
+    if(!fullBenchmark&&error instanceof Error&&[
+     'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART cumulative token authority exhausted"}',
+     'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Delegated resource authority exhausted"}',
+    ].includes(error.message))
+     await explainAdmissionDenial(claim,reserve,{provider:choice.provider.name,model:selectedModel,
+      countMethod:validCount?'provider':'conservative-bytes',countedInputTokens:validCount?counted!.input_tokens:null,
+      inputTokens,outputTokens,reservedTokens:reserve,countFailure,
+      nativeAdmission:error.message.includes('Delegated resource')?'delegated_resource':'smart_capacity'});
     throw error;
    }
    if(!admitted)await explainAdmissionDenial(claim,reserve);
@@ -373,7 +388,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   }catch(error){
    if(fullBenchmark)await fullBenchmarkAccounting(claim,ordinary).finish(callId,error instanceof MissionBeforeProviderDispatchExpired||rejectedBeforeInference(error)?0:null).catch(()=>{});
    else if(!providerControlled)await rpc('finish_mission_call',{p_call:callId,p_tokens:error instanceof MissionBeforeProviderDispatchExpired||rejectedBeforeInference(error)?0:null}).catch(()=>{});
-   console.warn('[Missions] Provider attempt ended',{jobId:claim.job.id,callId,provider:choice.provider.name,model:selectedModel,durationMs:Date.now()-started,reservedTokens:reserve,countMethod:counted?'provider':'conservative-bytes',error:error instanceof Error?error.message.slice(0,350):'Unknown provider failure'});
+   console.warn('[Missions] Provider attempt ended',{jobId:claim.job.id,callId,provider:choice.provider.name,model:selectedModel,durationMs:Date.now()-started,reservedTokens:reserve,countMethod:validCount?'provider':'conservative-bytes',error:error instanceof Error?error.message.slice(0,350):'Unknown provider failure'});
    throw error;
   }
  }
