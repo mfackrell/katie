@@ -482,7 +482,15 @@ export async function assertWorkerResourceAdmission(db,rival){
     ["update mission_calls set provider_receipt=jsonb_set(provider_receipt,'{receipt,operation}','\"execution\"'::jsonb) where job_id=$1",[job.id]],
     ["update mission_calls set actual_tokens=null where job_id=$1",[job.id]],
    ]){
-    await db.query('savepoint expired_denial');await db.query('reset role');await db.query(sql,args);await db.query('set role service_role');
+    await db.query('savepoint expired_denial');await db.query('reset role');
+    // Transplant only the synthetic past/short parent window, then restore the
+    // immutable hierarchy guard before calling the real service-role recovery.
+    const parentWindow=sql.startsWith('update project_organization_nodes');
+    if(parentWindow)await db.query('alter table project_organization_nodes disable trigger project_org_immutable');
+    await db.query(sql,args);
+    if(parentWindow)await db.query('alter table project_organization_nodes enable trigger project_org_immutable');
+    assert.equal((await one("select tgenabled from pg_trigger where tgrelid='project_organization_nodes'::regclass and tgname='project_org_immutable'")).tgenabled,'O');
+    await db.query('set role service_role');
     assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,sql);
     await db.query('rollback to savepoint expired_denial');
    }
