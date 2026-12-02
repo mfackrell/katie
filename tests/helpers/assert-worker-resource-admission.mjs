@@ -519,6 +519,7 @@ export async function assertWorkerResourceAdmission(db,rival){
    console.log('WORKER_ALLOCATION_REBALANCE_PASS: exact leased token-only batch; historical contracts/charges and owner limits preserved; stale/floor/excess/extra-field/foreign/unsettled/forged commands rejected');
    assert.equal(await c.schedule(),null);
    const independentReview=(await claim()).job;assert.equal(independentReview.id,job.id);assert.equal(independentReview.agent_id,c.reviewer.agent_id);
+   await assertDelegatedMissionCapacity(db,c,independentReview);
    assert.deepEqual((await reviewResumeSnapshot()).calls,beforeReviewResume.calls,'No new management inference was charged');
    await db.query('rollback');
    console.log('DETERMINISTIC_INITIAL_REVIEW_RESUME_PASS: real paid capacity failure; authenticated same-coordinator resume; no paid management calls; unchanged evidence/budgets; native independent review claim');
@@ -858,6 +859,56 @@ export async function assertWorkerResourceAdmission(db,rival){
  assert.equal((await one("select count(*)::int n from project_organization_exceptions where project_id=$1 and status='resolved'",[project])).n,0);
  console.log('WORKER_COMMISSIONING_EVIDENCE_PASS: real rollback, mission-completion guard, retained paid history, one bounded authenticated resume, deterministic research/compose/review commissioning, no extra management dispatch');
  console.log('WORKER_RESOURCE_ADMISSION_PASS: retained identities, authenticated correction, concurrent lease fence, immutable history, exact worker capacity, no live inference');
+}
+
+async function assertDelegatedMissionCapacity(db,c,job){
+ const one=async(sql,args=[])=>(await db.query(sql,args)).rows[0];
+ const capacity=async(lease=job.lease)=>(await one('select mission_call_capacity($1,$2) c',[job.id,lease])).c;
+ const before=await capacity();assert.ok(before.authorized&&before.remainingTokens>37);
+ await db.query('reset role');
+ const guard=(await one("select prosrc from pg_proc where oid='public.project_org_call_guard()'::regprocedure")).prosrc;
+ await db.query(readFileSync('supabase/migrations/20261202164000_delegated_mission_capacity.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+ assert.equal((await one("select prosrc from pg_proc where oid='public.project_org_call_guard()'::regprocedure")).prosrc,guard,'Atomic admission and charging remain unchanged');
+ const rights=await one("select prosecdef,proconfig,has_function_privilege('service_role',oid,'EXECUTE') service,has_function_privilege('anon',oid,'EXECUTE') anon,has_function_privilege('authenticated',oid,'EXECUTE') authenticated from pg_proc where oid='public.mission_call_capacity(uuid,uuid)'::regprocedure");
+ assert.equal(rights.prosecdef,true);assert.ok(rights.proconfig.includes('search_path=public, pg_temp'));assert.equal(rights.service,true);assert.equal(rights.anon,false);assert.equal(rights.authenticated,false);
+ assert.equal((await one("select has_function_privilege('service_role','public.project_org_remaining_tokens(uuid)','EXECUTE') ok")).ok,false,'Private ledger helper is not exposed');
+ await db.query('set role service_role');
+ for(const lease of [null,randomUUID()])assert.equal((await capacity(lease)).authorized,false,'Only the exact live nonnull lease can observe capacity');
+ for(const node of [c.reviewer.id,c.director.id]){
+  await db.query('savepoint delegated_capacity');await db.query('reset role');
+  const old=await one('select token_limit,project_org_remaining_tokens(id) remaining from project_organization_nodes where id=$1',[node]);
+  assert.ok(Number(old.remaining)>37);
+  await db.query('alter table project_organization_nodes disable trigger project_org_immutable');
+  await db.query('update project_organization_nodes set token_limit=token_limit-$2+37 where id=$1',[node,old.remaining]);
+  await db.query('alter table project_organization_nodes enable trigger project_org_immutable');
+  assert.equal((await one('select project_org_remaining_tokens($1) n',[c.reviewer.id])).n,'37');
+  await db.query('set role service_role');
+  assert.equal((await capacity()).remainingTokens,37,node===c.reviewer.id?'Actual worker cumulative allocation clamps capacity':'Ancestor cumulative allocation clamps capacity');
+  await db.query('rollback to savepoint delegated_capacity');
+  for(const amendment of ["status='blocked'","deadline=now()-interval '1 second'"]){
+   await db.query('savepoint delegated_capacity');await db.query('reset role');
+   await db.query('alter table project_organization_nodes disable trigger project_org_immutable');
+   await db.query('update project_organization_nodes set '+amendment+' where id=$1',[node]);
+   await db.query('alter table project_organization_nodes enable trigger project_org_immutable');
+   assert.equal((await one("select tgenabled from pg_trigger where tgrelid='project_organization_nodes'::regclass and tgname='project_org_immutable'")).tgenabled,'O');
+   await db.query('set role service_role');assert.equal((await capacity()).remainingTokens,0,'Inactive or expired delegated authority has no capacity');
+   await db.query('rollback to savepoint delegated_capacity');
+  }
+ }
+ // This isolated branch control changes only the existing mode predicate.
+ // It proves provider-controlled work still uses its prior capacity semantics;
+ // it does not assert or fabricate a provider execution authorization.
+ await db.query('savepoint provider_capacity_branch');await db.query('reset role');
+ await db.query('create or replace function public.project_provider_mode(p_project uuid) returns boolean language sql stable security definer set search_path=public as $$select true$$');
+ await db.query("update project_organization_nodes set status='blocked' where id=$1",[c.reviewer.id]);
+ await db.query('set role service_role');assert.deepEqual(await capacity(),before,'Provider-controlled branch retains its existing capacity result');
+ await db.query('rollback to savepoint provider_capacity_branch');
+ for(const leaseState of ["lease_until=null","lease_until=now()-interval '1 second'"]){
+  await db.query('savepoint capacity_expired_lease');await db.query('reset role');
+  await db.query('update mission_assignments set '+leaseState+' where id=$1',[job.id]);await db.query('set role service_role');
+  assert.equal((await capacity()).authorized,false);await db.query('rollback to savepoint capacity_expired_lease');
+ }
+ console.log('DELEGATED_MISSION_CAPACITY_PASS: native claimed review obeys worker and ancestor limits; expired/inactive authority returns zero; exact lease and private ledger ACL retained; provider branch unchanged');
 }
 
 export function assertHistoricalReviewProjection(){
