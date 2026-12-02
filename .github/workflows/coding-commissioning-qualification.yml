@@ -8,6 +8,8 @@ on:
       - 'supabase/migrations/20261201022000_provider_failure_checkpoint.sql'
       - 'supabase/migrations/20261201153000_worker_commitment_accounting.sql'
       - 'supabase/migrations/20261201174500_lifecycle_request_admission.sql'
+      - 'supabase/migrations/20261202210000_specification_appointed_execution_owner.sql'
+      - 'supabase/migrations/20261202210100_specification_coordination_resume.sql'
       - 'tests/project-worker-admission.test.mjs'
       - 'tests/helpers/assert-worker-resource-admission.mjs'
       - 'tests/worker-resource-admission-postgres.test.mjs'
@@ -16,6 +18,9 @@ on:
       - 'tests/coding-commissioning-native.test.mjs'
       - 'tests/helpers/assert-coding-commissioning-path.mjs'
       - 'tests/helpers/assert-project-scope-ratification.mjs'
+      - 'tests/helpers/assert-direct-project-commissioning.mjs'
+      - 'tests/helpers/assert-specification-execution-owner.mjs'
+      - 'tests/specification-execution-owner-postgres.test.mjs'
       - '.github/workflows/coding-commissioning-qualification.yml'
 permissions:
   contents: read
@@ -51,3 +56,5 @@ jobs:
         run: node --test tests/coding-commissioning-native.test.mjs
       - name: Lifecycle request admission and deterministic retained correction
         run: node --test tests/orchestration-routing.test.mjs tests/project-worker-admission.test.mjs tests/worker-resource-admission-postgres.test.mjs
+      - name: Appointed specification owners and preserved coordination resume
+        run: node --test tests/specification-execution-owner-postgres.test.mjs
