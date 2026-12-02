@@ -47,7 +47,7 @@ export async function assertSpecificationCapacityRecovery(db,c){
   const probe=async(fn)=>{await db.query('savepoint capacity_recovery_negative');try{await fn();}finally{await db.query('rollback to savepoint capacity_recovery_negative');await db.query('release savepoint capacity_recovery_negative');}};
   const negative=async(sql,args=[])=>probe(async()=>{await db.query('reset role');await db.query(sql,args);await db.query('set role service_role');assert.equal(await recover(),false,sql);});
   await negative("update work_projects set objective=objective||' Changed objective' where id=$1",[project]);
-  await negative('update work_projects set actor_id=(select actor_id from managed_agents where id=$2) where id=$1',[project,coder.agent_id]);
+  await negative('delete from standalone_owner_bindings where owner_id=$1 and actor_id=$2 and chat_id=$3',[c.owner,c.actor,c.chat]);
   await negative('update work_projects set token_allowance=100000 where id=$1',[project]);
   await negative("update project_organization_nodes set status='blocked' where id=$1",[coder.id]);
   await negative("update project_organization_nodes set status='blocked' where id=$1",[director.id]);
