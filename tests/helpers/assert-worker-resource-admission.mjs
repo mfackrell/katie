@@ -455,6 +455,13 @@ export async function assertWorkerResourceAdmission(db,rival){
    await db.query(readFileSync('supabase/migrations/20261202150000_local_admission_deadline_continuity.sql','utf8').replace(/^BEGIN;\n/m,'').replace(/\nCOMMIT;\s*$/,''));
    assert.deepEqual((await one("select proacl from pg_proc where oid='recover_mission_credit_failure(uuid)'::regprocedure")).proacl,recoveryAcl);
    await db.query('set role service_role');
+   await db.query('savepoint expired_mission_only');await db.query('reset role');
+   await db.query("update agent_missions set deadline=now()-interval '1 hour' where id=$1",[mission.id]);
+   const liveContract=(await one('select to_jsonb(c) c from project_worker_contracts c where target_assignment=$1',[job.id])).c;
+   await db.query('set role service_role');await resume();
+   assert.deepEqual((await one('select to_jsonb(c) c from project_worker_contracts c where target_assignment=$1',[job.id])).c,liveContract,'A still-live SMART contract is not rewritten for enclosing mission expiry');
+   assert.equal((await one('select deadline from agent_missions where id=$1',[mission.id])).deadline.getTime(),Date.parse(liveContract.deadline));
+   await db.query('rollback to savepoint expired_mission_only');
    await db.query('savepoint expired_local_case');await expireLocal();
    for(const [sql,args] of [
     ["update work_projects set deadline=now()-interval '1 second' where id=$1",[project]],
@@ -473,6 +480,7 @@ export async function assertWorkerResourceAdmission(db,rival){
     (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
     (select to_jsonb(c) from project_worker_contracts c where target_assignment=$2) contract,
     (select to_jsonb(m) from agent_missions m where id=$3) mission,
+    (select jsonb_build_object('deadline',deadline,'maxMissions',max_missions,'tokenAllowance',token_allowance,'maxCycles',max_cycles,'cycles',cycles) from work_projects where id=$1) limits,
     (select jsonb_agg(to_jsonb(c) order by id) from mission_calls c where job_id=$2) calls,
     (select attempts from mission_assignments where id=$2) attempts,
     (select jsonb_agg(to_jsonb(j) order by id) from mission_assignments j where mission_id=$3 and status='completed') completed,
@@ -484,11 +492,12 @@ export async function assertWorkerResourceAdmission(db,rival){
     (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
     (select to_jsonb(c) from project_worker_contracts c where target_assignment=$2) contract,
     (select to_jsonb(m) from agent_missions m where id=$3) mission,
+    (select jsonb_build_object('deadline',deadline,'maxMissions',max_missions,'tokenAllowance',token_allowance,'maxCycles',max_cycles,'cycles',cycles) from work_projects where id=$1) limits,
     (select jsonb_agg(to_jsonb(c) order by id) from mission_calls c where job_id=$2) calls,
     (select attempts from mission_assignments where id=$2) attempts,
     (select jsonb_agg(to_jsonb(j) order by id) from mission_assignments j where mission_id=$3 and status='completed') completed,
     (select jsonb_agg(to_jsonb(c) order by id) from project_worker_contracts c where project_id=$1 and target_assignment<>$2) siblings`,[project,job.id,mission.id]);
-   for(const key of ['authority','calls','attempts','completed','siblings'])assert.deepEqual(expiredAfter[key],retained[key],key+' is preserved');
+   for(const key of ['authority','calls','attempts','completed','siblings','limits'])assert.deepEqual(expiredAfter[key],retained[key],key+' is preserved');
    const withoutDeadline=row=>{const {deadline,contract,...rest}=row;const {deadline:smartDeadline,...smartRest}=contract;return {...rest,contract:smartRest};};
    assert.deepEqual(withoutDeadline(expiredAfter.contract),withoutDeadline(retained.contract));
    assert.equal(Date.parse(expiredAfter.contract.deadline),retained.upper_bound.getTime());

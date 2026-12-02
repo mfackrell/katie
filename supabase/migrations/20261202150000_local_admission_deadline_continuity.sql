@@ -57,7 +57,8 @@ $expiry$||anchor;
  -- rows. No completed sibling, authority receipt, allocation or attempt moves.
  if deadline_evidence is not null then
   update project_worker_contracts set deadline=resumed_deadline,
-   contract=jsonb_set(contract,'{deadline}',to_jsonb(resumed_deadline)) where id=retained_contract.id;
+   contract=jsonb_set(contract,'{deadline}',to_jsonb(resumed_deadline))
+   where id=retained_contract.id and deadline is distinct from resumed_deadline;
   update agent_missions set deadline=resumed_deadline where id=m.id;
  end if;
 $renew$||anchor;
