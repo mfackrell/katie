@@ -423,17 +423,28 @@ test('unknown pricing, ratings, and outcomes remain unknown in the decision inpu
   assert.deepEqual({ provider: result.provider.name, model: result.modelId }, unknownPrice);
 });
 
-for (const claim of ['selected-is-cheaper', 'alternative-is-more-expensive', 'known-selected-is-cheaper-than-unpriced-alternative'] as const) {
+for (const claim of ['selected-is-cheaper', 'alternative-is-more-expensive', 'known-selected-is-cheaper-than-unpriced-alternative',
+  'observed-selected-token-cost', 'observed-alternative-latency-cost', 'observed-alternative-marginal-benefit'] as const) {
   test(`reject comparative cost invented for an unpriced model: ${claim}`, async () => {
     const message = 'Choose a quality-qualified response model.';
     const valid = choice('grok');
     const { result, calls } = await route({ message, output: call => {
       if (call.provider === 'grok') return judgment(message, valid);
-      const output = judgment(message, claim === 'selected-is-cheaper' ? unknownPrice : choice('anthropic'));
+      const output = judgment(message, claim === 'selected-is-cheaper' || claim === 'observed-selected-token-cost'
+        ? unknownPrice : choice('anthropic'));
       if (claim === 'selected-is-cheaper') {
         output.quality_qualification.cost_after_qualification = 'The selected model is cheaper than the eligible alternatives.';
       } else if (claim === 'alternative-is-more-expensive') {
         output.alternatives = [{ ...unknownPrice, why_not_selected: 'This model is more expensive than the selected model.' }];
+      } else if (claim === 'observed-selected-token-cost') {
+        // Exact rejected cost clause from the December 2 live qualification.
+        output.quality_qualification.cost_after_qualification = 'Lower token and latency cost profile suitable for brief conversational turns.';
+      } else if (claim === 'observed-alternative-latency-cost') {
+        output.alternatives = [{ ...unknownPrice,
+          why_not_selected: 'Slightly higher latency and cost for equivalent low-complexity output' }];
+      } else if (claim === 'observed-alternative-marginal-benefit') {
+        output.alternatives = [{ ...unknownPrice,
+          why_not_selected: 'Strong in conversational and dry humor but slightly higher latency and cost with marginal benefit for a brief joke with strict length limit.' }];
       } else {
         output.alternatives = [{ ...unknownPrice, why_not_selected: 'Its task-specific response quality is unverified.' }];
         output.quality_qualification.cost_after_qualification = `The selected model is cheaper than ${unknownPrice.model}.`;

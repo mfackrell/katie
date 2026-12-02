@@ -57,6 +57,7 @@ test("completion validation rejects absent, partial and cancelled reports", () =
 });
 
 test("native suites get their declared test allowance plus cleanup", () => {
+  assert.equal(nodeFileTimeout("tests/accepted-visual-correction-postgres.test.mjs"), 510_000);
   assert.equal(nodeFileTimeout("tests/coding-capacity-native-postgres.test.mjs"), 330_000);
   assert.equal(nodeFileTimeout("tests/uncommissioned-smart-claim-postgres.test.mjs"), 510_000);
   assert.equal(nodeFileTimeout("tests/smart-contract-idempotency-postgres.test.mjs"), 630_000);
