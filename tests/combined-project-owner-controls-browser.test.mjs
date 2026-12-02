@@ -18,7 +18,7 @@ test('shared conversation renders both real owner controls and refreshes origina
  Object.assign(process.env,env);Date.now=()=>clock;
  t.after(()=>{Date.now=oldNow;for(const k in saved)if(saved[k]===undefined)delete process.env[k];else process.env[k]=saved[k];});
  let signedHours=null,childStatus='blocked',resourceWrites=[],originalWrites=[],lib;
- const deadline=hours=>new Date(clock+hours*3600000).toISOString();
+ const deadline=hours=>new Date(clock+hours*3600000).toISOString().replace('.000Z','.313368+00:00');
  const resource={state:'estimated',kind:'bounded_execution_capacity',projectId:child,scopeHash:'d'.repeat(64),used:589632,authorized:600000,
   expectedAdditional:1305368,upperAdditional:1305368,proposedCeiling:1895000,proposedMaxMissions:64,needsAuthorization:true,codingJobs:8,dollarCeilingMicrousd:300000000,
   forecast:{rationale:'Bounded native stage capacity; prior charges remain counted.',totals:{lowerTokens:1305368,expectedTokens:1305368,upperTokens:1305368}}};

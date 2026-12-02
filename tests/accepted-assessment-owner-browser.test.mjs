@@ -9,7 +9,7 @@ import {modules} from './helpers/load-project-modules.mjs';
 const projectId='fe9d2658-41e3-44c1-ae8e-a0cba98371fe',packageId='f88d4d10-dfe4-479e-a2cf-41b3e8209e47';
 const chatId='970e28c6-6caf-4340-894c-4b66c8aa0d21',actorId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ownerId='04ed6c05-a586-4a56-ba81-1b50e378746b',releaseSha='1161'.repeat(10),deploymentId='dpl_AcceptedAssessmentOwnerControl',generation=91;
-const cutoff='2026-12-03T16:00:00.000Z',clock=Date.parse('2026-12-02T16:10:00Z'),stateHash='a'.repeat(64);
+const cutoff='2026-12-03T16:00:00.123456+00:00',clock=Date.parse('2026-12-02T16:10:00Z'),stateHash='a'.repeat(64);
 const transpile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
 
 test('Accepted package first-assessment GET and exact owner consent in Chromium',{timeout:90000},async t=>{
