@@ -48,6 +48,12 @@ on:
       - 'tests/helpers/assert-direct-project-completion.mjs'
       - 'tests/helpers/assert-direct-package-closure.mjs'
       - 'tests/helpers/assert-assessment-coordination-resume.mjs'
+      - 'supabase/migrations/2026120217*.sql'
+      - 'tests/accepted-assessment-*.test.mjs'
+      - 'tests/accepted-visual-correction-postgres.test.mjs'
+      - 'tests/package-visual-correction-owner.test.mjs'
+      - 'tests/combined-project-owner-controls-browser.test.mjs'
+      - 'tests/helpers/assert-accepted-visual-correction.mjs'
       - 'lib/projects/game-evidence.ts'
       - 'tests/helpers/assert-management-followup-native.mjs'
       - '.github/workflows/coding-capacity-recovery-qualification.yml'
@@ -75,6 +81,8 @@ jobs:
         run: node --test tests/coding-capacity-owner-control-browser.test.mjs
       - name: Retained checkpoint authenticated conversation control
         run: node --test tests/coding-capacity-checkpoint-owner-browser.test.mjs
+      - name: Owner renewal and retained visual acceptance controls
+        run: node --test tests/research-resource-renewal.test.mjs tests/accepted-assessment-owner-browser.test.mjs tests/accepted-assessment-visual.test.mjs tests/package-visual-correction-owner.test.mjs tests/combined-project-owner-controls-browser.test.mjs
       - run: node --test tests/coding-capacity-owner-runtime.test.mjs tests/management-followup-owner-runtime.test.mjs tests/management-direct-worker-authority.test.mjs
       - run: node --test --test-name-pattern='Registered development contract outranks|Mission108 signed package' tests/missions-runtime.test.mjs
       - run: node --test tests/management-context.test.mjs tests/project-context.test.mjs tests/package-completion-parser.test.mjs
@@ -88,5 +96,5 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y postgresql-16
           fi
-      - name: Original 96-mission recovery and real commissioning, rollback only
-        run: node --test tests/coding-capacity-native-postgres.test.mjs
+      - name: Original checkpoint and fifth visual correction through delivery, rollback only
+        run: node --test tests/accepted-visual-correction-postgres.test.mjs

@@ -14,11 +14,12 @@ function modules(overrides={},globals={}){
   if(!name.startsWith('/')&&!name.startsWith('.')&&!name.startsWith('@/'))return native(name);
   let path=name.startsWith('@/')?resolve(name.slice(2)):resolve(name);
   if(path in overrides)return overrides[path];
+  if(path.endsWith('.mjs')||path.endsWith('.json'))return native(path);
   if(!path.endsWith('.ts'))path=existsSync(path+'.ts')?path+'.ts':path;
   if(cache.has(path))return cache.get(path);
   const exports={};cache.set(path,exports);
   const code=ts.transpileModule(readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
-  vm.runInNewContext(code,{exports,require:n=>n.startsWith('.')?load(resolve(dirname(path),n)):load(n),process,Buffer,Date,JSON,console,Set,Map,URL,TextEncoder,AbortController,AbortSignal,fetch,Response,setTimeout,clearTimeout,...globals},{filename:path});
+  vm.runInNewContext(code,{exports,require:n=>n.startsWith('.')?load(resolve(dirname(path),n)):load(n),process,structuredClone,Buffer,Date,JSON,console,Set,Map,URL,TextEncoder,AbortController,AbortSignal,fetch,Response,setTimeout,clearTimeout,...globals},{filename:path});
   return exports;
  };
  return load;
@@ -153,7 +154,7 @@ test('review and execution use the same separate request envelopes without dropp
  const model=readFileSync('lib/missions/model.ts','utf8');
  assert.match(worker,/fitsMissionEnvelope\(reviewFrame,reviewInput,missionInputLimit\(claim\)\)/);
  assert.match(model,/fitsMissionEnvelope\(instruction,input,missionInputLimit\(claim\)\)/);
- assert.match(worker,/validateAnswerReview\(parseJSON\(checked.text\),assessment,projectReview\?PROJECT_ACCEPTANCE_IDS:undefined\)/);
+ assert.match(worker,/const decision=parseJSON\(checked.text\);\s*const evaluated=validateAnswerReview\(decision,assessment,projectReview\?PROJECT_ACCEPTANCE_IDS:undefined\)/);
 });
 
 test('read-only repository final stages retain complete 53K review evidence within a counted 96K envelope',()=>{

@@ -7,7 +7,13 @@ import type {Project} from './store';
 
 type Usage={actual_tokens:number|null;reserved_tokens:number|null;project_kind:string};
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
-export async function recoveryResourceProposal(p:Project) {
+export async function recoveryResourceProposal(p:Project,ownerId?:string) {
+ if(p.phase==='research'&&['blocked','failed'].includes(p.status)&&p.organization_version===1&&ownerId){
+  const {data,error}=await getSupabaseAdminClient().rpc('project_research_resource_offer',{p_owner:ownerId,p_project:p.id});
+  if(error)throw Error('Cannot read authenticated research capacity offer');
+  const offer=data as {kind:'bounded_execution_capacity';scopeHash:string;used:number;authorized:number;remaining:number;expectedAdditional:number;upperAdditional:number;proposedCeiling:number;proposedMaxMissions:number;needsAuthorization:boolean;codingJobs:number;dollarCeilingMicrousd:number;priorDeadline:string;forecast:{rationale:string;totals:{lowerTokens:number;expectedTokens:number;upperTokens:number}}}|null;
+  return offer?{...offer,state:'estimated' as const}:null;
+ }
  if(p.status!=='blocked'||p.phase!=='specification'||p.approved_hash) return null;
  const db=getSupabaseAdminClient();
  const {data:missions,error:me}=await db.from('agent_missions').select('actual_tokens,reserved_tokens,project_kind').eq('project_id',p.id).returns<Usage>();

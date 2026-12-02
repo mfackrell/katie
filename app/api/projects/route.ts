@@ -78,6 +78,13 @@ async function directorRecoveryFor(p: Project | null, request: NextRequest, prov
         || !await verifiedProjectOwnerSession(request)) return null;
     const releaseSha = process.env.VERCEL_GIT_COMMIT_SHA;
     if (!/^[a-f0-9]{40}$/.test(releaseSha ?? '')) return null;
+    if(p.id===ORIGINAL_TTT_PROJECT&&p.phase==='assessment'&&p.status==='failed'&&process.env.VERCEL_ENV==='production'){
+        try{
+            const offer=await packageExecutionOffer(p.id);
+            const recovery=offer.visualCorrection??offer.acceptedAssessment;
+            if(recovery)return {projectId:p.id,releaseSha:releaseSha!,cutoff:offer.cutoff,priorCutoff:recovery.priorCutoff,receipt:null,packageExecutionRecovery:offer};
+        }catch{ /* No current qualified accepted-assessment owner offer. */ }
+    }
     if(p.id===ORIGINAL_TTT_PROJECT&&p.phase==='development'&&process.env.VERCEL_ENV==='production'){
         if((p.status==='paused'&&p.max_missions===104)||((p.status==='failed'||p.status==='blocked')&&(p.max_missions===112||p.max_missions===118))){
             try{
@@ -227,6 +234,19 @@ async function directorRecoveryFor(p: Project | null, request: NextRequest, prov
     };
 }
 
+// A later modification shares the original conversation. Keep the accepted
+// original's remaining owner action visible beside that modification's limits.
+async function acceptedAssessmentRecoveryForChat(actorId:string,chatId:string,request:NextRequest):Promise<DirectorRecoveryOffer|null>{
+    if(process.env.VERCEL_ENV!=='production'||!await verifiedProjectOwnerSession(request))return null;
+    const original=await getSupabaseAdminClient().from('work_projects').select('actor_id,chat_id,status,phase').eq('id',ORIGINAL_TTT_PROJECT).maybeSingle<{actor_id:string;chat_id:string;status:string;phase:string}>();
+    if(original.error||original.data?.actor_id!==actorId||original.data?.chat_id!==chatId||original.data?.status!=='failed'||original.data?.phase!=='assessment')return null;
+    try{
+        const offer=await packageExecutionOffer(ORIGINAL_TTT_PROJECT);
+        const recovery=offer.visualCorrection??offer.acceptedAssessment;
+        return recovery?{projectId:ORIGINAL_TTT_PROJECT,releaseSha:offer.releaseSha,cutoff:offer.cutoff,priorCutoff:recovery.priorCutoff,receipt:null,packageExecutionRecovery:offer}:null;
+    }catch{return null;}
+}
+
 export async function GET(request: NextRequest) {
     try {
         const { actorId, chatId } = projectIdentity.parse({
@@ -239,10 +259,10 @@ export async function GET(request: NextRequest) {
         const messages = await getMessages(chatId);
         const executivePending = await hasPendingExecutiveDelivery(actorId, chatId, messages);
         const providerControlled=!!(p?.organization_version===1&&await projectRpc<boolean>('project_provider_mode',{p_project:p.id}));
-        const resourceRecovery = p&&!providerControlled ? await recoveryResourceProposal(p) : null;
+        const resourceRecovery = p&&!providerControlled ? await recoveryResourceProposal(p,p.phase==='research'&&['blocked','failed'].includes(p.status)&&await verifiedProjectOwnerSession(request)?process.env.KATIE_OWNER_AUTH_USER_ID:undefined) : null;
         return NextResponse.json({
             resourceRecovery,
-            directorRecovery: await directorRecoveryFor(p, request, providerControlled),
+            directorRecovery: await directorRecoveryFor(p, request, providerControlled)??await acceptedAssessmentRecoveryForChat(actorId,chatId,request),
             active: p?.status === 'running',
             status: p?.status ?? null,
             approval: approvalFor(p,providerControlled),
@@ -339,11 +359,20 @@ export async function PATCH(request:NextRequest){
   const p=await ownedProject(input.actorId,input.chatId);
   if(!p)return NextResponse.json({error:'Project chat unavailable'},{status:404});
   stage='recalculate_proposal';
-  const proposal=await recoveryResourceProposal(p);
+  const proposal=await recoveryResourceProposal(p,process.env.KATIE_OWNER_AUTH_USER_ID);
   if(!proposal||proposal.state!=='estimated'||!proposal.needsAuthorization||proposal.scopeHash!==input.scopeHash||
      proposal.proposedCeiling!==input.authorizedCeiling)
     return NextResponse.json({error:'Resource proposal changed; refresh before approving'},{status:409});
   stage='authorize_resources_rpc';
+  if('kind' in proposal&&proposal.kind==='bounded_execution_capacity'){
+   const release=process.env.VERCEL_GIT_COMMIT_SHA;
+   if(!/^[a-f0-9]{40}$/.test(release??'')||process.env.VERCEL_ENV!=='production')
+    return NextResponse.json({error:'Qualified production resource approval is unavailable'},{status:409});
+   const authorization=await projectRpc('project_authorize_research_resources',{
+    p_owner:process.env.KATIE_OWNER_AUTH_USER_ID,p_project:p.id,p_hash:input.scopeHash,
+    p_ceiling:input.authorizedCeiling,p_hours:input.renewalHours,p_approval:randomUUID(),p_release:release});
+   return NextResponse.json({authorization,recovery:'pending_developer_orchestrator'});
+  }
   const deadline=new Date(Date.now()+input.renewalHours*3600000).toISOString();
   const {data,error}=await (await import('@/lib/data/supabase/admin')).getSupabaseAdminClient().rpc(
    'authorize_work_project_resources',{

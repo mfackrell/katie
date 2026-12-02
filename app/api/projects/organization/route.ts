@@ -16,7 +16,7 @@ import {mission84ProviderRetryOffer,M84_PROVIDER_MISSION,M84_PROVIDER_ASSIGNMENT
 import {managementContextRetestOffer} from '@/lib/projects/management-context-retest';
 import {followupManagementRetestOffer} from '@/lib/projects/management-followup-retest';
 import {codingCapacityOffer} from '@/lib/projects/coding-capacity-recovery';
-import {packageExecutionOffer,ORIGINAL_PACKAGE,matchesPackageTerms,matchesCorrectiveTerms,matchesCompletionTerms,matchesInvalidRetryTerms,matchesCheckpointTerms} from '@/lib/projects/package-execution-authorization';
+import {packageExecutionOffer,ORIGINAL_PACKAGE,matchesPackageTerms,matchesCorrectiveTerms,matchesCompletionTerms,matchesInvalidRetryTerms,matchesCheckpointTerms,matchesAcceptedAssessmentTerms,matchesVisualCorrectionTerms} from '@/lib/projects/package-execution-authorization';
 import {originalBoundedRecoveryOffer,ORIGINAL_RECOVERY_MISSION,ORIGINAL_RECOVERY_ASSIGNMENT} from '@/lib/projects/original-bounded-recovery';
 const financialTerms=z.object({objective:z.string().min(1).max(8000),clarifications:z.string().max(8000),
  repositoryId:z.string().uuid().nullable(),repository:z.string().nullable(),deadline:z.string().datetime({offset:true}),
@@ -188,14 +188,19 @@ const correctivePackageInput=packageExecutionInput.extend({trialAction:z.literal
 const completionPackageInput=correctivePackageInput.extend({trialAction:z.literal('authorize_package_completion'),completionTerms:z.unknown().refine(matchesCompletionTerms)}).strict();
 const invalidRetryPackageInput=correctivePackageInput.extend({trialAction:z.literal('authorize_package_invalid_response_retries'),invalidRetryTerms:z.unknown().refine(matchesInvalidRetryTerms)}).strict();
 const checkpointPackageInput=packageExecutionInput.extend({trialAction:z.literal('authorize_package_checkpoint_recovery'),checkpointTerms:z.unknown().refine(matchesCheckpointTerms),cutoff:z.string().datetime(),candidateSha:z.string().regex(/^[a-f0-9]{40}$/),checkpointSha:z.string().regex(/^[a-f0-9]{40}$/),priorRunId:z.string().regex(/^[0-9]+$/)}).strict();
-const input=z.union([checkpointPackageInput,invalidRetryPackageInput,completionPackageInput,correctivePackageInput,packageExecutionInput,codingCapacityInput,followupRetestInput,contextRetestInput,mission84ProviderRetryInput,financialInput,providerTrialInput,directorRecoveryInput,continuationInput,renewalInput,hierarchyRecoveryInput,pausedRenewalInput,managementResumeInput,blockedWindowInput,blockedResumeInput,managementRetestInput,futureMission79WindowInput,bindMission79ReleaseInput,mission79RetryApprovalInput,mission79WatchdogRecoveryInput,mission80WatchdogRecoveryInput,mission82WatchdogRecoveryInput,originalBoundedRecoveryInput]);
+const acceptedAssessmentInput=packageExecutionInput.extend({trialAction:z.literal('authorize_accepted_package_assessment'),assessmentTerms:z.unknown().refine(matchesAcceptedAssessmentTerms),cutoff:z.string().datetime(),candidateSha:z.string().regex(/^[a-f0-9]{40}$/),checkpointAuthorizationId:z.string().uuid(),settlementId:z.string().uuid()}).strict();
+const visualCorrectionInput=packageExecutionInput.extend({trialAction:z.literal('authorize_package_visual_correction'),visualCorrectionTerms:z.unknown().refine(matchesVisualCorrectionTerms),renewalHours:z.union([z.literal(48),z.literal(72)]),cutoff:z.string().datetime(),candidateSha:z.string().regex(/^[a-f0-9]{40}$/),checkpointAuthorizationId:z.string().uuid(),settlementId:z.string().uuid(),waitForProjectId:z.literal('5af9f23a-4746-475b-a7f4-87f19fb9e20a')}).strict();
+const input=z.union([visualCorrectionInput,acceptedAssessmentInput,checkpointPackageInput,invalidRetryPackageInput,completionPackageInput,correctivePackageInput,packageExecutionInput,codingCapacityInput,followupRetestInput,contextRetestInput,mission84ProviderRetryInput,financialInput,providerTrialInput,directorRecoveryInput,continuationInput,renewalInput,hierarchyRecoveryInput,pausedRenewalInput,managementResumeInput,blockedWindowInput,blockedResumeInput,managementRetestInput,futureMission79WindowInput,bindMission79ReleaseInput,mission79RetryApprovalInput,mission79WatchdogRecoveryInput,mission80WatchdogRecoveryInput,mission82WatchdogRecoveryInput,originalBoundedRecoveryInput]);
 export async function GET(request:NextRequest){
  if(!await verifiedProjectOwnerSession(request))return NextResponse.json({error:'Authenticated owner session required'},{status:403});
  if(new URL(request.url).searchParams.get('projectId')!==ORIGINAL_TTT_PROJECT)
   return NextResponse.json({error:'Original project required'},{status:400});
  try{
-   if(new URL(request.url).searchParams.get('packageId')===ORIGINAL_PACKAGE)
-    return NextResponse.json({packageExecutionRecovery:await packageExecutionOffer(ORIGINAL_TTT_PROJECT)},{headers:{'Cache-Control':'no-store'}});
+   if(new URL(request.url).searchParams.get('packageId')===ORIGINAL_PACKAGE){
+    const rawHours=new URL(request.url).searchParams.get('hours');
+    if(rawHours!==null&&rawHours!=='48'&&rawHours!=='72')return NextResponse.json({error:'Choose exactly 48 or 72 hours'},{status:400});
+    return NextResponse.json({packageExecutionRecovery:await packageExecutionOffer(ORIGINAL_TTT_PROJECT,rawHours===null?undefined:rawHours==='48'?48:72)},{headers:{'Cache-Control':'no-store'}});
+   }
   try{return NextResponse.json({codingCapacityRecovery:await codingCapacityOffer(ORIGINAL_TTT_PROJECT)},{headers:{'Cache-Control':'no-store'}});}
   catch{ /* No new exhausted-project commissioning offer. */ }
   try{return NextResponse.json({followupManagementRetest:await followupManagementRetestOffer(ORIGINAL_TTT_PROJECT)},
@@ -235,6 +240,28 @@ export async function POST(request:NextRequest){
  if(!parsed.success)return NextResponse.json({error:'Invalid project authority request'},{status:400});
  const p=parsed.data;
  try{
+ if('trialAction' in p&&p.trialAction==='authorize_package_visual_correction'){
+  const offer=await packageExecutionOffer(p.projectId,p.renewalHours),c=offer.visualCorrection;
+  if(!c||!matchesVisualCorrectionTerms(p.visualCorrectionTerms)||c.terms.renewalHours!==p.renewalHours||(p.visualCorrectionTerms as {renewalHours:number}).renewalHours!==p.renewalHours
+   ||offer.stateHash!==p.stateHash||offer.releaseSha!==p.releaseSha||offer.releaseGeneration!==p.releaseGeneration||offer.deploymentId!==p.deploymentId
+   ||offer.cutoff!==p.cutoff||c.candidateSha!==p.candidateSha||c.checkpointAuthorizationId!==p.checkpointAuthorizationId||c.settlementId!==p.settlementId||c.waitForProjectId!==p.waitForProjectId)
+   return NextResponse.json({error:'Exact displayed visual correction, source checkpoint and selected renewed window required'},{status:409});
+  const epoch=await rpc<{generation:number;active:boolean;deploymentId:string|null}>('project_org_retest_release_epoch',{p_project:p.projectId,p_release:p.releaseSha});
+  const failure=mission79ReleaseIdentityFailure(epoch,{releaseGeneration:p.releaseGeneration,deploymentId:p.deploymentId},process.env.VERCEL_DEPLOYMENT_ID);
+  if(failure)return NextResponse.json({error:mission79ReleaseIdentityMessage(failure),code:failure},{status:409});
+  if(!await verifyMission79ActiveProductionSha(p.releaseSha,fetch,request.headers.get('cookie')))return NextResponse.json({error:'Exact canonical Katie production identity required'},{status:409});
+  return NextResponse.json(await rpc('project_org_package_checkpoint_authorize',{p_owner:process.env.KATIE_OWNER_AUTH_USER_ID,p_project:p.projectId,p_package:p.packageId,p_release:p.releaseSha,p_generation:p.releaseGeneration,p_deployment:p.deploymentId,p_authorization:p.authorizationId,p_state_hash:p.stateHash,p_terms:p.visualCorrectionTerms,p_cutoff:p.cutoff,p_consent:p.paidInferenceConsent}),{headers:{'Cache-Control':'no-store'}});
+ }
+ if('trialAction' in p&&p.trialAction==='authorize_accepted_package_assessment'){
+  const offer=await packageExecutionOffer(p.projectId),c=offer.acceptedAssessment;
+  if(!c||!matchesAcceptedAssessmentTerms(p.assessmentTerms)||offer.stateHash!==p.stateHash||offer.releaseSha!==p.releaseSha||offer.releaseGeneration!==p.releaseGeneration||offer.deploymentId!==p.deploymentId
+   ||offer.cutoff!==p.cutoff||c.candidateSha!==p.candidateSha||c.checkpointAuthorizationId!==p.checkpointAuthorizationId||c.settlementId!==p.settlementId)return NextResponse.json({error:'Exact displayed accepted package, first assessment and renewed deadline required'},{status:409});
+  const epoch=await rpc<{generation:number;active:boolean;deploymentId:string|null}>('project_org_retest_release_epoch',{p_project:p.projectId,p_release:p.releaseSha});
+  const failure=mission79ReleaseIdentityFailure(epoch,{releaseGeneration:p.releaseGeneration,deploymentId:p.deploymentId},process.env.VERCEL_DEPLOYMENT_ID);
+  if(failure)return NextResponse.json({error:mission79ReleaseIdentityMessage(failure),code:failure},{status:409});
+  if(!await verifyMission79ActiveProductionSha(p.releaseSha,fetch,request.headers.get('cookie')))return NextResponse.json({error:'Exact canonical Katie production identity required'},{status:409});
+  return NextResponse.json(await rpc('project_org_package_checkpoint_authorize',{p_owner:process.env.KATIE_OWNER_AUTH_USER_ID,p_project:p.projectId,p_package:p.packageId,p_release:p.releaseSha,p_generation:p.releaseGeneration,p_deployment:p.deploymentId,p_authorization:p.authorizationId,p_state_hash:p.stateHash,p_terms:p.assessmentTerms,p_cutoff:p.cutoff,p_consent:p.paidInferenceConsent}),{headers:{'Cache-Control':'no-store'}});
+ }
  if('trialAction' in p&&p.trialAction==='authorize_package_checkpoint_recovery'){
   const offer=await packageExecutionOffer(p.projectId),c=offer.checkpointRecovery;
   if(!c||!matchesCheckpointTerms(p.checkpointTerms)||offer.stateHash!==p.stateHash||offer.releaseSha!==p.releaseSha||offer.releaseGeneration!==p.releaseGeneration||offer.deploymentId!==p.deploymentId
@@ -247,7 +274,7 @@ export async function POST(request:NextRequest){
  }
  if('trialAction' in p&&(p.trialAction==='authorize_existing_package_execution'||p.trialAction==='authorize_package_corrective_continuation'||p.trialAction==='authorize_package_completion'||p.trialAction==='authorize_package_invalid_response_retries')){
   const offer=await packageExecutionOffer(p.projectId);
-  if(offer.checkpointRecovery)return NextResponse.json({error:'Retained checkpoint requires its explicit consolidated authorization'},{status:409});
+  if(offer.checkpointRecovery||offer.acceptedAssessment||offer.visualCorrection)return NextResponse.json({error:'Retained checkpoint requires its explicit consolidated authorization'},{status:409});
   const completion=p.trialAction==='authorize_package_completion';
   const invalidRetry=p.trialAction==='authorize_package_invalid_response_retries';
    const corrective=p.trialAction==='authorize_package_corrective_continuation'||completion||invalidRetry;
