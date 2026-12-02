@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {rpc,readMission} from '@/lib/missions/store';
-import {initialResearchReviewRequest,initialReviewCapacity,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
+import {initialResearchReviewRequest,initialReviewCapacity,initialReviewCountRequest,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
 import {countInitialReviewInput} from './initial-review-commissioning';
 import {PROJECT_ACCEPTANCE_IDS} from './completion';
 import type {Claim} from '@/lib/missions/types';
@@ -455,7 +455,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings):[];
  const deterministicMarker=claim.job.payload.deterministicReviewCommissioning as {assignmentId?:unknown;checkpointMissionId?:unknown}|undefined;
  const pendingReviewMission=pendingMissions.find(m=>m.id===(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId);
+ const retainedReviews=((pendingReviewMission?.project_evidence as ManagementRow|null)?.specificationRecovery as ManagementRow|null)?.priorReviews;
  const initialReviewStage=project.phase==='research'&&pendingStage.length===1&&pendingStage[0].role==='review'
+  &&statuses.some(j=>j.id===pendingStage[0].assignmentId&&j.job_key==='review')
+  &&!(Array.isArray(retainedReviews)&&retainedReviews.length)
   &&typeof pendingReviewMission?.objective==='string'&&staticResearchReviewEvidence(pendingReviewMission.objective)?pendingStage[0]:null;
  if(deterministicMarker&&(!initialReviewStage||deterministicMarker.assignmentId!==initialReviewStage.assignmentId
   ||deterministicMarker.checkpointMissionId!==(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId))
@@ -525,7 +528,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
     parentObjective:principal.objective,instruction:review.instruction,capability:'analysis',
     deliverable:'The existing structured independent review verdict, with every fixed phase acceptance check and evidence-based findings.',
     acceptance:PROJECT_ACCEPTANCE_IDS.map(id=>({criterion:id,evidence:'The saved independent review includes this check exactly once with supporting evidence.'})),
-    inventory:[{item:'Complete initial review comparison request; source requirements, current candidate and dependency evidence',contextChars:request.input.length}],
+    inventory:[{item:'Complete counted initial review request, including instructions, schema, requirements, candidate and source evidence',contextChars:JSON.stringify(initialReviewCountRequest(request,counted.model)).length}],
     estimate:{basis:'declared_inventory',tokens:capacity.minimumTokens,seconds,
      rationale:JSON.stringify({requestHash:counted.requestHash,provider:counted.provider,model:counted.model,inputTokens:counted.inputTokens,outputTokens:request.outputTokens,routingTokens,countedAt:counted.checkedAt}),
      uncertainty:'Authenticated provider count is a sizing reference; retained routing reservations estimate routing. Native current model, token, monetary and lease admission remains authoritative.'},

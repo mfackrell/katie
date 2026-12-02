@@ -72,6 +72,16 @@ test('a stale deterministic resume marker cannot fall back to management inferen
  assert.deepEqual(f.stats(),{modelCalls:0,countCalls:0});
 });
 
+test('revision reviews and retained prior-review contexts preserve their existing commissioning path',async()=>{
+ for(const kind of ['review_again','retained']){
+  const f=fixture();delete f.claim.job.payload.deterministicReviewCommissioning;
+  if(kind==='review_again'){f.review.job_key='review_again';f.review.dependencies=['revision'];f.compose.job_key='revision';f.compose.role='revise';}
+  else f.mission.project_evidence.specificationRecovery={priorReviews:[{sourceJobId:'saved-review',findings:'Retain this material finding.'}]};
+  await assert.rejects(f.run(),/Management inference is forbidden/);
+  assert.deepEqual(f.stats(),{modelCalls:1,countCalls:0});
+ }
+});
+
 test('short execution windows do not lower the fixed work estimate to obtain admission',async()=>{
  const f=fixture();f.mission.deadline=new Date(Date.now()+90000).toISOString();
  await assert.rejects(f.run(),/execution window is insufficient/);assert.equal(f.stats().modelCalls,0);

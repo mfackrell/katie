@@ -328,7 +328,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   if(!fitsMissionEnvelope(reviewFrame,reviewInput,missionInputLimit(claim)))
     throw new MissionModelFailure('Review input exceeds its bounded envelope before provider dispatch; candidate and receipts remain saved.',{
       reviewContextOverflow:true,candidateJobId:target.id,reviewInputCharacters:reviewInput.length,reviewInstructionCharacters:reviewFrame.length});
-  const initialResearch=mission.project_kind==='research'&&staticResearchReviewEvidence(mission.objective)&&job.job_key==='review'&&!sourceGroups.length&&!priorReviews.length
+  const initialResearch=projectReview&&mission.project_kind==='research'&&staticResearchReviewEvidence(mission.objective)&&job.job_key==='review'&&!sourceGroups.length&&!priorReviews.length
    ?initialResearchReviewRequest(claim,saved.jobs):null;
   const checked=await model(claim,initialResearch?.instruction??reviewFrame,initialResearch?.input??reviewInput,'none','comparison');
   const evaluated=validateAnswerReview(parseJSON(checked.text),assessment,projectReview?PROJECT_ACCEPTANCE_IDS:undefined);
