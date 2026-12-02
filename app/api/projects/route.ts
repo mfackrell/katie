@@ -239,7 +239,7 @@ export async function GET(request: NextRequest) {
         const messages = await getMessages(chatId);
         const executivePending = await hasPendingExecutiveDelivery(actorId, chatId, messages);
         const providerControlled=!!(p?.organization_version===1&&await projectRpc<boolean>('project_provider_mode',{p_project:p.id}));
-        const resourceRecovery = p&&!providerControlled ? await recoveryResourceProposal(p) : null;
+        const resourceRecovery = p&&!providerControlled ? await recoveryResourceProposal(p,p.phase==='research'&&['blocked','failed'].includes(p.status)&&await verifiedProjectOwnerSession(request)?process.env.KATIE_OWNER_AUTH_USER_ID:undefined) : null;
         return NextResponse.json({
             resourceRecovery,
             directorRecovery: await directorRecoveryFor(p, request, providerControlled),
@@ -339,11 +339,20 @@ export async function PATCH(request:NextRequest){
   const p=await ownedProject(input.actorId,input.chatId);
   if(!p)return NextResponse.json({error:'Project chat unavailable'},{status:404});
   stage='recalculate_proposal';
-  const proposal=await recoveryResourceProposal(p);
+  const proposal=await recoveryResourceProposal(p,process.env.KATIE_OWNER_AUTH_USER_ID);
   if(!proposal||proposal.state!=='estimated'||!proposal.needsAuthorization||proposal.scopeHash!==input.scopeHash||
      proposal.proposedCeiling!==input.authorizedCeiling)
     return NextResponse.json({error:'Resource proposal changed; refresh before approving'},{status:409});
   stage='authorize_resources_rpc';
+  if('kind' in proposal&&proposal.kind==='bounded_execution_capacity'){
+   const release=process.env.VERCEL_GIT_COMMIT_SHA;
+   if(!/^[a-f0-9]{40}$/.test(release??'')||process.env.VERCEL_ENV!=='production')
+    return NextResponse.json({error:'Qualified production resource approval is unavailable'},{status:409});
+   const authorization=await projectRpc('project_authorize_research_resources',{
+    p_owner:process.env.KATIE_OWNER_AUTH_USER_ID,p_project:p.id,p_hash:input.scopeHash,
+    p_ceiling:input.authorizedCeiling,p_hours:input.renewalHours,p_approval:randomUUID(),p_release:release});
+   return NextResponse.json({authorization,recovery:'pending_developer_orchestrator'});
+  }
   const deadline=new Date(Date.now()+input.renewalHours*3600000).toISOString();
   const {data,error}=await (await import('@/lib/data/supabase/admin')).getSupabaseAdminClient().rpc(
    'authorize_work_project_resources',{
