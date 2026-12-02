@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createUncommissionedResearchFixture} from './assert-uncommissioned-smart-claim.mjs';
 import {modules} from './load-project-modules.mjs';
 
 export async function assertWorkerResourceAdmission(db,rival){
+ assertHistoricalReviewProjection();
  await db.query('reset role');
  await db.query('alter table agent_missions alter column created_at set default now()');
  const c=await createUncommissionedResearchFixture(db,{reviewerTools:['analysis','repository_review','research'],reviewerTokens:46000}),{one,project,mission,plan,actor,chat}=c;
@@ -93,15 +94,18 @@ export async function assertWorkerResourceAdmission(db,rival){
  await assert.rejects(db.query("update project_events set data='{}' where id=$1",[evidenceReceipt.id]),/append-only/i);
  await db.query('set role service_role');
  const correction=await c.session();
- const runCorrection=async(client,commands,session=correction,stage='resources')=>{
+ const runCorrection=async(client,commands,session=correction,stage='resources',countedTokens=1000)=>{
   const adapter={from(table){
    assert.match(table,/^[a-z_]+$/);let columns='*',where=[],values=[],orders=[],single=false,range;
    const q={select(v){assert.match(v,/^[a-z_,*]+$/);columns=v;return q;},eq(k,v){values.push(v);where.push(k+'=$'+values.length);return q;},in(k,v){values.push(v);where.push(k+'=any($'+values.length+')');return q;},order(k,o){orders.push(k+(o.ascending?' asc':' desc'));return q;},range(a,b){range=[a,b];return q;},single(){single=true;return q;},then(ok,bad){
     return client.query('select '+columns+' from '+table+(where.length?' where '+where.join(' and '):'')+(orders.length?' order by '+orders.join(','):'')+(range?' limit '+(range[1]-range[0]+1)+' offset '+range[0]:''),values)
-     .then(r=>({data:JSON.parse(JSON.stringify(single?r.rows[0]:r.rows)),error:null})).then(ok,bad);
+     .then(r=>{if(table==='mission_calls')for(const row of r.rows)for(const key of ['reserved_tokens','actual_tokens'])if(row[key]!==null&&row[key]!==undefined)row[key]=Number(row[key]);return {data:JSON.parse(JSON.stringify(single?r.rows[0]:r.rows)),error:null};}).then(ok,bad);
    }};return q;
   }};
-  const {executeManagementClaim}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>adapter},'@/lib/missions/store':{rpc:async(name,args)=>{
+  const {executeManagementClaim}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>adapter},'@/lib/missions/store':{readMission:async id=>({mission:(await client.query('select to_jsonb(m) m from agent_missions m where id=$1',[id])).rows[0].m,jobs:(await client.query('select to_jsonb(j) j from mission_assignments j where mission_id=$1 order by created_at,id',[id])).rows.map(r=>r.j)}),rpc:async(name,args)=>{
+   if(name==='project_org_review_token_plan')return (await client.query('select project_org_review_token_plan($1,$2,$3,$4) p',[args.p_job,args.p_lease,args.p_worker,args.p_tokens])).rows[0].p;
+   if(name==='project_org_remaining_tokens')return Number((await client.query('select project_org_remaining_tokens($1) n',[args.p_node])).rows[0].n);
+   if(name==='project_worker_unspent_commitments')return Number((await client.query('select project_worker_unspent_commitments($1,$2,$3) n',[args.p_worker,args.p_replace,args.p_tokens])).rows[0].n);
    if(name==='project_provider_mode')return false;
    if(name==='project_worker_request_correction')return (await client.query('select project_worker_request_correction($1) value',[args.p_target])).rows[0].value;
    assert.equal(name,'project_org_decide');return client.query('select project_org_decide($1,$2,$3)',[args.p_job,args.p_lease,JSON.stringify(args.p_commands)]);
@@ -109,12 +113,12 @@ export async function assertWorkerResourceAdmission(db,rival){
   const currentMission=(await client.query('select * from agent_missions where id=$1',[session.missionId])).rows[0];
   const currentJob=(await client.query('select * from mission_assignments where id=$1',[session.job])).rows[0];
   await executeManagementClaim(JSON.parse(JSON.stringify({mission:currentMission,job:currentJob})),async(_claim,instruction)=>{
-   assert.notEqual(stage,'request','Measured request admission correction must not purchase management inference');
+   assert.ok(!['request','initial-review'].includes(stage),'Deterministic resource/review commissioning must not purchase management inference');
    assert.match(instruction,stage==='resources'?/CURRENT DECISION: CORRECT EXISTING WORKER RESOURCES/:/CURRENT DECISION: COMMISSION PENDING WORK/);
    assert.ok(instruction.includes(commands[0].assignmentId??worker.id));
    if(stage==='resources')assert.ok(instruction.includes(hash));
    return {text:JSON.stringify(commands)};
-  });
+  },async(request,reference)=>{if(countedTokens instanceof Error)throw countedTokens;const body=modules()('@/lib/missions/initial-review-request').initialReviewCountRequest(request,reference.model);return {inputTokens:countedTokens,...reference,requestHash:createHash('sha256').update(JSON.stringify(body)).digest('hex'),checkedAt:new Date().toISOString()};});
  };
  await assert.rejects(runCorrection(db,[{action:'authorize_assignment',assignmentId:worker.id,expectedContractHash:hash,smart:amended},premature]),e=>e.evidence?.code==='worker_resource_stage');
  await assert.rejects(runCorrection(db,[{action:'ready'}]),e=>e.evidence?.code==='worker_resource_stage');
@@ -398,8 +402,135 @@ export async function assertWorkerResourceAdmission(db,rival){
   assert.equal(managerClaim.mission.id,scheduled.missionId);
   const session={job:managerClaim.job.id,lease:managerClaim.job.lease,missionId:managerClaim.mission.id};
   const smart={...c.contract,instruction:job.instruction,objective:role==='compose'?'Synthesize the completed research findings':'Independently verify the completed research synthesis',...(role==='compose'?{tokens:20000,estimate:{...c.contract.estimate,tokens:16000}}:{})};
-  await assert.rejects(runCorrection(db,[{action:'authorize_assignment',assignmentId:job.id,smart},premature],session,'pending'),e=>e.evidence?.code==='worker_resource_stage');
-  await runCorrection(db,[{action:'authorize_assignment',assignmentId:job.id,smart}],session,'pending');
+  if(role==='review'){
+   await db.query('begin');await db.query('reset role');
+   await db.query(readFileSync('supabase/migrations/20261201153000_worker_commitment_accounting.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+   const initialReviewInstruction='Independently verify the requested outcome and supporting work. Challenge unsupported conclusions, incorrect calculations, missing material requirements and false action claims.';
+   await db.query('update mission_assignments set instruction=$2 where id=$1',[job.id,initialReviewInstruction]);
+   await db.query('set role service_role');
+   const initialSmart={...smart,instruction:initialReviewInstruction};
+   const attachExecution=async(id)=>{
+    const call=await one('select id,actual_tokens from mission_calls where job_id=$1 order by created_at desc limit 1',[id]);
+    const tokens=Number(call.actual_tokens);
+    await db.query('select finish_mission_call($1,$2,$3)',[call.id,tokens,{provider:'openai',model:'preparation-retry-fixture',operation:'execution',id:'resp_review_fixture_'+call.id,usage:{input_tokens:tokens-20,output_tokens:20,total_tokens:tokens}}]);
+   };
+   const composeJob=await one("select id from mission_assignments where mission_id=$1 and role='compose'",[mission.id]);
+   await attachExecution(composeJob.id);
+   await pay({id:session.job,lease:session.lease});await attachExecution(session.job);
+   const capacityDetail='SMART estimated workload exceeds single-worker context, resources or execution window; decompose before dispatch';
+   await db.query('savepoint native_initial_review_rejection');
+   await assert.rejects(c.decide(session,[{action:'authorize_assignment',assignmentId:job.id,smart:{...initialSmart,tokens:200000,estimate:{...initialSmart.estimate,tokens:190000}}}]),/SMART.*resources or execution window/);
+   await db.query('rollback to savepoint native_initial_review_rejection');
+   const failedReviewCommission={detail:capacityDetail,managementCommandRejection:{code:'smart_contract_capacity',action:'authorize_assignment',reason:capacityDetail,targets:[],position:1,proposalHash:'f'.repeat(64),priorAppointments:0}};
+   await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[session.job,session.lease,failedReviewCommission]);
+   await db.query("select finish_work_project($1,$2,'block',$3)",[project,await c.leaseProject(),{detail:'Project management cannot achieve its objective within bounded retry authority'}]);
+   await db.query('savepoint predecessor_review_resume');await assert.rejects(resume(),/not eligible|cannot|unavailable|Only an authorized/i);await db.query('rollback to savepoint predecessor_review_resume');
+   const reviewResumeSnapshot=()=>one(`select
+    (select to_jsonb(j) from mission_assignments j where id=$2) manager,
+    (select to_jsonb(j) from mission_assignments j where id=$3) review,
+    (select jsonb_agg(to_jsonb(j) order by id) from mission_assignments j where mission_id=$4 and id<>$3) completed,
+    (select jsonb_agg(to_jsonb(c) order by c.id) from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls,
+    (select jsonb_agg(to_jsonb(c) order by id) from project_worker_contracts c where project_id=$1) contracts,
+    (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+    (select jsonb_build_object('tokenAllowance',token_allowance,'maxMissions',max_missions,'maxCycles',max_cycles,'cycles',cycles,'failures',failures,'deadline',deadline,'progressSince',progress_since) from work_projects where id=$1) limits`,[project,session.job,job.id,mission.id]);
+   const beforeReviewResume=await reviewResumeSnapshot();
+   await db.query('reset role');
+   await db.query(readFileSync('supabase/migrations/20261202160500_worker_allocation_rebalance.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+   await db.query(readFileSync('supabase/migrations/20261202161000_deterministic_review_commissioning_resume.sql','utf8').replace(/^BEGIN;\n/m,'').replace(/\nCOMMIT;\s*$/,''));
+   await db.query('set role service_role');
+   for(const [sql,args] of [
+    ["update mission_assignments set attempts=1 where id=$1",[job.id]],
+    ["update mission_assignments set result=jsonb_set(result,'{managementCommandRejection,code}','\"unrelated_failure\"'::jsonb) where id=$1",[session.job]],
+    ["update mission_calls set actual_tokens=null where job_id=$1",[session.job]],
+    ["update mission_assignments set result=jsonb_set(result,'{text}','\"\"'::jsonb) where id=$1",[composeJob.id]],
+    ["update project_organization_authority set ceiling_microusd=299000000 where project_id=$1",[project]],
+   ]){
+    await db.query('savepoint invalid_initial_review_resume');await db.query('reset role');await db.query(sql,args);await db.query('set role service_role');
+    await assert.rejects(resume(),/not eligible|unavailable|Only an authorized/i,sql);
+    await db.query('rollback to savepoint invalid_initial_review_resume');
+   }
+   await db.query('savepoint foreign_initial_review_resume');await assert.rejects(resume(randomUUID()),/unavailable|no rows|scope/i);await db.query('rollback to savepoint foreign_initial_review_resume');
+   const resumedReview=(await resume()).rows[0].p;assert.equal(resumedReview.status,'running');assert.equal(resumedReview.active_mission_id,session.missionId);
+   const afterReviewResume=await reviewResumeSnapshot();
+   for(const key of ['review','completed','calls','contracts','authority','limits'])assert.deepEqual(afterReviewResume[key],beforeReviewResume[key],key+' is retained by deterministic review resume');
+   assert.equal(afterReviewResume.manager.attempts,beforeReviewResume.manager.attempts);assert.deepEqual(afterReviewResume.manager.result,beforeReviewResume.manager.result);
+   assert.deepEqual(afterReviewResume.manager.payload.deterministicReviewCommissioning,{assignmentId:job.id,checkpointMissionId:mission.id});
+   const reviewReceipt=await one("select * from project_events where project_id=$1 and event='resume' and data->>'recovery'='deterministic-review-commissioning'",[project]);
+   assert.deepEqual(reviewReceipt.data.priorAssignment,beforeReviewResume.manager);assert.equal(reviewReceipt.data.additionalPaidInference,0);
+   await db.query('savepoint immutable_review_resume');await db.query('reset role');await assert.rejects(db.query("update project_events set data='{}' where id=$1",[reviewReceipt.id]),/append-only/i);await db.query('rollback to savepoint immutable_review_resume');
+   const reclaimed=await claim();assert.equal(reclaimed.job.id,session.job);assert.equal(reclaimed.job.attempts,beforeReviewResume.manager.attempts+1);
+   for(const reserve of ['reserve_mission_call','reserve_mission_routing_call']){
+    await db.query('savepoint no_review_management_inference');
+    await assert.rejects(db.query('select '+reserve+'($1,$2,$3,$4,$5)',[session.job,reclaimed.job.lease,randomUUID(),'openai:preparation-retry-fixture',100]),/Deterministic reviewer commissioning cannot purchase inference/);
+    await db.query('rollback to savepoint no_review_management_inference');
+   }
+   await db.query('savepoint immutable_no_inference_guard');await db.query('reset role');
+   await db.query("update mission_assignments set payload=payload-'deterministicReviewCommissioning' where id=$1",[session.job]);
+   await db.query('set role service_role');
+   await assert.rejects(db.query('select reserve_mission_call($1,$2,$3,$4,$5)',[session.job,reclaimed.job.lease,randomUUID(),'openai:preparation-retry-fixture',100]),/Deterministic reviewer commissioning cannot purchase inference/);
+   await db.query('rollback to savepoint immutable_no_inference_guard');
+   for(const counted of [new Error('Authenticated provider count unavailable'),1000000000]){
+    await db.query('savepoint invalid_initial_review_sizing');
+    await assert.rejects(runCorrection(db,[],{...session,lease:reclaimed.job.lease},'initial-review',counted),e=>e.evidence?.code==='initial_review_capacity'&&
+     (counted instanceof Error?/Authenticated provider count unavailable/:/needs|fit|capacity|allowance|allocation/i).test(e.message)&&!/permission denied|does not exist|syntax error/i.test(e.message));
+    await db.query('rollback to savepoint invalid_initial_review_sizing');
+    assert.equal((await one('select count(*)::int n from project_worker_contracts where target_assignment=$1',[job.id])).n,0);
+    assert.deepEqual((await reviewResumeSnapshot()).calls,beforeReviewResume.calls);
+   }
+   const allocationBefore=(await db.query('select to_jsonb(n) n from project_organization_nodes n where project_id=$1 order by id',[project])).rows.map(r=>r.n);
+   const allocationPlan=(await one('select project_org_review_token_plan($1,$2,$3,$4) p',[session.job,reclaimed.job.lease,c.reviewer.id,35356])).p;
+   assert.ok(allocationPlan?.commands.length>=2);assert.ok(allocationPlan.availableTokens>=35356);
+   assert.equal((await one('select project_org_review_token_plan($1,$2,$3,$4) p',[session.job,reclaimed.job.lease,randomUUID(),35356])).p,null);
+   const allocationCommand=allocationPlan.commands[0];
+   for(const command of [
+    {...allocationCommand,expectedTokens:allocationCommand.expectedTokens+1},
+    {...allocationCommand,tokens:1},
+    {...allocationCommand,tokens:1000000000},
+    {...allocationCommand,tools:['analysis']},
+    {...allocationCommand,nodeId:randomUUID()},
+   ]){
+    await db.query('savepoint invalid_review_allocation');
+    await assert.rejects(c.decide({...session,lease:reclaimed.job.lease},[command]),/amendment|allocation|subordinate|authority/i);
+    await db.query('rollback to savepoint invalid_review_allocation');
+   }
+   await db.query('savepoint unsettled_review_allocation');await db.query('reset role');
+   await db.query('update mission_calls set actual_tokens=null where job_id=$1',[session.job]);await db.query('set role service_role');
+   await assert.rejects(c.decide({...session,lease:reclaimed.job.lease},allocationPlan.commands),/settled|authority|usage/i);
+   await db.query('rollback to savepoint unsettled_review_allocation');
+   await runCorrection(db,[],{...session,lease:reclaimed.job.lease},'initial-review',25000);
+   const allocationEvents=(await db.query("select * from project_events where project_id=$1 and event='worker_allocation_rebalanced' order by id",[project])).rows;
+   assert.equal(allocationEvents.length,allocationPlan.commands.length);
+   for(const event of allocationEvents){
+    assert.deepEqual(event.data.priorGrant,allocationBefore.find(n=>n.id===event.data.nodeId));
+    assert.equal(event.data.grant.token_limit,(await one('select token_limit from project_organization_nodes where id=$1',[event.data.nodeId])).token_limit*1);
+   }
+   const allocationAfter=await reviewResumeSnapshot();
+   for(const key of ['calls','authority','limits','completed'])assert.deepEqual(allocationAfter[key],beforeReviewResume[key],key+' remains unchanged by reallocation');
+   assert.deepEqual(allocationAfter.contracts.filter(c=>c.target_assignment!==job.id),beforeReviewResume.contracts);
+   await db.query('savepoint immutable_review_allocation');await db.query('reset role');
+   await assert.rejects(db.query("update project_events set data='{}' where id=$1",[allocationEvents[0].id]),/append-only/i);
+   await db.query('rollback to savepoint immutable_review_allocation');
+   await db.query('savepoint forged_review_allocation');await db.query('reset role');
+   await db.query('grant update(token_limit) on project_organization_nodes to service_role');
+   await db.query("insert into project_events(project_id,event,data) select $1,'worker_allocation_rebalanced',jsonb_build_object('nodeId',n.id,'parentId',n.parent_id,'decisionId',$3::uuid,'assignmentId',$4::uuid,'transactionId',txid_current(),'priorGrant',to_jsonb(n),'grant',jsonb_set(to_jsonb(n),'{token_limit}',to_jsonb(n.token_limit+1))) from project_organization_nodes n where id=$2",[project,c.reviewer.id,allocationEvents[0].data.decisionId,session.job]);
+   await db.query('set role service_role');
+   await assert.rejects(db.query('update project_organization_nodes set token_limit=token_limit+1 where id=$1',[c.reviewer.id]),/exact authenticated immutable receipt/);
+   await db.query('rollback to savepoint forged_review_allocation');
+   console.log('WORKER_ALLOCATION_REBALANCE_PASS: exact leased token-only batch; historical contracts/charges and owner limits preserved; stale/floor/excess/extra-field/foreign/unsettled/forged commands rejected');
+   assert.equal(await c.schedule(),null);
+   const independentReview=(await claim()).job;assert.equal(independentReview.id,job.id);assert.equal(independentReview.agent_id,c.reviewer.agent_id);
+   assert.deepEqual((await reviewResumeSnapshot()).calls,beforeReviewResume.calls,'No new management inference was charged');
+   await db.query('rollback');
+   console.log('DETERMINISTIC_INITIAL_REVIEW_RESUME_PASS: real paid capacity failure; authenticated same-coordinator resume; no paid management calls; unchanged evidence/budgets; native independent review claim');
+  }
+  if(role==='review'){
+   // Keep the existing measured-deficit regression's deliberately small native
+   // contract. The branch above tests the new deterministic initial sizing.
+   await c.decide(session,[{action:'authorize_assignment',assignmentId:job.id,smart}]);
+  }else{
+   await assert.rejects(runCorrection(db,[{action:'authorize_assignment',assignmentId:job.id,smart},premature],session,'pending'),e=>e.evidence?.code==='worker_resource_stage');
+   await runCorrection(db,[{action:'authorize_assignment',assignmentId:job.id,smart}],session,'pending');
+  }
   assert.equal(await c.schedule(),null,'An already commissioned dependency-ready worker needs no further management inference');
   const next=await claim();assert.equal(next.job.id,job.id);assert.equal(next.job.attempts,1);
   // Composition's real production failure: a settled routing receipt followed
@@ -715,12 +846,46 @@ export async function assertWorkerResourceAdmission(db,rival){
   await db.query('rollback');
   console.log('LIFECYCLE_REQUEST_ADMISSION_PASS: '+role+' authenticated retained recovery, deterministic measured correction, paid/uncertain/foreign/replay rejection and native executable capacity');
   if(role==='compose'){
+   const compositionRouting=randomUUID();
+   assert.equal((await one('select reserve_mission_routing_call($1,$2,$3,$4,$5) ok',[job.id,next.job.lease,compositionRouting,'openai:preparation-retry-fixture',100])).ok,true);
+   await db.query('select finish_mission_call($1,$2)',[compositionRouting,50]);
+   await db.query('select finish_mission_call($1,$2,$3)',[compositionRouting,50,{provider:'openai',model:'preparation-retry-fixture',operation:'routing',id:'resp_compose_route_'+compositionRouting,usage:{input_tokens:40,output_tokens:10,total_tokens:50}}]);
    await pay(next.job);
-   await db.query("select commit_mission_work($1,$2,$3,'[]','completed',null,null)",[job.id,next.job.lease,{text:'Synthetic composed findings for independent review.'}]);
+   await db.query("select commit_mission_work($1,$2,$3,'[]','completed',null,null)",[job.id,next.job.lease,{text:'Synthetic composed findings for independent review.',provider:'openai',model:'preparation-retry-fixture'}]);
   }else assert.equal(next.job.agent_id,c.reviewer.agent_id,'The distinct reviewer retains the independent review assignment');
  }
  assert.equal((await one('select count(*)::int n from project_organization_nodes where project_id=$1',[project])).n,3);
  assert.equal((await one("select count(*)::int n from project_organization_exceptions where project_id=$1 and status='resolved'",[project])).n,0);
  console.log('WORKER_COMMISSIONING_EVIDENCE_PASS: real rollback, mission-completion guard, retained paid history, one bounded authenticated resume, deterministic research/compose/review commissioning, no extra management dispatch');
  console.log('WORKER_RESOURCE_ADMISSION_PASS: retained identities, authenticated correction, concurrent lease fence, immutable history, exact worker capacity, no live inference');
+}
+
+export function assertHistoricalReviewProjection(){
+ const {researchRecoveryEvidence}=modules()('@/lib/missions/research-evidence');
+ const head='a'.repeat(40),scope='b'.repeat(64),contract='c'.repeat(64),tree='d'.repeat(40);
+ const history={kind:'prior-source-technical-history',sourceProjectId:'source',taskId:'task',developmentMissionId:'development',headSha:head,
+  reviewedScopeHash:scope,reviewedContractHash:contract,verificationDigest:'e'.repeat(64),authorizesChild:false,acceptsChangedCode:false,
+  note:'Historical technical acceptance only; no current or visual acceptance.',
+  verification:{observedHeadSha:head,testedHeadSha:head,reviewedHeadSha:head,sourceTreeSha:tree,baseSha:'f'.repeat(40),
+   projectAcceptance:{version:1,projectId:'source',headSha:head,contractHash:contract,passed:true,checks:[{name:'Original rule check',passed:true,detail:'Historical passing check detail'}]}},
+  review:{kind:'retained-final-review-settlement',receiptId:'receipt',authorizationId:'authority',qualification:{candidateSha:head,scopeHash:scope,contractHash:contract,sourceTreeSha:tree,
+   exitCode:0,phase:'final-review',runId:'run',artifactId:'artifact',artifactSha256:'1'.repeat(64),verificationDigest:'2'.repeat(64),workflowConclusion:'failure',
+   findings:'OLD_SUCCESSFUL_REVIEW_PROSE',snapshots:[{head,status:[]}],providerUsage:{observedTokens:123,unknownUsage:0}}},
+  workflowReceipt:{outcome:'BLOCKED',checks:{build:'failure'},run_id:1,repository:'owner/repository',providerExecutionEvidence:{failure:'NATIVE_HOST_DENIED: review candidate changed',candidateHead:head,findings:'OLD_DUPLICATE_REVIEW_PROSE',verification:'OLD_WORKFLOW_STDOUT',observedTokens:123,unknownUsage:0}}};
+ const evidence={priorProject:{sourceProjectId:'source',technicalHistory:history,savedSpecification:{requirements:['Preserve all original requirements'],finalContract:{scenarios:[{name:'Complete original acceptance',steps:[{action:'click',selector:'#board'}]}]}}},
+  currentCandidate:{text:'Complete current candidate'},completedSourceFindings:[{text:'Complete current source findings',sources:['primary-source']} ]};
+ const before=JSON.stringify(evidence),projected=researchRecoveryEvidence(evidence,false),compact=projected.priorProject.technicalHistory;
+ assert.equal(JSON.stringify(evidence),before,'Projection must not mutate durable source evidence');
+ assert.equal(projected.priorProject.savedSpecification,evidence.priorProject.savedSpecification);
+ assert.equal(projected.currentCandidate,evidence.currentCandidate);assert.equal(projected.completedSourceFindings,evidence.completedSourceFindings);
+ assert.equal(compact.workflowReceipt.outcome,'BLOCKED');assert.equal(compact.workflowReceipt.providerExecutionEvidence.failure,history.workflowReceipt.providerExecutionEvidence.failure);
+ assert.equal(compact.authorizesChild,false);assert.equal(compact.acceptsChangedCode,false);assert.equal(compact.review.receiptId,'receipt');
+ assert.equal(compact.transportSummary.completeHistorySha256,createHash('sha256').update(JSON.stringify(history)).digest('hex'));
+ assert.equal(compact.verification.projectAcceptance.checks[0].name,'Original rule check');assert.equal(compact.verification.projectAcceptance.checks[0].passed,true);
+ for(const omitted of ['OLD_SUCCESSFUL_REVIEW_PROSE','OLD_DUPLICATE_REVIEW_PROSE','OLD_WORKFLOW_STDOUT'])assert.ok(!JSON.stringify(projected).includes(omitted));
+ for(const mutate of [h=>h.verification.testedHeadSha='changed',h=>h.verification.projectAcceptance.passed=false,h=>h.verification.projectAcceptance.checks[0].passed=false,h=>h.review.qualification.exitCode=1,h=>h.sourceProjectId='foreign',h=>h.authorizesChild=true]){
+  const invalid=JSON.parse(before);mutate(invalid.priorProject.technicalHistory);
+  assert.equal(researchRecoveryEvidence(invalid,false),invalid,'Unrecognized or failed historical evidence must remain complete');
+ }
+ console.log('HISTORICAL_REVIEW_PROJECTION_PASS: current requirements/candidate/findings untouched; immutable identities and failed outer workflow retained; malformed or failed history unchanged');
 }
