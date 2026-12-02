@@ -438,6 +438,99 @@ export async function assertWorkerResourceAdmission(db,rival){
    await db.query('reset role');
    await db.query(readFileSync('supabase/migrations/20261201174500_lifecycle_request_admission.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
    await db.query('set role service_role');
+   // Production retained a proven local SMART refusal while its subordinate
+   // deadline expired during infrastructure repair. The owner/parent windows
+   // are still live; recover only this same routing-only assignment.
+   const expireLocal=async()=>{
+    await db.query('reset role');
+    await db.query("update agent_missions set deadline=now()-interval '1 hour' where id=$1",[mission.id]);
+    await db.query("update project_worker_contracts set deadline=now()-interval '1 hour',contract=jsonb_set(contract,'{deadline}',to_jsonb(now()-interval '1 hour')) where target_assignment=$1",[job.id]);
+    await db.query('set role service_role');
+   };
+   await db.query('savepoint expired_predecessor');await expireLocal();
+   assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,'PR1216 predecessor rejects the actual expired-subordinate checkpoint');
+   await db.query('rollback to savepoint expired_predecessor');
+   await db.query('reset role');
+   const recoveryAcl=(await one("select proacl from pg_proc where oid='recover_mission_credit_failure(uuid)'::regprocedure")).proacl;
+   const contractAcl=(await one("select relacl from pg_class where oid='project_worker_contracts'::regclass")).relacl;
+   await db.query(readFileSync('supabase/migrations/20261202150000_local_admission_deadline_continuity.sql','utf8').replace(/^BEGIN;\n/m,'').replace(/\nCOMMIT;\s*$/,''));
+   assert.deepEqual((await one("select proacl from pg_proc where oid='recover_mission_credit_failure(uuid)'::regprocedure")).proacl,recoveryAcl);
+   assert.deepEqual((await one("select relacl from pg_class where oid='project_worker_contracts'::regclass")).relacl,contractAcl);
+   const recoverySecurity=await one(`select prosecdef,proconfig,
+    has_function_privilege('anon','recover_mission_credit_failure(uuid)','EXECUTE') anon_execute,
+    has_function_privilege('authenticated','recover_mission_credit_failure(uuid)','EXECUTE') authenticated_execute,
+    has_function_privilege('service_role','recover_mission_credit_failure(uuid)','EXECUTE') service_execute,
+    has_table_privilege('service_role','project_worker_contracts','SELECT') contract_read,
+    has_table_privilege('service_role','project_worker_contracts','INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') contract_write
+    from pg_proc where oid='recover_mission_credit_failure(uuid)'::regprocedure`);
+   assert.deepEqual(recoverySecurity,{prosecdef:true,proconfig:['search_path=public, pg_temp'],anon_execute:false,authenticated_execute:false,service_execute:true,contract_read:true,contract_write:false});
+   await db.query('set role service_role');
+   await db.query('savepoint expired_mission_only');await db.query('reset role');
+   await db.query("update agent_missions set deadline=now()-interval '1 hour' where id=$1",[mission.id]);
+   const liveContract=(await one('select to_jsonb(c) c from project_worker_contracts c where target_assignment=$1',[job.id])).c;
+   await db.query('set role service_role');await resume();
+   assert.deepEqual((await one('select to_jsonb(c) c from project_worker_contracts c where target_assignment=$1',[job.id])).c,liveContract,'A still-live SMART contract is not rewritten for enclosing mission expiry');
+   assert.equal((await one('select deadline from agent_missions where id=$1',[mission.id])).deadline.getTime(),Date.parse(liveContract.deadline));
+   await db.query('rollback to savepoint expired_mission_only');
+   await db.query('savepoint expired_local_case');await expireLocal();
+   for(const [sql,args] of [
+    ["update work_projects set deadline=now()-interval '1 second' where id=$1",[project]],
+    ["update project_organization_nodes set deadline=now()-interval '1 second' where id=$1",[c.coder.id]],
+    ["update project_organization_nodes set deadline=now()-interval '1 second' where id=$1",[c.director.id]],
+    ["update project_organization_nodes set deadline=now()+interval '30 seconds' where id=$1",[c.coder.id]],
+    ["update mission_assignments set detail='No connected provider supports the required bounded orchestration tools',result=jsonb_set(result,'{detail}','\"No connected provider supports the required bounded orchestration tools\"'::jsonb) where id=$1",[job.id]],
+    ["update mission_calls set provider_receipt=jsonb_set(provider_receipt,'{receipt,operation}','\"execution\"'::jsonb) where job_id=$1",[job.id]],
+    ["update mission_calls set actual_tokens=null where job_id=$1",[job.id]],
+   ]){
+    await db.query('savepoint expired_denial');await db.query('reset role');
+    // Transplant only the synthetic past/short parent window, then restore the
+    // immutable hierarchy guard before calling the real service-role recovery.
+    const parentWindow=sql.startsWith('update project_organization_nodes');
+    if(parentWindow)await db.query('alter table project_organization_nodes disable trigger project_org_immutable');
+    await db.query(sql,args);
+    if(parentWindow)await db.query('alter table project_organization_nodes enable trigger project_org_immutable');
+    assert.equal((await one("select tgenabled from pg_trigger where tgrelid='project_organization_nodes'::regclass and tgname='project_org_immutable'")).tgenabled,'O');
+    await db.query('set role service_role');
+    assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,sql);
+    await db.query('rollback to savepoint expired_denial');
+   }
+   const retained=await one(`select
+    (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+    (select to_jsonb(c) from project_worker_contracts c where target_assignment=$2) contract,
+    (select to_jsonb(m) from agent_missions m where id=$3) mission,
+    (select jsonb_build_object('deadline',deadline,'maxMissions',max_missions,'tokenAllowance',token_allowance,'maxCycles',max_cycles,'cycles',cycles) from work_projects where id=$1) limits,
+    (select jsonb_agg(to_jsonb(c) order by id) from mission_calls c where job_id=$2) calls,
+    (select attempts from mission_assignments where id=$2) attempts,
+    (select jsonb_agg(to_jsonb(j) order by id) from mission_assignments j where mission_id=$3 and status='completed') completed,
+    (select jsonb_agg(to_jsonb(c) order by id) from project_worker_contracts c where project_id=$1 and target_assignment<>$2) siblings,
+    (select least(p.deadline,w.deadline,n.deadline) from work_projects p,project_organization_nodes w,project_organization_nodes n where p.id=$1 and w.id=$4 and n.id=$5) upper_bound`,[project,job.id,mission.id,c.coder.id,c.director.id]);
+   const expiredResume=(await resume()).rows[0].p;
+   assert.equal(expiredResume.status,'running');assert.equal(expiredResume.active_mission_id,mission.id);
+   const expiredAfter=await one(`select
+    (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+    (select to_jsonb(c) from project_worker_contracts c where target_assignment=$2) contract,
+    (select to_jsonb(m) from agent_missions m where id=$3) mission,
+    (select jsonb_build_object('deadline',deadline,'maxMissions',max_missions,'tokenAllowance',token_allowance,'maxCycles',max_cycles,'cycles',cycles) from work_projects where id=$1) limits,
+    (select jsonb_agg(to_jsonb(c) order by id) from mission_calls c where job_id=$2) calls,
+    (select attempts from mission_assignments where id=$2) attempts,
+    (select jsonb_agg(to_jsonb(j) order by id) from mission_assignments j where mission_id=$3 and status='completed') completed,
+    (select jsonb_agg(to_jsonb(c) order by id) from project_worker_contracts c where project_id=$1 and target_assignment<>$2) siblings`,[project,job.id,mission.id]);
+   for(const key of ['authority','calls','attempts','completed','siblings','limits'])assert.deepEqual(expiredAfter[key],retained[key],key+' is preserved');
+   const withoutDeadline=row=>{const {deadline,contract,...rest}=row;const {deadline:smartDeadline,...smartRest}=contract;return {...rest,contract:smartRest};};
+   assert.deepEqual(withoutDeadline(expiredAfter.contract),withoutDeadline(retained.contract));
+   assert.equal(Date.parse(expiredAfter.contract.deadline),retained.upper_bound.getTime());
+   assert.equal(Date.parse(expiredAfter.contract.contract.deadline),retained.upper_bound.getTime());
+   assert.equal(Date.parse(expiredAfter.mission.deadline),retained.upper_bound.getTime());
+   for(const key of ['actual_tokens','reserved_tokens','calls','max_calls','token_allowance'])assert.equal(expiredAfter.mission[key],retained.mission[key],key+' is never reset');
+   const expiredReceipt=(await one("select data from project_events where project_id=$1 and event='mission_provider_availability_recovered' and data->>'jobId'=$2",[project,job.id])).data;
+   assert.deepEqual(expiredReceipt.localAdmissionDeadlineContinuity.priorContract,retained.contract);
+   assert.deepEqual(expiredReceipt.localAdmissionDeadlineContinuity.priorMission,retained.mission);
+   assert.equal(expiredReceipt.localAdmissionDeadlineContinuity.source,'existing-parent-execution-windows');
+   assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,'Deadline continuity remains one-shot');
+   assert.equal(await c.schedule(),null);
+   const continued=(await claim()).job;assert.equal(continued.id,job.id);assert.equal(continued.attempts,retained.attempts+1);
+   await db.query('rollback to savepoint expired_local_case');
+   console.log('LOCAL_ADMISSION_DEADLINE_CONTINUITY_PASS: bounded parent windows, authenticated owner, unchanged completed work/budgets/receipts and denied expired authority/provider/paid/uncertain evidence');
    for(const sql of [
     "update mission_assignments set result=result||'{\"partialText\":\"paid output\"}'::jsonb where id=$1",
     "update mission_calls set provider_receipt=jsonb_set(provider_receipt,'{receipt,operation}','\"execution\"'::jsonb) where job_id=$1",
