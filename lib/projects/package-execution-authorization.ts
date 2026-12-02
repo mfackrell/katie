@@ -118,5 +118,7 @@ export async function packageExecutionOffer(projectId:string,hours?:48|72):Promi
   if(context.principalId!==o.managerId||context.inputLimit!==96000||context.chars<1||context.chars>96000||!/^[a-f0-9]{64}$/.test(context.sha256))throw Error('Complete corrected package context not qualified');
   o={...o,contextHash:context.sha256,contextChars:context.chars};
  }else if(o.continuation&&(o.continuation.failedMissionId!=='a6cf216a-6ef6-46fb-968c-1bac950c916b'||o.continuation.failedAssignmentId!=='4c15dddd-5a3f-481e-87cb-7607902bbd06'||o.continuation.usedMissions!==105||o.continuation.remainingMissions!==7||o.continuation.usedAttempts!==1||o.continuation.remainingAttempts!==2||o.continuation.recordedProviderRequests!==0))throw Error('Exact failed package continuation changed');
- return {...o,cutoff:new Date(o.cutoff).toISOString()};
+ // PostgreSQL owner deadlines include microseconds. Date serialization would
+ // discard signed precision and make an otherwise valid native receipt fail.
+ return o;
 }
