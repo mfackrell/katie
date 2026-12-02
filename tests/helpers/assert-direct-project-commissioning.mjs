@@ -70,6 +70,7 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
  await decide(s,[{action:'authorize_assignment',assignmentId:plan.id,smart:planContract}]);
  await db.query("update mission_assignments set status='running',lease=gen_random_uuid(),lease_until=now()+interval '5 minutes' where id=$1",[plan.id]);
  assert.equal((await db.query('select count(*)::int n from project_worker_admissions where assignment_id=$1',[plan.id])).rows[0].n,1,'Initial plan requires genuine root-owned SMART admission');
+ if(process.env.KATIE_TEST_SPECIFICATION_EXECUTION_OWNER==='1')await (await import('./assert-specification-execution-owner.mjs')).assertSpecificationExecutionOwner(db,{project,actor,chat,owner,p,director,coder,reviewer,initial,plan,deadline,leaseProject,session,decide});
  await endProbe();
  const contract={path:'/',scenarios:[{name:'Correct sum',steps:[{action:'expectText',selector:'#state',value:'5'}]}]},scope='d'.repeat(64),baseline=options.baseline??'a'.repeat(40),paths=['app/pilot/'];
  const spec={name:'Sum',summary:'One bounded component',requirements:['Render 2 + 3 as 5'],allowedPaths:paths,milestones:[{title:'Correct sum',instruction:'Implement the approved sum view',contract}],finalContract:contract};
