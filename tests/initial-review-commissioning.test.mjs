@@ -27,12 +27,10 @@ function fixture({available=30000,countFailure=false,badMarker=false,rebalance=f
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{
   readMission:async()=>({mission,jobs:[compose,review]}),rpc:async(name,args)=>{calls.push({name,args});
    if(name==='project_provider_mode')return false;
-   if(name==='project_org_remaining_tokens')return available;
-   if(name==='project_worker_unspent_commitments')return 0;
    if(name==='project_org_review_token_plan')return rebalance?{availableTokens:25000,commands:[
     {action:'amend_delegation',nodeId:writer,expectedTokens:100000,tokens:80000,reason:'Preserve commitments and reallocate unused authority.'},
     {action:'amend_delegation',nodeId:reviewer,expectedTokens:available,tokens:25000,reason:'Commission the existing independent review.'},
-   ]}:null;
+   ]}:available>=args.p_tokens?{commands:[],availableTokens:available}:null;
    if(name==='project_org_decide')return true;
    throw Error('Unexpected RPC '+name);},
  }});
@@ -50,6 +48,7 @@ test('initial research review uses authenticated sizing and preserved routing re
  assert.equal(commands[0].smart.estimate.seconds,180);
  assert.equal(commands[0].smart.instruction,f.review.instruction);
  assert.equal(JSON.parse(commands[0].smart.estimate.rationale).routingTokens,4717,'Do not replace charged routing reservation by actual2588');
+ assert.equal(f.calls.some(c=>['project_org_remaining_tokens','project_worker_unspent_commitments'].includes(c.name)),false,'Internal accounting remains behind the lease-authenticated native plan');
 });
 
 test('counter failure and insufficient measured allocation stop before management inference or commissioning',async()=>{

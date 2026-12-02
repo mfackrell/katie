@@ -471,10 +471,11 @@ export async function assertWorkerResourceAdmission(db,rival){
    await db.query('rollback to savepoint immutable_no_inference_guard');
    for(const counted of [new Error('Authenticated provider count unavailable'),1000000000]){
     await db.query('savepoint invalid_initial_review_sizing');
-    await assert.rejects(runCorrection(db,[],{...session,lease:reclaimed.job.lease},'initial-review',counted),e=>e.evidence?.code==='initial_review_capacity');
+    await assert.rejects(runCorrection(db,[],{...session,lease:reclaimed.job.lease},'initial-review',counted),e=>e.evidence?.code==='initial_review_capacity'&&
+     (counted instanceof Error?/Authenticated provider count unavailable/:/needs|fit|capacity|allowance|allocation/i).test(e.message)&&!/permission denied|does not exist|syntax error/i.test(e.message));
+    await db.query('rollback to savepoint invalid_initial_review_sizing');
     assert.equal((await one('select count(*)::int n from project_worker_contracts where target_assignment=$1',[job.id])).n,0);
     assert.deepEqual((await reviewResumeSnapshot()).calls,beforeReviewResume.calls);
-    await db.query('rollback to savepoint invalid_initial_review_sizing');
    }
    const allocationBefore=(await db.query('select to_jsonb(n) n from project_organization_nodes n where project_id=$1 order by id',[project])).rows.map(r=>r.n);
    const allocationPlan=(await one('select project_org_review_token_plan($1,$2,$3,$4) p',[session.job,reclaimed.job.lease,c.reviewer.id,35356])).p;

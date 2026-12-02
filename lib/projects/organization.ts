@@ -498,27 +498,20 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    if(!routing.length)throw Error('Retained lifecycle routing reservation unavailable');
    const routingTokens=routing.reduce((sum,c)=>sum+Math.max(Number(c.reserved_tokens),Number(c.actual_tokens)),0);
    const counted=await countReview(request,reference);
-   const [remaining,commitments]=await Promise.all([
-    rpc<number>('project_org_remaining_tokens',{p_node:worker.id}),
-    rpc<number>('project_worker_unspent_commitments',{p_worker:worker.id,p_replace:null,p_tokens:0}),
-   ]);
-   const allocated=workerContracts.filter(c=>c.worker_id===worker.id).reduce((sum,c)=>sum+Number(c.token_limit),0);
-   let available=Math.min(Number(worker.token_limit)-allocated,Number(remaining)-Number(commitments));
+   let available:number|null=null;
    let capacity=initialReviewCapacity(request,available,counted,routingTokens);
    let amendments:ManagementRow[]=[];
-   if(!capacity.fits){
-    const plan=await rpc<{commands:ManagementRow[];availableTokens:number}|null>('project_org_review_token_plan',{
-     p_job:claim.job.id,p_lease:claim.job.lease,p_worker:worker.id,p_tokens:capacity.minimumTokens});
-    if(plan){
-     if(!Array.isArray(plan.commands)||!plan.commands.every(c=>c.action==='amend_delegation'
-      &&focused.some(n=>n.id===c.nodeId&&n.parent_id===principalId&&n.kind==='worker')))
-      throw Error('Native review resource plan is not confined to direct workers');
-     available=Number(plan.availableTokens);amendments=plan.commands;
-     capacity=initialReviewCapacity(request,available,counted,routingTokens);
-    }
+   const plan=await rpc<{commands:ManagementRow[];availableTokens:number}|null>('project_org_review_token_plan',{
+    p_job:claim.job.id,p_lease:claim.job.lease,p_worker:worker.id,p_tokens:capacity.minimumTokens});
+   if(plan){
+    if(!Array.isArray(plan.commands)||!plan.commands.every(c=>c.action==='amend_delegation'
+     &&focused.some(n=>n.id===c.nodeId&&n.parent_id===principalId&&n.kind==='worker')))
+     throw Error('Native review resource plan is not confined to direct workers');
+    available=Number(plan.availableTokens);amendments=plan.commands;
+    capacity=initialReviewCapacity(request,available,counted,routingTokens);
    }
    if(!capacity.fits){
-    const error=new ManagementCommandRejection('Initial independent review needs '+capacity.minimumTokens+' estimated tokens; '+available+' remain in its existing allocation. No management inference was purchased.','initial_review_capacity',1,'authorize_assignment');
+    const error=new ManagementCommandRejection('Initial independent review needs '+capacity.minimumTokens+' estimated tokens; no sufficient native allocation is available. No management inference was purchased.','initial_review_capacity',1,'authorize_assignment');
     error.evidence.reviewCapacity=capacity;throw error;
    }
    const deadline=new Date(Math.min(...[saved.mission.deadline,worker.deadline,principal.deadline,(projectRecord.data as ManagementRow).deadline].map(v=>Date.parse(String(v))))).toISOString();
