@@ -272,7 +272,13 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   let countFailure:{code:string;httpStatus?:number}|undefined;
   const counted=providerControlled?null:await client.post('/responses/input_tokens',{body:countInput,timeout:countingTimeout}).catch(error=>{
    const raw=error as {code?:unknown;status?:unknown}|null;
-   countFailure={code:typeof raw?.code==='string'&&/^[a-zA-Z0-9_.-]{1,64}$/.test(raw.code)?raw.code:'token_count_unavailable',
+   // Provider error bodies and arbitrary code fields may include submitted
+   // content. Retain only recognized non-sensitive error categories.
+   const safeCodes=['invalid_request_error','authentication_error','permission_error','not_found_error','rate_limit_error','api_error','overloaded_error',
+    'context_length_exceeded','model_not_found','insufficient_quota','billing_hard_limit_reached','unsupported_model','unsupported_operation',
+    'invalid_argument','resource_exhausted','permission_denied','unauthenticated','not_found','deadline_exceeded','unavailable','internal',
+    'timeout','request_timeout','ECONNRESET','ETIMEDOUT','ECONNREFUSED','ENOTFOUND'];
+   countFailure={code:typeof raw?.code==='string'&&safeCodes.includes(raw.code)?raw.code:'token_count_unavailable',
     ...(typeof raw?.status==='number'&&Number.isInteger(raw.status)&&raw.status>=100&&raw.status<=599?{httpStatus:raw.status}:{})};
    console.info('[Missions] Input token count unavailable',{jobId:claim.job.id,provider:choice.provider.name,model:selectedModel,...countFailure});
    return null;

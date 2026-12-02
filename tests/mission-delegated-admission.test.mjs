@@ -11,7 +11,7 @@ function fixture({nativeMessage='Delegated resource authority exhausted',denyAll
   '@/lib/projects/organization':{executiveChoices:async value=>value},
   '@/lib/orchestration/routing':{orchestrationChoices:async()=>{routing++;return choices;},orchestrationFailure:async()=>{throw Error('A local admission refusal must not be treated as a provider outage');}},
   '@/lib/orchestration/bounded-provider':{boundedProvider:choice=>({
-   post:async()=>{counted.push(choice.modelId);if(countError)throw countError;return{input_tokens:count};},
+   post:async()=>{counted.push(choice.modelId);if(countError)throw countError;return{input_tokens:choice.provider.name==='anthropic'?10000:count};},
    responses:{create:async request=>{dispatches.push(request);return{id:'authenticated-response',status:'completed',output_text:'Independent review complete',output:[],usage:{total_tokens:125}};}},
   })},
   '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:()=>({select:()=>({eq:()=>({maybeSingle:async()=>({data:null,error:null})})})})})},
@@ -38,7 +38,7 @@ test('delegated reservation refusal tries the existing eligible chain without an
  assert.equal(result.provider,'openai');assert.equal(t.routing(),1);
  assert.deepEqual(t.counted,['claude-opus-5-5','gpt-6.2-sol']);
  assert.deepEqual(t.reservations.map(value=>value.p_model),['anthropic:claude-opus-5-5','openai:gpt-6.2-sol']);
- assert.ok(t.reservations.every(value=>value.p_tokens===100+256+5000));
+ assert.deepEqual(t.reservations.map(value=>value.p_tokens),[10000+256+5000,100+256+5000]);
  assert.deepEqual(t.dispatches.map(value=>value.model),['gpt-6.2-sol']);
  assert.equal(t.capacityReads(),1);assert.equal(t.settled.length,1);
 });
@@ -72,11 +72,13 @@ test('all refused candidates preserve only bounded count diagnostics and the mea
 });
 
 test('unsafe count error fields are replaced by a fixed code and omitted status',async()=>{
- const t=fixture({denyAll:true,countError:Object.assign(Error('private body'),{code:'private body with spaces',status:'400'})});
- await assert.rejects(t.run(),error=>{
-  assert.equal(error.partial.admissionDiagnostic.countFailure.code,'token_count_unavailable');
-  assert.equal('httpStatus' in error.partial.admissionDiagnostic.countFailure,false);return true;
- });
+ for(const code of ['private body with spaces','sk-private-token']){
+  const t=fixture({denyAll:true,countError:Object.assign(Error('private body'),{code,status:'400'})});
+  await assert.rejects(t.run(),error=>{
+   assert.equal(error.partial.admissionDiagnostic.countFailure.code,'token_count_unavailable');
+   assert.equal('httpStatus' in error.partial.admissionDiagnostic.countFailure,false);return true;
+  });
+ }
 });
 
 test('SMART token admission retains the same bounded alternative behavior',async()=>{
