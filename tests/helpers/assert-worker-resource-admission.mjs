@@ -526,6 +526,141 @@ export async function assertWorkerResourceAdmission(db,rival){
    assert.deepEqual(expiredReceipt.localAdmissionDeadlineContinuity.priorContract,retained.contract);
    assert.deepEqual(expiredReceipt.localAdmissionDeadlineContinuity.priorMission,retained.mission);
    assert.equal(expiredReceipt.localAdmissionDeadlineContinuity.source,'existing-parent-execution-windows');
+   // Production resumed this same checkpoint, but the unchanged artifact clock
+   // immediately triggered the watchdog before its retained worker could run.
+   await db.query('savepoint local_watchdog');
+   const watchdogWait=async()=>{
+    assert.equal((await one("select finish_work_project($1,$2,'wait','{}') ok",[project,await c.leaseProject()])).ok,true);
+    return one('select status,detail,progress_since from work_projects where id=$1',[project]);
+   };
+   assert.equal((await watchdogWait()).status,'running');
+   await db.query('reset role');
+   await db.query("update work_projects set progress_since=now()-interval '1 day' where id=$1",[project]);
+   await db.query('set role service_role');
+   const watchdogHistory=await one(`select
+    (select progress_since from work_projects where id=$1) progress_since,
+    (select to_jsonb(e) from project_events e where project_id=$1 and event='mission_provider_availability_recovered' and data->>'jobId'=$2::text) receipt,
+    (select jsonb_agg(to_jsonb(j) order by id) from mission_assignments j where mission_id=$3) assignments,
+    (select jsonb_agg(to_jsonb(c) order by id) from mission_calls c where job_id=$2::uuid) calls,
+    (select jsonb_build_object('tokenAllowance',token_allowance,'maxMissions',max_missions,'maxCycles',max_cycles,'cycles',cycles,'failures',failures,'deadline',deadline) from work_projects where id=$1) limits`,[project,job.id,mission.id]);
+   await db.query('savepoint prior_watchdog');
+   const prematureBlock=await watchdogWait();assert.equal(prematureBlock.status,'blocked');assert.match(prematureBlock.detail,/00:45:00/);
+   await db.query('rollback to savepoint prior_watchdog');
+   await db.query('reset role');
+   const watchdogAcl=(await one("select proacl from pg_proc where oid='finish_work_project(uuid,uuid,text,jsonb)'::regprocedure")).proacl;
+   await db.query(readFileSync('supabase/migrations/20261202152500_local_admission_watchdog_continuity.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+   assert.deepEqual((await one("select proacl from pg_proc where oid='finish_work_project(uuid,uuid,text,jsonb)'::regprocedure")).proacl,watchdogAcl);
+   await db.query('set role service_role');
+   for(let poll=0;poll<2;poll++){
+    const waiting=await watchdogWait();assert.equal(waiting.status,'running');assert.deepEqual(waiting.progress_since,watchdogHistory.progress_since);
+   }
+   await db.query('savepoint immutable_watchdog_receipt');await db.query('reset role');
+   await assert.rejects(db.query("update project_events set created_at=now() where id=$1",[watchdogHistory.receipt.id]),/append-only/i);
+   await db.query('rollback to savepoint immutable_watchdog_receipt');
+   for(const [name,change] of [
+    ['old',"created_at=now()-interval '46 minutes'"],
+    ['foreign-mission',"data=jsonb_set(data,'{missionId}',to_jsonb(gen_random_uuid()::text))"],
+    ['foreign-job',"data=jsonb_set(data,'{jobId}',to_jsonb(gen_random_uuid()::text))"],
+    ['false-flag',"data=jsonb_set(data,'{localAdmissionRecovery}','false'::jsonb)"],
+    ['string-flag',"data=jsonb_set(data,'{localAdmissionRecovery}','\"true\"'::jsonb)"],
+   ]){
+    await db.query('savepoint invalid_watchdog_receipt');await db.query('reset role');
+    // Synthetic checkpoint only: restore the append-only guard before the RPC.
+    await db.query('alter table project_events disable trigger project_provider_availability_recovery_immutable');
+    await db.query('update project_events set '+change+' where id=$1',[watchdogHistory.receipt.id]);
+    await db.query('alter table project_events enable trigger project_provider_availability_recovery_immutable');
+    assert.equal((await one("select tgenabled from pg_trigger where tgrelid='project_events'::regclass and tgname='project_provider_availability_recovery_immutable'")).tgenabled,'O');
+    await db.query('set role service_role');
+    const blocked=await watchdogWait();assert.equal(blocked.status,'blocked',name);assert.match(blocked.detail,/00:45:00/);
+    if(name==='old'){
+     const fixedReceipt=(await one('select to_jsonb(e) e from project_events e where id=$1',[watchdogHistory.receipt.id])).e;
+     for(let retry=0;retry<2;retry++){
+      assert.equal((await resume()).rows[0].p.status,'running');
+      assert.equal((await watchdogWait()).status,'blocked','An ordinary blocked resume cannot refresh the expired recovery interval');
+      assert.deepEqual((await one('select to_jsonb(e) e from project_events e where id=$1',[watchdogHistory.receipt.id])).e,fixedReceipt);
+     }
+    }
+    await db.query('rollback to savepoint invalid_watchdog_receipt');
+   }
+   const watchdogAfter=await one(`select
+    (select progress_since from work_projects where id=$1) progress_since,
+    (select to_jsonb(e) from project_events e where project_id=$1 and event='mission_provider_availability_recovered' and data->>'jobId'=$2::text) receipt,
+    (select jsonb_agg(to_jsonb(j) order by id) from mission_assignments j where mission_id=$3) assignments,
+    (select jsonb_agg(to_jsonb(c) order by id) from mission_calls c where job_id=$2::uuid) calls,
+    (select jsonb_build_object('tokenAllowance',token_allowance,'maxMissions',max_missions,'maxCycles',max_cycles,'cycles',cycles,'failures',failures,'deadline',deadline) from work_projects where id=$1) limits`,[project,job.id,mission.id]);
+   assert.deepEqual(watchdogAfter,watchdogHistory,'Watchdog continuity preserves the immutable receipt, progress clock, attempts, charges and limits');
+   await db.query('rollback to savepoint local_watchdog');
+   console.log('LOCAL_ADMISSION_WATCHDOG_CONTINUITY_PASS: prior false block reproduced; one immutable 45-minute interval; no repeated-resume extension; old/foreign/false receipts rejected; history and limits unchanged');
+   await db.query('savepoint unpaid_watchdog_lease');
+   assert.equal((await watchdogWait()).status,'running');
+   await db.query('reset role');
+   await db.query("update work_projects set progress_since=now()-interval '1 day' where id=$1",[project]);
+   // The real charges precede the recovery by a day. Represent that ordering
+   // inside this single-transaction fixture, without changing any usage values.
+   await db.query("update mission_calls set created_at=now()-interval '2 minutes' where job_id in (select j.id from mission_assignments j join agent_missions m on m.id=j.mission_id where m.project_id=$1)",[project]);
+   await db.query('alter table project_events disable trigger project_provider_availability_recovery_immutable');
+   await db.query("update project_events set created_at=now()-interval '1 minute' where id=$1",[watchdogHistory.receipt.id]);
+   await db.query('alter table project_events enable trigger project_provider_availability_recovery_immutable');
+   assert.equal((await one("select tgenabled from pg_trigger where tgrelid='project_events'::regclass and tgname='project_provider_availability_recovery_immutable'")).tgenabled,'O');
+   await db.query('set role service_role');
+   assert.equal((await watchdogWait()).status,'blocked');
+   const strandedClaim=(await claim()).job;assert.equal(strandedClaim.id,job.id);assert.equal(strandedClaim.attempts,retained.attempts+1);
+   await db.query('reset role');await db.query("update mission_assignments set lease_until=now()-interval '1 second' where id=$1",[job.id]);await db.query('set role service_role');
+   await claim();
+   const failedLease=(await one('select to_jsonb(j) j from mission_assignments j where id=$1',[job.id])).j;
+   assert.equal(failedLease.status,'failed');assert.equal(failedLease.detail,'Worker lease expired; prior model-call reservation remains charged.');assert.equal(failedLease.attempts,2);
+   assert.equal((await one('select detail from agent_missions where id=$1',[mission.id])).detail,'An assignment exhausted recovery attempts.');
+   assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,'The predecessor strands the unpaid expired lease after consuming the original recovery');
+   const unpaidSnapshot=()=>one(`select
+    (select to_jsonb(e) from project_events e where id=$4) receipt,
+    (select to_jsonb(a) from project_organization_authority a where project_id=$1) authority,
+    (select to_jsonb(c) from project_worker_contracts c where target_assignment=$2) contract,
+    (select jsonb_agg(to_jsonb(c) order by c.id) from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls,
+    (select jsonb_agg(to_jsonb(j) order by id) from mission_assignments j where mission_id=$3 and id<>$2) siblings,
+    (select jsonb_build_object('tokenAllowance',token_allowance,'maxMissions',max_missions,'maxCycles',max_cycles,'cycles',cycles,'failures',failures,'deadline',deadline,'progressSince',progress_since) from work_projects where id=$1) limits,
+    (select jsonb_build_object('tokenAllowance',token_allowance,'actualTokens',actual_tokens,'reservedTokens',reserved_tokens,'calls',calls,'maxCalls',max_calls,'deadline',deadline) from agent_missions where id=$3) mission_limits`,[project,job.id,mission.id,watchdogHistory.receipt.id]);
+   const unpaidBefore=await unpaidSnapshot();
+   await db.query('reset role');
+   await db.query(readFileSync('supabase/migrations/20261202152500_local_admission_watchdog_continuity.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+   await db.query('set role service_role');
+   for(const sql of [
+    "update mission_assignments set attempts=attempts+1 where id=$1",
+    "update mission_assignments set result=result||'{\"partialText\":\"paid execution\"}'::jsonb where id=$1",
+    "update mission_calls set created_at=now() where job_id=$1",
+    "update project_worker_contracts set deadline=now()-interval '1 second' where target_assignment=$1",
+   ]){
+    await db.query('savepoint invalid_unpaid_continuation');await db.query('reset role');await db.query(sql,[job.id]);await db.query('set role service_role');
+    assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,sql);
+    await db.query('rollback to savepoint invalid_unpaid_continuation');
+   }
+   await db.query('savepoint foreign_unpaid_resume');await assert.rejects(resume(randomUUID()),/unavailable|no rows|scope/i);await db.query('rollback to savepoint foreign_unpaid_resume');
+   const unpaidResume=(await resume()).rows[0].p;assert.equal(unpaidResume.status,'running');assert.equal(unpaidResume.active_mission_id,mission.id);
+   assert.deepEqual(await unpaidSnapshot(),unpaidBefore,'Unpaid lease continuation preserves original receipt, attempts, charges, limits and sibling artifacts');
+   const requeued=(await one('select to_jsonb(j) j from mission_assignments j where id=$1',[job.id])).j;
+   assert.equal(requeued.status,'queued');assert.equal(requeued.attempts,failedLease.attempts);assert.deepEqual(requeued.result,failedLease.result);
+   const continuation=(await one("select * from project_events where project_id=$1 and event='mission_local_admission_watchdog_continued'",[project]));
+   assert.equal(continuation.data.recoveryEventId,unpaidBefore.receipt.id);assert.deepEqual(continuation.data.priorAssignment,failedLease);
+   assert.equal(Date.parse(continuation.data.recoveryCreatedAt),Date.parse(unpaidBefore.receipt.created_at));
+   await db.query('savepoint immutable_unpaid_continuation');await db.query('reset role');
+   await assert.rejects(db.query("update project_events set data='{}' where id=$1",[continuation.id]),/append-only/i);
+   await db.query('rollback to savepoint immutable_unpaid_continuation');
+   await db.query('savepoint repeated_unpaid_continuation');await db.query('reset role');
+   await db.query("update mission_assignments set status='failed',detail=$2 where id=$1",[job.id,failedLease.detail]);
+   await db.query("update agent_missions set status='blocked',detail='An assignment exhausted recovery attempts.' where id=$1",[mission.id]);
+   await db.query("update work_projects set status='blocked',detail=(select data->>'detail' from project_events where id=$2) where id=$1",[project,continuation.data.watchdogBlockEventId]);
+   await db.query('set role service_role');
+   assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,'An already completed watchdog continuation cannot replay');
+   await db.query('rollback to savepoint repeated_unpaid_continuation');
+   await db.query('savepoint continuation_does_not_refresh_clock');await db.query('reset role');
+   await db.query('alter table project_events disable trigger project_provider_availability_recovery_immutable');
+   await db.query("update project_events set created_at=now()-interval '46 minutes' where id=$1",[unpaidBefore.receipt.id]);
+   await db.query('alter table project_events enable trigger project_provider_availability_recovery_immutable');
+   await db.query('set role service_role');assert.equal((await watchdogWait()).status,'blocked','The new completion receipt cannot create another watchdog interval');
+   await db.query('rollback to savepoint continuation_does_not_refresh_clock');
+   assert.equal((await watchdogWait()).status,'running');assert.equal(await c.schedule(),null);
+   const executableContinuation=(await claim()).job;assert.equal(executableContinuation.id,job.id);assert.equal(executableContinuation.attempts,failedLease.attempts+1);
+   await db.query('rollback to savepoint unpaid_watchdog_lease');
+   console.log('LOCAL_ADMISSION_UNPAID_WATCHDOG_LEASE_PASS: native watchdog/claim/lease expiry reproduced; owner-scoped same-job continuation; attempts, charges and authority preserved; paid/foreign/replay denied; original clock retained');
    assert.equal((await one('select recover_mission_credit_failure($1) ok',[project])).ok,false,'Deadline continuity remains one-shot');
    assert.equal(await c.schedule(),null);
    const continued=(await claim()).job;assert.equal(continued.id,job.id);assert.equal(continued.attempts,retained.attempts+1);
