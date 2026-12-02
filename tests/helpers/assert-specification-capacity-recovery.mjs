@@ -9,6 +9,7 @@ export async function assertSpecificationCapacityRecovery(db,c){
  await db.query('savepoint specification_capacity_recovery');
  try{
   await db.query('reset role');
+  await install('20261128204800_ordinary_mission_provider_receipts.sql');
   const source=readFileSync('supabase/migrations/20261201174500_lifecycle_request_admission.sql','utf8');
   const start=source.indexOf('CREATE OR REPLACE FUNCTION public.recover_mission_credit_failure(');assert.ok(start>0);
   await db.query(strip(source.slice(start)));
@@ -82,6 +83,13 @@ export async function assertSpecificationCapacityRecovery(db,c){
    await db.query("update mission_assignments set status='failed',detail=$2,result=$3 where id=$1",[job.id,detail,failure]);
    await db.query('set role service_role');assert.equal(await recover(),false,'Immutable existing recovery receipt prohibits replay');
   });
+  const reclaimed=(await one('select claim_mission_work() c')).c;
+  assert.equal(reclaimed.job.id,job.id);assert.equal(reclaimed.job.attempts,2,'Reclaim preserves the historical failed admission attempt');
+  assert.equal((await one('select count(*)::int n from project_worker_admissions where assignment_id=$1',[job.id])).n,1,'Existing maxAssignments=1 admission is reused');
+  const capacity=(await one('select specification_call_capacity($1,$2) c',[job.id,reclaimed.job.lease])).c;
+  assert.equal(capacity.remainingTokens,120000);assert.equal(capacity.stageRemainingTokens,30000);
+  await c.budget.assertSpecificationStageCapacity({...c.claim,job:reclaimed.job},24371);
+  assert.equal((await one('select reserve_mission_call($1,$2,$3,$4,24371) ok',[job.id,reclaimed.job.lease,randomUUID(),'openai:gpt-5.3-codex'])).ok,true,'Recovered native claim can reserve its actual request without new authority');
   console.log('SPECIFICATION_CAPACITY_RECOVERY_PASS: exact production predecessor; zero-call refusal; signed owner and resource negatives; unchanged attempts, exceptions, grants and history; no management loop; one-shot retained assignment');
  }finally{await db.query('rollback to savepoint specification_capacity_recovery');await db.query('release savepoint specification_capacity_recovery');}
 }
