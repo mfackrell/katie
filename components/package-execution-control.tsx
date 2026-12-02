@@ -1,10 +1,11 @@
 "use client";
-import {useRef,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {ownerSessionBearer} from "@/lib/tools/browser-owner-session";
 import type {PackageExecutionOffer} from "@/lib/projects/package-execution-authorization";
 export function PackageExecutionControl({initial,onRefresh}:{initial:PackageExecutionOffer;onRefresh:()=>void}){
  const [consent,setConsent]=useState(false),[pending,setPending]=useState(false),[error,setError]=useState<string|null>(null),[receipt,setReceipt]=useState<string|null>(null);
- const submitting=useRef(false),t=initial.terms,c=initial.continuation,correction=initial.correctiveTerms,completion=initial.completionTerms,cp=initial.completionCheckpoint,retry=initial.invalidRetryTerms,retryCp=initial.invalidRetryCheckpoint,recovery=initial.checkpointRecovery;
+ useEffect(()=>{setConsent(false);setError(null);},[initial.stateHash,initial.cutoff,initial.releaseSha,initial.deploymentId]);
+ const submitting=useRef(false),t=initial.terms,c=initial.continuation,correction=initial.correctiveTerms,completion=initial.completionTerms,cp=initial.completionCheckpoint,retry=initial.invalidRetryTerms,retryCp=initial.invalidRetryCheckpoint,recovery=initial.checkpointRecovery,assessment=initial.acceptedAssessment,visual=initial.visualCorrection;
  async function authorize(){
   if(!consent||pending||receipt||submitting.current||Date.now()>=Date.parse(initial.cutoff)-300000)return;
   submitting.current=true;setPending(true);setError(null);
@@ -12,8 +13,8 @@ export function PackageExecutionControl({initial,onRefresh}:{initial:PackageExec
    const bearer=await ownerSessionBearer();if(!bearer)throw Error('Sign in as verified Katie owner.');
    const authorizationId=crypto.randomUUID();
    const response=await fetch('/api/projects/organization',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+bearer},body:JSON.stringify({
-    trialAction:recovery?'authorize_package_checkpoint_recovery':retry?'authorize_package_invalid_response_retries':completion?'authorize_package_completion':correction?'authorize_package_corrective_continuation':'authorize_existing_package_execution',projectId:initial.projectId,packageId:initial.packageId,authorizationId,releaseSha:initial.releaseSha,
-    releaseGeneration:initial.releaseGeneration,deploymentId:initial.deploymentId,stateHash:initial.stateHash,terms:t,paidInferenceConsent:true,...(recovery?{checkpointTerms:recovery.terms,cutoff:initial.cutoff,candidateSha:recovery.candidateSha,checkpointSha:recovery.checkpointSha,priorRunId:recovery.priorRunId}:{}),...(correction?{correctiveTerms:correction,contextHash:initial.contextHash,contextChars:initial.contextChars}:{}),...(completion?{completionTerms:completion}:{}),...(retry?{invalidRetryTerms:retry}:{})
+    trialAction:visual?'authorize_package_visual_correction':assessment?'authorize_accepted_package_assessment':recovery?'authorize_package_checkpoint_recovery':retry?'authorize_package_invalid_response_retries':completion?'authorize_package_completion':correction?'authorize_package_corrective_continuation':'authorize_existing_package_execution',projectId:initial.projectId,packageId:initial.packageId,authorizationId,releaseSha:initial.releaseSha,
+    releaseGeneration:initial.releaseGeneration,deploymentId:initial.deploymentId,stateHash:initial.stateHash,terms:t,paidInferenceConsent:true,...(visual?{visualCorrectionTerms:visual.terms,renewalHours:visual.renewalHours,cutoff:initial.cutoff,candidateSha:visual.candidateSha,checkpointAuthorizationId:visual.checkpointAuthorizationId,settlementId:visual.settlementId,waitForProjectId:visual.waitForProjectId}:{}),...(assessment?{assessmentTerms:assessment.terms,cutoff:initial.cutoff,candidateSha:assessment.candidateSha,checkpointAuthorizationId:assessment.checkpointAuthorizationId,settlementId:assessment.settlementId}:{}),...(recovery?{checkpointTerms:recovery.terms,cutoff:initial.cutoff,candidateSha:recovery.candidateSha,checkpointSha:recovery.checkpointSha,priorRunId:recovery.priorRunId}:{}),...(correction?{correctiveTerms:correction,contextHash:initial.contextHash,contextChars:initial.contextChars}:{}),...(completion?{completionTerms:completion}:{}),...(retry?{invalidRetryTerms:retry}:{})
    })});
    const result=await response.json();
    if(!response.ok)throw Error(typeof result.error==='string'?result.error:'Package authorization rejected');
@@ -22,6 +23,40 @@ export function PackageExecutionControl({initial,onRefresh}:{initial:PackageExec
   }catch(e){setError(e instanceof Error?e.message:'Approval failed closed');}
   finally{setPending(false);submitting.current=false;}
  }
+ if(visual)return <aside aria-label="Original package visual correction" className="mx-3 my-3 rounded-xl border border-white/20 p-4">
+  <h3 className="font-semibold">Correct the original application and finish delivery</h3>
+  <p className="mt-2 text-sm">Actual mobile and desktop screenshots show an invisible game board. Authorize the existing developer to correct that visual failure in the original package, preserve its accepted implementation and review history, then test, independently review and verify the protected Preview before final delivery.</p>
+  <ul className="mt-2 list-disc pl-5 text-sm">
+   <li>Execution waits until the existing computer-opponent modification is independently completed. This original correction adds no AI-opponent work and does not replace either project.</li>
+   <li>One fifth and final development attempt from accepted candidate {visual.candidateSha}. The previous {visual.usedAttempts} attempts remain recorded.</li>
+   <li>At most {visual.terms.nativeInferencePerDispatch} native coding and independent-review calls, plus one package composition, one package review, one final-assessment composition and one independent assessment review: {visual.terms.additionalPaidInferences} new paid inference calls in total. No management inference.</li>
+   <li>{visual.paidInferences} of {visual.terms.checkpointTerms.paidInferenceLimit} cumulative paid calls and {visual.nativeInferences} of {visual.terms.checkpointTerms.nativeInferenceLimit} native calls are already consumed. The new work must fit both existing ceilings.</li>
+   <li>Keep {visual.terms.checkpointTerms.maxMissions} total missions, {visual.terms.checkpointTerms.developmentAttempts} development attempts and {visual.terms.checkpointTerms.tokenAllowance.toLocaleString()} recorded tokens. No additional tokens or automatic retries. Provider-account charges apply; there is no verified dollar cap.</li>
+   <li>Require all six mobile and desktop light/dark visual profiles, actual automated tests and independent review. Stop on failed acceptance, expiry or an exhausted limit. Deliver only the verified protected Preview.</li>
+   <li>Window: the same {visual.renewalHours} hours already authorized for the modification. Exact shared deadline: {initial.cutoff} (UTC). Waiting for the modification uses this window; this approval does not start a new clock.</li>
+  </ul>
+  {!receipt?<div className="mt-3 space-y-3">
+   <label className="block text-sm"><input type="checkbox" checked={consent} disabled={pending} onChange={e=>setConsent(e.target.checked)}/> I authorize this fifth visual correction attempt, up to 16 new paid inference calls within the existing cumulative limits, and the displayed deadline. Execution must wait for the existing modification to finish.</label>
+   <button type="button" className="min-h-11 rounded border px-3 py-2 font-semibold disabled:opacity-50" disabled={!consent||pending||Date.now()>=Date.parse(initial.cutoff)-300000} onClick={()=>void authorize()}>{pending?'Refreshing or recording approval…':'Authorize original visual correction and delivery'}</button>
+  </div>:<div className="mt-3 text-sm" role="status">Signed visual correction authorization: {receipt}. Execution remains gated on the modification’s verified completion.</div>}
+  {error&&<p className="mt-2 text-sm" role="alert">{error}</p>}
+ </aside>;
+ if(assessment)return <aside aria-label="Accepted package final assessment" className="mx-3 my-3 rounded-xl border border-white/20 p-4">
+  <h3 className="font-semibold">Complete the original accepted application</h3>
+  <p className="mt-2 text-sm">The implementation and independent technical review are already accepted. Renew the execution window for six mobile and desktop visual checks, the first final assessment and its independent review, then the existing protected Preview delivery.</p>
+  <ul className="mt-2 list-disc pl-5 text-sm">
+   <li>Accepted candidate: {assessment.candidateSha}</li>
+   <li>One assessment mission, one composition call and one independent review call. The reviewer inspects the six actual screenshots in that review.</li>
+   <li>{assessment.usedMissions} of {assessment.terms.checkpointTerms.maxMissions} missions and {assessment.paidInferences} of {assessment.terms.checkpointTerms.paidInferenceLimit} paid inference calls are already consumed. All {assessment.usedAttempts} development attempts and prior charges remain recorded.</li>
+   <li>No coding dispatch, technical review replay, automatic retry, added tokens or increased spending ceiling. The existing 600,000 recorded-token ceiling remains; provider-account charges apply and there is no verified dollar cap.</li>
+   <li>New deadline: {initial.cutoff} (UTC). Expired deadline: {new Date(assessment.priorCutoff).toISOString()}.</li>
+   <li>Stop on failed visual or final acceptance, expiry or an exhausted limit. Deliver only the existing protected Preview.</li>
+   <li>Release: {initial.releaseSha} · generation {initial.releaseGeneration} · {initial.deploymentId}</li>
+  </ul>
+  {!receipt?<div className="mt-3 space-y-3"><label className="block text-sm"><input type="checkbox" checked={consent} disabled={pending} onChange={e=>setConsent(e.target.checked)}/> I authorize this renewed deadline and the two bounded assessment inference calls under the existing provider-account terms, preserving the accepted implementation and independent technical review.</label>
+   <button type="button" className="min-h-11 rounded border px-3 py-2 font-semibold disabled:opacity-50" disabled={!consent||pending||Date.now()>=Date.parse(initial.cutoff)-300000} onClick={()=>void authorize()}>{pending?'Recording signed approval…':'Authorize final assessment and delivery'}</button></div>:<div className="mt-3 text-sm" role="status">Signed assessment authorization: {receipt}</div>}
+  {error&&<p className="mt-2 text-sm" role="alert">{error}</p>}
+ </aside>;
  if(recovery)return <aside aria-label="Retained native checkpoint continuation" className="mx-3 my-3 rounded-xl border border-white/20 p-4">
   <h3 className="font-semibold">Authorize retained native checkpoint completion</h3>
   <p className="mt-2 text-sm">Resume the exact original autonomous implementation at final review. No regeneration, repeat implementation, automatic repair, or replay of settled paid requests. Continue the existing independent acceptance, same-head protected Preview deployment, deployed browser checks and final assessment.</p>

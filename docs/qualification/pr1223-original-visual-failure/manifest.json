@@ -1,0 +1,436 @@
+{
+  "version": 1,
+  "projectId": "fe9d2658-41e3-44c1-ae8e-a0cba98371fe",
+  "headSha": "7b0a415189ffd849bbaa645ce1bea499693bee94",
+  "contractHash": "5f09fae90b19ccb618c7dd2ab25adfba4b2be4b11ae68cb1608b06f70237ac6d",
+  "deploymentId": 8091471281,
+  "statusId": 23244719239,
+  "url": "https://katie-aqrcs7zkq-mark-fackrells-projects.vercel.app/milestone-3-tic-tac-toe",
+  "checkedAt": "2026-12-02T16:55:11.875Z",
+  "passed": false,
+  "independentReviewRequired": true,
+  "profiles": [
+    {
+      "id": "mobile-390-light",
+      "width": 390,
+      "height": 844,
+      "colorScheme": "light",
+      "isMobile": true,
+      "passed": false,
+      "issues": [
+        {
+          "code": "control-size",
+          "element": "a Katie",
+          "detail": "Control is 42×24px; 44px minimum for this viewport."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 0",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 1",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 2",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 3",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 4",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 5",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 6",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 7",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 8",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "control-size",
+          "element": "#new-game",
+          "detail": "Control is 82×24px; 44px minimum for this viewport."
+        }
+      ],
+      "controlsInspected": 13,
+      "screenshot": {
+        "file": "mobile-390-light.jpg",
+        "mimeType": "image/jpeg",
+        "bytes": 5883,
+        "sha256": "d7f3a321879243e40d8291015bfe67d151635f302ea612770b240af78b6a62f9"
+      }
+    },
+    {
+      "id": "mobile-390-dark",
+      "width": 390,
+      "height": 844,
+      "colorScheme": "dark",
+      "isMobile": true,
+      "passed": false,
+      "issues": [
+        {
+          "code": "control-size",
+          "element": "a Katie",
+          "detail": "Control is 42×24px; 44px minimum for this viewport."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 0",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 1",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 2",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 3",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 4",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 5",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 6",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 7",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 8",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "control-size",
+          "element": "#new-game",
+          "detail": "Control is 82×24px; 44px minimum for this viewport."
+        }
+      ],
+      "controlsInspected": 13,
+      "screenshot": {
+        "file": "mobile-390-dark.jpg",
+        "mimeType": "image/jpeg",
+        "bytes": 5883,
+        "sha256": "d7f3a321879243e40d8291015bfe67d151635f302ea612770b240af78b6a62f9"
+      }
+    },
+    {
+      "id": "mobile-430-light",
+      "width": 430,
+      "height": 932,
+      "colorScheme": "light",
+      "isMobile": true,
+      "passed": false,
+      "issues": [
+        {
+          "code": "control-size",
+          "element": "a Katie",
+          "detail": "Control is 42×24px; 44px minimum for this viewport."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 0",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 1",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 2",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 3",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 4",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 5",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 6",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 7",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 8",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "control-size",
+          "element": "#new-game",
+          "detail": "Control is 82×24px; 44px minimum for this viewport."
+        }
+      ],
+      "controlsInspected": 13,
+      "screenshot": {
+        "file": "mobile-430-light.jpg",
+        "mimeType": "image/jpeg",
+        "bytes": 6315,
+        "sha256": "d9a3223ee8bd970f5908123985c1cee1774e1a6f793e6e4474636be2e5a6e739"
+      }
+    },
+    {
+      "id": "mobile-430-dark",
+      "width": 430,
+      "height": 932,
+      "colorScheme": "dark",
+      "isMobile": true,
+      "passed": false,
+      "issues": [
+        {
+          "code": "control-size",
+          "element": "a Katie",
+          "detail": "Control is 42×24px; 44px minimum for this viewport."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 0",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 1",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 2",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 3",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 4",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 5",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 6",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 7",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 8",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "control-size",
+          "element": "#new-game",
+          "detail": "Control is 82×24px; 44px minimum for this viewport."
+        }
+      ],
+      "controlsInspected": 13,
+      "screenshot": {
+        "file": "mobile-430-dark.jpg",
+        "mimeType": "image/jpeg",
+        "bytes": 6315,
+        "sha256": "d9a3223ee8bd970f5908123985c1cee1774e1a6f793e6e4474636be2e5a6e739"
+      }
+    },
+    {
+      "id": "desktop-light",
+      "width": 1280,
+      "height": 900,
+      "colorScheme": "light",
+      "isMobile": false,
+      "passed": false,
+      "issues": [
+        {
+          "code": "control-size",
+          "element": "a Help & preferences",
+          "detail": "Control is 191×20px; 24px minimum for this viewport."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 0",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 1",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 2",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 3",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 4",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 5",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 6",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 7",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 8",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        }
+      ],
+      "controlsInspected": 20,
+      "screenshot": {
+        "file": "desktop-light.jpg",
+        "mimeType": "image/jpeg",
+        "bytes": 19588,
+        "sha256": "64fd828441eb4d5cdf07a2b3b5e0647e1413473bcd57bf09dad3e8b9e3a5728b"
+      }
+    },
+    {
+      "id": "desktop-dark",
+      "width": 1280,
+      "height": 900,
+      "colorScheme": "dark",
+      "isMobile": false,
+      "passed": false,
+      "issues": [
+        {
+          "code": "control-size",
+          "element": "a Help & preferences",
+          "detail": "Control is 191×20px; 24px minimum for this viewport."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 0",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 1",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 2",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 3",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 4",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 5",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 6",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 7",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        },
+        {
+          "code": "undiscernible-control",
+          "element": "button Cell 8",
+          "detail": "Empty interactive control has no visible fill, border, icon or text."
+        }
+      ],
+      "controlsInspected": 20,
+      "screenshot": {
+        "file": "desktop-dark.jpg",
+        "mimeType": "image/jpeg",
+        "bytes": 19588,
+        "sha256": "64fd828441eb4d5cdf07a2b3b5e0647e1413473bcd57bf09dad3e8b9e3a5728b"
+      }
+    }
+  ]
+}

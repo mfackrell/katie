@@ -8,3 +8,5 @@ export function visualHash(value:string|Buffer):string;
 export function saveVisualEvidence(directory:string,manifest:VisualManifest,profiles:VisualCapture[]):void;
 export function readVisualEvidence(directory:string,identity:VisualIdentity):{manifest:VisualManifest;manifestHash:string;images:Array<{path:string;sha256:string;bytes:number}>};
 export function createVisualComparison(directory:string,previousDirectory:string):Promise<ReturnType<typeof readVisualEvidence>>;
+
+export function bindVisualReview(evidence:{manifest:VisualManifest;manifestHash:string},decision:unknown,acceptedHashes:Set<string>):{version:1;projectId:string;headSha:string;contractHash:string;manifestHash:string;passed:boolean;profiles:Array<{id:string;screenshotSha256:string;reviewImageSha256:string;passed:boolean;findings:string;comparison:unknown}>};

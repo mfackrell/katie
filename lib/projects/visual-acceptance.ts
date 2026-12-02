@@ -1,4 +1,4 @@
-import {VISUAL_PROFILES,type VisualManifest} from '../../scripts/project-visual-check.mjs';
+import {VISUAL_PROFILES,visualHash,type VisualManifest} from '../../scripts/project-visual-check.mjs';
 import {verifyDeployedVisual,PreviewAccessUnavailable} from './preview';
 import {digest} from './contract';
 import type {Project} from './store';
@@ -26,8 +26,36 @@ export function boundDeployedVisual(p:Project,value:unknown):value is VisualMani
  return Boolean(valid)&&manifest.passed===profiles.every(value=>object(value)?.passed===true);
 }
 
-export async function projectVisualAcceptance(p:Project,verification:unknown){
- const failed=(detail:string,visualAcceptance:VisualManifest|null=null)=>({passed:false,detail,visualAcceptance});
+export type AcceptedAssessmentVisualContext={authorizationId:string;checkpointAuthorizationId:string;projectId:string;packageId:string;scopeHash:string;candidateSha:string;cutoff:string;preview:NonNullable<Project['preview']>;contract:NonNullable<Project['spec']>['finalContract']};
+export type AssessmentVisualInput={authorizationId:string;manifest:VisualManifest;images:Array<{profile:string;sha256:string;bytes:number;mimeType:'image/jpeg';data:Buffer}>};
+export type AssessmentVisualReceipt={authorizationId:string;projectId:string;assignmentId:string;requestHash:string;providerReceipt:string;manifestHash:string;imageHashes:string[]};
+
+export function acceptedAssessmentVisualProject(p:Project,context:AcceptedAssessmentVisualContext|null):boolean{
+ return Boolean(context&&context.projectId===p.id&&context.candidateSha===p.verified_sha&&context.scopeHash===p.approved_hash&&p.spec&&digest(context.contract)===digest(p.spec.finalContract)&&digest(context.preview)===digest(p.preview)&&Date.parse(context.cutoff)>Date.now());
+}
+
+// This validates the actual transient bytes before building provider input. No
+// screenshot URL or model-authored evidence is accepted at this boundary.
+export function assessmentVisualContent(context:AcceptedAssessmentVisualContext,visual:AssessmentVisualInput){
+ const p={id:context.projectId,verified_sha:context.candidateSha,spec:{finalContract:context.contract},preview:context.preview} as Project;
+ if(visual.authorizationId!==context.authorizationId||!(Date.parse(context.cutoff)>Date.now())||!boundDeployedVisual(p,visual.manifest)||!visual.manifest.passed||visual.images.length!==6)throw Error('Accepted assessment screenshot authority or manifest is invalid');
+ const content=visual.images.flatMap((image,index)=>{const capture=visual.manifest.profiles[index],bytes=image.data;
+  if(image.profile!==capture.id||image.mimeType!=='image/jpeg'||!Buffer.isBuffer(bytes)||bytes.length!==image.bytes||bytes.length!==capture.screenshot.bytes||bytes.length>250000||bytes[0]!==255||bytes[1]!==216||visualHash(bytes)!==image.sha256||image.sha256!==capture.screenshot.sha256)throw Error('Accepted assessment screenshot integrity failure');
+  return [{type:'input_text',text:'Verified deployed screenshot '+image.profile+'; SHA-256 '+image.sha256},{type:'input_image',image_url:'data:image/jpeg;base64,'+bytes.toString('base64'),detail:'high'}];
+ });
+ return {content,manifestHash:digest(visual.manifest),imageHashes:visual.images.map(image=>image.sha256)};
+}
+
+// A source-bound provider receipt is enforced again by native project closure.
+// Here require every hash/profile to describe the same actually reviewed capture.
+export function boundAssessmentVisualReview(p:Project,context:AcceptedAssessmentVisualContext,result:unknown,assignmentId:string):boolean{
+ const row=object(result),receipt=object(row?.visualReviewReceipt),review=object(row?.visualReview),manifest=row?.visualAcceptance;
+ if(!acceptedAssessmentVisualProject(p,context)||!boundDeployedVisual(p,manifest)||!manifest.passed||!boundVisualReview(p,review)||!receipt||receipt.authorizationId!==context.authorizationId||receipt.projectId!==p.id||receipt.assignmentId!==assignmentId||!hash(receipt.requestHash)||typeof receipt.providerReceipt!=='string'||!receipt.providerReceipt.trim()||receipt.manifestHash!==digest(manifest)||review?.manifestHash!==receipt.manifestHash||!Array.isArray(receipt.imageHashes)||receipt.imageHashes.length!==6)return false;
+ return manifest.profiles.every((profile,index)=>{const reviewed=object((review.profiles as unknown[])[index]);return (receipt.imageHashes as unknown[])[index]===profile.screenshot.sha256&&reviewed?.screenshotSha256===profile.screenshot.sha256&&reviewed.reviewImageSha256===profile.screenshot.sha256;});
+}
+
+export async function projectVisualAcceptance(p:Project,verification:unknown,context:AcceptedAssessmentVisualContext|null=null){
+ const failed=(detail:string,visualAcceptance:VisualManifest|null=null,pendingAssessmentReview=false)=>({passed:false,detail,visualAcceptance,pendingAssessmentReview});
  if(!p.spec||!p.preview||!p.verified_sha||p.preview.headSha!==p.verified_sha)return failed('Current head-bound Preview evidence is unavailable for visual acceptance.');
  const browser=object(p.preview.browserAcceptance),saved=browser?.visualAcceptance;
  let manifest:VisualManifest;
@@ -44,6 +72,9 @@ export async function projectVisualAcceptance(p:Project,verification:unknown){
   }
  }
  if(!manifest.passed){const findings=manifest.profiles.flatMap(profile=>profile.issues.map(issue=>profile.id+' '+issue.element+': '+issue.detail));return failed('Actual deployed visual acceptance failed: '+findings.slice(0,8).join('; '),manifest);}
- if(!boundVisualReview(p,object(verification)?.visualReview))return failed('The deployed visual checks passed, but this exact candidate lacks an authenticated independent screenshot review for all six mobile/desktop light/dark profiles. Saved interaction and technical review evidence remain intact; final assessment is withheld.',manifest);
- return{passed:true,detail:'Current deployed visual checks and source-bound independent screenshot review passed.',visualAcceptance:manifest};
+ if(!boundVisualReview(p,object(verification)?.visualReview)){
+  if(acceptedAssessmentVisualProject(p,context))return failed('Deployed visual measurements passed. Independent inspection of all six screenshots is pending in the authorized first assessment review; no visual PASS is asserted.',manifest,true);
+  return failed('The deployed visual checks passed, but this exact candidate lacks an authenticated independent screenshot review for all six mobile/desktop light/dark profiles. Saved interaction and technical review evidence remain intact; final assessment is withheld.',manifest);
+ }
+ return{passed:true,detail:'Current deployed visual checks and source-bound independent screenshot review passed.',visualAcceptance:manifest,pendingAssessmentReview:false};
 }

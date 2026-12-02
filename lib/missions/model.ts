@@ -1,3 +1,4 @@
+import {assessmentVisualContent,type AssessmentVisualInput,type AssessmentVisualReceipt,type AcceptedAssessmentVisualContext} from '@/lib/projects/visual-acceptance';
 import {executiveChoices} from '@/lib/projects/organization';
 import {getAvailableProviders} from '@/lib/providers';
 import {COMPACT_GAME_INSTRUCTION} from '@/lib/projects/game-specification-transport';
@@ -34,7 +35,7 @@ function originalMission79DispatchRemainingMs(claim:Claim,executionDeadline:numb
  // Leave time for the provider handoff, never start it at or past a boundary.
  return Math.min(executionDeadline,leaseUntil,ownerCutoff)-now-5000;
 }
-export type ModelResult={text:string;sources:Array<{url:string;title:string}>;calculations:unknown[];model:string;provider?:string;routingReason?:string;attemptedModels?:string[];composerNotes?:string;requestedExecutionEffort?:string;specificationNormalization?:{candidateHash:string;expandedHash:string;operation:string;independentReviewRequired:boolean};revisionPatch?:{baseHash:string;resultHash:string;edits:Array<{before:string;after:string}>}};
+export type ModelResult={visualReviewReceipt?:AssessmentVisualReceipt;text:string;sources:Array<{url:string;title:string}>;calculations:unknown[];model:string;provider?:string;routingReason?:string;attemptedModels?:string[];composerNotes?:string;requestedExecutionEffort?:string;specificationNormalization?:{candidateHash:string;expandedHash:string;operation:string;independentReviewRequired:boolean};revisionPatch?:{baseHash:string;resultHash:string;edits:Array<{before:string;after:string}>}};
 type FullBinding={trial_id:string;account_id:string;benchmark_contract_hash:string;baseline_sha:string;model:string};
 async function fullProjectBinding(claim:Claim):Promise<FullBinding|null>{
  if(!claim.mission.project_id)return null;
@@ -96,7 +97,7 @@ async function trialProviderRequest<T>(
  }
 }
 
-export async function missionModel(claim:Claim,instruction:string,input:string,tools:'none'|'research'|'calculate'='none',reviewFormat?:ReviewFormat):Promise<ModelResult>{
+export async function missionModel(claim:Claim,instruction:string,input:string,tools:'none'|'research'|'calculate'='none',reviewFormat?:ReviewFormat,visual?:AssessmentVisualInput):Promise<ModelResult>{
  const agent=claim.mission.team.find(a=>a.id===claim.job.agent_id);
  if(!agent)throw Error('Saved worker unavailable');
  if(tools==='research'&&!agent.config.research)throw Error('Research permission denied');
@@ -108,10 +109,15 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
    &&typeof checkpoint.response.model==='string'&&Array.isArray(checkpoint.response.sources)&&Array.isArray(checkpoint.response.calculations)?checkpoint.response:null;
  const providerControlled=claim.mission.project_id
   ?await rpc<boolean>('project_provider_mode',{p_project:claim.mission.project_id}):false;
+ const acceptedVisualReview=claim.mission.project_kind==='assessment'&&claim.job.role==='review'&&(claim.mission.project_evidence as {acceptedAssessmentAuthorizationId?:unknown}|null)?.acceptedAssessmentAuthorizationId!==undefined;
+ if((visual||reviewFormat==='comparison_visual'||acceptedVisualReview)&&(!providerControlled||!visual||reviewFormat!=='comparison_visual'||tools!=='none'||claim.mission.project_kind!=='assessment'||claim.job.role!=='review'||claim.job.job_key!=='review'))throw Error('Screenshots are restricted to the authorized first assessment review');
  if(providerControlled){
   const boundary={p_job:claim.job.id,p_lease:claim.job.lease};
   if(claim.mission.project_kind==='management'&&tools!=='none')throw Error('Management tools must remain disabled');
   if(!await rpc<boolean>('project_provider_mission_live',boundary))throw Error('Trial assignment authority is unavailable');
+  const visualContext=visual?await rpc<AcceptedAssessmentVisualContext|null>('project_org_accepted_assessment_visual_context',{p_project:claim.mission.project_id,...boundary}):null;
+  if(visual&&(!visualContext||visualContext.projectId!==claim.mission.project_id||visualContext.authorizationId!==(claim.mission.project_evidence as {acceptedAssessmentAuthorizationId?:unknown}|null)?.acceptedAssessmentAuthorizationId))throw Error('Accepted assessment visual authority is unavailable');
+  const visualTransport=visual&&visualContext?{...assessmentVisualContent(visualContext,visual),authorizationId:visualContext.authorizationId}:undefined;
   if(claim.mission.project_kind==='management'&&typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'){
    const saved=await rpc<{text:string;status:string;model:string}|null>('project_org_package_saved_response',boundary);
    if(saved){if(saved.status!=='completed'||typeof saved.text!=='string'||!saved.text.trim())throw Error('Durable paid management response is incomplete; no paid replay permitted');
@@ -126,7 +132,7 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
   const modelId=['gpt-5.4','gpt-5.2','gpt-5'].find(id=>models.includes(id)&&boundedModelSupported(provider.name,id));
   if(!modelId)throw Error('No supported reasoning model is available through the trial connection');
   const choice={provider,modelId,reasoning:'Provider-account trial with a single bounded connection'};
-  const result=await executeMissionModel(claim,instruction,input,tools,choice,executionDeadline,undefined,false,reviewFormat,false,false,false,true);
+  const result=await executeMissionModel(claim,instruction,input,tools,choice,executionDeadline,undefined,false,reviewFormat,false,false,false,true,visualTransport);
   const complete={...result,provider:provider.name,routingReason:choice.reasoning,attemptedModels:[provider.name+':'+modelId]};
   if(checkpointHash&&!await rpc<boolean>('checkpoint_mission_review_model',{p_id:claim.job.id,p_lease:claim.job.lease,p_hash:checkpointHash,p_response:complete}))
    throw Error('Worker no longer authorized to persist review checkpoint');
@@ -240,7 +246,7 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
  if(last instanceof Error)throw new MissionModelFailure(last.message,{...incomplete,attemptedModels,providerFailure:true});
  throw Error('No eligible orchestration model could execute this assignment');
 }
-async function executeMissionModel(claim:Claim,instruction:string,input:string,tools:'none'|'research'|'calculate',choice:OrchestrationChoice,executionDeadline:number,expandedOutputTokens?:number,injectSyntheticFailure=false,reviewFormat?:ReviewFormat,fullBenchmark=false,ordinary=false,fenced=false,providerControlled=false):Promise<ModelResult>{
+async function executeMissionModel(claim:Claim,instruction:string,input:string,tools:'none'|'research'|'calculate',choice:OrchestrationChoice,executionDeadline:number,expandedOutputTokens?:number,injectSyntheticFailure=false,reviewFormat?:ReviewFormat,fullBenchmark=false,ordinary=false,fenced=false,providerControlled=false,visual?:ReturnType<typeof assessmentVisualContent>&{authorizationId:string}):Promise<ModelResult>{
  const selectedModel=choice.modelId;
  const gameSpecification=claim.mission.project_kind==='specification'&&(claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game';
  const specificationV2=(claim.mission.project_evidence as {specificationBudget?:{version?:number}}|null)?.specificationBudget?.version===2;
@@ -253,7 +259,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
  const client=boundedProvider(choice);
  const sources:ModelResult['sources']=[],calculations:unknown[]=[];
  if(!fitsMissionEnvelope(instruction,input,missionInputLimit(claim)))throw Error('Mission evidence exceeds bounded context. Narrow the objective or deliverable.');
- let context:unknown[]=[{role:'user',content:input}];
+ let context:unknown[]=[{role:'user',content:visual?[{type:'input_text',text:input},...visual.content]:input}];
  let text='';
  const calculationDeadline=Math.min(executionDeadline,Date.now()+180_000);
  for(let turn=0;turn<(tools==='calculate'?4:1);turn++){
@@ -333,11 +339,12 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
     if(timeout<1000)throw new MissionBeforeProviderDispatchExpired();
     return client.responses.create(request,{timeout});
    };
-   const response=providerControlled?await trialProviderRequest(claim,'inference',createHash('sha256').update(JSON.stringify(request)).digest('hex'),send,result=>{
+   const requestHash=createHash('sha256').update(JSON.stringify(request)).digest('hex');
+   const response=providerControlled?await trialProviderRequest(claim,'inference',requestHash,send,result=>{
     const refused=(result.output??[]).some(item=>item&&typeof item==='object'&&'content' in item&&Array.isArray(item.content)&&item.content.some(block=>block?.type==='refusal'));
     const definitive=result.status==='completed'||result.status==='incomplete'&&result.incomplete_details?.reason==='max_output_tokens';
     return definitive&&!refused&&!result.error&&typeof result.id==='string'&&result.id.length>0?result.id:null;
-   },executionDeadline,typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'?(result=>({text:result.output_text??'',status:result.status??'unknown',model:selectedModel,output:result.output??[],usage:result.usage??null})):undefined):await send();
+   },executionDeadline,typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'?(result=>({text:result.output_text??'',status:result.status??'unknown',model:selectedModel,output:result.output??[],usage:result.usage??null,...(visual?{visualInput:{authorizationId:visual.authorizationId,manifestHash:visual.manifestHash,imageHashes:visual.imageHashes}}:{})})):undefined):await send();
    if(providerControlled)console.info('[Trial model usage]',{jobId:claim.job.id,model:selectedModel,requestId:response.id,usage:response.usage});
    if((fullBenchmark||fenced)&&(response as {service_tier?:string}).service_tier!=='default')throw Error('Full provider service tier uncertain; reservation retained');
    let draftCheckpointFailed=false;
@@ -390,7 +397,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
     try{const parsed=missionDeliverableSchema.parse(parseJSON(text));return{text:parsed.deliverable,composerNotes:parsed.composerNotes,sources,calculations,model:selectedModel};}
     catch{throw new MissionModelFailure('Invalid deliverable output contract; generated response remains saved.',{rejectedDeliverableResponse:text,deliverableContractFeedback:'Return only JSON with deliverable and composerNotes string fields. All user-facing content belongs in deliverable; internal change notes belong only in composerNotes.'});}
    }
-   return{text,sources,calculations,model:selectedModel};
+   return{text,sources,calculations,model:selectedModel,...(visual?{visualReviewReceipt:{authorizationId:visual.authorizationId,projectId:claim.mission.project_id!,assignmentId:claim.job.id,requestHash,providerReceipt:response.id!,manifestHash:visual.manifestHash,imageHashes:visual.imageHashes}}:{})};
   }catch(error){
    if(fullBenchmark)await fullBenchmarkAccounting(claim,ordinary).finish(callId,error instanceof MissionBeforeProviderDispatchExpired||rejectedBeforeInference(error)?0:null).catch(()=>{});
    else if(!providerControlled)await rpc('finish_mission_call',{p_call:callId,p_tokens:error instanceof MissionBeforeProviderDispatchExpired||rejectedBeforeInference(error)?0:null}).catch(()=>{});

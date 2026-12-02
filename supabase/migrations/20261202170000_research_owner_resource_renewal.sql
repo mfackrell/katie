@@ -7,7 +7,7 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp A
 DECLARE p work_projects;m agent_missions;j mission_assignments;c project_worker_contracts;
  a project_organization_authority;n project_organization_nodes;w project_organization_nodes;
  d project_organization_decisions;charged bigint;job_charged bigint;needed bigint;next_tokens bigint;
- snapshot jsonb;nodes jsonb;calls jsonb;receipt project_events;manager_charged bigint;allocated bigint;stage_tokens bigint;worker_allocations jsonb;review_tokens bigint;worker project_organization_nodes;worker_floor bigint;worker_charged bigint;worker_tokens bigint;
+ snapshot jsonb;nodes jsonb;calls jsonb;receipt project_events;manager_charged bigint;allocated bigint;stage_tokens bigint;worker_allocations jsonb;review_tokens bigint;retained_review_capacity bigint;worker project_organization_nodes;worker_floor bigint;worker_charged bigint;worker_tokens bigint;
 BEGIN
  SELECT * INTO p FROM work_projects WHERE id=p_project;
  SELECT * INTO a FROM project_organization_authority WHERE project_id=p.id;
@@ -80,7 +80,14 @@ BEGIN
  INTO manager_charged FROM mission_calls call JOIN project_organization_assignments binding ON binding.assignment_id=call.job_id WHERE binding.node_id=n.id;
  SELECT coalesce(sum(token_limit),0) INTO allocated FROM project_organization_nodes WHERE parent_id=n.id;
  stage_tokens:=120000::bigint*(p.max_cycles-p.cycles+2);
- review_tokens:=greatest(c.token_limit,job_charged+(c.contract#>>'{estimate,tokens}')::bigint);
+ -- Preserve the originally approved available review capacity above every
+ -- retained routing charge. Repeated window renewals must not add that same
+ -- unused capacity again; the first immutable receipt retains its true floor.
+ SELECT coalesce((SELECT (event.data#>>'{priorContract,token_limit}')::bigint FROM project_events event
+  WHERE event.project_id=p.id AND event.event='research_resource_authorization'
+   AND event.data#>>'{priorContract,id}'=c.id::text ORDER BY event.created_at,event.id LIMIT 1),c.token_limit)
+ INTO retained_review_capacity;
+ review_tokens:=greatest(c.token_limit,job_charged+greatest(retained_review_capacity,(c.contract#>>'{estimate,tokens}')::bigint));
  worker_allocations:='[]'::jsonb;allocated:=0;
  -- Add only missing capacity above each protected commitment floor. A later
  -- offer cannot compound the same unused future-stage allocation again.
@@ -98,12 +105,12 @@ BEGIN
  SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) INTO nodes FROM project_organization_nodes x WHERE project_id=p.id;
  SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id) INTO calls FROM mission_calls x JOIN mission_assignments job ON job.id=x.job_id JOIN agent_missions mission ON mission.id=job.mission_id WHERE mission.project_id=p.id;
  snapshot:=jsonb_build_object('project',to_jsonb(p),'mission',to_jsonb(m),'assignment',to_jsonb(j),'contract',to_jsonb(c),
-  'authority',to_jsonb(a),'financialReceipt',receipt.id,'nodes',nodes,'calls',calls,'resourceDecision',d.id);
+  'authority',to_jsonb(a),'financialReceipt',receipt.id,'nodes',nodes,'calls',calls,'resourceDecision',d.id,'retainedReviewCapacity',retained_review_capacity);
  RETURN jsonb_build_object('version',1,'kind','bounded_execution_capacity','scopeHash',encode(sha256(convert_to(project_canonical(snapshot),'UTF8')),'hex'),
   'projectId',p.id,'reviewAssignmentId',j.id,'contractId',c.id,'rootId',n.id,'reviewerId',w.id,'resourceDecisionId',d.id,
   'used',charged,'authorized',p.token_allowance,'remaining',p.token_allowance-charged,
   'expectedAdditional',needed,'upperAdditional',needed,'proposedCeiling',next_tokens,'proposedMaxMissions',p.max_missions,
-  'needsAuthorization',true,'retainedReviewTokens',c.token_limit,'renewedReviewTokens',review_tokens,'routingTokensAlreadyCharged',job_charged,
+  'needsAuthorization',true,'retainedReviewTokens',c.token_limit,'retainedAvailableReviewTokens',retained_review_capacity,'renewedReviewTokens',review_tokens,'routingTokensAlreadyCharged',job_charged,
   'workerAllocations',worker_allocations,'stageCapacity',stage_tokens,'managementCapacity',60000,'codingJobs',p.max_cycles,'dollarCeilingMicrousd',a.ceiling_microusd,'priorDeadline',p.deadline,
   'forecast',jsonb_build_object('rationale','Bounded capacity, not predicted cost: preserve all existing worker commitments, add the existing 120,000-token ceilings for specification, each remaining already-authorized coding job and final assessment, and retain one 60,000-token management ceiling. Capacity is added to both appointed workers; dollar and coding-job limits do not increase.',
    'totals',jsonb_build_object('lowerTokens',needed,'expectedTokens',needed,'upperTokens',needed)));

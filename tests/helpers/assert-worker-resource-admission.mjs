@@ -8,7 +8,7 @@ export async function assertWorkerResourceAdmission(db,rival){
  assertHistoricalReviewProjection();
  await db.query('reset role');
  await db.query('alter table agent_missions alter column created_at set default now()');
- const c=await createUncommissionedResearchFixture(db,{reviewerTools:['analysis','repository_review','research'],reviewerTokens:46000}),{one,project,mission,plan,actor,chat}=c;
+ const c=await createUncommissionedResearchFixture(db,{deadlineMinutes:180,reviewerTools:['analysis','repository_review','research'],reviewerTokens:46000}),{one,project,mission,plan,actor,chat}=c;
  await db.query('reset role');
  await db.query("update work_projects set status='paused' where id<>$1 and status='running'",[project]);
  await db.query("update agent_missions set status='stopped' where project_id is distinct from $1 and status='running'",[project]);
@@ -404,7 +404,8 @@ export async function assertWorkerResourceAdmission(db,rival){
   const smart={...c.contract,instruction:job.instruction,objective:role==='compose'?'Synthesize the completed research findings':'Independently verify the completed research synthesis',...(role==='compose'?{tokens:20000,estimate:{...c.contract.estimate,tokens:16000}}:{})};
   if(role==='review'){
    await db.query('begin');await db.query('reset role');
-   await db.query(readFileSync('supabase/migrations/20261201153000_worker_commitment_accounting.sql','utf8').replace(/^BEGIN;\n/,'').replace(/\nCOMMIT;\s*$/,''));
+   for(const migration of ['20261201022000_provider_failure_checkpoint.sql','20261201153000_worker_commitment_accounting.sql','20261201174500_lifecycle_request_admission.sql','20261202150000_local_admission_deadline_continuity.sql','20261202152500_local_admission_watchdog_continuity.sql'])
+    await db.query(readFileSync('supabase/migrations/'+migration,'utf8').replace(/^BEGIN;\n/m,'').replace(/\nCOMMIT;\s*$/,''));
    const initialReviewInstruction='Independently verify the requested outcome and supporting work. Challenge unsupported conclusions, incorrect calculations, missing material requirements and false action claims.';
    await db.query('update mission_assignments set instruction=$2 where id=$1',[job.id,initialReviewInstruction]);
    await db.query('set role service_role');
@@ -520,6 +521,7 @@ export async function assertWorkerResourceAdmission(db,rival){
    assert.equal(await c.schedule(),null);
    const independentReview=(await claim()).job;assert.equal(independentReview.id,job.id);assert.equal(independentReview.agent_id,c.reviewer.agent_id);
    await assertDelegatedMissionCapacity(db,c,independentReview);
+   await assertResearchOwnerResourceRenewal(db,c,independentReview);
    assert.deepEqual((await reviewResumeSnapshot()).calls,beforeReviewResume.calls,'No new management inference was charged');
    await db.query('rollback');
    console.log('DETERMINISTIC_INITIAL_REVIEW_RESUME_PASS: real paid capacity failure; authenticated same-coordinator resume; no paid management calls; unchanged evidence/budgets; native independent review claim');
@@ -909,6 +911,114 @@ async function assertDelegatedMissionCapacity(db,c,job){
   assert.equal((await capacity()).authorized,false);await db.query('rollback to savepoint capacity_expired_lease');
  }
  console.log('DELEGATED_MISSION_CAPACITY_PASS: native claimed review obeys worker and ancestor limits; expired/inactive authority returns zero; exact lease and private ledger ACL retained; provider branch unchanged');
+}
+
+async function assertResearchOwnerResourceRenewal(db,c,job){
+ const one=async(sql,args=[])=>(await db.query(sql,args)).rows[0];
+ await db.query('savepoint research_owner_renewal');
+ const route=randomUUID();
+ assert.equal((await one('select reserve_mission_routing_call($1,$2,$3,$4,1000) ok',[job.id,job.lease,route,'openai:preparation-retry-fixture'])).ok,true);
+ await db.query('select finish_mission_call($1,50)',[route]);
+ await db.query('select finish_mission_call($1,50,$2)',[route,{provider:'openai',model:'preparation-retry-fixture',operation:'routing',id:'resp_renewal_'+route,usage:{input_tokens:40,output_tokens:10,total_tokens:50}}]);
+ const detail='Delegated resource authority exhausted';
+ await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[job.id,job.lease,{detail,admissionDenied:true}]);
+ const manager=await c.session();
+ await c.decide(manager,[{action:'exception',reason:'resources',detail:'The retained review cannot fit its current delegated resources. Owner capacity approval is required.'}]);
+ await db.query("select finish_work_project($1,$2,'block',$3)",[c.project,await c.leaseProject(),{detail:'Owner authorization required for retained review capacity.'}]);
+ await db.query('reset role');
+ // The production appointments share the exact project cutoff. Align only this
+ // fixture's one-second appointment offset, then restore the actual guard.
+ await db.query('alter table project_organization_nodes disable trigger project_org_immutable');
+ await db.query('update project_organization_nodes set deadline=(select deadline from work_projects where id=$1) where project_id=$1',[c.project]);
+ await db.query('alter table project_organization_nodes enable trigger project_org_immutable');
+ await db.query("update work_projects set progress_since=now()-interval '1 day' where id=$1",[c.project]);
+ // Stress the independent mission ledger at the observed production counters.
+ // This only raises fixture consumption; settled assignment receipts remain
+ // unchanged and the owner procedure must not replenish these stage ceilings.
+ await db.query('update agent_missions set token_allowance=120000,actual_tokens=82420,reserved_tokens=82420,calls=6,routing_calls=11,max_calls=12 where id=$1',[c.mission.id]);
+ await db.query(readFileSync('supabase/migrations/20261202170000_research_owner_resource_renewal.sql','utf8').replace(/^BEGIN;\n/m,'').replace(/\nCOMMIT;\s*$/,''));
+ await db.query('set role service_role');
+ const offer=async(owner=c.owner)=>(await one('select project_research_resource_offer($1,$2) o',[owner,c.project])).o;
+ const approved=await offer();assert.ok(approved,'Native failed-review/resources-decision checkpoint must yield the owner proposal');
+ assert.equal(approved.reviewAssignmentId,job.id);assert.equal(approved.routingTokensAlreadyCharged,1000);assert.ok(approved.proposedCeiling>approved.authorized);
+ const snapshot=()=>one(`select
+  (select to_jsonb(p) from work_projects p where p.id=$1) project,
+  (select to_jsonb(m) from agent_missions m where m.id=$2) mission,
+  (select to_jsonb(j) from mission_assignments j where j.id=$3) job,
+  (select to_jsonb(x) from project_worker_contracts x where x.target_assignment=$3) contract,
+  (select to_jsonb(x) from project_worker_admissions x where x.assignment_id=$3) admission,
+  (select to_jsonb(a) from project_organization_authority a where a.project_id=$1) authority,
+  (select jsonb_agg(to_jsonb(j) order by j.id) from mission_assignments j where j.mission_id=$2 and j.id<>$3) completed,
+  (select jsonb_agg(to_jsonb(call) order by call.id) from mission_calls call join mission_assignments j on j.id=call.job_id join agent_missions m on m.id=j.mission_id where m.project_id=$1) calls,
+  (select jsonb_agg(to_jsonb(e) order by e.id) from project_events e where e.project_id=$1 and e.event='organization_financial_authority') "financialReceipts"`,[c.project,c.mission.id,job.id]);
+ const before=await snapshot(),approval=randomUUID(),release='a'.repeat(40);
+ const authorize=(owner=c.owner,hash=approved.scopeHash,ceiling=approved.proposedCeiling,hours=48,nonce=approval)=>db.query('select project_authorize_research_resources($1,$2,$3,$4,$5,$6,$7) r',[owner,c.project,hash,ceiling,hours,nonce,release]);
+ await db.query('savepoint forged_owner_renewal');await db.query('reset role');await db.query('grant insert on project_events to service_role');await db.query('set role service_role');
+ await assert.rejects(db.query("insert into project_events(project_id,event,data) values($1,'research_resource_authorization',$2)",[c.project,{ownerId:c.owner,approvalRef:approval,scopeHash:approved.scopeHash,offer:approved}]),/authenticated native authority writer/);
+ await db.query('rollback to savepoint forged_owner_renewal');
+ assert.equal(await offer(randomUUID()),null);
+ for(const args of [[randomUUID()],[c.owner,'b'.repeat(64)],[c.owner,approved.scopeHash,approved.proposedCeiling+1],[c.owner,approved.scopeHash,approved.proposedCeiling,24]]){
+  await db.query('savepoint denied_owner_renewal');await assert.rejects(authorize(...args),/Exact current owner-approved/);await db.query('rollback to savepoint denied_owner_renewal');
+ }
+ for(const [sql,args] of [
+  ["update mission_calls set provider_receipt=jsonb_set(provider_receipt,'{receipt,operation}','\"execution\"') where id=$1",[route]],
+  ['update mission_calls set actual_tokens=null where id=$1',[route]],
+  ['update project_organization_authority set ceiling_microusd=ceiling_microusd+1 where project_id=$1',[c.project]],
+  ["update mission_assignments set detail='Unrelated worker failure',result='{}' where id=$1",[job.id]],
+ ]){
+  await db.query('savepoint denied_owner_renewal');await db.query('reset role');await db.query(sql,args);await db.query('set role service_role');
+  assert.equal(await offer(),null,sql);await assert.rejects(authorize(),/Exact current owner-approved/);await db.query('rollback to savepoint denied_owner_renewal');
+ }
+ await db.query('savepoint stale_owner_renewal');await db.query('reset role');
+ await db.query("update mission_assignments set detail=detail||' additional diagnostic',result=jsonb_set(result,'{detail}',to_jsonb(detail||' additional diagnostic')) where id=$1",[job.id]);await db.query('set role service_role');
+ assert.notEqual((await offer()).scopeHash,approved.scopeHash);await assert.rejects(authorize(),/Exact current owner-approved/);await db.query('rollback to savepoint stale_owner_renewal');
+ const result=(await authorize()).rows[0].r;assert.equal(result.status,'running');assert.equal(result.assignmentId,job.id);
+ const after=await snapshot();
+ for(const key of ['calls','completed','admission'])assert.deepEqual(after[key],before[key],key+' remains unchanged by owner renewal');
+ for(const key of ['attempts','result','instruction','agent_id'])assert.deepEqual(after.job[key],before.job[key],key+' remains on the same review assignment');
+ assert.equal(after.job.status,'queued');assert.equal(after.project.token_allowance,approved.proposedCeiling);
+ for(const key of ['max_cycles','max_missions','cycles','failures','progress_since','spec','objective','clarifications','repository_id'])assert.deepEqual(after.project[key],before.project[key],key+' is not reset by resource approval');
+ for(const key of ['token_allowance','actual_tokens','reserved_tokens','calls','routing_calls','max_calls'])assert.equal(after.mission[key],before.mission[key],key+' mission authority and consumption are preserved');
+ for(const key of ['owner_id','objective_hash','ceiling_microusd','per_call_microusd','autonomous_execution'])assert.deepEqual(after.authority[key],before.authority[key],key+' financial authority remains unchanged');
+ assert.equal(approved.renewedReviewTokens,Math.max(Number(before.contract.token_limit),1000+Math.max(Number(before.contract.token_limit),Number(before.contract.contract.estimate.tokens))));
+ assert.equal(Number(after.contract.token_limit),approved.renewedReviewTokens);assert.equal(after.contract.deadline,after.project.deadline);
+ for(const key of ['id','worker_id','manager_id','target_assignment','max_assignments'])assert.deepEqual(after.contract[key],before.contract[key]);
+ assert.deepEqual(after.financialReceipts.filter(e=>before.financialReceipts.some(old=>old.id===e.id)),before.financialReceipts,'Original signed financial receipts remain intact');
+ const receipt=await one("select * from project_events where project_id=$1 and event='research_resource_authorization'",[c.project]);
+ assert.deepEqual(receipt.data.priorAssignment,before.job);assert.deepEqual(receipt.data.priorContract,before.contract);assert.equal(receipt.data.approvalRef,approval);
+ for(const change of receipt.data.nodeChanges)assert.deepEqual((await one('select to_jsonb(n) n from project_organization_nodes n where id=$1',[change.next.id])).n,change.next);
+ await db.query('savepoint immutable_owner_renewal');await db.query('reset role');await assert.rejects(db.query("update project_events set data='{}' where id=$1",[receipt.id]),/append-only/);await db.query('rollback to savepoint immutable_owner_renewal');
+ await db.query('savepoint replay_owner_renewal');await assert.rejects(authorize(),/Exact current owner-approved/);await db.query('rollback to savepoint replay_owner_renewal');
+ for(let poll=0;poll<2;poll++){
+  assert.equal((await one("select finish_work_project($1,$2,'wait','{}') ok",[c.project,await c.leaseProject()])).ok,true);
+  const waiting=await one('select status,progress_since from work_projects where id=$1',[c.project]);
+  assert.equal(waiting.status,'running','The immutable owner approval establishes the bounded watchdog interval');
+  assert.equal(waiting.progress_since.getTime(),Date.parse(before.project.progress_since),'Polling never rewrites the historical progress clock');
+ }
+ // Production claims use the next RPC transaction. This rollback-isolated
+ // fixture retains its original now(), so cross only the scheduling barrier;
+ // all owner, contract, lease, accounting and admission guards stay active.
+ const scheduling=await one('select available_at>transaction_timestamp() newer,available_at<=clock_timestamp() ready from mission_assignments where id=$1',[job.id]);
+ assert.deepEqual(scheduling,{newer:true,ready:true});
+ await db.query('reset role');await db.query('update mission_assignments set available_at=transaction_timestamp() where id=$1',[job.id]);await db.query('set role service_role');
+ const claimed=(await one('select claim_mission_work() c')).c;assert.ok(claimed,'Native claim must admit the retained review after its queue time arrives');assert.equal(claimed.job.id,job.id);assert.equal(claimed.job.attempts,before.job.attempts+1);
+ const capacity=(await one('select mission_call_capacity($1,$2) c',[job.id,claimed.job.lease])).c;
+ console.log('RESEARCH_RENEWAL_NATIVE_CAPACITY: '+JSON.stringify({priorSmart:Number(before.contract.token_limit),priorRouting:approved.routingTokensAlreadyCharged,renewedSmart:approved.renewedReviewTokens,missionAllowance:120000,missionCharged:82420,missionRemaining:37580,nativeRemaining:capacity.remainingTokens}));
+ assert.equal(capacity.authorized,true,'Same retained review is executable under the new authenticated owner window');
+ assert.ok(capacity.remainingTokens>=Number(before.contract.contract.estimate.tokens),'The actual native capacity covers the retained measured review request');
+ assert.ok(approved.renewedReviewTokens-approved.routingTokensAlreadyCharged>=Number(before.contract.token_limit),'Historical routing is funded above the full original SMART ceiling');
+ assert.equal(capacity.remainingTokens,Math.min(Number(before.contract.token_limit),37580),'Native capacity obeys both the original SMART ceiling and the unchanged mission ceiling');
+ assert.ok(capacity.remainingTokens<=37580,'The unchanged mission allowance remains an independent admission bound');
+ assert.deepEqual((await snapshot()).calls,before.calls,'Owner approval and re-claim purchase no inference');
+ const nextRoute=randomUUID(),nextExecution=randomUUID();
+ assert.equal((await one('select reserve_mission_routing_call($1,$2,$3,$4,4686) ok',[job.id,claimed.job.lease,nextRoute,'openai:preparation-retry-fixture'])).ok,true);
+ await db.query('select finish_mission_call($1,50)',[nextRoute]);
+ assert.equal((await one('select reserve_mission_call($1,$2,$3,$4,15907) ok',[job.id,claimed.job.lease,nextExecution,'openai:preparation-retry-fixture'])).ok,true,'Actual measured routing plus execution request fits the unchanged mission counters');
+ const consumed=await one('select calls,routing_calls,max_calls,token_allowance from agent_missions where id=$1',[c.mission.id]);
+ assert.deepEqual(consumed,{calls:7,routing_calls:12,max_calls:12,token_allowance:120000});
+ assert.deepEqual((await snapshot()).calls.filter(call=>before.calls.some(old=>old.id===call.id)),before.calls,'New native reservations never rewrite prior charges');
+ await db.query('rollback to savepoint research_owner_renewal');
+ console.log('RESEARCH_OWNER_RESOURCE_RENEWAL_PASS: authenticated exact proposal; stale/foreign/paid/unsettled/replay denied; original charges, completed work, counters, review identity and financial ceilings retained; same review claimed');
 }
 
 export function assertHistoricalReviewProjection(){
