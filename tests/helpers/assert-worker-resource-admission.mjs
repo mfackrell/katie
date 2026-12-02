@@ -603,8 +603,8 @@ export async function assertWorkerResourceAdmission(db,rival){
    await db.query('alter table project_events enable trigger project_provider_availability_recovery_immutable');
    assert.equal((await one("select tgenabled from pg_trigger where tgrelid='project_events'::regclass and tgname='project_provider_availability_recovery_immutable'")).tgenabled,'O');
    await db.query('set role service_role');
-   assert.equal((await watchdogWait()).status,'blocked');
    const strandedClaim=(await claim()).job;assert.equal(strandedClaim.id,job.id);assert.equal(strandedClaim.attempts,retained.attempts+1);
+   assert.equal((await watchdogWait()).status,'blocked');
    await db.query('reset role');await db.query("update mission_assignments set lease_until=now()-interval '1 second' where id=$1",[job.id]);await db.query('set role service_role');
    await claim();
    const failedLease=(await one('select to_jsonb(j) j from mission_assignments j where id=$1',[job.id])).j;
