@@ -1,4 +1,4 @@
-import {projectVisualAcceptance} from './visual-acceptance';
+import {projectVisualAcceptance,boundAssessmentVisualReview,type AcceptedAssessmentVisualContext} from './visual-acceptance';
 import {organizationProjectEvidence} from './organization';
 import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
 import {verifyDeployedPreview,PreviewAccessUnavailable} from '@/lib/projects/preview';
@@ -71,9 +71,10 @@ async function advance(p: Project) {
     }
     const finish = (action: string, data: Record<string, unknown> = {}) => projectRpc<boolean>('finish_work_project', { p_id: p.id, p_lease: p.lease, p_action: action, p_data: ['block','input'].includes(action) ? {...data, impediment: data.impediment ?? projectImpediment(p,String(data.detail??'Required evidence unavailable'))} : data });
     const runs = await projectRuns(p.id);
-    const visualGate=async(verification:unknown)=>{
-      const checked=await projectVisualAcceptance(p,verification);
-      if(!checked.passed)await finish('block',{detail:checked.detail,visualAcceptance:checked.visualAcceptance,
+    const visualGate=async(verification:unknown,preflight=false)=>{
+      const context=preflight&&providerControlled?await projectRpc<AcceptedAssessmentVisualContext|null>('project_org_accepted_assessment_visual_context',{p_project:p.id}):null;
+      const checked=await projectVisualAcceptance(p,verification,context);
+      if(!checked.passed&&!checked.pendingAssessmentReview)await finish('block',{detail:checked.detail,visualAcceptance:checked.visualAcceptance,
         impediment:projectImpediment(p,checked.detail,['Inspected the exact current deployed visual matrix and saved native screenshot-review receipt.'],'Resolve the documented visual failure or missing independent screenshot evidence within existing project authority. Additional scope, retries or budget are not authorized by this check.')});
       return checked;
     };
@@ -267,7 +268,14 @@ async function advance(p: Project) {
             const url = new URL(p.spec!.finalContract.path, live.url).href;
             if(!p.preview?.browserAcceptance?.passed)throw Error('Actual deployed browser evidence is required before completion');
             if(live.deploymentId!==p.preview.deploymentId||live.statusId!==p.preview.statusId||url!==p.preview.url){await finish('preview',{...live,url});return;}
-            if(!(await visualGate(finalRun.outcome.verification)).passed)return;
+            const visualAuthorization=(m.project_evidence as {acceptedAssessmentAuthorizationId?:unknown}|null)?.acceptedAssessmentAuthorizationId;
+            const assessmentReview=visualAuthorization?current.jobs.find(job=>job.role==='review'&&job.job_key==='review'&&job.status==='completed'&&job.result?.verdict==='pass'):undefined;
+            const visualContext=visualAuthorization?await projectRpc<AcceptedAssessmentVisualContext|null>('project_org_accepted_assessment_visual_context',{p_project:p.id}):null;
+            if(visualAuthorization){
+              if(!visualContext||visualContext.authorizationId!==visualAuthorization||!assessmentReview||!boundAssessmentVisualReview(p,visualContext,assessmentReview.result,assessmentReview.id)){
+                await finish('block',{detail:'Final assessment lacks a bound independent six-profile screenshot review and settled provider receipt. Accepted technical implementation remains intact.'});return;
+              }
+            }else if(!(await visualGate(finalRun.outcome.verification)).passed)return;
             await finish('complete', {
                 result: projectClosure(p,url), preview: { ...live, url },
                 verified_head: p.verified_sha, reviewedMissionId:m.id,
@@ -277,6 +285,7 @@ async function advance(p: Project) {
                     verifiedSha:p.verified_sha, approvedScopeHash:p.approved_hash,
                     finalContractHash:digest(p.spec!.finalContract),
                     browserAcceptance:p.preview.browserAcceptance,
+                    ...(assessmentReview?{assessmentVisual:{assignmentId:assessmentReview.id,visualAcceptance:assessmentReview.result!.visualAcceptance,visualReview:assessmentReview.result!.visualReview,visualReviewReceipt:assessmentReview.result!.visualReviewReceipt}}:{}),
                 },
             });
             return;
@@ -311,8 +320,8 @@ async function advance(p: Project) {
     }
     if(p.phase==='assessment'&&!p.active_mission_id){
       const finalRun=[...runs].reverse().find(r=>r.kind==='development'&&r.outcome?.head===p.verified_sha);
-      assessmentVisual=await visualGate(finalRun?.outcome?.verification);
-      if(!assessmentVisual.passed)return;
+      assessmentVisual=await visualGate(finalRun?.outcome?.verification,true);
+      if(!assessmentVisual.passed&&!assessmentVisual.pendingAssessmentReview)return;
     }
     const recovery=!providerControlled&&p.phase==='specification'&&!p.active_mission_id
       ? await loadSpecificationRecovery(p.id,runs,source) : null;
@@ -456,7 +465,7 @@ async function advance(p: Project) {
     else if (p.phase === 'assessment') {
         const final = [...evidence].reverse().find(e => e.phase === 'development');
         const visual=assessmentVisual?.visualAcceptance&&!(p.preview?.browserAcceptance as Record<string,unknown>|undefined)?.visualAcceptance?assessmentVisual.visualAcceptance:undefined;
-        projectEvidence=projectAssessmentEvidence(p,evidence.map(e=>({phase:e.phase,index:e.index,status:e.missionStatus,head:e.evidence?.head})),final?.evidence??null,visual);
+        projectEvidence={...projectAssessmentEvidence(p,evidence.map(e=>({phase:e.phase,index:e.index,status:e.missionStatus,head:e.evidence?.head})),final?.evidence??null,visual),...(assessmentVisual?.pendingAssessmentReview?{visualReviewPending:true}:{} )};
         objective = bounded(`${source}\n\nFINAL WHOLE-PROJECT DELIVERY: Independently check the ENTIRE original user outcome against all approved requirements and actual integrated evidence. A partial phase report, architecture document or loading page is not sufficient. Missing material evidence must remain blocked; do not invent test outcomes. Do not add features or checks beyond this contract unless actual evidence establishes a material failure of an existing requirement. If the complete outcome is supported, state completion, usable preview and actual verification briefly. Optional improvements belong only in optionalSuggestions, never prerequisites, unsolicited next steps or offers to continue.\nAPPROVED REQUIREMENTS:${JSON.stringify(p.spec!.requirements)}\nVERIFIED PREVIEW:${game?'See the full source-bound Preview receipt in projectEvidence.':JSON.stringify(p.preview)}\nActual head-bound milestone and final browser evidence are provided in projectEvidence.`);
     }
     else

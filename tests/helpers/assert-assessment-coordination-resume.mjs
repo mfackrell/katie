@@ -28,6 +28,10 @@ export async function assertAssessmentCoordinationResume(db,{project}){
  }
  const failed=await get();assert.equal(failed.status,'failed');assert.equal(failed.active_mission_id,null);
  assert.equal(failed.repeated_errors,2);assert.equal(failed.detail,detail);
+ if(process.env.KATIE_TEST_ACCEPTED_VISUAL_CORRECTION==='1'){
+  const {assertAcceptedVisualCorrection}=await import('./assert-accepted-visual-correction.mjs');
+  await assertAcceptedVisualCorrection(db,{project});
+ }
  const history=async()=>({
   missions:(await db.query('select to_jsonb(m) v from agent_missions m where project_id=$1 order by id',[project])).rows,
   jobs:(await db.query('select to_jsonb(j) v from mission_assignments j join agent_missions m on m.id=j.mission_id where m.project_id=$1 order by j.id',[project])).rows,
@@ -120,6 +124,7 @@ export async function assertAssessmentCoordinationResume(db,{project}){
  };
  const rpc=async(name,args={})=>{
   if(name==='project_dispatch_recovery_candidates')return [];
+  if(name==='project_org_accepted_assessment_visual_context')return null; // This legacy branch has no renewed owner assessment window.
   assert.ok(['claim_work_project','finish_work_project','project_provider_mode','project_org_schedule'].includes(name),'Unexpected coordinator RPC '+name);
   const entries=Object.entries(args);return (await one('select '+ident(name)+'('+entries.map(([key],i)=>ident(key)+'=>$'+(i+1)).join(',')+') value',entries.map(([,v])=>v))).value;
  };

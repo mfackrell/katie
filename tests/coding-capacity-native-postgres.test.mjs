@@ -25,6 +25,9 @@ test('native PostgreSQL16: exhausted original project, one bounded owner authori
   child.on('close',code=>resolve({code,stdout,stderr}));
  });
  assert.equal(result.code,0,result.stdout+'\n'+result.stderr);
+ if(env.KATIE_TEST_ACCEPTED_VISUAL_CORRECTION==='1')for(const marker of ['ACCEPTED_VISUAL_PENDING_OWNER_NATIVE_PASS','ACCEPTED_VISUAL_FIFTH_DISPATCH_NATIVE_PASS','ACCEPTED_VISUAL_CORRECTED_DELIVERY_NATIVE_PASS']){
+  assert.match(result.stdout,new RegExp(marker));console.log(marker);
+ }
  assert.match(result.stdout,/SINGLE_PACKAGE_CONSUMED_LIFECYCLE_NATIVE_PASS/);
  assert.match(result.stdout,/SINGLE_PACKAGE_ACTUAL_FINAL_ASSESSMENT_NATIVE_PASS/);
  assert.match(result.stdout,/ASSESSMENT_COORDINATION_RESUME_NATIVE_PASS/);

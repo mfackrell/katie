@@ -1,3 +1,6 @@
+import {assessmentVisualContent,type AssessmentVisualInput,type AcceptedAssessmentVisualContext} from '@/lib/projects/visual-acceptance';
+import {verifyDeployedVisual} from '@/lib/projects/preview';
+import {bindVisualReview} from '../../scripts/project-visual-check.mjs';
 import {verifyMission79ActiveProductionSha} from '@/lib/projects/mission79-active-release';
 import {executeManagementClaim,ManagementCommandRejection,directorRecoveryRelease} from '@/lib/projects/organization';
 import {ProviderAvailabilityError} from '@/lib/orchestration/routing';
@@ -310,7 +313,20 @@ export async function executeClaim(claim:Claim,model=missionModel){
     :mission.project_kind==='specification'&&persisted&&typeof persisted==='object'&&!Array.isArray(persisted)
       ?Object.fromEntries(Object.entries(persisted as Record<string,unknown>).filter(([key])=>!['savedSpecificationCheckpoint','specificationRecovery'].includes(key)))
       :persisted;
-  const reviewPayload={objective:mission.objective,projectEvidence:reviewEvidence,
+  const visualAuthorization=(mission.project_evidence as {acceptedAssessmentAuthorizationId?:unknown}|null)?.acceptedAssessmentAuthorizationId;
+  let assessmentVisual:AssessmentVisualInput|undefined;
+  if(visualAuthorization!==undefined){
+   if(mission.project_kind!=='assessment'||job.job_key!=='review'||typeof visualAuthorization!=='string')throw Error('Accepted assessment visual review binding is invalid');
+   const context=await rpc<AcceptedAssessmentVisualContext|null>('project_org_accepted_assessment_visual_context',{p_project:mission.project_id,p_job:job.id,p_lease:job.lease});
+   if(!context||context.authorizationId!==visualAuthorization||context.projectId!==mission.project_id)throw Error('Accepted assessment visual review authority is unavailable');
+   let captured:Awaited<ReturnType<typeof verifyDeployedVisual>>;
+   try{captured=await verifyDeployedVisual(context.preview,context.contract,context.projectId);}
+   catch{throw new MissionModelFailure('Current deployed screenshots could not be captured through the authenticated Preview connection; no independent review inference was dispatched.',{visualReviewPending:true});}
+   assessmentVisual={authorizationId:context.authorizationId,manifest:captured.manifest,images:captured.images};
+   try{assessmentVisualContent(context,assessmentVisual);}
+   catch{throw new MissionModelFailure('Current deployed visual evidence failed its complete six-profile measurements or exact candidate/image binding; no independent review inference was dispatched.',{visualReviewPending:true,visualAcceptance:captured.manifest});}
+  }
+  const reviewPayload={objective:mission.objective,projectEvidence:reviewEvidence,...(assessmentVisual?{assessmentVisualEvidence:assessmentVisual.manifest}:{}),
     candidate:{key:target.job_key,result:candidateEvidence(target.result)},
     measuredLength:measured,
     evidence:completed.filter(x=>x.role==='work'||x.role==='development').map(x=>({key:x.job_key,result:candidateEvidence(x.result)})),
@@ -318,7 +334,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
     priorFindings:sourceGroups.length?priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0})):gameReview?priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0,failedChecks:Array.isArray(checks)?checks.filter((c:Record<string,unknown>)=>c.passed!==true&&(rest.recovered||PROJECT_ACCEPTANCE_IDS.includes(String(c.id)))):[]})):priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0,failedChecks:Array.isArray(checks)?checks.filter((c:Record<string,unknown>)=>c.passed!==true):[]}))};
   const reviewFrame=frame+'\n'+(projectReview?PROJECT_REVIEW_INSTRUCTION:REVIEW_INSTRUCTION)+(gameReview?
     '\nGAME REVIEW REPRESENTATION: The candidate is a server-validated lossless representation of the saved plan. In registered-game-v1, complete browser steps are in game.acceptance.scenarios; the server expands them verbatim into finalContract and the milestone contract. Other server views use contractRef and stepsRef only for canonically identical finalContract content; all unique contracts remain inline. Expanded contracts are equally valid when semantically identical. Composition serialization instructions are transport rules, not additional game requirements. Evaluate every substantive requirement and retained finding against this CURRENT candidate. Do not request edits solely to add or remove server-generated duplicate contracts or format markers. Do not dismiss missing, changed, or contradictory rules, steps, assertions, scope or contracts as formatting. The prior draft, findings and charges remain saved.':'')+
-    REVIEW_TIMING;
+    REVIEW_TIMING+(assessmentVisual?'\nINDEPENDENT DEPLOYED VISUAL ACCEPTANCE: The six attached, server-captured screenshots show this exact accepted candidate at mobile 390 and 430 pixels and desktop 1280 pixels, in both light and dark modes. Inspect EVERY image directly for legibility, contrast, clipped or overlapping content, visible controls, usable mobile layout and material failures of the approved interface requirements. Deterministic measurements are evidence, not a substitute for your independent image inspection. Return the usual complete comparison plus visualReview:{headSha:the supplied exact candidate SHA,profiles:[{id:the supplied profile ID,passed:boolean,findings:concrete observed evidence of at most 1200 characters,comparison:null}]} in the exact supplied six-profile order. No prior screenshot baseline is supplied; do not invent a comparison. A material visual failure must also fail the corresponding original-outcome acceptance check. The candidate is provisional until this review passes; do not reject it merely because this required review was pending when it was composed. Do not rerun the accepted technical review or invent tests.':'');
   const reviewInput='Independent assessment:\n'+JSON.stringify(assessment)+
     '\nRequired acceptance IDs:\n'+JSON.stringify(projectReview?PROJECT_ACCEPTANCE_IDS:acceptanceIds(assessment))+
     '\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence(reviewPayload));
@@ -330,15 +346,22 @@ export async function executeClaim(claim:Claim,model=missionModel){
       reviewContextOverflow:true,candidateJobId:target.id,reviewInputCharacters:reviewInput.length,reviewInstructionCharacters:reviewFrame.length});
   const initialResearch=projectReview&&mission.project_kind==='research'&&staticResearchReviewEvidence(mission.objective)&&job.job_key==='review'&&!sourceGroups.length&&!priorReviews.length
    ?initialResearchReviewRequest(claim,saved.jobs):null;
-  const checked=await model(claim,initialResearch?.instruction??reviewFrame,initialResearch?.input??reviewInput,'none','comparison');
-  const evaluated=validateAnswerReview(parseJSON(checked.text),assessment,projectReview?PROJECT_ACCEPTANCE_IDS:undefined);
+  const checked=await model(claim,initialResearch?.instruction??reviewFrame,initialResearch?.input??reviewInput,'none',assessmentVisual?'comparison_visual':'comparison',assessmentVisual);
+  const decision=parseJSON(checked.text);
+  const evaluated=validateAnswerReview(decision,assessment,projectReview?PROJECT_ACCEPTANCE_IDS:undefined);
+  let visualReview:ReturnType<typeof bindVisualReview>|undefined;
+  if(assessmentVisual){
+   const receipt=checked.visualReviewReceipt;
+   if(!receipt||receipt.authorizationId!==assessmentVisual.authorizationId||receipt.assignmentId!==job.id||receipt.projectId!==mission.project_id||receipt.manifestHash!==digest(assessmentVisual.manifest)||!receipt.providerReceipt||!/^[a-f0-9]{64}$/.test(receipt.requestHash)||receipt.imageHashes.length!==6||receipt.imageHashes.some((hash,index)=>hash!==assessmentVisual!.images[index].sha256))throw Error('Independent visual review lacks its actual settled image request receipt');
+   visualReview=bindVisualReview({manifest:assessmentVisual.manifest,manifestHash:receipt.manifestHash},{...decision as Record<string,unknown>,verdict:evaluated.verdict==='approve'?'pass':'changes_requested'},new Set(receipt.imageHashes));
+  }
   const {wordCount,wordLimit}=measured;
   const tooLong=wordLimit!==null&&wordCount>wordLimit;
   const sourceChecks=(job.result?.sourceChecks as {checks?:Array<{verdict?:string;findings?:string[];summary?:string}>}|undefined)?.checks??[];
   const sourceFailures=sourceGroups.length?sourceChecks.filter(c=>c.verdict!=='pass').flatMap(c=>c.findings?.length?c.findings:[c.summary??'Independent full-source verification did not pass']):[];
   const lengthFinding=tooLong?`The entire deliverable contains ${wordCount} whitespace-separated words; the original objective permits at most ${wordLimit}. Return only a complete deliverable within that limit, including tables and source links.`:null;
   const materialFindings=projectReview&&evaluated.checks.some(c=>!c.passed)?evaluated.checks.filter(c=>!c.passed).map(c=>c.id+': '+c.evidence):[evaluated.findings];
-  const review={...(sourceGroups.length?{sourceChecks:job.result?.sourceChecks}:{}),verdict:evaluated.clarification?.essential?'blocked':tooLong||sourceFailures.length?'changes_requested':evaluated.verdict==='approve'?'pass':'changes_requested',findings:[...materialFindings,...sourceFailures,...(lengthFinding?[lengthFinding]:[])],summary:[...materialFindings,...sourceFailures,lengthFinding].filter(Boolean).join('\n'),checks:evaluated.checks,optionalSuggestions:evaluated.optionalSuggestions??null,clarification:evaluated.clarification??null,wordCount,wordLimit};
+  const review={...(assessmentVisual?{visualAcceptance:assessmentVisual.manifest,visualReview,visualReviewReceipt:checked.visualReviewReceipt}:{}),...(sourceGroups.length?{sourceChecks:job.result?.sourceChecks}:{}),verdict:evaluated.clarification?.essential?'blocked':tooLong||sourceFailures.length||visualReview?.passed===false?'changes_requested':evaluated.verdict==='approve'?'pass':'changes_requested',findings:[...materialFindings,...sourceFailures,...(visualReview?.passed===false?visualReview.profiles.filter(profile=>!profile.passed).map(profile=>profile.id+': '+profile.findings):[]),...(lengthFinding?[lengthFinding]:[])],summary:[...materialFindings,...sourceFailures,...(visualReview?.passed===false?visualReview.profiles.filter(profile=>!profile.passed).map(profile=>profile.id+': '+profile.findings):[]),lengthFinding].filter(Boolean).join('\n'),checks:evaluated.checks,optionalSuggestions:evaluated.optionalSuggestions??null,clarification:evaluated.clarification??null,wordCount,wordLimit};
   if(review.verdict==='pass'){const final=String(target.result.text??target.result.output??'');await commit({...review,blindCriteria:blind.text,model:checked.model,detail:'Independent review approved the completed deliverable.'},[],'completed','completed',final);return;}
   if(review.verdict==='blocked'||job.job_key==='review_again'||typeof (mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'){await commit({...review,blindCriteria:blind.text,detail:review.clarification?.essential?review.clarification.question:'Independent review did not approve the result. Inspect findings and partial work.'},[],'completed','blocked');return;}
   const composer=saved.jobs.find(x=>x.job_key==='compose')!;
