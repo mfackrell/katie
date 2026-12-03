@@ -30,6 +30,7 @@ on:
       - 'supabase/migrations/20261203200500_restore_blocked_specification_interval.sql'
       - 'supabase/migrations/20261203211500_completed_specification_handoff.sql'
       - 'supabase/migrations/20261203213500_initial_development_scope.sql'
+      - 'supabase/migrations/20261203221000_approved_management_retry.sql'
       - 'tests/project-worker-admission.test.mjs'
       - 'tests/helpers/assert-worker-resource-admission.mjs'
       - 'tests/worker-resource-admission-postgres.test.mjs'
@@ -51,6 +52,7 @@ on:
       - 'tests/helpers/assert-blocked-specification-clock.mjs'
       - 'tests/helpers/assert-completed-specification-handoff.mjs'
       - 'tests/helpers/assert-initial-development-scope.mjs'
+      - 'tests/helpers/assert-approved-management-retry.mjs'
       - 'tests/retained-rejected-specification-postgres.test.mjs'
       - 'tests/management-context-rejected-specification.test.mjs'
       - 'tests/retained-specification-commissioning.test.mjs'
@@ -60,6 +62,8 @@ on:
       - 'tests/completed-specification-handoff.test.mjs'
       - 'tests/initial-development-scope.test.mjs'
       - 'tests/management-development-context.test.mjs'
+      - 'tests/management-commissioning-diagnostics.test.mjs'
+      - 'tests/management-response-transport.test.mjs'
       - 'tests/specification-representation.test.mjs'
       - '.github/workflows/coding-commissioning-qualification.yml'
 permissions:
@@ -85,7 +89,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - name: Current commissioning guidance and unchanged context, SMART and hierarchy
-        run: node --test tests/management-direct-worker-authority.test.mjs tests/project-organization-runtime.test.mjs tests/management-commissioning-diagnostics.test.mjs tests/management-context.test.mjs tests/management-context-growth.test.mjs tests/management-context-exact-references.test.mjs tests/management-pending-mission-context.test.mjs tests/management-context-rejected-specification.test.mjs tests/management-development-context.test.mjs
+        run: node --test tests/management-direct-worker-authority.test.mjs tests/project-organization-runtime.test.mjs tests/management-commissioning-diagnostics.test.mjs tests/management-response-transport.test.mjs tests/management-context.test.mjs tests/management-context-growth.test.mjs tests/management-context-exact-references.test.mjs tests/management-pending-mission-context.test.mjs tests/management-context-rejected-specification.test.mjs tests/management-development-context.test.mjs
       - name: Deterministic reviews, corrections and preserved resume authority
         run: node --test tests/initial-review-commissioning.test.mjs tests/initial-specification-review-resume.test.mjs tests/specification-followup-commissioning.test.mjs tests/specification-representation.test.mjs tests/completed-specification-handoff.test.mjs tests/initial-development-scope.test.mjs
       - name: Install isolated PostgreSQL 16

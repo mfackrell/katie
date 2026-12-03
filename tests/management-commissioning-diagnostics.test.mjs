@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 
 function fixture(sqlFailure=false){
@@ -131,4 +131,38 @@ test('Mission81 corrected model guidance explicitly maps SMART parentObjective t
  });
  assert.equal(seen,true);
  assert.equal(f.calls.filter(c=>c.name==='project_org_decide').length,1);
+});
+
+test('management commands envelope and legacy arrays preserve the same validated command batch',async()=>{
+ for(const transport of [commands=>JSON.stringify({commands}),commands=>JSON.stringify(commands),commands=>'```json\n'+JSON.stringify(commands)+'\n```']){
+  const f=fixture();
+  await f.load('@/lib/projects/organization').executeManagementClaim(f.claim,async()=>({text:transport([f.command])}));
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.find(c=>c.name==='project_org_decide').args.p_commands)),[f.command]);
+ }
+});
+
+test('invalid transport cannot repair, select, or ignore extra management response content',async()=>{
+ for(const text of ['Here is the command: [{"action":"ready"}]','{"commands":[{"action":"ready"}],"ignore":"extra"}','{"commands":"[]"}','{"action":"ready"}','{"commands":[]}','{"commands":[{"action":"not_a_command"}]}']){
+  const f=fixture();
+  await assert.rejects(f.load('@/lib/projects/organization').executeManagementClaim(f.claim,async()=>({text})),e=>e.name==='ManagementCommandRejection');
+  assert.equal(f.calls.filter(c=>c.name==='project_org_decide').length,0);
+ }
+});
+
+test('parse, command, SMART and native rejection preserve exact paid checkpoint identity without duplicating raw output',async()=>{
+ for(const kind of ['invalid_json','invalid_batch','smart_contract_fields','smart_contract_capacity']){
+  const f=fixture(kind==='smart_contract_capacity');
+  if(kind==='smart_contract_fields')f.contract.parentObjective='Wrong issuer';
+  const text=' \n'+(kind==='invalid_json'?'Synthetic malformed paid JSON {':kind==='invalid_batch'?'{"commands":[]}':JSON.stringify({commands:[f.command]}))+'\n ';
+  const managementResponse={text,hash:createHash('sha256').update(text).digest('hex'),callId:randomUUID(),requestHash:'a'.repeat(64),responseId:'resp_fixture',requestId:'req_fixture',provider:'openai',model:'gpt-5.3-codex',status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}],usage:{input_tokens:10,output_tokens:20,total_tokens:30}};
+  await assert.rejects(f.load('@/lib/projects/organization').executeManagementClaim(f.claim,async()=>({text:text.trim(),managementResponse})),e=>{
+   assert.equal(e.evidence.code,kind);
+   const {text:_text,output:_output,usage:_usage,...identity}=managementResponse;
+   assert.deepEqual(JSON.parse(JSON.stringify(e.evidence.responseCheckpoint)),identity);
+   assert.notEqual(e.evidence.responseCheckpoint.hash,createHash('sha256').update(text.trim()).digest('hex'),'Checkpoint identifies exact original UTF-8, not parsed/trimmed text');
+   assert.ok(!Object.hasOwn(e.evidence.responseCheckpoint,'text'));
+   return true;
+  });
+  assert.equal(f.calls.filter(c=>c.name==='project_org_decide').length,kind==='smart_contract_capacity'?1:0);
+ }
 });

@@ -661,9 +661,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  }
  const deterministic=(establishedDevelopmentScope?[establishedDevelopmentScope]:null)??(completedPhaseHandoff?[{action:'ready'}]:null)??specificationCommands??reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
   ?resourceStage.map(s=>({action:'authorize_assignment',assignmentId:s.assignmentId,expectedContractHash:s.expectedContractHash,resources:s.requestCorrection!.resources})):null);
- const response=deterministic?{text:JSON.stringify(deterministic)}:await model(claim,decisionInstruction,managementInput(),'none');
+ const response:Pick<ModelResult,'text'|'managementResponse'>=deterministic?{text:JSON.stringify(deterministic)}:await model(claim,decisionInstruction,managementInput(),'none');
+ try{
  let commands:unknown;
- try{commands=JSON.parse(response.text.trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, ''));}
+ try{commands=parseManagementCommandResponse(response.text);}
  catch{throw new ManagementCommandRejection('Management response is not a JSON command batch','invalid_json');}
  if(signedPackage&&(!Array.isArray(commands)||commands.length<1||commands.length>2))throw new ManagementCommandRejection('Saved package decision must contain one applicable action and at most one ready','package_decision_shape');
  assertManagementCommands(node,topology,commands,Boolean(recovery));
@@ -731,6 +732,22 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   const rejected=new ManagementCommandRejection(diagnostic.reason,diagnostic.code,single?single.index+1:null,single?.c.action);
   rejected.evidence.proposalHash=proposalHash;throw rejected;
  }
+ }catch(error){
+  if(error instanceof ManagementCommandRejection&&response.managementResponse){
+   const {hash,callId,requestHash,responseId,requestId,provider,model,status}=response.managementResponse;
+   // The exact untrimmed output is already durable in the lease-fenced job
+   // checkpoint. Keep its identity on every rejected command without copying
+   // the full response back into later management prompts.
+   error.evidence.responseCheckpoint={hash,callId,requestHash,responseId,requestId,provider,model,status};
+  }
+  throw error;
+ }
+}
+
+export function parseManagementCommandResponse(text:string):unknown{
+ const value:unknown=JSON.parse(text.trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, ''));
+ if(value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===1&&'commands' in value&&Array.isArray(value.commands))return value.commands;
+ return value;
 }
 
 const managementActions=new Set(['plan','appoint','amend_delegation','grant_scope','authorize_assignment','assign','commission_package','evaluate_package','repair_package','dependency','exception','resolve','escalate','submit_component','certify','reject','replace_leader','reorganize','ready','close']);
@@ -738,7 +755,7 @@ type ReportingNode={id:string;parent_id?:string|null};
 type ReportingTarget={field:string;status:'missing'|'malformed'|'unknown'|'direct_report'|'not_direct_report';id?:string;idHash?:string};
 
 export class ManagementCommandRejection extends Error {
- readonly evidence:{code:string;reason:string;position:number|null;action:string|null;targets:ReportingTarget[];priorAppointments:number;smartFields?:string[];capacityFields?:SmartCapacityDiagnostic[];proposalHash?:string;agentIdentity?:{requestedAgentId:string|null;existingNodeId:string|null};reviewCapacity?:ReturnType<typeof initialReviewCapacity>};
+ readonly evidence:{code:string;reason:string;position:number|null;action:string|null;targets:ReportingTarget[];priorAppointments:number;smartFields?:string[];capacityFields?:SmartCapacityDiagnostic[];proposalHash?:string;responseCheckpoint?:Omit<NonNullable<ModelResult['managementResponse']>,'text'|'output'|'usage'>;agentIdentity?:{requestedAgentId:string|null;existingNodeId:string|null};reviewCapacity?:ReturnType<typeof initialReviewCapacity>};
  constructor(message:string,code:string,position:number|null=null,action:unknown=null,targets:ReportingTarget[]=[],priorAppointments=0){
   super(message);
   this.name='ManagementCommandRejection';
