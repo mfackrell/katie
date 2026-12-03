@@ -61,6 +61,7 @@ export async function runWithRefusalFallback<TAttempt>({
   shouldRetryRefusal,
   retryTerminalError,
   retryExplicitContentRefusal = true,
+  recoverExhaustedMetadata = false,
   rerouteOnRefusal,
   onRefusalReroute,
   onRefusalFallback,
@@ -77,6 +78,9 @@ export async function runWithRefusalFallback<TAttempt>({
   retryTerminalError?: (context: { attempt: TAttempt; error: unknown; remainingAttempts: TAttempt[] }) => boolean;
   /** Explicit content/safety errors are terminal for still-image vision requests. */
   retryExplicitContentRefusal?: boolean;
+  /** Reuse the original v2 qualifications after context recovery cleared the
+   * ordinary queue. Legacy paid workflows keep their existing retry contract. */
+  recoverExhaustedMetadata?: boolean;
   rerouteOnRefusal?: (context: {
     attempt: TAttempt;
     attemptIndex: number;
@@ -245,6 +249,14 @@ export async function runWithRefusalFallback<TAttempt>({
       }
       if (error instanceof ProviderResponseError && (error.code === "EMPTY_RESPONSE" || error.code === "METADATA_ONLY_RESPONSE")) {
         if (retriedEmpty.has(attempt)) {
+          if (error.code === "METADATA_ONLY_RESPONSE" && !pendingAttempts.length && recoverExhaustedMetadata && rerouteOnError) {
+            const alternative = await rerouteOnError({ attempt, attemptIndex: currentAttemptIndex,
+              attemptedAttempts: [...attemptedAttempts], remainingAttempts: [], error });
+            if (alternative) {
+              pendingAttempts.push(alternative);
+              onErrorReroute?.({ attempt, attemptIndex: currentAttemptIndex, reroutedAttempt: alternative, error });
+            }
+          }
           if (!pendingAttempts.length || (error.code !== "METADATA_ONLY_RESPONSE" && !retryTerminalError?.({ attempt, error, remainingAttempts: [...pendingAttempts] }))) throw error;
           lastGenerationError = error;
           onError?.({ attempt, attemptIndex: currentAttemptIndex, error });

@@ -43,6 +43,10 @@ export type RoutingDecision = {
   provider: LlmProvider;
   modelId: string;
   fallbackChain: Array<{ provider: LlmProvider; modelId: string; score: number }>;
+  /** V2 only: recovery choices qualified by the original accepted judges. */
+  qualifiedAlternatives?: Array<{
+    provider: LlmProvider; modelId: string; score: number; qualification: string; judges: string[];
+  }>;
   reasoning: string;
   routerModel: string;
   resolvedIntent: ResolvedRoutingIntent;
@@ -737,7 +741,9 @@ export async function chooseProvider(
 ): Promise<RoutingDecision> {
   const routingStartedAt = performance.now();
   const neutral = getAccountingScope()?.kind === "standalone";
-  const consolidatedDecision = neutral && standaloneRoutingDecisionContract() === "consolidated-four-judge-v1";
+  const decisionContract = neutral ? standaloneRoutingDecisionContract() : null;
+  const singleRoundDecision = decisionContract === "single-round-four-judge-v2";
+  const consolidatedDecision = singleRoundDecision || decisionContract === "consolidated-four-judge-v1";
   let judgesStartedAt: number | null = null;
   let rankedCandidates: Array<{ provider: LlmProvider; modelId: string; score: number }> = [];
   let llmPrimaryUsed = false;
@@ -746,6 +752,7 @@ export async function chooseProvider(
   let llmSelectionJustification: string | null = null;
   let llmSelectionComparisons: NonNullable<SelectionExplainer["top_candidates"]> = [];
   let llmCandidatesUsed: Array<ReturnType<typeof buildCandidateMetadata>> = [];
+  let qualifiedAlternatives: NonNullable<RoutingDecision["qualifiedAlternatives"]> = [];
   const preferenceProfile = buildRoutingPreferenceProfile();
 
   const traceEnabled = isRoutingTraceEnabled(options?.routingTraceEnabled);
@@ -1022,7 +1029,9 @@ export async function chooseProvider(
   );
 
   const applyPolicyGuardrail = (selection: Selection): RoutingDecision => {
-    const fallbackChain = buildFallbackChain({
+    const fallbackChain = singleRoundDecision
+      ? qualifiedAlternatives.map(({provider, modelId, score}) => ({provider, modelId, score}))
+      : buildFallbackChain({
       diverseProviders: options?.diverseFallbackProviders,
       scoredCandidates: rankedCandidates,
       selectedProviderName: selection.provider.name,
@@ -1178,6 +1187,13 @@ export async function chooseProvider(
   };
 
   const fallbackToDeterministic = (reason: string): Selection => {
+    if (singleRoundDecision) {
+      // No judgment or invalid selections cannot confer LLM qualification on
+      // an inventory default. Recovery must use the original qualified pool.
+      const error = new Error(`No qualified model selection is available from the four original judges (${reason}).`);
+      error.name = "NoQualifiedRoutingDecisionError";
+      throw error;
+    }
     deterministicFallbackUsed = true;
     fallbackReason = reason;
     // Primary Best Value judges see neutral inventory scores. Only once their
@@ -1285,6 +1301,7 @@ export async function chooseProvider(
     judgesStartedAt = performance.now();
     const llmRouting: LlmRoutingResult = await chooseRoutingWithLLM({
       consolidatedDecision,
+      singleRoundDecision,
       lockedUnderstanding: upstreamResolvedIntent,
       requestEvidence,
       currentTurnFeedback: options?.routing_mode === "best_answer" ? undefined : currentTurnFeedback,
@@ -1312,6 +1329,10 @@ export async function chooseProvider(
       registryLookup
     });
     console.info(`[LLM Router] requestId=${traceRequestId} output_accepted=${llmRouting.accepted}`);
+
+    if (singleRoundDecision && !llmRouting.accepted) {
+      fallbackToDeterministic(`llm_router_rejected:${llmRouting.reason}`);
+    }
 
     if (consolidatedDecision) {
       if (llmRouting.understanding) {
@@ -1357,6 +1378,14 @@ export async function chooseProvider(
       const providerLookup = new Map(availableByProvider.map(({ provider }) => [provider.name, provider]));
       const eligibleKeys = new Set(availableByProvider.flatMap(entry =>
         entry.models.map(model => entry.provider.name + ":" + model)));
+      if (singleRoundDecision) {
+        qualifiedAlternatives = (llmRouting.qualifiedAlternatives ?? []).flatMap(candidate => {
+          const provider = providerLookup.get(candidate.providerName);
+          return provider && eligibleKeys.has(`${candidate.providerName}:${candidate.modelId}`)
+            ? [{provider, modelId: candidate.modelId, score: candidate.score,
+                qualification: candidate.qualification, judges: candidate.judges}] : [];
+        });
+      }
       rankedCandidates = llmRouting.ranking
         .filter(candidate => eligibleKeys.has(candidate.providerName + ":" + candidate.modelId))
         .map((candidate) => {
@@ -1446,6 +1475,7 @@ export async function chooseProvider(
   }
 
   const finalDecision = applyPolicyGuardrail(selected);
+  if (singleRoundDecision) finalDecision.qualifiedAlternatives = qualifiedAlternatives;
   if (currentTurnFeedback) finalDecision.currentTurnFeedback = currentTurnFeedback;
   if (llmSelectionJustification && finalDecision.explainer) {
     finalDecision.explainer.selection_justification = llmSelectionJustification;
@@ -1459,7 +1489,8 @@ export async function chooseProvider(
     finalDecision.explainer.top_candidate_score = null;
   }
   if (consolidatedDecision) console.info("[RoutingPipeline]", {
-    requestId: traceRequestId, stage: "consolidated", separateClassifierCalls: 0,
+    requestId: traceRequestId, stage: singleRoundDecision ? "single-round" : "consolidated", separateClassifierCalls: 0,
+    ...(singleRoundDecision ? {decisionRounds: 1, qualifiedAlternatives: qualifiedAlternatives.length} : {}),
     preparationMs: Math.round(((judgesStartedAt ?? performance.now()) - routingStartedAt) * 1000) / 1000,
     decisionMs: judgesStartedAt === null ? 0 : Math.round((performance.now() - judgesStartedAt) * 1000) / 1000,
     totalMs: Math.round((performance.now() - routingStartedAt) * 1000) / 1000,

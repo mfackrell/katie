@@ -6,8 +6,44 @@ import { filterHealthyProviders } from "@/lib/router/provider-error";
 import { getAttachmentSupportForProvider } from "@/lib/chat/video-routing";
 import { isReviewedCrossProviderContextCandidate } from "@/lib/standalone-accounting/context-upgrade";
 import type { PricingSnapshot } from "@/lib/standalone-accounting/pricing";
+import { filterConsolidatedCandidates } from "@/lib/router/model-intent";
+import { getRoutingRegistryByProvider, snapshotToLookup, lookupRegistryModel } from "@/lib/models/registry";
 
 type Candidate = { providerName: LlmProvider["name"]; modelId: string };
+
+/** Reuse the original judges' ordered qualifications. This performs factual
+ * eligibility checks only; it never invokes a model or invents a new choice. */
+export async function chooseOriginalQualifiedAlternative(input: {
+  alternatives: NonNullable<RoutingDecision["qualifiedAlternatives"]>;
+  attempted: Candidate[];
+  failedProviderNames: ReadonlySet<LlmProvider["name"]>;
+  attachments: FileReference[];
+  hasImages: boolean;
+  hasVideoInput: boolean;
+  resolvedIntent: ResolvedRoutingIntent;
+  capacity?: { pricing: PricingSnapshot; inputTokens: number; outputAllowance: number };
+}): Promise<NonNullable<RoutingDecision["qualifiedAlternatives"]>[number] | null> {
+  const key = (provider: string, model: string) => `${provider}:${model.trim().toLowerCase()}`;
+  const attempted = new Set(input.attempted.map(candidate => key(candidate.providerName, candidate.modelId)));
+  const remaining = input.alternatives.filter(candidate => candidate.qualification.trim() && candidate.judges.length > 0 &&
+    !attempted.has(key(candidate.provider.name, candidate.modelId)) && !input.failedProviderNames.has(candidate.provider.name));
+  if (!remaining.length) return null;
+  const providers = [...new Map(remaining.map(candidate => [candidate.provider.name, candidate.provider])).values()];
+  const registry = snapshotToLookup(await getRoutingRegistryByProvider(providers));
+  for (const candidate of remaining) {
+    const metadata = lookupRegistryModel(registry, candidate.provider.name, candidate.modelId);
+    if (!metadata || ["disabled", "manual_override_only"].includes(metadata.routing_eligibility) ||
+        !getAttachmentSupportForProvider(candidate.provider.name, input.attachments).supported) continue;
+    const permitted = filterConsolidatedCandidates([{ provider: candidate.provider, models: [candidate.modelId] }],
+      input.resolvedIntent.intent, { registryLookup: registry, hasImages: input.hasImages, hasVideoInput: input.hasVideoInput,
+        requiredCapabilities: input.resolvedIntent.decisionEvidence?.required_capabilities });
+    if (!permitted.length) continue;
+    if (input.capacity && !isReviewedCrossProviderContextCandidate({ provider: candidate.provider.name,
+      model: candidate.modelId, ...input.capacity })) continue;
+    return candidate;
+  }
+  return null;
+}
 
 /** Invoked only after the existing same-provider context upgrade fails.
  * This cannot authorize spending; the selected model still passes the normal

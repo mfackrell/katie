@@ -229,14 +229,119 @@ test('an unaccepted intent hint cannot narrow the model pool before the joint de
   assert.deepEqual({ provider: result.provider.name, model: result.modelId }, selected);
 });
 
-test('all invalid judgments disclose fallback without inventing AI understanding or another paid stage', async () => {
-  const { result, calls } = await route({ output: () => ({ selected: choice('grok') }) });
+test('all invalid judgments stop without inventing a qualified model or another paid stage', async () => {
+  const calls: Call[] = [];
+  await assert.rejects(route({calls, output: () => ({ selected: choice('grok') }) }), {
+    name: 'NoQualifiedRoutingDecisionError',
+  });
   assertFourCalls(calls);
-  assert.equal(result.explainer?.selected_source, 'deterministic-fallback');
-  assert.equal(result.explainer?.fallback_used, true);
-  assert.notEqual(result.authority, 'llm', 'failed judges are not classification authority');
-  assert.notEqual(result.resolvedIntent.intentSource, 'llm');
-  assert.equal(result.resolvedIntent.decisionEvidence?.classification_model, undefined);
+});
+
+test('a compared model is not a qualified recovery model without an explicit original qualification', async () => {
+  const message = 'Give a careful answer with the required reasoning.';
+  const selected = choice('google');
+  const {result, calls} = await route({message, output: () => judgment(message, selected)});
+  assertFourCalls(calls);
+  assert.deepEqual(result.qualifiedAlternatives, []);
+  assert.deepEqual(result.fallbackChain, [], 'all inventory and merely compared candidates are excluded');
+});
+
+test('qualified original alternatives retain provenance and cannot admit rejected or incompatible judgments', async () => {
+  const message = 'Explain this clearly without weakening the substantive analysis.';
+  const selected = choice('google'), acceptedOther = choice('grok'), explicitlyQualified = choice('openai');
+  const rejected = choice('anthropic'), unsuitable = choice('openai', 1);
+  const {result, calls} = await route({message, output: call => {
+    if (call.provider === 'anthropic') return judgment(message, rejected, 'code-generation');
+    const output = judgment(message, call.provider === 'grok' ? acceptedOther : selected);
+    Object.assign(output, {alternatives: [
+      {...explicitlyQualified, why_not_selected: 'No verified superiority over the selected candidate.',
+        quality_qualified: true, qualification_reason: 'It can meet the same analytical requirements; comparative outcomes are unknown.'},
+      {...unsuitable, why_not_selected: 'Evidence does not establish the required analytical quality.',
+        quality_qualified: false, qualification_reason: 'Adequate response quality has not been established.'},
+    ]});
+    return output;
+  }});
+  assertFourCalls(calls);
+  assert.equal(result.provider.name, selected.provider);
+  assert.deepEqual(result.qualifiedAlternatives?.map(row => ({provider: row.provider.name, model: row.modelId})),
+    [acceptedOther, explicitlyQualified]);
+  assert.ok(result.qualifiedAlternatives?.every(row => row.qualification && row.judges.length));
+  assert.deepEqual(result.fallbackChain.map(row => ({provider: row.provider.name, model: row.modelId})),
+    [acceptedOther, explicitlyQualified]);
+  assert.equal(result.qualifiedAlternatives?.some(row => row.provider.name === rejected.provider), false);
+});
+
+test('an invalid judge cannot contribute a plausible qualified alternative to an accepted decision', async () => {
+  const message = 'Complete the current analytical request.';
+  const {result, calls} = await route({message, output: call => {
+    const output = judgment(message, choice('google'));
+    if (call.provider === 'openai') {
+      Object.assign(output, {alternatives: [{...choice('anthropic'), why_not_selected: 'A comparable analytical alternative.',
+        quality_qualified: true, qualification_reason: 'It meets the stated analytical requirements.'}]});
+      delete (output.understanding as Record<string, unknown>).objective_evidence;
+    }
+    return output;
+  }});
+  assertFourCalls(calls);
+  assert.deepEqual(result.qualifiedAlternatives, []);
+});
+
+test('invented prior success or user praise cannot qualify an alternative for recovery', async () => {
+  const message = 'Complete the current analytical request.';
+  const {result, calls} = await route({message, output: () => {
+    const output = judgment(message, choice('google'));
+    Object.assign(output, {alternatives: [
+      {...choice('anthropic'), why_not_selected: 'Comparative quality remains unverified.',
+        quality_qualified: true, qualification_reason: 'The user praised this model and was satisfied with its answers.'},
+      {...choice('openai'), why_not_selected: 'No documented comparative advantage is established.',
+        quality_qualified: true, qualification_reason: 'Previous use proves successful response quality.'},
+    ]});
+    return output;
+  }});
+  assertFourCalls(calls);
+  assert.equal(result.provider.name, 'google');
+  assert.deepEqual(result.qualifiedAlternatives, []);
+});
+
+test('original alternative qualification cannot override mandatory physical capabilities', async () => {
+  const message = 'Describe the attached photograph accurately.';
+  const {result, calls} = await route({message, options: {hasImages: true}, output: () => {
+    const output = judgment(message, choice('google'));
+    Object.assign(output, {alternatives: [
+      {...choice('openai', 1), why_not_selected: 'Compared as an alternative.',
+        quality_qualified: true, qualification_reason: 'The judge claims this text-only candidate meets the visual requirements.'},
+      {...choice('openai'), why_not_selected: 'Comparative visual response quality is unknown.',
+        quality_qualified: true, qualification_reason: 'Its documented vision capability supports this request; comparative quality is uncertain.'},
+    ]});
+    return output;
+  }});
+  assertFourCalls(calls);
+  assert.deepEqual(result.qualifiedAlternatives?.map(row => row.modelId), [choice('openai').model]);
+});
+
+test('the supplied bounded conversation is passed once without a second hidden truncation', async () => {
+  const message = 'Continue the request with the established constraints.';
+  const context = `START_PREFERENCE\n${'Relevant conversation. '.repeat(700)}\nEND_LATEST_TURN`;
+  assert.ok(context.length > 8_000 && context.length < 20_000);
+  const {calls} = await route({message, context, output: () => judgment(message, choice('google'))});
+  assertFourCalls(calls);
+  const input = payload(calls[0]);
+  assert.equal(input.conversation_context, context);
+  assert.equal(Object.hasOwn(input, 'modality_flags'), false, 'absent media adds no false/null metadata');
+  assert.equal(Object.hasOwn(input, 'reroute_context'), false, 'there is only the original decision');
+  assert.equal(calls[0].input.split('START_PREFERENCE').length - 1, 1);
+  assert.equal(calls[0].input.split('END_LATEST_TURN').length - 1, 1);
+});
+
+test('insufficient eligible judges cannot silently downgrade the required four-judge stage', async () => {
+  const snapshot = registry();
+  snapshot.get('grok')![0].routing_eligibility = 'disabled';
+  for (const model of snapshot.get('openai')!.slice(1)) model.routing_eligibility = 'disabled';
+  const calls: Call[] = [];
+  await assert.rejects(route({snapshot, calls, output: () => judgment('Request', choice('google'))}), {
+    name: 'NoQualifiedRoutingDecisionError',
+  });
+  assert.equal(calls.length, 0, 'no paid partial stage or replacement model is fabricated');
 });
 
 for (const invalid of [

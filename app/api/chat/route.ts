@@ -4,11 +4,11 @@ import { documentRequest, inheritDocumentPageConstraint, answeredDocumentRequest
 import { savedDocumentContent } from '@/lib/documents/saved-source';
 import { resolveDurableDocumentRequest } from '@/lib/documents/continuity';
 import { scheduleMemoryPersistence } from "@/lib/standalone-accounting/memory-scheduling";
-import { executeStandaloneWorkflow, executeVerifiedReactionReplyWorkflow, currentStandaloneWorkflow, workflowMessageId, cachedWorkflowValue, workflowTimestamp } from "@/lib/standalone-accounting/workflow";
+import { executeStandaloneWorkflow, executeVerifiedReactionReplyWorkflow, currentStandaloneWorkflow, workflowMessageId, cachedWorkflowValue, workflowTimestamp, standaloneRoutingDecisionContract } from "@/lib/standalone-accounting/workflow";
 import { authenticateStandalonePrincipal } from "@/lib/standalone-accounting/auth";
 import { getAccountingScope, isStandaloneAccountingError, standaloneAccountingCause, standaloneTechnicalBlocker, runWithOrchestratorAccounting } from "@/lib/standalone-accounting/context";
 import { selectContextCapacityUpgrade } from "@/lib/standalone-accounting/context-upgrade";
-import { chooseCrossProviderContextRecovery } from "@/lib/chat/context-capacity-recovery";
+import { chooseCrossProviderContextRecovery, chooseOriginalQualifiedAlternative } from "@/lib/chat/context-capacity-recovery";
 import { imageGenerationCapableModel, containsGeneratedImage, filterPricedImageFallbacks } from "@/lib/chat/image-generation-contract";
 import { generatedImageService } from "@/lib/uploads/generated-image-service";
 import { readGeneratedImage } from "@/lib/uploads/stored-uploads";
@@ -61,12 +61,12 @@ import { loadSavedVideoFollowUp, retrieveSavedEvidence } from "@/lib/agents/medi
 import { pruneRepeatedVideoSelections, uniqueAttachmentReferences } from "@/lib/chat/video-attachment-dedup";
 import { after, NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { assembleContext } from "@/lib/memory/assemble-context";
+import { assembleContext, currentRoutingContext } from "@/lib/memory/assemble-context";
 import { loadVisualContinuity, storeVisualAnchor, verifyVisualContinuity } from "@/lib/chat/visual-continuity";
 import { maybeUpdateSummary } from "@/lib/memory/summarizer";
 import { maybeUpdateRelevantLongTermMemory } from "@/lib/memory/relevance-screen";
 import { maybeRunHundredUserMessageReview } from "@/lib/memory/long-term-maintenance";
-import { getChatById, listChatsByActorId, getMessages, getRecentMessages, saveMessage, getMessageById } from "@/lib/data/persistence-store";
+import { getChatContextState, getChatById, listChatsByActorId, getMessages, getRecentMessages, saveMessage, getMessageById } from "@/lib/data/persistence-store";
 import {
   claimChatRequest,
   completeChatRequest,
@@ -89,6 +89,7 @@ import { auditRoutingDelivery } from "@/lib/router/routing-delivery-audit";
 import {
   detectWebSearchSignals,
   inferRequestClassification,
+  filterConsolidatedCandidates,
   resolveProjectTransition,
   RequestIntent,
   RoutingHint
@@ -104,7 +105,7 @@ import { selectTaskProgressPrompt } from "@/lib/chat/task-progress-prompt";
 import { loadTaskProgress, saveTaskProgress, loadActorTaskProjects, verifyTaskProgressForUse } from "@/lib/chat/task-progress-store";
 import { buildReviewSourceTurns } from "@/lib/chat/review-sources";
 import { decideResponsePolicy, shouldEscalateConversationResponse } from "@/lib/chat/response-policy";
-import type { ResolvedRoutingIntent, SelectionExplainer } from "@/lib/router/master-router";
+import type { RoutingDecision, ResolvedRoutingIntent, SelectionExplainer } from "@/lib/router/master-router";
 import { deriveCurrentTurnFeedbackProvenance, type CurrentTurnFeedbackProvenanceV1 } from "@/lib/router/current-turn-feedback";
 import { ReasoningStateAccumulator, ChatAnswerStreamBoundary, resolveChatAnswer } from "@/lib/chat/reasoning-stream";
 import {
@@ -157,7 +158,7 @@ import { runAdaptiveCollaboration } from "@/lib/collaboration/orchestrator";
 import { runOnDemandCapabilityEscalation } from "@/lib/collaboration/capability-escalation-runner";
 import { selectCollaborationHelper } from "@/lib/collaboration/routing";
 import type { CollaborationTraceEvent, CollaborationResumeState } from "@/lib/collaboration/types";
-import { getRoutingRegistryByProvider, type RegistryRoutingModel } from "@/lib/models/registry";
+import { getRoutingRegistryByProvider, snapshotToLookup, lookupRegistryModel, type RegistryRoutingModel } from "@/lib/models/registry";
 import { hydrateStoredAttachments } from "@/lib/uploads/stored-uploads";
 
 // This endpoint streams long-running responses (e.g., deep financial/workbook analysis).
@@ -856,6 +857,7 @@ export async function executeVerifiedReactionReplyChat(
 async function executeChat(request: NextRequest) {
   const executionDeadlineMs = Date.now() + (maxDuration - 30) * 1_000;
   let trackedRequestId: string | null = null;
+  let pendingSelectionSettlement: Promise<unknown> | undefined;
   try {
     const payload = await parseIncomingPayload(request);
     const verifiedWorkflow=currentStandaloneWorkflow();
@@ -1696,8 +1698,75 @@ async function executeChat(request: NextRequest) {
       });
     }
 
-    console.log("[Chat API] Assembling context and selecting provider...");
-    const { name, persona, cacheablePersona, summary, history: currentHistory, shortTermMemory, actorRoutingProfile, reviewMode } = await cachedWorkflowValue("assembled-context", () => assembleContext(actorId, chatId));
+    const formatSelectionContext = (
+      { persona, summary, history }: Pick<Awaited<ReturnType<typeof assembleContext>>, "persona" | "summary" | "history">,
+      activeRepo: ChatSessionContext["activeRepo"],
+    ) => [
+      ...(getAccountingScope()?.kind === "standalone" ? [`Actor/persona and memory supplied for response requirements (bounded excerpt): ${persona.length <= 3000 ? persona : persona.slice(0, 1500) + "\n[Actor context excerpt truncated]\n" + persona.slice(-1500)}`] : []),
+      summary ? `Conversation summary: ${!singleRoundRouting || summary.length <= 6000 ? summary : summary.slice(0, 3000) + "\n[Summary excerpt truncated]\n" + summary.slice(-3000)}` : "",
+      // Provide up to five recent exchanges with producing-model attribution.
+      // Direct user feedback is preserved in those turns; do not add any DB/LLM calls.
+      history.length ? `Recent conversation: ${JSON.stringify(history.slice(-10).map(({role,content,createdAt,attachments,model})=>({
+        role,
+        content: content.length > 650 ? content.slice(0, 250) + "\n[message excerpt truncated]\n" + content.slice(-350) : content,
+        createdAt,
+        ...(role === "assistant" && model ? { model } : {}),
+        attachments: attachments?.map(file=>({id:file.id,fileName:file.fileName,observationSourceHash:file.observationSourceHash,observationAgreement:file.observationAgreement}))
+      })))}` : "",
+      `Active project (advisory): ${JSON.stringify(explicitSavedProjectReference ? priorTaskProgress.projectContext?.text.slice(0, 1800) ?? null : null)}`,
+      `Current requested deliverable (advisory): ${JSON.stringify(explicitSavedProjectReference ? priorTaskProgress.objective?.text ?? null : null)}`,
+      `Outstanding questions: ${JSON.stringify(explicitSavedProjectReference ? priorTaskProgress.pending.slice(-4).map(question => ({ id: question.id, text: question.text })) : [])}`,
+      `Has attached images: ${Boolean((Array.isArray(images) && images.length > 0) || attachments.some((attachment) => attachment.mimeType.startsWith("image/")))}`,
+      `Saved attachment selection: ${selectionContext()}`,
+      `Active repo: ${activeRepo ? `${activeRepo.fullName} (${activeRepo.id})` : "none"}`
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    // A current stored snapshot starts the judges; additional memory/reference
+    // retrieval uses exactly the same snapshot and continues in parallel.
+    // Old saved workflows and explicit/native capability routes retain their
+    // original preparation and paid-response replay contract.
+    const singleRoundRouting = getAccountingScope()?.kind === "standalone" &&
+      standaloneRoutingDecisionContract() === "single-round-four-judge-v2";
+    const concurrentSelection = singleRoundRouting && !(overrideProvider && overrideModel) &&
+      !hasVideoInput && !attachments.some(requiresGoogleFileSource);
+    const contextRoutingStartedAt = performance.now();
+    const currentContextState = concurrentSelection
+      ? await cachedWorkflowValue("routing-context-state:v2", () => getChatContextState(actorId, chatId))
+      : undefined;
+    const routingSnapshot = currentContextState ? currentRoutingContext(currentContextState, chatId) : undefined;
+    const earlySelectionContext = routingSnapshot ? formatSelectionContext(routingSnapshot,
+      effectiveRepoId ? { id: effectiveRepoId, fullName: "Attached repository (source retrieval pending)" } : null) : undefined;
+    const earlyTurnFeedback = concurrentSelection ? await deriveCurrentTurnFeedbackProvenance({ message }) : null;
+    let selectionStartedAt: number | undefined;
+    let selectionFinishedAt: number | undefined;
+    const initialSelection = concurrentSelection && routingSnapshot && earlySelectionContext !== undefined
+      ? (() => {
+          selectionStartedAt = performance.now();
+          const selection = chooseProvider(message, earlySelectionContext, providers, {
+            ...(imageFollowup?.operation === "edit" && imageFollowup.selections.length ? { requestIntent: "image-generation" as const } : {}),
+            hasImages: Boolean(images.length || attachments.some(file => file.mimeType.startsWith("image/"))),
+            hasVideoInput, actorId, actorRoutingProfile: routingSnapshot.actorRoutingProfile,
+            routing_mode: routingMode, routingTraceEnabled, routingRequestId: requestId,
+          }).then(value => {
+            selectionFinishedAt = performance.now();
+            return { ok: true as const, value };
+          }, error => {
+            selectionFinishedAt = performance.now();
+            return { ok: false as const, error };
+          });
+          pendingSelectionSettlement = selection;
+          return selection;
+        })()
+      : undefined;
+    const retrievalStartedAt = performance.now();
+    console.info("[ContextRouting] started", { requestId, concurrent: Boolean(initialSelection),
+      snapshotMs: retrievalStartedAt - contextRoutingStartedAt,
+      selectionContextCharacters: earlySelectionContext?.length ?? null });
+    const { name, persona, cacheablePersona, summary, history: currentHistory, shortTermMemory, actorRoutingProfile, reviewMode } =
+      await cachedWorkflowValue("assembled-context", () => assembleContext(actorId, chatId, currentContextState));
+    const memoryRetrievalFinishedAt = performance.now();
     let history = currentHistory;
     // Saved projects are durable reference material, not standing instructions
     // for ordinary chat. Restore their original source only for project turns.
@@ -1769,6 +1838,41 @@ async function executeChat(request: NextRequest) {
     if(!newAttachments.length && !imageFollowup)images.push(...storedWebsite.images.slice(0,Math.max(0,5-images.length)));
     if (storedWebsite.fresh) messageForGeneration += `\nRetrieve a fresh inspection of: ${storedWebsite.targetUrls.join(", ")}`;
     const activeRepoContext = effectiveRepoId ? await loadActiveRepoContext(effectiveRepoId) : null;
+    const recentUserTopic = attachmentHistory.filter(turn => turn.role === "user").slice(-8)
+      .map(turn => turn.content).join("\n");
+    const continuitySelfInspection = /\b(?:can you see yourself|see yourself yet|your own code|inspect yourself)\b/i.test(message) ||
+      (selfInspectionRequest && /\b(?:code|repo|architecture|routing)\b/i.test(recentUserTopic));
+
+    const earlyRepoGate = shouldAttachRepoSourceDeterministically({
+      repoInjectionEnabled: repoInjectionEnabled || (ownSourceInspectionAuthorized && activeRepoContext?.repositoryFullName === "mfackrell/katie"),
+      hasActiveRepo: activeRepoContext !== null,
+      message: (selfInspectionRequest || continuitySelfInspection) ? `${message}\nInspect Katie own source code and routing implementation.` : message,
+    });
+    let repoRetrievalStartedAt: number | undefined;
+    let repoRetrievalFinishedAt: number | undefined;
+    const prefetchedRepoMetadata = initialSelection && earlyRepoGate.attach && activeRepoContext
+      ? (() => {
+          repoRetrievalStartedAt = performance.now();
+          return loadRepoGenerationContext(activeRepoContext).then(value => ({ ok: true as const, value }),
+            error => ({ ok: false as const, error }));
+        })() : undefined;
+    const prefetchedRepoFiles = prefetchedRepoMetadata && activeRepoContext
+      ? prefetchedRepoMetadata.then(async metadata => {
+          if (!metadata.ok) throw metadata.error;
+          if (!metadata.value) return null;
+          registerRepoBinding(activeRepoContext.id, activeRepoContext.repositoryFullName, metadata.value.defaultBranch || "main");
+          const fileSelection = await selectFilesForInjection(activeRepoContext.id,
+            (selfInspectionRequest || continuitySelfInspection) ? `${message}\nKatie own routing source architecture` : message, [], "smart");
+          const settled = await Promise.allSettled(fileSelection.selected.map(filePath =>
+            fetchFullFile(activeRepoContext.id, filePath, 250_000)));
+          return { fileSelection, settled };
+        }).then(value => {
+          repoRetrievalFinishedAt = performance.now();
+          return { ok: true as const, value };
+        }, error => {
+          repoRetrievalFinishedAt = performance.now();
+          return { ok: false as const, error };
+        }) : undefined;
     const sessionContext: ChatSessionContext = {
       activeRepo: activeRepoContext
         ? {
@@ -1819,9 +1923,8 @@ async function executeChat(request: NextRequest) {
     // Capture A's scoped provenance before routing quote/preflight, so any
     // source-linked generation text is included in the quoted request.
     // The router independently returns its own immutable attribution field.
-    const preflightTurnFeedback = getAccountingScope()?.kind==="standalone"
-      ? await deriveCurrentTurnFeedbackProvenance({message})
-      : null;
+    const preflightTurnFeedback = initialSelection ? earlyTurnFeedback : getAccountingScope()?.kind === "standalone"
+      ? await deriveCurrentTurnFeedbackProvenance({ message }) : null;
     let currentTurnFeedback: CurrentTurnFeedbackProvenanceV1 | null = preflightTurnFeedback;
     const videoReplyTarget = hasVideoInput
       ? await selectVideoReplyTarget(
@@ -1839,32 +1942,16 @@ async function executeChat(request: NextRequest) {
       hasRepoContext: Boolean(activeRepoContext),
       hasManualOverride: Boolean(overrideProvider || overrideModel),
     });
-    const controlPlaneConversationContext = [
-      ...(getAccountingScope()?.kind === "standalone" ? [`Actor/persona and memory supplied for response requirements (bounded excerpt): ${persona.length <= 3000 ? persona : persona.slice(0, 1500) + "\n[Actor context excerpt truncated]\n" + persona.slice(-1500)}`] : []),
-      summary ? `Conversation summary: ${summary}` : "",
-      // Provide up to five recent exchanges with producing-model attribution.
-      // Direct user feedback is preserved in those turns; do not add any DB/LLM calls.
-      history.length ? `Recent conversation: ${JSON.stringify(history.slice(-10).map(({role,content,createdAt,attachments,model})=>({
-        role,
-        content: content.length > 650 ? content.slice(0, 250) + "\n[message excerpt truncated]\n" + content.slice(-350) : content,
-        createdAt,
-        ...(role === "assistant" && model ? { model } : {}),
-        attachments: attachments?.map(file=>({id:file.id,fileName:file.fileName,observationSourceHash:file.observationSourceHash,observationAgreement:file.observationAgreement}))
-      })))}` : "",
-      `Active project (advisory): ${JSON.stringify(explicitSavedProjectReference ? priorTaskProgress.projectContext?.text.slice(0, 1800) ?? null : null)}`,
-      `Current requested deliverable (advisory): ${JSON.stringify(explicitSavedProjectReference ? priorTaskProgress.objective?.text ?? null : null)}`,
-      `Outstanding questions: ${JSON.stringify(explicitSavedProjectReference ? priorTaskProgress.pending.slice(-4).map(question => ({ id: question.id, text: question.text })) : [])}`,
-      `Has attached images: ${Boolean((Array.isArray(images) && images.length > 0) || attachments.some((attachment) => attachment.mimeType.startsWith("image/")))}`,
-      `Saved attachment selection: ${selectionContext()}`,
-      `Active repo: ${sessionContext.activeRepo ? `${sessionContext.activeRepo.fullName} (${sessionContext.activeRepo.id})` : "none"}`
-    ]
-      .filter(Boolean)
-      .join("\n");
+    const controlPlaneConversationContext = earlySelectionContext ?? formatSelectionContext(
+      { persona, summary, history }, sessionContext.activeRepo,
+    );
 
     let provider = providers[0];
     let modelId = "";
     let fallbackChain: Array<{ provider: LlmProvider; modelId: string; score: number }> = [];
     let selectionExplainer: SelectionExplainer | undefined;
+    let originalQualifiedAlternatives: RoutingDecision["qualifiedAlternatives"];
+    let originalRoutingChoice: Pick<RoutingDecision, "provider" | "modelId"> | undefined;
     let resolvedRoutingIntentForReroute: ResolvedRoutingIntent | undefined;
     let resolvedRequestIntent: RequestIntent | undefined;
     let intentAuthority: "llm" | "heuristic" | "override" | "fallback" | "capability" = "fallback";
@@ -2162,7 +2249,9 @@ async function executeChat(request: NextRequest) {
       console.log(
         `[Chat API] Routing intent diagnostic callerRequestIntent=${explicitIntent ?? "none"} heuristicIntent=${requestIntent ?? "none"} effectiveIntentPassedToRouter=none intentSource=router-fallback`
       );
-      const routingDecision = await chooseProvider(message, routingContext, providers, {
+      const originalSelection = initialSelection ? await initialSelection : undefined;
+      if (originalSelection && !originalSelection.ok) throw originalSelection.error;
+      const routingDecision = originalSelection?.ok ? originalSelection.value : await chooseProvider(message, routingContext, providers, {
         ...(imageFollowup?.operation==='edit' && imageFollowup.selections.length ? {requestIntent:'image-generation' as const} : {}),
         hasImages: hasVisualInput,
         hasVideoInput,
@@ -2185,6 +2274,8 @@ async function executeChat(request: NextRequest) {
       provider = routingDecision.provider;
       modelId = routingDecision.modelId;
       fallbackChain = routingDecision.fallbackChain;
+      originalQualifiedAlternatives = routingDecision.qualifiedAlternatives;
+      originalRoutingChoice = { provider: routingDecision.provider, modelId: routingDecision.modelId };
       selectionExplainer = routingDecision.explainer;
       resolvedRoutingIntentForReroute = routingDecision.resolvedIntent;
       resolvedRequestIntent = routingDecision.resolvedIntent.intent;
@@ -2337,10 +2428,6 @@ async function executeChat(request: NextRequest) {
       }
     }
 
-    const recentUserTopic = attachmentHistory.filter(turn => turn.role === "user").slice(-8)
-      .map(turn => turn.content).join("\n");
-    const continuitySelfInspection = /\b(?:can you see yourself|see yourself yet|your own code|inspect yourself)\b/i.test(message) ||
-      (selfInspectionRequest && /\b(?:code|repo|architecture|routing)\b/i.test(recentUserTopic));
     const repoGate = shouldAttachRepoSourceDeterministically({
       // A direct request to inspect Katie herself authorizes this one scoped source read.
       // Do not change the persistent toggle or attach repositories to unrelated turns.
@@ -2352,7 +2439,9 @@ async function executeChat(request: NextRequest) {
 
     if (repoGate.attach && activeRepoContext) {
       try {
-        loadedRepoContext = await loadRepoGenerationContext(activeRepoContext);
+        const prefetched = prefetchedRepoMetadata ? await prefetchedRepoMetadata : undefined;
+        if (prefetched && !prefetched.ok) throw prefetched.error;
+        loadedRepoContext = prefetched?.ok ? prefetched.value : await loadRepoGenerationContext(activeRepoContext);
         if (loadedRepoContext) {
           repoGenerationContextLine = `Repository metadata: ${loadedRepoContext.metadataLine}. Repository summary: ${loadedRepoContext.fileSummaryLine}.`;
           personaForGeneration = `${personaWithRepoContext}\n\n${repoGenerationContextLine}`;
@@ -2427,8 +2516,11 @@ ${savedProjectSourceWarning.retainedObjective}`;
     });
     if (shouldAttachSourceContext && activeRepoContext && loadedRepoContext) {
       try {
-        const fileSelection = await selectFilesForInjection(activeRepoContext.id, (selfInspectionRequest || continuitySelfInspection) ? `${message}\nKatie own routing source architecture` : message, [], "smart");
-        const settled = await Promise.allSettled(
+        const prefetched = prefetchedRepoFiles ? await prefetchedRepoFiles : undefined;
+        if (prefetched && !prefetched.ok) throw prefetched.error;
+        const fileSelection = prefetched?.ok && prefetched.value ? prefetched.value.fileSelection :
+          await selectFilesForInjection(activeRepoContext.id, (selfInspectionRequest || continuitySelfInspection) ? `${message}\nKatie own routing source architecture` : message, [], "smart");
+        const settled = prefetched?.ok && prefetched.value ? prefetched.value.settled : await Promise.allSettled(
           fileSelection.selected.map((filePath) => fetchFullFile(activeRepoContext.id, filePath, 250_000)),
         );
         const fullFileResults = settled
@@ -2574,6 +2666,67 @@ ${savedProjectSourceWarning.retainedObjective}`;
       } else if (!grokSupport.supported) {
         console.warn("[Video Routing] Grok fallback unavailable", { requestId, reason: grokSupport.reason });
       }
+    }
+
+    if (originalQualifiedAlternatives && resolvedRoutingIntentForReroute) {
+      const currentRegistry = snapshotToLookup(await getRoutingRegistryByProvider(providers));
+      const qualified = [...(originalRoutingChoice ? [{ ...originalRoutingChoice, score: 0 }] : []), ...originalQualifiedAlternatives];
+      const compatible = qualified.filter(candidate => {
+        const metadata = lookupRegistryModel(currentRegistry, candidate.provider.name, candidate.modelId);
+        if (!metadata || ["disabled", "manual_override_only"].includes(metadata.routing_eligibility)) return false;
+        if (resolvedRequestIntent === "image-generation" &&
+            !getModelPrice(candidate.provider.name, candidate.modelId, PRICING_SNAPSHOT)?.imageOutputNanoUsd) return false;
+        return getAttachmentSupportForProvider(candidate.provider.name, attachments).supported &&
+          filterConsolidatedCandidates([{ provider: candidate.provider, models: [candidate.modelId] }],
+            resolvedRequestIntent, { registryLookup: currentRegistry,
+              hasImages: Boolean(images.length || visualContinuity?.references.length || attachments.some(file => file.mimeType.startsWith("image/"))),
+              hasVideoInput, requiredCapabilities: resolvedRoutingIntentForReroute!.decisionEvidence?.required_capabilities,
+            }).length > 0;
+      });
+      if (!compatible.length) throw new Error("No model qualified by the original judges supports the retrieved context.");
+      const accepted = compatible[0];
+      if (accepted.provider.name !== provider.name || accepted.modelId !== modelId) {
+        console.info("[RoutingRecovery] original-qualified-alternative", { requestId, reason: "retrieved-context-capabilities",
+          previousProvider: provider.name, previousModel: modelId, provider: accepted.provider.name, model: accepted.modelId,
+          additionalJudgeCalls: 0 });
+        provider = accepted.provider; modelId = accepted.modelId;
+        selectionExplainer = { ...selectionExplainer, selected_provider: provider.name, selected_model: modelId,
+          selected_source: "llm-primary", fallback_used: true,
+          fallback_reason: "Original judge-qualified alternative supports the complete retrieved context." };
+      }
+      fallbackChain = compatible.slice(1);
+      const retainedQualifications = originalQualifiedAlternatives.filter(candidate =>
+        compatible.some(item => item.provider.name === candidate.provider.name && item.modelId === candidate.modelId));
+      originalQualifiedAlternatives = retainedQualifications;
+      await cachedWorkflowValue("routing-qualified-context:v2", async () => ({
+        version: "single-round-four-judge-v2", requestId,
+        originalProvider: originalRoutingChoice?.provider.name, originalModel: originalRoutingChoice?.modelId,
+        admittedProvider: provider.name, admittedModel: modelId,
+        qualifiedAlternatives: retainedQualifications.map(candidate => ({
+          provider: candidate.provider.name, model: candidate.modelId,
+          qualification: candidate.qualification, judges: candidate.judges,
+        })), additionalJudgeCalls: 0,
+      }));
+    }
+    if (initialSelection && selectionStartedAt !== undefined && selectionFinishedAt !== undefined) {
+      const retrievalFinishedAt = performance.now();
+      const overlap = (start: number, end: number) => Math.max(0,
+        Math.min(end, selectionFinishedAt!) - Math.max(start, selectionStartedAt!));
+      console.info("[ContextRouting] completed", { requestId, contract: "single-round-four-judge-v2",
+        snapshotMs: retrievalStartedAt - contextRoutingStartedAt,
+        selectionStartMs: selectionStartedAt - contextRoutingStartedAt,
+        selectionEndMs: selectionFinishedAt - contextRoutingStartedAt,
+        retrievalStartMs: retrievalStartedAt - contextRoutingStartedAt,
+        memoryRetrievalEndMs: memoryRetrievalFinishedAt - contextRoutingStartedAt,
+        memoryRetrievalMs: memoryRetrievalFinishedAt - retrievalStartedAt,
+        memorySelectionOverlapMs: overlap(retrievalStartedAt, memoryRetrievalFinishedAt),
+        repoRetrievalStartMs: repoRetrievalStartedAt === undefined ? null : repoRetrievalStartedAt - contextRoutingStartedAt,
+        repoRetrievalEndMs: repoRetrievalFinishedAt === undefined ? null : repoRetrievalFinishedAt - contextRoutingStartedAt,
+        repoSelectionOverlapMs: repoRetrievalStartedAt === undefined || repoRetrievalFinishedAt === undefined ? 0 : overlap(repoRetrievalStartedAt, repoRetrievalFinishedAt),
+        generationContextReadyMs: retrievalFinishedAt - contextRoutingStartedAt,
+        selectionContextCharacters: controlPlaneConversationContext.length,
+        judgeRounds: 1, separateClassifierCalls: 0,
+      });
     }
 
     const selectedProviderSupport = getAttachmentSupportForProvider(provider.name, attachments);
@@ -2892,7 +3045,7 @@ ${chunkWorkflowSummary}`;
               modelId: string;
               score?: number;
               explainer?: SelectionExplainer;
-              routingSource?: "initial" | "ai-reroute" | "deterministic-fallback";
+              routingSource?: "initial" | "ai-reroute" | "original-judge-alternative" | "deterministic-fallback";
               runpodVideoFallback?: boolean;
               runpodImageFallback?: boolean;
               runpodStillVisionFallback?: boolean;
@@ -2905,7 +3058,7 @@ ${chunkWorkflowSummary}`;
                 : []),
               ...fallbackChain.map((candidate) => ({
                 ...candidate,
-                routingSource: "deterministic-fallback" as const
+                routingSource: originalQualifiedAlternatives ? "original-judge-alternative" as const : "deterministic-fallback" as const,
               }))
             ];
             const retryOnProviderRefusal = hasVideoInput || shouldRetryOnProviderRefusal();
@@ -2929,6 +3082,33 @@ ${chunkWorkflowSummary}`;
               `Refusal reroute has visual input: ${rerouteHasVisualInput}`
             ].join("\n");
 
+            const useOriginalQualifiedAlternative = async (
+              attemptedAttempts: GenerationAttempt[], reason: string,
+              capacity?: { pricing: Awaited<ReturnType<typeof loadStandalonePricing>>; inputTokens: number; outputAllowance: number },
+            ): Promise<GenerationAttempt | null> => {
+              if (!originalQualifiedAlternatives || !resolvedRoutingIntentForReroute) return null;
+              const health = await filterProvidersBySharedHealth(providers);
+              const healthy = new Set(health.providers.map(candidate => candidate.name));
+              const excludedProviders = new Set([...failedProviderNames, ...providers.filter(candidate => !healthy.has(candidate.name)).map(candidate => candidate.name)]);
+              const alternative = await chooseOriginalQualifiedAlternative({
+                alternatives: originalQualifiedAlternatives,
+                attempted: [...attemptedAttempts.map(candidate => ({ providerName: candidate.provider.name, modelId: candidate.modelId })),
+                  ...refusedCandidates, ...failedGenerationCandidates],
+                failedProviderNames: excludedProviders, attachments,
+                hasImages: rerouteHasVisualInput || Boolean(visualContinuity?.references.length), hasVideoInput,
+                resolvedIntent: resolvedRoutingIntentForReroute, capacity,
+              });
+              console.info("[RoutingRecovery] original-qualified-alternative", { requestId, reason,
+                provider: alternative?.provider.name ?? null, model: alternative?.modelId ?? null,
+                qualifiedBy: alternative?.judges ?? [], additionalJudgeCalls: 0,
+                exhausted: !alternative });
+              return alternative ? { ...alternative, routingSource: "original-judge-alternative",
+                explainer: { ...selectionExplainer, selected_provider: alternative.provider.name, selected_model: alternative.modelId,
+                  selected_source: "llm-primary", fallback_used: true,
+                  fallback_reason: `Original judge-qualified recovery: ${reason}`,
+                  selection_justification: alternative.qualification } } : null;
+            };
+
             // Keep completed evidence through both provider errors and refusal reroutes.
             let collaborationResumeState: CollaborationResumeState | undefined;
             const generationAttempt = retainedPdfDualFormatAttachment
@@ -2944,6 +3124,7 @@ ${chunkWorkflowSummary}`;
                 : await runWithRefusalFallback<GenerationAttempt>({
               attempts,
               shouldRetryRefusal: retryOnProviderRefusal,
+              recoverExhaustedMetadata: Boolean(originalQualifiedAlternatives),
               retryExplicitContentRefusal: !stillImageVisionRequest,
               retryTerminalError: ({ attempt, error, remainingAttempts }) =>
                 (hasVideoInput && attempt.provider.name === "google" && remainingAttempts.length > 0) ||
@@ -2957,6 +3138,18 @@ ${chunkWorkflowSummary}`;
                  Boolean(process.env.RUNPOD_API_KEY) && isTechnicalImageFailure(error) &&
                  !resolvedRoutingIntentForReroute?.secondaryIntents?.includes("safety-sensitive-vision")),
               runAttempt: async (candidate, attemptIndex) => {
+                if (candidate.routingSource === "original-judge-alternative" && originalQualifiedAlternatives && resolvedRoutingIntentForReroute) {
+                  const qualified = originalQualifiedAlternatives.find(item => item.provider.name === candidate.provider.name && item.modelId === candidate.modelId);
+                  const health = await filterProvidersBySharedHealth(providers);
+                  const available = new Set(health.providers.map(item => item.name));
+                  const eligible = qualified && await chooseOriginalQualifiedAlternative({ alternatives: [qualified], attempted: [],
+                    failedProviderNames: new Set([...failedProviderNames, ...providers.filter(item => !available.has(item.name)).map(item => item.name)]),
+                    attachments, hasImages: rerouteHasVisualInput || Boolean(visualContinuity?.references.length), hasVideoInput,
+                    resolvedIntent: resolvedRoutingIntentForReroute });
+                  if (!eligible) throw new Error("The original judge-qualified alternative is no longer eligible.");
+                  console.info("[RoutingRecovery] original-qualified-dispatch", { requestId, provider: candidate.provider.name,
+                    model: candidate.modelId, qualifiedBy: qualified!.judges, additionalJudgeCalls: 0 });
+                }
                 if (verifyingSavedDraft && pendingReviewClarification) {
                   // Verification retries review the saved candidate verbatim;
                   // they must not draft a replacement answer to a short "yes".
@@ -3538,7 +3731,7 @@ ${chunkWorkflowSummary}`;
                     generationResult.model === videoReplyTarget.model
                     ? false // Video conversational model decisions remain final.
                     : (Boolean(documentProduction) && (isDocumentCapabilityDenial(generationResult.text ?? '') || isDocumentDeliveryNarrative(generationResult.text ?? ''))) || isLikelyProviderRefusal(generationResult, candidate.provider.name),
-              rerouteOnRefusal: async ({ attempt, attemptedAttempts }) => {
+              rerouteOnRefusal: async ({ attempt, attemptedAttempts, remainingAttempts }) => {
                 if (hasVideoInput) return null;
                 // Image refusals retain only prequalified, priced image fallbacks.
                 if (imageGenerationRequested) return null;
@@ -3566,6 +3759,10 @@ ${chunkWorkflowSummary}`;
                     !resolvedRoutingIntentForReroute?.secondaryIntents?.includes("safety-sensitive-vision")) {
                   return {provider:attempt.provider,modelId:"runpod-qwen3-vl-image",
                     runpodStillVisionFallback:true,routingSource:"deterministic-fallback" as const};
+                }
+                if (originalQualifiedAlternatives) {
+                  if ((selfToolsEnabled && selfInspectionRequest) || remainingAttempts.length) return null;
+                  return useOriginalQualifiedAlternative(attemptedAttempts, "provider-refusal");
                 }
                 if (!resolvedRoutingIntentForReroute || refusalRerouteCount >= maxRefusalReroutes) {
                   return null;
@@ -3641,7 +3838,7 @@ ${chunkWorkflowSummary}`;
                     reason: "the model declined the request",
                   },
                 });
-                console.warn("[Chat API] Provider refusal detected. AI router selected a new candidate.", {
+                console.warn(originalQualifiedAlternatives ? "[Chat API] Provider refusal; reused original judge-qualified alternative." : "[Chat API] Provider refusal detected. AI router selected a new candidate.", {
                   requestId,
                   refusedProvider: attempt.provider.name,
                   refusedModelId: attempt.modelId,
@@ -3662,7 +3859,7 @@ ${chunkWorkflowSummary}`;
                     reason: "the model declined the request",
                   },
                 });
-                console.warn("[Chat API] Provider refusal detected. AI reroute unavailable; attempting deterministic fallback candidate.", {
+                console.warn(originalQualifiedAlternatives ? "[Chat API] Provider refusal; using the next original judge-qualified candidate." : "[Chat API] Provider refusal detected. AI reroute unavailable; attempting deterministic fallback candidate.", {
                   requestId,
                   provider: attempt.provider.name,
                   modelId: attempt.modelId,
@@ -3678,7 +3875,7 @@ ${chunkWorkflowSummary}`;
                   reason: error instanceof Error ? error.message : String(error)
                 });
               },
-              rerouteOnError: async ({ attempt, error, attemptedAttempts }) => {
+              rerouteOnError: async ({ attempt, error, attemptedAttempts, remainingAttempts }) => {
                 const accounting = standaloneAccountingCause(error) as
                   (Error & {code?:string;provider?:string;model?:string;inputTokens?:number;inputCountSource?:string;outputAllowance?:number;maxContextTokens?:number}) | undefined;
                 if (accounting && ['standalone_context_capacity_unverified','standalone_context_window_exceeded'].includes(accounting.code ?? '')) {
@@ -3696,6 +3893,12 @@ ${chunkWorkflowSummary}`;
                       !Number.isSafeInteger(accounting.outputAllowance) ||
                       (accounting.outputAllowance ?? 0) <= 0) return null;
                   const pricing = await loadStandalonePricing(createStandaloneLedger());
+                  if (originalQualifiedAlternatives) {
+                    if (imageGenerationRequested || (selfToolsEnabled && selfInspectionRequest)) return null;
+                    return useOriginalQualifiedAlternative(attemptedAttempts, "context-capacity", {
+                      pricing, inputTokens: accounting.inputTokens!, outputAllowance: accounting.outputAllowance!,
+                    });
+                  }
                   const available = await attempt.provider.listModels();
                   const upgrade = selectContextCapacityUpgrade({
                     provider: attempt.provider.name,
@@ -3805,6 +4008,10 @@ ${chunkWorkflowSummary}`;
                   };
                 }
                 if (resolvedRequestIntent === "image-generation") return null; // Keep prequalified priceable fallback chain authoritative.
+                if (originalQualifiedAlternatives) {
+                  if (classifyGenerationFailure(error) === "provider") failedProviderNames.add(attempt.provider.name);
+                  return remainingAttempts.length ? null : useOriginalQualifiedAlternative(attemptedAttempts, "provider-error");
+                }
                 if ((collaborationEnabledForRequest && collaborationDeadlineMs - Date.now() < 195_000) ||
                     !resolvedRoutingIntentForReroute || errorRerouteCount >= maxErrorReroutes) {
                   return null;
@@ -4483,6 +4690,9 @@ ${chunkWorkflowSummary}`;
       }
     });
   } catch (error: unknown) {
+    // Retrieval failure must not abandon an already-dispatched judge round or
+    // finalize its workflow while its accounted attempts are still running.
+    await pendingSelectionSettlement;
     if(error instanceof AttachmentIntegrityError)return NextResponse.json({error:error.message,code:error.code},{status:400});
     if (isStandaloneAccountingError(error)) throw error;
     const errorMessage = error instanceof Error ? error.message : "Unexpected error";

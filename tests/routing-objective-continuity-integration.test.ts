@@ -131,12 +131,22 @@ function routingContext(f:Case):string {
     id:turn.id,role:turn.role,content:turn.text,
     model:turn.model,createdAt:undefined,attachments:undefined,
   }));
-  return evaluate(routeExpression('controlPlaneConversationContext'),{
+  const environment = {
     getAccountingScope:()=>undefined,persona:'Actor persona',summary:'',history,
+    singleRoundRouting:false,
     explicitSavedProjectReference:false,
     priorTaskProgress:{projectContext:null,objective:null,pending:[]},
     images:[],attachments:[],selectionContext:()=>'',sessionContext:{activeRepo:null},
+  };
+  const formatSelectionContext = evaluate(routeExpression('formatSelectionContext'), environment);
+  const legacy = evaluate(routeExpression('controlPlaneConversationContext'), {
+    ...environment, earlySelectionContext:undefined, formatSelectionContext,
   });
+  const current = formatSelectionContext({persona:environment.persona,summary:'',history},null);
+  assert.equal(evaluate(routeExpression('controlPlaneConversationContext'), {
+    ...environment, earlySelectionContext:current, formatSelectionContext:()=>{throw Error('Snapshot must be reused');},
+  }), current);
+  return legacy;
 }
 
 function assertObjectiveAndCorrection(generated:ReturnType<typeof prepared>,f:Case):void {
@@ -500,7 +510,10 @@ test('C-10 unrelated actors and chats cannot enter actual scoped context assembl
   // request variables and be passed to the context-cache callback.
   const scopedLoad=uniqueNode(n=>ts.isCallExpression(n) && ts.isIdentifier(n.expression) &&
     n.expression.text==='assembleContext','scoped assembleContext call') as ts.CallExpression;
-  assert.deepEqual(scopedLoad.arguments.map(arg=>arg.getText(routeAst)),['actorId','chatId']);
+  assert.deepEqual(scopedLoad.arguments.map(arg=>arg.getText(routeAst)),['actorId','chatId','currentContextState']);
+  const snapshotLoad=uniqueNode(n=>ts.isCallExpression(n) && ts.isIdentifier(n.expression) &&
+    n.expression.text==='getChatContextState','scoped routing snapshot call') as ts.CallExpression;
+  assert.deepEqual(snapshotLoad.arguments.map(arg=>arg.getText(routeAst)),['actorId','chatId']);
   const loaderCallback=scopedLoad.parent;
   assert.ok(ts.isArrowFunction(loaderCallback) && loaderCallback.body===scopedLoad,
     'Scoped context loader must execute as the cached workflow callback');
