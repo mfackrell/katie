@@ -15,7 +15,9 @@ export const GAME_REVIEW_REPRESENTATION='\nGAME REVIEW REPRESENTATION: The candi
 
 export function initialSpecificationReviewFormat(mission:{project_kind?:unknown;project_evidence?:unknown},candidate?:{result?:unknown}){
  const evidence=mission.project_evidence as {projectProfile?:string;specificationBudget?:{version?:number}}|null;
- return mission.project_kind==='specification'&&evidence?.projectProfile==='game'&&[1,2].includes(evidence.specificationBudget?.version??0)
+ // Automatic commissioning is backed by the native V1 resource plan. Other
+ // budget versions retain their established worker and management paths.
+ return mission.project_kind==='specification'&&evidence?.projectProfile==='game'&&evidence.specificationBudget?.version===1
   &&(candidate?.result as {specificationNormalization?:unknown}|null)?.specificationNormalization!=null;
 }
 

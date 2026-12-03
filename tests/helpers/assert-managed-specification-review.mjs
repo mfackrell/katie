@@ -45,6 +45,10 @@ export async function assertManagedSpecificationReview(db,c){
   return {...manager,mission};
  };
  const original=await fail(await session());
+ await db.query('reset role');
+ await db.query("update agent_missions set created_at=now()+interval '1 millisecond',updated_at=now()+interval '2 milliseconds' where id=$1",[original.mission]);
+ await db.query('update mission_assignments j set created_at=m.created_at,updated_at=m.updated_at from agent_missions m where m.id=j.mission_id and m.id=$1',[original.mission]);
+ await db.query('set role service_role');
  assert.equal((await one('select project_evidence from agent_missions where id=$1',[original.mission])).project_evidence.previousMissionId,child);
  await db.query('reset role');
  await db.query("update work_projects set budget_authorization_source='user_approved' where id=$1",[project]);
@@ -57,11 +61,16 @@ export async function assertManagedSpecificationReview(db,c){
  // Separate production cron commits have ordered timestamps. This harness is
  // one transaction; represent that chronology before recording immutable state.
  await db.query('reset role');
- await db.query("update agent_missions set created_at=clock_timestamp()-interval '10 seconds',updated_at=clock_timestamp()-interval '9 seconds' where id=$1",[original.mission]);
- await db.query("update project_events set created_at=clock_timestamp()-interval '8 seconds' where project_id=$1 and event='developer_budget_recovery_started'",[project]);
- await db.query("update agent_missions set created_at=clock_timestamp()-interval '7 seconds',updated_at=clock_timestamp()-interval '6 seconds' where id=$1",[detached.mission]);
- await db.query('update mission_assignments j set created_at=m.created_at,updated_at=m.updated_at from agent_missions m where m.id=j.mission_id and m.id=any($1::uuid[])',[[original.mission,detached.mission]]);
+
+ await db.query("update project_events set created_at=now()+interval '3 milliseconds' where project_id=$1 and event='developer_budget_recovery_started'",[project]);
+ await db.query("update agent_missions set created_at=now()+interval '4 milliseconds',updated_at=now()+interval '5 milliseconds' where id=$1",[detached.mission]);
+ await db.query('update mission_assignments j set created_at=m.created_at,updated_at=m.updated_at from agent_missions m where m.id=j.mission_id and m.id=$1',[detached.mission]);
  const before=await snapshot();
+ const byMission=id=>before.agent_missions.find(m=>m.id===id);
+ assert.ok(Date.parse(byMission(child).created_at)<Date.parse(byMission(original.mission).created_at),'Saved child precedes original coordinator');
+ assert.ok(Date.parse(before.mission_assignments.find(j=>j.id===compose.id).updated_at)<=Date.parse(byMission(original.mission).created_at),'Completed candidate precedes original coordinator');
+ const legacy=before.project_events.find(e=>e.project_id===project&&e.event==='developer_budget_recovery_started');
+ assert.ok(Date.parse(legacy.created_at)>=Date.parse(byMission(original.mission).updated_at)&&Date.parse(legacy.created_at)<Date.parse(byMission(detached.mission).created_at),'Legacy pointer loss falls between the two failed coordinators');
  await install('20261203185000_preserve_managed_specification_review.sql');
  await db.query('set role service_role');
  assert.deepEqual(await snapshot(),before,'Migration changes no history, completed work or authority');
@@ -123,6 +132,18 @@ export async function assertManagedSpecificationReview(db,c){
  const saved=await readMission(child),reviewJob=saved.jobs.find(j=>j.id===review.id);
  const request=load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewRequest({mission:saved.mission,job:reviewJob},saved.jobs);
  assert.equal(request.stageTokens,24000);
+ const contextApi=load('@/lib/projects/management-context');
+ const diagnosticNodes=(await db.query('select to_jsonb(n) n from project_organization_nodes n where project_id=$1',[project])).rows.map(r=>r.n);
+ const diagnosticBindings=(await db.query('select to_jsonb(b) b from project_organization_assignments b join project_organization_nodes n on n.id=b.node_id where n.project_id=$1',[project])).rows.map(r=>r.b);
+ const diagnosticJobs=(await db.query('select to_jsonb(j) j from mission_assignments j join agent_missions m on m.id=j.mission_id where m.project_id=$1',[project])).rows.map(r=>r.j);
+ const selected=contextApi.selectManagementEvidenceIds(diagnosticBindings,diagnosticJobs,[c.director.id,c.coder.id,c.reviewer.id]);
+ const diagnosticEvidence=diagnosticJobs.filter(j=>selected.includes(j.id));
+ const diagnosticMissionIds=contextApi.pendingWorkerMissionIds(c.director.id,'specification',diagnosticBindings,diagnosticEvidence,diagnosticNodes,diagnosticJobs);
+ const diagnosticMissions=(await db.query('select to_jsonb(m) m from agent_missions m where id=any($1::uuid[])',[diagnosticMissionIds])).rows.map(r=>r.m);
+ const diagnosticContracts=(await db.query('select to_jsonb(c) c from project_worker_contracts c where project_id=$1',[project])).rows.map(r=>r.c);
+ assert.equal(managerClaim.mission.project_evidence.previousMissionId,child);
+ assert.deepEqual(Array.from(diagnosticMissionIds),[child]);
+ assert.deepEqual(JSON.parse(JSON.stringify(load('@/lib/projects/organization').pendingWorkerCommissioningStage(c.director.id,child,'specification',diagnosticNodes,diagnosticEvidence,diagnosticJobs,diagnosticContracts,diagnosticBindings,diagnosticMissions))),[{assignmentId:review.id,workerId:c.reviewer.id,role:'review'}],'Native first review remains executable regardless of tied historical binding order');
  let counts=0;
  await load('@/lib/projects/organization').executeManagementClaim(managerClaim,async()=>{throw Error('Fixed specification reviewer must not purchase management inference');},async(actual,reference)=>{
   assert.deepEqual(JSON.parse(JSON.stringify(actual)),JSON.parse(JSON.stringify(request)));counts++;

@@ -528,9 +528,18 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const deterministicMarker=claim.job.payload.deterministicReviewCommissioning as {assignmentId?:unknown;checkpointMissionId?:unknown}|undefined;
  const pendingReviewMission=pendingMissions.find(m=>m.id===(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId);
  const retainedReviews=((pendingReviewMission?.project_evidence as ManagementRow|null)?.specificationRecovery as ManagementRow|null)?.priorReviews;
- const initialSpecification=project.phase==='specification'&&pendingReviewMission!=null&&initialSpecificationReviewFormat(pendingReviewMission,
-  evidence.find(j=>j.mission_id===pendingReviewMission.id&&j.status==='completed'&&j.role==='compose'))
-  &&!evidence.some(j=>j.mission_id===pendingReviewMission.id&&j.role==='revise');
+ // The bounded management history may select a server-completed plan instead
+ // of compose when their bindings share a timestamp. Resolve this review's
+ // actual completed dependency from its already-bound child, never history order.
+ const specificationReviewSaved=project.phase==='specification'&&pendingReviewMission!=null
+  &&pendingStage.length===1&&pendingStage[0].role==='review'
+  &&statuses.some(j=>j.id===pendingStage[0].assignmentId&&j.job_key==='review')
+  &&!(Array.isArray(retainedReviews)&&retainedReviews.length)
+  &&typeof pendingReviewMission.objective==='string'&&staticResearchReviewEvidence(pendingReviewMission.objective)
+  ?await readMission(String(pendingReviewMission.id)):null;
+ const initialSpecification=specificationReviewSaved!=null&&initialSpecificationReviewFormat(specificationReviewSaved.mission,
+  specificationReviewSaved.jobs.find(j=>j.job_key==='compose'&&j.status==='completed'))
+  &&!specificationReviewSaved.jobs.some(j=>j.role==='revise');
  const initialReviewStage=(project.phase==='research'||initialSpecification)&&pendingStage.length===1&&pendingStage[0].role==='review'
   &&statuses.some(j=>j.id===pendingStage[0].assignmentId&&j.job_key==='review')
   &&!(Array.isArray(retainedReviews)&&retainedReviews.length)
@@ -542,7 +551,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  let reviewAmendments=0;
  if(initialReviewStage){
   try{
-   const saved=await readMission(String((claim.mission.project_evidence as ManagementRow).previousMissionId));
+   const saved=specificationReviewSaved??await readMission(String((claim.mission.project_evidence as ManagementRow).previousMissionId));
    const review=saved.jobs.find(j=>j.id===initialReviewStage.assignmentId);
    const candidate=saved.jobs.find(j=>j.job_key==='compose'&&j.status==='completed');
    const worker=focused.find(n=>n.id===initialReviewStage.workerId)!;

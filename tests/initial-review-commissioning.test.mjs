@@ -62,18 +62,31 @@ test('initial research review uses authenticated sizing and preserved routing re
  assert.equal(f.calls.some(c=>['project_org_remaining_tokens','project_worker_unspent_commitments'].includes(c.name)),false,'Internal accounting remains behind the lease-authenticated native plan');
 });
 
-test('initial specification review uses fixed phase acceptance and the existing versioned stage ceiling without management context or inference',async()=>{
- for(const [version,ceiling] of [[1,24000],[2,18000]]){
-  const f=fixture({specification:true,available:600000,version}),before=JSON.stringify(f.rows);await f.run();
+test('initial specification review uses fixed phase acceptance and the existing V1 stage ceiling without management context or inference',async()=>{
+  const f=fixture({specification:true,available:600000}),before=JSON.stringify(f.rows);await f.run();
   assert.deepEqual(f.stats(),{modelCalls:0,countCalls:1});assert.equal(f.managementInputs(),0);
   const commands=f.calls.find(c=>c.name==='project_org_decide').args.p_commands;assert.equal(commands.length,1);
-  const smart=commands[0].smart;assert.equal(smart.tokens,ceiling);assert.equal(smart.estimate.tokens,1000+256+5000+4717);
+  const smart=commands[0].smart;assert.equal(smart.tokens,24000);assert.equal(smart.estimate.tokens,1000+256+5000+4717);
   assert.deepEqual(Array.from(smart.acceptance,x=>x.criterion),Array.from(f.load('@/lib/projects/completion').PROJECT_ACCEPTANCE_IDS));
   assert.equal(smart.instruction,f.review.instruction);assert.deepEqual(Array.from(smart.paths),[]);
   const request=f.load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewRequest({mission:f.mission,job:f.review},[f.compose,f.review]);
   assert.equal(smart.inventory[0].contextChars,Array.from(request.input).length);
   assert.equal(JSON.stringify(f.rows),before,'No completed candidate, call, authority or history is rewritten');
- }
+});
+
+test('V2 specification reviews retain their existing commissioning and byte-identical worker request',async()=>{
+ const f=fixture({specification:true,version:2}),claim={mission:f.mission,job:f.review};
+ const helper=f.load('@/lib/missions/initial-specification-review-request');
+ assert.equal(helper.initialSpecificationReviewFormat(f.mission,f.compose),false,'Native automatic allocation is V1-only');
+ const request=helper.initialSpecificationReviewRequest(claim,[f.compose,f.review]);
+ assert.equal(request.stageTokens,18000,'The direct request helper preserves the existing V2 stage ceiling');
+ let actual;
+ await assert.rejects(f.load('@/lib/missions/worker').executeClaim(claim,async(_,instruction,input,tools,format)=>{actual={instruction,input,tools,format};throw Error('Existing V2 review reached');}),/Existing V2 review reached/);
+ assert.equal(actual.instruction,request.instruction);assert.equal(actual.input,request.input);assert.equal(actual.tools,'none');assert.equal(actual.format,'comparison');
+ delete f.claim.job.payload.deterministicReviewCommissioning;
+ await assert.rejects(f.run(),/Management inference is forbidden/);
+ assert.deepEqual(f.stats(),{modelCalls:1,countCalls:0});
+ assert.equal(f.calls.some(c=>c.name==='project_org_review_token_plan'),false,'V2 never enters the V1-only native allocation');
 });
 
 test('specification review request is byte-identical to actual worker and preserves all source evidence and structured checks',async()=>{
@@ -84,6 +97,17 @@ test('specification review request is byte-identical to actual worker and preser
  assert.match(actual.input,/Preserve all original behavior and reviewed source requirements/);
  const payload=JSON.parse(actual.input.split('Evidence and candidate:\n')[1]);
  assert.deepEqual(payload.priorFindings,[]);assert.equal(payload.candidate.result.fullSpecificationHash,f.load('@/lib/projects/contract').digest(f.load('@/lib/projects/contract').validateProjectPlan(JSON.parse(f.compose.result.text))));
+});
+
+test('same-timestamp server plan cannot hide the completed specification dependency from deterministic commissioning',async()=>{
+ const f=fixture({specification:true}),writerBinding=f.rows.project_organization_assignments.find(b=>b.assignment_id===f.compose.id);
+ const plan={...f.compose,id:'ffffffff-ffff-4fff-8fff-ffffffffffff',job_key:'plan',role:'plan',result:{output:'Server-owned plan; no inference'}};
+ writerBinding.created_at='2026-01-01T00:00:00Z';
+ f.rows.mission_assignments.push(plan);f.rows.project_organization_assignments.push({assignment_id:plan.id,node_id:writerBinding.node_id,created_at:writerBinding.created_at});
+ const selected=f.load('@/lib/projects/management-context').selectManagementEvidenceIds(f.rows.project_organization_assignments,f.rows.mission_assignments,f.rows.project_organization_nodes.map(n=>n.id));
+ assert.equal(selected.includes(plan.id),true);assert.equal(selected.includes(f.compose.id),false,'Regression reproduces real timestamp tie and arbitrary UUID selection');
+ await f.run();assert.deepEqual(f.stats(),{modelCalls:0,countCalls:1});assert.equal(f.managementInputs(),0);
+ const command=f.calls.find(c=>c.name==='project_org_decide').args.p_commands[0];assert.equal(command.assignmentId,f.review.id);assert.equal(command.smart.tokens,24000);
 });
 
 test('changed specification candidate, receipt, phase, prior findings or insufficient stage capacity fail before management inference and grant',async()=>{
