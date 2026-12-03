@@ -562,6 +562,60 @@ for (const claim of ['selected-is-cheaper', 'alternative-is-more-expensive', 'kn
   });
 }
 
+const observedUnknownTariffModel: Choice = { provider: 'openai', model: 'gpt-6.2-astra' };
+const observedNoPriceClaim = 'gpt-6.2-astra tariffs are unknown, so no cheaper or costlier claim is made';
+
+function registryWithObservedUnknownTariff() {
+  const snapshot = registry();
+  snapshot.get('openai')!.push({ ...snapshot.get('openai')![3], model_id: observedUnknownTariffModel.model });
+  return snapshot;
+}
+
+test('the actual live judge denial of an unpriced comparison remains a qualified single-round selection', async () => {
+  const message = 'Find the minimum completion time and give a feasible schedule with a lower-bound proof.';
+  const selected = choice('anthropic');
+  const { result, calls } = await route({ message, snapshot: registryWithObservedUnknownTariff(), output: () => {
+    const output = judgment(message, selected);
+    // Exact clause from the rejected December 3 live Anthropic judgment.
+    output.quality_qualification.cost_after_qualification = observedNoPriceClaim;
+    return { ...output, alternatives: [{ ...observedUnknownTariffModel,
+      why_not_selected: 'Its own price row is unknown, so cost-based comparison cannot be established.',
+      quality_qualified: true,
+      qualification_reason: 'Its supplied capabilities support the same material requirements; comparative outcomes are unknown.',
+    }] };
+  } });
+  assertFourCalls(calls);
+  assert.equal(result.explainer?.selected_source, 'llm-primary');
+  assert.deepEqual({ provider: result.provider.name, model: result.modelId }, selected);
+  assert.ok(result.qualifiedAlternatives?.some(alternative =>
+    alternative.provider.name === observedUnknownTariffModel.provider && alternative.modelId === observedUnknownTariffModel.model),
+  'the explicitly qualified original alternative remains available without another judging round');
+});
+
+for (const claim of [
+  'gpt-6.2-astra is cheaper than the selected model.',
+  'gpt-6.2-astra is costlier than the selected model.',
+  `${observedNoPriceClaim}, and gpt-6.2-astra is cheaper.`,
+  `${observedNoPriceClaim}; gpt-6.2-astra is costlier.`,
+  'gpt-6.2-astra is cheaper, and no cheaper or costlier claim is made.',
+]) {
+  test(`a price-comparison denial cannot hide an actual unpriced claim: ${claim}`, async () => {
+    const message = 'Select a qualified model without inventing price comparisons.';
+    const valid = choice('grok');
+    const { result, calls } = await route({ message, snapshot: registryWithObservedUnknownTariff(), output: call => {
+      if (call.provider === 'grok') return judgment(message, valid);
+      const output = judgment(message, choice('anthropic'));
+      output.quality_qualification.cost_after_qualification = claim;
+      output.alternatives = [{ ...observedUnknownTariffModel,
+        why_not_selected: 'Comparative outcomes and cost are unknown.' }];
+      return output;
+    } });
+    assertFourCalls(calls);
+    assert.equal(result.explainer?.selected_source, 'llm-primary');
+    assert.deepEqual({ provider: result.provider.name, model: result.modelId }, valid);
+  });
+}
+
 test('negative feedback cannot become claimed user praise in the consolidated decision', async () => {
   const message = 'Answer the current request accurately.';
   const unsupported = choice('anthropic');

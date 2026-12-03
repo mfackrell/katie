@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {Project} from './store';
 import type {Mission,Assignment} from '@/lib/missions/types';
+import {rpc} from '@/lib/missions/store';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {DEFAULT_MISSION_INPUT_LIMIT,missionInputLimit} from '@/lib/missions/request-budget';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
@@ -309,12 +310,30 @@ async function preflightSpecificationFollowup(p:Project,managementEvidence:unkno
     const previous=(managementEvidence as ManagementRow|null)?.previousMissionId;
     if(p.phase!=='specification'||typeof previous!=='string')return false;
     const db=getSupabaseAdminClient();
-    const {data:mission,error}=await db.from('agent_missions').select('*')
+    const {data:savedMission,error}=await db.from('agent_missions').select('*')
         .eq('id',previous).eq('project_id',p.id).maybeSingle<Mission>();
-    if(error||!mission)throw Error('Specification follow-up checkpoint unavailable');
+    if(error||!savedMission)throw Error('Specification follow-up checkpoint unavailable');
+    let mission=savedMission;
     const jobs=await completeManagementRows<Assignment>(()=>db.from('mission_assignments').select('*').eq('mission_id',mission.id),'id');
-    const stage=specificationFollowupStage(mission,jobs);
+    // Only this established correction chain can project an internal clock.
+    // Other workflows keep their existing management preparation path.
+    const stage=specificationFollowupStage(mission.status==='blocked'?{...mission,status:'running'}:mission,jobs);
     if(!stage)return false;
+    // The native read-only guard proves the exact idle interval since this
+    // zero-call coordination failure. Project only that unused internal clock;
+    // the authenticated writer rechecks the same frozen checkpoint under locks.
+    // No source grant, owner deadline, attempt or provider receipt is changed.
+    if(Date.parse(String(mission.deadline))-Date.now()<180000||mission.status==='blocked'){
+        const clock=await rpc<{checkpointMissionId:string;blockEventId:string;previousDeadline:string;deadline:string;unusedMilliseconds:number}|null>(
+            'project_management_context_checkpoint_clock',{p_project:p.id,p_manager:p.active_mission_id,p_checkpoint:mission.id});
+        if(!clock||clock.checkpointMissionId!==mission.id||typeof clock.blockEventId!=='string'||!clock.blockEventId
+            ||Date.parse(clock.previousDeadline)!==Date.parse(String(mission.deadline))
+            ||!Number.isFinite(clock.unusedMilliseconds)||clock.unusedMilliseconds<180000
+            ||!Number.isFinite(Date.parse(clock.deadline))||Date.parse(clock.deadline)-Date.now()<180000
+            ||Date.parse(clock.deadline)>Date.parse(String(p.deadline)))
+            throw Error('Specification follow-up execution window is insufficient');
+        mission={...mission,status:'running',deadline:clock.deadline};
+    }
     const {target}=stage;
     const marker=(managementPayload as ManagementRow|null)?.deterministicReviewCommissioning as ManagementRow|undefined;
     if(marker&&(marker.assignmentId!==target.id||marker.checkpointMissionId!==mission.id))

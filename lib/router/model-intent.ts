@@ -2453,7 +2453,10 @@ function unsupportedUnknownPriceComparison(value: string): boolean {
   // Absence/uncertainty is legitimate; a positive cheaper/more-expensive claim
   // still needs an actual tariff. Do not infer a tariff from family reputation.
   const clauses = value.split(/[;\n]|\.(?=\s|$)|\b(?:but|however|yet)\b/i);
-  return clauses.some(clause => {
+  return clauses.some(rawClause => {
+    // An explicit denial is not a price comparison. Remove only that denial,
+    // so an actual cheaper/costlier claim elsewhere in the clause still fails.
+    const clause = rawClause.replace(/\bno\s+(?:cheaper|costlier)(?:\s+(?:or|and)\s+(?:cheaper|costlier))*\s+claims?\s+(?:is|are)\s+made\b/gi, "");
     if (/\b(?:not|cannot|can't|unable to|no basis to|not known to|not established as)\b.{0,45}\b(?:cheaper|costlier|expensive|cheapest|cost|price)/i.test(clause)) return false;
     return /\b(?:cheaper|costlier|cheapest|priciest|more expensive|less expensive|lowest[- ]cost|higher[- ]priced|lower[- ]priced)\b/i.test(clause) ||
       /\b(?:higher|lower|greater|less|lowest|premium|greater)\b.{0,24}\b(?:cost|price|pricing|per[- ]token|tariff)/i.test(clause) ||
