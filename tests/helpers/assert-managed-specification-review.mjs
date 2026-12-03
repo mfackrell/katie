@@ -199,5 +199,6 @@ export async function assertManagedSpecificationReview(db,c){
  }
  assert.deepEqual(final.project_organization_authority,before.project_organization_authority);
  assert.equal((await one('select count(*)::int n from mission_calls where job_id=$1',[compose.id])).n,2,'Completed compose is never rerun');
+ await (await import('./assert-specification-correction-commissioning.mjs')).assertSpecificationCorrectionCommissioning(db,{...c,reviewClaim,reviewRouting,readMission,adapter,rpc,candidate});
  console.log('MANAGED_SPECIFICATION_REVIEW_PASS: legacy pointer loss reproduced and fenced; same child and completed candidate preserved; both failed managers retained; ordinary authenticated resume; dynamic evidence and retained findings compatibility; deterministic real review request and native24k grant; zero management inference; reviewer claimed');
 }

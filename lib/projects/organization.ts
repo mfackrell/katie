@@ -3,6 +3,7 @@ import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {rpc,readMission} from '@/lib/missions/store';
 import {initialResearchReviewRequest,initialReviewCapacity,initialReviewCountRequest,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
+import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
 import {countInitialReviewInput,countBoundedMissionInput} from './initial-review-commissioning';
 import {retainedSpecificationRepairRequest,retainedSpecificationCountRequest,retainedSpecificationSmart} from '@/lib/missions/specification-repair-request';
 import {PROJECT_ACCEPTANCE_IDS} from './completion';
@@ -532,15 +533,17 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  // of compose when their bindings share a timestamp. Resolve this review's
  // actual completed dependency from its already-bound child, never history order.
  const specificationReviewSaved=project.phase==='specification'&&pendingReviewMission!=null
-  &&pendingStage.length===1&&pendingStage[0].role==='review'
-  &&statuses.some(j=>j.id===pendingStage[0].assignmentId&&j.job_key==='review')
+  &&pendingStage.length===1&&['review','revise'].includes(pendingStage[0].role)
+  &&statuses.some(j=>j.id===pendingStage[0].assignmentId&&['review','revision','review_again'].includes(String(j.job_key)))
   &&!(Array.isArray(retainedReviews)&&retainedReviews.length)
   &&typeof pendingReviewMission.objective==='string'&&staticResearchReviewEvidence(pendingReviewMission.objective)
   ?await readMission(String(pendingReviewMission.id)):null;
- const initialSpecification=specificationReviewSaved!=null&&initialSpecificationReviewFormat(specificationReviewSaved.mission,
+ const followup=specificationReviewSaved?specificationFollowupStage(specificationReviewSaved.mission,specificationReviewSaved.jobs):null;
+ const firstSpecification=specificationReviewSaved!=null&&initialSpecificationReviewFormat(specificationReviewSaved.mission,
   specificationReviewSaved.jobs.find(j=>j.job_key==='compose'&&j.status==='completed'))
   &&!specificationReviewSaved.jobs.some(j=>j.role==='revise'||j.role==='review'&&j.status==='completed');
- const initialReviewStage=(project.phase==='research'||initialSpecification)&&pendingStage.length===1&&pendingStage[0].role==='review'
+ const initialSpecification=firstSpecification||followup!=null;
+ const initialReviewStage=followup&&pendingStage[0]?.assignmentId===followup.target.id?pendingStage[0]:(project.phase==='research'||firstSpecification)&&pendingStage.length===1&&pendingStage[0].role==='review'
   &&statuses.some(j=>j.id===pendingStage[0].assignmentId&&j.job_key==='review')
   &&!(Array.isArray(retainedReviews)&&retainedReviews.length)
   &&typeof pendingReviewMission?.objective==='string'&&staticResearchReviewEvidence(pendingReviewMission.objective)?pendingStage[0]:null;
@@ -553,15 +556,15 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   try{
    const saved=specificationReviewSaved??await readMission(String((claim.mission.project_evidence as ManagementRow).previousMissionId));
    const review=saved.jobs.find(j=>j.id===initialReviewStage.assignmentId);
-   const candidate=saved.jobs.find(j=>j.job_key==='compose'&&j.status==='completed');
+   const candidate=followup?.candidate??saved.jobs.find(j=>j.job_key==='compose'&&j.status==='completed');
    const worker=focused.find(n=>n.id===initialReviewStage.workerId)!;
    const principal=focused.find(n=>n.id===principalId)!;
-   if(!review||review.job_key!=='review'||review.attempts!==0||saved.mission.project_id!==claim.mission.project_id
-    ||saved.mission.status!=='running'||!candidate?.result||candidate.agent_id===review.agent_id
+   if(!review||review.job_key!==(followup?.target.job_key??'review')||review.attempts!==0||saved.mission.project_id!==claim.mission.project_id
+    ||saved.mission.status!=='running'||!candidate?.result||(review.role==='review'?candidate.agent_id===review.agent_id:candidate.agent_id!==review.agent_id)
     ||initialSpecification&&(review.status!=='queued'||review.lease!=null||review.lease_until!=null||review.result!=null
-      ||!Array.isArray(worker.tools)||worker.tools.includes('development')))
+      ||!Array.isArray(worker.tools)||review.role==='review'&&worker.tools.includes('development')))
     throw Error('Initial independent review binding changed');
-   const specificationRequest=initialSpecification?initialSpecificationReviewRequest({mission:saved.mission,job:review},saved.jobs):null;
+   const specificationRequest=followup?.request??(firstSpecification?initialSpecificationReviewRequest({mission:saved.mission,job:review},saved.jobs):null);
    const request=specificationRequest??initialResearchReviewRequest({mission:saved.mission,job:review},saved.jobs);
    const {data:rawCalls,error:callError}=await db.from('mission_calls')
     .select('id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt').eq('job_id',candidate.id);
@@ -585,9 +588,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    const routing=calls.filter(c=>authenticated(c,'routing')&&c.lease===execution.lease&&String(c.created_at)<=String(execution.created_at));
    if(!routing.length)throw Error('Retained lifecycle routing reservation unavailable');
    const routingTokens=routing.reduce((sum,c)=>sum+Math.max(Number(c.reserved_tokens),Number(c.actual_tokens)),0);
-   const counted=await countReview(request,reference);
+   const countBody=review.role==='revise'?retainedSpecificationCountRequest(request,reference.model):initialReviewCountRequest(request,reference.model);
+   const counted=review.role==='revise'?await countSpecification(countBody,reference):await countReview(request,reference);
    if(initialSpecification&&(counted.provider!==reference.provider||counted.model!==reference.model
-    ||counted.requestHash!==createHash('sha256').update(JSON.stringify(initialReviewCountRequest(request,reference.model))).digest('hex')))
+    ||counted.requestHash!==createHash('sha256').update(JSON.stringify(countBody)).digest('hex')))
     throw Error('Initial specification review input count does not match execution');
    let available:number|null=null;
    let capacity=initialReviewCapacity(request,available,counted,routingTokens);
@@ -612,11 +616,11 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    const deadline=new Date(Math.min(...[saved.mission.deadline,worker.deadline,principal.deadline,(projectRecord.data as ManagementRow).deadline].map(v=>Date.parse(String(v))))).toISOString();
    const seconds=180;
    if(Date.parse(deadline)-Date.now()<seconds*1000)throw Error('Initial review execution window is insufficient');
-   const smart={objective:initialSpecification?'Independently verify the completed specification candidate against its saved original requirements, reviewed research and fixed phase acceptance checks.':'Independently verify the completed research candidate against its saved source requirements and evidence.',
+   const smart={objective:review.role==='revise'?'Resolve the saved independent specification findings against the complete retained candidate and original requirements; preserve all unaffected content for fresh independent review.':initialSpecification?'Independently verify the completed specification candidate against its saved original requirements, reviewed research and fixed phase acceptance checks.':'Independently verify the completed research candidate against its saved source requirements and evidence.',
     parentObjective:principal.objective,instruction:review.instruction,capability:'analysis',
-    deliverable:'The existing structured independent review verdict, with every fixed phase acceptance check and evidence-based findings.',
-    acceptance:PROJECT_ACCEPTANCE_IDS.map(id=>({criterion:id,evidence:'The saved independent review includes this check exactly once with supporting evidence.'})),
-    inventory:[initialSpecification?{item:'Complete actual independent specification review input, including every fixed acceptance check, original objective, full current candidate, reviewed research and source evidence',contextChars:Array.from(request.input).length}:{item:'Complete counted initial review request, including instructions, schema, requirements, candidate and source evidence',contextChars:JSON.stringify(initialReviewCountRequest(request,counted.model)).length}],
+    deliverable:review.role==='revise'?'The complete validated specification JSON resolving the saved independent findings, preserving original scope and required acceptance.':'The existing structured independent review verdict, with every fixed phase acceptance check and evidence-based findings.',
+    acceptance:PROJECT_ACCEPTANCE_IDS.map(id=>({criterion:id,evidence:review.role==='revise'?'The corrected complete candidate addresses this original check and remains subject to the saved independent reviewer.':'The saved independent review includes this check exactly once with supporting evidence.'})),
+    inventory:[initialSpecification?{item:review.role==='revise'?'Complete actual specification correction input, including original objective, full saved candidate, every independent finding and acceptance check, reviewed research and source evidence':'Complete actual independent specification review input, including every fixed acceptance check, original objective, full current candidate, reviewed research and source evidence',contextChars:Array.from(request.input).length}:{item:'Complete counted initial review request, including instructions, schema, requirements, candidate and source evidence',contextChars:JSON.stringify(initialReviewCountRequest(request,counted.model)).length}],
     estimate:{basis:'declared_inventory',tokens:capacity.minimumTokens,seconds,
      rationale:JSON.stringify({requestHash:counted.requestHash,provider:counted.provider,model:counted.model,inputTokens:counted.inputTokens,outputTokens:request.outputTokens,routingTokens,countedAt:counted.checkedAt}),
      uncertainty:'Authenticated provider count is a sizing reference; retained routing reservations estimate routing. Native current model, token, monetary and lease admission remains authoritative.'},

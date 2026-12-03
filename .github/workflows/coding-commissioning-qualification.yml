@@ -9,6 +9,8 @@ on:
       - 'lib/missions/worker.ts'
       - 'lib/missions/specification-repair-request.ts'
       - 'lib/missions/initial-specification-review-request.ts'
+      - 'lib/missions/specification-followup-request.ts'
+      - 'lib/projects/specification-recovery.ts'
       - 'lib/projects/initial-review-commissioning.ts'
       - 'lib/projects/game-specification-format.ts'
       - 'supabase/migrations/20261201003000_worker_request_admission.sql'
@@ -22,6 +24,7 @@ on:
       - 'supabase/migrations/20261203120000_retained_rejected_specification_checkpoint.sql'
       - 'supabase/migrations/20261203182000_deterministic_specification_commissioning.sql'
       - 'supabase/migrations/20261203185000_preserve_managed_specification_review.sql'
+      - 'supabase/migrations/20261203194000_deterministic_specification_correction.sql'
       - 'tests/project-worker-admission.test.mjs'
       - 'tests/helpers/assert-worker-resource-admission.mjs'
       - 'tests/worker-resource-admission-postgres.test.mjs'
@@ -39,11 +42,14 @@ on:
       - 'tests/helpers/assert-retained-rejected-specification.mjs'
       - 'tests/helpers/assert-deterministic-specification-commissioning.mjs'
       - 'tests/helpers/assert-managed-specification-review.mjs'
+      - 'tests/helpers/assert-specification-correction-commissioning.mjs'
       - 'tests/retained-rejected-specification-postgres.test.mjs'
       - 'tests/management-context-rejected-specification.test.mjs'
       - 'tests/retained-specification-commissioning.test.mjs'
       - 'tests/initial-review-commissioning.test.mjs'
       - 'tests/initial-specification-review-resume.test.mjs'
+      - 'tests/specification-followup-commissioning.test.mjs'
+      - 'tests/specification-representation.test.mjs'
       - '.github/workflows/coding-commissioning-qualification.yml'
 permissions:
   contents: read
@@ -69,8 +75,8 @@ jobs:
       - run: npm run typecheck
       - name: Current commissioning guidance and unchanged context, SMART and hierarchy
         run: node --test tests/management-direct-worker-authority.test.mjs tests/project-organization-runtime.test.mjs tests/management-commissioning-diagnostics.test.mjs tests/management-context.test.mjs tests/management-context-growth.test.mjs tests/management-context-exact-references.test.mjs tests/management-pending-mission-context.test.mjs tests/management-context-rejected-specification.test.mjs
-      - name: Deterministic initial reviews and preserved resume authority
-        run: node --test tests/initial-review-commissioning.test.mjs tests/initial-specification-review-resume.test.mjs
+      - name: Deterministic reviews, corrections and preserved resume authority
+        run: node --test tests/initial-review-commissioning.test.mjs tests/initial-specification-review-resume.test.mjs tests/specification-followup-commissioning.test.mjs tests/specification-representation.test.mjs
       - name: Install isolated PostgreSQL 16
         run: |
           if ! test -x /usr/lib/postgresql/16/bin/initdb; then

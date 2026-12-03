@@ -14,5 +14,6 @@ test('retained invalid specification creates one bounded correction without chan
  assert.match(result.output,/RETAINED_REJECTED_SPECIFICATION_PASS/);
  assert.match(result.output,/DETERMINISTIC_SPECIFICATION_COMMISSIONING_PASS/);
  assert.match(result.output,/MANAGED_SPECIFICATION_REVIEW_PASS/);
- console.log(result.output.split('\n').filter(line=>/RETAINED_REJECTED_SPECIFICATION_PASS|DETERMINISTIC_SPECIFICATION_COMMISSIONING_PASS|MANAGED_SPECIFICATION_REVIEW_PASS/.test(line)).join('\n'));
+ assert.match(result.output,/SPECIFICATION_CORRECTION_COMMISSIONING_PASS/);
+ console.log(result.output.split('\n').filter(line=>/RETAINED_REJECTED_SPECIFICATION_PASS|DETERMINISTIC_SPECIFICATION_COMMISSIONING_PASS|MANAGED_SPECIFICATION_REVIEW_PASS|SPECIFICATION_CORRECTION_COMMISSIONING_PASS/.test(line)).join('\n'));
 });

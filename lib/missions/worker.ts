@@ -31,6 +31,7 @@ import { researchRecoveryEvidence } from './research-evidence';
 import {retainedSpecificationRepairRequest,SPECIFICATION_PHASE_RULE,FINAL_DELIVERABLE_INSTRUCTION} from './specification-repair-request';
 import {initialResearchReviewRequest,staticResearchReviewEvidence,WORKER_BASE,RESEARCH_PHASE_RULE,REVIEW_TIMING} from './initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat,GAME_REVIEW_REPRESENTATION} from './initial-specification-review-request';
+import {specificationFollowupStage} from './specification-followup-request';
 import {recoverSavedResearchCompose} from './saved-compose-recovery';
 import { measureDeliverable } from './review-length';
 import { getObjectiveFirstInstruction } from '@/lib/chat/deliverable-standard';
@@ -349,7 +350,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
    ?initialResearchReviewRequest(claim,saved.jobs):null;
   const initialSpecification=projectReview&&initialSpecificationReviewFormat(mission,target)&&staticResearchReviewEvidence(mission.objective)&&job.job_key==='review'&&!sourceGroups.length&&!priorReviews.length&&!saved.jobs.some(j=>j.role==='revise')
    ?initialSpecificationReviewRequest(claim,saved.jobs):null;
-  const initialRequest=initialResearch??initialSpecification;
+  const followupRequest=specificationFollowupStage(mission,saved.jobs,job.id)?.request;
+  const initialRequest=followupRequest??initialResearch??initialSpecification;
   const checked=await model(claim,initialRequest?.instruction??reviewFrame,initialRequest?.input??reviewInput,'none',assessmentVisual?'comparison_visual':'comparison',assessmentVisual);
   const decision=parseJSON(checked.text);
   const evaluated=validateAnswerReview(decision,assessment,projectReview?PROJECT_ACCEPTANCE_IDS:undefined);
@@ -376,7 +378,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
  }
  const capability=job.payload.capability;
  const tools=job.role==='work'&&capability==='research'?'research':job.role==='work'&&capability==='analysis'?'calculate':'none';
- const retainedRepairRequest=retainedSpecificationRepairRequest(claim,saved.jobs);
+ const retainedRepairRequest=specificationFollowupStage(mission,saved.jobs,job.id)?.request??retainedSpecificationRepairRequest(claim,saved.jobs);
  const result=await model(claim,retainedRepairRequest?.instruction??(persona+(specificationV2?specificationPatchBase?'\nTARGETED SPECIFICATION REPAIR: Return only JSON {edits:[{before,after}],composerNotes:""}. The server applies these exact edits to the supplied base. Do not return a complete specification.':COMPACT_GAME_INSTRUCTION:'')+(patchContinuation?'\nSTREAM RECOVERY: The supplied candidate already incorporates every fully returned edit from the prior actual response. Only a small measured word excess remains. Return at most TWO tiny edits touching no more than '+remainingPatchCharacters()+' original candidate characters. Do not rewrite paragraphs or repeat completed work. Keep composerNotes empty.':'')+'\n'+(specificationPatchBase?'Return only the bounded exact edits to the supplied specification candidate; no full regeneration.':targetedPatch?'Return only exact before/after edits for the compose candidate in the supplied evidence, resolving the latest independent factual findings. Use measuredLength and any deliverableLengthFeedback to keep the whole result below its word limit with headroom. Preserve prior factual corrections when retrying rejected edits against the original base. Preserve all other content verbatim; the server will apply your edits and send the complete artifact for independent review.':finalWork?FINAL_DELIVERABLE_INSTRUCTION:'Return only the assigned evidence or analysis, with explicit sources, calculations, and findings, in at most 600 words unless this assignment explicitly requires more.')),retainedRepairRequest?.input??context(),tools);
  if(targetedPatch){
   const base=patchBase();
