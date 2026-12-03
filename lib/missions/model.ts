@@ -35,7 +35,8 @@ function originalMission79DispatchRemainingMs(claim:Claim,executionDeadline:numb
  // Leave time for the provider handoff, never start it at or past a boundary.
  return Math.min(executionDeadline,leaseUntil,ownerCutoff)-now-5000;
 }
-export type ModelResult={visualReviewReceipt?:AssessmentVisualReceipt;text:string;sources:Array<{url:string;title:string}>;calculations:unknown[];model:string;provider?:string;routingReason?:string;attemptedModels?:string[];composerNotes?:string;requestedExecutionEffort?:string;specificationNormalization?:{candidateHash:string;expandedHash:string;operation:string;independentReviewRequired:boolean};revisionPatch?:{baseHash:string;resultHash:string;edits:Array<{before:string;after:string}>}};
+export type ManagementModelResponse={text:string;hash:string;callId:string;requestHash:string;responseId:string;requestId:string;provider:string;model:string;status:string;output:unknown[];usage:unknown};
+export type ModelResult={managementResponse?:ManagementModelResponse;visualReviewReceipt?:AssessmentVisualReceipt;text:string;sources:Array<{url:string;title:string}>;calculations:unknown[];model:string;provider?:string;routingReason?:string;attemptedModels?:string[];composerNotes?:string;requestedExecutionEffort?:string;specificationNormalization?:{candidateHash:string;expandedHash:string;operation:string;independentReviewRequired:boolean};revisionPatch?:{baseHash:string;resultHash:string;edits:Array<{before:string;after:string}>}};
 type FullBinding={trial_id:string;account_id:string;benchmark_contract_hash:string;baseline_sha:string;model:string};
 async function fullProjectBinding(claim:Claim):Promise<FullBinding|null>{
  if(!claim.mission.project_id)return null;
@@ -248,6 +249,8 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
 }
 async function executeMissionModel(claim:Claim,instruction:string,input:string,tools:'none'|'research'|'calculate',choice:OrchestrationChoice,executionDeadline:number,expandedOutputTokens?:number,injectSyntheticFailure=false,reviewFormat?:ReviewFormat,fullBenchmark=false,ordinary=false,fenced=false,providerControlled=false,visual?:ReturnType<typeof assessmentVisualContent>&{authorizationId:string}):Promise<ModelResult>{
  const selectedModel=choice.modelId;
+ const managementEnvelope=!providerControlled&&!fullBenchmark&&!fenced&&Boolean(claim.mission.project_id)&&claim.mission.project_kind==='management'&&claim.job.role==='work'&&tools==='none';
+ if(managementEnvelope)instruction=instruction.replace('Return ONLY a JSON array of management commands.','Return ONLY a JSON object with exactly one field "commands", whose value is the JSON array of management commands.')+'\nMANAGEMENT OUTPUT TRANSPORT: Return only {"commands":[...]} JSON. Preserve the existing command fields and authority requirements; the transport envelope grants no authority.';
  const gameSpecification=claim.mission.project_kind==='specification'&&(claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game';
  const specificationV2=(claim.mission.project_evidence as {specificationBudget?:{version?:number}}|null)?.specificationBudget?.version===2;
  const specificationPatch=typeof claim.job.payload?.specificationPatchBaseHash==='string';
@@ -268,7 +271,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   const calculatorAvailable=tools==='calculate'&&turn<3&&calculations.length<8;
   const calculatorPhase=tools!=='calculate'?'':'\nUse the calculator whenever the assignment needs arithmetic; for qualitative analysis without arithmetic, return the complete analysis directly without a tool call. Return the COMPLETE assigned analysis as explanatory prose and tables when ready. Do not emit tool arguments as your final answer. '+(calculatorAvailable?`Request useful independent calculations together. At most ${8-calculations.length} additional calculator calls are available across ${3-turn} remaining tool turns; finish as soon as you have the needed results.`:'The calculator phase is finished. No tools remain; finish using the returned results and state any remaining limitation.');
   const request={...((fullBenchmark||fenced)?{service_tier:'default'}:{}),model:selectedModel,instructions:instruction+(gameSpecification&&!specificationPatch&&['compose','revise'].includes(claim.job.role)?GAME_SPECIFICATION_EXECUTION_RULES:'')+calculatorPhase+(tools==='research'?'\nUse live web search for this assignment and cite consulted primary pages with native inline URL citations. Use at most four native web calls. If the first query returns no results, broaden the query before concluding that research is unavailable. Return source-supported findings and explicitly identify gaps; do not substitute remembered URLs or claim uncited research.':'')+(gameSpecification&&specificationV2&&!specificationPatch&&['compose','revise'].includes(claim.job.role)?'\n'+COMPACT_GAME_INSTRUCTION:''),input:context,max_output_tokens:outputTokens,store:false,executionEffort:targetedPatch?'low' as const:deliverableEnvelope?'medium' as const:undefined,
-   ...(reviewFormat?{text:{format:missionReviewFormat(reviewFormat)}}:targetedPatch||specificationPatch?{text:{format:zodTextFormat(missionRevisionPatchSchema,'mission_revision_patch')}}:claim.job.role==='plan'?{text:{format:zodTextFormat(planSchema,'mission_plan')}}:claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?{text:{format:gameSpecification?{type:'json_object'}:zodTextFormat(projectPlanSchema.omit({game:true}),'project_specification')}}:deliverableEnvelope?{text:{format:zodTextFormat(missionDeliverableSchema,'mission_deliverable')}}:{}),
+   ...(managementEnvelope?{text:{format:{type:'json_object'}}}:reviewFormat?{text:{format:missionReviewFormat(reviewFormat)}}:targetedPatch||specificationPatch?{text:{format:zodTextFormat(missionRevisionPatchSchema,'mission_revision_patch')}}:claim.job.role==='plan'?{text:{format:zodTextFormat(planSchema,'mission_plan')}}:claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?{text:{format:gameSpecification?{type:'json_object'}:zodTextFormat(projectPlanSchema.omit({game:true}),'project_specification')}}:deliverableEnvelope?{text:{format:zodTextFormat(missionDeliverableSchema,'mission_deliverable')}}:{}),
    ...(tools==='research'?{tools:[{type:'web_search',search_context_size:'low'}],include:['web_search_call.action.sources'],tool_choice:'required',max_tool_calls:4}:calculatorAvailable?{tools:[calculator],tool_choice:'auto'}:{}),
   };
   const countInput:Record<string,unknown>={...request};
@@ -327,6 +330,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
    if(!admitted)await explainAdmissionDenial(claim,reserve);
   }
   const started=Date.now();
+  let managementSettled=false;
   try{
    if(injectSyntheticFailure){console.warn('[Missions] Synthetic acceptance injection: provider quota failure before inference',{missionId:claim.mission.id,jobId:claim.job.id,provider:choice.provider.name,model:selectedModel});throw Object.assign(new Error('Synthetic quota failure for isolated acceptance mission'),{status:429,code:'insufficient_quota'});}
    const send=()=>{
@@ -360,6 +364,19 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
     id:response.id,usage:response.usage,provider:choice.provider.name,model:selectedModel,operation:'execution',
     nativeUsage:response.nativeUsage,requestId:response.requestId??response._request_id??undefined,serviceTier:response.service_tier,responseStatus:response.status,
    }:undefined,executionDeadline);
+   if(managementEnvelope)managementSettled=true;
+   let managementResponse:ManagementModelResponse|undefined;
+   // Incomplete responses retain their existing partial-evidence/capacity
+   // handling. A completed decision is captured before any command parsing.
+   if(managementEnvelope&&response.status==='completed'){
+    const rawText=response.output_text??'';
+    managementResponse={text:rawText,hash:createHash('sha256').update(rawText,'utf8').digest('hex'),callId,requestHash,
+     responseId:response.id??'',requestId:response.requestId??response._request_id??'',provider:choice.provider.name,model:selectedModel,
+     status:response.status??'unknown',output:response.output??[],usage:response.usage??null};
+    const checkpoint=()=>rpc<boolean>('checkpoint_mission_management_response',{p_id:claim.job.id,p_lease:claim.job.lease,p_call:callId,p_request_hash:requestHash,p_response:managementResponse});
+    const stored=managementResponse.responseId.length>0&&managementResponse.requestId.length>0&&await checkpoint().catch(()=>checkpoint()).catch(()=>false);
+    if(!stored)throw new MissionModelFailure('Paid management response could not be checkpointed; no retry authorized',{checkpointFailed:true,managementResponse});
+   }
    if(draftCheckpointFailed)throw new MissionModelFailure('Provider specification response could not be checkpointed; no retry authorized',{checkpointFailed:true,partialText:response.output_text??''});
    if(response.status!=='completed')throw new MissionModelFailure('Model output incomplete: '+response.status,{responseStatus:response.status,incompleteReason:response.incomplete_details?.reason??null,outputTokenLimit:outputTokens,partialText:response.output_text??'',outputKinds:((response.output??[]) as Array<Record<string,unknown>>).flatMap(item=>Array.isArray(item.nativeAnthropic)?item.nativeAnthropic.map((block:Record<string,unknown>)=>String(block.type??'unknown')):[String(item.type??'unknown')]),provider:choice.provider.name,model:selectedModel,providerErrorCode:response.error?.code??null,providerErrorMessage:response.error?.message?.slice(0,600)??null});
    text=response.output_text?.trim()??'';
@@ -377,7 +394,10 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
     });
     context=[...context,...output,...answers];continue;
    }
-   if(!text)throw Error('Empty model result');
+   if(!text){
+    if(managementResponse)throw new MissionModelFailure('Empty management model result; paid response remains checkpointed',{managementResponse});
+    throw Error('Empty model result');
+   }
    if(tools==='calculate'){
     if(text.length<500&&/"operation"\s*:/.test(text)&&/"values"\s*:/.test(text))throw Error('Calculation returned tool arguments instead of the assigned analysis');
     let value:unknown;try{value=JSON.parse(text);}catch{/* Prose is the expected final analysis. */}
@@ -397,10 +417,10 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
     try{const parsed=missionDeliverableSchema.parse(parseJSON(text));return{text:parsed.deliverable,composerNotes:parsed.composerNotes,sources,calculations,model:selectedModel};}
     catch{throw new MissionModelFailure('Invalid deliverable output contract; generated response remains saved.',{rejectedDeliverableResponse:text,deliverableContractFeedback:'Return only JSON with deliverable and composerNotes string fields. All user-facing content belongs in deliverable; internal change notes belong only in composerNotes.'});}
    }
-   return{text,sources,calculations,model:selectedModel,...(visual?{visualReviewReceipt:{authorizationId:visual.authorizationId,projectId:claim.mission.project_id!,assignmentId:claim.job.id,requestHash,providerReceipt:response.id!,manifestHash:visual.manifestHash,imageHashes:visual.imageHashes}}:{})};
+   return{text,sources,calculations,model:selectedModel,...(managementResponse?{managementResponse}:{}),...(visual?{visualReviewReceipt:{authorizationId:visual.authorizationId,projectId:claim.mission.project_id!,assignmentId:claim.job.id,requestHash,providerReceipt:response.id!,manifestHash:visual.manifestHash,imageHashes:visual.imageHashes}}:{})};
   }catch(error){
    if(fullBenchmark)await fullBenchmarkAccounting(claim,ordinary).finish(callId,error instanceof MissionBeforeProviderDispatchExpired||rejectedBeforeInference(error)?0:null).catch(()=>{});
-   else if(!providerControlled)await rpc('finish_mission_call',{p_call:callId,p_tokens:error instanceof MissionBeforeProviderDispatchExpired||rejectedBeforeInference(error)?0:null}).catch(()=>{});
+   else if(!providerControlled&&!managementSettled)await rpc('finish_mission_call',{p_call:callId,p_tokens:error instanceof MissionBeforeProviderDispatchExpired||rejectedBeforeInference(error)?0:null}).catch(()=>{});
    console.warn('[Missions] Provider attempt ended',{jobId:claim.job.id,callId,provider:choice.provider.name,model:selectedModel,durationMs:Date.now()-started,reservedTokens:reserve,countMethod:validCount?'provider':'conservative-bytes',error:error instanceof Error?error.message.slice(0,350):'Unknown provider failure'});
    throw error;
   }

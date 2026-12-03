@@ -7,6 +7,26 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { randomUUID, webcrypto, createHash } from 'node:crypto';
 const native=createRequire(import.meta.url);
+// Review evidence references only identical stored contracts. Resolve those
+// explicit bindings before comparing with the complete original specification.
+function expandSpecificationEvidence(view){
+ const expanded=JSON.parse(JSON.stringify(view));
+ expanded.milestones=expanded.milestones.map(({contractRef,...milestone})=>{
+  if(contractRef===undefined)return milestone;
+  assert.equal(contractRef,'finalContract');
+  assert.equal(milestone.contract,undefined);
+  return {...milestone,contract:structuredClone(expanded.finalContract)};
+ });
+ expanded.game.acceptance.scenarios=expanded.game.acceptance.scenarios.map(({stepsRef,...scenario})=>{
+  if(stepsRef===undefined)return scenario;
+  assert.equal(stepsRef,`finalContract.scenarios[name=${scenario.id}].steps`);
+  assert.equal(scenario.steps,undefined);
+  const contract=expanded.finalContract.scenarios.find(item=>item.name===scenario.id);
+  assert.ok(contract,'Every review steps reference must resolve to a complete contract');
+  return {...scenario,steps:structuredClone(contract.steps)};
+ });
+ return expanded;
+}
 function modules(overrides={},globals={}){
  for(const [key,value] of Object.entries(overrides))if(key.startsWith('@/'))overrides[resolve(key.slice(2))]=value;
  const cache=new Map();
@@ -324,7 +344,7 @@ test('oversized game specification is rejected before review and repairs once ag
 test('game review sees a lossless shared-contract view and completion retains the full original specification',async()=>{
  const {gameFixture}=await import('./fixtures/game-project.mjs');const f=gameFixture();const full={name:'Counter',summary:'Complete game',requirements:['Increment with no invalid-state mutation'],allowedPaths:f.allowedPaths,milestones:[{title:'Complete',instruction:'Implement all requirements',contract:f.contract}],finalContract:f.contract,game:f.game};const text=JSON.stringify(full);
  const m=mission();m.project_kind='specification';m.project_evidence={projectProfile:'game'};const compose={...job(m,'compose','compose'),status:'completed',result:{text}},review=job(m,'review','review');let committed;
- const {executeClaim}=modules({'@/lib/missions/store':{readMission:async()=>({mission:m,jobs:[compose,review]}),rpc:async(_,a)=>{committed=a;return true;}}})('@/lib/missions/worker');await executeClaim({mission:m,job:review},async(_,instruction,input)=>{if(instruction.includes('KATIE_REQUIRED_DRAFT_REVIEW')){const evidence=JSON.parse(input.split('Evidence and candidate:\n')[1]),candidate=evidence.candidate.result;assert.match(instruction,/GAME REVIEW REPRESENTATION/);assert.equal(candidate.text,undefined);assert.equal(candidate.specification.specificationFormat,'registered-game-v1');assert.equal(candidate.specification.milestones[0].contract,undefined);assert.deepEqual(candidate.specification.game.acceptance.scenarios.find(s=>s.kind==='browser').steps,full.game.acceptance.scenarios.find(s=>s.kind==='browser').steps);assert.deepEqual(JSON.parse(JSON.stringify(modules()('@/lib/projects/game-specification-transport').validateGameSpecificationResponse(JSON.stringify(candidate.specification)))),full);assert.deepEqual(candidate.specification.game.rules,full.game.rules);assert.deepEqual(candidate.specification.game.acceptance.scenarios.find(s=>s.kind==='model'),full.game.acceptance.scenarios.find(s=>s.kind==='model'));assert.match(candidate.fullSpecificationHash,/^[a-f0-9]{64}$/);assert.match(candidate.referenceNote,/every original requirement/);}return{text:JSON.stringify(instruction.includes('KATIE_REQUIRED_DRAFT_REVIEW')?verdict():assessment),sources:[],calculations:[],model:'fixture'};});assert.equal(committed.p_final,text);assert.equal(compose.result.text,text);assert.equal(committed.p_result.verdict,'pass');
+ const {executeClaim}=modules({'@/lib/missions/store':{readMission:async()=>({mission:m,jobs:[compose,review]}),rpc:async(_,a)=>{committed=a;return true;}}})('@/lib/missions/worker');await executeClaim({mission:m,job:review},async(_,instruction,input)=>{if(instruction.includes('KATIE_REQUIRED_DRAFT_REVIEW')){const evidence=JSON.parse(input.split('Evidence and candidate:\n')[1]),candidate=evidence.candidate.result;assert.match(instruction,/GAME REVIEW REPRESENTATION/);assert.equal(candidate.text,undefined);assert.equal(candidate.specification.specificationFormat,undefined);assert.equal(candidate.specification.milestones[0].contract,undefined);assert.equal(candidate.specification.milestones[0].contractRef,'finalContract');assert.deepEqual(candidate.specification.finalContract,full.finalContract);const browser=candidate.specification.game.acceptance.scenarios.find(s=>s.kind==='browser');assert.equal(browser.steps,undefined);assert.equal(browser.stepsRef,`finalContract.scenarios[name=${browser.id}].steps`);assert.deepEqual(JSON.parse(JSON.stringify(modules()('@/lib/projects/contract').validateProjectPlan(expandSpecificationEvidence(candidate.specification)))),full);assert.deepEqual(candidate.specification.game.rules,full.game.rules);assert.deepEqual(candidate.specification.game.acceptance.scenarios.find(s=>s.kind==='model'),full.game.acceptance.scenarios.find(s=>s.kind==='model'));assert.match(candidate.fullSpecificationHash,/^[a-f0-9]{64}$/);assert.match(candidate.referenceNote,/every original requirement/);}return{text:JSON.stringify(instruction.includes('KATIE_REQUIRED_DRAFT_REVIEW')?verdict():assessment),sources:[],calculations:[],model:'fixture'};});assert.equal(committed.p_final,text);assert.equal(compose.result.text,text);assert.equal(committed.p_result.verdict,'pass');
 });
 
 test('game second-pass review keeps findings but omits duplicated large prior-check matrices',async()=>{
@@ -344,7 +364,7 @@ test('game second-pass review keeps findings but omits duplicated large prior-ch
    assert.equal(evidence.priorFindings[0].priorCheckCount,checks.length);
    assert.equal(evidence.priorFindings[0].checks,undefined);
    assert.deepEqual(Array.from(evidence.priorFindings[0].findings),['Preserve the full browser scenarios']);
-   assert.deepEqual(JSON.parse(JSON.stringify(modules()('@/lib/projects/game-specification-transport').validateGameSpecificationResponse(JSON.stringify(evidence.candidate.result.specification)))),full);
+   assert.deepEqual(JSON.parse(JSON.stringify(modules()('@/lib/projects/contract').validateProjectPlan(expandSpecificationEvidence(evidence.candidate.result.specification)))),full);
   }
   return{text:JSON.stringify(instruction.includes('KATIE_REQUIRED_DRAFT_REVIEW')?verdict():assessment),sources:[],calculations:[],model:'fixture'};
  });

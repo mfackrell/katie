@@ -86,4 +86,5 @@ export async function assertInitialDevelopmentScope(db,c){
  const nextClaim=(await one('select claim_mission_work() c')).c;assert.equal(nextClaim.mission.id,scheduled.missionId);
  await probe(async()=>{assert.equal((await one('select reserve_mission_routing_call($1,$2,$3,$4,100) ok',[nextClaim.job.id,nextClaim.job.lease,randomUUID(),'openai:gpt-5.3-codex'])).ok,true,'Subsequent real package design is not blocked by scope-only inference fence');});
  console.log('INITIAL_DEVELOPMENT_SCOPE_PASS: exact authenticated owner approval; retained null financial repository label; same zero-call manager resume; existing developer grant only; separate SMART package turn; historical scope, exceptions, receipts and authority preserved');
+ await (await import('./assert-approved-management-retry.mjs')).assertApprovedManagementRetry(db,{...c,nextClaim});
 }

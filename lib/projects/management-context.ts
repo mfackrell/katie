@@ -308,6 +308,30 @@ function developmentSpecificationEvidence(project:ManagementRow,rows:ManagementR
  });
 }
 
+// Paid management output is retained for audit and diagnosis, not another
+// command proposal. Its protected checkpoint duplicates the text in output
+// blocks; neither copy belongs in the next decision's evidence envelope.
+// Keep exact source/receipt identity and usage without changing durable rows.
+function managementResponseEvidence(row:ManagementRow):ManagementRow{
+ const payload=row.payload as ManagementRow|null|undefined;
+ const checkpoint=payload?.managementModelCheckpoint as ManagementRow|null|undefined;
+ const response=checkpoint?.response as ManagementRow|null|undefined;
+ if(!payload||typeof payload!=='object'||Array.isArray(payload)||!checkpoint||typeof checkpoint!=='object'||Array.isArray(checkpoint)
+  ||!response||typeof response!=='object'||Array.isArray(response)||typeof response.text!=='string'
+  ||typeof response.hash!=='string'||response.hash!==createHash('sha256').update(response.text,'utf8').digest('hex')
+  ||typeof checkpoint.callId!=='string'||checkpoint.callId!==response.callId
+  ||typeof checkpoint.requestHash!=='string'||!/^[a-f0-9]{64}$/.test(checkpoint.requestHash)||checkpoint.requestHash!==response.requestHash
+  ||!['responseId','requestId','provider','model'].every(field=>typeof response[field]==='string'&&String(response[field]).length>0)
+  ||response.status!=='completed')return row;
+ const {hash,responseId,requestId,provider,model,status,usage}=response;
+ return {...row,payload:{...payload,managementModelCheckpoint:{
+  representation:'management-response-reference',
+  source:{table:'mission_assignments',id:row.id,column:'payload',field:'managementModelCheckpoint.response'},
+  callId:checkpoint.callId,requestHash:checkpoint.requestHash,
+  response:{hash,responseId,requestId,provider,model,status,usage,rawCharacters:response.text.length},
+ }}};
+}
+
 export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSION_INPUT_LIMIT):string{
  const {principalId,topology,scopedNodes,project}=input;
  const scope=managementScope(topology,principalId);
@@ -483,7 +507,7 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   workerContracts:currentContracts,workPackages:activePackages,
   acceptedPackageCount:acceptedPackages.length,workPackageAttempts:attempts,work:currentWork,
   assignments:input.bindings.filter(b=>chosen.has(b.assignment_id)),
-  evidence:developmentSpecificationEvidence(project,chosenIds.map(id=>{const {lease,...row}=evidenceById.get(id)!;return {...row,hasActiveLease:Boolean(lease)};}),input.evidenceMissions??[]),
+  evidence:developmentSpecificationEvidence(project,chosenIds.map(id=>{const {lease,...row}=evidenceById.get(id)!;return managementResponseEvidence({...row,hasActiveLease:Boolean(lease)});}),input.evidenceMissions??[]),
   ...(currentProject.approvedSpecification?{specificationEvidencePolicy:'Only explicitly marked approved-specification-reference fields resolve to the complete project.approvedSpecification in this JSON; they are canonically identical to that approved specification. Retired-specification-reference marks an obsolete failed preapproval body, not approval or resolution of its failure. Exact historical body bytes remain at the listed durable source and SHA-256. All result diagnostics, review findings, assignment statuses, SMART contracts and exception rows remain current evidence. Do not restart or recommission obsolete preapproval work.'}:{}),
   historyReferences:{source:'PostgreSQL immutable assignment/decision and provider ledgers',
    byNode:counts,selectedAssignmentIds:chosenIds,
