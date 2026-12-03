@@ -8,6 +8,9 @@ function specificationStages(claim:Claim){return (claim.mission.project_evidence
 export type MissionCapacity={authorized:boolean;remainingTokens:number;callsRemaining:number;routingCallsRemaining:number;reason?:string};
 export const DEFAULT_MISSION_INPUT_LIMIT=48000;
 export const PROJECT_MANAGEMENT_INPUT_LIMIT=96000;
+export function developmentPackageInputLimit(role:'compose'|'review',game:boolean):number{
+ return role==='review'&&game?96000:DEFAULT_MISSION_INPUT_LIMIT;
+}
 export function missionInputLimit(claim:Claim):number {
  const evidence=claim.mission.project_evidence as {projectProfile?:string;gameContract?:unknown;gameRules?:unknown;savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown;organizationNodeId?:unknown;providerContinuationWindow?:unknown}|null;
  // Management evidence includes source history, current SMART contracts and
@@ -34,7 +37,8 @@ export function missionInputLimit(claim:Claim):number {
  // Signed package evaluation must retain the complete current contract and evidence.
  // Use the existing large-input envelope only for this delegated management work.
  const packageManagement=Boolean(claim.mission.project_id)&&claim.mission.project_kind==='management'&&claim.job.role==='work'&&typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string';
- return packageManagement||gameCompletionReview||finalStage&&((evidence?.projectProfile==='game'&&claim.mission.project_kind==='specification')||recoveredSpecificationStage||repositoryAudit||operationalAudit)?96000:DEFAULT_MISSION_INPUT_LIMIT;
+ if(gameCompletionReview)return developmentPackageInputLimit('review',true);
+ return packageManagement||finalStage&&((evidence?.projectProfile==='game'&&claim.mission.project_kind==='specification')||recoveredSpecificationStage||repositoryAudit||operationalAudit)?96000:DEFAULT_MISSION_INPUT_LIMIT;
 }
 /** Size the first audited deliverable for its full evidence-backed scope. A
  * known short word cap stays small; an unbounded audit must not buy a predictably

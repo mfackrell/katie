@@ -8,6 +8,13 @@ on:
       - 'lib/projects/initial-development-scope.ts'
       - 'lib/missions/model.ts'
       - 'lib/missions/worker.ts'
+      - 'lib/missions/development-package-evidence.ts'
+      - 'lib/missions/request-budget.ts'
+      - 'lib/projects/smart-diagnostics.ts'
+      - 'supabase/migrations/20261203233000_retained_package_commissioning.sql'
+      - 'tests/helpers/assert-retained-package-commissioning.mjs'
+      - 'tests/ordinary-package-commissioning.test.mjs'
+      - 'tests/development-package-evidence.test.mjs'
       - 'lib/missions/specification-repair-request.ts'
       - 'lib/missions/initial-specification-review-request.ts'
       - 'lib/missions/specification-followup-request.ts'
@@ -92,7 +99,7 @@ jobs:
       - name: Current commissioning guidance and unchanged context, SMART and hierarchy
         run: node --test tests/management-direct-worker-authority.test.mjs tests/project-organization-runtime.test.mjs tests/management-commissioning-diagnostics.test.mjs tests/management-response-transport.test.mjs tests/management-checkpoint-context.test.mjs tests/management-context.test.mjs tests/management-context-growth.test.mjs tests/management-context-exact-references.test.mjs tests/management-pending-mission-context.test.mjs tests/management-context-rejected-specification.test.mjs tests/management-development-context.test.mjs
       - name: Deterministic reviews, corrections and preserved resume authority
-        run: node --test tests/initial-review-commissioning.test.mjs tests/initial-specification-review-resume.test.mjs tests/specification-followup-commissioning.test.mjs tests/specification-representation.test.mjs tests/completed-specification-handoff.test.mjs tests/initial-development-scope.test.mjs
+        run: node --test tests/initial-review-commissioning.test.mjs tests/initial-specification-review-resume.test.mjs tests/specification-followup-commissioning.test.mjs tests/specification-representation.test.mjs tests/completed-specification-handoff.test.mjs tests/initial-development-scope.test.mjs tests/ordinary-package-commissioning.test.mjs tests/development-package-evidence.test.mjs
       - name: Install isolated PostgreSQL 16
         run: |
           if ! test -x /usr/lib/postgresql/16/bin/initdb; then

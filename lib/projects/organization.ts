@@ -385,7 +385,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  // not every node's large contract, completed evidence and archived assignments.
  const [topology,projectRecord]=await Promise.all([
   completeManagementRows<ManagementNode>(()=>db.from('project_organization_nodes').select('id,agent_id,kind,management_level,parent_id,area,depth,status,decision_needed').eq('project_id',claim.mission.project_id),'id'),
-  db.from('work_projects').select('id,objective,team,approved_hash,approval_hash,verified_sha,phase,deadline,spec,milestone_index,cycles,max_cycles,active_mission_id').eq('id',claim.mission.project_id).single(),
+  db.from('work_projects').select('id,objective,team,approved_hash,approval_hash,verified_sha,phase,profile,deadline,spec,milestone_index,cycles,max_cycles,active_mission_id').eq('id',claim.mission.project_id).single(),
  ]);
  if(projectRecord.error||!projectRecord.data)throw Error('Durable organization topology or owner objective unavailable');
  const principalId=String(claim.job.payload.organizationNodeId??'');
@@ -427,10 +427,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   .filter((e,i,a)=>a.findIndex(v=>v.id===e.id)===i);
  const providerControlled=await rpc<boolean>('project_provider_mode',{p_project:claim.mission.project_id});
  await assertManagementInferenceAdmission(claim,providerControlled);
- // Read the project-wide current milestone package state only for the existing
- // provider-controlled development commissioning path. A descendant's package
+ // Read the project-wide current milestone package state for every approved
+ // development commissioning path. A descendant's package
  // must prevent an ancestor from proposing competing implementation work.
- const milestonePackages=providerControlled&&project.phase==='development'&&project.approved_hash&&typeof project.milestone_index==='number'
+ const milestonePackages=project.phase==='development'&&project.approved_hash&&typeof project.milestone_index==='number'
   ?await completeManagementRows<ManagementRow>(()=>db.from('project_work_packages')
    .select('id,manager_id,milestone_index').eq('project_id',claim.mission.project_id)
    .eq('milestone_index',project.milestone_index!),'id'):[];
@@ -439,14 +439,24 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  // proposed in this model response. Keep this restriction local to the signed
  // commissioning manager; general organizational grants are unchanged.
  const signedCommissioning=typeof (claim.mission.project_evidence as ManagementRow|null)?.codingCapacityAuthorizationId==='string';
+ // Created direct workers have registry identities even when the original
+ // project execution-team roster predates their accepted appointment. Read only
+ // those current direct workers for role validation; keep candidate pools and
+ // signed commissioning restricted to their original roster.
+ const roleTeam=!providerControlled&&!signedCommissioning&&project.phase==='development'&&project.approved_hash
+  ?[...team,...await managementRowsByIds<ManagementRow>([...new Set(focused.filter(n=>n.parent_id===principalId&&n.kind==='worker'&&n.status==='active'
+   &&typeof n.agent_id==='string'&&!team.some(a=>a.id===n.agent_id)).map(n=>n.agent_id).filter((id):id is string=>typeof id==='string'))],
+   ids=>db.from('managed_agents').select('id,config,archived').in('id',ids),'id')]:team;
  const commissioningStage=signedCommissioning&&node.area==='delivery_management'&&node.management_level==='manager'
   ?codingCapacityManagerStage(node,focused,grants,project.approved_hash):null;
  const appointmentAgents=commissioningStage?.action==='appoint'?eligibleCommissioningAgents(topology,team):null;
  if(appointmentAgents)requireCommissioningAgentPair(appointmentAgents);
+ const ordinaryPackage=!providerControlled&&!signedCommissioning&&!recovery&&!milestonePackages.length
+  ?ordinaryCommissioningPackageRoles(node,focused,roleTeam,decisions,statuses,grants,project):null;
  const packageRoles=commissioningStage?.action==='commission_package'
-  ?committedCommissioningPackageRoles(node,focused,team,decisions,statuses,grants,project.approved_hash,commissioningStage,project.milestone_index):null;
+  ?committedCommissioningPackageRoles(node,focused,team,decisions,statuses,grants,project.approved_hash,commissioningStage,project.milestone_index):ordinaryPackage?.roles??null;
  if(packageRoles&&milestonePackages.length)throw Error('A package already exists for the approved commissioning milestone');
- const packageCapacity=packageRoles?commissioningSmartCapacity(focused.find(n=>n.id===principalId)!,project,focused,team,workerContracts,packageRoles,providerControlled):null;
+ const packageCapacity=packageRoles?commissioningSmartCapacity(focused.find(n=>n.id===principalId)!,project,focused,roleTeam,workerContracts,packageRoles,providerControlled):null;
  const baseInstruction=providerControlled
   ?MANAGEMENT_INSTRUCTION+'\nThis owner-started trial uses provider-account controls. Omit package tokens and ceilingMicrousd. Node and SMART tokens describe task sizing only. All deadlines must fit project.deadline. Use one coding milestone within app/milestone-3-tic-tac-toe/, lib/milestone-3-tic-tac-toe/, and tests/milestone-3-tic-tac-toe/. Keep management decisions, dependency checks, independent QA and final evidence-based closure. Internal financial reconciliation is not required.'
   :MANAGEMENT_INSTRUCTION;
@@ -460,7 +470,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    ?'\nOWNER-SIGNED COMMISSIONING-ONLY WINDOW: use the existing authorized implementation line, no new management hierarchy, no rejection cycles, no historical exception closure without evidence, and no unrelated work. The Game Delivery Functional Director hands off with one reject directed to its existing Delivery Manager, plus optional ready. The Delivery Manager may appoint only missing direct execution workers (at most one coder plus distinct analysis reviewer and optional writer), grant them only existing scope, then commission_package in a distinct turn. No other actions except ready accompanying substantive work. Use newly appointed workers for the package roles. The window stops at the first real package; no automatic retry.': '')
   +(commissioningStage?codingCapacityStageInstruction(commissioningStage):'')
   +(appointmentAgents?commissioningAgentInstruction(appointmentAgents):'')
-  +(packageRoles?commissioningPackageRoleInstruction(packageRoles):'')
+  +(packageRoles?commissioningPackageRoleInstruction(packageRoles,providerControlled):'')
   +(packageCapacity?commissioningSmartCapacityInstruction(packageCapacity):'');
  const managementInput=()=>buildManagementDecisionContext({
   principalId,topology,scopedNodes:focused,project,
@@ -483,7 +493,15 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
   ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings,pendingMissions):[];
  const previousMissionId=(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId;
- const establishedDevelopmentScope=!providerControlled&&!recovery&&!signedCommissioning
+ const packageMarker=Object.prototype.hasOwnProperty.call(claim.job.payload,'deterministicPackageCommissioning');
+ const retainedPackage=packageMarker&&!providerControlled&&!recovery&&!signedCommissioning
+  ?await rpc<{commands:ManagementRow[];sourceAssignmentId:string;responseHash:string;developmentInputChars:number;sourceStateHash:string}|null>('project_org_retained_package_commands',{p_job:claim.job.id,p_lease:claim.job.lease}):null;
+ if(packageMarker&&(!ordinaryPackage||!retainedPackage||!Array.isArray(retainedPackage.commands)||retainedPackage.commands.length!==1
+  ||retainedPackage.commands[0].action!=='commission_package'||typeof retainedPackage.sourceAssignmentId!=='string'
+  ||!/^[a-f0-9]{64}$/.test(retainedPackage.responseHash)||!/^[a-f0-9]{64}$/.test(retainedPackage.sourceStateHash)
+  ||!Number.isSafeInteger(retainedPackage.developmentInputChars)||retainedPackage.developmentInputChars<1))
+  throw new ManagementCommandRejection('Retained package commissioning no longer matches its native checkpoint and current authority','retained_package_authority');
+ const establishedDevelopmentScope=!packageMarker&&!providerControlled&&!recovery&&!signedCommissioning
   ?await initialDevelopmentScopeCommand(projectRecord.data as ManagementRow,claim.mission.id,principalId):null;
  const completedPhaseHandoff=!providerControlled&&!recovery&&project.phase==='specification'&&typeof previousMissionId==='string'
   &&statuses.some(j=>j.mission_id===previousMissionId)&&statuses.filter(j=>j.mission_id===previousMissionId).every(j=>j.status==='completed')
@@ -659,7 +677,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    decisionInstruction=signedPackageDecisionInstruction(stage,null,{attemptLimit:limit,projectCycles:project.cycles??NaN,projectCycleLimit:project.max_cycles??NaN,now:Date.now()});
   }
  }
- const deterministic=(establishedDevelopmentScope?[establishedDevelopmentScope]:null)??(completedPhaseHandoff?[{action:'ready'}]:null)??specificationCommands??reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
+ const deterministic=retainedPackage?.commands??(establishedDevelopmentScope?[establishedDevelopmentScope]:null)??(completedPhaseHandoff?[{action:'ready'}]:null)??specificationCommands??reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
   ?resourceStage.map(s=>({action:'authorize_assignment',assignmentId:s.assignmentId,expectedContractHash:s.expectedContractHash,resources:s.requestCorrection!.resources})):null);
  const response:Pick<ModelResult,'text'|'managementResponse'>=deterministic?{text:JSON.stringify(deterministic)}:await model(claim,decisionInstruction,managementInput(),'none');
  try{
@@ -691,6 +709,8 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    throw error;
   }
  }
+ if(ordinaryPackage&&batch.some(c=>c.action==='commission_package'))
+  assertCommissioningPackageRoles(node,topology,ordinaryPackage.roles,ordinaryPackage.stage,batch);
  if(!completedPhaseHandoff&&batch.every(c=>c.action==='ready')&&exceptions.some(e=>e.owner_id===principalId&&e.status==='open')){
   const rejected=new ManagementCommandRejection('Ready-only response cannot abandon an owned open exception; correct, resolve with verified evidence, or escalate','unresolved_management_exception',1,'ready');
   rejected.evidence.proposalHash=proposalHash;throw rejected;
@@ -707,7 +727,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  }
  // A valid resolution may cite an older/deeper completed assignment omitted
  // from the bounded prompt. Read the proposed IDs; never infer their existence.
- if(packageCapacity){
+ if(packageCapacity&&batch.some(c=>c.action==='commission_package')){
   const i=batch.findIndex(c=>c.action==='commission_package');
   const capacityFields=smartPackageCapacityFields(batch[i],packageCapacity);
   if(capacityFields.length){
@@ -824,25 +844,40 @@ export function codingCapacityManagerStage(principal:ManagementNode,nodes:Manage
 // decisions. Bind package roles to that actual batch, not to every direct
 // analysis worker. Node IDs are distinct from managed-agent registry IDs.
 export type CommissioningPackageRoles={workerId:string;writerId:string;reviewerId:string;milestoneIndex:0;paths:string[]};
-export function committedCommissioningPackageRoles(principal:ManagementNode,nodes:ManagementNode[],team:ManagementRow[],decisions:ManagementRow[],statuses:AssignmentStatus[],grants:ManagementRow[],scopeHash:unknown,stage:CodingCapacityStage,milestone:unknown):CommissioningPackageRoles{
+export function committedCommissioningPackageRoles(principal:ManagementNode,nodes:ManagementNode[],team:ManagementRow[],decisions:ManagementRow[],statuses:AssignmentStatus[],grants:ManagementRow[],scopeHash:unknown,stage:CodingCapacityStage,milestone:unknown,scopeBinding:'signed'|'current_grant'='signed'):CommissioningPackageRoles{
  if(stage.action!=='commission_package'||milestone!==0||!stage.coderId)
   throw Error('Signed package requires the approved zero-based milestone and committed coder grant');
  const parent=nodes.find(n=>n.id===principal.id);
  const eligible=(n:ManagementNode)=>n.parent_id===principal.id&&n.kind==='worker'&&n.status==='active'
-  &&n.scope_hash===scopeHash&&Array.isArray(n.tools)&&n.tools.includes('analysis')
+  &&(scopeBinding==='current_grant'||n.scope_hash===scopeHash)&&Array.isArray(n.tools)&&n.tools.includes('analysis')
   &&team.some(a=>a.id===n.agent_id&&a.archived===false);
  const coder=nodes.find(n=>n.id===stage.coderId);
  if(!parent||!coder||!eligible(coder)||!Array.isArray(coder.tools)||!coder.tools.includes('development')
   ||!team.some(a=>a.id===coder.agent_id&&(a.config as ManagementRow|null)?.development===true))
   throw Error('Persisted scoped development and composition worker is not eligible');
+ // Ordinary appointments may create their registered agent instead of reusing
+ // an earlier team member. Match the complete accepted role contract, and below
+ // require exactly one current eligible worker per appointment. Signed reuse
+ // remains pinned to its original explicit managed-agent identity.
+ const appointmentMatches=(c:ManagementRow,n:ManagementNode)=>c.name===n.name&&c.area===n.area
+  &&Array.isArray(c.tools)&&Array.isArray(n.tools)&&JSON.stringify([...c.tools].sort())===JSON.stringify([...n.tools].sort())
+  &&(scopeBinding==='signed'?c.reuseAgentId===n.agent_id:
+   (c.reuseAgentId==null||c.reuseAgentId===n.agent_id)&&c.objective===n.objective&&canonical(c.acceptance)===canonical(n.acceptance));
  const batch=decisions.filter(d=>d.node_id===principal.id&&statuses.some(s=>s.id===d.assignment_id&&s.status==='completed')
-  &&Array.isArray(d.decision)&&d.decision.some(c=>c?.action==='appoint'&&c.kind==='worker'&&c.reuseAgentId===coder.agent_id));
+  &&Array.isArray(d.decision)&&d.decision.some(c=>c?.action==='appoint'&&c.kind==='worker'
+   &&(scopeBinding==='signed'?c.reuseAgentId===coder.agent_id:appointmentMatches(c,coder))));
  if(batch.length!==1)throw Error('Unique accepted commissioning appointment evidence required');
  const appointments=(batch[0].decision as ManagementRow[]).filter(c=>c.action==='appoint'&&c.kind==='worker');
- const matches=(n:ManagementNode)=>appointments.some(c=>c.reuseAgentId===n.agent_id
-  &&c.name===n.name&&c.area===n.area&&Array.isArray(c.tools)&&Array.isArray(n.tools)
-  &&JSON.stringify([...c.tools].sort())===JSON.stringify([...n.tools].sort()));
+ const matches=(n:ManagementNode)=>appointments.some(c=>appointmentMatches(c,n));
  if(!matches(coder))throw Error('Committed coder differs from its accepted appointment');
+ if(scopeBinding==='current_grant'){
+  const parentGrant=grants.find(g=>g.node_id===principal.id&&g.scope_hash===scopeHash);
+  const coderGrant=grants.find(g=>g.node_id===coder.id&&g.scope_hash===scopeHash&&g.parent_id===principal.id);
+  if(!parentGrant||!coderGrant||canonical(parentGrant.paths)!==canonical(stage.parentPaths)||canonical(coderGrant.paths)!==canonical(stage.coderPaths))
+   throw Error('Current approved parent and coder scope grants are required');
+  if(appointments.some(c=>nodes.filter(n=>eligible(n)&&appointmentMatches(c,n)).length!==1))
+   throw Error('Each accepted appointment must identify one current eligible worker');
+ }
  const reviewers=nodes.filter(n=>n.id!==coder.id&&eligible(n)&&matches(n)&&Array.isArray(n.tools)
   &&!n.tools.includes('development')&&team.some(a=>a.id===n.agent_id&&(a.config as ManagementRow|null)?.development===false)
   &&!grants.some(g=>g.node_id===n.id&&g.scope_hash===scopeHash));
@@ -852,9 +887,22 @@ export function committedCommissioningPackageRoles(principal:ManagementNode,node
   throw Error('Persisted coder grant must belong to its immediate manager');
  return {workerId:coder.id,writerId:coder.id,reviewerId:reviewers[0].id,milestoneIndex:0,paths:[...stage.coderPaths]};
 }
-export function commissioningPackageRoleInstruction(roles:CommissioningPackageRoles):string{
- return '\nSIGNED PACKAGE ROLE CONTRACT — MANDATORY, overrides general candidate lists and examples: Use EXACTLY these persisted node IDs and zero-based milestone in the single commission_package command: '+JSON.stringify(roles)+
-  '. The developer is also the technical writer (composition); the reviewer is the distinct analysis-only worker from the accepted appointment batch. No planning supervisor, Repository Scope Analyst, other historical worker, agent-registry ID, new appointment or grant may be used. The review task consumes supplied evidence, not repository access: tasks.review.paths must be []. tasks.compose.paths may be [] or exact scoped files. tasks.development.paths must be a nonempty exact file inventory within package paths and the existing coder grant; no directory suffix, wildcard or traversal. Preserve all existing SMART fields, use the exact principal.objective for each parentObjective, respect each worker deadline and context limit, maxAssignments <= package.maxAttempts, estimate.tokens * maxAssignments <= tokens, and do not set package tokens or ceilingMicrousd for this provider-controlled trial. This is a required role binding only; the manager must produce the actual task contracts and command. Do not change any historical decisions.';
+export function ordinaryCommissioningPackageRoles(principal:ManagementNode,nodes:ManagementNode[],team:ManagementRow[],decisions:ManagementRow[],statuses:AssignmentStatus[],grants:ManagementRow[],project:ManagementRow):{roles:CommissioningPackageRoles;stage:CodingCapacityStage}|null{
+ const current=nodes.find(n=>n.id===principal.id),spec=project.spec as ManagementRow|undefined;
+ if(project.phase!=='development'||project.milestone_index!==0||typeof project.approved_hash!=='string'||project.approved_hash!==project.approval_hash
+  ||!current||!Array.isArray(current.tools)||!current.tools.includes('development')
+  ||!['manager','project_director'].includes(current.kind)||!Array.isArray(spec?.milestones)||spec.milestones.length!==1
+  ||!spec.finalContract||canonical((spec.milestones[0] as ManagementRow)?.contract)!==canonical(spec.finalContract)
+  ||nodes.some(n=>n.parent_id===principal.id&&n.kind==='manager'&&n.status==='active'&&Array.isArray(n.tools)&&n.tools.includes('development')))return null;
+ try{
+  const stage=codingCapacityManagerStage(principal,nodes,grants,project.approved_hash);
+  if(stage.action!=='commission_package')return null;
+  return {stage,roles:committedCommissioningPackageRoles(principal,nodes,team,decisions,statuses,grants,project.approved_hash,stage,0,'current_grant')};
+ }catch{return null;}
+}
+export function commissioningPackageRoleInstruction(roles:CommissioningPackageRoles,providerControlled=true):string{
+ return '\n'+(providerControlled?'SIGNED ':'')+'PACKAGE ROLE CONTRACT — MANDATORY, overrides general candidate lists and examples: Use EXACTLY these persisted node IDs and zero-based milestone in the single commission_package command: '+JSON.stringify(roles)+
+  '. The developer is also the technical writer (composition); the reviewer is the distinct analysis-only worker from the accepted appointment batch. No planning supervisor, Repository Scope Analyst, other historical worker, agent-registry ID, new appointment or grant may be used. The review task consumes supplied evidence, not repository access: tasks.review.paths must be []. tasks.compose.paths may be [] or exact scoped files. tasks.development.paths must be a nonempty exact file inventory within package paths and the existing coder grant; no directory suffix, wildcard or traversal. Preserve all existing SMART fields, use the exact principal.objective for each parentObjective, respect each worker deadline and context limit, maxAssignments <= package.maxAttempts, estimate.tokens * maxAssignments <= tokens, '+(providerControlled?'and do not set package tokens or ceilingMicrousd for this provider-controlled trial. ':'and preserve package tokens and ceilingMicrousd within the existing owner authorization. ')+'This is a required role binding only; the manager must produce the actual task contracts and command. Do not change any historical decisions.';
 }
 export function assertCommissioningPackageRoles(principal:ReportingNode,nodes:ReportingNode[],roles:CommissioningPackageRoles,stage:CodingCapacityStage,batch:ManagementRow[]):void{
  const at=batch.findIndex(c=>c.action==='commission_package'),c=batch[at];
