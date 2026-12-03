@@ -62,4 +62,5 @@ export async function assertCompletedSpecificationHandoff(db,c){
  for(const j of before.mission_assignments.filter(j=>j.mission_id===child))assert.deepEqual(after.mission_assignments.find(a=>a.id===j.id),j,'All completed source jobs, rejected prior review and accepted final review unchanged');
  assert.equal(await proof(),null,'Handoff cannot repeat after exact scope approval is prepared');
  console.log('COMPLETED_SPECIFICATION_HANDOFF_PASS: paid six-check re-review; expired completed child; same authenticated zero-call manager retry; existing ready and scheduler; exact scope approval remains pending; all exceptions, source history, receipts and authority unchanged');
+ await (await import('./assert-initial-development-scope.mjs')).assertInitialDevelopmentScope(db,c);
 }
