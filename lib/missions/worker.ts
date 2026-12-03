@@ -30,6 +30,7 @@ import { validateAssessment,validateAnswerReview,acceptanceIds } from '@/lib/col
 import { researchRecoveryEvidence } from './research-evidence';
 import {retainedSpecificationRepairRequest,SPECIFICATION_PHASE_RULE,FINAL_DELIVERABLE_INSTRUCTION} from './specification-repair-request';
 import {initialResearchReviewRequest,staticResearchReviewEvidence,WORKER_BASE,RESEARCH_PHASE_RULE,REVIEW_TIMING} from './initial-review-request';
+import {initialSpecificationReviewRequest,initialSpecificationReviewFormat,GAME_REVIEW_REPRESENTATION} from './initial-specification-review-request';
 import {recoverSavedResearchCompose} from './saved-compose-recovery';
 import { measureDeliverable } from './review-length';
 import { getObjectiveFirstInstruction } from '@/lib/chat/deliverable-standard';
@@ -333,8 +334,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
     evidence:completed.filter(x=>x.role==='work'||x.role==='development').map(x=>({key:x.job_key,result:candidateEvidence(x.result)})),
     fullSourceChecks:sourceGroups.length?job.result?.sourceChecks:undefined,
     priorFindings:sourceGroups.length?priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0})):gameReview?priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0,failedChecks:Array.isArray(checks)?checks.filter((c:Record<string,unknown>)=>c.passed!==true&&(rest.recovered||PROJECT_ACCEPTANCE_IDS.includes(String(c.id)))):[]})):priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0,failedChecks:Array.isArray(checks)?checks.filter((c:Record<string,unknown>)=>c.passed!==true):[]}))};
-  const reviewFrame=frame+'\n'+(projectReview?PROJECT_REVIEW_INSTRUCTION:REVIEW_INSTRUCTION)+(gameReview?
-    '\nGAME REVIEW REPRESENTATION: The candidate is a server-validated lossless representation of the saved plan. In registered-game-v1, complete browser steps are in game.acceptance.scenarios; the server expands them verbatim into finalContract and the milestone contract. Other server views use contractRef and stepsRef only for canonically identical finalContract content; all unique contracts remain inline. Expanded contracts are equally valid when semantically identical. Composition serialization instructions are transport rules, not additional game requirements. Evaluate every substantive requirement and retained finding against this CURRENT candidate. Do not request edits solely to add or remove server-generated duplicate contracts or format markers. Do not dismiss missing, changed, or contradictory rules, steps, assertions, scope or contracts as formatting. The prior draft, findings and charges remain saved.':'')+
+  const reviewFrame=frame+'\n'+(projectReview?PROJECT_REVIEW_INSTRUCTION:REVIEW_INSTRUCTION)+(gameReview?GAME_REVIEW_REPRESENTATION:'')+
     REVIEW_TIMING+(assessmentVisual?'\nINDEPENDENT DEPLOYED VISUAL ACCEPTANCE: The six attached, server-captured screenshots show this exact accepted candidate at mobile 390 and 430 pixels and desktop 1280 pixels, in both light and dark modes. Inspect EVERY image directly for legibility, contrast, clipped or overlapping content, visible controls, usable mobile layout and material failures of the approved interface requirements. Deterministic measurements are evidence, not a substitute for your independent image inspection. Return the usual complete comparison plus visualReview:{headSha:the supplied exact candidate SHA,profiles:[{id:the supplied profile ID,passed:boolean,findings:concrete observed evidence of at most 1200 characters,comparison:null}]} in the exact supplied six-profile order. No prior screenshot baseline is supplied; do not invent a comparison. A material visual failure must also fail the corresponding original-outcome acceptance check. The candidate is provisional until this review passes; do not reject it merely because this required review was pending when it was composed. Do not rerun the accepted technical review or invent tests.':'');
   const reviewInput='Independent assessment:\n'+JSON.stringify(assessment)+
     '\nRequired acceptance IDs:\n'+JSON.stringify(projectReview?PROJECT_ACCEPTANCE_IDS:acceptanceIds(assessment))+
@@ -347,7 +347,10 @@ export async function executeClaim(claim:Claim,model=missionModel){
       reviewContextOverflow:true,candidateJobId:target.id,reviewInputCharacters:reviewInput.length,reviewInstructionCharacters:reviewFrame.length});
   const initialResearch=projectReview&&mission.project_kind==='research'&&staticResearchReviewEvidence(mission.objective)&&job.job_key==='review'&&!sourceGroups.length&&!priorReviews.length
    ?initialResearchReviewRequest(claim,saved.jobs):null;
-  const checked=await model(claim,initialResearch?.instruction??reviewFrame,initialResearch?.input??reviewInput,'none',assessmentVisual?'comparison_visual':'comparison',assessmentVisual);
+  const initialSpecification=projectReview&&initialSpecificationReviewFormat(mission,target)&&staticResearchReviewEvidence(mission.objective)&&job.job_key==='review'&&!sourceGroups.length&&!priorReviews.length&&!saved.jobs.some(j=>j.role==='revise')
+   ?initialSpecificationReviewRequest(claim,saved.jobs):null;
+  const initialRequest=initialResearch??initialSpecification;
+  const checked=await model(claim,initialRequest?.instruction??reviewFrame,initialRequest?.input??reviewInput,'none',assessmentVisual?'comparison_visual':'comparison',assessmentVisual);
   const decision=parseJSON(checked.text);
   const evaluated=validateAnswerReview(decision,assessment,projectReview?PROJECT_ACCEPTANCE_IDS:undefined);
   let visualReview:ReturnType<typeof bindVisualReview>|undefined;

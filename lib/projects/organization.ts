@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {rpc,readMission} from '@/lib/missions/store';
 import {initialResearchReviewRequest,initialReviewCapacity,initialReviewCountRequest,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
+import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {countInitialReviewInput,countBoundedMissionInput} from './initial-review-commissioning';
 import {retainedSpecificationRepairRequest,retainedSpecificationCountRequest,retainedSpecificationSmart} from '@/lib/missions/specification-repair-request';
 import {PROJECT_ACCEPTANCE_IDS} from './completion';
@@ -11,7 +12,7 @@ import type {OrchestrationChoice} from '@/lib/orchestration/routing';
 import {missionInputLimit} from '@/lib/missions/request-budget';
 import {RESEARCH_TOOL_TOKENS_PER_CALL,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/missions/types';
 import {canonical} from './contract';
-import {smartContractFields,smartSqlRejection,commissioningSmartCapacity,commissioningSmartCapacityInstruction,smartPackageCapacityFields,type SmartCapacityDiagnostic} from './smart-diagnostics';
+import {smartContractFields,smartSqlRejection,smartJsonbChars,commissioningSmartCapacity,commissioningSmartCapacityInstruction,smartPackageCapacityFields,type SmartCapacityDiagnostic} from './smart-diagnostics';
 import {managementScope,selectManagementEvidenceIds,buildManagementDecisionContext,pendingWorkerMissionIds,type ManagementNode,type ManagementRow,type AssignmentBinding,type AssignmentStatus} from './management-context';
 
 export async function assertManagementInferenceAdmission(claim:Claim,providerControlled:boolean):Promise<void>{
@@ -527,7 +528,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const deterministicMarker=claim.job.payload.deterministicReviewCommissioning as {assignmentId?:unknown;checkpointMissionId?:unknown}|undefined;
  const pendingReviewMission=pendingMissions.find(m=>m.id===(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId);
  const retainedReviews=((pendingReviewMission?.project_evidence as ManagementRow|null)?.specificationRecovery as ManagementRow|null)?.priorReviews;
- const initialReviewStage=project.phase==='research'&&pendingStage.length===1&&pendingStage[0].role==='review'
+ const initialSpecification=project.phase==='specification'&&pendingReviewMission!=null&&initialSpecificationReviewFormat(pendingReviewMission,
+  evidence.find(j=>j.mission_id===pendingReviewMission.id&&j.status==='completed'&&j.role==='compose'))
+  &&!evidence.some(j=>j.mission_id===pendingReviewMission.id&&j.role==='revise');
+ const initialReviewStage=(project.phase==='research'||initialSpecification)&&pendingStage.length===1&&pendingStage[0].role==='review'
   &&statuses.some(j=>j.id===pendingStage[0].assignmentId&&j.job_key==='review')
   &&!(Array.isArray(retainedReviews)&&retainedReviews.length)
   &&typeof pendingReviewMission?.objective==='string'&&staticResearchReviewEvidence(pendingReviewMission.objective)?pendingStage[0]:null;
@@ -544,9 +548,12 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    const worker=focused.find(n=>n.id===initialReviewStage.workerId)!;
    const principal=focused.find(n=>n.id===principalId)!;
    if(!review||review.job_key!=='review'||review.attempts!==0||saved.mission.project_id!==claim.mission.project_id
-    ||saved.mission.status!=='running'||!candidate?.result||candidate.agent_id===review.agent_id)
+    ||saved.mission.status!=='running'||!candidate?.result||candidate.agent_id===review.agent_id
+    ||initialSpecification&&(review.status!=='queued'||review.lease!=null||review.lease_until!=null||review.result!=null
+      ||!Array.isArray(worker.tools)||worker.tools.includes('development')))
     throw Error('Initial independent review binding changed');
-   const request=initialResearchReviewRequest({mission:saved.mission,job:review},saved.jobs);
+   const specificationRequest=initialSpecification?initialSpecificationReviewRequest({mission:saved.mission,job:review},saved.jobs):null;
+   const request=specificationRequest??initialResearchReviewRequest({mission:saved.mission,job:review},saved.jobs);
    const {data:rawCalls,error:callError}=await db.from('mission_calls')
     .select('id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt').eq('job_id',candidate.id);
    const calls=rawCalls as ManagementRow[]|null;
@@ -558,6 +565,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
     return c.status==='completed'&&Number.isSafeInteger(c.actual_tokens)&&Number.isSafeInteger(c.reserved_tokens)
      &&Number(c.actual_tokens)>=0&&Number(c.reserved_tokens)>=0&&envelope?.version===1
      &&receipt?.operation===operation&&typeof receipt.id==='string'&&receipt.id.length>0
+     &&(!initialSpecification||receipt.responseStatus==='completed'&&typeof receipt.requestId==='string'&&receipt.requestId.length>0&&Number(c.actual_tokens)>0&&Number(c.reserved_tokens)>0)
      &&c.model===String(receipt.provider)+':'+String(receipt.model)
      &&Number((receipt.usage as ManagementRow)?.total_tokens)===c.actual_tokens;
    };
@@ -569,8 +577,15 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    if(!routing.length)throw Error('Retained lifecycle routing reservation unavailable');
    const routingTokens=routing.reduce((sum,c)=>sum+Math.max(Number(c.reserved_tokens),Number(c.actual_tokens)),0);
    const counted=await countReview(request,reference);
+   if(initialSpecification&&(counted.provider!==reference.provider||counted.model!==reference.model
+    ||counted.requestHash!==createHash('sha256').update(JSON.stringify(initialReviewCountRequest(request,reference.model))).digest('hex')))
+    throw Error('Initial specification review input count does not match execution');
    let available:number|null=null;
    let capacity=initialReviewCapacity(request,available,counted,routingTokens);
+   if(specificationRequest&&capacity.minimumTokens>specificationRequest.stageTokens){
+    const error=new ManagementCommandRejection('Initial specification review needs '+capacity.minimumTokens+' tokens (counted input '+counted.inputTokens+', counting headroom 256, output '+request.outputTokens+', retained routing '+routingTokens+'); existing stage allocation '+specificationRequest.stageTokens+'. Request '+counted.requestHash+'. No management inference was purchased.','initial_review_capacity',1,'authorize_assignment');
+    error.evidence.reviewCapacity={...capacity,availableTokens:specificationRequest.stageTokens};throw error;
+   }
    let amendments:ManagementRow[]=[];
    const plan=await rpc<{commands:ManagementRow[];availableTokens:number}|null>('project_org_review_token_plan',{
     p_job:claim.job.id,p_lease:claim.job.lease,p_worker:worker.id,p_tokens:capacity.minimumTokens});
@@ -578,7 +593,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
     if(!Array.isArray(plan.commands)||!plan.commands.every(c=>c.action==='amend_delegation'
      &&focused.some(n=>n.id===c.nodeId&&n.parent_id===principalId&&n.kind==='worker')))
      throw Error('Native review resource plan is not confined to direct workers');
-    available=Number(plan.availableTokens);amendments=plan.commands;
+    available=specificationRequest?Math.min(Number(plan.availableTokens),specificationRequest.stageTokens):Number(plan.availableTokens);amendments=plan.commands;
     capacity=initialReviewCapacity(request,available,counted,routingTokens);
    }
    if(!capacity.fits){
@@ -588,15 +603,17 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    const deadline=new Date(Math.min(...[saved.mission.deadline,worker.deadline,principal.deadline,(projectRecord.data as ManagementRow).deadline].map(v=>Date.parse(String(v))))).toISOString();
    const seconds=180;
    if(Date.parse(deadline)-Date.now()<seconds*1000)throw Error('Initial review execution window is insufficient');
-   const smart={objective:'Independently verify the completed research candidate against its saved source requirements and evidence.',
+   const smart={objective:initialSpecification?'Independently verify the completed specification candidate against its saved original requirements, reviewed research and fixed phase acceptance checks.':'Independently verify the completed research candidate against its saved source requirements and evidence.',
     parentObjective:principal.objective,instruction:review.instruction,capability:'analysis',
     deliverable:'The existing structured independent review verdict, with every fixed phase acceptance check and evidence-based findings.',
     acceptance:PROJECT_ACCEPTANCE_IDS.map(id=>({criterion:id,evidence:'The saved independent review includes this check exactly once with supporting evidence.'})),
-    inventory:[{item:'Complete counted initial review request, including instructions, schema, requirements, candidate and source evidence',contextChars:JSON.stringify(initialReviewCountRequest(request,counted.model)).length}],
+    inventory:[initialSpecification?{item:'Complete actual independent specification review input, including every fixed acceptance check, original objective, full current candidate, reviewed research and source evidence',contextChars:Array.from(request.input).length}:{item:'Complete counted initial review request, including instructions, schema, requirements, candidate and source evidence',contextChars:JSON.stringify(initialReviewCountRequest(request,counted.model)).length}],
     estimate:{basis:'declared_inventory',tokens:capacity.minimumTokens,seconds,
      rationale:JSON.stringify({requestHash:counted.requestHash,provider:counted.provider,model:counted.model,inputTokens:counted.inputTokens,outputTokens:request.outputTokens,routingTokens,countedAt:counted.checkedAt}),
      uncertainty:'Authenticated provider count is a sizing reference; retained routing reservations estimate routing. Native current model, token, monetary and lease admission remains authoritative.'},
     tokens:available,maxAssignments:1,deadline,paths:[]};
+   if(initialSpecification&&smartJsonbChars(smart)+smart.inventory[0].contextChars>48000)
+    throw Error('Initial specification review context needs '+(smartJsonbChars(smart)+smart.inventory[0].contextChars)+' characters (input '+smart.inventory[0].contextChars+', SMART '+smartJsonbChars(smart)+'); existing bound 48000. Request '+counted.requestHash+'. No management inference was purchased.');
    reviewAmendments=amendments.length;
    reviewCommands=[...amendments,{action:'authorize_assignment',assignmentId:review.id,smart}];
   }catch(error){

@@ -3,6 +3,7 @@ import type {Project} from './store';
 import type {Mission,Assignment} from '@/lib/missions/types';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {DEFAULT_MISSION_INPUT_LIMIT,missionInputLimit} from '@/lib/missions/request-budget';
+import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {commissioningSmartCapacity,type CommissioningSmartCapacity} from './smart-diagnostics';
 import {
   completeManagementRows,eligibleCommissioningAgents,requireCommissioningAgentPair,codingCapacityManagerStage,committedCommissioningPackageRoles,type CommissioningPackageRoles,
@@ -218,8 +219,82 @@ export async function preflightManagementResume(p: Project): Promise<string | nu
     // Validate the same durable decision evidence the worker will use before
     // resuming. The existing SQL writer independently preserves retry authority,
     // paid-call history and the exact assignment under its transaction locks.
-    const current = await preflightManagementContext(p.id, binding.node_id, false, false, undefined, job.id);
-    if (current.principalId !== binding.node_id || current.chars > current.inputLimit)
-        throw Error('Current management context cannot fit without losing required evidence');
+    // The initial specification review is already determined by its completed
+    // candidate, dependency and appointed reviewer. Validate that exact worker
+    // request instead of building a management prompt which will never be used.
+    if (!await preflightInitialSpecificationReview(p, mission.project_evidence, job.payload, binding.node_id)) {
+        const current = await preflightManagementContext(p.id, binding.node_id, false, false, undefined, job.id);
+        if (current.principalId !== binding.node_id || current.chars > current.inputLimit)
+            throw Error('Current management context cannot fit without losing required evidence');
+    }
     return 'management-context-preparation-v1:' + createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+}
+
+async function preflightInitialSpecificationReview(p:Project,managementEvidence:unknown,managementPayload:unknown,principalId:string):Promise<boolean>{
+    const previous=(managementEvidence as ManagementRow|null)?.previousMissionId;
+    if(p.phase!=='specification'||typeof previous!=='string')return false;
+    const db=getSupabaseAdminClient();
+    const {data:mission,error}=await db.from('agent_missions').select('*')
+        .eq('id',previous).eq('project_id',p.id).maybeSingle<Mission>();
+    if(error||!mission)throw Error('Initial specification review checkpoint unavailable');
+    if(mission.project_kind!=='specification'||(mission.project_evidence as ManagementRow|null)?.projectProfile!=='game')return false;
+    const jobs=await completeManagementRows<Assignment>(()=>db.from('mission_assignments').select('*').eq('mission_id',mission.id),'id');
+    const candidates=jobs.filter(j=>j.job_key==='compose'&&j.role==='compose'&&j.status==='completed');
+    const reviews=jobs.filter(j=>j.job_key==='review'&&j.role==='review');
+    if(candidates.length!==1||reviews.length!==1)return false;
+    const candidate=candidates[0],review=reviews[0];
+    if(!initialSpecificationReviewFormat(mission,candidate))return false;
+    const marker=(managementPayload as ManagementRow|null)?.deterministicReviewCommissioning as ManagementRow|undefined;
+    if(marker&&(marker.assignmentId!==review.id||marker.checkpointMissionId!==mission.id))
+        throw Error('Initial specification review resume identity changed');
+    if(review.status!=='queued'||review.attempts!==0||review.result!==null||review.lease||review.lease_until)return false;
+    if(mission.status!=='running'||candidate.agent_id===review.agent_id||candidate.lease||candidate.lease_until
+        ||review.dependencies.length!==1||review.dependencies[0]!=='compose')
+        throw Error('Initial specification review candidate or dependency changed');
+    const [bindings,contracts]=await Promise.all([
+        completeManagementRows<AssignmentBinding>(()=>db.from('project_organization_assignments').select('assignment_id,node_id')
+            .in('assignment_id',[candidate.id,review.id]),'assignment_id'),
+        completeManagementRows<ManagementRow>(()=>db.from('project_worker_contracts').select('*').eq('project_id',p.id)
+            .in('target_assignment',[candidate.id,review.id]),'id'),
+    ]);
+    const candidateBinding=bindings.find(b=>b.assignment_id===candidate.id),reviewBinding=bindings.find(b=>b.assignment_id===review.id);
+    if(bindings.length!==2||!candidateBinding||!reviewBinding||candidateBinding.node_id===reviewBinding.node_id)
+        throw Error('Initial specification reviewer assignment binding changed');
+    const nodes=await rowsByIds<ManagementNode>([principalId,candidateBinding.node_id,reviewBinding.node_id],
+        ids=>db.from('project_organization_nodes').select('*').eq('project_id',p.id).in('id',ids),'id');
+    const principal=nodes.find(n=>n.id===principalId),writer=nodes.find(n=>n.id===candidateBinding.node_id),reviewer=nodes.find(n=>n.id===reviewBinding.node_id);
+    if(!principal||!writer||!reviewer||principal.status!=='active'||principal.kind==='worker'
+        ||[writer,reviewer].some(n=>n.kind!=='worker'||n.status!=='active'||n.parent_id!==principalId
+            ||!Array.isArray(n.tools)||!n.tools.includes('analysis'))
+        ||(reviewer.tools as string[]).includes('development')
+        ||writer.agent_id!==candidate.agent_id||reviewer.agent_id!==review.agent_id)
+        throw Error('Initial specification reviewer reporting authority changed');
+    const agents=await rowsByIds<ManagementRow>([candidate.agent_id,review.agent_id],
+        ids=>db.from('managed_agents').select('id,version,archived').in('id',ids),'id');
+    if(agents.length!==2||agents.some(a=>a.archived!==false||a.version!==mission.team.find(t=>t.id===a.id)?.version))
+        throw Error('Initial specification reviewer roster changed');
+    const source=contracts.find(c=>c.target_assignment===candidate.id);
+    if(contracts.length!==1||!source||source.manager_id!==principalId||source.worker_id!==writer.id
+        ||source.role!=='compose'||source.agent_version!==mission.team.find(t=>t.id===candidate.agent_id)?.version
+        ||(source.contract as ManagementRow|null)?.parentObjective!==principal.objective)
+        throw Error('Initial specification candidate SMART authority changed');
+    const cutoff=Math.min(...[p.deadline,mission.deadline,principal.deadline,writer.deadline,reviewer.deadline].map(v=>Date.parse(String(v))));
+    if(!Number.isFinite(cutoff)||cutoff-Date.now()<180000)throw Error('Initial specification review execution window is insufficient');
+    const calls=await completeManagementRows<ManagementRow>(()=>db.from('mission_calls').select('id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt')
+        .eq('job_id',candidate.id),'id');
+    const authenticated=(call:ManagementRow,operation:string)=>{
+        const envelope=call.provider_receipt as {version?:number;receipt?:ManagementRow}|null,receipt=envelope?.receipt;
+        return call.status==='completed'&&Number.isSafeInteger(call.actual_tokens)&&Number(call.actual_tokens)>0
+            &&Number.isSafeInteger(call.reserved_tokens)&&Number(call.reserved_tokens)>0&&envelope?.version===1
+            &&receipt?.operation===operation&&receipt.responseStatus==='completed'
+            &&typeof receipt.id==='string'&&receipt.id.length>0&&typeof receipt.requestId==='string'&&receipt.requestId.length>0
+            &&call.model===String(receipt.provider)+':'+String(receipt.model)
+            &&Number((receipt.usage as ManagementRow)?.total_tokens)===call.actual_tokens;
+    };
+    const execution=calls.filter(c=>authenticated(c,'execution')&&c.model===candidate.result?.provider+':'+candidate.result?.model)
+        .sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)))[0];
+    if(!execution||!calls.some(c=>authenticated(c,'routing')&&c.lease===execution.lease&&String(c.created_at)<=String(execution.created_at)))
+        throw Error('Initial specification review authenticated candidate receipts unavailable');
+    initialSpecificationReviewRequest({mission,job:review},jobs);
+    return true;
 }
