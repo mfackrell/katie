@@ -79,5 +79,6 @@ export async function assertSpecificationSharedCapacity(db,c){
   await assert.rejects(db.query('select reserve_mission_call($1,$2,$3,$4,6000)',[review.id,lease,randomUUID(),'openai:gpt-5.3-codex']),/SMART cumulative token authority exhausted/);
  });
  await (await import('./assert-specification-capacity-recovery.mjs')).assertSpecificationCapacityRecovery(db,{...c,job,claim,budget,one});
+ if(process.env.KATIE_TEST_REJECTED_SPECIFICATION_CHECKPOINT==='1')await (await import('./assert-retained-rejected-specification.mjs')).assertRetainedRejectedSpecification(db,{...c,job,claim,budget,one});
  console.log('SPECIFICATION_SHARED_CAPACITY_PASS: production-sized request; independent SMART/node/stage/parent caps; native reservation unchanged');
 }

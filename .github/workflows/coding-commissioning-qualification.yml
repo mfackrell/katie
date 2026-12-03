@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'lib/projects/organization.ts'
+      - 'lib/projects/management-context.ts'
+      - 'lib/projects/management-context-preflight.ts'
       - 'lib/missions/model.ts'
       - 'supabase/migrations/20261201003000_worker_request_admission.sql'
       - 'supabase/migrations/20261201022000_provider_failure_checkpoint.sql'
@@ -12,6 +14,7 @@ on:
       - 'supabase/migrations/20261202210100_specification_coordination_resume.sql'
       - 'supabase/migrations/20261202213000_specification_shared_capacity.sql'
       - 'supabase/migrations/20261202213100_specification_capacity_admission_recovery.sql'
+      - 'supabase/migrations/20261203120000_retained_rejected_specification_checkpoint.sql'
       - 'tests/project-worker-admission.test.mjs'
       - 'tests/helpers/assert-worker-resource-admission.mjs'
       - 'tests/worker-resource-admission-postgres.test.mjs'
@@ -26,6 +29,9 @@ on:
       - 'tests/helpers/assert-specification-shared-capacity.mjs'
       - 'tests/helpers/assert-specification-capacity-recovery.mjs'
       - 'tests/specification-shared-capacity-postgres.test.mjs'
+      - 'tests/helpers/assert-retained-rejected-specification.mjs'
+      - 'tests/retained-rejected-specification-postgres.test.mjs'
+      - 'tests/management-context-rejected-specification.test.mjs'
       - '.github/workflows/coding-commissioning-qualification.yml'
 permissions:
   contents: read
@@ -50,7 +56,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - name: Current commissioning guidance and unchanged context, SMART and hierarchy
-        run: node --test tests/management-direct-worker-authority.test.mjs tests/project-organization-runtime.test.mjs tests/management-commissioning-diagnostics.test.mjs tests/management-context.test.mjs tests/management-context-growth.test.mjs
+        run: node --test tests/management-direct-worker-authority.test.mjs tests/project-organization-runtime.test.mjs tests/management-commissioning-diagnostics.test.mjs tests/management-context.test.mjs tests/management-context-growth.test.mjs tests/management-context-exact-references.test.mjs tests/management-pending-mission-context.test.mjs tests/management-context-rejected-specification.test.mjs
       - name: Install isolated PostgreSQL 16
         run: |
           if ! test -x /usr/lib/postgresql/16/bin/initdb; then
@@ -63,5 +69,5 @@ jobs:
         run: node --test tests/orchestration-routing.test.mjs tests/project-worker-admission.test.mjs tests/worker-resource-admission-postgres.test.mjs
       - name: Appointed specification owners and preserved coordination resume
         run: node --test tests/specification-execution-owner-postgres.test.mjs
-      - name: Shared specification capacity and retained zero-call recovery
-        run: node --test tests/specification-shared-capacity-postgres.test.mjs
+      - name: Shared specification capacity and retained rejected-draft correction
+        run: node --test tests/retained-rejected-specification-postgres.test.mjs

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {DEFAULT_MISSION_INPUT_LIMIT,PROJECT_MANAGEMENT_INPUT_LIMIT} from '@/lib/missions/request-budget';
 import {compactExceptionLedgerText} from './exception-ledger-text';
 
@@ -34,13 +35,20 @@ type Inputs={
 function required(condition:unknown,reason:string):asserts condition{
  if(!condition)throw Error('Required management evidence unavailable: '+reason);
 }
+function dependenciesCompleted(job:ManagementRow,statuses:AssignmentStatus[]):boolean{
+ const dependencies=Array.isArray(job.dependencies)?job.dependencies:[];
+ return dependencies.every(key=>statuses.some(s=>s.mission_id===job.mission_id&&s.job_key===key&&s.status==='completed'));
+}
 // A generated planning/review assignment has a generic local instruction. Its
 // bound mission carries the actual phase, objective and immutable source data.
 // Read these before asking its immediate manager to write a SMART contract.
-export function pendingWorkerMissionIds(principalId:string,phase:unknown,bindings:AssignmentBinding[],evidence:ManagementRow[],nodes:ManagementNode[]):string[]{
+export function pendingWorkerMissionIds(principalId:string,phase:unknown,bindings:AssignmentBinding[],evidence:ManagementRow[],nodes:ManagementNode[],statuses:AssignmentStatus[]):string[]{
  if(!['research','specification','assessment'].includes(String(phase)))return [];
  const direct=new Map(nodes.filter(n=>n.parent_id===principalId&&n.kind==='worker').map(n=>[n.id,n]));
- const selected=evidence.filter(e=>['queued','awaiting_approval'].includes(String(e.status))&&
+ // A review behind an unfinished/failed composition cannot be commissioned.
+ // Retain that assignment's identity, status and dependency in evidence, but
+ // fetch its full mission source only when an assignment is dependency-ready.
+ const selected=evidence.filter(e=>['queued','awaiting_approval'].includes(String(e.status))&&dependenciesCompleted(e,statuses)&&
   bindings.some(b=>b.assignment_id===e.id&&direct.has(b.node_id)));
  return [...new Set(selected.map(e=>{
   const binding=bindings.find(b=>b.assignment_id===e.id)!;
@@ -234,6 +242,38 @@ function compactExactManagementValues(payload:ManagementRow,aliasedFinalContract
   contextReferencePolicy:'Only contextReferencePaths contain generated JSON Pointer $ref values; resolve them recursively. All other $ref objects are literal source data.'};
 }
 
+// A rejected specification is stored as the exact provider JSON string. In a
+// management request that string is escaped again and hides repeated contracts
+// from the existing exact-value compactor. Decode only this known JSON field in
+// a read-only fallback; workers still receive the unchanged durable raw draft.
+function projectRejectedSpecifications(payload:ManagementRow):ManagementRow|null{
+ const sources:ManagementRow[]=[];
+ const evidence=(payload.evidence as ManagementRow[]).map((row,i)=>{
+  const result=row.result as ManagementRow|null|undefined;
+  const raw=result?.rejectedSpecification;
+  if(typeof row.id!=='string'||typeof raw!=='string')return row;
+  let parsed:unknown;
+  try{parsed=JSON.parse(raw);}catch{return row;}
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return row;
+  // Invalid provider JSON may contain duplicate keys or numbers that JS would
+  // round. Decode only when removing insignificant whitespace is the entire
+  // serialization difference; otherwise retain the opaque original evidence.
+  let normalized='',quoted=false,escaped=false;
+  for(const character of raw){
+   if(quoted){normalized+=character;if(escaped)escaped=false;else if(character==='\\')escaped=true;else if(character==='"')quoted=false;}
+   else if(character==='"'){quoted=true;normalized+=character;}
+   else if(!/[ \t\r\n]/.test(character))normalized+=character;
+  }
+  if(JSON.stringify(parsed)!==normalized)return row;
+  sources.push({path:'#/evidence/'+i+'/result/rejectedSpecification',
+   source:{table:'mission_assignments',id:row.id,column:'result',field:'rejectedSpecification'},
+   rawSha256:createHash('sha256').update(raw).digest('hex'),rawCharacters:raw.length});
+  return {...row,result:{...result,rejectedSpecification:parsed}};
+ });
+ return sources.length?{...payload,evidence,decodedSpecificationSources:sources,
+  decodedSpecificationPolicy:'Only the listed rejectedSpecification fields are decoded JSON objects for this management view. Every parsed field and validation diagnostic is retained. The exact provider JSON string, including formatting, remains at the listed durable source with its raw SHA-256. This projection is not validation, approval, or worker execution input.'}:null;
+}
+
 export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSION_INPUT_LIMIT):string{
  const {principalId,topology,scopedNodes,project}=input;
  const scope=managementScope(topology,principalId);
@@ -265,16 +305,15 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   const contracts=input.workerContracts.filter(c=>c.role===job.role&&(
    c.target_assignment===id||c.package_id&&input.workPackageAttempts.some(a=>a.package_id===c.package_id&&a.mission_id===job.mission_id)||
    c.work_id&&input.work.some(w=>w.id===c.work_id&&w.mission_id===job.mission_id)));
-  const dependencies=Array.isArray(job.dependencies)?job.dependencies:[];
-  const dependenciesCompleted=dependencies.every(dependency=>input.statuses.some(s=>s.mission_id===job.mission_id&&s.job_key===dependency&&s.status==='completed'));
+  const ready=dependenciesCompleted(job,input.statuses);
   const queued=['queued','awaiting_approval'].includes(String(job.status));
-  return {assignmentId:id,status:job.status,contractIds:contracts.map(c=>c.id),dependenciesCompleted,
-   commissioningRequired:queued&&!job.lease&&!job.lease_until&&contracts.length===0&&dependenciesCompleted&&input.bindings.some(b=>b.assignment_id===id&&immediate.some(n=>n.id===b.node_id&&n.kind==='worker'&&n.status==='active')),
+  return {assignmentId:id,status:job.status,contractIds:contracts.map(c=>c.id),dependenciesCompleted:ready,
+   commissioningRequired:queued&&!job.lease&&!job.lease_until&&contracts.length===0&&ready&&input.bindings.some(b=>b.assignment_id===id&&immediate.some(n=>n.id===b.node_id&&n.kind==='worker'&&n.status==='active')),
    executionState:job.status==='completed'?'completed':job.status==='running'||job.lease?'active':
     queued?(contracts.length?'commissioned_awaiting_execution':'uncommissioned'):String(job.status)};
  });
  const pendingIds=pendingWorkerMissionIds(principalId,project.phase,input.bindings,
-  chosenIds.map(id=>evidenceById.get(id)!),input.scopedNodes);
+  chosenIds.map(id=>evidenceById.get(id)!),input.scopedNodes,input.statuses);
  const pendingById=new Map((input.pendingMissions??[]).map(m=>[m.id,m]));
  required(pendingById.size===(input.pendingMissions??[]).length,'duplicate pending mission');
  const pendingWorkerMissions=pendingIds.map(id=>{
@@ -439,5 +478,21 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
  candidates.push(exact);
  const smallest=candidates.reduce((a,b)=>a.length<=b.length?a:b);
  if(smallest.length<=limit)return smallest;
+ const decoded=projectRejectedSpecifications(payload);
+ if(decoded){
+  const projected=JSON.stringify(compactExactManagementValues(decoded,finalContractProjection!==finalContract));
+  if(projected.length<=limit)return projected;
+  // Both existing representations are lossless. Form the exception table from
+  // unreferenced rows before exact-value compaction, so generated pointers can
+  // never target paths removed by the table projection.
+  const table=compactExceptionRows({...decoded,contextReferencePolicy:''});
+  if(table){
+   const {contextReferencePolicy:tablePolicy,...values}=table;
+   const packed=compactExactManagementValues(values,finalContractProjection!==finalContract);
+   packed.contextReferencePolicy=String(packed.contextReferencePolicy)+String(tablePolicy);
+   const text=JSON.stringify(packed);
+   if(text.length<=limit)return text;
+  }
+ }
  throw Error('Required management decision evidence exceeds bounded context; do not omit current contracts, unresolved exceptions, or necessary assignment results.');
 }
