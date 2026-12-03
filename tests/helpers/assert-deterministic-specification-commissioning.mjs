@@ -106,6 +106,8 @@ export async function assertDeterministicSpecificationCommissioning(db,c){
  const routingCall=randomUUID();
  assert.equal((await one('select reserve_mission_routing_call($1,$2,$3,$4,5174) ok',[compose.id,claimed.job.lease,routingCall,'openai:gpt-5.3-codex'])).ok,true);
  await db.query('select finish_mission_call($1,3047)',[routingCall]);
- assert.equal((await one('select reserve_mission_call($1,$2,$3,$4,$5) ok',[compose.id,claimed.job.lease,randomUUID(),'openai:gpt-5.3-codex',counted.inputTokens+256+6000])).ok,true,'Actual measured worker request admitted natively');
+ const executionCall=randomUUID();
+ assert.equal((await one('select reserve_mission_call($1,$2,$3,$4,$5) ok',[compose.id,claimed.job.lease,executionCall,'openai:gpt-5.3-codex',counted.inputTokens+256+6000])).ok,true,'Actual measured worker request admitted natively');
+ if(process.env.KATIE_TEST_MANAGED_SPECIFICATION_REVIEW==='1')await (await import('./assert-managed-specification-review.mjs')).assertManagedSpecificationReview(db,{...c,claimed,routingCall,executionCall});
  console.log('DETERMINISTIC_SPECIFICATION_COMMISSIONING_PASS: paid failure preserved; same child; immutable one-use continuation; native no-inference guard; real request and SMART admitted; fresh independent review retained');
 }

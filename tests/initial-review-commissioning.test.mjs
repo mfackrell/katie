@@ -1,31 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
+import {gameFixture} from './fixtures/game-project.mjs';
 
-function fixture({available=30000,countFailure=false,badMarker=false,rebalance=false}={}){
+function fixture({available=30000,countFailure=false,badMarker=false,rebalance=false,specification=false,countTokens=1000,version=1}={}){
  const id=()=>randomUUID(),project=id(),principal=id(),writer=id(),reviewer=id(),writerAgent=id(),reviewerAgent=id(),managerAgent=id();
  const deadline=new Date(Date.now()+3600000).toISOString(),lease=id(),missionId=id(),managementId=id();
  const team=[writerAgent,reviewerAgent].map(agent=>({id:agent,version:1,archived:false,config:{instructions:'Verify saved source evidence.',maxInputChars:16000,maxActiveTasks:1,research:true,development:false}}));
  const mission={id:missionId,project_id:project,project_kind:'research',objective:'Research the requested change. Give findings in at most 700 words.',project_evidence:{requirements:['Preserve the original requirements.']},team,status:'running',deadline,repository_id:null};
  const compose={id:id(),mission_id:missionId,job_key:'compose',role:'compose',agent_id:writerAgent,instruction:'Synthesize saved sources.',dependencies:[],payload:{},status:'completed',attempts:1,lease:null,lease_until:null,result:{text:'Supported findings from saved sources.',provider:'openai',model:'gpt-6.2-sol'}};
  const review={id:id(),mission_id:missionId,job_key:'review',role:'review',agent_id:reviewerAgent,instruction:'Independently verify the requested outcome and supporting work.',dependencies:['compose'],payload:{},status:'queued',attempts:0,lease:null,lease_until:null,result:null};
+ if(specification){
+  const f=gameFixture();
+  mission.project_kind='specification';mission.objective='Specify the requested application completely using the saved reviewed research.';
+  mission.project_evidence={projectProfile:'game',specificationBudget:{version},reviewedResearch:{reviewedMissionId:id(),text:'Preserve all original behavior and reviewed source requirements.'}};
+  compose.result.text=JSON.stringify({name:'Counter',summary:'Controlled software build',requirements:['Preserve required behavior'],allowedPaths:f.allowedPaths,milestones:[{title:'Complete behavior',instruction:'Implement the approved behavior',contract:f.contract}],finalContract:f.contract,game:f.game});
+  compose.result.specificationNormalization={operation:'canonical-validation-and-contract-expansion',expandedHash:createHash('sha256').update(compose.result.text).digest('hex'),independentReviewRequired:true};
+ }
  const manager={id:id(),mission_id:managementId,job_key:'manage',role:'work',agent_id:managerAgent,status:'running',attempts:2,lease:id(),lease_until:deadline,result:null,instruction:'Manage established work.',dependencies:[],payload:{organizationNodeId:principal,deterministicReviewCommissioning:{assignmentId:badMarker?id():review.id,checkpointMissionId:missionId}}};
  const claim={job:manager,mission:{id:managementId,project_id:project,project_kind:'management',calls:1,project_evidence:{organizationNodeId:principal,previousMissionId:missionId}}};
  const nodes=[{id:principal,project_id:project,kind:'project_director',agent_id:managerAgent,parent_id:null,status:'active',objective:'Deliver the owner outcome.',deadline,tools:['analysis','manage'],token_limit:300000},
   {id:writer,project_id:project,kind:'worker',agent_id:writerAgent,parent_id:principal,status:'active',deadline,tools:['analysis'],token_limit:100000},
   {id:reviewer,project_id:project,kind:'worker',agent_id:reviewerAgent,parent_id:principal,status:'active',deadline,tools:['analysis'],token_limit:available}];
- const receipt=(operation,model,actual)=>({version:1,receipt:{id:id(),operation,provider:'openai',model,usage:{total_tokens:actual}}});
- const rows={work_projects:[{id:project,objective:'Deliver the owner outcome.',team:[writerAgent,reviewerAgent],phase:'research',deadline,cycles:0,max_cycles:8}],
+ const receipt=(operation,model,actual)=>({version:1,receipt:{id:id(),requestId:id(),responseStatus:'completed',operation,provider:'openai',model,usage:{total_tokens:actual}}});
+ const rows={work_projects:[{id:project,objective:'Deliver the owner outcome.',team:[writerAgent,reviewerAgent],phase:specification?'specification':'research',deadline,cycles:0,max_cycles:8}],
   project_organization_nodes:nodes,managed_agents:team,
   project_organization_assignments:[{assignment_id:compose.id,node_id:writer},{assignment_id:review.id,node_id:reviewer},{assignment_id:manager.id,node_id:principal}],
   mission_assignments:[compose,review,manager],agent_missions:[mission],
   mission_calls:[{id:id(),job_id:compose.id,lease,created_at:'2026-01-01T00:00:00Z',status:'completed',model:'openai:gpt-5.3-codex',reserved_tokens:4717,actual_tokens:2588,provider_receipt:receipt('routing','gpt-5.3-codex',2588)},
    {id:id(),job_id:compose.id,lease,created_at:'2026-01-01T00:00:01Z',status:'completed',model:'openai:gpt-6.2-sol',reserved_tokens:17212,actual_tokens:11784,provider_receipt:receipt('execution','gpt-6.2-sol',11784)}]};
  const db={from(table){let values=rows[table]??[],single=false;const q={select(){return q;},eq(key,value){values=values.filter(r=>r[key]===value);return q;},in(key,ids){values=values.filter(r=>ids.includes(r[key]));return q;},order(){return q;},range(start,end){values=values.slice(start,end+1);return q;},single(){single=true;return q;},maybeSingle(){single=true;return q;},then(ok){return Promise.resolve({data:single?values[0]??null:values,error:null}).then(ok);}};return q;}};
- const calls=[];let modelCalls=0,countCalls=0;
- const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{
-  readMission:async()=>({mission,jobs:[compose,review]}),rpc:async(name,args)=>{calls.push({name,args});
+ const calls=[];let modelCalls=0,countCalls=0,managementInputs=0;
+ const context=modules()('@/lib/projects/management-context');
+ const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/inspection':{workflowInspection:async()=>null},
+  '@/lib/projects/management-context':{...context,buildManagementDecisionContext:(...args)=>{managementInputs++;return context.buildManagementDecisionContext(...args);}},'@/lib/missions/store':{
+  readMission:async()=>({mission,jobs:rows.mission_assignments.filter(j=>j.mission_id===missionId)}),rpc:async(name,args)=>{calls.push({name,args});
    if(name==='project_provider_mode')return false;
    if(name==='project_org_review_token_plan')return rebalance?{availableTokens:25000,commands:[
     {action:'amend_delegation',nodeId:writer,expectedTokens:100000,tokens:80000,reason:'Preserve commitments and reallocate unused authority.'},
@@ -34,8 +44,9 @@ function fixture({available=30000,countFailure=false,badMarker=false,rebalance=f
    if(name==='project_org_decide')return true;
    throw Error('Unexpected RPC '+name);},
  }});
- const count=async(_request,reference)=>{countCalls++;if(countFailure)throw Error('Native input counter unavailable');return {inputTokens:1000,...reference,requestHash:'a'.repeat(64),checkedAt:new Date().toISOString()};};
+ const count=async(request,reference)=>{countCalls++;if(countFailure)throw Error('Native input counter unavailable');return {inputTokens:countTokens,...reference,requestHash:specification?createHash('sha256').update(JSON.stringify(load('@/lib/missions/initial-review-request').initialReviewCountRequest(request,reference.model))).digest('hex'):'a'.repeat(64),checkedAt:new Date().toISOString()};};
  return {load,claim,mission,compose,review,calls,rows,count,stats:()=>({modelCalls,countCalls}),
+  managementInputs:()=>managementInputs,
   run:()=>load('@/lib/projects/organization').executeManagementClaim(claim,async()=>{modelCalls++;throw Error('Management inference is forbidden');},count)};
 }
 
@@ -49,6 +60,96 @@ test('initial research review uses authenticated sizing and preserved routing re
  assert.equal(commands[0].smart.instruction,f.review.instruction);
  assert.equal(JSON.parse(commands[0].smart.estimate.rationale).routingTokens,4717,'Do not replace charged routing reservation by actual2588');
  assert.equal(f.calls.some(c=>['project_org_remaining_tokens','project_worker_unspent_commitments'].includes(c.name)),false,'Internal accounting remains behind the lease-authenticated native plan');
+});
+
+test('initial specification review uses fixed phase acceptance and the existing V1 stage ceiling without management context or inference',async()=>{
+  const f=fixture({specification:true,available:600000}),before=JSON.stringify(f.rows);await f.run();
+  assert.deepEqual(f.stats(),{modelCalls:0,countCalls:1});assert.equal(f.managementInputs(),0);
+  const commands=f.calls.find(c=>c.name==='project_org_decide').args.p_commands;assert.equal(commands.length,1);
+  const smart=commands[0].smart;assert.equal(smart.tokens,24000);assert.equal(smart.estimate.tokens,1000+256+5000+4717);
+  assert.deepEqual(Array.from(smart.acceptance,x=>x.criterion),Array.from(f.load('@/lib/projects/completion').PROJECT_ACCEPTANCE_IDS));
+  assert.equal(smart.instruction,f.review.instruction);assert.deepEqual(Array.from(smart.paths),[]);
+  const request=f.load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewRequest({mission:f.mission,job:f.review},[f.compose,f.review]);
+  assert.equal(smart.inventory[0].contextChars,Array.from(request.input).length);
+  assert.equal(JSON.stringify(f.rows),before,'No completed candidate, call, authority or history is rewritten');
+});
+
+test('V2 specification reviews retain their existing commissioning and byte-identical worker request',async()=>{
+ const f=fixture({specification:true,version:2}),claim={mission:f.mission,job:f.review};
+ const helper=f.load('@/lib/missions/initial-specification-review-request');
+ assert.equal(helper.initialSpecificationReviewFormat(f.mission,f.compose),false,'Native automatic allocation is V1-only');
+ const request=helper.initialSpecificationReviewRequest(claim,[f.compose,f.review]);
+ assert.equal(request.stageTokens,18000,'The direct request helper preserves the existing V2 stage ceiling');
+ let actual;
+ await assert.rejects(f.load('@/lib/missions/worker').executeClaim(claim,async(_,instruction,input,tools,format)=>{actual={instruction,input,tools,format};throw Error('Existing V2 review reached');}),/Existing V2 review reached/);
+ assert.equal(actual.instruction,request.instruction);assert.equal(actual.input,request.input);assert.equal(actual.tools,'none');assert.equal(actual.format,'comparison');
+ delete f.claim.job.payload.deterministicReviewCommissioning;
+ await assert.rejects(f.run(),/Management inference is forbidden/);
+ assert.deepEqual(f.stats(),{modelCalls:1,countCalls:0});
+ assert.equal(f.calls.some(c=>c.name==='project_org_review_token_plan'),false,'V2 never enters the V1-only native allocation');
+});
+
+test('dynamic evidence and retained findings use the existing specification management path',async()=>{
+ for(const mutate of [
+  f=>{f.mission.objective='Audit the operational workflow and execution records.';},
+  f=>{f.mission.objective+=f.load('@/lib/executive/source-handoff').EXECUTIVE_SOURCE_MARKER;},
+  f=>{f.mission.project_evidence.specificationRecovery={priorReviews:[{sourceJobId:randomUUID(),findings:'Retain the previous review finding.'}]};},
+ ]){
+  const f=fixture({specification:true});mutate(f);delete f.claim.job.payload.deterministicReviewCommissioning;
+  assert.equal(f.load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewFormat(f.mission,f.compose),false);
+  await assert.rejects(f.run(),/Management inference is forbidden/);
+  assert.deepEqual(f.stats(),{modelCalls:1,countCalls:0});assert.equal(f.calls.some(c=>c.name==='project_org_review_token_plan'),false);
+ }
+});
+
+test('saved revision or completed review does not enter initial specification commissioning',async()=>{
+ for(const previous of [{role:'revise',job_key:'revision',status:'queued'},{role:'review',job_key:'prior_review',status:'completed'}]){
+  const f=fixture({specification:true});delete f.claim.job.payload.deterministicReviewCommissioning;
+  f.rows.mission_assignments.push({...f.review,...previous,id:randomUUID()});
+  await assert.rejects(f.run(),/Management inference is forbidden/);
+  assert.deepEqual(f.stats(),{modelCalls:1,countCalls:0});assert.equal(f.calls.some(c=>c.name==='project_org_review_token_plan'),false);
+ }
+});
+
+test('specification review request is byte-identical to actual worker and preserves all source evidence and structured checks',async()=>{
+ const f=fixture({specification:true}),claim={mission:f.mission,job:f.review};
+ const request=f.load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewRequest(claim,[f.compose,f.review]);let actual;
+ await assert.rejects(f.load('@/lib/missions/worker').executeClaim(claim,async(_,instruction,input,tools,format)=>{actual={instruction,input,tools,format};throw Error('Captured before provider');}),/Captured before provider/);
+ assert.equal(actual.instruction,request.instruction);assert.equal(actual.input,request.input);assert.equal(actual.format,'comparison');assert.equal(actual.tools,'none');
+ assert.match(actual.input,/Preserve all original behavior and reviewed source requirements/);
+ const payload=JSON.parse(actual.input.split('Evidence and candidate:\n')[1]);
+ assert.deepEqual(payload.priorFindings,[]);assert.equal(payload.candidate.result.fullSpecificationHash,f.load('@/lib/projects/contract').digest(f.load('@/lib/projects/contract').validateProjectPlan(JSON.parse(f.compose.result.text))));
+});
+
+test('same-timestamp server plan cannot hide the completed specification dependency from deterministic commissioning',async()=>{
+ const f=fixture({specification:true}),writerBinding=f.rows.project_organization_assignments.find(b=>b.assignment_id===f.compose.id);
+ const plan={...f.compose,id:'ffffffff-ffff-4fff-8fff-ffffffffffff',job_key:'plan',role:'plan',result:{output:'Server-owned plan; no inference'}};
+ writerBinding.created_at='2026-01-01T00:00:00Z';
+ f.rows.mission_assignments.push(plan);f.rows.project_organization_assignments.push({assignment_id:plan.id,node_id:writerBinding.node_id,created_at:writerBinding.created_at});
+ const selected=f.load('@/lib/projects/management-context').selectManagementEvidenceIds(f.rows.project_organization_assignments,f.rows.mission_assignments,f.rows.project_organization_nodes.map(n=>n.id));
+ assert.equal(selected.includes(plan.id),true);assert.equal(selected.includes(f.compose.id),false,'Regression reproduces real timestamp tie and arbitrary UUID selection');
+ await f.run();assert.deepEqual(f.stats(),{modelCalls:0,countCalls:1});assert.equal(f.managementInputs(),0);
+ const command=f.calls.find(c=>c.name==='project_org_decide').args.p_commands[0];assert.equal(command.assignmentId,f.review.id);assert.equal(command.smart.tokens,24000);
+});
+
+test('changed specification candidate, receipt, phase, prior findings or insufficient stage capacity fail before management inference and grant',async()=>{
+ for(const mutate of [f=>{f.compose.result.text+=' ';},f=>{f.compose.agent_id=f.review.agent_id;},f=>{f.rows.work_projects[0].phase='research';},
+  f=>{f.mission.project_evidence.specificationRecovery={priorReviews:[{sourceJobId:randomUUID(),findings:'Retain required corrective finding'}]};},
+  f=>{f.rows.mission_calls[1].provider_receipt.receipt.responseStatus='incomplete';},f=>{f.review.dependencies=[];},
+  f=>{f.rows.project_organization_nodes[2].tools.push('development');}]){
+  const f=fixture({specification:true});mutate(f);await assert.rejects(f.run());
+  assert.equal(f.stats().modelCalls,0);assert.equal(f.managementInputs(),0);assert.equal(f.calls.some(c=>c.name==='project_org_decide'),false);
+ }
+ const f=fixture({specification:true,countTokens:15000,available:600000});await assert.rejects(f.run(),e=>e.evidence?.code==='initial_review_capacity'&&e.message.includes('existing stage allocation 24000'));
+ assert.equal(f.calls.some(c=>c.name==='project_org_review_token_plan'),false);assert.equal(f.stats().modelCalls,0);assert.equal(f.managementInputs(),0);
+ const withRevision=fixture({specification:true});assert.throws(()=>withRevision.load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewRequest({mission:withRevision.mission,job:withRevision.review},[withRevision.compose,withRevision.review,{...withRevision.compose,role:'revise',status:'queued'}]),/Initial project specification review required/);
+});
+
+test('legacy specification reviews without normalization retain the established worker path',async()=>{
+ const f=fixture({specification:true});delete f.compose.result.specificationNormalization;let calls=0;
+ await assert.rejects(f.load('@/lib/missions/worker').executeClaim({mission:f.mission,job:f.review},async()=>{calls++;throw Error('Existing review reached');}),/Existing review reached/);assert.equal(calls,1);
+ delete f.claim.job.payload.deterministicReviewCommissioning;
+ await assert.rejects(f.run(),/Management inference is forbidden/);assert.equal(f.stats().modelCalls,1);assert.equal(f.stats().countCalls,0);
 });
 
 test('counter failure and insufficient measured allocation stop before management inference or commissioning',async()=>{

@@ -1,0 +1,72 @@
+import {createHash} from 'node:crypto';
+import {validateAssessment} from '@/lib/collaboration/review-contract';
+import {projectReviewAssessment,PROJECT_ACCEPTANCE_IDS,PROJECT_REVIEW_INSTRUCTION} from '@/lib/projects/completion';
+import {GAME_SPECIFICATION_FORMAT} from '@/lib/projects/game-specification-format';
+import {specificationCandidateEvidence,SPECIFICATION_STAGE_TOKENS} from '@/lib/projects/specification-recovery';
+import {WORKER_BASE,REVIEW_TIMING,staticResearchReviewEvidence} from './initial-review-request';
+import {SPECIFICATION_PHASE_RULE} from './specification-repair-request';
+import {encodeOperationalEvidence} from './operational-evidence';
+import {researchRecoveryEvidence} from './research-evidence';
+import {measureDeliverable} from './review-length';
+import {missionOutputLimit,fitsMissionEnvelope,missionInputLimit,CONTINUATION_SPECIFICATION_TOKENS} from './request-budget';
+import type {Assignment,Claim} from './types';
+
+export const GAME_REVIEW_REPRESENTATION='\nGAME REVIEW REPRESENTATION: Review the canonical saved plan supplied in candidate.result.specification, not the composition serialization shape. Its finalContract.scenarios contains the complete browser steps. Before evaluating any contract requirement, resolve milestone.contractRef="finalContract" to that complete contract and game browser stepsRef to the exact named finalContract scenario steps. These references are generated only after canonical equality checks; every unique contract remains inline. Composition serialization instructions are transport rules, not additional game requirements. Evaluate every substantive requirement and retained finding against this CURRENT candidate. Do not request edits solely to duplicate referenced contracts or restore composition format markers. Do not dismiss missing, changed, or contradictory rules, steps, assertions, scope or contracts as formatting. The prior draft, findings and charges remain saved.';
+
+export function initialSpecificationReviewFormat(mission:{project_kind?:unknown;project_evidence?:unknown;objective?:unknown},candidate?:{result?:unknown}){
+ const evidence=mission.project_evidence as {projectProfile?:string;specificationBudget?:{version?:number};specificationRecovery?:{priorReviews?:unknown}}|null;
+ const priorReviews=evidence?.specificationRecovery?.priorReviews;
+ // Automatic commissioning is backed by the native V1 resource plan. Other
+ // budget versions retain their established worker and management paths.
+ return mission.project_kind==='specification'&&evidence?.projectProfile==='game'&&evidence.specificationBudget?.version===1
+  &&typeof mission.objective==='string'&&staticResearchReviewEvidence(mission.objective)
+  &&!(Array.isArray(priorReviews)&&priorReviews.length)
+  &&(candidate?.result as {specificationNormalization?:unknown}|null)?.specificationNormalization!=null;
+}
+
+/** The phase already fixes this first independent review. Share its complete
+ * existing request with commissioning; no separate management task is needed. */
+export function initialSpecificationReviewRequest(claim:Claim,jobs:Assignment[]){
+ const {mission,job}=claim;
+ const evidence=mission.project_evidence as {projectProfile?:string;specificationBudget?:{version?:number};specificationRecovery?:{priorReviews?:unknown}}|null;
+ const priorReviews=evidence?.specificationRecovery?.priorReviews;
+ if(!mission.project_id||mission.project_kind!=='specification'||evidence?.projectProfile!=='game'
+  ||![1,2].includes(evidence.specificationBudget?.version??0)||!staticResearchReviewEvidence(mission.objective)
+  ||job.role!=='review'||job.job_key!=='review'||!mission.team[0]
+  ||jobs.some(j=>j.role==='revise'||j.role==='review'&&j.status==='completed')||Array.isArray(priorReviews)&&priorReviews.length)
+  throw Error('Initial project specification review required');
+ const completed=jobs.filter(j=>j.status==='completed'),target=completed.find(j=>j.job_key==='compose');
+ const normalization=target?.result?.specificationNormalization as {expandedHash?:unknown;independentReviewRequired?:unknown;operation?:unknown}|undefined;
+ if(!target?.result||typeof target.result.text!=='string'||target.agent_id===job.agent_id
+  ||job.dependencies.length!==1||job.dependencies[0]!=='compose'
+  ||normalization?.independentReviewRequired!==true||normalization.operation!=='canonical-validation-and-contract-expansion'
+  ||normalization.expandedHash!==createHash('sha256').update(target.result.text).digest('hex'))
+  throw Error('Completed validated specification review candidate changed');
+ const substantive=(result:Record<string,unknown>|null)=>{
+  if(typeof result?.text==='string')return specificationCandidateEvidence(result);
+  if(!result)return result;
+  const value={...result};
+  for(const key of ['routingReason','attemptedModels','composerNotes','revisionPatch','recoveredPatch'])delete value[key];
+  return value;
+ };
+ const assessment=validateAssessment(projectReviewAssessment(mission.objective,'specification'),[
+  {id:'turn-1',text:'Saved lead responsibilities: '+mission.team[0].config.instructions},
+  {id:'latest-user',text:mission.objective},
+ ]);
+ const persisted=researchRecoveryEvidence(mission.project_evidence,false) as Record<string,unknown>;
+ const research=persisted.reviewedResearch as {reviewedMissionId?:string}|undefined;
+ const recovery=persisted.recoveryCoverage as {sourceMissionId?:string;findings?:string}|undefined;
+ const projectEvidence={projectProfile:'game',reviewedResearch:persisted.reviewedResearch,reviewedResearchMissionId:research?.reviewedMissionId,
+  recoverySourceMissionId:recovery?.sourceMissionId,recoveryValidationFindings:recovery?.findings,
+  originalEvidence:'The full reviewed research is included; earlier drafts remain in durable mission records'};
+ const payload={objective:mission.objective,projectEvidence,
+  candidate:{key:target.job_key,result:substantive(target.result)},
+  measuredLength:measureDeliverable(mission.objective,target.result.text),
+  evidence:completed.filter(j=>j.role==='work'||j.role==='development').map(j=>({key:j.job_key,result:substantive(j.result)})),priorFindings:[]};
+ const instruction=WORKER_BASE+SPECIFICATION_PHASE_RULE+'\n'+GAME_SPECIFICATION_FORMAT+'\n'+PROJECT_REVIEW_INSTRUCTION+GAME_REVIEW_REPRESENTATION+REVIEW_TIMING;
+ const input='Independent assessment:\n'+JSON.stringify(assessment)+'\nRequired acceptance IDs:\n'+JSON.stringify(PROJECT_ACCEPTANCE_IDS)
+  +'\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence(payload));
+ if(!fitsMissionEnvelope(instruction,input,missionInputLimit(claim)))throw Error('Initial specification review evidence exceeds its bounded envelope');
+ return {instruction,input,outputTokens:missionOutputLimit(claim,input),
+  stageTokens:evidence.specificationBudget?.version===2?CONTINUATION_SPECIFICATION_TOKENS.review:SPECIFICATION_STAGE_TOKENS.review};
+}
