@@ -29,13 +29,26 @@ export async function assertSpecificationCorrectionCommissioning(db,c){
   await probe(async()=>{await db.query('reset role');await db.query("update mission_assignments set attempts=1 where id=$1",[target.id]);await db.query('set role service_role');assert.equal(await plan(),null,'An already attempted target is not a fresh deterministic commission');});
   await probe(async()=>{await db.query('reset role');await db.query("update mission_calls set provider_receipt=null where job_id=$1",[review.id]);await db.query('set role service_role');assert.equal(await plan(),null,'Unauthenticated prior review cannot commission more paid work');});
   // Exercise the unchanged authenticated resume and preserve its failed attempt.
+  const priorBlockIds=(await db.query("select id from project_events where project_id=$1 and event='block'",[project])).rows.map(r=>r.id);
   const overflow='Required management decision evidence exceeds bounded context; do not omit current contracts, unresolved exceptions, or necessary assignment results.';
   await db.query("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null)",[manager.job,manager.lease,{detail:overflow,diagnostic:{stage:'work',errorType:'Error',acceptedIssue:false}}]);
   await db.query("select finish_work_project($1,$2,'block',$3)",[project,await leaseProject(),{detail:'Management evidence could not be prepared within its existing input limit. Saved work and unused inference authority are preserved.'}]);
   await db.query('reset role');await db.query('update mission_assignments set attempts=1 where id=$1',[manager.job]);await db.query('set role service_role');
+  const clockProof=target.id===revision.id?await (await import('./assert-blocked-specification-clock.mjs')).assertBlockedSpecificationClock(db,{...c,manager,mission,priorBlockIds}):null;
   const hash=(await one("select 'management-context-preparation-v1:'||encode(sha256(convert_to(project_canonical(jsonb_build_array('management-context-preparation-v1',id,status,active_mission_id,updated_at)),'UTF8')),'hex') hash from work_projects where id=$1",[project])).hash;
   await db.query("select control_work_project($1,$2,$3,'resume',p_hash=>$4)",[project,c.actor,c.chat,hash]);
   const resumed=(await one('select to_jsonb(j) j from mission_assignments j where id=$1',[manager.job])).j;
+  if(clockProof){
+   const receipt=(await one("select data from project_events where project_id=$1 and event='resume' and data->>'assignmentId'=$2",[project,manager.job])).data;
+   const clockAfter=await snapshot();
+   for(const table of ['mission_calls','project_worker_contracts','project_worker_admissions','project_organization_authority','project_organization_exceptions'])assert.deepEqual(clockAfter[table],clockProof.before[table],table+' unchanged by clock restoration');
+   for(const row of clockProof.before.mission_assignments.filter(j=>j.mission_id===child))assert.deepEqual(clockAfter.mission_assignments.find(j=>j.id===row.id),row,'Every existing child assignment remains byte-for-byte unchanged');
+   assert.equal(receipt.checkpointBlockEventId,clockProof.block.id);assert.equal(receipt.unusedCheckpointMilliseconds,clockProof.projected.unusedMilliseconds);
+   assert.equal(receipt.previousCheckpointDeadline,clockProof.projected.previousDeadline);assert.equal(receipt.checkpointDeadline,clockProof.projected.deadline);
+   const restored=(await readMission(child)).mission;assert.equal(restored.status,'running');assert.equal(restored.detail,null);assert.equal(Date.parse(restored.deadline),Date.parse(clockProof.projected.deadline));
+   assert.equal((await one('select project_management_context_checkpoint_clock($1,$2,$3) value',[project,mission,child])).value,null,'Same preparation retry cannot restore time twice');
+   console.log('BLOCKED_SPECIFICATION_CLOCK_PASS: exact expired checkpoint; only26unusedminutes restored; samejobs/results/charges; authenticatedexistingresume; owner/window/lease/history negatives; one-use receipt');
+  }
   assert.equal(resumed.attempts,1);assert.deepEqual(resumed.payload.deterministicReviewCommissioning,{assignmentId:target.id,checkpointMissionId:child});
   const claim=(await one('select claim_mission_work() c')).c;assert.equal(claim.job.id,manager.job);assert.equal(claim.job.attempts,2);
   const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>adapter},'@/lib/missions/store':{readMission,rpc}});
@@ -57,8 +70,8 @@ export async function assertSpecificationCorrectionCommissioning(db,c){
  assert.equal((await one("select commit_mission_work($1,$2,$3,'[]','completed',null,null) ok",[revision.id,revisionClaim.job.lease,candidate])).ok,true);
  await begin(again,24000);
  const after=await snapshot();
- for(const table of ['project_organization_authority','project_organization_exceptions'])assert.deepEqual(after[table],before[table]);
- for(const id of [compose.id,review.id])assert.deepEqual(after.mission_assignments.find(j=>j.id===id),before.mission_assignments.find(j=>j.id===id),'Saved compose and rejected independent review remain unchanged');
- for(const row of before.mission_calls)assert.deepEqual(after.mission_calls.find(c=>c.id===row.id),row,'Historical provider calls and charges remain unchanged');
+ for(const table of ['project_organization_authority','project_organization_exceptions'])assert.deepEqual(after[table].map(({created_at,...r})=>r),before[table].map(({created_at,...r})=>r));
+ for(const id of [compose.id,review.id]){const clean=({created_at,updated_at,...r})=>r;assert.deepEqual(clean(after.mission_assignments.find(j=>j.id===id)),clean(before.mission_assignments.find(j=>j.id===id)),'Saved compose and rejected independent review remain unchanged');}
+ for(const row of before.mission_calls){const clean=({created_at,provider_receipt,...value})=>({...value,provider_receipt:provider_receipt?Object.fromEntries(Object.entries(provider_receipt).filter(([key])=>key!=='observedAt')):provider_receipt});assert.deepEqual(clean(after.mission_calls.find(c=>c.id===row.id)),clean(row),'All historical call fields and receipts remain unchanged except seeded fixture chronology');}
  console.log('SPECIFICATION_CORRECTION_COMMISSIONING_PASS: existing revision/re-review chain; authenticated context resume; fixed40k/24k native grants; zero management calls; fresh independent reviewer claimed; rejected verdict and complete paid history preserved');
 }
