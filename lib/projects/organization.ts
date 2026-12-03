@@ -4,6 +4,8 @@ import {rpc,readMission} from '@/lib/missions/store';
 import {initialResearchReviewRequest,initialReviewCapacity,initialReviewCountRequest,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
+import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
+import {initialDevelopmentScopeCommand} from './initial-development-scope';
 import {countInitialReviewInput,countBoundedMissionInput} from './initial-review-commissioning';
 import {retainedSpecificationRepairRequest,retainedSpecificationCountRequest,retainedSpecificationSmart} from '@/lib/missions/specification-repair-request';
 import {PROJECT_ACCEPTANCE_IDS} from './completion';
@@ -383,7 +385,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  // not every node's large contract, completed evidence and archived assignments.
  const [topology,projectRecord]=await Promise.all([
   completeManagementRows<ManagementNode>(()=>db.from('project_organization_nodes').select('id,agent_id,kind,management_level,parent_id,area,depth,status,decision_needed').eq('project_id',claim.mission.project_id),'id'),
-  db.from('work_projects').select('id,objective,team,approved_hash,verified_sha,phase,deadline,spec,milestone_index,cycles,max_cycles').eq('id',claim.mission.project_id).single(),
+  db.from('work_projects').select('id,objective,team,approved_hash,approval_hash,verified_sha,phase,deadline,spec,milestone_index,cycles,max_cycles,active_mission_id').eq('id',claim.mission.project_id).single(),
  ]);
  if(projectRecord.error||!projectRecord.data)throw Error('Durable organization topology or owner objective unavailable');
  const principalId=String(claim.job.payload.organizationNodeId??'');
@@ -415,6 +417,9 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   managementRowsByIds<ManagementRow>(packages.map(p=>String(p.id)),ids=>db.from('project_work_package_attempts').select('*').in('package_id',ids),['package_id','attempt']),
  ]);
  const pendingIds=pendingWorkerMissionIds(principalId,project.phase,bindings,evidence,focused,statuses);
+ const evidenceMissions=project.phase==='development'&&project.approved_hash
+  ?await managementRowsByIds<ManagementRow>([...new Set(evidence.map(e=>String(e.mission_id)))],ids=>db.from('agent_missions')
+   .select('id,project_id,project_kind,status').eq('project_id',claim.mission.project_id).in('id',ids),'id'):[];
  const pendingMissions=await managementRowsByIds<ManagementRow>(pendingIds,ids=>db.from('agent_missions')
   .select('id,project_id,project_kind,status,objective,project_evidence,deadline,team,repository_id')
   .eq('project_id',claim.mission.project_id).in('id',ids),'id');
@@ -460,7 +465,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const managementInput=()=>buildManagementDecisionContext({
   principalId,topology,scopedNodes:focused,project,
   executionTeam:appointmentAgents??team,exceptions,bindings,statuses,
-  evidence,plans,dependencies,scopeGrants:grants,workerContracts:workerContracts.map(c=>({...c,contractHash:createHash('sha256').update(canonical(c.contract)).digest('hex')})),
+  evidence,evidenceMissions,plans,dependencies,scopeGrants:grants,workerContracts:workerContracts.map(c=>({...c,contractHash:createHash('sha256').update(canonical(c.contract)).digest('hex')})),
   workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,
  },missionInputLimit(claim));
  const signedPackage=typeof (claim.mission.project_evidence as ManagementRow|null)?.packageExecutionAuthorizationId==='string';
@@ -478,6 +483,11 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
   ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings,pendingMissions):[];
  const previousMissionId=(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId;
+ const establishedDevelopmentScope=!providerControlled&&!recovery&&!signedCommissioning
+  ?await initialDevelopmentScopeCommand(projectRecord.data as ManagementRow,claim.mission.id,principalId):null;
+ const completedPhaseHandoff=!providerControlled&&!recovery&&project.phase==='specification'&&typeof previousMissionId==='string'
+  &&statuses.some(j=>j.mission_id===previousMissionId)&&statuses.filter(j=>j.mission_id===previousMissionId).every(j=>j.status==='completed')
+  ?await completedSpecificationHandoff(claim.mission.project_id!,claim.mission.id,previousMissionId):false;
  const retainedMission=pendingMissions.find(m=>m.id===previousMissionId);
  const retainedCheckpoint=(retainedMission?.project_evidence as ManagementRow|null)?.rejectedSpecificationCheckpoint as ManagementRow|undefined;
  const specificationMarker=claim.job.payload.deterministicSpecificationCommissioning as {assignmentId?:unknown;checkpointMissionId?:unknown}|undefined;
@@ -649,7 +659,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    decisionInstruction=signedPackageDecisionInstruction(stage,null,{attemptLimit:limit,projectCycles:project.cycles??NaN,projectCycleLimit:project.max_cycles??NaN,now:Date.now()});
   }
  }
- const deterministic=specificationCommands??reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
+ const deterministic=(establishedDevelopmentScope?[establishedDevelopmentScope]:null)??(completedPhaseHandoff?[{action:'ready'}]:null)??specificationCommands??reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
   ?resourceStage.map(s=>({action:'authorize_assignment',assignmentId:s.assignmentId,expectedContractHash:s.expectedContractHash,resources:s.requestCorrection!.resources})):null);
  const response=deterministic?{text:JSON.stringify(deterministic)}:await model(claim,decisionInstruction,managementInput(),'none');
  let commands:unknown;
@@ -680,7 +690,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    throw error;
   }
  }
- if(batch.every(c=>c.action==='ready')&&exceptions.some(e=>e.owner_id===principalId&&e.status==='open')){
+ if(!completedPhaseHandoff&&batch.every(c=>c.action==='ready')&&exceptions.some(e=>e.owner_id===principalId&&e.status==='open')){
   const rejected=new ManagementCommandRejection('Ready-only response cannot abandon an owned open exception; correct, resolve with verified evidence, or escalate','unresolved_management_exception',1,'ready');
   rejected.evidence.proposalHash=proposalHash;throw rejected;
  }

@@ -6,6 +6,8 @@ import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {DEFAULT_MISSION_INPUT_LIMIT,missionInputLimit} from '@/lib/missions/request-budget';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
+import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
+import {initialDevelopmentScopeCommand} from './initial-development-scope';
 import {commissioningSmartCapacity,type CommissioningSmartCapacity} from './smart-diagnostics';
 import {
   completeManagementRows,eligibleCommissioningAgents,requireCommissioningAgentPair,codingCapacityManagerStage,committedCommissioningPackageRoles,type CommissioningPackageRoles,
@@ -38,7 +40,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
     completeManagementRows<ManagementNode>(()=>db.from('project_organization_nodes')
       .select('id,agent_id,kind,management_level,parent_id,area,depth,status,decision_needed')
       .eq('project_id',projectId),'id'),
-    db.from('work_projects').select('id,objective,team,approved_hash,verified_sha,phase,deadline,spec,milestone_index,max_cycles,active_mission_id,status')
+    db.from('work_projects').select('id,objective,team,approved_hash,approval_hash,verified_sha,phase,deadline,spec,milestone_index,max_cycles,active_mission_id,status')
       .eq('id',projectId).single(),
   ]);
   if(projectRecord.error||!projectRecord.data)throw Error('Current project contract unavailable');
@@ -90,6 +92,9 @@ export async function preflightManagementContext(projectId:string,principalId:st
   }
   // SQL preserves the failed result and detail when requeuing this job.
   const evidence=preparingRetryAssignmentId?savedEvidence.map(e=>e.id===preparingRetryAssignmentId?{...e,status:'running'}:e):savedEvidence;
+  const evidenceMissions=project.phase==='development'&&project.approved_hash
+    ?await rowsByIds<ManagementRow>([...new Set(evidence.map(e=>String(e.mission_id)))],ids=>db.from('agent_missions')
+      .select('id,project_id,project_kind,status').eq('project_id',projectId).in('id',ids),'id'):[];
   let inputLimit=configuredInputLimit??DEFAULT_MISSION_INPUT_LIMIT;
   let preparingCheckpointId:string|undefined;
   if(configuredInputLimit===undefined||preparingRetryAssignmentId){
@@ -157,7 +162,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
   }
   const context={
     principalId,topology,scopedNodes:focused,project,executionTeam:eligible??team,
-    exceptions,bindings,statuses,evidence,plans,dependencies,scopeGrants:grants,
+    exceptions,bindings,statuses,evidence,evidenceMissions,plans,dependencies,scopeGrants:grants,
     workerContracts:contracts,workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,
   };
   // A transaction-time deadline is not known before resume. Bound the complete
@@ -224,7 +229,13 @@ export async function preflightManagementResume(p: Project): Promise<string | nu
     // The initial specification review is already determined by its completed
     // candidate, dependency and appointed reviewer. Validate that exact worker
     // request instead of building a management prompt which will never be used.
-    if (!await preflightInitialSpecificationReview(p, mission.project_evidence, job.payload, binding.node_id)
+    const previous=(mission.project_evidence as ManagementRow|null)?.previousMissionId;
+    const completedCheckpoint=p.phase==='specification'&&typeof previous==='string'
+        ?await db.from('agent_missions').select('id').eq('id',previous).eq('project_id',p.id).eq('status','completed').maybeSingle<{id:string}>():null;
+    if(completedCheckpoint?.error)throw Error('Completed specification checkpoint unavailable');
+    const completedHandoff=Boolean(completedCheckpoint?.data)&&await completedSpecificationHandoff(p.id,mission.id,previous);
+    const establishedDevelopmentScope=await initialDevelopmentScopeCommand(p as unknown as ManagementRow,mission.id,binding.node_id);
+    if (!establishedDevelopmentScope&&!completedHandoff&&!await preflightInitialSpecificationReview(p, mission.project_evidence, job.payload, binding.node_id)
         && !await preflightSpecificationFollowup(p, mission.project_evidence, job.payload, binding.node_id)) {
         const current = await preflightManagementContext(p.id, binding.node_id, false, false, undefined, job.id);
         if (current.principalId !== binding.node_id || current.chars > current.inputLimit)
