@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
+import {retainedPackageFixture,assertRetainedPackageCommissioning} from './assert-retained-package-commissioning.mjs';
 
 export async function assertApprovedManagementRetry(db,c){
  const {project,one,install,snapshot,probe,leaseProject,nextClaim:first}=c;
@@ -68,7 +69,9 @@ export async function assertApprovedManagementRetry(db,c){
  const scheduled=(await one('select project_org_schedule($1,$2) s',[project,await leaseProject()])).s;
  const second=(await one('select claim_mission_work() c')).c;
  assert.equal(second.mission.id,scheduled.missionId);assert.notEqual(second.mission.id,first.mission.id);assert.equal(second.job.attempts,1);
- const ids=await paid(second),execution=ids[2],text='{"commands":[{"action":"ready"}]}';
+ const proposed=await retainedPackageFixture(db,c);
+ await probe(()=>assert.rejects(()=>db.query('select project_org_decide($1,$2,$3)',[second.job.id,second.job.lease,JSON.stringify([proposed])]),/Independent technical reviewer required/));
+ const ids=await paid(second),execution=ids[2],text=JSON.stringify({commands:[proposed]});
  const response={text,hash:createHash('sha256').update(text).digest('hex'),callId:execution,requestHash:'a'.repeat(64),provider:'openai',model:'gpt-5.3-codex',responseId:'synthetic-response-'+execution,requestId:'synthetic-request-'+execution,status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}],usage:{total_tokens:250}};
  const args=[second.job.id,second.job.lease,execution,'a'.repeat(64),response];
  const checkpoint=async(values=args)=>(await one('select checkpoint_mission_management_response($1,$2,$3,$4,$5) ok',values)).ok;
@@ -85,7 +88,8 @@ export async function assertApprovedManagementRetry(db,c){
  assert.deepEqual(saved,{callId:execution,requestHash:args[3],response});
  await probe(()=>assert.rejects(()=>db.query("update mission_assignments set payload=payload-'managementModelCheckpoint' where id=$1",[second.job.id]),guard));
  await probe(()=>assert.rejects(()=>db.query("update mission_assignments set payload=jsonb_set(payload,'{managementModelCheckpoint,response,text}','\"forged\"') where id=$1",[second.job.id]),guard));
- assert.equal((await one("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null) ok",[second.job.id,second.job.lease,rejection])).ok,true);
+ const nativeRejection={detail:'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Independent technical reviewer required"}',diagnostic:{stage:'work',errorType:'Error',acceptedIssue:false}};
+ assert.equal((await one("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null) ok",[second.job.id,second.job.lease,nativeRejection])).ok,true);
  assert.equal(await checkpoint(),false,'Expired execution lease cannot write a checkpoint');
  const final=(await one('select project_org_schedule($1,$2) s',[project,await leaseProject()])).s;
  assert.equal(final.blocked,'Project management cannot achieve its objective within bounded retry authority','Second paid current-scope failure reaches unchanged two-failure bound');
@@ -99,4 +103,5 @@ export async function assertApprovedManagementRetry(db,c){
  for(const call of before.mission_calls)assert.deepEqual(end.mission_calls.find(row=>row.id===call.id),call);
  assert.equal((await one('select count(*)::int n from project_work_packages where project_id=$1',[project])).n,0);
  console.log('APPROVED_MANAGEMENT_RETRY_PASS: authenticated current-scope second decision only; unchanged two-failure bound; historical failed jobs, authority and charges retained; settled management response checkpoint and identity/receipt/lease/owner negatives');
+ await assertRetainedPackageCommissioning(db,{...c,sourceClaim:second,proposed});
 }
