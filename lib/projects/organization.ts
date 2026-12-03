@@ -4,6 +4,7 @@ import {rpc,readMission} from '@/lib/missions/store';
 import {initialResearchReviewRequest,initialReviewCapacity,initialReviewCountRequest,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
+import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {countInitialReviewInput,countBoundedMissionInput} from './initial-review-commissioning';
 import {retainedSpecificationRepairRequest,retainedSpecificationCountRequest,retainedSpecificationSmart} from '@/lib/missions/specification-repair-request';
 import {PROJECT_ACCEPTANCE_IDS} from './completion';
@@ -478,6 +479,9 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
   ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings,pendingMissions):[];
  const previousMissionId=(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId;
+ const completedPhaseHandoff=!providerControlled&&!recovery&&project.phase==='specification'&&typeof previousMissionId==='string'
+  &&statuses.some(j=>j.mission_id===previousMissionId)&&statuses.filter(j=>j.mission_id===previousMissionId).every(j=>j.status==='completed')
+  ?await completedSpecificationHandoff(claim.mission.project_id!,claim.mission.id,previousMissionId):false;
  const retainedMission=pendingMissions.find(m=>m.id===previousMissionId);
  const retainedCheckpoint=(retainedMission?.project_evidence as ManagementRow|null)?.rejectedSpecificationCheckpoint as ManagementRow|undefined;
  const specificationMarker=claim.job.payload.deterministicSpecificationCommissioning as {assignmentId?:unknown;checkpointMissionId?:unknown}|undefined;
@@ -649,7 +653,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    decisionInstruction=signedPackageDecisionInstruction(stage,null,{attemptLimit:limit,projectCycles:project.cycles??NaN,projectCycleLimit:project.max_cycles??NaN,now:Date.now()});
   }
  }
- const deterministic=specificationCommands??reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
+ const deterministic=(completedPhaseHandoff?[{action:'ready'}]:null)??specificationCommands??reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
   ?resourceStage.map(s=>({action:'authorize_assignment',assignmentId:s.assignmentId,expectedContractHash:s.expectedContractHash,resources:s.requestCorrection!.resources})):null);
  const response=deterministic?{text:JSON.stringify(deterministic)}:await model(claim,decisionInstruction,managementInput(),'none');
  let commands:unknown;
@@ -680,7 +684,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    throw error;
   }
  }
- if(batch.every(c=>c.action==='ready')&&exceptions.some(e=>e.owner_id===principalId&&e.status==='open')){
+ if(!completedPhaseHandoff&&batch.every(c=>c.action==='ready')&&exceptions.some(e=>e.owner_id===principalId&&e.status==='open')){
   const rejected=new ManagementCommandRejection('Ready-only response cannot abandon an owned open exception; correct, resolve with verified evidence, or escalate','unresolved_management_exception',1,'ready');
   rejected.evidence.proposalHash=proposalHash;throw rejected;
  }

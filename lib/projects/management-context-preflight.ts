@@ -6,6 +6,7 @@ import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {DEFAULT_MISSION_INPUT_LIMIT,missionInputLimit} from '@/lib/missions/request-budget';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
+import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {commissioningSmartCapacity,type CommissioningSmartCapacity} from './smart-diagnostics';
 import {
   completeManagementRows,eligibleCommissioningAgents,requireCommissioningAgentPair,codingCapacityManagerStage,committedCommissioningPackageRoles,type CommissioningPackageRoles,
@@ -224,7 +225,12 @@ export async function preflightManagementResume(p: Project): Promise<string | nu
     // The initial specification review is already determined by its completed
     // candidate, dependency and appointed reviewer. Validate that exact worker
     // request instead of building a management prompt which will never be used.
-    if (!await preflightInitialSpecificationReview(p, mission.project_evidence, job.payload, binding.node_id)
+    const previous=(mission.project_evidence as ManagementRow|null)?.previousMissionId;
+    const completedCheckpoint=p.phase==='specification'&&typeof previous==='string'
+        ?await db.from('agent_missions').select('id').eq('id',previous).eq('project_id',p.id).eq('status','completed').maybeSingle<{id:string}>():null;
+    if(completedCheckpoint?.error)throw Error('Completed specification checkpoint unavailable');
+    const completedHandoff=Boolean(completedCheckpoint?.data)&&await completedSpecificationHandoff(p.id,mission.id,previous);
+    if (!completedHandoff&&!await preflightInitialSpecificationReview(p, mission.project_evidence, job.payload, binding.node_id)
         && !await preflightSpecificationFollowup(p, mission.project_evidence, job.payload, binding.node_id)) {
         const current = await preflightManagementContext(p.id, binding.node_id, false, false, undefined, job.id);
         if (current.principalId !== binding.node_id || current.chars > current.inputLimit)

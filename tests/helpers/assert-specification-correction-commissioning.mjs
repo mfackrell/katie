@@ -68,10 +68,11 @@ export async function assertSpecificationCorrectionCommissioning(db,c){
  };
  const revisionClaim=await begin(revision,40000);
  assert.equal((await one("select commit_mission_work($1,$2,$3,'[]','completed',null,null) ok",[revision.id,revisionClaim.job.lease,candidate])).ok,true);
- await begin(again,24000);
+ const againClaim=await begin(again,24000);
  const after=await snapshot();
  for(const table of ['project_organization_authority','project_organization_exceptions'])assert.deepEqual(after[table].map(({created_at,...r})=>r),before[table].map(({created_at,...r})=>r));
  for(const id of [compose.id,review.id]){const clean=({created_at,updated_at,...r})=>r;assert.deepEqual(clean(after.mission_assignments.find(j=>j.id===id)),clean(before.mission_assignments.find(j=>j.id===id)),'Saved compose and rejected independent review remain unchanged');}
  for(const row of before.mission_calls){const clean=({created_at,provider_receipt,...value})=>({...value,provider_receipt:provider_receipt?Object.fromEntries(Object.entries(provider_receipt).filter(([key])=>key!=='observedAt')):provider_receipt});assert.deepEqual(clean(after.mission_calls.find(c=>c.id===row.id)),clean(row),'All historical call fields and receipts remain unchanged except seeded fixture chronology');}
  console.log('SPECIFICATION_CORRECTION_COMMISSIONING_PASS: existing revision/re-review chain; authenticated context resume; fixed40k/24k native grants; zero management calls; fresh independent reviewer claimed; rejected verdict and complete paid history preserved');
+ await (await import('./assert-completed-specification-handoff.mjs')).assertCompletedSpecificationHandoff(db,{...c,again,againClaim,revision});
 }
