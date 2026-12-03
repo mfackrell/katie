@@ -12,6 +12,8 @@ export async function assertRetainedRejectedSpecification(db,c){
  try{
   await db.query('reset role');
   await install('20261128204800_ordinary_mission_provider_receipts.sql');
+  await install('20261130141000_dependency_ready_smart_commissioning.sql');
+  assert.equal((await one("select md5(prosrc) hash from pg_proc where oid='project_smart_pending(uuid)'::regprocedure")).hash,'c4c3bf82cb401690100d8d4909fe3534','Exact production dependency-ready commissioning predicate');
   // The historical file contains a literal escaped newline in a comment;
   // production has the intended newline. Reproduce that exact installed body.
   const installed=(await one("select pg_get_functiondef('recover_game_specification_checkpoint(uuid)'::regprocedure) body")).body;
@@ -109,7 +111,7 @@ export async function assertRetainedRejectedSpecification(db,c){
   await probe(async()=>{await assert.rejects(()=>db.query("update mission_assignments set status='running',lease=gen_random_uuid(),lease_until=now()+interval '5 minutes' where id=$1",[compose.id]),/SMART admission/);});
   await probe(async()=>{await db.query('reset role');await db.query("update agent_missions set status='blocked' where id=$1",[child]);await db.query("update work_projects set status='blocked',active_mission_id=$2,lease=null,lease_until=null where id=$1",[project,manager]);await db.query('set role service_role');assert.equal(await recover(),false,'Source/hash receipt prohibits a second equivalent repair');});
   const receipt=after.project_events.find(e=>e.event==='game_specification_checkpoint_recovered'&&e.data.missionId===child);
-  for(const sql of ['delete from project_events where id=$1',"update project_events set data=data-'recoveryKey' where id=$1"])await probe(async()=>{await assert.rejects(()=>db.query(sql,[receipt.id]),/immutable|append|cannot/i);});
+  for(const sql of ['delete from project_events where id=$1',"update project_events set data=data-'recoveryKey' where id=$1"])await probe(async()=>{await db.query('reset role');await assert.rejects(()=>db.query(sql,[receipt.id]),/immutable|append|cannot/i);});
   const selector=modules({'@/lib/data/supabase/admin':{}})('@/lib/projects/organization').pendingWorkerCommissioningStage;
   const bindings=(await db.query('select * from project_organization_assignments')).rows;
   const stage=selector(director.id,child,'specification',after.project_organization_nodes,after.mission_assignments,after.mission_assignments,after.project_worker_contracts,bindings,after.agent_missions.filter(m=>m.id===child));
@@ -120,7 +122,7 @@ export async function assertRetainedRejectedSpecification(db,c){
   assert.equal(managerMission.project_evidence.previousMissionId,child,'Normal manager allocation is bound to the new correction child');
   const task={objective:'Repair the retained invalid specification against its original requirements',deliverable:'Complete corrected specification for fresh independent review',instruction:compose.instruction,parentObjective:director.objective,capability:'analysis',acceptance:[{criterion:'All retained requirements and diagnostics satisfied',evidence:'Full validator and fresh independent review'}],inventory:[{item:'Retained rejected specification and complete diagnostics',contextChars:raw.length}],estimate:{basis:'declared_inventory',rationale:'Repair a retained bounded artifact rather than regenerate',uncertainty:'Independent review may identify additional defects',tokens:24000,seconds:60},paths:[],tokens:32000,maxAssignments:1,deadline};
   await decide(manager2,[{action:'authorize_assignment',assignmentId:compose.id,smart:task}]);
-  await db.query('select project_org_schedule($1,$2)',[project,await leaseProject()]);
+  assert.equal((await one('select project_org_schedule($1,$2) s',[project,await leaseProject()])).s,null,'No additional management inference before commissioned correction runs');
   const claimed=(await one('select claim_mission_work() c')).c;assert.equal(claimed.job.id,compose.id);assert.equal(claimed.job.attempts,1);
   assert.equal(claimed.job.result.rejectedSpecification,raw);assert.equal((await one('select specification_call_capacity($1,$2) c',[compose.id,claimed.job.lease])).c.stageRemainingTokens,30000);
   assert.equal((await one('select reserve_mission_call($1,$2,$3,$4,24371) ok',[compose.id,claimed.job.lease,randomUUID(),'openai:gpt-5.3-codex'])).ok,true,'Fresh legitimate SMART admits real bounded correction while original32000 grant remains charged');
