@@ -27,13 +27,13 @@ function fixture(){
  const rows={work_projects:[p],agent_missions:[coordinator,mission],mission_assignments:[managerJob,compose,review],project_organization_nodes:nodes,managed_agents:team,
   project_organization_assignments:[{assignment_id:managerJob.id,node_id:principal},{assignment_id:compose.id,node_id:writer},{assignment_id:review.id,node_id:reviewer}],project_worker_contracts:[source],mission_calls:calls};
  const db={from(table){let selected=rows[table]??[],single=false;const q={select(){return q;},eq(k,v){selected=selected.filter(r=>r[k]===v);return q;},in(k,v){selected=selected.filter(r=>v.includes(r[k]));return q;},order(){return q;},range(a,b){selected=selected.slice(a,b+1);return q;},limit(n){selected=selected.slice(0,n);return q;},returns(){return q;},maybeSingle(){single=true;return q;},single(){single=true;return q;},then(ok){return Promise.resolve({data:single?selected[0]??null:selected,error:null}).then(ok);}};return q;}};
- let contextCalls=0,requestCalls=0;const helper=modules()('@/lib/missions/initial-specification-review-request');
+ let contextCalls=0,requestCalls=0,clockResult=null;const clockCalls=[];const helper=modules()('@/lib/missions/initial-specification-review-request');
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
   '@/lib/missions/initial-specification-review-request':{...helper,initialSpecificationReviewRequest:(...args)=>{requestCalls++;return helper.initialSpecificationReviewRequest(...args);}},
   '@/lib/projects/management-context':{...modules()('@/lib/projects/management-context'),buildManagementDecisionContext:()=>{contextCalls++;throw Error('Unused management context must remain unavailable');}},
-  '@/lib/missions/store':{rpc:async()=>{throw Error('Preflight cannot reserve, generate, or mutate');}},
+  '@/lib/missions/store':{rpc:async(name,args)=>{if(name==='project_management_context_checkpoint_clock'){clockCalls.push({name,args});return clockResult;}throw Error('Preflight cannot reserve, generate, or mutate');}},
  });
- return {p,rows,mission,coordinator,managerJob,compose,review,source,nodes,calls,run:()=>load('@/lib/projects/management-context-preflight').preflightManagementResume(p),stats:()=>({contextCalls,requestCalls})};
+ return {p,rows,mission,coordinator,managerJob,compose,review,source,nodes,calls,clockCalls,setClock:value=>{clockResult=value;},run:()=>load('@/lib/projects/management-context-preflight').preflightManagementResume(p),stats:()=>({contextCalls,requestCalls})};
 }
 
 test('same authorized resume validates the complete fixed specification review without preparing unused management context',async()=>{
@@ -121,4 +121,37 @@ test('follow-up resume requires exact dependencies, independent workers, existin
   f=>{f.managerJob.payload.deterministicReviewCommissioning={assignmentId:randomUUID(),checkpointMissionId:f.mission.id};},
  ];
  for(const mutate of mutations){const f=followupFixture();mutate(f);await assert.rejects(f.run());}
+});
+
+
+test('expired internal correction clock uses only the native-verified unused interval and leaves every saved record untouched',async()=>{
+ for(const second of [false,true]){
+  const f=followupFixture(second),now=Date.now();
+  f.mission.deadline=new Date(now-60000).toISOString();if(second)f.mission.status='blocked';
+  const clock={checkpointMissionId:f.mission.id,blockEventId:randomUUID(),previousDeadline:f.mission.deadline,
+   deadline:new Date(now+600000).toISOString(),unusedMilliseconds:600000};
+  f.setClock(clock);const before=JSON.stringify(f.rows);
+  assert.match(await f.run(),/^management-context-preparation-v1:/);
+  assert.equal(f.stats().contextCalls,0);assert.equal(JSON.stringify(f.rows),before);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.clockCalls)),[{name:'project_management_context_checkpoint_clock',args:{p_project:f.p.id,p_manager:f.coordinator.id,p_checkpoint:f.mission.id}}]);
+ }
+});
+
+test('internal clock projection fails closed without an exact native receipt or within an expired authority',async()=>{
+ for(const mutate of [
+  (f,c)=>f.setClock(null),
+  (f,c)=>{c.checkpointMissionId=randomUUID();},
+  (f,c)=>{c.blockEventId='';},
+  (f,c)=>{c.previousDeadline=new Date(Date.now()-120000).toISOString();},
+  (f,c)=>{c.unusedMilliseconds=1000;},
+  (f,c)=>{c.deadline=new Date(Date.now()+1000).toISOString();},
+  (f,c)=>{c.deadline=new Date(Date.parse(f.p.deadline)+1000).toISOString();},
+  (f,c)=>{f.nodes[2].deadline=new Date(Date.now()+1000).toISOString();},
+ ]){
+  const f=followupFixture(),now=Date.now();f.mission.deadline=new Date(now-60000).toISOString();
+  const clock={checkpointMissionId:f.mission.id,blockEventId:randomUUID(),previousDeadline:f.mission.deadline,
+   deadline:new Date(now+600000).toISOString(),unusedMilliseconds:600000};
+  f.setClock(clock);mutate(f,clock);await assert.rejects(f.run(),/execution window is insufficient/);
+  assert.equal(f.stats().contextCalls,0);
+ }
 });
