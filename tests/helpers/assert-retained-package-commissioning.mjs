@@ -100,4 +100,5 @@ export async function assertRetainedPackageCommissioning(db,c){
  for(const table of ['project_organization_authority','project_organization_exceptions'])assert.deepEqual(after[table],before[table]);
  assert.equal(await proof(),null,'Consumed package proposal cannot replay');
  console.log('RETAINED_PACKAGE_COMMISSIONING_PASS: retained paid response, exact deterministic corrections, owner/scope/receipt negatives, no paid management call, real TS decision, native package and three SMART grants, actual prepared developer input, both failed missions and all charges preserved');
+ await (await import('./assert-ordinary-native-dispatch-wait.mjs')).assertOrdinaryNativeDispatchWait(db,{...c,development});
 }
