@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {DEFAULT_MISSION_INPUT_LIMIT,PROJECT_MANAGEMENT_INPUT_LIMIT} from '@/lib/missions/request-budget';
 import {compactExceptionLedgerText} from './exception-ledger-text';
+import {canonical} from './contract';
 
 // Read-only, decision-scoped projection of the durable management ledger.
 // The PostgreSQL source tables remain the authority: this view is never an approval.
@@ -21,6 +22,7 @@ type Inputs={
  bindings:AssignmentBinding[];
  statuses:AssignmentStatus[];
  evidence:ManagementRow[];
+ evidenceMissions?:ManagementRow[];
  plans:ManagementRow[];
  dependencies:ManagementRow[];
  scopeGrants:ManagementRow[];
@@ -274,6 +276,38 @@ function projectRejectedSpecifications(payload:ManagementRow):ManagementRow|null
   decodedSpecificationPolicy:'Only the listed rejectedSpecification fields are decoded JSON objects for this management view. Every parsed field and validation diagnostic is retained. The exact provider JSON string, including formatting, remains at the listed durable source with its raw SHA-256. This projection is not validation, approval, or worker execution input.'}:null;
 }
 
+// After exact coding-scope approval, the approved specification is the current
+// execution contract. Prior phase bodies remain immutable in PostgreSQL; they
+// are not additional instructions for coding-package design. Keep every row,
+// diagnostic and review finding, and reference only these known specification
+// body fields after verifying their mission binding and terminal state.
+function developmentSpecificationEvidence(project:ManagementRow,rows:ManagementRow[],missions:ManagementRow[]){
+ const approved=project.phase==='development'&&typeof project.approved_hash==='string'&&/^[a-f0-9]{64}$/.test(project.approved_hash)
+  &&project.approved_hash===project.approval_hash&&project.spec&&typeof project.spec==='object'&&!Array.isArray(project.spec);
+ if(!approved)return rows;
+ return rows.map(row=>{
+  const mission=missions.find(m=>m.id===row.mission_id&&m.project_id===project.id&&m.project_kind==='specification');
+  if(!mission||mission.id===project.active_mission_id||!['completed','blocked','failed'].includes(String(mission.status))
+   ||!['compose','revise'].includes(String(row.role))||!['completed','failed'].includes(String(row.status))||row.hasActiveLease||row.lease_until!=null)return row;
+  const result=row.result as ManagementRow|null;if(!result||typeof result!=='object'||Array.isArray(result))return row;
+  const reference=(field:string,raw:string,representation:string)=>({representation,
+   ...(representation==='approved-specification-reference'?{reference:'#/project/approvedSpecification'}:{}),
+   source:{table:'mission_assignments',id:row.id,column:'result',field},
+   rawSha256:createHash('sha256').update(raw).digest('hex'),rawCharacters:raw.length,approvedScopeHash:project.approved_hash});
+  let projected=result;
+  if(row.status==='failed'&&typeof result.rejectedSpecification==='string'&&typeof result.specificationValidationFeedback==='string')
+   projected={...projected,rejectedSpecification:reference('rejectedSpecification',result.rejectedSpecification,'retired-specification-reference')};
+  const normalization=result.specificationNormalization as ManagementRow|null;
+  if(row.status==='completed'&&mission.status==='completed'&&typeof result.text==='string'
+   &&normalization?.operation==='canonical-validation-and-contract-expansion'&&normalization.independentReviewRequired===true
+   &&normalization.expandedHash===createHash('sha256').update(result.text).digest('hex')){
+   try{if(canonical(JSON.parse(result.text))===canonical(project.spec))
+    projected={...projected,text:reference('text',result.text,'approved-specification-reference')};}catch{/* Preserve opaque or mismatched evidence. */}
+  }
+  return projected===result?row:{...row,result:projected};
+ });
+}
+
 export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSION_INPUT_LIMIT):string{
  const {principalId,topology,scopedNodes,project}=input;
  const scope=managementScope(topology,principalId);
@@ -307,8 +341,13 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    c.work_id&&input.work.some(w=>w.id===c.work_id&&w.mission_id===job.mission_id)));
   const ready=dependenciesCompleted(job,input.statuses);
   const queued=['queued','awaiting_approval'].includes(String(job.status));
+  const retiredSpecification=project.phase==='development'&&typeof project.approved_hash==='string'
+   &&project.approved_hash===project.approval_hash&&job.mission_id!==project.active_mission_id
+   &&(input.evidenceMissions??[]).some(m=>m.id===job.mission_id&&m.project_id===project.id&&m.project_kind==='specification'
+    &&['completed','blocked','failed'].includes(String(m.status)));
   return {assignmentId:id,status:job.status,contractIds:contracts.map(c=>c.id),dependenciesCompleted:ready,
-   commissioningRequired:queued&&!job.lease&&!job.lease_until&&contracts.length===0&&ready&&input.bindings.some(b=>b.assignment_id===id&&immediate.some(n=>n.id===b.node_id&&n.kind==='worker'&&n.status==='active')),
+   commissioningRequired:queued&&!retiredSpecification&&!job.lease&&!job.lease_until&&contracts.length===0&&ready&&input.bindings.some(b=>b.assignment_id===id&&immediate.some(n=>n.id===b.node_id&&n.kind==='worker'&&n.status==='active')),
+   ...(retiredSpecification&&queued?{retainedPreapprovalCheckpoint:true}:{}),
    executionState:job.status==='completed'?'completed':job.status==='running'||job.lease?'active':
     queued?(contracts.length?'commissioned_awaiting_execution':'uncommissioned'):String(job.status)};
  });
@@ -406,6 +445,7 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   ?{$ref:'#/project/approvedContract/currentMilestone/contract'}:finalContract;
  const currentProject={objective:project.objective,phase:project.phase,approved_hash:project.approved_hash,
   verified_sha:project.verified_sha,deadline:project.deadline, milestoneIndex:project.milestone_index,
+  ...(project.phase==='development'&&project.approved_hash===project.approval_hash&&project.approved_hash&&spec?{approvedSpecification:spec}:{}),
   approvedContract:spec?{requirements:spec.requirements,allowedPaths:spec.allowedPaths,
    finalContract:finalContractProjection,currentMilestone}:undefined};
  const payload={
@@ -443,7 +483,8 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   workerContracts:currentContracts,workPackages:activePackages,
   acceptedPackageCount:acceptedPackages.length,workPackageAttempts:attempts,work:currentWork,
   assignments:input.bindings.filter(b=>chosen.has(b.assignment_id)),
-  evidence:chosenIds.map(id=>{const {lease,...row}=evidenceById.get(id)!;return {...row,hasActiveLease:Boolean(lease)};}),
+  evidence:developmentSpecificationEvidence(project,chosenIds.map(id=>{const {lease,...row}=evidenceById.get(id)!;return {...row,hasActiveLease:Boolean(lease)};}),input.evidenceMissions??[]),
+  ...(currentProject.approvedSpecification?{specificationEvidencePolicy:'Only explicitly marked approved-specification-reference fields resolve to the complete project.approvedSpecification in this JSON; they are canonically identical to that approved specification. Retired-specification-reference marks an obsolete failed preapproval body, not approval or resolution of its failure. Exact historical body bytes remain at the listed durable source and SHA-256. All result diagnostics, review findings, assignment statuses, SMART contracts and exception rows remain current evidence. Do not restart or recommission obsolete preapproval work.'}:{}),
   historyReferences:{source:'PostgreSQL immutable assignment/decision and provider ledgers',
    byNode:counts,selectedAssignmentIds:chosenIds,
    omittedHistoricalAssignments:input.bindings.length-chosenIds.length,
