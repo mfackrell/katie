@@ -3082,7 +3082,7 @@ ${chunkWorkflowSummary}`;
               `Refusal reroute has visual input: ${rerouteHasVisualInput}`
             ].join("\n");
 
-            const useOriginalQualifiedAlternative = async (
+            const selectOriginalQualifiedAlternative = async (
               attemptedAttempts: GenerationAttempt[], reason: string,
               capacity?: { pricing: Awaited<ReturnType<typeof loadStandalonePricing>>; inputTokens: number; outputAllowance: number },
             ): Promise<GenerationAttempt | null> => {
@@ -3762,7 +3762,7 @@ ${chunkWorkflowSummary}`;
                 }
                 if (originalQualifiedAlternatives) {
                   if ((selfToolsEnabled && selfInspectionRequest) || remainingAttempts.length) return null;
-                  return useOriginalQualifiedAlternative(attemptedAttempts, "provider-refusal");
+                  return selectOriginalQualifiedAlternative(attemptedAttempts, "provider-refusal");
                 }
                 if (!resolvedRoutingIntentForReroute || refusalRerouteCount >= maxRefusalReroutes) {
                   return null;
@@ -3895,7 +3895,7 @@ ${chunkWorkflowSummary}`;
                   const pricing = await loadStandalonePricing(createStandaloneLedger());
                   if (originalQualifiedAlternatives) {
                     if (imageGenerationRequested || (selfToolsEnabled && selfInspectionRequest)) return null;
-                    return useOriginalQualifiedAlternative(attemptedAttempts, "context-capacity", {
+                    return selectOriginalQualifiedAlternative(attemptedAttempts, "context-capacity", {
                       pricing, inputTokens: accounting.inputTokens!, outputAllowance: accounting.outputAllowance!,
                     });
                   }
@@ -4010,7 +4010,7 @@ ${chunkWorkflowSummary}`;
                 if (resolvedRequestIntent === "image-generation") return null; // Keep prequalified priceable fallback chain authoritative.
                 if (originalQualifiedAlternatives) {
                   if (classifyGenerationFailure(error) === "provider") failedProviderNames.add(attempt.provider.name);
-                  return remainingAttempts.length ? null : useOriginalQualifiedAlternative(attemptedAttempts, "provider-error");
+                  return remainingAttempts.length ? null : selectOriginalQualifiedAlternative(attemptedAttempts, "provider-error");
                 }
                 if ((collaborationEnabledForRequest && collaborationDeadlineMs - Date.now() < 195_000) ||
                     !resolvedRoutingIntentForReroute || errorRerouteCount >= maxErrorReroutes) {

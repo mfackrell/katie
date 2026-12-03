@@ -152,7 +152,7 @@ function section(start:string,end:string) {
 }
 type Attempt={provider:LlmProvider;modelId:string;routingSource?:string};
 function routeRecovery(alternatives:Alternative[], overrides:Record<string,unknown>={}) {
-  const closure=section('            const useOriginalQualifiedAlternative = async (',
+  const closure=section('            const selectOriginalQualifiedAlternative = async (',
     '            // Keep completed evidence');
   const refusal=section('              rerouteOnRefusal: async (','              onRefusalReroute:');
   const error=section('              rerouteOnError: async (','              onErrorReroute:');
