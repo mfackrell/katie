@@ -13,8 +13,10 @@ on:
       - 'lib/projects/smart-diagnostics.ts'
       - 'supabase/migrations/20261203233000_retained_package_commissioning.sql'
       - 'supabase/migrations/20261203234500_ordinary_native_dispatch_wait.sql'
+      - 'supabase/migrations/20261204000500_native_dispatch_candidate_ownership.sql'
       - 'tests/helpers/assert-retained-package-commissioning.mjs'
       - 'tests/helpers/assert-ordinary-native-dispatch-wait.mjs'
+      - 'tests/native-dispatch-candidate-fairness-postgres.test.mjs'
       - 'tests/ordinary-package-commissioning.test.mjs'
       - 'tests/development-package-evidence.test.mjs'
       - 'lib/missions/specification-repair-request.ts'
@@ -108,6 +110,8 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y postgresql-16
           fi
+      - name: Native dispatch ownership and generic recovery page fairness
+        run: node --test tests/native-dispatch-candidate-fairness-postgres.test.mjs
       - name: Native package persistence, negative authority and original continuation
         run: node --test tests/coding-commissioning-native.test.mjs
       - name: Lifecycle request admission and deterministic retained correction
