@@ -22,7 +22,7 @@ export async function assertSpecificationExecutionOwner(db,c){
  await db.query('update work_projects set active_mission_id=$2 where id=$1',[project,initial.id]);
  await db.query('set role service_role');
  assert.equal((await one("select finish_work_project($1,$2,'advance',$3) ok",[project,await leaseProject(),{result,reviewedMissionId:initial.id}])).ok,true);
- const input={kind:'specification',objective:'Specify the approved sum behavior using the retained source research',evidence:{reviewedResearch:{missionId:initial.id,result},deterministicModelFixture:true}};
+ const input={kind:'specification',objective:'Specify the approved sum behavior using the retained source research',evidence:{reviewedResearch:{missionId:initial.id,result},deterministicModelFixture:true,...(process.env.KATIE_TEST_REJECTED_SPECIFICATION_CHECKPOINT==='1'?{projectProfile:'game'}:{})}};
  const count=async()=>one('select (select count(*)::int from agent_missions where project_id=$1) missions,(select count(*)::int from project_runs where project_id=$1) runs,(select cycles from work_projects where id=$1) cycles',[project]);
  const before=await count();
  await reject(async()=>db.query("select finish_work_project($1,$2,'child',$3)",[project,await leaseProject(),input]),/Assignment lacks appointed execution owner/);

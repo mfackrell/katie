@@ -306,14 +306,35 @@ export function workerResourceCorrectionInstruction(stage:ReturnType<typeof work
  return '\nCURRENT DECISION: CORRECT EXISTING WORKER RESOURCES. The application has selected the applicable commissioning operation from saved execution state. Return exactly one authorize_assignment for EACH listed assignment, optionally followed by ready: '+JSON.stringify(stage)+
   '. Use the compact resource proposal {action:"authorize_assignment",assignmentId:"listed UUID",expectedContractHash:"listed hash",resources:{tokens:positiveInteger,estimatedTokens:positiveInteger,deadline:"ISO8601"}}. Do not repeat the SMART contract: the application copies its exact saved fields and changes only tokens, estimate.tokens and deadline to your proposed values. Size the real input, routing, required research and output within the current worker allocation, its other contracts and future independent review; choose a live deadline within the existing worker, manager and project deadlines. These are existing assignments, not new work. No resolve, escalate, exception, plan, appointments, new assignments, scope changes or completion commands are available in this turn. The completed plan belongs to an unfinished mission and cannot close an exception. Historical exceptions remain open while their workers produce actual evidence. Native lease, owner authorization, cumulative budgets and unchanged-work checks still govern admission.';
 }
+function retainedSpecificationSeed(job:ManagementRow,evidence:ManagementRow[],missions:ManagementRow[]):boolean{
+ const result=job.result as ManagementRow|null|undefined;
+ const mission=missions.find(m=>m.id===job.mission_id&&m.project_kind==='specification'&&m.status==='running');
+ const checkpoint=(mission?.project_evidence as ManagementRow|null|undefined)?.rejectedSpecificationCheckpoint as ManagementRow|null|undefined;
+ if(job.role!=='compose'||job.attempts!==0||!result||!checkpoint||checkpoint.independentReviewRequired!==true
+  ||typeof checkpoint.sourceJobId!=='string'||typeof checkpoint.sourceMissionId!=='string'
+  ||typeof checkpoint.sourceCallId!=='string'||!checkpoint.sourceCallId
+  ||typeof checkpoint.sourceHash!=='string'||!/^[a-f0-9]{64}$/.test(checkpoint.sourceHash)
+  ||typeof checkpoint.recoveryKey!=='string'||!/^[a-f0-9]{64}$/.test(checkpoint.recoveryKey)
+  ||typeof result.rejectedSpecification!=='string'||!result.rejectedSpecification
+  ||result.sourceCandidateId!==checkpoint.sourceJobId||result.sourceCandidateHash!==checkpoint.sourceHash
+  ||result.specificationCharacters!==result.rejectedSpecification.length
+  ||typeof result.specificationValidationFeedback!=='string'||!result.specificationValidationFeedback
+  ||Object.keys(result).some(k=>!['rejectedSpecification','specificationValidationFeedback','specificationCharacters','sourceCandidateId','sourceCandidateHash'].includes(k)))return false;
+ const source=evidence.find(e=>e.id===checkpoint.sourceJobId&&e.mission_id===checkpoint.sourceMissionId
+  &&e.role==='compose'&&e.status==='failed'&&e.agent_id===job.agent_id);
+ const original=source?.result as ManagementRow|null|undefined;
+ return original?.rejectedSpecification===result.rejectedSpecification
+  &&original?.specificationValidationFeedback===result.specificationValidationFeedback
+  &&createHash('sha256').update(result.rejectedSpecification).digest('hex')===checkpoint.sourceHash;
+}
 export function pendingWorkerCommissioningStage(principalId:string,previousMissionId:unknown,phase:unknown,
- nodes:ManagementNode[],evidence:ManagementRow[],statuses:AssignmentStatus[],contracts:ManagementRow[],bindings:AssignmentBinding[]){
+ nodes:ManagementNode[],evidence:ManagementRow[],statuses:AssignmentStatus[],contracts:ManagementRow[],bindings:AssignmentBinding[],pendingMissions:ManagementRow[]=[]){
  if(typeof previousMissionId!=='string'||!['research','specification','assessment'].includes(String(phase)))return [];
  return evidence.flatMap(job=>{
   const binding=bindings.find(b=>b.assignment_id===job.id);
   const worker=nodes.find(n=>n.id===binding?.node_id&&n.parent_id===principalId&&n.kind==='worker'&&n.status==='active'&&n.agent_id===job.agent_id);
   if(!worker||job.mission_id!==previousMissionId||!['queued','awaiting_approval'].includes(String(job.status))||
-   job.lease||job.lease_until||job.result!=null||!['plan','work','compose','review','revise'].includes(String(job.role))||
+   job.lease||job.lease_until||(job.result!=null&&!retainedSpecificationSeed(job,evidence,pendingMissions))||!['plan','work','compose','review','revise'].includes(String(job.role))||
    !Array.isArray(job.dependencies)||!job.dependencies.every(key=>statuses.some(s=>s.mission_id===previousMissionId&&s.job_key===key&&s.status==='completed'))||
    contracts.some(c=>c.target_assignment===job.id)||Object.prototype.hasOwnProperty.call(job.payload??{},'development_input'))return [];
   return [{assignmentId:String(job.id),workerId:worker.id,role:String(job.role)}];
@@ -387,10 +408,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   ids=>db.from('mission_assignments').select('id,status,updated_at,mission_id,job_key').in('id',ids),'id');
  const selectedIds=selectManagementEvidenceIds(bindings,statuses,scope.decisionIds);
  const [evidence,attempts]=await Promise.all([
-  managementRowsByIds<ManagementRow>(selectedIds,ids=>db.from('mission_assignments').select('id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies,lease,lease_until').in('id',ids),'id'),
+  managementRowsByIds<ManagementRow>(selectedIds,ids=>db.from('mission_assignments').select('id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies,lease,lease_until,attempts').in('id',ids),'id'),
   managementRowsByIds<ManagementRow>(packages.map(p=>String(p.id)),ids=>db.from('project_work_package_attempts').select('*').in('package_id',ids),['package_id','attempt']),
  ]);
- const pendingIds=pendingWorkerMissionIds(principalId,project.phase,bindings,evidence,focused);
+ const pendingIds=pendingWorkerMissionIds(principalId,project.phase,bindings,evidence,focused,statuses);
  const pendingMissions=await managementRowsByIds<ManagementRow>(pendingIds,ids=>db.from('agent_missions')
   .select('id,project_id,project_kind,status,objective,project_evidence,deadline,team,repository_id')
   .eq('project_id',claim.mission.project_id).in('id',ids),'id');
@@ -452,7 +473,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const resourceStage=!providerControlled&&!recovery
   ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts,Date.now(),requestCorrections):[];
  const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
-  ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings):[];
+  ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings,pendingMissions):[];
  const deterministicMarker=claim.job.payload.deterministicReviewCommissioning as {assignmentId?:unknown;checkpointMissionId?:unknown}|undefined;
  const pendingReviewMission=pendingMissions.find(m=>m.id===(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId);
  const retainedReviews=((pendingReviewMission?.project_evidence as ManagementRow|null)?.specificationRecovery as ManagementRow|null)?.priorReviews;

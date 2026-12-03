@@ -74,7 +74,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
   const chosen=selectManagementEvidenceIds(bindings,statuses,scope.decisionIds);
   const [savedEvidence,attempts]=await Promise.all([
     rowsByIds<ManagementRow>(chosen,ids=>db.from('mission_assignments')
-      .select('id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies,lease,lease_until')
+      .select('id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies,lease,lease_until,attempts')
       .in('id',ids),'id'),
     rowsByIds<ManagementRow>(packages.map(p=>String(p.id)),ids=>db.from('project_work_package_attempts')
       .select('*').in('package_id',ids),['package_id','attempt']),
@@ -115,7 +115,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
       if(configuredInputLimit===undefined)inputLimit=missionInputLimit({mission,job:job as Assignment});
     }
   }
-  const pendingIds=pendingWorkerMissionIds(principalId,project.phase,bindings,evidence,focused);
+  const pendingIds=pendingWorkerMissionIds(principalId,project.phase,bindings,evidence,focused,statuses);
   const savedPendingMissions=await rowsByIds<ManagementRow>(pendingIds,ids=>db.from('agent_missions')
     .select('id,project_id,project_kind,status,objective,project_evidence,deadline,team,repository_id')
     .eq('project_id',projectId).in('id',ids),'id');
