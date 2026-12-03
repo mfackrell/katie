@@ -67,3 +67,17 @@ test('detached or unrelated coordinator still requires the existing management c
  const f=fixture();f.coordinator.project_evidence.previousMissionId=null;
  await assert.rejects(f.run(),/Unused management context/);assert.deepEqual(f.stats(),{contextCalls:1,requestCalls:0});
 });
+
+test('dynamic evidence, retained findings and noninitial reviews fall back to the existing management preflight',async()=>{
+ for(const mutate of [
+  f=>{f.mission.objective='Audit the operational workflow and execution records.';},
+  f=>{f.mission.objective+=modules()('@/lib/executive/source-handoff').EXECUTIVE_SOURCE_MARKER;},
+  f=>{f.mission.project_evidence.specificationRecovery={priorReviews:[{sourceJobId:randomUUID(),findings:'Retain prior findings.'}]};},
+  f=>{f.rows.mission_assignments.push({...f.review,id:randomUUID(),job_key:'revision',role:'revise'});},
+  f=>{f.rows.mission_assignments.push({...f.review,id:randomUUID(),job_key:'prior_review',status:'completed'});},
+ ]){
+  const f=fixture();mutate(f);
+  await assert.rejects(f.run(),/Unused management context/);
+  assert.deepEqual(f.stats(),{contextCalls:1,requestCalls:0});
+ }
+});

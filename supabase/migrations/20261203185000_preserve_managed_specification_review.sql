@@ -138,6 +138,9 @@ CREATE TRIGGER project_displaced_management_restore_immutable BEFORE UPDATE OR D
 
 -- Retain the normal authenticated context resume and its immutable prior-state
 -- receipt. Its fixed first specification reviewer is deterministic work.
+-- Match the existing TypeScript eligibility exactly: dynamic executive/audit
+-- evidence and nonempty retained review findings use the existing model path.
+-- Explicit ASCII word boundaries preserve JavaScript /\b/ semantics.
 DO $patch$
 DECLARE body text; anchor text;
 BEGIN
@@ -151,6 +154,11 @@ BEGIN
    join project_organization_nodes worker on worker.id=binding.node_id
   where resumed.id=preparation_job.id and p.phase='specification' and saved.project_kind='specification'
    and saved.project_evidence->>'projectProfile'='game' and saved.project_evidence#>>'{specificationBudget,version}'='1'
+   and position(E'\nExecutive source handoff: use the verified source reports supplied in projectEvidence.executiveSources.' in saved.objective)=0
+   and not (saved.objective ~* '(^|[^a-z0-9_])audit([^a-z0-9_]|$)'
+    and saved.objective ~* '(^|[^a-z0-9_])(workflow|operational|assignment histor|execution record)')
+   and case when jsonb_typeof(saved.project_evidence#>'{specificationRecovery,priorReviews}')='array'
+    then jsonb_array_length(saved.project_evidence#>'{specificationRecovery,priorReviews}')=0 else true end
    and review.mission_id=saved.id and review.role='review' and review.job_key='review' and review.status='queued'
    and review.attempts=0 and review.result is null and review.lease is null and review.lease_until is null
    and review.dependencies=array['compose']::text[] and worker.project_id=p.id and worker.parent_id=preparation_node.id
@@ -188,6 +196,11 @@ BEGIN
     JOIN mission_assignments review ON review.mission_id=saved.id JOIN project_organization_assignments binding ON binding.assignment_id=review.id
    WHERE manager_job.id=p_job AND saved.project_id=p.id AND saved.project_kind='specification' AND saved.status='running' AND saved.deadline>now()
     AND saved.project_evidence#>>'{specificationBudget,version}'='1' AND saved.project_evidence->>'projectProfile'='game'
+   and position(E'\nExecutive source handoff: use the verified source reports supplied in projectEvidence.executiveSources.' in saved.objective)=0
+   and not (saved.objective ~* '(^|[^a-z0-9_])audit([^a-z0-9_]|$)'
+    and saved.objective ~* '(^|[^a-z0-9_])(workflow|operational|assignment histor|execution record)')
+   and case when jsonb_typeof(saved.project_evidence#>'{specificationRecovery,priorReviews}')='array'
+    then jsonb_array_length(saved.project_evidence#>'{specificationRecovery,priorReviews}')=0 else true end
     AND binding.node_id=w.id AND review.agent_id=w.agent_id AND review.job_key='review' AND review.role='review'
     AND review.status='queued' AND review.attempts=0 AND review.result IS NULL AND review.lease IS NULL AND review.lease_until IS NULL
     AND review.dependencies=ARRAY['compose']::text[] AND NOT 'development'=ANY(w.tools)
@@ -223,6 +236,11 @@ BEGIN
   where manager_job.id=new.job_id and manager_mission.project_kind='management' and manager_mission.project_id=p.id
    and p.phase='specification' and not project_provider_mode(p.id) and saved.project_kind='specification' and saved.status='running'
    and saved.project_evidence->>'projectProfile'='game' and saved.project_evidence#>>'{specificationBudget,version}'='1'
+   and position(E'\nExecutive source handoff: use the verified source reports supplied in projectEvidence.executiveSources.' in saved.objective)=0
+   and not (saved.objective ~* '(^|[^a-z0-9_])audit([^a-z0-9_]|$)'
+    and saved.objective ~* '(^|[^a-z0-9_])(workflow|operational|assignment histor|execution record)')
+   and case when jsonb_typeof(saved.project_evidence#>'{specificationRecovery,priorReviews}')='array'
+    then jsonb_array_length(saved.project_evidence#>'{specificationRecovery,priorReviews}')=0 else true end
    and review.role='review' and review.job_key='review' and review.status='queued' and review.attempts=0 and review.result is null
    and review.dependencies=array['compose']::text[] and worker.parent_id=n.id and worker.agent_id=review.agent_id
    and worker.kind='worker' and 'analysis'=any(worker.tools) and not 'development'=any(worker.tools)

@@ -539,7 +539,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   ?await readMission(String(pendingReviewMission.id)):null;
  const initialSpecification=specificationReviewSaved!=null&&initialSpecificationReviewFormat(specificationReviewSaved.mission,
   specificationReviewSaved.jobs.find(j=>j.job_key==='compose'&&j.status==='completed'))
-  &&!specificationReviewSaved.jobs.some(j=>j.role==='revise');
+  &&!specificationReviewSaved.jobs.some(j=>j.role==='revise'||j.role==='review'&&j.status==='completed');
  const initialReviewStage=(project.phase==='research'||initialSpecification)&&pendingStage.length===1&&pendingStage[0].role==='review'
   &&statuses.some(j=>j.id===pendingStage[0].assignmentId&&j.job_key==='review')
   &&!(Array.isArray(retainedReviews)&&retainedReviews.length)

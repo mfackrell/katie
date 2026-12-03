@@ -13,11 +13,14 @@ import type {Assignment,Claim} from './types';
 
 export const GAME_REVIEW_REPRESENTATION='\nGAME REVIEW REPRESENTATION: The candidate is a server-validated lossless representation of the saved plan. In registered-game-v1, complete browser steps are in game.acceptance.scenarios; the server expands them verbatim into finalContract and the milestone contract. Other server views use contractRef and stepsRef only for canonically identical finalContract content; all unique contracts remain inline. Expanded contracts are equally valid when semantically identical. Composition serialization instructions are transport rules, not additional game requirements. Evaluate every substantive requirement and retained finding against this CURRENT candidate. Do not request edits solely to add or remove server-generated duplicate contracts or format markers. Do not dismiss missing, changed, or contradictory rules, steps, assertions, scope or contracts as formatting. The prior draft, findings and charges remain saved.';
 
-export function initialSpecificationReviewFormat(mission:{project_kind?:unknown;project_evidence?:unknown},candidate?:{result?:unknown}){
- const evidence=mission.project_evidence as {projectProfile?:string;specificationBudget?:{version?:number}}|null;
+export function initialSpecificationReviewFormat(mission:{project_kind?:unknown;project_evidence?:unknown;objective?:unknown},candidate?:{result?:unknown}){
+ const evidence=mission.project_evidence as {projectProfile?:string;specificationBudget?:{version?:number};specificationRecovery?:{priorReviews?:unknown}}|null;
+ const priorReviews=evidence?.specificationRecovery?.priorReviews;
  // Automatic commissioning is backed by the native V1 resource plan. Other
  // budget versions retain their established worker and management paths.
  return mission.project_kind==='specification'&&evidence?.projectProfile==='game'&&evidence.specificationBudget?.version===1
+  &&typeof mission.objective==='string'&&staticResearchReviewEvidence(mission.objective)
+  &&!(Array.isArray(priorReviews)&&priorReviews.length)
   &&(candidate?.result as {specificationNormalization?:unknown}|null)?.specificationNormalization!=null;
 }
 

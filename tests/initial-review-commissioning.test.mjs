@@ -35,7 +35,7 @@ function fixture({available=30000,countFailure=false,badMarker=false,rebalance=f
  const context=modules()('@/lib/projects/management-context');
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/inspection':{workflowInspection:async()=>null},
   '@/lib/projects/management-context':{...context,buildManagementDecisionContext:(...args)=>{managementInputs++;return context.buildManagementDecisionContext(...args);}},'@/lib/missions/store':{
-  readMission:async()=>({mission,jobs:[compose,review]}),rpc:async(name,args)=>{calls.push({name,args});
+  readMission:async()=>({mission,jobs:rows.mission_assignments.filter(j=>j.mission_id===missionId)}),rpc:async(name,args)=>{calls.push({name,args});
    if(name==='project_provider_mode')return false;
    if(name==='project_org_review_token_plan')return rebalance?{availableTokens:25000,commands:[
     {action:'amend_delegation',nodeId:writer,expectedTokens:100000,tokens:80000,reason:'Preserve commitments and reallocate unused authority.'},
@@ -87,6 +87,28 @@ test('V2 specification reviews retain their existing commissioning and byte-iden
  await assert.rejects(f.run(),/Management inference is forbidden/);
  assert.deepEqual(f.stats(),{modelCalls:1,countCalls:0});
  assert.equal(f.calls.some(c=>c.name==='project_org_review_token_plan'),false,'V2 never enters the V1-only native allocation');
+});
+
+test('dynamic evidence and retained findings use the existing specification management path',async()=>{
+ for(const mutate of [
+  f=>{f.mission.objective='Audit the operational workflow and execution records.';},
+  f=>{f.mission.objective+=f.load('@/lib/executive/source-handoff').EXECUTIVE_SOURCE_MARKER;},
+  f=>{f.mission.project_evidence.specificationRecovery={priorReviews:[{sourceJobId:randomUUID(),findings:'Retain the previous review finding.'}]};},
+ ]){
+  const f=fixture({specification:true});mutate(f);delete f.claim.job.payload.deterministicReviewCommissioning;
+  assert.equal(f.load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewFormat(f.mission,f.compose),false);
+  await assert.rejects(f.run(),/Management inference is forbidden/);
+  assert.deepEqual(f.stats(),{modelCalls:1,countCalls:0});assert.equal(f.calls.some(c=>c.name==='project_org_review_token_plan'),false);
+ }
+});
+
+test('saved revision or completed review does not enter initial specification commissioning',async()=>{
+ for(const previous of [{role:'revise',job_key:'revision',status:'queued'},{role:'review',job_key:'prior_review',status:'completed'}]){
+  const f=fixture({specification:true});delete f.claim.job.payload.deterministicReviewCommissioning;
+  f.rows.mission_assignments.push({...f.review,...previous,id:randomUUID()});
+  await assert.rejects(f.run(),/Management inference is forbidden/);
+  assert.deepEqual(f.stats(),{modelCalls:1,countCalls:0});assert.equal(f.calls.some(c=>c.name==='project_org_review_token_plan'),false);
+ }
 });
 
 test('specification review request is byte-identical to actual worker and preserves all source evidence and structured checks',async()=>{

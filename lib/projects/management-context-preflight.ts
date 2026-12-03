@@ -239,6 +239,7 @@ async function preflightInitialSpecificationReview(p:Project,managementEvidence:
     if(error||!mission)throw Error('Initial specification review checkpoint unavailable');
     if(mission.project_kind!=='specification'||(mission.project_evidence as ManagementRow|null)?.projectProfile!=='game')return false;
     const jobs=await completeManagementRows<Assignment>(()=>db.from('mission_assignments').select('*').eq('mission_id',mission.id),'id');
+    if(jobs.some(j=>j.role==='revise'||j.role==='review'&&j.status==='completed'))return false;
     const candidates=jobs.filter(j=>j.job_key==='compose'&&j.role==='compose'&&j.status==='completed');
     const reviews=jobs.filter(j=>j.job_key==='review'&&j.role==='review');
     if(candidates.length!==1||reviews.length!==1)return false;

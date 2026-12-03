@@ -101,6 +101,40 @@ export async function assertManagedSpecificationReview(db,c){
  const resume=(actor=c.actor,chat=c.chat,hash=controlHash)=>db.query("select control_work_project($1,$2,$3,'resume',p_hash=>$4) p",[project,actor,chat,hash]);
  await probe(()=>assert.rejects(()=>resume(randomUUID()),/no rows|scope|owner|unavailable/i));
  await probe(()=>assert.rejects(()=>resume(c.actor,c.chat,'management-context-preparation-v1:'+'0'.repeat(64)),/changed after|preflight/i));
+ // Dynamic evidence and retained findings still need the established model
+ // path. Admitted mission evidence is immutable, so execute the exact installed
+ // SQL eligibility predicate for each native path against typed saved-row
+ // variants, then exercise the complete unchanged V1 RPC path below.
+ const staticEvidence=modules()('@/lib/missions/initial-review-request').staticResearchReviewEvidence;
+ const executiveMarker=modules()('@/lib/executive/source-handoff').EXECUTIVE_SOURCE_MARKER;
+ const compatibility=[
+  {objective:'Audit the operational workflow',reviews:[],deterministic:false},
+  {objective:'AUDIT: assignment history and execution records',reviews:[],deterministic:false},
+  {objective:'Audit workflowish behavior',reviews:[],deterministic:false},
+  {objective:'Build the controlled counter'+executiveMarker,reviews:[],deterministic:false},
+  {objective:'Build the controlled counter',reviews:[{findings:'Retain required prior correction'}],deterministic:false},
+  {objective:'Audited operational workflow',reviews:[],deterministic:true},
+  {objective:'Audit preworkflow behavior',reviews:[],deterministic:true},
+  {objective:'Build the controlled counter'+executiveMarker.slice(1),reviews:[],deterministic:true},
+  {objective:'Build the controlled counter',reviews:null,deterministic:true},
+  {objective:'Build the controlled counter',reviews:{findings:'Non-array legacy metadata'},deterministic:true},
+ ];
+ const predicates=[];
+ for(const signature of ['control_work_project(uuid,uuid,uuid,text,text,text,uuid)','project_org_review_token_plan(uuid,uuid,uuid,bigint)','project_org_call_guard()']){
+  const definition=(await one('select pg_get_functiondef($1::regprocedure) body',[signature])).body;
+  const marker="position(E'\\nExecutive source handoff:",start=definition.indexOf(marker),end=definition.indexOf('else true end',start)+'else true end'.length;
+  assert.ok(start>=0&&end>start,signature+' retains installed static-review eligibility');
+  assert.equal(definition.indexOf(marker,start+1),-1,signature+' has exactly one static-review predicate');
+  predicates.push(definition.slice(start,end));
+ }
+ assert.ok(predicates.every(predicate=>predicate===predicates[0]),'Resume marker, native resource plan and inference guard use identical eligibility');
+ for(const item of compatibility){
+  assert.equal(staticEvidence(item.objective)&&!(Array.isArray(item.reviews)&&item.reviews.length),item.deterministic);
+  for(const predicate of predicates){
+   const result=await one('select ('+predicate+') eligible from (select $1::text objective,$2::jsonb project_evidence) saved',[item.objective,{specificationRecovery:{priorReviews:item.reviews}}]);
+   assert.equal(result.eligible,item.deterministic,item.objective+' preserves native deterministic versus existing-model eligibility');
+  }
+ }
  const resumed=(await resume()).rows[0].p;assert.equal(resumed.active_mission_id,original.mission);assert.equal(resumed.status,'running');
  const resumedJob=(await one('select to_jsonb(j) j from mission_assignments j where id=$1',[original.job])).j;
  assert.equal(resumedJob.attempts,1);assert.deepEqual(resumedJob.result,overflowResult);
@@ -165,5 +199,5 @@ export async function assertManagedSpecificationReview(db,c){
  }
  assert.deepEqual(final.project_organization_authority,before.project_organization_authority);
  assert.equal((await one('select count(*)::int n from mission_calls where job_id=$1',[compose.id])).n,2,'Completed compose is never rerun');
- console.log('MANAGED_SPECIFICATION_REVIEW_PASS: legacy pointer loss reproduced and fenced; same child and completed candidate preserved; both failed managers retained; ordinary authenticated resume; deterministic real review request and native24k grant; zero management inference; reviewer claimed');
+ console.log('MANAGED_SPECIFICATION_REVIEW_PASS: legacy pointer loss reproduced and fenced; same child and completed candidate preserved; both failed managers retained; ordinary authenticated resume; dynamic evidence and retained findings compatibility; deterministic real review request and native24k grant; zero management inference; reviewer claimed');
 }
