@@ -8,17 +8,35 @@ const fixture=JSON.parse(readFileSync('tests/fixtures/specification-representati
 const load=modules(),transport=load('@/lib/projects/game-specification-transport'),recovery=load('@/lib/projects/specification-recovery');
 const plan=transport.validateGameSpecificationResponse(fixture.candidate);
 const plain=x=>JSON.parse(JSON.stringify(x));
+// Rehydrate only the explicitly bound occurrences; a mismatched or missing
+// reference cannot be silently interpreted as a complete contract.
+function expandEvidence(view){
+ const expanded=plain(view);
+ expanded.milestones=expanded.milestones.map(({contractRef,...m})=>{
+  if(contractRef===undefined)return m;
+  assert.equal(contractRef,'finalContract');return {...m,contract:structuredClone(expanded.finalContract)};
+ });
+ expanded.game.acceptance.scenarios=expanded.game.acceptance.scenarios.map(({stepsRef,...scenario})=>{
+  if(stepsRef===undefined)return scenario;
+  assert.equal(stepsRef,`finalContract.scenarios[name=${scenario.id}].steps`);
+  const contract=expanded.finalContract.scenarios.find(s=>s.name===scenario.id);assert.ok(contract);
+  return {...scenario,steps:structuredClone(contract.steps)};
+ });
+ return expanded;
+}
 test('saved normalization/review/revision failure reproduces without weakening the change guard',()=>{
  const patch=JSON.parse(fixture.rejectedPatch);
  assert.equal(patch.edits.reduce((n,e)=>n+e.after.length-e.before.length,0),4680);
  assert.throws(()=>transport.repairGameSpecification(fixture.candidate,transport.specificationTextHash(fixture.candidate),fixture.rejectedPatch),/changed too much/);
  const evidence=recovery.specificationCandidateEvidence({text:JSON.stringify(plan)});
- assert.equal(evidence.specification.specificationFormat,'registered-game-v1');
- assert.deepEqual(Object.keys(evidence.specification.finalContract),['path']);
- assert.deepEqual(Object.keys(evidence.specification.milestones[0]).sort(),['instruction','title']);
- assert.deepEqual(plain(transport.validateGameSpecificationResponse(JSON.stringify(evidence.specification))),plain(plan));
+ assert.equal(evidence.specification.specificationFormat,undefined);
+ assert.deepEqual(plain(evidence.specification.finalContract),plain(plan.finalContract));
+ assert.equal(evidence.specification.milestones[0].contractRef,'finalContract');
+ assert.deepEqual(expandEvidence(evidence.specification),plain(plan));
  assert.equal(evidence.fullSpecificationHash,load('@/lib/projects/contract').digest(plan));
- assert.ok(evidence.specification.game.acceptance.scenarios.every(s=>Array.isArray(s.steps)));
+ assert.ok(evidence.specification.game.acceptance.scenarios.every(s=>s.kind!=='browser'||typeof s.stepsRef==='string'));
+ assert.ok(evidence.specification.finalContract.scenarios.every(s=>Array.isArray(s.steps)));
+ assert.match(evidence.referenceNote,/Resolve these explicit references before assessing missing contracts/);
  assert.match(evidence.referenceNote,/neither normalization nor structural validation establishes semantic approval/);
 });
 test('normalization rejects contradictory duplicate browser assertions',()=>{
@@ -43,6 +61,7 @@ test('multi-milestone review retains its bounded lossless view and every unique 
  assert.deepEqual(plain(evidence.specification.finalContract),contract);
  assert.match(evidence.specification.game.acceptance.scenarios[1].stepsRef,/finalContract/);
  assert.equal(evidence.fullSpecificationHash,load('@/lib/projects/contract').digest(candidate));
+ assert.deepEqual(expandEvidence(evidence.specification),plain(candidate));
 });
 test('real worker retains historical findings, repairs substantive coverage and requires independent re-review',async()=>{
  const lead=randomUUID(),reviewer=randomUUID();
@@ -56,7 +75,9 @@ test('real worker retains historical findings, repairs substantive coverage and 
  await worker.executeClaim({mission,job:review},async(claim,instruction,input)=>{
   assert.equal(claim.job.agent_id,reviewer);assert.match(instruction,/Composition serialization instructions are transport rules/);
   const payload=JSON.parse(input.split('Evidence and candidate:\n')[1]);
-  assert.equal(payload.candidate.result.specification.specificationFormat,'registered-game-v1');
+  assert.equal(payload.candidate.result.specification.specificationFormat,undefined);
+  assert.deepEqual(expandEvidence(payload.candidate.result.specification),plain(plan));
+  assert.match(instruction,/resolve milestone.contractRef/);
   assert.ok(payload.priorFindings.some(r=>r.findings.some(f=>f.includes('compact serialization'))));
   return verdict(false);
  });

@@ -4,6 +4,7 @@ import type {Mission,Assignment} from '@/lib/missions/types';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {DEFAULT_MISSION_INPUT_LIMIT,missionInputLimit} from '@/lib/missions/request-budget';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
+import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
 import {commissioningSmartCapacity,type CommissioningSmartCapacity} from './smart-diagnostics';
 import {
   completeManagementRows,eligibleCommissioningAgents,requireCommissioningAgentPair,codingCapacityManagerStage,committedCommissioningPackageRoles,type CommissioningPackageRoles,
@@ -222,7 +223,8 @@ export async function preflightManagementResume(p: Project): Promise<string | nu
     // The initial specification review is already determined by its completed
     // candidate, dependency and appointed reviewer. Validate that exact worker
     // request instead of building a management prompt which will never be used.
-    if (!await preflightInitialSpecificationReview(p, mission.project_evidence, job.payload, binding.node_id)) {
+    if (!await preflightInitialSpecificationReview(p, mission.project_evidence, job.payload, binding.node_id)
+        && !await preflightSpecificationFollowup(p, mission.project_evidence, job.payload, binding.node_id)) {
         const current = await preflightManagementContext(p.id, binding.node_id, false, false, undefined, job.id);
         if (current.principalId !== binding.node_id || current.chars > current.inputLimit)
             throw Error('Current management context cannot fit without losing required evidence');
@@ -297,5 +299,83 @@ async function preflightInitialSpecificationReview(p:Project,managementEvidence:
     if(!execution||!calls.some(c=>authenticated(c,'routing')&&c.lease===execution.lease&&String(c.created_at)<=String(execution.created_at)))
         throw Error('Initial specification review authenticated candidate receipts unavailable');
     initialSpecificationReviewRequest({mission,job:review},jobs);
+    return true;
+}
+
+/** A failed independent review already establishes the existing correction and
+ * second review jobs. Validate their exact saved lineage and worker request;
+ * the authenticated native resume and SMART writer still enforce all authority. */
+async function preflightSpecificationFollowup(p:Project,managementEvidence:unknown,managementPayload:unknown,principalId:string):Promise<boolean>{
+    const previous=(managementEvidence as ManagementRow|null)?.previousMissionId;
+    if(p.phase!=='specification'||typeof previous!=='string')return false;
+    const db=getSupabaseAdminClient();
+    const {data:mission,error}=await db.from('agent_missions').select('*')
+        .eq('id',previous).eq('project_id',p.id).maybeSingle<Mission>();
+    if(error||!mission)throw Error('Specification follow-up checkpoint unavailable');
+    const jobs=await completeManagementRows<Assignment>(()=>db.from('mission_assignments').select('*').eq('mission_id',mission.id),'id');
+    const stage=specificationFollowupStage(mission,jobs);
+    if(!stage)return false;
+    const {target}=stage;
+    const marker=(managementPayload as ManagementRow|null)?.deterministicReviewCommissioning as ManagementRow|undefined;
+    if(marker&&(marker.assignmentId!==target.id||marker.checkpointMissionId!==mission.id))
+        throw Error('Specification follow-up resume identity changed');
+    const relevant=jobs.filter(j=>['compose','review','revision','review_again'].includes(j.job_key));
+    const completed=relevant.filter(j=>j.status==='completed');
+    const [bindings,contracts]=await Promise.all([
+        completeManagementRows<AssignmentBinding>(()=>db.from('project_organization_assignments').select('assignment_id,node_id')
+            .in('assignment_id',relevant.map(j=>j.id)),'assignment_id'),
+        completeManagementRows<ManagementRow>(()=>db.from('project_worker_contracts').select('*').eq('project_id',p.id)
+            .in('target_assignment',relevant.map(j=>j.id)),'id'),
+    ]);
+    if(bindings.length!==relevant.length||contracts.some(c=>c.target_assignment===target.id))
+        throw Error('Specification follow-up assignment authority changed');
+    const nodes=await rowsByIds<ManagementNode>([...new Set([principalId,...bindings.map(b=>b.node_id)])],
+        ids=>db.from('project_organization_nodes').select('*').eq('project_id',p.id).in('id',ids),'id');
+    const principal=nodes.find(n=>n.id===principalId);
+    if(!principal||principal.status!=='active'||principal.kind==='worker')
+        throw Error('Specification follow-up manager changed');
+    const agents=await rowsByIds<ManagementRow>([...new Set(relevant.map(j=>j.agent_id))],
+        ids=>db.from('managed_agents').select('id,version,archived').in('id',ids),'id');
+    const cutoffs=[p.deadline,mission.deadline,principal.deadline];
+    for(const job of relevant){
+        const binding=bindings.find(b=>b.assignment_id===job.id),worker=nodes.find(n=>n.id===binding?.node_id);
+        const agent=agents.find(a=>a.id===job.agent_id),savedAgent=mission.team.find(a=>a.id===job.agent_id);
+        if(!worker||worker.kind!=='worker'||worker.status!=='active'||worker.parent_id!==principalId
+            ||worker.agent_id!==job.agent_id||!Array.isArray(worker.tools)||!worker.tools.includes('analysis')
+            ||job.role==='review'&&worker.tools.includes('development')
+            ||!agent||agent.archived!==false||!savedAgent||agent.version!==savedAgent.version)
+            throw Error('Specification follow-up worker reporting authority changed');
+        cutoffs.push(worker.deadline as string);
+        if(job.status==='completed'){
+            const source=contracts.filter(c=>c.target_assignment===job.id);
+            if(source.length!==1||source[0].manager_id!==principalId||source[0].worker_id!==worker.id
+                ||source[0].role!==job.role||source[0].agent_version!==agent.version
+                ||(source[0].contract as ManagementRow|null)?.parentObjective!==principal.objective)
+                throw Error('Specification follow-up source SMART changed');
+        }
+    }
+    const cutoff=Math.min(...cutoffs.map(v=>Date.parse(String(v))));
+    if(!Number.isFinite(cutoff)||cutoff-Date.now()<180000)throw Error('Specification follow-up execution window is insufficient');
+    const calls=await completeManagementRows<ManagementRow>(()=>db.from('mission_calls')
+        .select('id,job_id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt')
+        .in('job_id',completed.map(j=>j.id)),'id');
+    const authenticated=(call:ManagementRow,operation:string)=>{
+        const envelope=call.provider_receipt as {version?:number;receipt?:ManagementRow}|null,receipt=envelope?.receipt;
+        return call.status==='completed'&&Number.isSafeInteger(call.actual_tokens)&&Number(call.actual_tokens)>0
+            &&Number.isSafeInteger(call.reserved_tokens)&&Number(call.reserved_tokens)>0&&envelope?.version===1
+            &&receipt?.operation===operation&&receipt.responseStatus==='completed'
+            &&typeof receipt.id==='string'&&receipt.id.length>0&&typeof receipt.requestId==='string'&&receipt.requestId.length>0
+            &&call.model===String(receipt.provider)+':'+String(receipt.model)
+            &&Number((receipt.usage as ManagementRow)?.total_tokens)===call.actual_tokens;
+    };
+    for(const job of completed){
+        const executions=calls.filter(c=>c.job_id===job.id&&authenticated(c,'execution'));
+        if(!executions.some(execution=>calls.some(c=>c.job_id===job.id&&authenticated(c,'routing')
+            &&c.lease===execution.lease&&String(c.created_at)<=String(execution.created_at))))
+            throw Error('Specification follow-up authenticated source receipts unavailable');
+    }
+    // Constructing the shared request checks complete findings and the unchanged
+    // worker envelope. No provider call, reservation or state mutation occurs.
+    if(!stage.request)throw Error('Specification follow-up request unavailable');
     return true;
 }

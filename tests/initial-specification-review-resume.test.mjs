@@ -81,3 +81,44 @@ test('dynamic evidence, retained findings and noninitial reviews fall back to th
   assert.deepEqual(f.stats(),{contextCalls:1,requestCalls:0});
  }
 });
+
+function followupFixture(secondReview=false){
+ const f=fixture();
+ f.review.status='completed';f.review.attempts=1;
+ f.review.result={verdict:'changes_requested',findings:['Retain the complete contract and correct the reported requirement.'],summary:'A correction is required.',checks:modules()('@/lib/projects/completion').PROJECT_ACCEPTANCE_IDS.map(id=>({id,passed:id!=='criterion:1',evidence:'Required contract correction.'}))};
+ const revision={...f.compose,id:randomUUID(),job_key:'revision',role:'revise',status:'queued',attempts:0,result:null,instruction:'Correct the saved independent findings.',dependencies:['review']};
+ const again={...f.review,id:randomUUID(),job_key:'review_again',status:'queued',attempts:0,result:null,instruction:'Independently verify the corrected candidate and all prior findings.',dependencies:['revision']};
+ f.rows.mission_assignments.push(revision,again);
+ f.rows.project_organization_assignments.push({assignment_id:revision.id,node_id:f.nodes[1].id},{assignment_id:again.id,node_id:f.nodes[2].id});
+ f.rows.project_worker_contracts.push({...f.source,id:randomUUID(),target_assignment:f.review.id,worker_id:f.nodes[2].id,role:'review'});
+ f.rows.mission_calls.push(...f.calls.slice(0,2).map(c=>({...structuredClone(c),id:randomUUID(),job_id:f.review.id})));
+ if(secondReview){
+  revision.status='completed';revision.attempts=1;revision.result=structuredClone(f.compose.result);
+  f.rows.project_worker_contracts.push({...f.source,id:randomUUID(),target_assignment:revision.id,role:'revise'});
+  f.rows.mission_calls.push(...f.calls.slice(0,2).map(c=>({...structuredClone(c),id:randomUUID(),job_id:revision.id})));
+ }
+ return {...f,revision,again};
+}
+
+test('existing correction and second review resume without unused management inference or history changes',async()=>{
+ for(const second of [false,true]){
+  const f=followupFixture(second),before=JSON.stringify(f.rows);
+  assert.match(await f.run(),/^management-context-preparation-v1:/);
+  assert.equal(f.stats().contextCalls,0);assert.equal(JSON.stringify(f.rows),before);
+ }
+});
+
+test('follow-up resume requires exact dependencies, independent workers, existing SMARTs and settled receipts',async()=>{
+ const mutations=[
+  f=>{f.revision.dependencies=['compose'];},
+  f=>{f.review.result.verdict='pass';},
+  f=>{f.review.agent_id=f.compose.agent_id;},
+  f=>{f.rows.project_worker_contracts[1].manager_id=randomUUID();},
+  f=>{f.rows.mission_calls[3].provider_receipt.receipt.usage.total_tokens++;},
+  f=>{f.revision.attempts=1;},
+  f=>{f.revision.lease=randomUUID();},
+  f=>{f.rows.project_worker_contracts.push({...f.source,id:randomUUID(),target_assignment:f.revision.id,role:'revise'});},
+  f=>{f.managerJob.payload.deterministicReviewCommissioning={assignmentId:randomUUID(),checkpointMissionId:f.mission.id};},
+ ];
+ for(const mutate of mutations){const f=followupFixture();mutate(f);await assert.rejects(f.run());}
+});
