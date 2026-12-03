@@ -120,6 +120,12 @@ export async function assertRetainedRejectedSpecification(db,c){
   const manager2=await session();
   const managerMission=(await one('select m.* from mission_assignments j join agent_missions m on m.id=j.mission_id where j.id=$1',[manager2.job]));
   assert.equal(managerMission.project_evidence.previousMissionId,child,'Normal manager allocation is bound to the new correction child');
+  if(process.env.KATIE_TEST_DETERMINISTIC_SPECIFICATION_COMMISSIONING==='1'){
+   const {assertDeterministicSpecificationCommissioning}=await import('./assert-deterministic-specification-commissioning.mjs');
+   await assertDeterministicSpecificationCommissioning(db,{...c,child,compose,review,raw,hash,originalJob:job,sourceCall,failedManager:manager2,failedManagerMission:managerMission,snapshot,nodeAuthority,stable,probe,install,secured});
+   console.log('RETAINED_REJECTED_SPECIFICATION_PASS: retained source and one child preserved through measured deterministic commissioning');
+   return;
+  }
   const task={objective:'Repair the retained invalid specification against its original requirements',deliverable:'Complete corrected specification for fresh independent review',instruction:compose.instruction,parentObjective:director.objective,capability:'analysis',acceptance:[{criterion:'All retained requirements and diagnostics satisfied',evidence:'Full validator and fresh independent review'}],inventory:[{item:'Retained rejected specification and complete diagnostics',contextChars:raw.length}],estimate:{basis:'declared_inventory',rationale:'Repair a retained bounded artifact rather than regenerate',uncertainty:'Independent review may identify additional defects',tokens:24000,seconds:60},paths:[],tokens:32000,maxAssignments:1,deadline};
   await decide(manager2,[{action:'authorize_assignment',assignmentId:compose.id,smart:task}]);
   assert.equal((await one('select project_org_schedule($1,$2) s',[project,await leaseProject()])).s,null,'No additional management inference before commissioned correction runs');

@@ -2,7 +2,8 @@ import {createHash} from 'node:crypto';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {rpc,readMission} from '@/lib/missions/store';
 import {initialResearchReviewRequest,initialReviewCapacity,initialReviewCountRequest,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
-import {countInitialReviewInput} from './initial-review-commissioning';
+import {countInitialReviewInput,countBoundedMissionInput} from './initial-review-commissioning';
+import {retainedSpecificationRepairRequest,retainedSpecificationCountRequest,retainedSpecificationSmart} from '@/lib/missions/specification-repair-request';
 import {PROJECT_ACCEPTANCE_IDS} from './completion';
 import type {Claim} from '@/lib/missions/types';
 import type {ModelResult} from '@/lib/missions/model';
@@ -371,7 +372,7 @@ export function expandWorkerResourceCorrections(stage:ReturnType<typeof workerRe
  });
 }
 
-export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruction:string,input:string,tools:'none')=>Promise<ModelResult>,countReview=countInitialReviewInput) {
+export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruction:string,input:string,tools:'none')=>Promise<ModelResult>,countReview=countInitialReviewInput,countSpecification=countBoundedMissionInput) {
  const recovery=directorRecoveryRelease(claim);
  if(recovery&&(process.env.VERCEL_ENV!=='production'||recovery!==process.env.VERCEL_GIT_COMMIT_SHA))
   throw Error('Director recovery release does not match this production worker');
@@ -454,7 +455,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   +(appointmentAgents?commissioningAgentInstruction(appointmentAgents):'')
   +(packageRoles?commissioningPackageRoleInstruction(packageRoles):'')
   +(packageCapacity?commissioningSmartCapacityInstruction(packageCapacity):'');
- const input=buildManagementDecisionContext({
+ const managementInput=()=>buildManagementDecisionContext({
   principalId,topology,scopedNodes:focused,project,
   executionTeam:appointmentAgents??team,exceptions,bindings,statuses,
   evidence,plans,dependencies,scopeGrants:grants,workerContracts:workerContracts.map(c=>({...c,contractHash:createHash('sha256').update(canonical(c.contract)).digest('hex')})),
@@ -474,6 +475,55 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts,Date.now(),requestCorrections):[];
  const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
   ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings,pendingMissions):[];
+ const previousMissionId=(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId;
+ const retainedMission=pendingMissions.find(m=>m.id===previousMissionId);
+ const retainedCheckpoint=(retainedMission?.project_evidence as ManagementRow|null)?.rejectedSpecificationCheckpoint as ManagementRow|undefined;
+ const specificationMarker=claim.job.payload.deterministicSpecificationCommissioning as {assignmentId?:unknown;checkpointMissionId?:unknown}|undefined;
+ const retainedCompose=evidence.find(j=>j.mission_id===previousMissionId&&j.role==='compose'
+  &&['queued','awaiting_approval'].includes(String(j.status))&&!workerContracts.some(c=>c.target_assignment===j.id));
+ let specificationCommands:ManagementRow[]|null=null;
+ if(specificationMarker||retainedCheckpoint&&retainedCompose){
+  try{
+   if(providerControlled||recovery||resourceStage.length||pendingStage.length!==1||pendingStage[0].role!=='compose'
+    ||!retainedCheckpoint||specificationMarker&&(specificationMarker.assignmentId!==pendingStage[0].assignmentId||specificationMarker.checkpointMissionId!==previousMissionId))
+    throw Error('Retained specification commissioning no longer matches its established checkpoint');
+   const saved=await readMission(String(previousMissionId)),target=saved.jobs.find(j=>j.id===pendingStage[0].assignmentId);
+   const worker=focused.find(n=>n.id===pendingStage[0].workerId)!,principal=focused.find(n=>n.id===principalId)!;
+   const sourceContract=workerContracts.find(c=>c.target_assignment===retainedCheckpoint.sourceJobId);
+   if(!target||target.attempts!==0||target.status!=='queued'||target.lease||target.lease_until
+    ||saved.mission.project_id!==claim.mission.project_id||saved.mission.status!=='running'
+    ||!retainedSpecificationSeed(target,evidence,[saved.mission as unknown as ManagementRow])||!sourceContract)
+    throw Error('Retained specification source, assignment or SMART binding changed');
+   const request=retainedSpecificationRepairRequest({mission:saved.mission,job:target},saved.jobs);
+   if(!request)throw Error('Retained specification request cannot be measured from the established worker');
+   const {data:rawCalls,error}=await db.from('mission_calls')
+    .select('id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt').eq('job_id',String(retainedCheckpoint.sourceJobId));
+   const calls=rawCalls as ManagementRow[]|null;
+   const authenticated=(c:ManagementRow,operation:string)=>{
+    const envelope=c.provider_receipt as {version?:number;receipt?:ManagementRow}|null,receipt=envelope?.receipt;
+    return c.status==='completed'&&Number.isSafeInteger(c.actual_tokens)&&Number.isSafeInteger(c.reserved_tokens)
+     &&Number(c.actual_tokens)>0&&Number(c.reserved_tokens)>0&&envelope?.version===1&&receipt?.operation===operation
+     &&receipt.responseStatus==='completed'&&typeof receipt.id==='string'&&receipt.id.length>0
+     &&typeof receipt.requestId==='string'&&receipt.requestId.length>0
+     &&c.model===String(receipt.provider)+':'+String(receipt.model)
+     &&Number((receipt.usage as ManagementRow)?.total_tokens)===c.actual_tokens;
+   };
+   const execution=calls?.find(c=>c.id===retainedCheckpoint.sourceCallId&&authenticated(c,'execution'));
+   if(error||!execution)throw Error('Retained specification authenticated execution receipt unavailable');
+   const receipt=(execution.provider_receipt as {receipt:ManagementRow}).receipt;
+   const reference={provider:String(receipt.provider),model:String(receipt.model)};
+   const routing=calls!.filter(c=>authenticated(c,'routing')&&c.lease===execution.lease&&String(c.created_at)<=String(execution.created_at));
+   if(!routing.length)throw Error('Retained specification routing reservation unavailable');
+   const routingTokens=routing.reduce((sum,c)=>sum+Math.max(Number(c.reserved_tokens),Number(c.actual_tokens)),0);
+   const counted=await countSpecification(retainedSpecificationCountRequest(request,reference.model),reference);
+   const smart=retainedSpecificationSmart({request,sourceContract,job:target,principal,
+    worker:{...worker,agentVersion:saved.mission.team.find(a=>a.id===target.agent_id)?.version},
+    missionDeadline:saved.mission.deadline,projectDeadline:(projectRecord.data as ManagementRow).deadline,counted,routingTokens});
+   specificationCommands=[{action:'authorize_assignment',assignmentId:target.id,smart}];
+  }catch(error){
+   throw new ManagementCommandRejection(error instanceof Error?error.message:'Retained specification sizing unavailable','retained_specification_capacity',1,'authorize_assignment');
+  }
+ }
  const deterministicMarker=claim.job.payload.deterministicReviewCommissioning as {assignmentId?:unknown;checkpointMissionId?:unknown}|undefined;
  const pendingReviewMission=pendingMissions.find(m=>m.id===(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId);
  const retainedReviews=((pendingReviewMission?.project_evidence as ManagementRow|null)?.specificationRecovery as ManagementRow|null)?.priorReviews;
@@ -569,9 +619,9 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    decisionInstruction=signedPackageDecisionInstruction(stage,null,{attemptLimit:limit,projectCycles:project.cycles??NaN,projectCycleLimit:project.max_cycles??NaN,now:Date.now()});
   }
  }
- const deterministic=reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
+ const deterministic=specificationCommands??reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
   ?resourceStage.map(s=>({action:'authorize_assignment',assignmentId:s.assignmentId,expectedContractHash:s.expectedContractHash,resources:s.requestCorrection!.resources})):null);
- const response=deterministic?{text:JSON.stringify(deterministic)}:await model(claim,decisionInstruction,input,'none');
+ const response=deterministic?{text:JSON.stringify(deterministic)}:await model(claim,decisionInstruction,managementInput(),'none');
  let commands:unknown;
  try{commands=JSON.parse(response.text.trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, ''));}
  catch{throw new ManagementCommandRejection('Management response is not a JSON command batch','invalid_json');}
