@@ -46,7 +46,7 @@ test('real route rejects attachment intake and disabled or unreadable bindings w
 });
 test('both prebinding classifier and all saved-source selector paths are excluded from benchmark relay',()=>{
  assert.match(source,/if \(!benchmarkRelay && !isProjectStopRequest/);
- assert.match(source,/const catalog = benchmarkRelay \|\|/);
+ assert.match(source,/measureContextPreparation<ConversationAttachment\[\]>\("attachment-catalog", async \(\) => benchmarkRelay \|\| currentAgentTask\(\)\?\.snapshot\.attachments === false \? \[\] : cachedWorkflowValue\("attachment-catalog"/);
  assert.match(source,/if \(!benchmarkRelay && pdfMemoryDecision\?\.selections.length/);
  assert.match(source,/AttachmentDecision = benchmarkRelay \? \{method: "none", selections: \[\]\}/);
  assert.match(source,/benchmarkRelay \? \{reason: "project" as const,text:.*unmetered chat inference is disabled/);
