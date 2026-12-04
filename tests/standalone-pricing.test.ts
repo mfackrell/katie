@@ -142,7 +142,8 @@ describe("frozen no-fee OpenAI cache metadata",()=>{
     expect(estimatePreparedRequest(prepare(model,{prompt_cache_key:"x".repeat(65)}),pricing).status).toBe("unsupported");
     const unsupported=estimatePreparedRequest(prepare(unknown,openAiCacheSettings(unknown,key)),pricing);
     expect(unsupported.status).toBe("unsupported");expect(unsupported.issues).toContain("No reviewed no-fee cache metadata policy for this exact model");
-    expect(estimatePreparedRequest(prepare(model,{prompt_cache_key:key})).status).toBe("unsupported","cache eligibility cannot manufacture a missing exact price");
+    // Cache eligibility cannot manufacture a missing exact price.
+    expect(estimatePreparedRequest(prepare(model,{prompt_cache_key:key})).status).toBe("unsupported");
   });
   it("rejects malformed keys, retention types, paid-write options and cache metadata on other providers",()=>{
     for(const key of [""," ","x".repeat(65),"bad\nkey","bad\u0000key","\ud800",42,null,{},[]])expect(estimatePreparedRequest(chat({prompt_cache_key:key})).status).toBe("unsupported");
