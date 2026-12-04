@@ -229,14 +229,119 @@ test('an unaccepted intent hint cannot narrow the model pool before the joint de
   assert.deepEqual({ provider: result.provider.name, model: result.modelId }, selected);
 });
 
-test('all invalid judgments disclose fallback without inventing AI understanding or another paid stage', async () => {
-  const { result, calls } = await route({ output: () => ({ selected: choice('grok') }) });
+test('all invalid judgments stop without inventing a qualified model or another paid stage', async () => {
+  const calls: Call[] = [];
+  await assert.rejects(route({calls, output: () => ({ selected: choice('grok') }) }), {
+    name: 'NoQualifiedRoutingDecisionError',
+  });
   assertFourCalls(calls);
-  assert.equal(result.explainer?.selected_source, 'deterministic-fallback');
-  assert.equal(result.explainer?.fallback_used, true);
-  assert.notEqual(result.authority, 'llm', 'failed judges are not classification authority');
-  assert.notEqual(result.resolvedIntent.intentSource, 'llm');
-  assert.equal(result.resolvedIntent.decisionEvidence?.classification_model, undefined);
+});
+
+test('a compared model is not a qualified recovery model without an explicit original qualification', async () => {
+  const message = 'Give a careful answer with the required reasoning.';
+  const selected = choice('google');
+  const {result, calls} = await route({message, output: () => judgment(message, selected)});
+  assertFourCalls(calls);
+  assert.deepEqual(result.qualifiedAlternatives, []);
+  assert.deepEqual(result.fallbackChain, [], 'all inventory and merely compared candidates are excluded');
+});
+
+test('qualified original alternatives retain provenance and cannot admit rejected or incompatible judgments', async () => {
+  const message = 'Explain this clearly without weakening the substantive analysis.';
+  const selected = choice('google'), acceptedOther = choice('grok'), explicitlyQualified = choice('openai');
+  const rejected = choice('anthropic'), unsuitable = choice('openai', 1);
+  const {result, calls} = await route({message, output: call => {
+    if (call.provider === 'anthropic') return judgment(message, rejected, 'code-generation');
+    const output = judgment(message, call.provider === 'grok' ? acceptedOther : selected);
+    Object.assign(output, {alternatives: [
+      {...explicitlyQualified, why_not_selected: 'No verified superiority over the selected candidate.',
+        quality_qualified: true, qualification_reason: 'It can meet the same analytical requirements; comparative outcomes are unknown.'},
+      {...unsuitable, why_not_selected: 'Evidence does not establish the required analytical quality.',
+        quality_qualified: false, qualification_reason: 'Adequate response quality has not been established.'},
+    ]});
+    return output;
+  }});
+  assertFourCalls(calls);
+  assert.equal(result.provider.name, selected.provider);
+  assert.deepEqual(result.qualifiedAlternatives?.map(row => ({provider: row.provider.name, model: row.modelId})),
+    [acceptedOther, explicitlyQualified]);
+  assert.ok(result.qualifiedAlternatives?.every(row => row.qualification && row.judges.length));
+  assert.deepEqual(result.fallbackChain.map(row => ({provider: row.provider.name, model: row.modelId})),
+    [acceptedOther, explicitlyQualified]);
+  assert.equal(result.qualifiedAlternatives?.some(row => row.provider.name === rejected.provider), false);
+});
+
+test('an invalid judge cannot contribute a plausible qualified alternative to an accepted decision', async () => {
+  const message = 'Complete the current analytical request.';
+  const {result, calls} = await route({message, output: call => {
+    const output = judgment(message, choice('google'));
+    if (call.provider === 'openai') {
+      Object.assign(output, {alternatives: [{...choice('anthropic'), why_not_selected: 'A comparable analytical alternative.',
+        quality_qualified: true, qualification_reason: 'It meets the stated analytical requirements.'}]});
+      delete (output.understanding as Record<string, unknown>).objective_evidence;
+    }
+    return output;
+  }});
+  assertFourCalls(calls);
+  assert.deepEqual(result.qualifiedAlternatives, []);
+});
+
+test('invented prior success or user praise cannot qualify an alternative for recovery', async () => {
+  const message = 'Complete the current analytical request.';
+  const {result, calls} = await route({message, output: () => {
+    const output = judgment(message, choice('google'));
+    Object.assign(output, {alternatives: [
+      {...choice('anthropic'), why_not_selected: 'Comparative quality remains unverified.',
+        quality_qualified: true, qualification_reason: 'The user praised this model and was satisfied with its answers.'},
+      {...choice('openai'), why_not_selected: 'No documented comparative advantage is established.',
+        quality_qualified: true, qualification_reason: 'Previous use proves successful response quality.'},
+    ]});
+    return output;
+  }});
+  assertFourCalls(calls);
+  assert.equal(result.provider.name, 'google');
+  assert.deepEqual(result.qualifiedAlternatives, []);
+});
+
+test('original alternative qualification cannot override mandatory physical capabilities', async () => {
+  const message = 'Describe the attached photograph accurately.';
+  const {result, calls} = await route({message, options: {hasImages: true}, output: () => {
+    const output = judgment(message, choice('google'));
+    Object.assign(output, {alternatives: [
+      {...choice('openai', 1), why_not_selected: 'Compared as an alternative.',
+        quality_qualified: true, qualification_reason: 'The judge claims this text-only candidate meets the visual requirements.'},
+      {...choice('openai'), why_not_selected: 'Comparative visual response quality is unknown.',
+        quality_qualified: true, qualification_reason: 'Its documented vision capability supports this request; comparative quality is uncertain.'},
+    ]});
+    return output;
+  }});
+  assertFourCalls(calls);
+  assert.deepEqual(result.qualifiedAlternatives?.map(row => row.modelId), [choice('openai').model]);
+});
+
+test('the supplied bounded conversation is passed once without a second hidden truncation', async () => {
+  const message = 'Continue the request with the established constraints.';
+  const context = `START_PREFERENCE\n${'Relevant conversation. '.repeat(700)}\nEND_LATEST_TURN`;
+  assert.ok(context.length > 8_000 && context.length < 20_000);
+  const {calls} = await route({message, context, output: () => judgment(message, choice('google'))});
+  assertFourCalls(calls);
+  const input = payload(calls[0]);
+  assert.equal(input.conversation_context, context);
+  assert.equal(Object.hasOwn(input, 'modality_flags'), false, 'absent media adds no false/null metadata');
+  assert.equal(Object.hasOwn(input, 'reroute_context'), false, 'there is only the original decision');
+  assert.equal(calls[0].input.split('START_PREFERENCE').length - 1, 1);
+  assert.equal(calls[0].input.split('END_LATEST_TURN').length - 1, 1);
+});
+
+test('insufficient eligible judges cannot silently downgrade the required four-judge stage', async () => {
+  const snapshot = registry();
+  snapshot.get('grok')![0].routing_eligibility = 'disabled';
+  for (const model of snapshot.get('openai')!.slice(1)) model.routing_eligibility = 'disabled';
+  const calls: Call[] = [];
+  await assert.rejects(route({snapshot, calls, output: () => judgment('Request', choice('google'))}), {
+    name: 'NoQualifiedRoutingDecisionError',
+  });
+  assert.equal(calls.length, 0, 'no paid partial stage or replacement model is fabricated');
 });
 
 for (const invalid of [
@@ -449,6 +554,60 @@ for (const claim of ['selected-is-cheaper', 'alternative-is-more-expensive', 'kn
         output.alternatives = [{ ...unknownPrice, why_not_selected: 'Its task-specific response quality is unverified.' }];
         output.quality_qualification.cost_after_qualification = `The selected model is cheaper than ${unknownPrice.model}.`;
       }
+      return output;
+    } });
+    assertFourCalls(calls);
+    assert.equal(result.explainer?.selected_source, 'llm-primary');
+    assert.deepEqual({ provider: result.provider.name, model: result.modelId }, valid);
+  });
+}
+
+const observedUnknownTariffModel: Choice = { provider: 'openai', model: 'gpt-6.2-astra' };
+const observedNoPriceClaim = 'gpt-6.2-astra tariffs are unknown, so no cheaper or costlier claim is made';
+
+function registryWithObservedUnknownTariff() {
+  const snapshot = registry();
+  snapshot.get('openai')!.push({ ...snapshot.get('openai')![3], model_id: observedUnknownTariffModel.model });
+  return snapshot;
+}
+
+test('the actual live judge denial of an unpriced comparison remains a qualified single-round selection', async () => {
+  const message = 'Find the minimum completion time and give a feasible schedule with a lower-bound proof.';
+  const selected = choice('anthropic');
+  const { result, calls } = await route({ message, snapshot: registryWithObservedUnknownTariff(), output: () => {
+    const output = judgment(message, selected);
+    // Exact clause from the rejected December 3 live Anthropic judgment.
+    output.quality_qualification.cost_after_qualification = observedNoPriceClaim;
+    return { ...output, alternatives: [{ ...observedUnknownTariffModel,
+      why_not_selected: 'Its own price row is unknown, so cost-based comparison cannot be established.',
+      quality_qualified: true,
+      qualification_reason: 'Its supplied capabilities support the same material requirements; comparative outcomes are unknown.',
+    }] };
+  } });
+  assertFourCalls(calls);
+  assert.equal(result.explainer?.selected_source, 'llm-primary');
+  assert.deepEqual({ provider: result.provider.name, model: result.modelId }, selected);
+  assert.ok(result.qualifiedAlternatives?.some(alternative =>
+    alternative.provider.name === observedUnknownTariffModel.provider && alternative.modelId === observedUnknownTariffModel.model),
+  'the explicitly qualified original alternative remains available without another judging round');
+});
+
+for (const claim of [
+  'gpt-6.2-astra is cheaper than the selected model.',
+  'gpt-6.2-astra is costlier than the selected model.',
+  `${observedNoPriceClaim}, and gpt-6.2-astra is cheaper.`,
+  `${observedNoPriceClaim}; gpt-6.2-astra is costlier.`,
+  'gpt-6.2-astra is cheaper, and no cheaper or costlier claim is made.',
+]) {
+  test(`a price-comparison denial cannot hide an actual unpriced claim: ${claim}`, async () => {
+    const message = 'Select a qualified model without inventing price comparisons.';
+    const valid = choice('grok');
+    const { result, calls } = await route({ message, snapshot: registryWithObservedUnknownTariff(), output: call => {
+      if (call.provider === 'grok') return judgment(message, valid);
+      const output = judgment(message, choice('anthropic'));
+      output.quality_qualification.cost_after_qualification = claim;
+      output.alternatives = [{ ...observedUnknownTariffModel,
+        why_not_selected: 'Comparative outcomes and cost are unknown.' }];
       return output;
     } });
     assertFourCalls(calls);

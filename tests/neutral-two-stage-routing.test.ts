@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as economics from '@/lib/router/control-plane-economics';
 import * as qualityEvidence from '@/lib/router/observed-evidence';
 import { runWithStandaloneAccounting } from '@/lib/standalone-accounting/context';
+import * as workflow from '@/lib/standalone-accounting/workflow';
 import { chooseProvider } from '@/lib/router/master-router';
 import { buildCandidateMetadata, buildNeutralDecisionEvidence, inferRequestClassificationWithSource, type RequestIntent } from '@/lib/router/model-intent';
 import type { LlmProvider } from '@/lib/providers/types';
@@ -10,6 +11,10 @@ import type { RegistryRoutingModel } from '@/lib/models/registry';
 import { createNeutralActorRoutingProfile } from '@/lib/router/actor-routing-profile';
 
 const owner = {userId:'owner-test', actorId:'actor-test', chatId:'chat-test', requestId:'request-test'};
+// Historical incident fixtures retain the saved v1 behavior, including its
+// disclosed fallback. Fresh v2 qualification has separate contract coverage.
+const legacyContract = mock.method(workflow, 'standaloneRoutingDecisionContract', () => 'consolidated-four-judge-v1');
+test.after(() => legacyContract.mock.restore());
 const models = {openai:['gpt-5.4','gpt-5-mini','gpt-4o-mini'], anthropic:['claude-sonnet-4-6'], google:['gemini-2.5-flash'], grok:['grok-4.3']} as const;
 function matrixCandidates(payload: {candidate_matrix: import('@/lib/router/capability-matrix').RoutingCapabilityMatrix}) {
   const matrix = payload.candidate_matrix;

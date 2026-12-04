@@ -58,7 +58,8 @@ test('native independent reviewers are isolated and every phase shares the meter
  assert.match(host,/executeNativeDevelopmentLifecycle\(\{recovery,runPhase:safelyRunPhase/);
  assert.match(readFileSync('scripts/benchmark/shared-native-container.mjs','utf8'),/reviewing\?'--ro-bind':'--bind'/);
  assert.match(host,/NATIVE_METERED_REVIEW_AND_BOUNDED_REPAIR_COMPLETED/);
- assert.match(host,/--ro-bind',requestFile,'\/trusted\/AGENT_REQUEST\.md'/);
+ // Ordinary packages mount the existing compact worker view, still read-only.
+ assert.match(host,/--ro-bind',workerRequestFile,'\/trusted\/AGENT_REQUEST\.md'/);
  assert.match(child,/immutable owner request at \/trusted\/AGENT_REQUEST\.md/);
  assert.match(child,/KATIE_NATIVE_PHASE/);
  assert.match(readFileSync('scripts/benchmark/shared-native-phase.mjs','utf8'),/reviewing\?'read-only':'danger-full-access'/);

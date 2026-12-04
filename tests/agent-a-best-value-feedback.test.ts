@@ -234,13 +234,12 @@ test('Best Value rejects other-model feedback across four one-shot consolidated 
       }),provider:name,model:p.modelId!};
     }}));
   try{
-    const result=await runWithStandaloneAccounting(owner,()=>chooseProvider(
+    await assert.rejects(runWithStandaloneAccounting(owner,()=>chooseProvider(
       'Continue conversation','Previous conversation was creative',providers,
-      {modelRegistrySnapshot:snapshot,routing_mode:'best_value'}));
+      {modelRegistrySnapshot:snapshot,routing_mode:'best_value'})), {name:'NoQualifiedRoutingDecisionError'});
     assert.equal(classifierCalls,0,'the four judges also own understanding');
     assert.equal(reranks,4,'exactly one transmission per independent judge; no correction replay');
     assert.equal(returnedDecisionJson,4,'actual decision JSON must be returned; mock exceptions are not validation evidence');
-    assert.equal(result.explainer?.selected_source,'deterministic-fallback');
   }finally{rank.mock.restore();quote.mock.restore();}
 });
 

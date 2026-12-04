@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 import { verifiedFileOnlyPdfReceipt } from "../lib/chat/file-only-pdf-receipt";
 import type { FileReference } from "../lib/providers/types";
 
@@ -50,15 +52,60 @@ test("receipt differentiates readable text from metadata-only or uninspected sou
   assert.doesNotMatch(receipt, /I have readable extracted text/);
 });
 
-test("actual chat route persists uploaded source with the local receipt, before any model dispatch", () => {
+test("actual chat route persists uploaded source with the local receipt, before any model dispatch", async () => {
   const route = readFileSync("app/api/chat/route.ts", "utf8");
-  const select = route.indexOf("verifiedFileOnlyPdfReceipt(message, newAttachments, freshPdfSelection?.fileIds)");
-  const persist = route.indexOf("if (pdfProgress.projectClarification || fileOnlyPdfReceipt)");
-  const model = route.indexOf('console.log("[Chat API] Assembling context and selecting provider...")');
-  assert.ok(select > 0 && select < persist && persist < model);
-  assert.match(route, /clarificationAttachments\.push\(\{\.\.\.saved, conversationUsage: "uploaded"\}\)/);
-  assert.match(route, /fileOnlyPdfReceipt \? \{reason: "upload-receipt" as const,text:fileOnlyPdfReceipt\}/);
-  assert.match(route, /await completeChatRequest\(requestId, \{/);
-  assert.match(route, /if \(localKatieResponse\) \{/);
-  assert.match(route, /const localUserMessageId = imageFollowup \|\| pdfProgress\.projectClarification \|\| fileOnlyPdfReceipt \? taskProgressUserMessageId/);
+  const source = ts.createSourceFile("route.ts", route, ts.ScriptTarget.Latest, true);
+  const routingCalls: ts.CallExpression[] = [];
+  let localResponse: ts.IfStatement | undefined;
+  let receiptCall: ts.CallExpression | undefined;
+  function visit(node: ts.Node) {
+    if (ts.isIfStatement(node) && ts.isIdentifier(node.expression) && node.expression.text === "localKatieResponse") localResponse = node;
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      if (node.expression.text === "chooseProvider") routingCalls.push(node);
+      if (node.expression.text === "verifiedFileOnlyPdfReceipt") receiptCall = node;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.ok(localResponse && receiptCall && routingCalls.length > 0);
+  assert.ok(receiptCall.getStart(source) < localResponse.getStart(source));
+  assert.ok(routingCalls.every(call => call.getStart(source) > localResponse!.end), "local receipt returns before every routing dispatch site");
+  assert.ok(ts.isBlock(localResponse.thenStatement));
+  assert.ok(localResponse.thenStatement.statements.some(ts.isReturnStatement), "the local receipt must terminate this route");
+
+  const events: string[] = [];
+  const messages: Array<{ role: string; content: string; attachments?: Array<{ id: string; conversationUsage: string }> }> = [];
+  const receipt = verifiedFileOnlyPdfReceipt("[file]", [resume], new Set([resume.fileId]));
+  assert.ok(receipt);
+  const sandbox = {
+    console: { log() {}, info() {} }, requestId: "request", actorId: "actor", chatId: "chat",
+    localKatieResponse: { reason: "upload-receipt", text: receipt }, fileOnlyPdfReceipt: receipt,
+    imageFollowup: null, pdfProgress: {}, taskProgressUserMessageId: "user-message", taskProgressAssistantMessageId: "assistant-message",
+    newAttachments: [resume], retainedImageDescriptors: new Map(), fileReferences: [{ storageToken: "source-token" }],
+    freshTaskDescriptions: new Map([[resume.fileId, "verified source"]]), legacyImageSources: new Map(),
+    standaloneImageObservation: false, message: "[file]", requestTracked: true, NextResponse: Response,
+    async persistConversationAttachment(chatId: string, attachment: FileReference, storageToken: string) {
+      events.push("persist");
+      assert.equal(chatId, "chat"); assert.equal(attachment, resume); assert.equal(storageToken, "source-token");
+      return { id: resume.fileId, fileName: resume.fileName };
+    },
+    async saveMessage(_chatId: string, message: typeof messages[number]) { events.push(`save-${message.role}`); messages.push(message); },
+    async completeChatRequest(id: string, result: { assistantMessageId: string; assistantModel: string; assistantContent: string }) {
+      events.push("complete"); assert.equal(id, "request");
+      assert.equal(result.assistantMessageId, "assistant-message"); assert.equal(result.assistantModel, "katie-local"); assert.equal(result.assistantContent, receipt);
+    },
+    async refreshShortTermMemory() { events.push("refresh"); },
+    chooseProvider() { assert.fail("a file-only receipt must not dispatch a routing model"); },
+  };
+  const execute = runInNewContext(ts.transpileModule(`(async () => ${localResponse.thenStatement.getText(source)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, sandbox) as () => Promise<Response>;
+  const response = await execute();
+  assert.deepEqual(events, ["persist", "save-user", "save-assistant", "complete", "refresh"]);
+  assert.equal(messages[0].attachments?.[0].id, resume.fileId);
+  assert.equal(messages[0].attachments?.[0].conversationUsage, "uploaded");
+  assert.equal(messages[1].content, receipt);
+  const delivered = (await response.text()).trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(delivered[0].modelId, "katie-local");
+  assert.equal(delivered[1].text, receipt);
 });

@@ -12,6 +12,7 @@ import { getAccountingScope, nextStandaloneAttempt, runWithStandaloneAccounting 
 import {
   executeStandaloneWorkflow, currentStandaloneWorkflow,
   standaloneRoutingDecisionContract, STANDALONE_ROUTING_CONTRACT_CHECKPOINT,
+  type StandaloneRoutingDecisionContract,
 } from '@/lib/standalone-accounting/workflow';
 import type { LlmProvider, ChatGenerateParams } from '@/lib/providers/types';
 import type { RegistryRoutingModel } from '@/lib/models/registry';
@@ -102,10 +103,10 @@ async function fixture<T>(initial: Stored | null, run: (store: {
 }
 const contractWrites = (calls: RpcCall[]) => calls.filter(call => call.name === 'standalone_checkpoint_workflow' && call.args.p_key === marker);
 
-test('fresh work binds consolidated routing before execution without changing original inputs or attempt ordinals', async () => {
+test('fresh work binds single-round routing before execution without changing original inputs or attempt ordinals', async () => {
   await fixture(null, async store => {
     const response = await executeStandaloneWorkflow(request(), original, async req => {
-      assert.equal(standaloneRoutingDecisionContract(), 'consolidated-four-judge-v1');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v2');
       assert.deepEqual(await req.json(), original);
       assert.equal(req.headers.get('x-request-id'), requestId);
       assert.equal(currentStandaloneWorkflow()?.workflow.request_hash, digest(original));
@@ -116,18 +117,18 @@ test('fresh work binds consolidated routing before execution without changing or
     assert.deepEqual(store.value?.request_body, original);
     assert.equal(store.value?.request_hash, digest(original));
     assert.deepEqual(contractWrites(store.calls).map(call => call.args), [{ p_owner: owner, p_request: requestId,
-      p_lease: 'lease-1', p_key: marker, p_value: 'consolidated-four-judge-v1' }]);
+      p_lease: 'lease-1', p_key: marker, p_value: 'single-round-four-judge-v2' }]);
     assert.equal(store.calls[0].name, 'standalone_load_workflow');
     assert.equal(store.calls[1].name, 'standalone_claim_workflow');
   });
 });
 
-test('new consolidated work keeps its saved contract and exact original body across pause and resume', async () => {
+test('new single-round work keeps its saved contract and exact original body across pause and resume', async () => {
   await fixture(null, async store => {
     let runs = 0;
     const execute = async (req: NextRequest) => {
       assert.deepEqual(await req.json(), original);
-      assert.equal(standaloneRoutingDecisionContract(), 'consolidated-four-judge-v1');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v2');
       assert.equal(nextStandaloneAttempt()?.attemptKey, 'chat:0', 'resume starts the same activity ordinal');
       runs++;
       return new Response(runs === 1 ? '{"type":"accounting_pause","code":"standalone_runpod_in_progress"}\n'
@@ -161,14 +162,29 @@ for (const resumed of [true, false]) test(`pre-change ${resumed ? 'explicit resu
   });
 });
 
-test('expired consolidated work and completed legacy replies do not rebind their contract', async () => {
-  const current = saved({ [marker]: 'consolidated-four-judge-v1' }, 'running'); current.expired = true;
-  await fixture(current, async store => {
-    await executeStandaloneWorkflow(request(), original, async () => {
-      assert.equal(standaloneRoutingDecisionContract(), 'consolidated-four-judge-v1'); return new Response('reclaimed');
+for (const contract of ['two-stage-v1', 'consolidated-four-judge-v1', 'single-round-four-judge-v2'] as const)
+  for (const resumed of [true, false]) test(`saved ${contract} survives ${resumed ? 'explicit resume' : 'expired-lease reclaim'} without reinterpreting retained work`, async () => {
+    const retained = { [marker]: contract, 'initial-context': { memo: 'frozen' },
+      'routing-execution-decision:v1': { provider: 'grok', modelId: 'grok-4.3', source: 'retained-fixture' } };
+    const current = saved(retained, resumed ? 'paused' : 'running');
+    if (!resumed) current.expired = true;
+    await fixture(current, async store => {
+      const body = resumed ? resume : original;
+      await executeStandaloneWorkflow(request(body), body, async req => {
+        assert.equal(standaloneRoutingDecisionContract(), contract);
+        assert.deepEqual(await req.json(), original);
+        assert.deepEqual(currentStandaloneWorkflow()?.workflow.checkpoints, retained);
+        assert.equal(nextStandaloneAttempt()?.attemptKey, 'chat:0', 'contract preservation consumes no paid attempt ordinal');
+        return new Response('retained');
+      });
+      assert.equal(contractWrites(store.calls).length, 0);
+      assert.deepEqual(store.value?.checkpoints, retained);
+      assert.deepEqual(store.value?.request_body, current.request_body);
+      assert.equal(store.value?.request_hash, current.request_hash);
     });
-    assert.equal(contractWrites(store.calls).length, 0);
   });
+
+test('completed legacy replies are returned byte-for-byte without binding a new contract', async () => {
   const completed = saved({}, 'completed');
   completed.result = { body: 'exact previous reply\n', status: 201, headers: [['x-original', 'saved']] };
   await fixture(completed, async store => {
@@ -204,7 +220,7 @@ test('untrusted request fields cannot pick the server-owned contract or alter a 
   await fixture(null, async store => {
     await executeStandaloneWorkflow(request(forged), forged, async req => {
       assert.deepEqual(await req.json(), forged, 'ordinary payload contents are preserved, not rewritten');
-      assert.equal(standaloneRoutingDecisionContract(), 'consolidated-four-judge-v1'); return new Response('new');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v2'); return new Response('new');
     });
     assert.equal(store.value?.request_hash, digest(forged));
   });
@@ -243,10 +259,10 @@ test('duplicate fenced requests cannot initialize a second contract or execute t
 });
 
 test('direct scoped routing without an actual saved workflow defaults to the new contract', () => {
-  assert.equal(standaloneRoutingDecisionContract(), 'consolidated-four-judge-v1');
+  assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v2');
   runWithStandaloneAccounting({ userId: owner, actorId, chatId, requestId, resumed: true }, () => {
     assert.equal(currentStandaloneWorkflow(), undefined);
-    assert.equal(standaloneRoutingDecisionContract(), 'consolidated-four-judge-v1');
+    assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v2');
   });
 });
 
@@ -282,7 +298,8 @@ const selection = {
   },
 };
 type Captured = { key: string; provider: string; model: string; params: Omit<ChatGenerateParams, 'signal'> };
-async function routedFixture(legacy: boolean): Promise<Captured[]> {
+async function routedFixture(savedContract: StandaloneRoutingDecisionContract | null): Promise<Captured[]> {
+  const legacy = savedContract === 'two-stage-v1';
   const calls: Captured[] = [];
   const rank = mock.method(economics, 'rankControlPlaneByActualCost', async (candidates: unknown[]) => candidates);
   const observed = mock.method(evidence, 'resolveRoutingEvidence', async () => ({ overhead: { status: 'unknown' }, candidates: {} }));
@@ -299,12 +316,14 @@ async function routedFixture(legacy: boolean): Promise<Captured[]> {
       return { text: JSON.stringify(output), provider: name, model: params.modelId! };
     } } as LlmProvider));
   try {
-    await fixture(legacy ? saved({ 'initial-context': { memo: 'frozen' } }) : null, async store => {
-      const body = legacy ? resume : original;
+    const initial = legacy ? saved({ 'initial-context': { memo: 'frozen' } })
+      : savedContract ? saved({ [marker]: savedContract }) : null;
+    await fixture(initial, async store => {
+      const body = initial ? resume : original;
       await executeStandaloneWorkflow(request(body), body, async req => {
         assert.deepEqual(await req.json(), original);
         const scope = getAccountingScope(); assert.equal(scope?.kind, 'standalone');
-        if (scope?.kind === 'standalone') assert.equal(scope.context.resumed, legacy);
+        if (scope?.kind === 'standalone') assert.equal(scope.context.resumed, Boolean(initial));
         const decision = await chooseProvider(message, 'Actor voice: precise. Saved memo: preserve its financial assumptions.', providers,
           { modelRegistrySnapshot: snapshot(), routing_mode: 'best_value' });
         assert.equal(decision.explainer?.selected_source, 'llm-primary');
@@ -314,14 +333,14 @@ async function routedFixture(legacy: boolean): Promise<Captured[]> {
         assert.equal(decision.authority, 'llm');
         return new Response('routed');
       });
-      assert.equal(store.value?.checkpoints[marker], legacy ? 'two-stage-v1' : 'consolidated-four-judge-v1');
+      assert.equal(store.value?.checkpoints[marker], savedContract ?? 'single-round-four-judge-v2');
     });
     return calls;
   } finally { observed.mock.restore(); rank.mock.restore(); }
 }
 
 test('pre-change saved responses use the original classifier plus selection-only four-judge contract', async () => {
-  const calls = await routedFixture(true);
+  const calls = await routedFixture('two-stage-v1');
   assert.equal(calls.length, 5);
   assert.equal(calls[0].key, 'control_plane_intent-classification:0');
   assert.match(calls[0].params.user, /CURRENT_USER_MESSAGE:/);
@@ -336,13 +355,17 @@ test('pre-change saved responses use the original classifier plus selection-only
   }
 });
 
-test('fresh persisted work uses four joint judgments without allocating the old classifier key', async () => {
-  const calls = await routedFixture(false);
+for (const contract of [null, 'consolidated-four-judge-v1', 'single-round-four-judge-v2'] as const)
+test(`${contract ? 'saved ' + contract : 'fresh single-round work'} uses four joint judgments without allocating the old classifier key`, async () => {
+  const calls = await routedFixture(contract);
   assert.equal(calls.length, 4);
   assert.deepEqual(calls.map(call => call.key).sort(), Array.from({ length: 4 }, (_, i) => `control_plane_routing-rerank_judge_${i}:0`));
   for (const call of calls) {
-    assert.match(call.params.user, /CONSOLIDATED DECISION:/);
+    assert.match(call.params.user, contract === 'consolidated-four-judge-v1'
+      ? /CONSOLIDATED DECISION:/ : /ONE judgment/);
     const input = JSON.parse(call.params.user.slice(call.params.user.lastIndexOf('\n\n') + 2));
     assert.equal(Object.hasOwn(input, 'intent'), false); assert.equal(Object.hasOwn(input, 'understanding'), false);
+    assert.equal(call.params.user.includes('quality_qualified'), contract !== 'consolidated-four-judge-v1',
+      'only the new contract requests explicitly qualified recovery alternatives');
   }
 });

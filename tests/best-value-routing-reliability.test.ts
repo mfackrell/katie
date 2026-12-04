@@ -6,10 +6,15 @@ import * as turnFeedback from "@/lib/router/current-turn-feedback";
 import { chooseProvider } from "@/lib/router/master-router";
 import { scoreModelsForIntent } from "@/lib/router/model-intent";
 import { runWithStandaloneAccounting } from "@/lib/standalone-accounting/context";
+import * as workflow from "@/lib/standalone-accounting/workflow";
 import type { LlmProvider } from "@/lib/providers/types";
 import type { RegistryRoutingModel } from "@/lib/models/registry";
 
 const incidentMessage = "lindsey and i told each other EVERYTHING";
+// Preserve the exact saved v1 incident/recovery contract; new work must use
+// the qualified-only v2 recovery covered by consolidated-routing-contract.
+const legacyContract = mock.method(workflow, "standaloneRoutingDecisionContract", () => "consolidated-four-judge-v1");
+test.after(() => legacyContract.mock.restore());
 const inventory: Array<{ name: LlmProvider["name"]; models: string[] }> = [
   { name: "openai", models: ["gpt-5.3-codex", "gpt-5.4", "gpt-4.1-mini"] },
   { name: "anthropic", models: ["claude-sonnet-4-6", "claude-haiku-5-5"] },
