@@ -25,6 +25,9 @@ on:
       - 'supabase/migrations/20261204020000_retained_package_transport_retry.sql'
       - 'supabase/migrations/20261204023000_authenticated_retained_transport_continuation.sql'
       - 'supabase/migrations/20261204024500_retained_transport_watchdog.sql'
+      - 'supabase/migrations/20261204031500_pending_native_owner_proposal_wait.sql'
+      - 'tests/native-owner-proposal-wait-postgres.test.mjs'
+      - 'tests/fixtures/native-owner-proposal-scheduler-before-wait.sql'
       - 'tests/helpers/assert-retained-native-resource-floor.mjs'
       - 'tests/fixtures/native-package-resources-before-call-floor.ts'
       - 'tests/helpers/assert-package-native-resources.mjs'
@@ -131,6 +134,8 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y postgresql-16
           fi
+      - name: Pending native owner proposal waits without management inference
+        run: node --test tests/native-owner-proposal-wait-postgres.test.mjs
       - name: Native dispatch ownership and generic recovery page fairness
         run: node --test tests/native-dispatch-candidate-fairness-postgres.test.mjs
       - name: Native package persistence, negative authority and original continuation
