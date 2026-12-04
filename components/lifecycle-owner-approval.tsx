@@ -67,7 +67,8 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
   finally{submitting.current=false;setBusy(false)}
  }
  const p=result?.proposal;
- const actionable=Boolean(result&&(p?['pending','expired','stale','evidence_required','admission_denied','continuation_failed'].includes(result.state):error));
+ // A status/transport error without an actual proposal must not trap ordinary conversation in a modal.
+ const actionable=Boolean(result&&p&&['pending','expired','stale','evidence_required','admission_denied','continuation_failed'].includes(result.state));
  const offerKey=p?.id??'approval-status';
  const modalOpen=actionable&&dismissedKey!==offerKey;
  useEffect(()=>{
@@ -82,7 +83,8 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
  if(!modalOpen)return <section aria-label="Development resource approval" className="shrink-0 px-3 py-2 text-sm">
   <p role="status">{statuses[result.state]??result.state}</p>
   {actionable&&<button type="button" className="min-h-11 underline" onClick={()=>setDismissedKey('')}>Review development approval</button>}
-  {error&&<p role="alert">{error}</p>}
+  {(submissionError||error)&&<p role="alert">{submissionError||error}</p>}
+  {!p&&(error||submissionError)&&refreshButton}
  </section>;
  const actions=<>
   {result.state==='pending'&&p&&<>

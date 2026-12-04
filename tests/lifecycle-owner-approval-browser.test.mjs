@@ -22,6 +22,7 @@ test('owner sees one exact proposal; only committed decisions change status',{ti
     if(fail)return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({state:'stale',error:'Task changed. Refresh before deciding again.'})});
     state=posts.at(-1).decision;
    }
+   if(state==='unavailable')return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({state:'evidence_required',error:'Approval evidence unavailable; no proposal.'})});
    return route.fulfill({contentType:'application/json',body:JSON.stringify({state,proposal})});
   });
   await page.goto('http://localhost/approval');
@@ -43,20 +44,29 @@ test('owner sees one exact proposal; only committed decisions change status',{ti
   assert.equal(await page.getByText('Amendment authorized; continuation queued',{exact:true}).count(),0);release();release=undefined;
   await page.getByText('Amendment authorized; continuation queued',{exact:true}).waitFor();
   assert.deepEqual(errors,[]);
+  // A failed status fetch cannot create a blocking modal without an actual offer.
+  state='unavailable';await page.reload();const statusRegion=page.getByRole('region',{name:'Development resource approval'});
+  await statusRegion.getByRole('alert').waitFor();assert.equal(await statusRegion.getByRole('alert').innerText(),'Approval evidence unavailable; no proposal.');
+  assert.equal(await page.getByRole('dialog').count(),0);assert.equal(await initial.count(),0);
+  const decisionsBeforeRefresh=posts.length;state='pending';await statusRegion.getByRole('button',{name:'Refresh proposal and status'}).click();
+  await page.getByRole('dialog').waitFor();await initial.waitFor();assert.equal(posts.length,decisionsBeforeRefresh);assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 });
 
 test('actual lifecycle modal remains above conversation at desktop/mobile light/dark; footer, errors, and committed decisions',{timeout:90000},async()=>{
- const browser=await chromium.launch({executablePath:process.env.KATIE_TEST_CHROMIUM||await bundledChromium.executablePath(),args:bundledChromium.args,headless:true});
- try{
+ const executablePath=process.env.KATIE_TEST_CHROMIUM||await bundledChromium.executablePath();
+ // Bundled Chromium uses single-process mode; isolate each viewport/theme in a fresh process.
+ {
   const code=ts.transpileModule(readFileSync('components/lifecycle-owner-approval.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
   const scripts=['react/umd/react.production.min.js','react-dom/umd/react-dom.production.min.js'].map(p=>readFileSync('node_modules/'+p,'utf8'));
   const position={cumulativeTokens:265000,developmentTokens:205000,developmentCalls:12,completionCalls:4,completionTokens:60000,assessmentTokens:60000,assessmentCalls:4,accountEncumberedTokens:52178,developmentConsumedCalls:4,committedMicrousd:'132326',outstandingMicrousd:'0',ceilingMicrousd:'3710000',expiresAt:Date.now()+3600000};
   const proposal={id:'e'.repeat(64),binding:{taskId:'11111111-1111-4111-8111-111111111111',projectId:'22222222-2222-4222-8222-222222222222',scopeHash:'f'.repeat(64)},checkpointSha:'a'.repeat(40),scope:{requirements:Array.from({length:100},(_,i)=>'Frozen requirement '+i)},acceptance:'unchanged acceptance',currentPhase:'implementation',completed:[],remaining:['implementation','review','delivery'],shortages:['nativeCalls'],uncertainties:['token_estimate_unknown'],evidence:[],current:position,proposed:{...position,developmentCalls:16},additions:{tokens:0,nativeCalls:4},estimatedIncrementalMicrousd:null,conservativeIncrementalMicrousd:null,expiresAt:Date.now()+3600000};
   const html='<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font:16px sans-serif}#root{position:relative;height:128px;overflow:hidden;transform:translateZ(0)}#conversation{position:fixed;inset:0;z-index:2147483647;background:#71717a}body:not(:has(dialog[open])) #conversation{z-index:-1}</style></head><body><div id="root"></div><button id="conversation" onclick="window.backgroundClicks++">Conversation content</button><script>'+scripts.join('\n')+'</script><script>window.backgroundClicks=0;window.committed=0;const exports={};const require=name=>name==="react"?React:name==="react/jsx-runtime"?{Fragment:React.Fragment,jsx:(t,p,k)=>React.createElement(t,{...p,key:k}),jsxs:(t,p,k)=>React.createElement(t,{...p,key:k})}:{ownerSessionBearer:async()=> "synthetic-owner-session"};'+code+';ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(exports.LifecycleOwnerApproval,{onCommitted:()=>window.committed++}));</script></body></html>';
   for(const viewport of [{width:1440,height:900},{width:390,height:844}])for(const colorScheme of ['light','dark']){
-   const context=await browser.newContext({viewport,colorScheme});const page=await context.newPage(),posts=[],errors=[];let state='expired',fail=true,gets=0;page.on('pageerror',e=>errors.push(e.message));
+   console.log('LIFECYCLE_MODAL_START '+viewport.width+'x'+viewport.height+' '+colorScheme);
+   const browser=await chromium.launch({executablePath,args:bundledChromium.args,headless:true});
    try{
+    const page=await browser.newPage({viewport,colorScheme}),posts=[],errors=[];page.setDefaultTimeout(10000);let state='expired',fail=true,gets=0;page.on('pageerror',e=>errors.push(e.message));
     await page.route('http://localhost/**',async route=>{
      const request=route.request(),url=new URL(request.url());if(!url.pathname.startsWith('/api/'))return route.fulfill({contentType:'text/html',body:html});
      assert.equal(request.headers().authorization,'Bearer synthetic-owner-session');
@@ -94,7 +104,7 @@ test('actual lifecycle modal remains above conversation at desktop/mobile light/
     await modal.getByRole('button',{name:'Reject amendment'}).click();await modal.waitFor({state:'hidden'});await page.getByText('Owner rejected; saved work remains recoverable',{exact:true}).waitFor();
     assert.equal(posts.at(-1).decision,'rejected');assert.deepEqual(errors,[]);
     console.log('LIFECYCLE_MODAL_PASS '+viewport.width+'x'+viewport.height+' '+colorScheme);
-   }finally{await context.close();}
+   }finally{await browser.close();}
   }
- }finally{await browser.close();}
+ }
 });

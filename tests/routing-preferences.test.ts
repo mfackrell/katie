@@ -5,6 +5,7 @@ import { NextRequest } from 'next/server';
 import { GET, PATCH } from '../app/api/routing-preferences/route';
 import { resolveChatRoutingMode, resolveRoutingPreferences } from '../lib/routing-preferences/server';
 import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 
 const owner = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
@@ -134,7 +135,21 @@ test('routing preference API and resolver preserve persistence and isolate scope
         await assert.rejects(resolveChatRoutingMode({actorId, chatId}, false));
         const chatSource = readFileSync('app/api/chat/route.ts', 'utf8');
         assert.doesNotMatch(chatSource, /routing_mode: payload.routing_mode/);
-        assert.equal((chatSource.match(/routing_mode: routingMode/g) ?? []).length, 3);
+        const source = ts.createSourceFile('route.ts', chatSource, ts.ScriptTarget.Latest, true);
+        const selections: ts.CallExpression[] = [];
+        function visit(node: ts.Node) {
+          if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'chooseProvider') selections.push(node);
+          ts.forEachChild(node, visit);
+        }
+        visit(source);
+        assert.ok(selections.length > 0, 'the chat route must have automatic model selection');
+        for (const selection of selections) {
+          const options = selection.arguments[3];
+          assert.ok(options && ts.isObjectLiteralExpression(options), 'each automatic selection supplies explicit options');
+          const mode = options.properties.find(property => ts.isPropertyAssignment(property) && property.name.getText(source) === 'routing_mode');
+          assert.ok(mode && ts.isPropertyAssignment(mode) && ts.isIdentifier(mode.initializer), 'every initial or recovery selection must receive the admitted routing mode');
+          assert.equal(mode.initializer.text, 'routingMode');
+        }
       } finally {databaseFailure = false; admitted.mock.restore();}
     });
     await t.test('migration denies direct browser access and leaves existing tables untouched', () => {
