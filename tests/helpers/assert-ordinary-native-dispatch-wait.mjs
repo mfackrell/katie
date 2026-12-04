@@ -8,6 +8,7 @@ export async function assertOrdinaryNativeDispatchWait(db,c){
  const prepared=(await one('select mission_development_task($1,$2) task',[job.id,job.lease])).task;
  assert.equal(prepared.id,job.id);
  await db.query("select transition_agent_task($1,'start',null)",[job.id]);
+ if(process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1')await (await import('./assert-package-native-resources.mjs')).assertInitialNativeResourceProjection(db,c);
  assert.equal((await one('select project_org_prepare_native($1,$2) ok',[job.id,job.lease])).ok,true);
  const delegated=(await one('select to_jsonb(d) row from project_organization_native_delegations d where task_id=$1',[job.id])).row;
  assert.ok(delegated?.approval_id,'Real native preparation creates its existing delegated authority');
@@ -70,5 +71,6 @@ export async function assertOrdinaryNativeDispatchWait(db,c){
  assert.equal((await one('select developer_claim_dispatch($1,$2) ok',[approval.id,'e'.repeat(40)])).ok,true,'The same authenticated native dispatcher can still claim the existing prepared approval');
  assert.equal((await one('select developer_claim_dispatch($1,$2) ok',[approval.id,'e'.repeat(40)])).ok,false,'Native dispatch remains exactly once');
  assert.equal((await one('select count(*)::int n from mission_calls where job_id=$1',[job.id])).n,0);
+ if(process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1')await (await import('./assert-package-native-resources.mjs')).assertPackageNativeResources(db,{...c,approval,delegated,job,snapshot});
  console.log('ORDINARY_NATIVE_DISPATCH_WAIT_PASS: actual native preparation and unchanged worker poll; reproduced generic false recovery; authenticated same-owner resume; repeated maintenance no-op; exact existing dispatch claim; history, budgets and approval preserved');
 }

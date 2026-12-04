@@ -1,0 +1,52 @@
+import {createHash} from 'node:crypto';
+
+const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+']'
+ :value&&typeof value==='object'?'{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}':JSON.stringify(value);
+const sha=text=>createHash('sha256').update(text).digest('hex');
+
+// This is a view for the isolated worker, never a replacement for the signed
+// request used by admission, scope verification or durable checkpoints. The
+// caller supplies the project context already validated by the trusted host.
+export function nativeWorkerRequestView(request,context){
+ if(typeof request!=='string'||!context?.contract||!Array.isArray(context.contract.scenarios))throw Error('NATIVE_WORKER_REQUEST_CONTEXT_REQUIRED');
+ const markers=[...request.matchAll(/<!-- katie-project: ([A-Za-z0-9_-]+) -->/g)];
+ if(markers.length!==1)throw Error('NATIVE_WORKER_REQUEST_PROJECT_MARKER');
+ const bytes=Buffer.from(markers[0][1],'base64url');
+ if(bytes.toString('base64url')!==markers[0][1]||canonical(JSON.parse(bytes.toString('utf8')))!==canonical(context))throw Error('NATIVE_WORKER_REQUEST_CONTEXT_CHANGED');
+ const native=[...request.matchAll(/<!-- katie-native-developer:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ -->/g)];
+ if(native.length!==1||/<!--\s*katie-native-(?:provider|task4a|benchmark)[:\s]/.test(request))throw Error('NATIVE_WORKER_REQUEST_ORDINARY_ONLY');
+ const inputBody=request.replace(native[0][0],'').replace(markers[0][0],'');
+ const reserved=value=>value&&typeof value==='object'&&(
+  value.$nativeRequestRef==='projectContext.contract'||
+  typeof value.stepsRef==='string'&&/^projectContext\.contract\.scenarios\[\d+\]\.steps$/.test(value.stepsRef)||
+  Object.values(value).some(reserved));
+ const parsedLines=inputBody.split('\n').flatMap(line=>{try{return [JSON.parse(line)];}catch{return [];}});
+ if(reserved(context)||parsedLines.some(reserved))return {text:request,metrics:{version:'ordinary-worker-request-view-v1',sourceSha256:sha(request),viewSha256:sha(request),sourceCharacters:request.length,viewCharacters:request.length,sourceBytes:Buffer.byteLength(request),viewBytes:Buffer.byteLength(request),contractReferences:0,browserStepReferences:0,fallback:'reserved_reference_collision'}};
+ const contract=canonical(context.contract);
+ let contractReferences=0,browserStepReferences=0;
+ const project=value=>{
+  if(!value||typeof value!=='object')return value;
+  if(canonical(value)===contract){contractReferences++;return {$nativeRequestRef:'projectContext.contract'};}
+  if(Array.isArray(value))return value.map(project);
+  const result={...value};
+  if(value.kind==='browser'&&Array.isArray(value.steps)){
+   const index=context.contract.scenarios.findIndex(scenario=>scenario.name===value.id&&canonical(scenario.steps)===canonical(value.steps));
+   if(index>=0&&!Object.hasOwn(value,'stepsRef')){
+    delete result.steps;result.stepsRef=`projectContext.contract.scenarios[${index}].steps`;browserStepReferences++;
+   }
+  }
+  return Object.fromEntries(Object.entries(result).map(([key,item])=>[key,project(item)]));
+ };
+ // Only complete JSON lines can contain duplicate contract objects. Prose,
+ // unknown fields, different contracts and every nonmatching step stay intact.
+ const body=inputBody.split('\n').map(line=>{
+  let value;try{value=JSON.parse(line);}catch{return line;}
+  const encoded=project(value);
+  return canonical(value)===canonical(encoded)?line:JSON.stringify(encoded);
+ }).join('\n');
+ const {contract:anchor,...metadata}=context;
+ const readable={...project(metadata),contract:anchor};
+ const note='WORKER REQUEST VIEW: The signed source is retained unchanged by the trusted host. All prose and unique project data below are preserved. Resolve each {$nativeRequestRef:"projectContext.contract"} and stepsRef to the complete projectContext.contract at the end of this request. References replace only canonically identical content; they do not remove requirements or grant authority. Exact allowedPaths, cumulativePaths, baseline and contract identifiers are preserved in projectContext.\n\n';
+ const text=note+body+'\n\nPROJECT CONTEXT (validated source data):\n'+JSON.stringify({projectContext:readable})+'\n';
+ return {text,metrics:{version:'ordinary-worker-request-view-v1',sourceSha256:sha(request),viewSha256:sha(text),sourceCharacters:request.length,viewCharacters:text.length,sourceBytes:Buffer.byteLength(request),viewBytes:Buffer.byteLength(text),contractReferences,browserStepReferences}};
+}

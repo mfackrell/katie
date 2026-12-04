@@ -3,6 +3,11 @@ on:
   pull_request:
     paths:
       - 'lib/projects/organization.ts'
+      - 'lib/projects/native-package-resources.ts'
+      - 'lib/agents/development.ts'
+      - 'lib/agents/native-package-capacity-checkpoint.ts'
+      - 'scripts/benchmark/native-worker-request.mjs'
+      - 'scripts/benchmark/native-development-host.mjs'
       - 'lib/projects/management-context.ts'
       - 'lib/projects/management-context-preflight.ts'
       - 'lib/projects/initial-development-scope.ts'
@@ -14,6 +19,14 @@ on:
       - 'supabase/migrations/20261203233000_retained_package_commissioning.sql'
       - 'supabase/migrations/20261203234500_ordinary_native_dispatch_wait.sql'
       - 'supabase/migrations/20261204000500_native_dispatch_candidate_ownership.sql'
+      - 'supabase/migrations/20261204003000_package_native_resource_amendment.sql'
+      - 'supabase/migrations/20261204010000_ordinary_management_response_checkpoint.sql'
+      - 'tests/helpers/assert-package-native-resources.mjs'
+      - 'tests/helpers/assert-ordinary-management-archive.mjs'
+      - 'tests/package-native-resources-postgres.test.mjs'
+      - 'tests/native-package-resource-decision.test.mjs'
+      - 'tests/native-package-capacity-checkpoint.test.mjs'
+      - 'tests/native-worker-request-view.test.mjs'
       - 'tests/helpers/assert-retained-package-commissioning.mjs'
       - 'tests/helpers/assert-ordinary-native-dispatch-wait.mjs'
       - 'tests/native-dispatch-candidate-fairness-postgres.test.mjs'
@@ -100,6 +113,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - name: Native capacity evidence, explicit manager resources and lossless worker input
+        run: node --test tests/native-package-resource-decision.test.mjs tests/native-package-capacity-checkpoint.test.mjs tests/native-worker-request-view.test.mjs
       - name: Current commissioning guidance and unchanged context, SMART and hierarchy
         run: node --test tests/management-direct-worker-authority.test.mjs tests/project-organization-runtime.test.mjs tests/management-commissioning-diagnostics.test.mjs tests/management-response-transport.test.mjs tests/management-checkpoint-context.test.mjs tests/management-context.test.mjs tests/management-context-growth.test.mjs tests/management-context-exact-references.test.mjs tests/management-pending-mission-context.test.mjs tests/management-context-rejected-specification.test.mjs tests/management-development-context.test.mjs
       - name: Deterministic reviews, corrections and preserved resume authority
@@ -118,5 +133,5 @@ jobs:
         run: node --test tests/orchestration-routing.test.mjs tests/project-worker-admission.test.mjs tests/worker-resource-admission-postgres.test.mjs
       - name: Appointed specification owners and preserved coordination resume
         run: node --test tests/specification-execution-owner-postgres.test.mjs
-      - name: Shared specification capacity and retained rejected-draft correction
-        run: node --test tests/retained-specification-commissioning.test.mjs tests/retained-rejected-specification-postgres.test.mjs
+      - name: Preserved specification, paid management archive and same-attempt native capacity
+        run: node --test tests/retained-specification-commissioning.test.mjs tests/package-native-resources-postgres.test.mjs

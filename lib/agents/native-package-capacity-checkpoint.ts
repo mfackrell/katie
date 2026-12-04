@@ -1,0 +1,165 @@
+import {createHash} from 'node:crypto';
+import {digest} from '@/lib/projects/contract';
+import {loadRecoveryDiagnostics} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {readDeveloperHandoff} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
+import {unpackDevelopmentRequest} from '../../scripts/request-envelope.mjs';
+
+type Row=Record<string,unknown>;
+type Reader=(path:string,binary?:boolean)=>Promise<unknown>;
+export type NativePackageCleanBaselineInput={
+ intent:'ordinary-package-capacity-correction';task:Row;context:Row;snapshot:Row;priorApproval?:Row;
+ github:Reader;listWipRefs:()=>Promise<unknown>;readCommit:(sha:string)=>Promise<unknown>;
+ readIssue:(number:number)=>Promise<unknown>;missionCalls:Row[];dispatchEvents:Row[];handoffKey:string;
+};
+export type NativePackageCleanBaselineProof={
+ kind:'authenticated-clean-baseline';version:1;taskId:string;projectId:string;accountId:string;approvalId:string;
+ grantId:string;executionEpoch:number;runId:string;runAttempt:number;releaseSha:string;baselineSha:string;
+ sourceTreeSha:string;scopeHash:string;contractHash:string;diagnosticsDigest:string;artifactSha256:string;
+ receiptHash:string;accountingDigest:string;settledCallIds:string[];settledTokens:number;
+ admission:{code:'GATEWAY_ADMISSION_DENIED';reservationTokens:number;requestHash:string;runId:string;jobId:number;logDigest:string;inputTokens:number;opaqueTokens:number;outputTokens:number;protocolTokens:number};
+};
+const deny=(reason:string):never=>{throw Error('NATIVE_PACKAGE_CLEAN_BASELINE_DENIED: '+reason);};
+const row=(value:unknown):Row=>value&&typeof value==='object'&&!Array.isArray(value)?value as Row:deny('record unavailable');
+const rows=(value:unknown):Row[]=>Array.isArray(value)&&value.length<2000?value.map(row):deny('complete bounded inventory required');
+const text=(value:unknown):string=>typeof value==='string'&&value.length>0?value:deny('identity unavailable');
+const integer=(value:unknown):number=>Number.isSafeInteger(Number(value))&&Number(value)>=0&&value!==null&&value!==''?Number(value):deny('invalid accounting value');
+const stamp=(value:unknown):number=>typeof value==='string'&&Number.isFinite(Date.parse(value))?Date.parse(value):deny('timestamp unavailable');
+const same=(a:unknown,b:unknown,reason:string)=>{if(digest(a??null)!==digest(b??null))deny(reason);};
+
+export function parseNativeCapacityDenial(logs:string,settledCalls:Row[]){
+ if(typeof logs!=='string'||Buffer.byteLength(logs)>8*1024*1024)deny('bounded native job log required');
+ const events=logs.split(/\r?\n/).flatMap(line=>{
+  const match=line.match(/^\d{4}-\d\d-\d\dT[\d:.]+Z (NATIVE_GATEWAY_INPUT_COUNT|NATIVE_GATEWAY_DENIAL_CODE) (.+)$/);
+  return match?[{kind:match[1],text:match[2]}]:[];
+ });
+ if(events.length!==settledCalls.length+2||events.at(-1)?.kind!=='NATIVE_GATEWAY_DENIAL_CODE'||events.at(-1)?.text!=='GATEWAY_ADMISSION_DENIED'||
+  events.slice(0,-1).some(e=>e.kind!=='NATIVE_GATEWAY_INPUT_COUNT'))deny('one terminal native capacity denial required');
+ const counts=events.slice(0,-1).map(event=>{
+  const count:Row=(()=>{try{return row(JSON.parse(event.text));}catch{return deny('native count log malformed');}})();
+  const inputTokens=integer(count.inputTokens),opaqueTokens=integer(count.opaqueHeadroom),outputTokens=integer(count.outputCap),protocolTokens=integer(count.protocolHeadroom),reservationTokens=integer(count.reservationTokens),requestHash=text(count.requestHash);
+  if(protocolTokens!==1024||outputTokens<1||reservationTokens!==inputTokens+opaqueTokens+outputTokens+protocolTokens||
+   reservationTokens>120000||!/^[a-f0-9]{64}$/.test(requestHash))deny('native request reservation differs');
+  return {inputTokens,opaqueTokens,outputTokens,protocolTokens,reservationTokens,requestHash};
+ });
+ if(new Set(counts.map(c=>c.requestHash)).size!==counts.length)deny('ambiguous native request sequence');
+ const ordered=[...settledCalls].sort((a,b)=>stamp(a.created_at)-stamp(b.created_at));
+ if(ordered.some((call,index)=>call.state!=='settled'||integer(call.reserved_tokens)!==counts[index].reservationTokens))deny('native count history does not match settled source calls');
+ return {code:'GATEWAY_ADMISSION_DENIED' as const,...counts.at(-1)!,logDigest:createHash('sha256').update(logs).digest('hex')};
+}
+
+/** Read-only evidence for the existing ordinary dispatcher. This is not a WIP
+ * commit, resource amendment, execution grant, retry, or acceptance receipt. */
+export async function authenticateNativePackageCleanBaseline(input:NativePackageCleanBaselineInput){
+ if(input.intent!=='ordinary-package-capacity-correction')deny('explicit ordinary package correction required');
+ const task=structuredClone(input.task),context=structuredClone(input.context),snapshot=structuredClone(input.snapshot);
+ const saved=row(snapshot.snapshot),project=row(saved.project),assignment=row(saved.assignment),mission=row(saved.mission);
+ const current=row(saved.approval),approval=structuredClone(input.priorApproval??current),account=row(saved.account),binding=row(saved.binding);
+ const external=row(task.external),taskId=text(task.id),projectId=text(context.projectId),accountId=text(account.id),approvalId=text(approval.id);
+ const repository=text(task.repository_full_name),baselineSha=text(context.baselineSha),scopeHash=text(project.approved_hash),contractHash=text(context.contractHash);
+ const manager=saved.capacityManager?row(saved.capacityManager):null;
+ const managerActive=manager&&['assignmentId','missionId','sourceMissionId','principalId'].every(key=>typeof manager[key]==='string'&&/^[a-f0-9-]{36}$/.test(manager[key] as string))&&
+  manager.sourceMissionId===mission.id&&project.active_mission_id===manager.missionId;
+ if(snapshot.authorityKind!=='ordinary-developer'||repository!=='mfackrell/katie'||
+  !['blocked','dispatching'].includes(String(task.status))||!['blocked','running'].includes(String(project.status))||
+  task.kind!=='development'||assignment.id!==taskId||assignment.role!=='development'||mission.project_kind!=='development'||
+  mission.id!==assignment.mission_id||mission.project_id!==projectId||project.id!==projectId||project.active_mission_id!==mission.id&&!managerActive||
+  project.phase!=='development'||project.approval_hash!==scopeHash||context.baseSha!==baselineSha||
+  !/^[a-f0-9]{40}$/.test(baselineSha)||!/^[a-f0-9]{64}$/.test(scopeHash)||!/^[a-f0-9]{64}$/.test(contractHash)||
+  !Array.isArray(context.cumulativePaths)||!context.cumulativePaths.length||!Array.isArray(context.allowedPaths)||!context.allowedPaths.length)
+  deny('original ordinary package binding differs');
+ for(const key of ['projectId','baseSha','baselineSha','allowedPaths','cumulativePaths','contractHash'])same(context[key],binding[key],'saved '+key+' differs');
+ same(binding.scopeHash,scopeHash,'saved approved scope differs');same(binding.contract,context.contract,'saved browser contract differs');
+ same(digest(context.contract),contractHash,'browser contract hash differs');
+ same(row(saved.task).id,taskId,'snapshot task differs');same(row(row(saved.task).external).receipt,external.receipt,'saved failed receipt differs');
+ for(const key of ['taskId','projectId','scopeHash','baselineSha','contractHash'])same(row(snapshot.binding)[key],{taskId,projectId,scopeHash,baselineSha,contractHash}[key],'lifecycle '+key+' differs');
+ if(approval.trial_id!==null||approval.continuation_id!==null||row(approval.developer_authority).version!=='ordinary-developer-v1'||
+  approval.task_id!==taskId||approval.project_id!==projectId||approval.account_id!==accountId||!approval.consumed_at||approval.revoked_at||
+  approval.repository!==repository||approval.owner_id!==snapshot.ownerId||approval.actor_id!==project.actor_id||approval.chat_id!==project.chat_id||
+  account.arm!=='developer'||account.trial_id!==null||account.experiment_id!==null||account.developer_task_id!==taskId||account.developer_project_id!==projectId||account.owner_actor_id!==approval.actor_id||account.frozen_at||
+  snapshot.accountId!==accountId||snapshot.approvalId!==current.id||current.account_id!==accountId||current.task_id!==taskId||current.project_id!==projectId||current.owner_id!==approval.owner_id||current.revoked_at||
+  current.id!==approvalId&&current.previous_developer_approval_id!==approvalId)
+  deny('ordinary source authority differs');
+ same(row(approval.developer_authority).binding,binding,'original authority scope differs');
+ const grants=rows(saved.grants),sourceGrants=grants.filter(g=>g.developer_approval_id===approvalId);
+ if(sourceGrants.length!==1)deny('unique historical grant required');
+ const grant=sourceGrants[0],grantId=text(grant.id),executionEpoch=integer(grant.execution_epoch);
+ if(!executionEpoch||grant.revoked_at||grant.trial_id!==null||grant.account_id!==accountId||grant.mission_assignment_id!==taskId||grant.project_id!==projectId||
+  grant.owner_actor_id!==approval.actor_id||grant.repository!==repository||grant.model!==approval.model||grant.protocol_digest!==approval.protocol_digest)
+  deny('historical grant binding differs');
+ const refs=await input.listWipRefs();if(!Array.isArray(refs)||refs.length)deny('existing WIP requires ordinary checkpoint recovery');
+ let run:Row|undefined,artifactSha256='';
+ const runId=String(row(external.receipt).run_id),runPath=`/repos/${repository}/actions/runs/${runId}`;
+ const reader:Reader=async(path,binary)=>{
+  const value=await input.github(path,binary);
+  if(path===runPath&&!binary)run=structuredClone(row(value));
+  if(binary){const bytes=Buffer.isBuffer(value)?value:deny('diagnostic archive unavailable');artifactSha256=createHash('sha256').update(bytes).digest('hex');}
+  return value;
+ };
+ const loaded=await loadRecoveryDiagnostics({task,repository,github:reader,emptyBaselineSha:baselineSha});
+ if(loaded.record!==null||!run||!artifactSha256)deny('clean original baseline was not authenticated');
+ const failedRun:Row=run??deny('failed run unavailable'),started=stamp(failedRun.created_at),finished=stamp(failedRun.updated_at),releaseSha=text(failedRun.head_sha);
+ if(started>finished||stamp(grant.created_at)<started||stamp(grant.created_at)>finished||
+  stamp(approval.consumed_at)<started||stamp(approval.consumed_at)>finished)deny('grant does not belong to failed run');
+ const claims=input.dispatchEvents.filter(e=>e.event==='developer_native_dispatch_claimed'&&e.project_id===projectId&&row(e.data).approvalId===approvalId);
+ if(claims.length!==1||row(claims[0].data).taskId!==taskId||row(claims[0].data).releaseSha!==releaseSha||stamp(claims[0].created_at)>started)
+  deny('historical dispatch claim differs');
+ const issueNumber=integer(external.issueNumber),issue=row(await input.readIssue(issueNumber)),owner=repository.split('/')[0];
+ if(row(issue.user).login?.toString().toLowerCase()!==owner.toLowerCase())deny('original owner issue required');
+ const body=unpackDevelopmentRequest(String(issue.body??''));
+ if(!body.startsWith(`<!-- katie-managed-task:${taskId} -->\n`))deny('original issue task marker differs');
+ const proof=readDeveloperHandoff(body,input.handoffKey,started);
+ const successorHeader=current.id!==approvalId&&proof.approvalId===current.id;
+ if(proof.authorityKind!=='ordinary-developer'||proof.taskId!==taskId||proof.projectId!==projectId||(!successorHeader&&proof.approvalId!==approvalId)||proof.accountId!==accountId||
+  proof.scopeHash!==scopeHash||proof.contractHash!==contractHash||proof.baselineSha!==baselineSha||(!successorHeader&&proof.releaseSha!==releaseSha))
+  deny('signed failed-run handoff differs');
+ if(successorHeader){
+  const currentClaims=input.dispatchEvents.filter(e=>e.event==='developer_native_dispatch_claimed'&&e.project_id===projectId&&row(e.data).approvalId===current.id);
+  if(current.consumed_at||external.developerReleaseSha!==proof.releaseSha||currentClaims.length!==1||
+   row(currentClaims[0].data).taskId!==taskId||row(currentClaims[0].data).releaseSha!==proof.releaseSha||stamp(currentClaims[0].created_at)<finished)
+   deny('successor issue lacks exact current dispatch claim');
+ }
+ const calls=rows(saved.calls),missionCalls=structuredClone(input.missionCalls),byId=new Map(missionCalls.map(c=>[c.id,c]));
+ if(!calls.length||calls.length!==missionCalls.length||byId.size!==missionCalls.length)deny('complete paid call history required');
+ let settledTokens=0;const sourceCalls:Row[]=[];
+ for(const call of calls){
+  const native=byId.get(call.legacy_mission_call_id)??deny('linked mission call unavailable'),usage=row(call.provider_usage);
+  const callGrant=grants.find(g=>g.id===native?.lease);
+  if(!native||native.job_id!==taskId||call.request_key!==native.id||call.account_id!==accountId||call.state!=='settled'||
+   call.model!==approval.model||!call.provider_request_id||!callGrant||callGrant.account_id!==accountId||callGrant.mission_assignment_id!==taskId||callGrant.project_id!==projectId||
+   callGrant.owner_actor_id!==approval.actor_id||callGrant.repository!==repository||callGrant.model!==approval.model||callGrant.trial_id!==null||
+   !callGrant.developer_approval_id||integer(callGrant.execution_epoch)>executionEpoch||
+   integer(call.actual_tokens)!==integer(usage.input_tokens)+integer(usage.output_tokens)||(usage.total_tokens!==undefined&&integer(usage.total_tokens)!==integer(call.actual_tokens))||
+   integer(native.actual_tokens)!==integer(call.actual_tokens))deny('settled provider call history differs');
+  settledTokens+=integer(call.actual_tokens);
+  if(native.lease===grantId){if(stamp(call.created_at)<started||stamp(call.created_at)>finished)deny('paid request outside failed run');sourceCalls.push(call);}
+ }
+ if(!sourceCalls.length||integer(account.spent_tokens)!==settledTokens||integer(mission.actual_tokens)!==settledTokens||
+  integer(mission.calls)+integer(mission.routing_calls)!==missionCalls.length)deny('paid accounting snapshot differs');
+ const jobListing=row(await input.github(runPath+'/jobs?per_page=100')),jobs=rows(jobListing.jobs);
+ if(integer(jobListing.total_count)!==jobs.length||jobs.length>100)deny('complete failed-run jobs required');
+ const failedBuilds=jobs.filter(job=>job.name==='build'&&job.status==='completed'&&job.conclusion==='failure'&&String(job.run_id)===runId);
+ if(failedBuilds.length!==1)deny('unique failed native build job required');
+ const build=failedBuilds[0],jobId=integer(build.id);
+ if(!jobId||stamp(grant.created_at)<stamp(build.started_at)||stamp(grant.created_at)>stamp(build.completed_at))deny('source grant outside native build job');
+ const rawLogs=await input.github(`/repos/${repository}/actions/jobs/${jobId}/logs`,true);
+ if(!Buffer.isBuffer(rawLogs)&&typeof rawLogs!=='string')deny('authenticated native job log unavailable');
+ const logText=Buffer.isBuffer(rawLogs)?rawLogs.toString('utf8'):typeof rawLogs==='string'?rawLogs:deny('native job log unavailable');
+ const admission={...parseNativeCapacityDenial(logText,sourceCalls),runId,jobId};
+ const commit=row(await input.readCommit(baselineSha)),sourceTreeSha=text(row(commit.tree).sha);
+ if(commit.sha!==baselineSha||!/^[a-f0-9]{40}$/.test(sourceTreeSha))deny('original baseline object differs');
+ const finalRefs=await input.listWipRefs();if(!Array.isArray(finalRefs)||finalRefs.length)deny('WIP appeared during proof preparation');
+ const immutableGrant=Object.fromEntries(Object.entries(grant).filter(([key])=>!['stopped_at','revoked_at','token_digest'].includes(key)));
+ const checkpoint:NativePackageCleanBaselineProof={kind:'authenticated-clean-baseline',version:1,taskId,projectId,accountId,approvalId,grantId,executionEpoch,
+  runId,runAttempt:integer(failedRun.run_attempt),releaseSha,baselineSha,sourceTreeSha,scopeHash,contractHash,
+  diagnosticsDigest:digest(loaded.diagnostics),artifactSha256,receiptHash:digest(external.receipt),admission,
+  accountingDigest:digest({approval,grant:immutableGrant,calls:[...calls].sort((a,b)=>String(a.id).localeCompare(String(b.id))),missionCalls:[...missionCalls].sort((a,b)=>String(a.id).localeCompare(String(b.id)))}),
+  settledCallIds:sourceCalls.map(c=>text(c.id)).sort(),settledTokens};
+ if(successorHeader){
+  const authority=row(current.developer_authority),marker=row(authority.packageResourceAmendment);
+  const {capacitySourceStateHash,...source}=row(authority.checkpoint);
+  if(marker.version!=='ordinary-package-native-capacity-v1'||typeof capacitySourceStateHash!=='string'||!/^[a-f0-9]{64}$/.test(capacitySourceStateHash)
+   ||marker.capacitySourceStateHash!==capacitySourceStateHash)deny('successor native resource receipt differs');
+  same(source,checkpoint,'successor source proof differs');
+ }
+ return {kind:'authenticated-clean-baseline' as const,record:null,checkpoint,diagnostics:loaded.diagnostics,snapshot};
+}
