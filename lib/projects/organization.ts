@@ -501,18 +501,27 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    const capacity=await rpc<NativePackageCapacity|null>('project_org_package_native_capacity',{p_job:claim.job.id,p_lease:claim.job.lease,p_package:owned.id});
    if(!capacity)continue;
    if(nativePackageCapacity)throw Error('Ambiguous native package capacity correction');
-   const authenticated=await (await import('@/lib/agents/development')).authenticatedNativePackageCapacityCheckpoint(capacity.taskId);
+   const authenticated=await (await import('@/lib/agents/development')).authenticatedNativePackageCapacityCheckpoint(capacity.taskId,undefined,true);
+   if(!authenticated)continue;
    nativePackageCapacity=capacity;nativePackageCheckpoint=authenticated.checkpoint;
    nativePackageResourceInstruction(capacity,authenticated.checkpoint);
   }
  }
  const packageMarker=Object.prototype.hasOwnProperty.call(claim.job.payload,'deterministicPackageCommissioning');
  const retainedPackage=packageMarker&&!providerControlled&&!recovery&&!signedCommissioning
-  ?await rpc<{commands:ManagementRow[];sourceAssignmentId:string;responseHash:string;developmentInputChars:number;sourceStateHash:string}|null>('project_org_retained_package_commands',{p_job:claim.job.id,p_lease:claim.job.lease}):null;
- if(packageMarker&&(!ordinaryPackage||!retainedPackage||!Array.isArray(retainedPackage.commands)||retainedPackage.commands.length!==1
-  ||retainedPackage.commands[0].action!=='commission_package'||typeof retainedPackage.sourceAssignmentId!=='string'
+  ?await rpc<{operation?:string;commands:ManagementRow[];sourceAssignmentId:string;responseHash:string;developmentInputChars?:number;sourceStateHash:string;
+   developmentMissionId?:string;packageId?:string;taskId?:string;scopeHash?:string;capacitySourceStateHash?:string}|null>('project_org_retained_package_commands',{p_job:claim.job.id,p_lease:claim.job.lease}):null;
+ const retainedResourceRepair=retainedPackage?.operation==='native-package-resource-repair';
+ if(packageMarker&&(!retainedPackage||!Array.isArray(retainedPackage.commands)
+  ||typeof retainedPackage.sourceAssignmentId!=='string'||!/^[a-f0-9-]{36}$/.test(retainedPackage.sourceAssignmentId)
+  ||(claim.job.payload.deterministicPackageCommissioning as ManagementRow|undefined)?.sourceAssignmentId!==retainedPackage.sourceAssignmentId
   ||!/^[a-f0-9]{64}$/.test(retainedPackage.responseHash)||!/^[a-f0-9]{64}$/.test(retainedPackage.sourceStateHash)
-  ||!Number.isSafeInteger(retainedPackage.developmentInputChars)||retainedPackage.developmentInputChars<1))
+  ||(retainedResourceRepair
+   ?!nativePackageCapacity||!nativePackageCheckpoint||retainedPackage.developmentMissionId!==previousMissionId
+    ||retainedPackage.packageId!==nativePackageCapacity.packageId||retainedPackage.taskId!==nativePackageCapacity.taskId||retainedPackage.scopeHash!==nativePackageCapacity.scopeHash
+    ||retainedPackage.capacitySourceStateHash!==nativePackageCapacity.sourceStateHash
+   :retainedPackage.operation!==undefined||!ordinaryPackage||retainedPackage.commands.length!==1||retainedPackage.commands[0].action!=='commission_package'
+    ||!Number.isSafeInteger(retainedPackage.developmentInputChars)||Number(retainedPackage.developmentInputChars)<1)))
   throw new ManagementCommandRejection('Retained package commissioning no longer matches its native checkpoint and current authority','retained_package_authority');
  const establishedDevelopmentScope=!packageMarker&&!providerControlled&&!recovery&&!signedCommissioning
   ?await initialDevelopmentScopeCommand(projectRecord.data as ManagementRow,claim.mission.id,principalId):null;
@@ -767,7 +776,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   // paid decision, then use the existing immutable lifecycle proposal record.
   const capacity=await rpc<NativePackageCapacity|null>('project_org_package_native_capacity',{p_job:claim.job.id,p_lease:claim.job.lease,p_package:nativePackageCapacity.packageId});
   const authenticated=await (await import('@/lib/agents/development')).authenticatedNativePackageCapacityCheckpoint(nativePackageCapacity.taskId);
-  if(!capacity||capacity.sourceStateHash!==nativePackageCapacity.sourceStateHash||canonical(authenticated.checkpoint)!==canonical(nativePackageCheckpoint))
+  if(!capacity||!authenticated||capacity.sourceStateHash!==nativePackageCapacity.sourceStateHash||canonical(authenticated.checkpoint)!==canonical(nativePackageCheckpoint))
    throw new ManagementCommandRejection('Native package failure or resource authority changed during the decision','native_package_resources',1,'repair_package');
   const command=nativePackageRepairCommand(capacity,authenticated.checkpoint,batch);
   const checkpoint={...authenticated.checkpoint,capacitySourceStateHash:capacity.sourceStateHash};

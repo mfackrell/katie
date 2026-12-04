@@ -40,7 +40,7 @@ export function nativePackageRepairCommand(capacity:NativePackageCapacity,checkp
   ||!hash(resources.previousContractHash)||!hash(resources.previousPackageHash))throw Error('Native capacity correction contract changed');
  if(!integer(resources.developmentTokens)||!integer(resources.developmentCalls)||!integer(resources.packageTokens)
   ||resources.developmentTokens<capacity.current.developmentTokens||resources.developmentTokens<capacity.usage.smartTokens+checkpoint.admission.reservationTokens
-  ||resources.developmentTokens>capacity.bounds.maxDevelopmentTokens||resources.developmentCalls<capacity.current.nativeCalls||resources.developmentCalls<=capacity.usage.calls||resources.developmentCalls>10000
+  ||resources.developmentTokens>capacity.bounds.maxDevelopmentTokens||resources.developmentCalls<=capacity.usage.calls||resources.developmentCalls>10000
   ||resources.packageTokens<capacity.current.packageTokens||resources.packageTokens<resources.developmentTokens+capacity.reserves.completionTokens||resources.packageTokens>capacity.bounds.maxPackageTokens
   ||typeof resources.reason!=='string'||resources.reason.trim().length<1||resources.reason.length>2000)
   throw Error('Native capacity correction must fit current delegated bounds and the measured request with protected reserves');
@@ -55,7 +55,9 @@ export function nativePackageLifecycleProposal(snapshot:LifecycleSnapshot,capaci
  nativePackageRepairCommand(capacity,checkpoint,[{action:'repair_package',packageId:capacity.packageId,resources}]);
  const current=snapshot.position;
  const completionTokens=Math.max(current.completionTokens,capacity.reserves.completionTokens),assessmentTokens=Math.max(current.assessmentTokens,capacity.reserves.assessmentTokens);
- const developmentTokens=resources.developmentTokens+completionTokens,developmentCalls=resources.developmentCalls+current.completionCalls;
+ // A manager can retain fewer requested calls than the existing authorization.
+ // Preserve the paid command literally and retain that already-authorized floor.
+ const developmentTokens=resources.developmentTokens+completionTokens,developmentCalls=Math.max(resources.developmentCalls,capacity.current.nativeCalls)+current.completionCalls;
  const cumulativeTokens=developmentTokens+assessmentTokens;
  if(developmentTokens<current.developmentTokens||developmentCalls<current.developmentCalls||!integer(current.expiresAt)||current.expiresAt<=now
   ||cumulativeTokens<current.cumulativeTokens||!hash(snapshot.snapshotHash)||!snapshot.scope||!snapshot.acceptance||!integer(current.assessmentCalls))throw Error('Native package proposal cannot reduce protected authority or extend an expired window');
