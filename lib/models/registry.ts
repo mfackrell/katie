@@ -6,6 +6,7 @@ import { capabilityRatingSources, readCapabilityRatingSnapshot, refreshCapabilit
   type CapabilityRatingSnapshot, type CapabilityRatingSource } from "./capability-ratings";
 import { reviewedCapabilityOutcomes } from "./capability-outcomes";
 import { maintainedCapabilityLearning, type MaintainedModelEvidence } from "./capability-learning";
+import { refreshEvaluationEvidence,storeEvaluationEvidence,readEvaluationEvidence } from "./capability-evaluation-evidence";
 import { loadRoutingPricingSnapshot,retainRoutingPricingMetadata,storeRoutingPricing,readRoutingPricing,type RoutingPricingEvidence } from "./routing-pricing";
 import { getAccountingScope } from "@/lib/standalone-accounting/context";
 
@@ -476,12 +477,15 @@ export async function refreshModelRegistry(providers: LlmProvider[], options?: {
   const outcomes: ModelRefreshOutcome[] = [];
   // Read/interpret outcomes ONCE in the existing maintenance job, not once per
   // candidate or conversational request. No inference is performed here.
-  const [learning,routingPrices] = options?.refreshCapabilityRatings ? await Promise.all([
-    maintainedCapabilityLearning.refresh(nowIso),loadRoutingPricingSnapshot(nowIso).catch(()=>undefined),
-  ]) : [undefined,undefined];
+  const [learning,routingPrices,evaluations] = options?.refreshCapabilityRatings ? await Promise.all([
+    maintainedCapabilityLearning.refresh(nowIso),loadRoutingPricingSnapshot(nowIso).catch(()=>undefined),refreshEvaluationEvidence(nowIso),
+  ]) : [undefined,undefined,undefined];
   if (learning) console.info("[ModelRegistry] capability_learning_refreshed", {
     inspected_attempts: learning.inspected_attempts, verified_responses: learning.observations.length,
     rejected_responses: learning.rejected_responses, failed_scope_count: learning.failed_scopes.length,
+  });
+  if(evaluations)console.info("[ModelRegistry] capability_evaluations_refreshed",{
+    verified_model_observations:evaluations.observations.length,rejected:evaluations.rejected,failed_scope_count:evaluations.failedScopes.length,
   });
 
   for (const provider of providers) {
@@ -566,6 +570,7 @@ export async function refreshModelRegistry(providers: LlmProvider[], options?: {
         await Promise.all(rows.map(async row => {
           row.source_metadata = await reviewedCapabilityOutcomes.refresh(provider.name, row.model_id, row.source_metadata, nowIso);
           if (learning) row.source_metadata = maintainedCapabilityLearning.store(provider.name, row.model_id, row.source_metadata, learning);
+          if(evaluations)row.source_metadata=storeEvaluationEvidence(provider.name,row.model_id,row.source_metadata,evaluations);
           if (routingPrices) row.source_metadata = storeRoutingPricing(provider.name,row.model_id,row.source_metadata,routingPrices);
         }));
       }
@@ -733,9 +738,10 @@ export function buildRoutingRegistrySnapshot(
     const publicRatings = readCapabilityRatingSnapshot(persisted.provider_name, persisted.model_id, meta, nowIso);
     const scopedRatings = reviewedCapabilityOutcomes.read(persisted.provider_name, persisted.model_id, meta, nowIso);
     const learned = maintainedCapabilityLearning.read(persisted.provider_name, persisted.model_id, meta, nowIso);
+    const evaluated=readEvaluationEvidence(persisted.provider_name,persisted.model_id,meta,nowIso);
     const routingPrice=readRoutingPricing(persisted.provider_name,persisted.model_id,meta,nowIso);
     const scopedCells={...scopedRatings?.ratings};
-    for(const [dimension,rating] of Object.entries(learned?.ratings ?? {})) {
+    for(const [dimension,rating] of [...Object.entries(evaluated?.ratings??{}),...Object.entries(learned?.ratings ?? {})]) {
       const key=dimension as keyof typeof scopedCells;
       if(!scopedCells[key]||Date.parse(rating.observed_at)>Date.parse(scopedCells[key]!.observed_at))scopedCells[key]=rating;
     }
@@ -762,7 +768,7 @@ export function buildRoutingRegistrySnapshot(
       speed_tier: persisted.speed_tier,
       cost_tier: persisted.cost_tier,
       ...(ratingSnapshot ? {capability_ratings: ratingSnapshot, capability_rating_sources:
-        {...capabilityRatingSources(publicRatings),...scopedRatings?.sources,...learned?.rating_sources}} : {}),
+        {...capabilityRatingSources(publicRatings),...scopedRatings?.sources,...evaluated?.sources,...learned?.rating_sources}} : {}),
       ...(learned ? {maintained_evidence: learned} : {}),
       ...(routingPrice ? {routing_pricing:routingPrice} : {}),
       ...(positiveInteger(meta.context_window_tokens) ? {context_window_tokens: positiveInteger(meta.context_window_tokens)} : {}),

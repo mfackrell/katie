@@ -24,6 +24,7 @@ import {fitsMissionEnvelope,missionInputLimit} from './request-budget';
 import {specificationCandidateEvidence} from '@/lib/projects/specification-recovery';
 import { rpc,readMission } from './store';
 import {encodeOperationalEvidence} from './operational-evidence';
+import {encodeDevelopmentPackageEvidence} from './development-package-evidence';
 import {applyMissionRevisionPatch,recoverMissionRevisionPatch,recoverMissionRevisionPrefix} from './revision-patch';
 import { ASSESSMENT_INSTRUCTION,REVIEW_INSTRUCTION } from './review-instructions';
 import { validateAssessment,validateAnswerReview,acceptanceIds } from '@/lib/collaboration/review-contract';
@@ -122,7 +123,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
    if(compactText.length+suffix.length>missionInputLimit(claim))throw new MissionModelFailure('Specification repair context exceeds the phase-specific bounded envelope even without the rejected draft; original requirements and saved draft retained for scope clarification.',{repairContextOverflow:true,specificationValidationFeedback:job.result?.specificationValidationFeedback,rejectedSpecification:job.result?.rejectedSpecification});
    return compactText;
   }
-  return JSON.stringify(encodeOperationalEvidence(data));
+  return JSON.stringify(encodeOperationalEvidence(encodeDevelopmentPackageEvidence(data,mission.project_kind)));
  };
  const finalWork=job.role==='compose'||job.role==='revise';
  const targetedPatch=job.role==='revise'&&typeof job.payload.revisionPatchBaseHash==='string';
@@ -339,7 +340,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
     REVIEW_TIMING+(assessmentVisual?'\nINDEPENDENT DEPLOYED VISUAL ACCEPTANCE: The six attached, server-captured screenshots show this exact accepted candidate at mobile 390 and 430 pixels and desktop 1280 pixels, in both light and dark modes. Inspect EVERY image directly for legibility, contrast, clipped or overlapping content, visible controls, usable mobile layout and material failures of the approved interface requirements. Deterministic measurements are evidence, not a substitute for your independent image inspection. Return the usual complete comparison plus visualReview:{headSha:the supplied exact candidate SHA,profiles:[{id:the supplied profile ID,passed:boolean,findings:concrete observed evidence of at most 1200 characters,comparison:null}]} in the exact supplied six-profile order. No prior screenshot baseline is supplied; do not invent a comparison. A material visual failure must also fail the corresponding original-outcome acceptance check. The candidate is provisional until this review passes; do not reject it merely because this required review was pending when it was composed. Do not rerun the accepted technical review or invent tests.':'');
   const reviewInput='Independent assessment:\n'+JSON.stringify(assessment)+
     '\nRequired acceptance IDs:\n'+JSON.stringify(projectReview?PROJECT_ACCEPTANCE_IDS:acceptanceIds(assessment))+
-    '\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence(reviewPayload));
+    '\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence(encodeDevelopmentPackageEvidence(reviewPayload,mission.project_kind)));
   // The mission runner's bounded input envelope excludes its system instruction.
   // Apply the same envelope here; count BOTH fields with the provider before
   // reservation. Do not confuse characters with tokens or delete acceptance.
@@ -511,10 +512,15 @@ export async function runMissionBatch(model=missionModel){
    }
    const truncatedGameSpecification=error instanceof MissionModelFailure&&error.partial.incompleteReason==='max_output_tokens'&&claim.mission.project_kind==='specification'&&(claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game'&&['compose','revise'].includes(claim.job.role);
    const transientProvider=error instanceof MissionModelFailure&&['server_error','rate_limit_exceeded'].includes(String(error.partial.providerErrorCode));
+   // HTTP clients may expose a transient status with only a generic message.
+   // A real denial status must not become retryable because of response text.
+   const transientTransport=diagnostic.httpStatus!==undefined
+    ?[429,500,502,503,504].includes(diagnostic.httpStatus)
+    :/timeout|timed out|connection|fetch failed|429|rate limit|500|502|503|504/i.test(detail);
    const invalidGameSpecification=error instanceof MissionModelFailure&&!error.partial.repairContextOverflow&&typeof error.partial.specificationValidationFeedback==='string';
    const reconcileAcceptedDevelopment=claim.job.role==='development'&&claim.job.attempts<2;
    const unresolvedProvider=error instanceof MissionModelFailure&&error.partial.providerOutcomeUnresolved===true;
-   const retry=typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId!=='string'&&claim.mission.id!=='b7c2e557-83e1-41cb-b174-bdb0d77d12e5'&&!directorRecoveryRelease(claim)&&!checkpointFailed&&!unresolvedProvider&&(reconcileAcceptedDevelopment||(invalidGameSpecification&&claim.job.attempts<3)||(claim.job.attempts<2&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||/timeout|timed out|connection|fetch failed|429|rate limit|500|502|503|504/i.test(detail))));
+   const retry=typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId!=='string'&&claim.mission.id!=='b7c2e557-83e1-41cb-b174-bdb0d77d12e5'&&!directorRecoveryRelease(claim)&&!checkpointFailed&&!unresolvedProvider&&(reconcileAcceptedDevelopment||(invalidGameSpecification&&claim.job.attempts<3)||(claim.job.attempts<2&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||transientTransport)));
    await rpc('commit_mission_work',{p_id:claim.job.id,p_lease:claim.job.lease,p_result:{...((claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role))?Object.fromEntries(['rejectedSpecification','specificationValidationFeedback','specificationCharacters'].filter(key=>claim.job.result?.[key]!==undefined).map(key=>[key,claim.job.result![key]])):{}),...(claim.job.role==='review'&&claim.job.result?.sourceChecks?{sourceChecks:claim.job.result.sourceChecks}:{}),...(error instanceof MissionModelFailure?error.partial:{}),...(checkpointFailed?{checkpointFailed:true,specificationCheckpointError:specificationCheckpointError??'Provider response archival failed before settlement'}:{}),detail,diagnostic},p_children:[],p_status:retry?'queued':'failed',p_mission_status:retry?null:'blocked',p_final:null});
    return {jobId:claim.job.id,status:retry?'retrying':'blocked'};}
  }));

@@ -81,6 +81,14 @@ test("explicit negated praise is dissatisfaction; third-party descriptions are n
   assert.equal(classifyCurrentTurnFeedback("My boss is not helpful.").polarity,"none");
 });
 
+test("actual explicit Katie complaints stay categorical and do not classify personal-story quotations",()=>{
+  const samples=["you are so NOT helpful katie","why the hell do you keep asking me about captions?????? we are supposed to be having a damn conversation.","stop being stupid katie"];
+  for(const text of samples)assert.equal(classifyCurrentTurnFeedback(text).polarity,"negative",text);
+  assert.equal(classifyCurrentTurnFeedback(samples[1]).dimension,"continuity");
+  for(const text of ["My colleague said 'stop being stupid katie' to someone at work.","stop being stupid boss", "Why do you keep asking me about captions? I would like to understand the question."])
+    assert.equal(classifyCurrentTurnFeedback(text).polarity,"none",text);
+});
+
 test("bounded discovery retains earlier verified criticism without freshening its source date",async()=>{
   const {records,model}=fixture(),maintainer=createCapabilityLearningMaintainer(config);
   const first=await maintainer.refresh(now,async()=>({records:[records],inspected:1}));
@@ -93,6 +101,14 @@ test("bounded discovery retains earlier verified criticism without freshening it
   const rejected=await maintainer.refresh(later,async()=>({records:[],inspected:1,attempt_ids:["attempt-1"]}));
   assert.equal(runWithStandaloneAccounting(accounting,()=>maintainer.read("openai",model,maintainer.store("openai",model,old,rejected),later)),undefined,
     "a source which was actually inspected and is now invalid must be removed");
+});
+
+test("reviewed historical discovery seeds do not invalidate existing scoped evidence",async()=>{
+  const {records,model}=fixture(),old=createCapabilityLearningMaintainer(config);
+  const batch=await old.refresh(now,async()=>({records:[records],inspected:1})),metadata=old.store("openai",model,{},batch);
+  const seeded=createCapabilityLearningMaintainer({...config,scopes:[{...scope,reviewed_seed_attempt_ids:["11111111-2222-4333-8444-555555555555"]}]});
+  assert.ok(runWithStandaloneAccounting(accounting,()=>seeded.read("openai",model,metadata,now)));
+  assert.throws(()=>createCapabilityLearningMaintainer({...config,scopes:[{...scope,reviewed_seed_attempt_ids:["not-an-attempt-id"]}]}),/Invalid reviewed/);
 });
 
 test("one failed owner scope cannot refresh another scope's retained verification date",async()=>{

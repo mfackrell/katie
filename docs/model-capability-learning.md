@@ -49,6 +49,11 @@ the newest attempt pages alone does not erase it. Every source retains its own
 historical verification. Routing rejects a registry learning snapshot whose
 maintenance check is more than 24 hours old. Historical reactions can change;
 their displayed last-verification date is part of their evidence limitations.
+This rolling scan does not claim exhaustive initial coverage of the whole month.
+Up to eight reviewed seed attempt IDs per scope can backfill identified historical
+criticism through the identical receipt checks. The initial three seeds are actual
+November 21/30 user complaints, not generated evaluations. Changing the seed list
+does not invalidate prior evidence under the same owner/actor authorization.
 
 Input/output tokens and generation cost come from settled receipts. Provider
 elapsed time and server-to-saved-answer time are separately named and never
@@ -77,6 +82,49 @@ configuration fields are not an enforced global ceiling. A controlled evaluation
 must separately bind an explicit experiment limit, conservatively price each
 planned call, and prohibit unplanned inference while preserving ordinary
 accounting behavior.
+
+## Controlled Katie comparisons
+
+The owner-only evaluation control uses the existing authenticated standalone
+workflow and ledger. A preview captures one Katie persona, identical fixed
+conversation fixtures for each competing model, exact model identities, immutable
+pricing version, owner configuration revision and conservative serialized-call
+quotes. Its stable request ID and plan hash bind execution and durable replay.
+Changed instructions, prices, limits or payloads block the experiment before a
+new paid dispatch. A second inference or unplanned continuation is prohibited.
+Actual spend plus remaining planned reservations must fit the aggregate limit.
+Settled charges remain visible even when the provider response fails verification;
+an admitted but never dispatched request is marked `blocked_no_send`.
+
+The seven reviewed fixtures cover conversation/humor, emotional boundaries,
+business cash flow, scheduling reasoning, technical work, corrected context and
+complex business requests. The assessor receives the same persona, fixture input,
+answers and predefined checks with provider/model metadata removed. Generated
+answer text itself can reveal identity, so metadata blinding is not a guarantee
+against every inference about the producer.
+
+An authenticated owner can record an attributable assessment for an exact blinded
+packet. Every answer hash and rubric check must match; supporting quotes must
+occur in the original answer. Unassessed checks remain `null`. Assessor identity
+and blinding are owner-attested, not automatically authenticated as an external
+model execution. The zero-inference assessment is stored in the existing workflow
+checkpoints and later re-verified by the five-minute registry refresh against all
+original settled receipts. No assessment is interpreted on a conversation's path.
+
+The scoped numerical grade is `round(1 + 9 × passed / applicable)` for the declared
+fixture rubric. Any unassessed check leaves that dimension unknown. Reliability
+requires at least three fully assessed fixture types and measures the fraction
+whose checks all pass; successful delivery alone contributes nothing. These are
+low-confidence, task-specific comparisons, not global model rankings. Measurement
+dates are the original provider settlement dates; a later review does not refresh
+the age of performance. Actual speed and cost remain factual measurements until
+a defensible numerical calibration has been reviewed.
+
+The service-role-only `standalone_capability_evaluation_records` reader adds no
+new tables or authority. It returns at most 16 recent completed assessments for
+the reviewed owner/actor, verifies each existing chat scope, and can filter an
+original source request for the owner's saved status view. Previously verified
+in-horizon assessments remain retained when they fall outside that bounded page.
 
 ## Qualification boundaries
 

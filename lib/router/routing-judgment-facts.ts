@@ -1,4 +1,7 @@
 import type { RoutingCapabilityMatrix } from './capability-matrix';
+import type { RoutingEvidence, RoutingQualityEvidence } from './observed-evidence';
+import type { LedgerAttempt } from '@/lib/standalone-accounting/types';
+import { freezePreparedRequest } from '@/lib/standalone-accounting/estimate';
 
 type RecordValue = Record<string, unknown>;
 const object = (value: unknown): RecordValue => value && typeof value === 'object' && !Array.isArray(value)
@@ -13,6 +16,79 @@ const modelPattern = (modelId: string, flags: string) => new RegExp(
  * is allowed; a longer model ID or dotted version is a different identity. */
 export function mentionsExactRoutingModel(text: string, modelId: string): boolean {
   return modelPattern(modelId, 'i').test(text);
+}
+
+/** A durable response belongs to the actual frozen input that produced it.
+ * Reuse the already-loaded attempt, never today's maintained ratings/feedback.
+ * This is source binding only; current eligibility is checked by the caller. */
+export function originalRoutingJudgeEvidence(attempt: LedgerAttempt, expected: {
+  userId: string; actorId: string; chatId: string; requestId: string;
+  sourceLabel: string; prompt: string; routingMode: string;
+}): {matrix: RoutingCapabilityMatrix; candidates: RoutingEvidence['candidates']; candidateKeys: Set<string>} | null {
+  try {
+    if (attempt.owner_id !== expected.userId || attempt.actor_id !== expected.actorId ||
+        attempt.chat_id !== expected.chatId || attempt.request_id !== expected.requestId ||
+        `${attempt.provider}:${attempt.model}` !== expected.sourceLabel) return null;
+    const saved = object(attempt.prepared_payload);
+    if (saved.schemaVersion !== 'standalone-request-v1' || saved.provider !== attempt.provider || saved.model !== attempt.model ||
+        typeof saved.endpoint !== 'string') return null;
+    const frozen = freezePreparedRequest(saved.provider as Parameters<typeof freezePreparedRequest>[0], attempt.model, saved.endpoint, saved.payload);
+    if (frozen.hash !== attempt.prepared_hash || saved.hash !== frozen.hash || saved.serializedBody !== frozen.serializedBody) return null;
+    const payload = frozen.payload;
+    const messages = payload.messages ?? payload.input ?? payload.contents;
+    const message = Array.isArray(messages) ? messages.filter(value => object(value).role === 'user').at(-1) : undefined;
+    const value = typeof messages === 'string' ? messages : object(message).content ?? object(message).parts;
+    const text = typeof value === 'string' ? value : Array.isArray(value) && value.length === 1 &&
+      typeof object(value[0]).text === 'string' ? String(object(value[0]).text) : '';
+    const separator = text.lastIndexOf('\n\n');
+    if (separator < 0) return null;
+    const input = object(JSON.parse(text.slice(separator + 2)));
+    if (input.prompt !== expected.prompt || input.routing_mode !== expected.routingMode) return null;
+    const raw = object(input.candidate_matrix);
+    if (raw.version !== 'routing-capability-matrix-v2' || !Array.isArray(raw.columns) ||
+        !raw.columns.every(value => typeof value === 'string') || new Set(raw.columns).size !== raw.columns.length ||
+        !Array.isArray(raw.providers) || !raw.providers.every(value => typeof value === 'string') ||
+        !Array.isArray(raw.rows) || !Array.isArray(raw.facts) ||
+        raw.observed !== undefined && !Array.isArray(raw.observed) ||
+        raw.ratingColumns !== undefined && !Array.isArray(raw.ratingColumns)) return null;
+    const matrix = raw as RoutingCapabilityMatrix;
+    const providerColumn = matrix.columns.indexOf('provider_index'), modelColumn = matrix.columns.indexOf('model');
+    const factsColumn = matrix.columns.indexOf('facts_index'), observedColumn = matrix.columns.indexOf('observed_index');
+    if ([providerColumn, modelColumn, factsColumn, matrix.columns.indexOf('prices')].some(index => index < 0)) return null;
+    const candidates: RoutingEvidence['candidates'] = {}, candidateKeys = new Set<string>();
+    const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+    const note = (value: unknown) => typeof value === 'number' ? matrix.notes?.[value] ?? '' : '';
+    const events = (value: unknown) => (Array.isArray(value) ? value : []).filter(value =>
+      typeof object(value).source_id === 'string' && ['positive', 'negative', 'ambiguous'].includes(String(object(value).outcome))) as
+      NonNullable<RoutingQualityEvidence['feedback']>['evidence'];
+    for (const row of matrix.rows) {
+      if (!Array.isArray(row) || !Number.isInteger(row[providerColumn]) || !Number.isInteger(row[factsColumn]) ||
+          !Array.isArray(matrix.facts[Number(row[factsColumn])])) return null;
+      const provider = matrix.providers[Number(row[providerColumn])], model = string(row[modelColumn]);
+      if (!provider || !model) return null;
+      const key = `${provider}:${model}`;
+      if (candidateKeys.has(key)) return null;
+      candidateKeys.add(key);
+      const reference = row[observedColumn];
+      if (typeof reference === 'number' && (!Number.isInteger(reference) || !matrix.observed?.[reference])) return null;
+      const observed = object(typeof reference === 'number' ? matrix.observed?.[reference] : undefined);
+      const feedback = object(observed.feedback);
+      const observations: RoutingQualityEvidence['observations'] = (Array.isArray(observed.delivery) ? observed.delivery : []).map(value => {
+        const row = object(value);
+        return {source: string(row.source), provenance: Array.isArray(row.ids) ? row.ids.filter((id): id is string => typeof id === 'string') : [],
+          sample_count: count(row.n), latest_observation: string(row.at), passes: count(row.pass), failures: count(row.fail), uncertainty: note(row.note),
+          ...(typeof row.source_intent === 'string' ? {source_intent: row.source_intent} : {}),
+          ...(row.comparability === 'unassessed' ? {comparability: 'unassessed' as const} : {})};
+      });
+      const quality: RoutingQualityEvidence = {status: 'source-bound original matrix evidence', observations,
+        ...(Object.keys(feedback).length ? {feedback: {positive: count(feedback.positive), negative: count(feedback.negative),
+          ambiguous: count(feedback.ambiguous), evidence: events(feedback.events),
+          potentially_comparable: events(feedback.potentially_comparable).filter((event): event is typeof event & {source_intent: string} =>
+            typeof event.source_intent === 'string'), uncertainty: note(feedback.note)}} : {})};
+      candidates[key] = {quality, economics: undefined};
+    }
+    return {matrix, candidates, candidateKeys};
+  } catch { return null; }
 }
 
 export type RoutingFactIssue = {

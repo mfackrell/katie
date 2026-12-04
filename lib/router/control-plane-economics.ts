@@ -4,6 +4,7 @@ import { getAccountingScope, nextStandaloneAttempt, runWithStandaloneActivity } 
 import { createStandaloneLedger } from '@/lib/standalone-accounting/ledger';
 import { loadStandalonePricing } from '@/lib/standalone-accounting/pricing-intake';
 import type { PricingSnapshot } from '@/lib/standalone-accounting/pricing';
+import type { LedgerAttempt } from '@/lib/standalone-accounting/types';
 import type { LlmProvider, ChatGenerateParams } from '@/lib/providers/types';
 
 type Candidate = { provider: LlmProvider; modelId: string };
@@ -43,10 +44,12 @@ export function captureControlPlanePreparation(prepared: FrozenPreparedRequest):
 export async function rankControlPlaneByActualCost(
   candidates: Candidate[], params: Omit<ChatGenerateParams, 'modelId'>,
   snapshot?: PricingSnapshot, activity?: string,
+  onSavedAttempt?: (attempt: LedgerAttempt) => void,
 ): Promise<Candidate[]> {
   // Developer Orchestrator retains its existing selection and accounting.
   const scope = getAccountingScope();
   if (scope?.kind !== 'standalone') return candidates;
+  const fixedRoutingJudge = activity?.startsWith('control_plane_routing-rerank_judge_') === true;
   if (activity && !snapshot) {
     const ledger = createStandaloneLedger();
     // A prior provider may have become unhealthy before a durable resume.
@@ -61,8 +64,16 @@ export async function rankControlPlaneByActualCost(
       if (candidate) {
         // Do not select a new economical model over approved or completed work.
         // Transport replays the saved response or dispatches its exact preparation.
+        // The parser can bind evidence to this same immutable input without
+        // issuing a second lookup or rebuilding historical evidence.
+        onSavedAttempt?.(saved);
         return [candidate, ...candidates.filter(c => c !== candidate)];
       }
+      // This lane already used its sole selection attempt. If its original
+      // model is now unavailable, retain that attempt (including uncertainty)
+      // and let the other original judges decide; never replace it at a new
+      // ordinal, even after a verified zero-cost provider rejection.
+      if (fixedRoutingJudge) return [];
       const verifiedNonbillableRejection = saved.state === 'settled' &&
         saved.actual_microusd === '0' &&
         saved.usage?.nonbillableRejected === true &&
@@ -88,7 +99,7 @@ export async function rankControlPlaneByActualCost(
   // A fixed independent judge has no competing candidate to price-rank.
   // The saved-attempt/replay checks above still run; its actual provider call
   // still freezes, prices and admits the exact payload at the paid boundary.
-  if (candidates.length < 2 && activity?.startsWith('control_plane_routing-rerank_judge_')) return candidates;
+  if (candidates.length < 2 && fixedRoutingJudge) return candidates;
   const pricing = snapshot ?? await loadStandalonePricing(createStandaloneLedger());
   const priced: Array<{candidate: Candidate; cost: bigint; index: number}> = [];
   const unpriced: Candidate[] = [];

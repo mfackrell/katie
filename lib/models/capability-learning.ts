@@ -18,7 +18,7 @@ const count=(value:unknown):value is number=>typeof value === "number" && Number
 const micro=(value:unknown):value is string=>typeof value === "string" && /^(0|[1-9]\d*)$/.test(value);
 const DAY=86400000;
 const VERSION="capability-learning-v1";
-export type CapabilityLearningScope={owner_id:string;actor_id:string};
+export type CapabilityLearningScope={owner_id:string;actor_id:string;reviewed_seed_attempt_ids?:string[]};
 export type CapabilityLearningConfig={version:string;scopes:CapabilityLearningScope[];lookback_days:number;recent_attempt_pages:number;max_responses:number};
 export type LearningSourceRecords={workflow:unknown;attempt:unknown;request:unknown;assistant:unknown;nextMessage?:unknown;reaction?:unknown};
 type SourceFeedback={
@@ -190,7 +190,9 @@ async function loadRecentResponses(scope:CapabilityLearningScope,config:Capabili
   const client=getSupabaseAdminClient();
   const rpc=async(name:string,args:RecordValue)=>{const result=await client.rpc(name,args);if(result.error)throw new Error(`capability_learning_${name}_unavailable`);return result.data;};
   let before:string|null=null,beforeId:string|null=null;
-  const candidates:RecordValue[]=[];
+  // Reviewed historical seeds only backfill already identified exact receipts.
+  // They receive the same scope/body/version verification as rolling discovery.
+  const candidates:RecordValue[]=(scope.reviewed_seed_attempt_ids??[]).map(id=>({id}));
   let inspected=0;
   // Exact categories which can produce the final saved text. Matching hashes
   // and saved identities, not a category name, establish final attribution.
@@ -207,7 +209,8 @@ async function loadRecentResponses(scope:CapabilityLearningScope,config:Capabili
     before=last.created_at;beforeId=last.id;
   }
   const workflowCache=new Map<string,Promise<unknown>>(),scopeCache=new Map<string,Promise<unknown>>();
-  const records=await mapBounded(candidates.slice(0,config.max_responses),async summary=>{
+  const selected=[...new Map(candidates.map(row=>[row.id,row])).values()].slice(0,config.max_responses);
+  const records=await mapBounded(selected,async summary=>{
     const details=object(await rpc("standalone_attempt_details",{p_owner:scope.owner_id,p_attempt:summary.id}));
     const attempt=object(Array.isArray(details.attempts) ? details.attempts[0] : undefined);
     if(!nonempty(attempt.request_id)||!nonempty(attempt.chat_id)||attempt.owner_id!==scope.owner_id||attempt.actor_id!==scope.actor_id) return undefined;
@@ -234,15 +237,17 @@ async function loadRecentResponses(scope:CapabilityLearningScope,config:Capabili
     if(next.error||reaction.error) throw new Error("capability_learning_feedback_unavailable");
     return {workflow,attempt,request,assistant,nextMessage:next.data?.[0],reaction:reaction.data};
   });
-  return {records:records.filter((value):value is NonNullable<typeof value>=>!!value),inspected,attempt_ids:candidates.slice(0,config.max_responses).map(row=>String(row.id))};
+  return {records:records.filter((value):value is NonNullable<typeof value>=>!!value),inspected,attempt_ids:selected.map(row=>String(row.id))};
 }
 
 export function createCapabilityLearningMaintainer(config:CapabilityLearningConfig) {
-  if(!nonempty(config.version)||!Array.isArray(config.scopes)||config.scopes.some(scope=>!nonempty(scope.owner_id)||!nonempty(scope.actor_id)) ||
+  if(!nonempty(config.version)||!Array.isArray(config.scopes)||config.scopes.some(scope=>!nonempty(scope.owner_id)||!nonempty(scope.actor_id)||
+      scope.reviewed_seed_attempt_ids!==undefined&&(!Array.isArray(scope.reviewed_seed_attempt_ids)||scope.reviewed_seed_attempt_ids.length>8||
+        scope.reviewed_seed_attempt_ids.some(id=>typeof id!=="string"||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id))||new Set(scope.reviewed_seed_attempt_ids).size!==scope.reviewed_seed_attempt_ids.length)) ||
       !Number.isInteger(config.lookback_days)||config.lookback_days<1||config.lookback_days>30||
       !Number.isInteger(config.recent_attempt_pages)||config.recent_attempt_pages<1||config.recent_attempt_pages>8||
       !Number.isInteger(config.max_responses)||config.max_responses<1||config.max_responses>64) throw new Error("Invalid reviewed capability learning scope");
-  const reviewed=structuredClone(config),configHash=digest(reviewed);
+  const reviewed=structuredClone(config),configHash=digest({...reviewed,scopes:reviewed.scopes.map(({owner_id,actor_id})=>({owner_id,actor_id}))});
   const scopeKey=(scope:CapabilityLearningScope)=>`${scope.owner_id}:${scope.actor_id}`;
   return {
     async refresh(nowIso:string,load=loadRecentResponses):Promise<CapabilityLearningBatch> {

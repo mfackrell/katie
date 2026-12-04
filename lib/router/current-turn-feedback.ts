@@ -49,11 +49,13 @@ export function classifyCurrentTurnFeedback(message: string): {
   // Remove negated spans before matching positive/negative vocabulary. Mixed
   // assessments stay ambiguous; 'not correct' can never become praise.
   const affirmed=text.replace(negatedPraise,"[negated assessment]").replace(negatedCriticism,"[negated assessment]");
-  const negative=deniesPraise||new RegExp(`${referent}[\\s\\S]{0,110}\\b(?:${negativeWords})\\b|\\b(?:not what i (?:asked|wanted|requested)|did(?:n't| not) (?:answer|understand|follow)|stop repeating)\\b`,"i").test(affirmed);
+  const unwantedQuestions=/^why\b[\s\S]{0,32}\bdo you keep asking me\b[\s\S]{0,200}\b(?:we(?:'re| are) supposed to|i (?:asked|wanted|requested))\b/i.test(text);
+  const directKatieRebuke=/^(?:please\s+)?stop being (?:so\s+)?stupid[,\s]+katie[.!?]*$/i.test(text);
+  const negative=deniesPraise||unwantedQuestions||directKatieRebuke||new RegExp(`${referent}[\\s\\S]{0,110}\\b(?:${negativeWords})\\b|\\b(?:not what i (?:asked|wanted|requested)|did(?:n't| not) (?:answer|understand|follow)|stop repeating)\\b`,"i").test(affirmed);
   const positive=new RegExp(`${referent}[\\s\\S]{0,90}\\b(?:${positiveWords})\\b|\\b(?:exactly what i (?:asked|wanted)|well done|good job)\\b`,"i").test(affirmed);
   const polarity: Polarity = positive && negative ? "ambiguous" : negative ? "negative" : positive ? "positive" : deniesCriticism ? "ambiguous" : "none";
   const dimension: Dimension = polarity === "none" ? "unspecified" :
-    /\b(?:repeat|repetitive|same thing|continuity)\b/i.test(text) ? "continuity" :
+    /\b(?:repeat|repetitive|same thing|continuity|keep asking)\b/i.test(text) ? "continuity" :
     /\b(?:initiative|objective|missed|not what i|understand|follow)\b/i.test(text) ? "objective_fidelity" :
     /\b(?:incorrect|wrong|inaccurate|fact)\b/i.test(text) ? "accuracy" : "user_satisfaction";
   return {polarity,dimension,correctionExcerpt:polarity === "none" ? null : text.slice(0,600)};
