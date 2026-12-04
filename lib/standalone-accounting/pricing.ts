@@ -48,6 +48,11 @@ export const PRICING_SNAPSHOT = deepFreeze({version:PRICING_VERSION,verifiedAt:"
 export const OPENAI_NO_FEE_CACHE_RETENTIONS: Readonly<Record<string, readonly string[]>> = deepFreeze({
   "gpt-4o":["in_memory"],"gpt-4o-mini":["in_memory"],"gpt-4.1":["in_memory","24h"],
   "gpt-5":["in_memory","24h"],"gpt-5-mini":["in_memory"],"gpt-5.4":["in_memory","24h"],
+  // Exact GPT-5 Mini snapshot verified 2026-12-04 in the official model page
+  // and prompt-caching guide. No family/suffix inference or 24-hour retention.
+  // https://developers.openai.com/api/docs/models/gpt-5-mini
+  // https://developers.openai.com/api/docs/guides/prompt-caching
+  "gpt-5-mini-2025-08-07":["in_memory"],
   "gpt-5.4-pro":["in_memory"],"gpt-5.4-pro-2026-03-05":["in_memory"],
   "gpt-5.5-pro":["24h"],"gpt-5.5-pro-2026-04-23":["24h"],"o3-pro":["in_memory"],
 });

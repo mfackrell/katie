@@ -7,6 +7,7 @@ import { canonicalJson } from "@/lib/standalone-accounting/estimate";
 import { cachedWorkflowValue } from "@/lib/standalone-accounting/workflow";
 import { quoteSerializedRoutingRequest,executeSingleQuotedEvaluationRequest } from "@/lib/router/control-plane-economics";
 import type { ChatGenerateParams,LlmProvider } from "@/lib/providers/types";
+import { conversationCacheKey } from "@/lib/providers/openai-cache";
 import type { LedgerAttempt } from "@/lib/standalone-accounting/types";
 import type { CapabilityDimension,CapabilityRating,CapabilityRatingSource } from "./capability-ratings";
 import { capabilityOutcomeReceiptIdentity,capabilityOutcomeReceiptText,outcomeRuntimeConfiguration } from "./capability-outcomes";
@@ -94,7 +95,7 @@ export async function prepareEvaluationPlan(choices:EvaluationChoices,context:Pi
   for(const fixtureId of choices.fixtureIds){
     const fixture=KATIE_EVALUATION_FIXTURES.find(row=>row.id===fixtureId)!;
     const common:ChatGenerateParams={name:context.name,persona:context.persona,...(context.cacheablePersona ? {cacheablePersona:context.cacheablePersona} : {}),
-      summary:fixture.context,history:[],user:fixture.prompt,routingMode:"best_answer",promptCacheKey:`katie-evaluation:${scope.context.actorId}:${requestId}`};
+      summary:fixture.context,history:[],user:fixture.prompt,routingMode:"best_answer",promptCacheKey:conversationCacheKey(scope.context.actorId,scope.context.chatId)};
     const commonHash=evaluationDigest(common);
     for(const [index,model] of choices.models.entries()){
       const provider=providers.find(row=>row.name===model.provider),params={...common,modelId:model.modelId};

@@ -10,6 +10,9 @@ import { getAccountingScope,nextStandaloneAttempt,runWithStandaloneAccounting } 
 import { captureControlPlanePreparation,assertQuotedEvaluationAdmission } from "../lib/router/control-plane-economics";
 import type { LedgerAttempt,LedgerConfiguration } from "../lib/standalone-accounting/types";
 import type { ChatGenerateParams,LlmProvider } from "../lib/providers/types";
+import { OpenAiProvider } from "../lib/providers/openai-provider";
+import { GoogleProvider } from "../lib/providers/google-provider";
+import { conversationCacheKey } from "../lib/providers/openai-cache";
 import { EVALUATION_PLAN_KEY,EVALUATION_RESULTS_KEY,KATIE_EVALUATION_FIXTURES,evaluationDigest,evaluationTextHash,
   prepareEvaluationPlan,runControlledEvaluation,validateEvaluationChoices,validateEvaluationAssessment,evaluationRatings,
   summarizeEvaluationAttempts,assessmentRequestId,type EvaluationPlan,type EvaluationResult } from "../lib/models/capability-evaluation";
@@ -84,6 +87,38 @@ test("preview freezes identical Katie inputs, conservative native quotes, proven
   assert.notEqual(changed.planHash,first.planHash);
   const blocked=await runWithStandaloneAccounting(identity,()=>prepareEvaluationPlan({...choices(),spendingLimitMicrousd:"1"},persona,h.providers,"synthetic-blinding-secret"));
   assert.ok(blocked.blockers.length);assert.equal(h.sends,0);
+});
+
+test("all seven fixtures quote through real adapters with exact dated models and bounded cache metadata",async t=>{
+  harness(t);
+  // Synthetic tariff fixture: this test exercises the real serialized provider
+  // boundary, not discovery, a network pricing lookup or a paid model call.
+  const base=PRICING_SNAPSHOT.models.find(row=>row.provider==="openai"&&row.model==="gpt-5-mini")!;
+  const pricing={...PRICING_SNAPSHOT,models:[...PRICING_SNAPSHOT.models,{...base,model:"gpt-5-mini-2025-08-07"}]};
+  t.mock.method(pricingModule,"loadStandalonePricing",async()=>pricing);
+  const network=t.mock.method(globalThis,"fetch",async()=>{throw new Error("Quotation must not transmit or access the ledger");});
+  const selected=validateEvaluationChoices({requestId:identity.requestId,
+    models:[{provider:"openai",modelId:"gpt-5-mini-2025-08-07"},{provider:"google",modelId:"gemini-2.5-flash"}],
+    fixtureIds:KATIE_EVALUATION_FIXTURES.map(fixture=>fixture.id),spendingLimitMicrousd:"2000000"});
+  const plan=await runWithStandaloneAccounting(identity,async()=>{
+    const result=await prepareEvaluationPlan(selected,persona,[new OpenAiProvider("fixture-not-a-real-key"),new GoogleProvider("fixture-not-a-real-key")],"synthetic-blinding-secret");
+    const scope=getAccountingScope();assert.equal(scope?.kind,"standalone");
+    assert.equal(scope?.kind==="standalone"?scope.counter.size:-1,0,"preview consumes no financial attempt ordinal");
+    return result;
+  });
+  assert.deepEqual(plan.blockers,[]);assert.equal(plan.calls.length,14);
+  assert.equal(network.mock.callCount(),0);
+  assert.ok(BigInt(plan.reservedMicrousd)>0n&&BigInt(plan.reservedMicrousd)<=2_000_000n);
+  for(const call of plan.calls){
+    assert.equal(call.params.promptCacheKey,conversationCacheKey(identity.actorId,identity.chatId));
+    assert.equal(call.params.promptCacheKey?.length,64);
+    assert.ok(!call.params.promptCacheKey?.includes(identity.requestId),"raw request identity cannot exceed the provider's key limit");
+    assert.match(call.requestHash,/^[a-f0-9]{64}$/);assert.ok(BigInt(call.reservedMicrousd)>0n);
+  }
+  for(const fixture of selected.fixtureIds){
+    const calls=plan.calls.filter(call=>call.fixtureId===fixture);
+    assert.equal(calls[0].commonInputSha256,calls[1].commonInputSha256,"both competitors receive identical Katie inputs");
+  }
 });
 
 test("frozen paid workflow replays without another call and provides provider-blind answer hashes",async t=>{

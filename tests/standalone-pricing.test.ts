@@ -80,7 +80,7 @@ describe("immutable standalone pricing",()=>{
     // Neither lowering detail nor proposing a cheaper model may launder a mutable URL.
     expect(reducePreparedRequest(remote).available).toBe(false);expect(reducePreparedRequest(claude).available).toBe(false);
     const inline=(width:number)=>chat({messages:[{role:"user",content:[{type:"image_url",image_url:{url:png(width,1024),detail:"low"}}]}]});
-    expect(estimatePreparedRequest(inline(1024))).toMatchObject({status:"estimated",imageTokens:85,estimatorVersion:"standalone-estimator-v8"});
+    expect(estimatePreparedRequest(inline(1024))).toMatchObject({status:"estimated",imageTokens:85,estimatorVersion:"standalone-estimator-v9"});
     expect(inline(1024).hash).not.toBe(inline(1025).hash);
     expect(estimatePreparedRequest(inline(1024)).reservationMicrousd).toBe(estimatePreparedRequest(inline(1025)).reservationMicrousd);
   });
@@ -112,7 +112,7 @@ describe("frozen no-fee OpenAI cache metadata",()=>{
     expect(cached.payload.prompt_cache_key).toBe(key);expect(cached.payload.prompt_cache_retention).toBe("24h");expect(cached.hash).not.toBe(plain.hash);
     expect(prepare({prompt_cache_key:"different-key",prompt_cache_retention:"24h"}).hash).not.toBe(cached.hash);
     expect(prepare({prompt_cache_key:key,prompt_cache_retention:"in_memory"}).hash).not.toBe(cached.hash);
-    expect(quote.status).toBe("estimated");expect(quote.estimatorVersion).toBe("standalone-estimator-v8");expect(quote.inputTokens).toBe(baseline.inputTokens);expect(quote.reservationMicrousd).toBe(baseline.reservationMicrousd);
+    expect(quote.status).toBe("estimated");expect(quote.estimatorVersion).toBe("standalone-estimator-v9");expect(quote.inputTokens).toBe(baseline.inputTokens);expect(quote.reservationMicrousd).toBe(baseline.reservationMicrousd);
     expect(quote.assumptions.join(" ")).toContain("reserves full uncached input");
     expect(actualCostFromUsage(cached,{inputTokens:1000,outputTokens:100,cachedInputTokens:500}).actualMicrousd).toBe("2875");
     const restored=JSON.parse(JSON.stringify(cached));restored.payload.prompt_cache_retention="in_memory";expect(estimatePreparedRequest(restored).status).toBe("unsupported");
@@ -125,6 +125,24 @@ describe("frozen no-fee OpenAI cache metadata",()=>{
     }
     expect(estimatePreparedRequest(prepare("gpt-5.5-pro","in_memory")).status).toBe("unsupported");
     for(const model of ["gpt-6.1-sol","gpt-5.6","gpt-5.4-unverified-snapshot","toString","__proto__"])expect(estimatePreparedRequest(prepare(model,"24h")).status).toBe("unsupported");
+  });
+  it("quotes the reviewed GPT-5 Mini snapshot without generalizing cache policy to unknown versions",()=>{
+    const model="gpt-5-mini-2025-08-07",unknown="gpt-5-mini-2099-01-01",base=getModelPrice("openai","gpt-5-mini")!;
+    // Exact prices are a separate prerequisite. Supplying a price fixture for
+    // an unknown date must not confer reviewed cache metadata eligibility.
+    const pricing={...PRICING_SNAPSHOT,models:[...PRICING_SNAPSHOT.models,...[model,unknown].map(id=>({...base,model:id}))]};
+    const key=conversationCacheKey("fixture-actor","fixture-chat");
+    const prepare=(id:string,metadata:Record<string,unknown>={})=>prepareStandaloneRequest("openai",id,"/v1/responses",{model:id,input:"Same immutable fixture",max_output_tokens:4096,...metadata});
+    const plain=estimatePreparedRequest(prepare(model),pricing);
+    const cached=estimatePreparedRequest(prepare(model,openAiCacheSettings(model,key)),pricing);
+    expect(cached.status).toBe("estimated");expect(cached.reservationMicrousd).toBe(plain.reservationMicrousd);
+    expect(cached.cacheWriteInputAllowance).toBe(0);expect(cached.inputTokens).toBe(plain.inputTokens);
+    expect(estimatePreparedRequest(prepare(model,{prompt_cache_key:key,prompt_cache_retention:"in_memory"}),pricing).status).toBe("estimated");
+    expect(estimatePreparedRequest(prepare(model,{prompt_cache_key:key,prompt_cache_retention:"24h"}),pricing).status).toBe("unsupported");
+    expect(estimatePreparedRequest(prepare(model,{prompt_cache_key:"x".repeat(65)}),pricing).status).toBe("unsupported");
+    const unsupported=estimatePreparedRequest(prepare(unknown,openAiCacheSettings(unknown,key)),pricing);
+    expect(unsupported.status).toBe("unsupported");expect(unsupported.issues).toContain("No reviewed no-fee cache metadata policy for this exact model");
+    expect(estimatePreparedRequest(prepare(model,{prompt_cache_key:key})).status).toBe("unsupported","cache eligibility cannot manufacture a missing exact price");
   });
   it("rejects malformed keys, retention types, paid-write options and cache metadata on other providers",()=>{
     for(const key of [""," ","x".repeat(65),"bad\nkey","bad\u0000key","\ud800",42,null,{},[]])expect(estimatePreparedRequest(chat({prompt_cache_key:key})).status).toBe("unsupported");
@@ -206,7 +224,7 @@ describe("verified Claude five-minute cache writes",()=>{
   });
   it("reserves the full-input write allowance plus output without assuming a hit",()=>{
     const request=prepare(),quote=estimatePreparedRequest(request);const body=JSON.parse(JSON.stringify(request.payload));delete body.system[0].cache_control;const uncached=freezePreparedRequest(request.provider,request.model,request.endpoint,body),baseline=estimatePreparedRequest(uncached);
-    expect(quote).toMatchObject({status:"estimated",estimatorVersion:"standalone-estimator-v8",cacheWriteTtl:"5m"});expect(quote.inputTokens).toBe(baseline.inputTokens);expect(quote.cacheWriteInputAllowance).toBe(quote.inputTokens);
+    expect(quote).toMatchObject({status:"estimated",estimatorVersion:"standalone-estimator-v9",cacheWriteTtl:"5m"});expect(quote.inputTokens).toBe(baseline.inputTokens);expect(quote.cacheWriteInputAllowance).toBe(quote.inputTokens);
     expect(quote.reservationMicrousd).toBe(priceTokenUsage(getModelPrice("anthropic",request.model)!,quote.inputTokens,quote.outputAllowance,0,quote.inputTokens));
     expect(BigInt(quote.reservationMicrousd!)).toBeGreaterThan(BigInt(baseline.reservationMicrousd!));expect(quote.assumptions.join(" ")).toContain("deliberately conservative full-input allowance");expect(request.hash).not.toBe(uncached.hash);
     const changed=JSON.parse(JSON.stringify(request.payload));changed.system[0].text+="Changed exact cache prefix";expect(freezePreparedRequest(request.provider,request.model,request.endpoint,changed).hash).not.toBe(request.hash);
