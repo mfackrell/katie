@@ -160,13 +160,15 @@ export async function authenticateNativePackageCleanBaseline(input:NativePackage
  }
  if(!sourceCalls.length||integer(account.spent_tokens)!==settledTokens||integer(mission.actual_tokens)!==settledTokens||
   integer(mission.calls)+integer(mission.routing_calls)!==missionCalls.length)deny('paid accounting snapshot differs');
- // Read the attempt already authenticated with its failed-run diagnostics,
- // rather than GitHub's implicit latest-attempt jobs selection.
+ // Authenticate the complete all-attempt inventory before selecting the
+ // attempt already bound to the failed-run diagnostics.
  const runAttempt=integer(failedRun.run_attempt);
- const jobListing=row(await input.github(`${runPath}/attempts/${runAttempt}/jobs?per_page=100`)),jobs=rows(jobListing.jobs);
+ const jobListing=row(await input.github(`${runPath}/jobs?filter=all&per_page=100`)),jobs=rows(jobListing.jobs);
  if(integer(jobListing.total_count)!==jobs.length||jobs.length>100||new Set(jobs.map(job=>integer(job.id))).size!==jobs.length)deny('complete failed-run jobs required');
- if(jobs.some(job=>!integer(job.id)||String(job.run_id)!==runId||job.run_attempt!==runAttempt))deny('failed-run job attempt differs');
- const failedBuilds=jobs.filter(job=>job.name==='build'&&job.status==='completed'&&job.conclusion==='failure');
+ if(jobs.some(job=>!integer(job.id)||String(job.run_id)!==runId||typeof job.run_attempt!=='number'||!Number.isSafeInteger(job.run_attempt)||job.run_attempt<1||job.run_attempt>runAttempt))deny('failed-run job attempt differs');
+ const attemptJobs=jobs.filter(job=>job.run_attempt===runAttempt);
+ if(!attemptJobs.length)deny('authenticated failed-run attempt missing');
+ const failedBuilds=attemptJobs.filter(job=>job.name==='build'&&job.status==='completed'&&job.conclusion==='failure');
  if(failedBuilds.length!==1)deny('unique failed native build job required');
  const build=failedBuilds[0],jobId=integer(build.id);
  if(!jobId||stamp(grant.created_at)<stamp(build.started_at)||stamp(grant.created_at)>stamp(build.completed_at))deny('source grant outside native build job');

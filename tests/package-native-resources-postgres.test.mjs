@@ -11,7 +11,7 @@ test('ordinary native package capacity resumes the same paid attempt under its l
   child.on('error',reject);child.on('close',code=>resolve({code,output}));
  });
  assert.equal(result.code,0,result.output);
- assert.match(result.output,/PACKAGE_NATIVE_RESOURCES_PASS/);assert.match(result.output,/RETAINED_NATIVE_RESOURCE_FLOOR_PASS/);
+ assert.match(result.output,/PACKAGE_NATIVE_RESOURCES_PASS/);assert.match(result.output,/RETAINED_NATIVE_RESOURCE_FLOOR_PASS/);assert.match(result.output,/RETAINED_NATIVE_RESOURCE_OWNER_RESUME_PASS/);
  assert.match(result.output,/ORDINARY_MANAGEMENT_ARCHIVE_PASS/);
- console.log(result.output.split('\n').filter(line=>/PACKAGE_NATIVE_RESOURCES_PASS|ORDINARY_MANAGEMENT_ARCHIVE_PASS|RETAINED_NATIVE_RESOURCE_FLOOR_PASS/.test(line)).join('\n'));
+ console.log(result.output.split('\n').filter(line=>/PACKAGE_NATIVE_RESOURCES_PASS|ORDINARY_MANAGEMENT_ARCHIVE_PASS|RETAINED_NATIVE_RESOURCE_FLOOR_PASS|RETAINED_NATIVE_RESOURCE_OWNER_RESUME_PASS/.test(line)).join('\n'));
 });

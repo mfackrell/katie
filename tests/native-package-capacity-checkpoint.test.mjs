@@ -36,7 +36,7 @@ function fixture(){
  const handoffKey='fixture-only-key-'.repeat(4),issue={user:{login:'mfackrell'},body:`<!-- katie-managed-task:${taskId} -->\n\n`+encodeDeveloperHandoff({taskId,projectId,accountId,approvalId,authorityKind:'ordinary-developer',scopeHash,contractHash,baselineSha,releaseSha,expiresAt:Date.parse('2026-12-04T00:10:00Z')},handoffKey,Date.parse(run.created_at))};
  const state={run,build,jobListing:{total_count:1,jobs:[build]},requests:[],artifact,diagnostics,issue,logs,refs:[],commit:{sha:baselineSha,tree:{sha:'d'.repeat(40)}}};
  const input={intent:'ordinary-package-capacity-correction',task,context,snapshot,handoffKey,missionCalls,dispatchEvents:[{event:'developer_native_dispatch_claimed',project_id:projectId,data:{approvalId,taskId,releaseSha},created_at:'2026-12-03T23:43:30Z'}],listWipRefs:async()=>clone(state.refs),readIssue:async()=>state.issue,readCommit:async()=>state.commit,
-  github:async(path,binary)=>{state.requests.push(path);if(path===`/repos/mfackrell/katie/actions/runs/${runId}/attempts/${state.run.run_attempt}/jobs?per_page=100`)return state.jobListing;if(path.endsWith('/jobs?per_page=100'))throw Object.assign(Error('Implicit latest jobs endpoint failed'),{status:502});if(path.endsWith('/logs'))return Buffer.from(state.logs);if(path.endsWith('/artifacts?per_page=100'))return {total_count:1,artifacts:[state.artifact]};if(binary)return archive(state.diagnostics);return state.run;}};
+  github:async(path,binary)=>{state.requests.push(path);if(path===`/repos/mfackrell/katie/actions/runs/${runId}/jobs?filter=all&per_page=100`)return state.jobListing;if(path.endsWith('/jobs?per_page=100'))throw Object.assign(Error('Attempt jobs endpoint failed'),{status:502});if(path.endsWith('/logs'))return Buffer.from(state.logs);if(path.endsWith('/artifacts?per_page=100'))return {total_count:1,artifacts:[state.artifact]};if(binary)return archive(state.diagnostics);return state.run;}};
  return {input,state,calls,grant,approval};
 }
 
@@ -107,28 +107,38 @@ test('capacity diagnosis requires every actual count and one final authenticated
  f.state.build.run_id++;await assert.rejects(authenticate(f.input),/failed-run job attempt/);
 });
 
-test('authenticated failed-run attempt selects its complete jobs without the failing implicit latest endpoint',async()=>{
+test('complete all-attempt inventory selects only the authenticated attempt without unstable attempt endpoints',async()=>{
  for(const attempt of [1,2]){
   const f=fixture();f.state.run.run_attempt=attempt;f.state.build.run_attempt=attempt;
   f.state.jobListing.jobs.push({...f.state.build,id:f.state.build.id+1,name:'review',conclusion:'skipped'});f.state.jobListing.total_count=2;
+  const before=await authenticate(f.input);f.state.requests=[];
+  if(attempt===2){f.state.jobListing.jobs.unshift({...f.state.build,id:f.state.build.id+10,run_attempt:1});f.state.jobListing.total_count++;}
   const result=await authenticate(f.input);
   assert.equal(result.checkpoint.runAttempt,attempt);assert.equal(result.checkpoint.admission.jobId,f.state.build.id);
-  assert.deepEqual(f.state.requests.filter(path=>path.endsWith('/jobs?per_page=100')),[`/repos/mfackrell/katie/actions/runs/47229985534/attempts/${attempt}/jobs?per_page=100`]);
+  assert.deepEqual(clone(result.checkpoint),clone(before.checkpoint),'Older attempt evidence cannot change the authenticated checkpoint');
+  assert.deepEqual(f.state.requests.filter(path=>path.includes('/jobs?')),['/repos/mfackrell/katie/actions/runs/47229985534/jobs?filter=all&per_page=100']);
+  assert.deepEqual(f.state.requests.filter(path=>path.endsWith('/logs')),[`/repos/mfackrell/katie/actions/jobs/${f.state.build.id}/logs`]);
  }
 });
 
-test('failed-run attempt rejects mixed, missing, duplicate or incomplete jobs and propagates transport failure',async()=>{
+test('all-attempt inventory rejects future, missing, malformed, duplicate or incomplete jobs and propagates transport failure',async()=>{
  for(const change of [
   f=>{f.state.build.run_attempt=2;},f=>{delete f.state.build.run_attempt;},
+  f=>{f.state.build.run_attempt=0;},f=>{f.state.build.run_attempt=1.5;},f=>{f.state.build.run_attempt='1';},
+  f=>{f.state.run.run_attempt=2;},
+  f=>{f.state.jobListing.jobs=[];f.state.jobListing.total_count=0;},
   f=>{f.state.jobListing.jobs.push({...f.state.build,id:f.state.build.id+1,name:'review',run_id:1});f.state.jobListing.total_count=2;},
   f=>{f.state.jobListing.jobs.push({...f.state.build,id:f.state.build.id+1,name:'review',run_attempt:2});f.state.jobListing.total_count=2;},
   f=>{f.state.jobListing.jobs.push({...f.state.build,name:'review'});f.state.jobListing.total_count=2;},
+  f=>{f.state.run.run_attempt=2;f.state.build.run_attempt=2;f.state.jobListing.jobs.push({...f.state.build,run_attempt:1});f.state.jobListing.total_count=2;},
+  f=>{f.state.build.id=0;},
   f=>{f.state.jobListing.total_count=2;},
- ]){const f=fixture();change(f);await assert.rejects(authenticate(f.input),/failed-run job attempt|complete failed-run jobs/);}
- const f=fixture(),read=f.input.github,unavailable=Object.assign(Error('Attempt jobs unavailable'),{status:502});
- f.input.github=async(path,binary)=>{if(path.includes('/attempts/'))throw unavailable;return read(path,binary);};
+  f=>{f.state.jobListing.jobs=Array.from({length:101},(_,i)=>({...f.state.build,id:f.state.build.id+i,name:i?'review':'build'}));f.state.jobListing.total_count=101;},
+ ]){const f=fixture();change(f);await assert.rejects(authenticate(f.input),/failed-run job attempt|complete failed-run jobs|authenticated failed-run attempt missing/);}
+ const f=fixture(),read=f.input.github,unavailable=Object.assign(Error('All-attempt jobs unavailable'),{status:502}),requests=[];
+ f.input.github=async(path,binary)=>{requests.push(path);if(path.endsWith('/jobs?filter=all&per_page=100'))throw unavailable;return read(path,binary);};
  await assert.rejects(authenticate(f.input),error=>error===unavailable);
- assert.equal(f.state.requests.some(path=>path.endsWith('/jobs?per_page=100')),false,'Transport errors cannot fall back to an implicit or different attempt');
+ assert.deepEqual(requests.filter(path=>path.includes('/jobs?')),['/repos/mfackrell/katie/actions/runs/47229985534/jobs?filter=all&per_page=100'],'Transport errors cannot trigger endpoint fallback or another attempt');
 });
 
 test('initial eligibility inspection preserves authenticated WIP and complete noncapacity failure handling',async()=>{
