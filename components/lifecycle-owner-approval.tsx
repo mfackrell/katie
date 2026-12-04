@@ -67,7 +67,8 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
   finally{submitting.current=false;setBusy(false)}
  }
  const p=result?.proposal;
- const actionable=Boolean(result&&(p?['pending','expired','stale','evidence_required','admission_denied','continuation_failed'].includes(result.state):error));
+ // Status discovery errors without a verified proposal must not make the conversation inert.
+ const actionable=Boolean(p&&result&&['pending','expired','stale','evidence_required','admission_denied','continuation_failed'].includes(result.state));
  const offerKey=p?.id??'approval-status';
  const modalOpen=actionable&&dismissedKey!==offerKey;
  useEffect(()=>{
@@ -80,9 +81,10 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
  const heading=initial?'Authorize the original Developer task':'Continue the original development task';
  const refreshButton=<button type="button" disabled={busy} onClick={()=>void refresh(true).catch(()=>setError('Could not refresh approval status.'))}>Refresh proposal and status</button>;
  if(!modalOpen)return <section aria-label="Development resource approval" className="shrink-0 px-3 py-2 text-sm">
-  <p role="status">{statuses[result.state]??result.state}</p>
+  <p role="status">{error&&!p?'Development approval status unavailable':statuses[result.state]??result.state}</p>
   {actionable&&<button type="button" className="min-h-11 underline" onClick={()=>setDismissedKey('')}>Review development approval</button>}
   {error&&<p role="alert">{error}</p>}
+  {!p&&error&&<button type="button" disabled={busy} className="min-h-11 underline" onClick={()=>void refresh(true).catch(()=>setError('Could not refresh approval status.'))}>Refresh proposal and status</button>}
  </section>;
  const actions=<>
   {result.state==='pending'&&p&&<>
