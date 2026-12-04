@@ -17,6 +17,7 @@ import {RESEARCH_TOOL_TOKENS_PER_CALL,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/mi
 import {canonical} from './contract';
 import {smartContractFields,smartSqlRejection,smartJsonbChars,commissioningSmartCapacity,commissioningSmartCapacityInstruction,smartPackageCapacityFields,type SmartCapacityDiagnostic} from './smart-diagnostics';
 import {managementScope,selectManagementEvidenceIds,buildManagementDecisionContext,pendingWorkerMissionIds,type ManagementNode,type ManagementRow,type AssignmentBinding,type AssignmentStatus} from './management-context';
+import {nativePackageResourceInstruction,nativePackageRepairCommand,nativePackageLifecycleProposal,type NativePackageCapacity,type NativePackageFailureCheckpoint} from './native-package-resources';
 
 export async function assertManagementInferenceAdmission(claim:Claim,providerControlled:boolean):Promise<void>{
  if(providerControlled&&claim.mission.calls>0){
@@ -493,6 +494,18 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
   ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings,pendingMissions):[];
  const previousMissionId=(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId;
+ let nativePackageCapacity:NativePackageCapacity|null=null,nativePackageCheckpoint:NativePackageFailureCheckpoint|null=null;
+ if(!providerControlled&&!recovery&&!signedCommissioning&&!signedPackage&&project.phase==='development'&&typeof previousMissionId==='string'){
+  for(const owned of packages.filter(p=>p.manager_id===principalId&&['review','rejected'].includes(String(p.status))
+   &&attempts.some(a=>a.package_id===p.id&&a.mission_id===previousMissionId))){
+   const capacity=await rpc<NativePackageCapacity|null>('project_org_package_native_capacity',{p_job:claim.job.id,p_lease:claim.job.lease,p_package:owned.id});
+   if(!capacity)continue;
+   if(nativePackageCapacity)throw Error('Ambiguous native package capacity correction');
+   const authenticated=await (await import('@/lib/agents/development')).authenticatedNativePackageCapacityCheckpoint(capacity.taskId);
+   nativePackageCapacity=capacity;nativePackageCheckpoint=authenticated.checkpoint;
+   nativePackageResourceInstruction(capacity,authenticated.checkpoint);
+  }
+ }
  const packageMarker=Object.prototype.hasOwnProperty.call(claim.job.payload,'deterministicPackageCommissioning');
  const retainedPackage=packageMarker&&!providerControlled&&!recovery&&!signedCommissioning
   ?await rpc<{commands:ManagementRow[];sourceAssignmentId:string;responseHash:string;developmentInputChars:number;sourceStateHash:string}|null>('project_org_retained_package_commands',{p_job:claim.job.id,p_lease:claim.job.lease}):null;
@@ -663,7 +676,8 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   }
  }
  let decisionInstruction=instruction;
- if(resourceStage.length)decisionInstruction+=workerResourceCorrectionInstruction(resourceStage);
+ if(nativePackageCapacity&&nativePackageCheckpoint)decisionInstruction+=nativePackageResourceInstruction(nativePackageCapacity,nativePackageCheckpoint);
+ else if(resourceStage.length)decisionInstruction+=workerResourceCorrectionInstruction(resourceStage);
  else if(pendingStage.length)decisionInstruction+=pendingWorkerCommissioningInstruction(pendingStage);
  if(signedPackage){
   if(!providerControlled||!await rpc<boolean>('project_org_package_execution_assignment',{p_job:claim.job.id}))throw Error('Native signed package management authority unavailable');
@@ -688,6 +702,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  assertManagementCommands(node,topology,commands,Boolean(recovery));
  let batch=commands as ManagementRow[];
  const proposalHash=createHash('sha256').update(JSON.stringify(commands)).digest('hex');
+ if(nativePackageCapacity&&nativePackageCheckpoint){
+  try{nativePackageRepairCommand(nativePackageCapacity,nativePackageCheckpoint,batch);}
+  catch(error){const rejected=new ManagementCommandRejection(error instanceof Error?error.message:'Explicit native package resources required','native_package_resources',1,'repair_package');rejected.evidence.proposalHash=proposalHash;throw rejected;}
+ }
  if(resourceStage.length){
   try{batch=expandWorkerResourceCorrections(resourceStage,batch,workerContracts);commands=batch;}
   catch(error){if(error instanceof ManagementCommandRejection)error.evidence.proposalHash=proposalHash;throw error;}
@@ -744,6 +762,20 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  ]);
  const resolutionMissions=await managementRowsByIds<ManagementRow>(resolutionEvidence.map(e=>String(e.mission_id)),ids=>db.from('agent_missions').select('id,status,project_id').eq('project_id',claim.mission.project_id).in('id',ids),'id');
  assertManagementEvidenceCommands(node,topology,commands as ManagementRow[],{exceptions,bindings:resolutionBindings,evidence:resolutionEvidence,missions:resolutionMissions});
+ if(nativePackageCapacity&&nativePackageCheckpoint){
+  // The model chooses the bounded resources. Authenticate again after that
+  // paid decision, then use the existing immutable lifecycle proposal record.
+  const capacity=await rpc<NativePackageCapacity|null>('project_org_package_native_capacity',{p_job:claim.job.id,p_lease:claim.job.lease,p_package:nativePackageCapacity.packageId});
+  const authenticated=await (await import('@/lib/agents/development')).authenticatedNativePackageCapacityCheckpoint(nativePackageCapacity.taskId);
+  if(!capacity||capacity.sourceStateHash!==nativePackageCapacity.sourceStateHash||canonical(authenticated.checkpoint)!==canonical(nativePackageCheckpoint))
+   throw new ManagementCommandRejection('Native package failure or resource authority changed during the decision','native_package_resources',1,'repair_package');
+  const command=nativePackageRepairCommand(capacity,authenticated.checkpoint,batch);
+  const checkpoint={...authenticated.checkpoint,capacitySourceStateHash:capacity.sourceStateHash};
+  const proposal=nativePackageLifecycleProposal(authenticated.snapshot,capacity,checkpoint,command.resources);
+  const offer=await rpc<{id:string;proposal:unknown;checkpoint:unknown}>('benchmark_lifecycle_offer',{p_task:capacity.taskId,p_proposal:proposal,p_checkpoint:checkpoint});
+  if(!offer||typeof offer.id!=='string'||!/^[a-f0-9]{64}$/.test(offer.id)||canonical(offer.checkpoint)!==canonical(checkpoint))throw Error('Native package lifecycle offer changed');
+  commands=batch.map(c=>c===command?{...c,resources:{...command.resources,proposalId:offer.id}}:c);
+ }
  try{await rpc('project_org_decide',{p_job:claim.job.id,p_lease:claim.job.lease,p_commands:commands});}
  catch(error){
   const diagnostic=smartSqlRejection(error);if(!diagnostic)throw error;

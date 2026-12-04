@@ -4,6 +4,8 @@ import {randomUUID} from 'node:crypto';
 // Native commands, owner consent, SMART admission and native delegation run in
 // real PostgreSQL. No provider calls or application generation occur here.
 export async function assertDirectProjectCommissioning(db,rival,options={}){
+ const authorityCeiling=process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1'?300000000:2000000;
+ const authorityPerCall=process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1'?50000000:500000;
  const beginProbe=()=>db.query(options.transactional?'savepoint direct_admission_probe':'begin');
  const endProbe=async()=>{await db.query(options.transactional?'rollback to savepoint direct_admission_probe':'rollback');if(options.transactional)await db.query('release savepoint direct_admission_probe');};
  const rejects=async(action,pattern)=>{
@@ -22,8 +24,8 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
  const p=(await db.query('select to_jsonb(p) p from work_projects p where id=$1',[project])).rows[0].p;
  const objectiveHash=(await db.query("select encode(sha256(convert_to(objective||clarifications,'UTF8')),'hex') h from work_projects where id=$1",[project])).rows[0].h;
  const terms={objective:p.objective,clarifications:p.clarifications,repositoryId:p.repository_id,repository:p.repository_full_name,deadline:p.deadline,limits:{codingJobs:p.max_cycles,missions:p.max_missions,modelTokens:p.token_allowance}};
- await rejects(async()=>db.query('select project_org_authorize($1,$2,$3,2000000,500000,true,$4)',[randomUUID(),project,objectiveHash,terms]),/owner-approved/);
- await db.query('select project_org_authorize($1,$2,$3,2000000,500000,true,$4)',[owner,project,objectiveHash,terms]);
+ await rejects(async()=>db.query('select project_org_authorize($1,$2,$3,$5,$6,true,$4)',[randomUUID(),project,objectiveHash,terms,authorityCeiling,authorityPerCall]),/owner-approved/);
+ await db.query('select project_org_authorize($1,$2,$3,$5,$6,true,$4)',[owner,project,objectiveHash,terms,authorityCeiling,authorityPerCall]);
  const nodes=async()=> (await db.query('select * from project_organization_nodes where project_id=$1 order by depth,created_at,id',[project])).rows;
  const leaseProject=async()=>{
   const lease=randomUUID();await db.query('reset role');
@@ -160,7 +162,7 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
  const approval=(await db.query('select * from benchmark_native_spending_approvals where id=$1',[delegation.approval_id])).rows[0];
  assert.equal(approval.owner_id,owner);assert.equal(approval.task_id,job.id);assert.equal(approval.trial_id,null);
  assert.equal(delegation.node_id,coder.id);assert.equal(delegation.scope_hash,scope);
- assert.ok(delegation.limits.ceilingMicrousd<=2000000);assert.ok(delegation.limits.perCallMicrousd<=500000);
+ assert.ok(delegation.limits.ceilingMicrousd<=authorityCeiling);assert.ok(delegation.limits.perCallMicrousd<=authorityPerCall);
  assert.ok(Date.parse(approval.deadline)<=Date.parse(deadline));
  await rejects(async()=>db.query("update mission_assignments set instruction='Implement unrelated work' where id=$1",[job.id]),/SMART assignment is immutable/);
  await rejects(async()=>db.query('update mission_assignments set agent_id=$2 where id=$1',[job.id,reviewer.agent_id]),/commissioned package ownership|SMART assignment is immutable/);

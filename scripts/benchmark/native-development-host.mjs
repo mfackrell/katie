@@ -14,6 +14,7 @@ import {restoreNativeVisualEvidence,stageNativeVisualRecovery} from './native-vi
 import {createNativeWipCheckpointer} from './native-wip-checkpoint.mjs';
 import {sanitizeEvidence,worktreeEvidence,NATIVE_EXECUTION_EVIDENCE_VERSION} from './native-execution-evidence.mjs';
 import {NATIVE_ADMISSION_DIAGNOSTICS_VERSION} from './native-request-admission.mjs';
+import {nativeWorkerRequestView} from './native-worker-request.mjs';
 import {preflightNativeChild} from './native-child-preflight.mjs';
 import {openNativeProductionRuntime} from './native-runtime-capsule.mjs';
 // Trusted GitHub Actions host. Never run this file from the candidate worktree.
@@ -187,6 +188,9 @@ if(project.organization_version===1){
  for(const key of ['projectId','baseSha','baselineSha','allowedPaths','cumulativePaths','contractHash'])
   if(JSON.stringify(wipContext[key])!==JSON.stringify(run.binding?.[key]))denied('director package dispatch context mismatch');
 }
+// Decode transport and reference exact duplicates only for ordinary packages.
+// Every verifier and checkpoint continues to receive the original signed file.
+const workerRequestView=ordinary&&!task4a&&project.organization_version===1?nativeWorkerRequestView(requestBody,wipContext):null;
 const priorRefs=recoveryRefs(boundary.root,task.id);
 let recoveryPlan=null,priorCapacityObservations=[],priorRepairIterations=[],priorLifecycleEvidence=null,priorVisualRecovery=null;
 // Only this exact owner-confirmed, pre-provider native-gate failure can start
@@ -328,8 +332,11 @@ if(issueError||(providerExecution?grantResult!==true:typeof grantId!=='string'||
 forecastGrantId=grantId;
 const clientToken=randomBytes(32).toString('base64url');
 const root=mkdtempSync(join(tmpdir(),'katie-trusted-gateway-'));
+const workerRequestFile=workerRequestView?join(root,'worker-request.md'):requestFile;
+if(workerRequestView)writeFileSync(workerRequestFile,workerRequestView.text,{mode:0o400,flag:'wx'});
 const evidencePath=process.env.KATIE_NATIVE_EVIDENCE_FILE;
 const diagnostics={version:NATIVE_EXECUTION_EVIDENCE_VERSION,runId:process.env.GITHUB_RUN_ID,taskId:proof.taskId,phases:[],snapshots:[],scope:[],completed:false,lifecycleEvidence:priorLifecycleEvidence,repairIterations:priorRepairIterations,capacityForecasts:[latestCapacityForecast],capacityObservations};
+if(workerRequestView)diagnostics.workerRequest=workerRequestView.metrics;
 const diagnosticSecrets=[providerKey,serviceKey,signingKey,grantToken,clientToken,process.env.GH_TOKEN];
 const snapshot=label=>diagnostics.snapshots.push({label,...worktreeEvidence(boundary.root,diagnosticSecrets)});
 const saveDiagnostics=()=>{if(evidencePath&&evidencePath.startsWith(process.env.RUNNER_TEMP+'/'))writeFileSync(evidencePath+'.diagnostics.json',JSON.stringify(diagnostics)+'\n',{mode:0o600});};
@@ -466,7 +473,7 @@ try{
     '--ro-bind',join(process.env.RUNNER_TEMP,'native-host','shared-native-policy.mjs'),'/trusted/shared-native-policy.mjs',
     ...(findings?['--ro-bind',join(root,'review-findings.txt'),'/trusted/review-findings.txt']:[]),
     ...(visual?['--ro-bind',visual.directory,'/trusted/visual']:[]),
-    '--ro-bind',requestFile,'/trusted/AGENT_REQUEST.md'
+    '--ro-bind',workerRequestFile,'/trusted/AGENT_REQUEST.md'
    ],
    extraEnv:[
     '--setenv','KATIE_NATIVE_MODEL',providerExecution?PROVIDER_EXECUTION_MODEL:approval.model,
