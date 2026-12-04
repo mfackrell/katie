@@ -1,5 +1,5 @@
 'use client';
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useRef,useState,type ReactNode} from 'react';
 import {ownerSessionBearer} from '@/lib/tools/browser-owner-session';
 
 type Position={cumulativeTokens:number;developmentTokens:number;developmentCalls:number;completionCalls:number;completionTokens:number;assessmentTokens:number;assessmentCalls:number|null;expiresAt:number|null;ceilingMicrousd:string;accountEncumberedTokens?:number;developmentConsumedCalls?:number;developmentEncumberedTokens?:number;committedMicrousd?:string;outstandingMicrousd?:string;durationSeconds?:number|null};
@@ -11,8 +11,33 @@ const number=(v:number|null|undefined)=>v==null||!Number.isFinite(v)?'Unknown':v
 const date=(v:number|null)=>v==null?'At authenticated approval':new Date(v).toLocaleString();
 const statuses:Record<string,string>={pending:'Awaiting owner approval',approved:'Amendment authorized; continuation queued',rejected:'Owner rejected; saved work remains recoverable',expired:'Proposal expired; refresh to review current requirements',stale:'Proposal stale; task or accounting changed',resumed:'Same-task continuation resumed',continuation_failed:'Continuation needs engineering recovery; approved history and saved work retained',evidence_required:'More reliable evidence is required',admission_denied:'Existing admission controls deny continuation',not_required:'No additional resource authority required'};
 
-export function LifecycleOwnerApproval({chatId}:{chatId?:string}={}){
+// A native modal enters the browser top layer, independent of chat stacking/overflow.
+const modalCss=`
+.katie-lifecycle-dialog { box-sizing:border-box; position:fixed; inset:0; margin:auto; padding:0; width:min(46rem,calc(100% - 24px)); max-width:none; max-height:calc(100dvh - 24px); border:1px solid #71717a; border-radius:16px; background:#18181b; color:#fafafa; color-scheme:dark; overflow:hidden; box-shadow:0 24px 80px #0008; }
+.katie-lifecycle-dialog[open] { display:flex; flex-direction:column; }
+.katie-lifecycle-dialog::backdrop { background:rgba(0,0,0,.68); }
+.katie-lifecycle-dialog *, .katie-lifecycle-dialog *::before, .katie-lifecycle-dialog *::after { box-sizing:border-box; }
+.katie-lifecycle-header { flex:none; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 18px; border-bottom:1px solid #71717a; }
+.katie-lifecycle-header h3 { margin:0; font-size:1.125rem; font-weight:600; }
+.katie-lifecycle-body { flex:1 1 auto; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; padding:16px 18px; overflow-wrap:anywhere; }
+.katie-lifecycle-body table { width:100%; table-layout:fixed; font-size:.875rem; border-collapse:collapse; }
+.katie-lifecycle-body th,.katie-lifecycle-body td { padding:8px 6px; text-align:left; vertical-align:top; overflow-wrap:anywhere; }
+.katie-lifecycle-body pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:20rem; overflow:auto; }
+.katie-lifecycle-footer { flex:none; border-top:1px solid #71717a; padding:12px 18px max(12px,env(safe-area-inset-bottom)); }
+.katie-lifecycle-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:stretch; }
+.katie-lifecycle-dialog button { min-height:44px; padding:8px 12px; border:1px solid #71717a; border-radius:8px; font:inherit; color:inherit; background:transparent; cursor:pointer; }
+.katie-lifecycle-dialog button:disabled { opacity:.55; cursor:not-allowed; }
+.katie-lifecycle-dialog button:focus-visible { outline:2px solid #0ea5e9; outline-offset:2px; }
+.katie-lifecycle-dialog button[data-primary] { background:#fbbf24; color:#18181b; border-color:#fbbf24; font-weight:600; }
+.katie-lifecycle-error { color:#fecaca; font-size:.875rem; margin:0 0 8px; max-height:4.5rem; overflow:auto; overflow-wrap:anywhere; }
+@media (prefers-color-scheme: light) { .katie-lifecycle-dialog { background:#fff; color:#18181b; color-scheme:light; border-color:#a1a1aa; } .katie-lifecycle-error { color:#991b1b; } }
+@media (max-width:540px) { .katie-lifecycle-dialog { width:calc(100% - 16px); max-height:calc(100dvh - 16px); border-radius:12px; } .katie-lifecycle-header,.katie-lifecycle-body,.katie-lifecycle-footer { padding-left:12px; padding-right:12px; } .katie-lifecycle-actions { display:grid; grid-template-columns:1fr 1fr; } .katie-lifecycle-actions button[data-primary] { grid-column:1 / -1; } }
+`;
+
+export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCommitted?:()=>void}={}){
  const [result,setResult]=useState<Result|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const [submissionError,setSubmissionError]=useState(''),[dismissedKey,setDismissedKey]=useState('');
+ const dialog=useRef<HTMLDialogElement>(null);
  const epoch=useRef(0),submitting=useRef(false);
  const cancelPending=useCallback(()=>{epoch.current++},[]);
  const refresh=useCallback(async(explicit=false)=>{
@@ -23,23 +48,61 @@ export function LifecycleOwnerApproval({chatId}:{chatId?:string}={}){
   const data:Result=await response.json();
   if(version!==epoch.current||submitting.current)return;
   setResult(data);setError(response.ok?'':data.error??'Approval status unavailable');
+  if(explicit)setSubmissionError('');
  },[chatId]);
  useEffect(()=>{let active=true;const check=()=>{if(active&&!document.hidden&&!submitting.current)void refresh().catch(()=>{if(active)setError('Could not refresh approval status.')})};check();const timer=setInterval(check,15000);return()=>{active=false;cancelPending();clearInterval(timer)}},[refresh,cancelPending]);
  async function decide(decision:'approved'|'rejected'){
   const proposal=result?.proposal;if(!proposal||result?.state!=='pending'||submitting.current)return;
-  submitting.current=true;epoch.current++;setBusy(true);setError('');
+  submitting.current=true;epoch.current++;setBusy(true);setError('');setSubmissionError('');
   try{
    const token=await ownerSessionBearer();if(!token)throw Error('Sign in as the owner before deciding.');
    const response=await fetch('/api/projects/lifecycle-approval',{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({taskId:proposal.binding.taskId,proposalId:proposal.id,decision}),signal:AbortSignal.timeout(25000)});
    const data=await response.json();if(!response.ok)throw Error(data.error??'Decision not committed. Refresh before retrying.');
-   setResult({...result,state:data.state});submitting.current=false;await refresh();
-  }catch(e){setError(e instanceof Error?e.message:'Decision could not be confirmed. Refresh before retrying.');}
+   setResult({...result,state:data.state});submitting.current=false;
+   if(decision==='approved'&&data.state==='approved')setDismissedKey(proposal.id);
+   onCommitted?.();
+   // A failed status refresh must not undo a confirmed decision.
+   try{await refresh()}catch{setError('Decision recorded; project status could not be refreshed.')}
+  }catch(e){setSubmissionError(e instanceof Error?e.message:'Decision could not be confirmed. Refresh before retrying.');}
   finally{submitting.current=false;setBusy(false)}
  }
- if(!result||result.state==='none'||(!result.proposal&&!error))return null;
- const p=result.proposal;
- if(p?.version==='ordinary-native-authorization-v1')return <section aria-label="Development resource approval" className="my-4 max-h-[55dvh] overflow-y-auto rounded-xl border border-amber-400/60 bg-zinc-900 p-5 text-zinc-100">
-  <h3 className="text-lg font-semibold">Authorize the original Developer task</h3>
+ const p=result?.proposal;
+ const actionable=Boolean(result&&(p?['pending','expired','stale','evidence_required','admission_denied','continuation_failed'].includes(result.state):error));
+ const offerKey=p?.id??'approval-status';
+ const modalOpen=actionable&&dismissedKey!==offerKey;
+ useEffect(()=>{
+  const node=dialog.current;
+  if(modalOpen&&node&&!node.open)node.showModal();
+  return()=>{if(node?.open)node.close()};
+ },[modalOpen,offerKey]);
+ if(!result||result.state==='none'||(!p&&!error&&!submissionError))return null;
+ const initial=p?.version==='ordinary-native-authorization-v1';
+ const heading=initial?'Authorize the original Developer task':'Continue the original development task';
+ const refreshButton=<button type="button" disabled={busy} onClick={()=>void refresh(true).catch(()=>setError('Could not refresh approval status.'))}>Refresh proposal and status</button>;
+ if(!modalOpen)return <section aria-label="Development resource approval" className="shrink-0 px-3 py-2 text-sm">
+  <p role="status">{statuses[result.state]??result.state}</p>
+  {actionable&&<button type="button" className="min-h-11 underline" onClick={()=>setDismissedKey('')}>Review development approval</button>}
+  {error&&<p role="alert">{error}</p>}
+ </section>;
+ const actions=<>
+  {result.state==='pending'&&p&&<>
+   <button type="button" data-primary="" disabled={busy} onClick={()=>void decide('approved')}>{busy?'Recording decision…':initial?'Approve exactly this authority':'Approve exactly this amendment'}</button>
+   <button type="button" disabled={busy} onClick={()=>void decide('rejected')}>{initial?'Reject authority':'Reject amendment'}</button>
+  </>}
+  {refreshButton}
+ </>;
+ const modal=(content:ReactNode)=><section aria-label="Development resource approval" className="shrink-0">
+  <style>{modalCss}</style>
+  <dialog ref={dialog} className="katie-lifecycle-dialog" aria-label={heading} onCancel={event=>{event.preventDefault();if(!busy)setDismissedKey(offerKey)}}>
+   <header className="katie-lifecycle-header"><h3>{heading}</h3><button type="button" disabled={busy} onClick={()=>setDismissedKey(offerKey)} aria-label="Close approval">Close</button></header>
+   <div className="katie-lifecycle-body" tabIndex={0} aria-label="Approval terms">{content}</div>
+   <footer className="katie-lifecycle-footer">
+    {(submissionError||error)&&<p role="alert" className="katie-lifecycle-error">{submissionError||error}</p>}
+    <div className="katie-lifecycle-actions">{actions}</div>
+   </footer>
+  </dialog>
+ </section>;
+ if(p?.version==='ordinary-native-authorization-v1')return modal(<>
   <p role="status">{statuses[result.state]??result.state}</p>
   <p className="mt-2 break-all">Task: {p.binding.taskId}<br/>Project: {p.binding.projectId}<br/>Approved scope: {p.binding.scopeHash}</p>
   <p className="mt-2">At proposal creation, native spending authority is not yet established. Existing project tokens: {number(p.current.projectTokens)}; already encumbered: {number(p.current.projectEncumberedTokens)}. This proposal keeps the original scope and project token ceiling.</p>
@@ -50,9 +113,7 @@ export function LifecycleOwnerApproval({chatId}:{chatId?:string}={}){
   ].map(([label,value])=><tr key={label}><th className="py-2 pr-3 font-normal">{label}</th><td>{value}</td></tr>)}</tbody></table>
   <p className="mt-2">These are requested maximum limits, not estimated spending or guaranteed completion capacity. Expected incremental spending remains unknown. Protected resources cannot be used for ordinary repair. Proposal expires {date(p.expiresAt)}.</p>
   <details className="mt-3"><summary>Review exact authority and frozen scope</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(p,null,2)}</pre></details>
-  {result.state==='pending'&&<div className="mt-4 flex gap-3"><button disabled={busy} onClick={()=>void decide('approved')} className="rounded bg-amber-400 p-3 text-zinc-950">Approve exactly this authority</button><button disabled={busy} onClick={()=>void decide('rejected')} className="rounded border p-3">Reject authority</button></div>}
-  {error&&<p role="alert">{error}</p>}
- </section>;
+ </>);
  const rows=p?[
   ['Cumulative token ceiling',number(p.current.cumulativeTokens),number(p.proposed.cumulativeTokens)],
   ['Development token ceiling',number(p.current.developmentTokens),number(p.proposed.developmentTokens)],
@@ -62,8 +123,7 @@ export function LifecycleOwnerApproval({chatId}:{chatId?:string}={}){
   ['Cumulative dollar ceiling',dollars(p.current.ceilingMicrousd),dollars(p.proposed.ceilingMicrousd)],
   ['Execution expiration',date(p.current.expiresAt),p.proposed.durationSeconds?`${number(p.proposed.durationSeconds/3600)} hours from authenticated commit; exact expiration recorded at commit`:date(p.proposed.expiresAt)],
  ]:[];
- return <section aria-label="Development resource approval" className="my-4 max-h-[55dvh] shrink-0 overflow-y-auto rounded-xl border border-amber-400/60 bg-zinc-900 p-5 text-zinc-100">
-  <h3 className="text-lg font-semibold">Continue the original development task</h3>
+ return modal(<>
   <p role="status" className="mt-2">{statuses[result.state]??result.state}</p>
   {p&&<>
    <p className="mt-3 break-all text-sm">Task: {p.binding.taskId}<br/>Project: {p.binding.projectId}<br/>Phase: {p.currentPhase}<br/>Checkpoint: {p.checkpointSha}</p>
@@ -75,9 +135,6 @@ export function LifecycleOwnerApproval({chatId}:{chatId?:string}={}){
    <p className="mt-2 text-sm">Estimated incremental API spending: {dollars(p.estimatedIncrementalMicrousd)}; conservative estimate: {dollars(p.conservativeIncrementalMicrousd)}. Expected spending is separate from the replacement cumulative dollar ceiling above. Estimates do not guarantee completion. Protected reserves remain unavailable for ordinary repair.</p>
    <p className="mt-2 text-sm">Uncertainty: {p.uncertainties.join('; ')||'No additional uncertainty reported'}. Proposal expires: {date(p.expiresAt)}.</p>
    <details className="mt-3"><summary>Review frozen scope, acceptance and estimate evidence</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify({scope:p.scope,acceptance:p.acceptance,evidence:p.evidence,exactProposal:p},null,2)}</pre></details>
-   {result.state==='pending'&&<div className="mt-4 flex flex-wrap gap-3"><button type="button" disabled={busy} onClick={()=>void decide('approved')} className="min-h-11 rounded bg-amber-400 px-4 py-2 font-semibold text-zinc-950 disabled:opacity-50">{busy?'Recording decision…':'Approve exactly this amendment'}</button><button type="button" disabled={busy} onClick={()=>void decide('rejected')} className="min-h-11 rounded border px-4 py-2 disabled:opacity-50">Reject amendment</button></div>}
   </>}
-  {error&&<p role="alert" className="mt-3 text-amber-200">{error}</p>}
-  <button type="button" disabled={busy} className="mt-3 underline" onClick={()=>void refresh(true).catch(()=>setError('Could not refresh approval status.'))}>Refresh proposal and status</button>
- </section>;
+ </>);
 }

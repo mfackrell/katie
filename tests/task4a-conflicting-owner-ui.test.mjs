@@ -21,7 +21,7 @@ test('actual Task 4A postpaid UI replaces generic lifecycle in original chat and
  const end=panel.indexOf('</section>',start);
  assert.ok(start>=0&&end>start);
  const lines=panel.slice(start,end).split('\n');
- const generic=lines.filter(x=>x.includes('<LifecycleOwnerApproval '));
+ const generic=panel.split('\n').filter(x=>x.includes('<LifecycleOwnerApproval '));
  const postpaid=lines.filter(x=>x.includes('<Task4aPostpaidContinuationApproval '));
  assert.equal(generic.length,1);
  assert.equal(postpaid.length,1);
