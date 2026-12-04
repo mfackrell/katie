@@ -1,0 +1,169 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {modules} from './helpers/load-project-modules.mjs';
+import {encodeDeveloperHandoff} from '../scripts/benchmark/developer-dispatch-contract.mjs';
+const load=modules(),{digest}=load('@/lib/projects/contract');
+const {authenticateNativePackageCleanBaseline:authenticate,parseNativeCapacityDenial:parseDenial}=load('@/lib/agents/native-package-capacity-checkpoint');
+const clone=value=>JSON.parse(JSON.stringify(value));
+function archive(value){
+ const name=Buffer.from('native-metered-review.json.diagnostics.json'),body=Buffer.from(JSON.stringify(value));
+ const local=Buffer.alloc(30);local.writeUInt32LE(0x04034b50);local.writeUInt32LE(body.length,18);local.writeUInt32LE(body.length,22);local.writeUInt16LE(name.length,26);
+ const central=Buffer.alloc(46);central.writeUInt32LE(0x02014b50);central.writeUInt32LE(body.length,20);central.writeUInt32LE(body.length,24);central.writeUInt16LE(name.length,28);
+ const end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(1,8);end.writeUInt16LE(1,10);end.writeUInt32LE(central.length+name.length,12);end.writeUInt32LE(local.length+name.length+body.length,16);
+ return Buffer.concat([local,name,body,central,name,end]);
+}
+function fixture(){
+ const taskId=randomUUID(),projectId=randomUUID(),accountId=randomUUID(),approvalId=randomUUID(),grantId=randomUUID(),missionId=randomUUID(),ownerId=randomUUID(),actorId=randomUUID(),chatId=randomUUID();
+ const baselineSha='a'.repeat(40),releaseSha='b'.repeat(40),scopeHash='c'.repeat(64),runId='47229985534',jobId=144694212828;
+ const contract={path:'/approved',scenarios:[{name:'approved',steps:[{action:'expectVisible',selector:'#approved'}]}]},contractHash=digest(contract);
+ const binding={projectId,baseSha:baselineSha,baselineSha,allowedPaths:['app/approved/page.tsx'],cumulativePaths:['app/approved/'],scopeHash,contractHash,contract};
+ const context={...binding},receipt={repository:'mfackrell/katie',issue_number:1238,run_id:Number(runId),outcome:'BLOCKED',pr_url:null};
+ const task={id:taskId,kind:'development',status:'blocked',repository_full_name:'mfackrell/katie',external:{issueNumber:1238,receipt}};
+ const approval={id:approvalId,task_id:taskId,project_id:projectId,account_id:accountId,owner_id:ownerId,actor_id:actorId,chat_id:chatId,trial_id:null,continuation_id:null,repository:'mfackrell/katie',model:'gpt-5.3-codex',protocol_digest:'original-protocol',consumed_at:'2026-12-03T23:45:09Z',revoked_at:null,developer_authority:{version:'ordinary-developer-v1',binding}};
+ const grant={id:grantId,developer_approval_id:approvalId,mission_assignment_id:taskId,project_id:projectId,account_id:accountId,owner_actor_id:actorId,trial_id:null,repository:'mfackrell/katie',model:approval.model,protocol_digest:approval.protocol_digest,execution_epoch:1,created_at:'2026-12-03T23:45:09Z',stopped_at:null,revoked_at:null};
+ const callCounts=[{input:7399,reserved:12519},{input:11957,reserved:17077},{input:13396,reserved:18516},{input:16078,reserved:21198}];
+ const calls=callCounts.map((x,i)=>({id:randomUUID(),account_id:accountId,request_key:randomUUID(),model:approval.model,reserved_tokens:x.reserved,actual_tokens:x.input+837,state:'settled',provider_request_id:'resp-'+i,provider_usage:{input_tokens:x.input,output_tokens:837,total_tokens:x.input+837},created_at:`2026-12-03T23:45:${11+i*3}Z`}));
+ const missionCalls=calls.map(c=>({id:c.request_key,job_id:taskId,lease:grantId,reserved_tokens:c.reserved_tokens,actual_tokens:c.actual_tokens}));
+ calls.forEach((c,i)=>c.legacy_mission_call_id=missionCalls[i].id);const spent=calls.reduce((n,c)=>n+c.actual_tokens,0);
+ const project={id:projectId,actor_id:actorId,chat_id:chatId,phase:'development',status:'blocked',active_mission_id:missionId,approved_hash:scopeHash,approval_hash:scopeHash};
+ const snapshot={authorityKind:'ordinary-developer',ownerId,accountId,approvalId,binding:{taskId,projectId,scopeHash,baselineSha,contractHash},snapshot:{task:clone(task),approval,project,binding,assignment:{id:taskId,role:'development',mission_id:missionId},mission:{id:missionId,project_id:projectId,project_kind:'development',calls:4,routing_calls:0,actual_tokens:spent},account:{id:accountId,arm:'developer',trial_id:null,experiment_id:null,developer_task_id:taskId,developer_project_id:projectId,owner_actor_id:actorId,frozen_at:null,spent_tokens:spent},grants:[grant],calls}};
+ const diagnostics={runId,taskId,completed:false,phases:[{phase:'implementation'}],snapshots:[{label:'final',head:baselineSha,status:[]}],capacityObservations:[],lifecycleEvidence:null};
+ const run={id:Number(runId),run_attempt:1,status:'completed',conclusion:'failure',event:'issues',path:'.github/workflows/autonomous-development.yml',head_branch:'main',head_sha:releaseSha,repository:{full_name:'mfackrell/katie'},head_repository:{full_name:'mfackrell/katie'},created_at:'2026-12-03T23:43:51Z',updated_at:'2026-12-03T23:46:01Z'};
+ const build={id:jobId,name:'build',run_id:Number(runId),run_attempt:1,status:'completed',conclusion:'failure',started_at:run.created_at,completed_at:run.updated_at};
+ const artifact={id:12345,name:'native-execution-diagnostics',expired:false,size_in_bytes:5000,workflow_run:{id:Number(runId),head_sha:releaseSha}};
+ const logs=[...callCounts.map((x,i)=>`2026-12-03T23:45:${11+i*3}.000Z NATIVE_GATEWAY_INPUT_COUNT ${JSON.stringify({inputTokens:x.input,opaqueHeadroom:0,outputCap:4096,protocolHeadroom:1024,reservationTokens:x.reserved,requestHash:String(i+1).repeat(64)})}`),`2026-12-03T23:45:47.147Z NATIVE_GATEWAY_INPUT_COUNT ${JSON.stringify({inputTokens:19413,opaqueHeadroom:0,outputCap:4096,protocolHeadroom:1024,reservationTokens:24533,requestHash:'5'.repeat(64)})}`,'2026-12-03T23:45:47.187Z NATIVE_GATEWAY_DENIAL_CODE GATEWAY_ADMISSION_DENIED'].join('\n');
+ const handoffKey='fixture-only-key-'.repeat(4),issue={user:{login:'mfackrell'},body:`<!-- katie-managed-task:${taskId} -->\n\n`+encodeDeveloperHandoff({taskId,projectId,accountId,approvalId,authorityKind:'ordinary-developer',scopeHash,contractHash,baselineSha,releaseSha,expiresAt:Date.parse('2026-12-04T00:10:00Z')},handoffKey,Date.parse(run.created_at))};
+ const state={run,build,jobListing:{total_count:1,jobs:[build]},requests:[],artifact,diagnostics,issue,logs,refs:[],commit:{sha:baselineSha,tree:{sha:'d'.repeat(40)}}};
+ const input={intent:'ordinary-package-capacity-correction',task,context,snapshot,handoffKey,missionCalls,dispatchEvents:[{event:'developer_native_dispatch_claimed',project_id:projectId,data:{approvalId,taskId,releaseSha},created_at:'2026-12-03T23:43:30Z'}],listWipRefs:async()=>clone(state.refs),readIssue:async()=>state.issue,readCommit:async()=>state.commit,
+  github:async(path,binary)=>{state.requests.push(path);if(path===`/repos/mfackrell/katie/actions/runs/${runId}/jobs?filter=all&per_page=100`)return state.jobListing;if(path.endsWith('/jobs?per_page=100'))throw Object.assign(Error('Attempt jobs endpoint failed'),{status:502});if(path.endsWith('/logs'))return Buffer.from(state.logs);if(path.endsWith('/artifacts?per_page=100'))return {total_count:1,artifacts:[state.artifact]};if(binary)return archive(state.diagnostics);return state.run;}};
+ return {input,state,calls,grant,approval};
+}
+
+test('authenticated clean baseline binds real failed-run count, source grant and settled usage without inventing WIP',async()=>{
+ const f=fixture(),before=clone(f.input.snapshot),result=await authenticate(f.input),p=result.checkpoint;
+ assert.equal(result.kind,'authenticated-clean-baseline');assert.equal(result.record,null);assert.equal('checkpointSha' in p,false);assert.equal('ref' in p,false);
+ assert.equal(p.admission.reservationTokens,24533);assert.equal(p.admission.inputTokens,19413);assert.equal(p.admission.outputTokens,4096);assert.equal(p.admission.protocolTokens,1024);assert.equal(p.admission.opaqueTokens,0);
+ assert.equal(p.settledTokens,52178);assert.equal(p.settledCallIds.length,4);assert.equal(p.grantId,f.grant.id);assert.equal(p.receiptHash,digest(f.input.task.external.receipt));
+ assert.deepEqual(f.input.snapshot,before);
+});
+
+test('proof stays stable after legitimate same-account successor and old-grant stop',async()=>{
+ const f=fixture(),before=await authenticate(f.input);f.input.priorApproval=clone(f.approval);
+ const successor={...clone(f.approval),id:randomUUID(),previous_developer_approval_id:f.approval.id,consumed_at:null};
+ f.input.snapshot.snapshot.approval=successor;f.input.snapshot.approvalId=successor.id;f.grant.stopped_at='2026-12-03T23:47:00Z';
+ f.input.task.status='dispatching';f.input.snapshot.snapshot.project.status='running';
+ const after=await authenticate(f.input);assert.deepEqual(clone(after.checkpoint),clone(before.checkpoint));
+});
+
+test('authoritative responsible-manager snapshot preserves source proof and rejects unrelated active missions',async()=>{
+ const f=fixture(),before=await authenticate(f.input),saved=f.input.snapshot.snapshot;
+ saved.capacityManager={assignmentId:randomUUID(),missionId:randomUUID(),sourceMissionId:saved.mission.id,principalId:randomUUID()};saved.project.active_mission_id=saved.capacityManager.missionId;
+ const during=await authenticate(f.input);assert.deepEqual(clone(during.checkpoint),clone(before.checkpoint));
+ saved.capacityManager.sourceMissionId=randomUUID();await assert.rejects(authenticate(f.input),/binding differs/);
+});
+
+test('successor issue header needs its exact claim and unchanged authenticated predecessor proof',async()=>{
+ const f=fixture(),prior=await authenticate(f.input),source=clone(f.approval),nextId=randomUUID(),nextRelease='f'.repeat(40);
+ const capacitySourceStateHash='9'.repeat(64);
+ const current={...clone(source),id:nextId,previous_developer_approval_id:source.id,consumed_at:null,developer_authority:{...source.developer_authority,checkpoint:{...clone(prior.checkpoint),capacitySourceStateHash},packageResourceAmendment:{version:'ordinary-package-native-capacity-v1',capacitySourceStateHash}}};
+ f.input.priorApproval=source;f.input.snapshot.snapshot.approval=current;f.input.snapshot.approvalId=nextId;
+ const p=prior.checkpoint;f.input.task.external.developerReleaseSha=nextRelease;f.state.issue.body=`<!-- katie-managed-task:${p.taskId} -->\n\n`+encodeDeveloperHandoff({taskId:p.taskId,projectId:p.projectId,accountId:p.accountId,approvalId:nextId,authorityKind:'ordinary-developer',scopeHash:p.scopeHash,contractHash:p.contractHash,baselineSha:p.baselineSha,releaseSha:nextRelease,expiresAt:Date.parse('2026-12-04T00:20:00Z')},f.input.handoffKey,Date.parse('2026-12-03T23:48:00Z'));
+ await assert.rejects(authenticate(f.input),/current dispatch claim/);
+ f.input.dispatchEvents.push({event:'developer_native_dispatch_claimed',project_id:p.projectId,data:{approvalId:nextId,taskId:p.taskId,releaseSha:nextRelease},created_at:'2026-12-03T23:48:00Z'});
+ assert.deepEqual(clone((await authenticate(f.input)).checkpoint),clone(prior.checkpoint));
+ current.developer_authority.checkpoint.admission.reservationTokens--;await assert.rejects(authenticate(f.input),/successor source proof differs/);
+});
+
+test('existing WIP, changed baseline, later work and ambiguous/untrusted failed artifacts fail closed',async()=>{
+ for(const change of [
+  f=>{f.state.refs=[{ref:'refs/tags/katie-wip/existing'}];},
+  f=>{f.input.context.baseSha='e'.repeat(40);},
+  f=>{f.state.diagnostics.snapshots[0].status=[' M app/approved/page.tsx'];},
+  f=>{f.state.diagnostics.wipFailure='checkpoint failed';},
+  f=>{f.state.diagnostics.phases.push({phase:'review'});},
+  f=>{f.state.artifact.expired=true;},
+  f=>{f.state.run.head_repository.full_name='attacker/katie';},
+  f=>{f.state.commit.sha='e'.repeat(40);},
+ ]){const f=fixture();change(f);await assert.rejects(authenticate(f.input),/DENIED/);}
+ const f=fixture();let n=0;f.input.listWipRefs=async()=>++n===1?[]:[{ref:'new-wip'}];await assert.rejects(authenticate(f.input),/WIP appeared/);
+});
+
+test('wrong authority, lease, payment, issue signature and dispatch-run identity cannot produce proof',async()=>{
+ for(const change of [
+  f=>{f.approval.consumed_at=null;},f=>{f.approval.account_id=randomUUID();},f=>{f.grant.developer_approval_id=randomUUID();},
+  f=>{f.grant.execution_epoch=0;},f=>{f.input.missionCalls[0].lease=randomUUID();},f=>{f.calls[0].state='unresolved';},
+  f=>{f.calls[0].provider_usage.output_tokens++;},f=>{f.input.snapshot.snapshot.account.spent_tokens--;},
+  f=>{f.state.issue.user.login='attacker';},f=>{f.state.issue.body=f.state.issue.body.replace('katie-native-developer:','katie-native-benchmark:');},
+  f=>{f.state.issue.body=f.state.issue.body.replace('katie-managed-task:','untrusted-task:');},
+  f=>{f.input.dispatchEvents[0].data.releaseSha='e'.repeat(40);},f=>{f.grant.created_at='2026-12-03T23:42:00Z';},
+ ]){const f=fixture();change(f);await assert.rejects(authenticate(f.input));}
+});
+
+test('capacity diagnosis requires every actual count and one final authenticated admission denial',async()=>{
+ const f=fixture();assert.equal(parseDenial(f.state.logs,f.calls).reservationTokens,24533);
+ for(const log of [f.state.logs.replace('24533','24532'),f.state.logs.replace('GATEWAY_ADMISSION_DENIED','GATEWAY_REQUEST_DENIED'),f.state.logs.split('\n').slice(1).join('\n'),f.state.logs+'\n2026-12-03T23:45:48.000Z NATIVE_GATEWAY_DENIAL_CODE GATEWAY_ADMISSION_DENIED'])assert.throws(()=>parseDenial(log,f.calls),/DENIED/);
+ const changed=clone(f.calls);changed[0].reserved_tokens--;assert.throws(()=>parseDenial(f.state.logs,changed),/settled source calls/);
+ f.state.build.run_id++;await assert.rejects(authenticate(f.input),/failed-run job attempt/);
+});
+
+test('complete all-attempt inventory selects only the authenticated attempt without unstable attempt endpoints',async()=>{
+ for(const attempt of [1,2]){
+  const f=fixture();f.state.run.run_attempt=attempt;f.state.build.run_attempt=attempt;
+  f.state.jobListing.jobs.push({...f.state.build,id:f.state.build.id+1,name:'review',conclusion:'skipped'});f.state.jobListing.total_count=2;
+  const before=await authenticate(f.input);f.state.requests=[];
+  if(attempt===2){f.state.jobListing.jobs.unshift({...f.state.build,id:f.state.build.id+10,run_attempt:1});f.state.jobListing.total_count++;}
+  const result=await authenticate(f.input);
+  assert.equal(result.checkpoint.runAttempt,attempt);assert.equal(result.checkpoint.admission.jobId,f.state.build.id);
+  assert.deepEqual(clone(result.checkpoint),clone(before.checkpoint),'Older attempt evidence cannot change the authenticated checkpoint');
+  assert.deepEqual(f.state.requests.filter(path=>path.includes('/jobs?')),['/repos/mfackrell/katie/actions/runs/47229985534/jobs?filter=all&per_page=100']);
+  assert.deepEqual(f.state.requests.filter(path=>path.endsWith('/logs')),[`/repos/mfackrell/katie/actions/jobs/${f.state.build.id}/logs`]);
+ }
+});
+
+test('all-attempt inventory rejects future, missing, malformed, duplicate or incomplete jobs and propagates transport failure',async()=>{
+ for(const change of [
+  f=>{f.state.build.run_attempt=2;},f=>{delete f.state.build.run_attempt;},
+  f=>{f.state.build.run_attempt=0;},f=>{f.state.build.run_attempt=1.5;},f=>{f.state.build.run_attempt='1';},
+  f=>{f.state.run.run_attempt=2;},
+  f=>{f.state.jobListing.jobs=[];f.state.jobListing.total_count=0;},
+  f=>{f.state.jobListing.jobs.push({...f.state.build,id:f.state.build.id+1,name:'review',run_id:1});f.state.jobListing.total_count=2;},
+  f=>{f.state.jobListing.jobs.push({...f.state.build,id:f.state.build.id+1,name:'review',run_attempt:2});f.state.jobListing.total_count=2;},
+  f=>{f.state.jobListing.jobs.push({...f.state.build,name:'review'});f.state.jobListing.total_count=2;},
+  f=>{f.state.run.run_attempt=2;f.state.build.run_attempt=2;f.state.jobListing.jobs.push({...f.state.build,run_attempt:1});f.state.jobListing.total_count=2;},
+  f=>{f.state.build.id=0;},
+  f=>{f.state.jobListing.total_count=2;},
+  f=>{f.state.jobListing.jobs=Array.from({length:101},(_,i)=>({...f.state.build,id:f.state.build.id+i,name:i?'review':'build'}));f.state.jobListing.total_count=101;},
+ ]){const f=fixture();change(f);await assert.rejects(authenticate(f.input),/failed-run job attempt|complete failed-run jobs|authenticated failed-run attempt missing/);}
+ const f=fixture(),read=f.input.github,unavailable=Object.assign(Error('All-attempt jobs unavailable'),{status:502}),requests=[];
+ f.input.github=async(path,binary)=>{requests.push(path);if(path.endsWith('/jobs?filter=all&per_page=100'))throw unavailable;return read(path,binary);};
+ await assert.rejects(authenticate(f.input),error=>error===unavailable);
+ assert.deepEqual(requests.filter(path=>path.includes('/jobs?')),['/repos/mfackrell/katie/actions/runs/47229985534/jobs?filter=all&per_page=100'],'Transport errors cannot trigger endpoint fallback or another attempt');
+});
+
+test('initial eligibility inspection preserves authenticated WIP and complete noncapacity failure handling',async()=>{
+ const wip=fixture(),taskId=wip.input.task.id;
+ wip.state.refs=[{ref:`refs/tags/katie-wip/${taskId}/47229985534-1/1`,object:{sha:'e'.repeat(40)}}];
+ wip.state.diagnostics.wipCheckpoint={version:2,kind:'native-unverified-wip',verification:'unverified',phase:'implementation',taskId,projectId:wip.input.context.projectId,authorityKind:'ordinary-developer',trialId:null,runId:'47229985534',runAttempt:'1',checkpointSha:'e'.repeat(40),completedCheckpointSha:wip.input.context.baselineSha,sourceTreeSha:'d'.repeat(40)};
+ assert.equal(await authenticate(wip.input,true),null);
+ await assert.rejects(authenticate(wip.input),/existing WIP/,'Strict continuation does not inherit eligibility fallback');
+ for(const change of [
+  f=>{f.state.logs=f.state.logs.split('\n').slice(0,4).join('\n');},
+  f=>{f.state.logs=f.state.logs.replace('GATEWAY_ADMISSION_DENIED','GATEWAY_PROVIDER_CONTEXT_DENIED');},
+ ]){const f=fixture();change(f);assert.equal(await authenticate(f.input,true),null);await assert.rejects(authenticate(f.input),/terminal native capacity denial/);}
+});
+
+test('eligibility inspection still propagates authentication, unknown, malformed and transport failures',async()=>{
+ for(const change of [
+  f=>{f.state.artifact.expired=true;},f=>{f.state.run.head_repository.full_name='attacker/katie';},
+  f=>{f.state.issue.user.login='attacker';},f=>{f.state.logs=f.state.logs.replace('GATEWAY_ADMISSION_DENIED','GATEWAY_NEW_UNKNOWN_ERROR');},
+  f=>{f.state.logs=f.state.logs.replace('24533','24532');},f=>{f.state.logs=f.state.logs.split('\n').slice(1,4).join('\n');},
+  f=>{f.state.logs=f.state.logs.split('\n').slice(0,4).join('\n')+'\n2026-12-03T23:45:47.187Z NATIVE_GATEWAY_DENIAL_CODE ';},
+  f=>{f.state.logs=f.state.logs.replace('2026-12-03T23:45:47.187Z','invalid-timestamp');},
+  f=>{f.input.github=async()=>{throw Error('transport unavailable');};},
+ ]){const f=fixture();change(f);await assert.rejects(authenticate(f.input,true));}
+ const wip=fixture();wip.state.diagnostics.wipCheckpoint={runId:'wrong',runAttempt:'1'};
+ await assert.rejects(authenticate(wip.input,true),/checkpoint run attempt mismatch/);
+ const malformed=fixture();malformed.state.diagnostics.wipCheckpoint={runId:'47229985534',runAttempt:'1',completedCheckpointSha:malformed.input.context.baselineSha};
+ await assert.rejects(authenticate(malformed.input,true),/WIP diagnostic identity differs/);
+});

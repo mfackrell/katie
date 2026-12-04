@@ -21,6 +21,7 @@ import { getSupabaseAdminClient } from "@/lib/data/supabase/admin";
 import { agentRpc, readTask } from "./store";
 import type { AgentTask } from "./policy";
 import {loadRetainedReviewSettlement,retainedReviewSource} from './retained-review';
+import {authenticateNativePackageCleanBaseline} from './native-package-capacity-checkpoint';
 export {loadRetainedReviewSettlement} from './retained-review';
 
 export const projectAcceptanceSchema = z.object({
@@ -148,6 +149,47 @@ export async function authenticatedLifecycleCheckpoint(taskId:string,approvedCon
  if(commit.data.tree.sha!==record.sourceTreeSha||commit.data.parents[0]?.sha!==record.completedCheckpointSha||
   digest(JSON.parse(commit.data.message))!==digest(metadata))throw Error('Checkpoint metadata differs');
  return {task,context,snapshot:snap.data,record,diagnostics,checkpoint:{...record,scopeHash:record.approvedScopeHash,runId:String(record.runId),releaseSha}};
+}
+
+// A capacity-denied package can have paid, settled work but no changed source.
+// Authenticate that distinct state through the existing trusted diagnostics
+// loader; it must never be represented as a fabricated WIP commit.
+export async function authenticatedNativePackageCapacityCheckpoint(taskId:string,approvedContinuation?:string,inspectEligibility=false){
+ if(inspectEligibility&&approvedContinuation)throw Error('Selected native package continuation requires strict authentication');
+ const task=await readTask(taskId),context=await getDevelopmentProjectContext(taskId);
+ if(!context||!task.repository_full_name)throw Error('Original native package context unavailable');
+ const db=getSupabaseAdminClient(),client=github(),key=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;
+ if(!key||key.length<32)throw Error('Native package handoff authentication unavailable');
+ const snap=await db.rpc<LifecycleSnapshot>('benchmark_lifecycle_snapshot',{p_task:taskId});
+ if(snap.error||!snap.data||snap.data.authorityKind!=='ordinary-developer')throw Error('Authoritative native package snapshot unavailable');
+ const latest=snap.data.snapshot.approval as Record<string,unknown>;
+ let priorApproval:Record<string,unknown>|undefined;
+ if(approvedContinuation){
+  const authority=latest.developer_authority as {packageResourceAmendment?:{version?:unknown};checkpoint?:{kind?:unknown}}|undefined;
+  if(latest.id!==approvedContinuation||snap.data.approvalId!==approvedContinuation||typeof latest.previous_developer_approval_id!=='string'
+   ||authority?.packageResourceAmendment?.version!=='ordinary-package-native-capacity-v1'||authority.checkpoint?.kind!=='authenticated-clean-baseline')
+   throw Error('Exact package capacity successor required');
+  const previous=await db.from('benchmark_native_spending_approvals').select('*').eq('id',latest.previous_developer_approval_id).maybeSingle<Record<string,unknown>>();
+  if(previous.error||!previous.data)throw Error('Original native package approval unavailable');priorApproval=previous.data;
+ }
+ const [calls,events]=await Promise.all([
+  db.from('mission_calls').select('*').eq('job_id',taskId).order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
+  db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',context.projectId).eq('event','developer_native_dispatch_claimed').order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>()
+ ]);
+ if(calls.error||events.error||!calls.data||!events.data||calls.data.length>=2000||events.data.length>=2000)throw Error('Complete native package source receipts unavailable');
+ const [owner,repo]=task.repository_full_name.split('/'),repository=task.repository_full_name;
+ const evidence=await authenticateNativePackageCleanBaseline({intent:'ordinary-package-capacity-correction',task,context,
+  snapshot:snap.data,priorApproval,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,
+  github:async(path,binary=false)=>{
+   if(!path.startsWith('/repos/'+repository+'/actions/'))throw Error('Native package recovery endpoint rejected');
+   const result=await client.request('GET '+path);
+   return binary?(typeof result.data==='string'?Buffer.from(result.data):Buffer.from(result.data as ArrayBuffer)):result.data;
+  },
+  listWipRefs:async()=>(await client.git.listMatchingRefs({owner,repo,ref:'tags/katie-wip/'+taskId+'/'})).data,
+  readCommit:async sha=>(await client.git.getCommit({owner,repo,commit_sha:sha})).data,
+  readIssue:async issue=>(await client.issues.get({owner,repo,issue_number:issue})).data,
+ },inspectEligibility);
+ return evidence?{...evidence,snapshot:snap.data}:null;
 }
 
 // Read-only dual-run proof. Never rewrites the authoritative latest receipt.
@@ -835,7 +877,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
  const now=new Date().toISOString();
  // Traverse read-only pages so stale approvals cannot hide another task's authority.
  for(let offset=0;;offset+=8){
- const rows=await db.from('benchmark_native_spending_approvals').select('*').is('trial_id',null).is('consumed_at',null).is('revoked_at',null).or('deadline.gt.'+now).order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+7).returns<{id:string;task_id:string;project_id:string;account_id:string;model:string;deadline:string;previous_developer_approval_id:string|null;developer_authority:{checkpoint?:unknown;binding:unknown;task4aContinuationId?:string;task4aRecovery?:{version?:string};task4aOwnerRenewal?:{version?:string;previousApprovalId?:string;previousContinuationId?:string;originalClaimId?:string;consentDigest?:string;productionReleaseSha?:string};task4aPostpaid?:{version?:string;ownerDigest?:string;priorApprovalId?:string;priorGrantId?:string;genericConflictApprovalId?:string}}}>();
+ const rows=await db.from('benchmark_native_spending_approvals').select('*').is('trial_id',null).is('consumed_at',null).is('revoked_at',null).or('deadline.gt.'+now).order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+7).returns<{id:string;task_id:string;project_id:string;account_id:string;model:string;deadline:string;previous_developer_approval_id:string|null;developer_authority:{checkpoint?:unknown;binding:unknown;packageResourceAmendment?:{version?:string;capacitySourceStateHash?:string};task4aContinuationId?:string;task4aRecovery?:{version?:string};task4aOwnerRenewal?:{version?:string;previousApprovalId?:string;previousContinuationId?:string;originalClaimId?:string;consentDigest?:string;productionReleaseSha?:string};task4aPostpaid?:{version?:string;ownerDigest?:string;priorApprovalId?:string;priorGrantId?:string;genericConflictApprovalId?:string}}}>();
  if(rows.error)throw Error('Ordinary authority inspection unavailable');
  if(!rows.data?.length)return false;
  release??=await qualifiedOrdinaryDevelopmentRelease();if(!release)return false;
@@ -886,7 +928,8 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
    if(a.previous_developer_approval_id){
     // One pre-provider Task 4A gate failure has no WIP checkpoint to recover.
     // Only the separately owner-consented, immutable replacement approval
-    // may use the original issue; ordinary successors retain the WIP gate.
+    // may use the original issue. A proved package capacity correction has its
+    // separate clean-baseline evidence; other ordinary successors retain WIP.
     const pregrant=c.projectId==='6d1c29f1-b31e-47a5-aabb-cbcf1326f388'&&
       a.developer_authority?.task4aRecovery?.version==='preinference-invalid-handoff-v1'&&
       a.developer_authority?.task4aPostpaid?.version!=='postpaid-same-task-v1';
@@ -895,6 +938,12 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
         p_task:task.id,p_approval:a.id
       });
       if(error||ready!==true)continue;
+    }else if(a.developer_authority.packageResourceAmendment?.version==='ordinary-package-native-capacity-v1'){
+      const evidence=await authenticatedNativePackageCapacityCheckpoint(task.id,a.id);
+      if(!evidence)throw Error('Selected native package continuation became ineligible');
+      const checkpoint=a.developer_authority.checkpoint as Record<string,unknown>|undefined;
+      const {capacitySourceStateHash,...source}=checkpoint??{};
+      if(typeof capacitySourceStateHash!=='string'||!/^[a-f0-9]{64}$/.test(capacitySourceStateHash)||a.developer_authority.packageResourceAmendment.capacitySourceStateHash!==capacitySourceStateHash||digest(evidence.checkpoint)!==digest(source))continue;
     }else{
       const evidence=verifierRecovery?await authenticatedTask4aVerifierCheckpoint(a.id):finalSuccessor?await authenticatedTask4aFinalCheckpoint(a.id):capacityRenewal?await authenticatedTask4aCapacityCheckpoint(a.id):replacement?await authenticatedTask4aReplacementCheckpoint():await authenticatedLifecycleCheckpoint(task.id,a.id);
       if(capacityRenewal){

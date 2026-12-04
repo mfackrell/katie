@@ -316,6 +316,44 @@ test('failed Responses retain provider errors and transient codes retry once wit
  }
  }finally{if(prior===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=prior;}
 });
+test('HTTP status retries retained management transport once without interpreting denial text as authority',async()=>{
+ const cases=[
+  ...[502,429,500,503,504].map(status=>({error:{name:'HttpError',status,message:'Server Error'},retry:true})),
+  {error:{name:'HttpError',response:{status:502},message:'Server Error'},retry:true},
+  ...[400,401,402,403,404,422,501].map(status=>({error:{name:'HttpError',status,message:'502 rate limit'},retry:false})),
+  {error:{name:'HttpError',status:'502',message:'Server Error'},retry:false},
+  {error:Error('fetch failed'),retry:true},
+  {error:{name:'HttpError',status:502,message:'Server Error'},attempts:2,retry:false},
+ ];
+ for(const item of cases){
+  const m=mission();m.project_kind='management';const j=job(m);j.attempts=item.attempts??1;
+  j.payload={deterministicPackageCommissioning:{receiptId:randomUUID(),sourceAssignmentId:randomUUID()}};
+  let claim={mission:m,job:j},committed;const original=JSON.stringify(claim);
+  const load=modules({'@/lib/projects/organization':{executeManagementClaim:async()=>{throw item.error;},ManagementCommandRejection:class extends Error{},directorRecoveryRelease:()=>undefined},
+   '@/lib/missions/store':{rpc:async(name,args)=>{if(name==='claim_mission_work'){const next=claim;claim=null;return next;}if(name==='commit_mission_work')committed=args;return true;}}},{Error});
+  const result=await load('@/lib/missions/worker').runMissionBatch(()=>assert.fail('Infrastructure retry must not call a model'));
+  assert.equal(committed.p_status,item.retry?'queued':'failed',JSON.stringify(item));assert.equal(committed.p_mission_status,item.retry?null:'blocked');
+  assert.equal(committed.p_id,j.id);assert.equal(committed.p_lease,j.lease);assert.equal(committed.p_final,null);
+  assert.equal(committed.p_result.diagnostic.httpStatus,typeof item.error.status==='number'?item.error.status:item.error.response?.status);
+  assert.equal(result.outcomes[0].status,item.retry?'retrying':'blocked');assert.equal(JSON.stringify({mission:m,job:j}),original,'Requeue must not reset consumed attempts or replace retained authority');
+ }
+});
+test('HTTP transport retries preserve signed, checkpoint and unresolved-provider exclusions',async()=>{
+ for(const kind of ['package-signed','director-signed','one-shot','checkpoint','unresolved','authority-rejection']){
+  const m=mission();m.project_kind='management';if(kind==='package-signed')m.project_evidence={packageExecutionAuthorizationId:randomUUID()};
+  if(kind==='one-shot')m.id='b7c2e557-83e1-41cb-b174-bdb0d77d12e5';const j=job(m);let claim={mission:m,job:j},committed,error;
+  class ManagementCommandRejection extends Error{evidence={code:'invalid_authority'};}
+  const load=modules({'@/lib/projects/organization':{executeManagementClaim:async()=>{throw error;},ManagementCommandRejection,directorRecoveryRelease:()=>kind==='director-signed'?'signed-release':undefined},
+   '@/lib/missions/store':{rpc:async(name,args)=>{if(name==='claim_mission_work'){const next=claim;claim=null;return next;}if(name==='commit_mission_work')committed=args;return true;}}},{Error});
+  const {MissionModelFailure}=load('@/lib/missions/model');
+  error=kind==='checkpoint'||kind==='unresolved'?Object.assign(new MissionModelFailure('Server Error',{[kind==='checkpoint'?'checkpointFailed':'providerOutcomeUnresolved']:true}),{status:502}):kind==='authority-rejection'?new ManagementCommandRejection('Invalid authority despite upstream 502'):{status:502,message:'Server Error'};
+  await load('@/lib/missions/worker').runMissionBatch(()=>assert.fail('No provider call'));
+  assert.equal(committed.p_status,'failed',kind);assert.equal(committed.p_mission_status,'blocked',kind);assert.equal(j.attempts,1);
+  if(kind==='authority-rejection')assert.deepEqual(committed.p_result.managementCommandRejection,error.evidence);
+  if(kind==='checkpoint')assert.equal(committed.p_result.checkpointFailed,true);
+  if(kind==='unresolved')assert.equal(committed.p_result.providerOutcomeUnresolved,true);
+ }
+});
 test('uncertain trial provider outcome never enters the transient retry path',async()=>{
  const m=mission(),j=job(m);
  j.attempts=1;

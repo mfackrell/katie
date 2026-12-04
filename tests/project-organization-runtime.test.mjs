@@ -80,7 +80,7 @@ test('coding packages require immediate management authority at dispatch',()=>{
 
 test('native host authenticates package paths and predecessor before granting execution',async()=>{
  const host=readFileSync('scripts/benchmark/native-development-host.mjs','utf8');
- const start=host.indexOf('if(project.organization_version===1){'),end=host.indexOf('const priorRefs=',start);
+ const start=host.indexOf('if(project.organization_version===1){'),end=host.indexOf('// Decode transport and reference exact duplicates',start);
  assert.ok(start>0&&end>start);
  const run=new (Object.getPrototypeOf(async function(){}).constructor)('project','task','readOne','wipContext','denied',host.slice(start,end));
  const binding={projectId:'project',baseSha:'accepted-predecessor',baselineSha:'original',allowedPaths:['app/pilot/view/'],cumulativePaths:['app/pilot/'],contractHash:'original-contract'};
