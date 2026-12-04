@@ -30,13 +30,13 @@ function fixture(){
  const snapshot={authorityKind:'ordinary-developer',ownerId,accountId,approvalId,binding:{taskId,projectId,scopeHash,baselineSha,contractHash},snapshot:{task:clone(task),approval,project,binding,assignment:{id:taskId,role:'development',mission_id:missionId},mission:{id:missionId,project_id:projectId,project_kind:'development',calls:4,routing_calls:0,actual_tokens:spent},account:{id:accountId,arm:'developer',trial_id:null,experiment_id:null,developer_task_id:taskId,developer_project_id:projectId,owner_actor_id:actorId,frozen_at:null,spent_tokens:spent},grants:[grant],calls}};
  const diagnostics={runId,taskId,completed:false,phases:[{phase:'implementation'}],snapshots:[{label:'final',head:baselineSha,status:[]}],capacityObservations:[],lifecycleEvidence:null};
  const run={id:Number(runId),run_attempt:1,status:'completed',conclusion:'failure',event:'issues',path:'.github/workflows/autonomous-development.yml',head_branch:'main',head_sha:releaseSha,repository:{full_name:'mfackrell/katie'},head_repository:{full_name:'mfackrell/katie'},created_at:'2026-12-03T23:43:51Z',updated_at:'2026-12-03T23:46:01Z'};
- const build={id:jobId,name:'build',run_id:Number(runId),status:'completed',conclusion:'failure',started_at:run.created_at,completed_at:run.updated_at};
+ const build={id:jobId,name:'build',run_id:Number(runId),run_attempt:1,status:'completed',conclusion:'failure',started_at:run.created_at,completed_at:run.updated_at};
  const artifact={id:12345,name:'native-execution-diagnostics',expired:false,size_in_bytes:5000,workflow_run:{id:Number(runId),head_sha:releaseSha}};
  const logs=[...callCounts.map((x,i)=>`2026-12-03T23:45:${11+i*3}.000Z NATIVE_GATEWAY_INPUT_COUNT ${JSON.stringify({inputTokens:x.input,opaqueHeadroom:0,outputCap:4096,protocolHeadroom:1024,reservationTokens:x.reserved,requestHash:String(i+1).repeat(64)})}`),`2026-12-03T23:45:47.147Z NATIVE_GATEWAY_INPUT_COUNT ${JSON.stringify({inputTokens:19413,opaqueHeadroom:0,outputCap:4096,protocolHeadroom:1024,reservationTokens:24533,requestHash:'5'.repeat(64)})}`,'2026-12-03T23:45:47.187Z NATIVE_GATEWAY_DENIAL_CODE GATEWAY_ADMISSION_DENIED'].join('\n');
  const handoffKey='fixture-only-key-'.repeat(4),issue={user:{login:'mfackrell'},body:`<!-- katie-managed-task:${taskId} -->\n\n`+encodeDeveloperHandoff({taskId,projectId,accountId,approvalId,authorityKind:'ordinary-developer',scopeHash,contractHash,baselineSha,releaseSha,expiresAt:Date.parse('2026-12-04T00:10:00Z')},handoffKey,Date.parse(run.created_at))};
- const state={run,build,artifact,diagnostics,issue,logs,refs:[],commit:{sha:baselineSha,tree:{sha:'d'.repeat(40)}}};
+ const state={run,build,jobListing:{total_count:1,jobs:[build]},requests:[],artifact,diagnostics,issue,logs,refs:[],commit:{sha:baselineSha,tree:{sha:'d'.repeat(40)}}};
  const input={intent:'ordinary-package-capacity-correction',task,context,snapshot,handoffKey,missionCalls,dispatchEvents:[{event:'developer_native_dispatch_claimed',project_id:projectId,data:{approvalId,taskId,releaseSha},created_at:'2026-12-03T23:43:30Z'}],listWipRefs:async()=>clone(state.refs),readIssue:async()=>state.issue,readCommit:async()=>state.commit,
-  github:async(path,binary)=>{if(path.endsWith('/jobs?per_page=100'))return {total_count:1,jobs:[state.build]};if(path.endsWith('/logs'))return Buffer.from(state.logs);if(path.endsWith('/artifacts?per_page=100'))return {total_count:1,artifacts:[state.artifact]};if(binary)return archive(state.diagnostics);return state.run;}};
+  github:async(path,binary)=>{state.requests.push(path);if(path===`/repos/mfackrell/katie/actions/runs/${runId}/attempts/${state.run.run_attempt}/jobs?per_page=100`)return state.jobListing;if(path.endsWith('/jobs?per_page=100'))throw Object.assign(Error('Implicit latest jobs endpoint failed'),{status:502});if(path.endsWith('/logs'))return Buffer.from(state.logs);if(path.endsWith('/artifacts?per_page=100'))return {total_count:1,artifacts:[state.artifact]};if(binary)return archive(state.diagnostics);return state.run;}};
  return {input,state,calls,grant,approval};
 }
 
@@ -104,7 +104,31 @@ test('capacity diagnosis requires every actual count and one final authenticated
  const f=fixture();assert.equal(parseDenial(f.state.logs,f.calls).reservationTokens,24533);
  for(const log of [f.state.logs.replace('24533','24532'),f.state.logs.replace('GATEWAY_ADMISSION_DENIED','GATEWAY_REQUEST_DENIED'),f.state.logs.split('\n').slice(1).join('\n'),f.state.logs+'\n2026-12-03T23:45:48.000Z NATIVE_GATEWAY_DENIAL_CODE GATEWAY_ADMISSION_DENIED'])assert.throws(()=>parseDenial(log,f.calls),/DENIED/);
  const changed=clone(f.calls);changed[0].reserved_tokens--;assert.throws(()=>parseDenial(f.state.logs,changed),/settled source calls/);
- f.state.build.run_id++;await assert.rejects(authenticate(f.input),/unique failed native build/);
+ f.state.build.run_id++;await assert.rejects(authenticate(f.input),/failed-run job attempt/);
+});
+
+test('authenticated failed-run attempt selects its complete jobs without the failing implicit latest endpoint',async()=>{
+ for(const attempt of [1,2]){
+  const f=fixture();f.state.run.run_attempt=attempt;f.state.build.run_attempt=attempt;
+  f.state.jobListing.jobs.push({...f.state.build,id:f.state.build.id+1,name:'review',conclusion:'skipped'});f.state.jobListing.total_count=2;
+  const result=await authenticate(f.input);
+  assert.equal(result.checkpoint.runAttempt,attempt);assert.equal(result.checkpoint.admission.jobId,f.state.build.id);
+  assert.deepEqual(f.state.requests.filter(path=>path.endsWith('/jobs?per_page=100')),[`/repos/mfackrell/katie/actions/runs/47229985534/attempts/${attempt}/jobs?per_page=100`]);
+ }
+});
+
+test('failed-run attempt rejects mixed, missing, duplicate or incomplete jobs and propagates transport failure',async()=>{
+ for(const change of [
+  f=>{f.state.build.run_attempt=2;},f=>{delete f.state.build.run_attempt;},
+  f=>{f.state.jobListing.jobs.push({...f.state.build,id:f.state.build.id+1,name:'review',run_id:1});f.state.jobListing.total_count=2;},
+  f=>{f.state.jobListing.jobs.push({...f.state.build,id:f.state.build.id+1,name:'review',run_attempt:2});f.state.jobListing.total_count=2;},
+  f=>{f.state.jobListing.jobs.push({...f.state.build,name:'review'});f.state.jobListing.total_count=2;},
+  f=>{f.state.jobListing.total_count=2;},
+ ]){const f=fixture();change(f);await assert.rejects(authenticate(f.input),/failed-run job attempt|complete failed-run jobs/);}
+ const f=fixture(),read=f.input.github,unavailable=Object.assign(Error('Attempt jobs unavailable'),{status:502});
+ f.input.github=async(path,binary)=>{if(path.includes('/attempts/'))throw unavailable;return read(path,binary);};
+ await assert.rejects(authenticate(f.input),error=>error===unavailable);
+ assert.equal(f.state.requests.some(path=>path.endsWith('/jobs?per_page=100')),false,'Transport errors cannot fall back to an implicit or different attempt');
 });
 
 test('initial eligibility inspection preserves authenticated WIP and complete noncapacity failure handling',async()=>{

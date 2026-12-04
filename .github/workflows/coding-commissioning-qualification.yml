@@ -22,6 +22,7 @@ on:
       - 'supabase/migrations/20261204003000_package_native_resource_amendment.sql'
       - 'supabase/migrations/20261204010000_ordinary_management_response_checkpoint.sql'
       - 'supabase/migrations/20261204013500_retained_native_resource_floor.sql'
+      - 'supabase/migrations/20261204020000_retained_package_transport_retry.sql'
       - 'tests/helpers/assert-retained-native-resource-floor.mjs'
       - 'tests/fixtures/native-package-resources-before-call-floor.ts'
       - 'tests/helpers/assert-package-native-resources.mjs'
