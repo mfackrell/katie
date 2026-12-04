@@ -3450,6 +3450,8 @@ export function ChatPanel({
 
       {attachmentSaveError&&<p role="alert" className="px-5 text-xs text-amber-200">Attachments are retained for this session; browser storage could not save them for refresh.</p>}
 
+{chatId && chatId!=='e53defeb-16eb-457e-aa07-435141165ee8' && !managedAgentId ? <LifecycleOwnerApproval key={chatId} chatId={chatId} onCommitted={()=>setGameTrialRefresh(value=>value+1)} /> : null}
+
       <details name={`conversation-context-${chatId}`} className="conversation-approval-tray min-h-0 max-h-[28%] shrink-0 overflow-y-auto overscroll-contain border-b border-amber-400/20">
         <summary className="sticky top-0 z-10 flex min-h-11 cursor-pointer list-none items-center gap-2 bg-zinc-950 px-4 text-xs text-amber-100 sm:px-6 [&::-webkit-details-marker]:hidden">
           <span className="rounded-full bg-amber-400/15 px-2 py-1 font-medium text-amber-200">Needs you</span>
@@ -3465,7 +3467,6 @@ export function ChatPanel({
         <div id="katie-mission-approvals" />
       {spendingApprovalEnabled && !managedAgentId && <div id="katie-inline-spending-approval" className="shrink-0" />}
       {spendingApprovalEnabled && !managedAgentId && !spendingApprovalHostedExternally && <StandaloneUsage inlinePendingOnly actorId={actorId} chatId={chatId} />}
-        {chatId && chatId!=='e53defeb-16eb-457e-aa07-435141165ee8' && !managedAgentId ? <LifecycleOwnerApproval key={chatId} chatId={chatId} /> : null}
         {chatId && !managedAgentId ? <Task4aContinuationOwnerApproval key={'task4a:'+chatId} chatId={chatId} /> : null}
         {chatId && !managedAgentId ? <Task4aSavedSpecificationRecovery key={'task4a-spec:'+chatId} chatId={chatId} /> : null}
         {chatId && !managedAgentId ? <Task4aSuccessorOwnerApproval key={'task4a-successor:'+chatId} chatId={chatId} /> : null}
