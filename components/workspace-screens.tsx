@@ -227,7 +227,7 @@ export function HomeScreen() {
           retry={work.refresh}
           checked={work.checked}
         />
-        <LifecycleOwnerApproval />
+        <LifecycleOwnerApproval onCommitted={()=>{void work.refresh()}} />
         <BenchmarkOwnerApproval />
         <PendingMissionApprovals />
         {work.loading ? (
