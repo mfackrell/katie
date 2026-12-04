@@ -128,7 +128,12 @@ async function assertRetainedTransportRetry(db,c){
  await negative('update project_organization_authority set autonomous_execution=false where project_id=$1',[project]);
  await negative("update work_projects set deadline=now()-interval '1 second' where id=$1",[project]);
  await probe(()=>assert.rejects(()=>db.query("select control_work_project($1,$2,$3,'resume')",[project,randomUUID(),c.chat]),/scope|owner|no rows/i));
+ const firstRetryDefault=(await one("select pg_get_expr(d.adbin,d.adrelid) expression from pg_attrdef d join pg_attribute a on a.attrelid=d.adrelid and a.attnum=d.adnum where a.attrelid='public.project_events'::regclass and a.attname='created_at'")).expression;
+ // Seed the earlier invocation's receipt at insertion, so the elapsed-window
+ // branch below cannot accidentally borrow a newer previous-attempt clock.
+ await db.query('reset role');await db.query("alter table public.project_events alter column created_at set default now()-interval '47 minutes'");await db.query('set role service_role');
  await db.query("select control_work_project($1,$2,$3,'resume')",[project,c.actor,c.chat]);
+ await db.query('reset role');await db.query('alter table public.project_events alter column created_at set default '+firstRetryDefault);await db.query('set role service_role');
  const after=await c.snapshot(),event=await retryEvent();
  assert.deepEqual(event.data.result,failure);assert.deepEqual(event.data.priorAssignment,before.mission_assignments.find(j=>j.id===claim.job.id));
  assert.deepEqual(event.data.priorMission,before.agent_missions.find(m=>m.id===claim.mission.id));
@@ -152,6 +157,9 @@ async function assertRetainedTransportRetry(db,c){
 // owner Resume can append another receipt; it never resets the failed attempts.
 async function assertRetainedTransportOwnerResume(db,c){
  const {one,probe,install,project,claim,leaseProject,previousEvent,failure}=c;
+ // This older fixture omitted the existing pause-aware watchdog wrapper.
+ // Install its exact production predecessor before qualifying the new clock.
+ await db.query('reset role');await install('20261028150650_project_paused_watchdog.sql');await db.query('set role service_role');
  const migration='20261204023000_authenticated_retained_transport_continuation.sql';
  const commandFor=job=>(one('select project_org_retained_package_commands($1,$2) p',[job.id,job.lease])).then(row=>row.p);
  const eligible=async()=>(await one('select project_org_retained_package_commands($1,null) p',[claim.job.id])).p;
@@ -163,6 +171,9 @@ async function assertRetainedTransportOwnerResume(db,c){
  await db.query("select finish_work_project($1,$2,'block',$3)",[project,await leaseProject(),{detail:stopped.blocked}]);
  assert.equal(await eligible(),null,'The original two-attempt authority is exhausted');
  await probe(()=>assert.rejects(()=>db.query("select control_work_project($1,$2,$3,'resume')",[project,c.actor,c.chat]),/blocked|expired|unavailable/i));
+ // The completed-artifact clock predates the two read failures. Resuming the
+ // same queued assignment must preserve it while honoring the new receipt.
+ await db.query('reset role');await db.query("update work_projects set progress_since=now()-interval '46 minutes' where id=$1",[project]);await db.query('set role service_role');
  const before=await c.snapshot();
  assert.deepEqual(await events(),[previousEvent],'The first failed attempt receipt remains exact');
  await db.query('reset role');await install(migration);await db.query('set role service_role');
@@ -179,7 +190,27 @@ async function assertRetainedTransportOwnerResume(db,c){
  await probe(()=>assert.rejects(()=>db.query("select control_work_project($1,$2,$3,'resume')",[project,randomUUID(),c.chat]),/scope|owner|no rows/i));
  for(const role of ['anon','authenticated']){await db.query('reset role');await db.query('set role '+role);await probe(()=>assert.rejects(()=>eligible(),/permission denied/));await db.query('reset role');await db.query('set role service_role');}
  for(const sql of ['update project_events set data=data where id=$1','delete from project_events where id=$1'])await probe(async()=>{await db.query('reset role');await assert.rejects(()=>db.query(sql,[previousEvent.id]),/immutable|append-only/i);});
+ await probe(async()=>{
+  await db.query('reset role');await install('20261204024500_retained_transport_watchdog.sql');
+  // Set the negative fixture's clock at its original INSERT. Immutable retry
+  // history is never edited to simulate passage of the authorized interval.
+  await db.query("alter table public.project_events alter column created_at set default now()-interval '46 minutes'");await db.query('set role service_role');
+  await db.query("select control_work_project($1,$2,$3,'resume')",[project,c.actor,c.chat]);
+  const expired=(await events()).find(e=>e.data.priorAttempts===2);assert.ok(expired);
+  await db.query('reset role');await db.query('alter table public.project_events alter column created_at set default now()');await db.query('set role service_role');
+  assert.equal((await one("select $1::timestamptz<=now()-interval '45 minutes' expired",[expired.created_at])).expired,true);
+  assert.equal((await one("select finish_work_project($1,$2,'wait',$3) ok",[project,await leaseProject(),{detail:'Waiting beyond the original receipt interval.'}])).ok,true);
+  const p=(await one('select status,detail from work_projects where id=$1',[project]));assert.equal(p.status,'blocked');assert.match(p.detail,/No new completed artifact.*00:45:00/);
+  assert.equal(await eligible(),null,'An expired receipt cannot continue the queued job');
+  await assert.rejects(()=>db.query("select control_work_project($1,$2,$3,'resume')",[project,c.actor,c.chat]),/blocked|expired|unavailable/i);
+ });
+ assert.deepEqual(await c.snapshot(),before,'Elapsed receipt probe retains no new authority or history');
+ const retryEventDefault=(await one("select pg_get_expr(d.adbin,d.adrelid) expression from pg_attrdef d join pg_attribute a on a.attrelid=d.adrelid and a.attnum=d.adnum where a.attrelid='public.project_events'::regclass and a.attname='created_at'")).expression;
+ // Distinct production transactions have advancing now() values. This single
+ // transaction fixture establishes the same receipt-before-block order once.
+ await db.query('reset role');await db.query("alter table public.project_events alter column created_at set default now()-interval '1 second'");await db.query('set role service_role');
  await db.query("select control_work_project($1,$2,$3,'resume')",[project,c.actor,c.chat]);
+ await db.query('reset role');await db.query('alter table public.project_events alter column created_at set default now()');await db.query('set role service_role');
  const after=await c.snapshot(),receipts=await events();assert.equal(receipts.length,2);
  assert.deepEqual(receipts[0],previousEvent,'The original one-retry receipt is neither replaced nor rewritten');
  const event=receipts[1];assert.equal(event.data.priorAttempts,2);assert.equal(event.data.previousRetryId,previousEvent.id);
@@ -194,6 +225,7 @@ async function assertRetainedTransportOwnerResume(db,c){
  const queued=after.mission_assignments.find(j=>j.id===claim.job.id);assert.equal(queued.status,'queued');assert.equal(queued.attempts,2);assert.deepEqual(queued.result,failure);
  assert.equal(await eligible(),null,'A consumed owner Resume receipt cannot authorize another execution');
  for(const sql of ['update project_events set data=data where id=$1','delete from project_events where id=$1'])await probe(async()=>{await db.query('reset role');await assert.rejects(()=>db.query(sql,[event.id]),/immutable|append-only/i);});
+ await assertRetainedTransportWatchdog(db,{...c,event,receipts,events,queued});
  const next=(await one('select claim_mission_work() c')).c;assert.equal(next.job.id,claim.job.id);assert.equal(next.mission.id,claim.mission.id);assert.equal(next.job.attempts,3);assert.deepEqual(next.job.result,failure);
  assert.deepEqual(await commandFor(next.job),c.marked,'Claim3 requires the second immutable receipt and exact retained native command');
  for(const priorAttempts of [3,4,'3',3.5])await probe(async()=>{
@@ -205,5 +237,43 @@ async function assertRetainedTransportOwnerResume(db,c){
  for(const key of ['calls','routing_calls','actual_tokens','reserved_tokens'])assert.equal(next.mission[key],0,'The owner Resume purchases no management inference');
  assert.equal((await one('select count(*)::int n from mission_calls where job_id=$1',[next.job.id])).n,0);
  console.log('RETAINED_NATIVE_RESOURCE_OWNER_RESUME_PASS: actual second502 blocked; authenticated append-only owner Resume preserves both failure receipts and all attempts; claim3 same job; automatic retry limit unchanged; no new mission/coding cycle/paid call');
+ await db.query('reset role');await db.query('alter table public.project_events alter column created_at set default '+retryEventDefault);await db.query('set role service_role');
  return next;
+}
+
+async function assertRetainedTransportWatchdog(db,c){
+ const {one,probe,install,project,claim,leaseProject,event,receipts,events,queued}=c;
+ const migration='20261204024500_retained_transport_watchdog.sql';
+ const wait=async()=>assert.equal((await one("select finish_work_project($1,$2,'wait',$3) ok",[project,await leaseProject(),{detail:'Waiting for the already queued retained command.'}])).ok,true);
+ const read=async()=>(await one('select to_jsonb(p) p from work_projects p where id=$1',[project])).p;
+ const starting=await c.snapshot();
+ await wait();
+ const blocked=await read();assert.equal(blocked.status,'blocked');
+ assert.equal(blocked.detail,'No new completed artifact or external execution transition for 00:45:00 in development. Work is blocked; saved results and charges are retained.','Reproduce the actual immediate post-Resume watchdog failure');
+ assert.deepEqual((await one('select to_jsonb(j) j from mission_assignments j where id=$1',[claim.job.id])).j,queued,'The watchdog prevented claim3 without executing the queued job');
+ assert.deepEqual(await events(),receipts,'The false watchdog block cannot replace either existing retry receipt');
+ const before=await c.snapshot();
+ await db.query('reset role');await install(migration);await db.query('set role service_role');
+ assert.deepEqual(await c.snapshot(),before,'Watchdog correction rewrites no existing history');
+ const pending=async()=>(await one('select project_org_retained_package_commands($1,null) p',[claim.job.id])).p;
+ assert.deepEqual(await pending(),c.marked,'The already queued continuation retains its exact original command');
+ const negative=async(sql,args=[])=>probe(async()=>{await db.query('reset role');await db.query(sql,args);await db.query('set role service_role');assert.equal(await pending(),null,sql);});
+ await negative('delete from standalone_owner_bindings where owner_id=$1 and actor_id=$2 and chat_id=$3',[c.owner,c.actor,c.chat]);
+ await negative("update project_organization_scope_grants set paths=array['app/escaped/'] where node_id=$1",[c.coder.id]);
+ await negative("update work_projects set deadline=now()-interval '1 second' where id=$1",[project]);
+ await negative("update work_projects set lease=gen_random_uuid(),lease_until=now()+interval '1 minute' where id=$1",[project]);
+ await negative("update mission_assignments set lease=gen_random_uuid(),lease_until=now()+interval '1 minute' where id=$1",[claim.job.id]);
+ await probe(()=>assert.rejects(()=>db.query("select control_work_project($1,$2,$3,'resume')",[project,randomUUID(),c.chat]),/scope|owner|no rows/i));
+ await db.query("select control_work_project($1,$2,$3,'resume')",[project,c.actor,c.chat]);
+ const after=await c.snapshot(),running=await read();assert.equal(running.status,'running');
+ assert.deepEqual(await events(),receipts,'Finish the already-authorized Resume without appending another retry receipt');
+ const audit=after.project_events.filter(e=>e.event==='retained_package_transport_watchdog_continued'&&e.data.transportRetryId===event.id);assert.equal(audit.length,1);
+ assert.equal(audit[0].data.transportCreatedAt,event.created_at,'Continuation audit retains the original receipt clock');
+ for(const table of Object.keys(before).filter(t=>!['work_projects','project_events'].includes(t)))assert.deepEqual(after[table],before[table],table+' unchanged while restoring the already queued continuation');
+ for(const row of before.project_events)assert.deepEqual(after.project_events.find(e=>e.id===row.id),row,'Preserve the original Resume and false watchdog block');
+ const original=starting.work_projects.find(p=>p.id===project);
+ for(const key of ['active_mission_id','progress_since','progress_signature','deadline','token_allowance','max_cycles','max_missions','cycles','failures','approved_hash'])assert.deepEqual(running[key],original[key],key+' remains unchanged');
+ for(let i=0;i<2;i++){await wait();const polled=await read();assert.equal(polled.status,'running','Existing retry receipt permits the queued continuation within its original interval');assert.equal(polled.progress_since,original.progress_since,'Polling does not reset the old completed-artifact clock');assert.deepEqual(await events(),receipts,'Polling does not replace the receipt clock');}
+ assert.deepEqual((await one('select to_jsonb(j) j from mission_assignments j where id=$1',[claim.job.id])).j,queued,'The same attempt2 remains queued for its existing claim3');
+ console.log('RETAINED_NATIVE_RESOURCE_WATCHDOG_PASS: actual immediate45m watchdog block reproduced; existing queued owner Resume restored without another receipt or attempt; polling preserves original artifact and receipt clocks; original claim3 remains executable');
 }

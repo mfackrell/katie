@@ -24,6 +24,7 @@ on:
       - 'supabase/migrations/20261204013500_retained_native_resource_floor.sql'
       - 'supabase/migrations/20261204020000_retained_package_transport_retry.sql'
       - 'supabase/migrations/20261204023000_authenticated_retained_transport_continuation.sql'
+      - 'supabase/migrations/20261204024500_retained_transport_watchdog.sql'
       - 'tests/helpers/assert-retained-native-resource-floor.mjs'
       - 'tests/fixtures/native-package-resources-before-call-floor.ts'
       - 'tests/helpers/assert-package-native-resources.mjs'
