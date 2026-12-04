@@ -938,7 +938,11 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
         p_task:task.id,p_approval:a.id
       });
       if(error||ready!==true)continue;
-    }else if(a.developer_authority.packageResourceAmendment?.version==='ordinary-package-native-capacity-v1'){
+    }else if(a.developer_authority.packageResourceAmendment?.version==='ordinary-package-native-capacity-v1'&&
+      (a.developer_authority.checkpoint as {kind?:unknown}|undefined)?.kind==='authenticated-clean-baseline'){
+      // The package marker remains immutable history when a later owner
+      // amendment binds a genuine WIP checkpoint. Authenticate the *current*
+      // checkpoint through its own evidence path, not the inherited marker.
       const evidence=await authenticatedNativePackageCapacityCheckpoint(task.id,a.id);
       if(!evidence)throw Error('Selected native package continuation became ineligible');
       const checkpoint=a.developer_authority.checkpoint as Record<string,unknown>|undefined;
