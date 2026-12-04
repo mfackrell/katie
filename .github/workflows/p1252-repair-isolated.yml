@@ -1,0 +1,56 @@
+name: P1252 affected tests
+on:
+  push:
+    branches:
+      - qualify/integrated-release-1252-repair
+permissions:
+  contents: read
+jobs:
+  browser-qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: anon-placeholder
+      SUPABASE_SERVICE_ROLE_KEY: service-role-placeholder
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Composer image integrity through real browser
+        run: node --test tests/composer-image-integrity-browser.test.mjs
+      - name: Lifecycle owner approval browser matrix
+        run: node --test tests/lifecycle-owner-approval-browser.test.mjs
+      - name: Preserve mobile and Task4A approval routing
+        run: node --test tests/mobile-owner-approval-scroll.test.mjs tests/task4a-conflicting-owner-ui.test.mjs
+  native-commissioning:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: anon-placeholder
+      SUPABASE_SERVICE_ROLE_KEY: service-role-placeholder
+      KATIE_TEST_PG_BIN: /usr/lib/postgresql/16/bin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install actual PostgreSQL 16 and existing isolation prerequisites
+        run: |
+          if ! test -x /usr/lib/postgresql/16/bin/initdb; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+          command -v bwrap >/dev/null || (sudo apt-get update && sudo apt-get install -y bubblewrap)
+          if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+      - name: Original native PostgreSQL commissioning and append-only renewal
+        run: node --test tests/coding-commissioning-native.test.mjs
+      - name: Preserve authenticated release continuity
+        run: node --test tests/native-release-handoff-postgres.test.mjs
