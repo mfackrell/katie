@@ -154,7 +154,8 @@ export async function authenticatedLifecycleCheckpoint(taskId:string,approvedCon
 // A capacity-denied package can have paid, settled work but no changed source.
 // Authenticate that distinct state through the existing trusted diagnostics
 // loader; it must never be represented as a fabricated WIP commit.
-export async function authenticatedNativePackageCapacityCheckpoint(taskId:string,approvedContinuation?:string){
+export async function authenticatedNativePackageCapacityCheckpoint(taskId:string,approvedContinuation?:string,inspectEligibility=false){
+ if(inspectEligibility&&approvedContinuation)throw Error('Selected native package continuation requires strict authentication');
  const task=await readTask(taskId),context=await getDevelopmentProjectContext(taskId);
  if(!context||!task.repository_full_name)throw Error('Original native package context unavailable');
  const db=getSupabaseAdminClient(),client=github(),key=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;
@@ -187,8 +188,8 @@ export async function authenticatedNativePackageCapacityCheckpoint(taskId:string
   listWipRefs:async()=>(await client.git.listMatchingRefs({owner,repo,ref:'tags/katie-wip/'+taskId+'/'})).data,
   readCommit:async sha=>(await client.git.getCommit({owner,repo,commit_sha:sha})).data,
   readIssue:async issue=>(await client.issues.get({owner,repo,issue_number:issue})).data,
- });
- return {...evidence,snapshot:snap.data};
+ },inspectEligibility);
+ return evidence?{...evidence,snapshot:snap.data}:null;
 }
 
 // Read-only dual-run proof. Never rewrites the authoritative latest receipt.
@@ -939,6 +940,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
       if(error||ready!==true)continue;
     }else if(a.developer_authority.packageResourceAmendment?.version==='ordinary-package-native-capacity-v1'){
       const evidence=await authenticatedNativePackageCapacityCheckpoint(task.id,a.id);
+      if(!evidence)throw Error('Selected native package continuation became ineligible');
       const checkpoint=a.developer_authority.checkpoint as Record<string,unknown>|undefined;
       const {capacitySourceStateHash,...source}=checkpoint??{};
       if(typeof capacitySourceStateHash!=='string'||!/^[a-f0-9]{64}$/.test(capacitySourceStateHash)||a.developer_authority.packageResourceAmendment.capacitySourceStateHash!==capacitySourceStateHash||digest(evidence.checkpoint)!==digest(source))continue;

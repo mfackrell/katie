@@ -106,3 +106,30 @@ test('capacity diagnosis requires every actual count and one final authenticated
  const changed=clone(f.calls);changed[0].reserved_tokens--;assert.throws(()=>parseDenial(f.state.logs,changed),/settled source calls/);
  f.state.build.run_id++;await assert.rejects(authenticate(f.input),/unique failed native build/);
 });
+
+test('initial eligibility inspection preserves authenticated WIP and complete noncapacity failure handling',async()=>{
+ const wip=fixture(),taskId=wip.input.task.id;
+ wip.state.refs=[{ref:`refs/tags/katie-wip/${taskId}/47229985534-1/1`,object:{sha:'e'.repeat(40)}}];
+ wip.state.diagnostics.wipCheckpoint={version:2,kind:'native-unverified-wip',verification:'unverified',phase:'implementation',taskId,projectId:wip.input.context.projectId,authorityKind:'ordinary-developer',trialId:null,runId:'47229985534',runAttempt:'1',checkpointSha:'e'.repeat(40),completedCheckpointSha:wip.input.context.baselineSha,sourceTreeSha:'d'.repeat(40)};
+ assert.equal(await authenticate(wip.input,true),null);
+ await assert.rejects(authenticate(wip.input),/existing WIP/,'Strict continuation does not inherit eligibility fallback');
+ for(const change of [
+  f=>{f.state.logs=f.state.logs.split('\n').slice(0,4).join('\n');},
+  f=>{f.state.logs=f.state.logs.replace('GATEWAY_ADMISSION_DENIED','GATEWAY_PROVIDER_CONTEXT_DENIED');},
+ ]){const f=fixture();change(f);assert.equal(await authenticate(f.input,true),null);await assert.rejects(authenticate(f.input),/terminal native capacity denial/);}
+});
+
+test('eligibility inspection still propagates authentication, unknown, malformed and transport failures',async()=>{
+ for(const change of [
+  f=>{f.state.artifact.expired=true;},f=>{f.state.run.head_repository.full_name='attacker/katie';},
+  f=>{f.state.issue.user.login='attacker';},f=>{f.state.logs=f.state.logs.replace('GATEWAY_ADMISSION_DENIED','GATEWAY_NEW_UNKNOWN_ERROR');},
+  f=>{f.state.logs=f.state.logs.replace('24533','24532');},f=>{f.state.logs=f.state.logs.split('\n').slice(1,4).join('\n');},
+  f=>{f.state.logs=f.state.logs.split('\n').slice(0,4).join('\n')+'\n2026-12-03T23:45:47.187Z NATIVE_GATEWAY_DENIAL_CODE ';},
+  f=>{f.state.logs=f.state.logs.replace('2026-12-03T23:45:47.187Z','invalid-timestamp');},
+  f=>{f.input.github=async()=>{throw Error('transport unavailable');};},
+ ]){const f=fixture();change(f);await assert.rejects(authenticate(f.input,true));}
+ const wip=fixture();wip.state.diagnostics.wipCheckpoint={runId:'wrong',runAttempt:'1'};
+ await assert.rejects(authenticate(wip.input,true),/checkpoint run attempt mismatch/);
+ const malformed=fixture();malformed.state.diagnostics.wipCheckpoint={runId:'47229985534',runAttempt:'1',completedCheckpointSha:malformed.input.context.baselineSha};
+ await assert.rejects(authenticate(malformed.input,true),/WIP diagnostic identity differs/);
+});

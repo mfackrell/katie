@@ -26,15 +26,17 @@ const integer=(value:unknown):number=>Number.isSafeInteger(Number(value))&&Numbe
 const stamp=(value:unknown):number=>typeof value==='string'&&Number.isFinite(Date.parse(value))?Date.parse(value):deny('timestamp unavailable');
 const same=(a:unknown,b:unknown,reason:string)=>{if(digest(a??null)!==digest(b??null))deny(reason);};
 
-export function parseNativeCapacityDenial(logs:string,settledCalls:Row[]){
+export function parseNativeCapacityDenial(logs:string,settledCalls:Row[],inspectEligibility=false){
  if(typeof logs!=='string'||Buffer.byteLength(logs)>8*1024*1024)deny('bounded native job log required');
  const events=logs.split(/\r?\n/).flatMap(line=>{
   const match=line.match(/^\d{4}-\d\d-\d\dT[\d:.]+Z (NATIVE_GATEWAY_INPUT_COUNT|NATIVE_GATEWAY_DENIAL_CODE) (.+)$/);
+  if(!match&&/(?:^|\s)NATIVE_GATEWAY_(?:INPUT_COUNT|DENIAL_CODE)(?:\s|$)/.test(line))deny('native diagnostic log malformed');
   return match?[{kind:match[1],text:match[2]}]:[];
  });
- if(events.length!==settledCalls.length+2||events.at(-1)?.kind!=='NATIVE_GATEWAY_DENIAL_CODE'||events.at(-1)?.text!=='GATEWAY_ADMISSION_DENIED'||
-  events.slice(0,-1).some(e=>e.kind!=='NATIVE_GATEWAY_INPUT_COUNT'))deny('one terminal native capacity denial required');
- const counts=events.slice(0,-1).map(event=>{
+ const denials=events.filter(e=>e.kind==='NATIVE_GATEWAY_DENIAL_CODE');
+ const terminal=events.at(-1)?.kind==='NATIVE_GATEWAY_DENIAL_CODE'?events.at(-1):null;
+ if(denials.length>1||denials.length===1&&!terminal)deny('one terminal native capacity denial required');
+ const counts=(terminal?events.slice(0,-1):events).map(event=>{
   const count:Row=(()=>{try{return row(JSON.parse(event.text));}catch{return deny('native count log malformed');}})();
   const inputTokens=integer(count.inputTokens),opaqueTokens=integer(count.opaqueHeadroom),outputTokens=integer(count.outputCap),protocolTokens=integer(count.protocolHeadroom),reservationTokens=integer(count.reservationTokens),requestHash=text(count.requestHash);
   if(protocolTokens!==1024||outputTokens<1||reservationTokens!==inputTokens+opaqueTokens+outputTokens+protocolTokens||
@@ -43,13 +45,22 @@ export function parseNativeCapacityDenial(logs:string,settledCalls:Row[]){
  });
  if(new Set(counts.map(c=>c.requestHash)).size!==counts.length)deny('ambiguous native request sequence');
  const ordered=[...settledCalls].sort((a,b)=>stamp(a.created_at)-stamp(b.created_at));
- if(ordered.some((call,index)=>call.state!=='settled'||integer(call.reserved_tokens)!==counts[index].reservationTokens))deny('native count history does not match settled source calls');
+ if(ordered.some((call,index)=>call.state!=='settled'||integer(call.reserved_tokens)!==counts[index]?.reservationTokens))deny('native count history does not match settled source calls');
+ // Only a complete authenticated nonmatching history is ineligible. Unknown
+ // errors and malformed/missing counts remain failures, never a fallback.
+ if(inspectEligibility&&counts.length>=settledCalls.length&&counts.length<=settledCalls.length+1
+  &&(!terminal&&counts.length===settledCalls.length||terminal&&[
+   'GATEWAY_EXECUTION_STOPPED','GATEWAY_TOKEN_INVALID','GATEWAY_UNBOUNDED_INPUT_DENIED',
+   'GATEWAY_UPSTREAM_UNCERTAIN','GATEWAY_PROVIDER_CONTEXT_DENIED','GATEWAY_PROVIDER_REFUSED',
+   'GATEWAY_REQUEST_EXCEEDS_GRANT','GATEWAY_OUTPUT_LIMIT_DENIED'
+  ].includes(terminal.text)))return null;
+ if(counts.length!==settledCalls.length+1||terminal?.text!=='GATEWAY_ADMISSION_DENIED')deny('one terminal native capacity denial required');
  return {code:'GATEWAY_ADMISSION_DENIED' as const,...counts.at(-1)!,logDigest:createHash('sha256').update(logs).digest('hex')};
 }
 
 /** Read-only evidence for the existing ordinary dispatcher. This is not a WIP
  * commit, resource amendment, execution grant, retry, or acceptance receipt. */
-export async function authenticateNativePackageCleanBaseline(input:NativePackageCleanBaselineInput){
+export async function authenticateNativePackageCleanBaseline(input:NativePackageCleanBaselineInput,inspectEligibility=false){
  if(input.intent!=='ordinary-package-capacity-correction')deny('explicit ordinary package correction required');
  const task=structuredClone(input.task),context=structuredClone(input.context),snapshot=structuredClone(input.snapshot);
  const saved=row(snapshot.snapshot),project=row(saved.project),assignment=row(saved.assignment),mission=row(saved.mission);
@@ -63,7 +74,7 @@ export async function authenticateNativePackageCleanBaseline(input:NativePackage
   !['blocked','dispatching'].includes(String(task.status))||!['blocked','running'].includes(String(project.status))||
   task.kind!=='development'||assignment.id!==taskId||assignment.role!=='development'||mission.project_kind!=='development'||
   mission.id!==assignment.mission_id||mission.project_id!==projectId||project.id!==projectId||project.active_mission_id!==mission.id&&!managerActive||
-  project.phase!=='development'||project.approval_hash!==scopeHash||context.baseSha!==baselineSha||
+  project.phase!=='development'||project.approval_hash!==scopeHash||!inspectEligibility&&context.baseSha!==baselineSha||
   !/^[a-f0-9]{40}$/.test(baselineSha)||!/^[a-f0-9]{64}$/.test(scopeHash)||!/^[a-f0-9]{64}$/.test(contractHash)||
   !Array.isArray(context.cumulativePaths)||!context.cumulativePaths.length||!Array.isArray(context.allowedPaths)||!context.allowedPaths.length)
   deny('original ordinary package binding differs');
@@ -86,7 +97,10 @@ export async function authenticateNativePackageCleanBaseline(input:NativePackage
  if(!executionEpoch||grant.revoked_at||grant.trial_id!==null||grant.account_id!==accountId||grant.mission_assignment_id!==taskId||grant.project_id!==projectId||
   grant.owner_actor_id!==approval.actor_id||grant.repository!==repository||grant.model!==approval.model||grant.protocol_digest!==approval.protocol_digest)
   deny('historical grant binding differs');
- const refs=await input.listWipRefs();if(!Array.isArray(refs)||refs.length)deny('existing WIP requires ordinary checkpoint recovery');
+ const inventory=await input.listWipRefs();
+ const refs:unknown[]=Array.isArray(inventory)&&inventory.length<1000?inventory:deny('bounded WIP inventory required');
+ if(refs.length&&!inspectEligibility)deny('existing WIP requires ordinary checkpoint recovery');
+ if(refs.some(value=>{const ref=row(value);return typeof ref.ref!=='string'||!ref.ref.startsWith('refs/tags/katie-wip/'+taskId+'/')||!/^[a-f0-9]{40}$/.test(String(row(ref.object).sha??''));}))deny('WIP inventory identity differs');
  let run:Row|undefined,artifactSha256='';
  const runId=String(row(external.receipt).run_id),runPath=`/repos/${repository}/actions/runs/${runId}`;
  const reader:Reader=async(path,binary)=>{
@@ -95,7 +109,18 @@ export async function authenticateNativePackageCleanBaseline(input:NativePackage
   if(binary){const bytes=Buffer.isBuffer(value)?value:deny('diagnostic archive unavailable');artifactSha256=createHash('sha256').update(bytes).digest('hex');}
   return value;
  };
- const loaded=await loadRecoveryDiagnostics({task,repository,github:reader,emptyBaselineSha:baselineSha});
+ const loaded=await loadRecoveryDiagnostics({task,repository,github:reader,emptyBaselineSha:inspectEligibility?context.baseSha:baselineSha});
+ if(inspectEligibility&&loaded.record!==null){
+  const record=row(loaded.record);
+  if(![1,2].includes(Number(record.version))||record.kind!=='native-unverified-wip'||record.verification!=='unverified'
+   ||!(record.version===2?['implementation','review','repair','final-review','do_completion']:['implementation','repair']).includes(String(record.phase))
+   ||!['checkpointSha','completedCheckpointSha','sourceTreeSha'].every(key=>typeof record[key]==='string'&&/^[a-f0-9]{40}$/.test(record[key] as string))
+   ||record.taskId!==taskId||record.projectId!==projectId||record.authorityKind!=='ordinary-developer'||record.trialId!==null)
+   deny('authenticated WIP diagnostic identity differs');
+  return null;
+ }
+ if(refs.length)deny('WIP inventory contradicts clean baseline diagnostics');
+ if(inspectEligibility&&context.baseSha!==baselineSha)return null;
  if(loaded.record!==null||!run||!artifactSha256)deny('clean original baseline was not authenticated');
  const failedRun:Row=run??deny('failed run unavailable'),started=stamp(failedRun.created_at),finished=stamp(failedRun.updated_at),releaseSha=text(failedRun.head_sha);
  if(started>finished||stamp(grant.created_at)<started||stamp(grant.created_at)>finished||
@@ -144,7 +169,9 @@ export async function authenticateNativePackageCleanBaseline(input:NativePackage
  const rawLogs=await input.github(`/repos/${repository}/actions/jobs/${jobId}/logs`,true);
  if(!Buffer.isBuffer(rawLogs)&&typeof rawLogs!=='string')deny('authenticated native job log unavailable');
  const logText=Buffer.isBuffer(rawLogs)?rawLogs.toString('utf8'):typeof rawLogs==='string'?rawLogs:deny('native job log unavailable');
- const admission={...parseNativeCapacityDenial(logText,sourceCalls),runId,jobId};
+ const parsedAdmission=parseNativeCapacityDenial(logText,sourceCalls,inspectEligibility);
+ if(!parsedAdmission)return null;
+ const admission={...parsedAdmission,runId,jobId};
  const commit=row(await input.readCommit(baselineSha)),sourceTreeSha=text(row(commit.tree).sha);
  if(commit.sha!==baselineSha||!/^[a-f0-9]{40}$/.test(sourceTreeSha))deny('original baseline object differs');
  const finalRefs=await input.listWipRefs();if(!Array.isArray(finalRefs)||finalRefs.length)deny('WIP appeared during proof preparation');

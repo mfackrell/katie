@@ -25,13 +25,21 @@ function fixture(){
   agent_missions:[{id:sourceMission,project_id:projectId,project_kind:'development',status:'blocked'}],project_organization_assignments:[{assignment_id:taskId,node_id:coder},{assignment_id:job.id,node_id:principal}],
   project_work_packages:[{id:packageId,project_id:projectId,manager_id:principal,status:'review',milestone_index:0}],project_work_package_attempts:[{package_id:packageId,attempt:1,mission_id:sourceMission}],project_worker_contracts:[]};
  const db={from(table){let selected=rows[table]??[],single=false;const q={select(){return q;},eq(k,v){selected=selected.filter(r=>r[k]===v);return q;},in(k,ids){selected=selected.filter(r=>ids.includes(r[k]));return q;},order(){return q;},range(a,b){selected=selected.slice(a,b+1);return q;},single(){single=true;return q;},then(ok){return Promise.resolve({data:single?selected[0]??null:selected,error:null}).then(ok);}};return q;}};
- const calls=[],stats={model:0,proof:0};let alterProof=false;
+ const calls=[],stats={model:0,proof:0};let alterProof=false,retained=null,ineligible=false,authenticationError=false;
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{
   calls.push({name,args:plain(args)});if(name==='project_provider_mode')return false;if(name==='project_org_initial_development_scope')return null;if(name==='project_org_package_native_capacity')return capacity;
+  if(name==='project_org_retained_package_commands')return retained;
   if(name==='benchmark_lifecycle_offer')return {id:'4'.repeat(64),proposal:args.p_proposal,checkpoint:args.p_checkpoint};if(name==='project_org_decide')return true;throw Error('Unexpected RPC '+name);
- }},'@/lib/agents/development':{authenticatedNativePackageCapacityCheckpoint:async()=>{stats.proof++;return {snapshot,checkpoint:alterProof&&stats.proof>1?{...checkpoint,releaseSha:'5'.repeat(40)}:checkpoint};}}});
- const run=async(response=[command])=>load('@/lib/projects/organization').executeManagementClaim(claim,async(_claim,instruction)=>{stats.model++;assert.match(instruction,/NATIVE PACKAGE RESOURCE DECISION/);assert.ok(instruction.includes('"reservationTokens":24533'));assert.ok(instruction.includes('"smartTokens":69310'));return {text:JSON.stringify(response)};});
- return {capacity,checkpoint,snapshot,resources,command,rows,calls,stats,load,run,alterProof:()=>{alterProof=true;}};
+ }},'@/lib/agents/development':{authenticatedNativePackageCapacityCheckpoint:async(_task,_continuation,inspectEligibility)=>{stats.proof++;if(authenticationError)throw Error('Authentication failed');if(ineligible){assert.equal(inspectEligibility,true);return null;}return {snapshot,checkpoint:alterProof&&stats.proof>1?{...checkpoint,releaseSha:'5'.repeat(40)}:checkpoint};}}});
+ const run=async(response=[command])=>load('@/lib/projects/organization').executeManagementClaim(claim,async(_claim,instruction)=>{stats.model++;if(job.payload.deterministicPackageCommissioning)throw Error('Retained decision must not call the model');if(ineligible)assert.doesNotMatch(instruction,/NATIVE PACKAGE RESOURCE DECISION/);else{assert.match(instruction,/NATIVE PACKAGE RESOURCE DECISION/);assert.ok(instruction.includes('"reservationTokens":24533'));assert.ok(instruction.includes('"smartTokens":69310'));}return {text:JSON.stringify(response)};});
+ const retain=()=>{
+  Object.assign(resources,{developmentTokens:145000,developmentCalls:6,packageTokens:235000});
+  const sourceAssignmentId=id();job.payload.deterministicPackageCommissioning={receiptId:id(),sourceAssignmentId};
+  retained={operation:'native-package-resource-repair',commands:[plain(command)],sourceAssignmentId,responseHash:'6'.repeat(64),sourceStateHash:'7'.repeat(64),
+   developmentMissionId:sourceMission,packageId,taskId,scopeHash:scope,capacitySourceStateHash:sourceHash};
+  return retained;
+ };
+ return {capacity,checkpoint,snapshot,resources,command,rows,calls,stats,load,run,retain,alterProof:()=>{alterProof=true;},ineligible:()=>{ineligible=true;},authenticationError:()=>{authenticationError=true;}};
 }
 
 test('explicit manager resources preserve exact prior hashes and account history in a bounded lifecycle proposal',()=>{
@@ -58,4 +66,39 @@ test('actual management execution requires the explicit decision then stores one
 test('actual management execution rejects a retained plain repair or changed failed-run proof before authorizing resources',async()=>{
  const plainRepair=fixture();await assert.rejects(plainRepair.run([{action:'repair_package',packageId:plainRepair.capacity.packageId}]));assert.equal(plainRepair.calls.some(c=>c.name==='benchmark_lifecycle_offer'||c.name==='project_org_decide'),false);
  const changed=fixture();changed.alterProof();await assert.rejects(changed.run(),/changed during/);assert.equal(changed.calls.some(c=>c.name==='benchmark_lifecycle_offer'||c.name==='project_org_decide'),false);
+});
+
+test('a lower requested call count retains only existing authorization and leaves the paid command unchanged',()=>{
+ const f=fixture(),api=f.load('@/lib/projects/native-package-resources');f.retain();
+ const before=plain(f.command),validated=api.nativePackageRepairCommand(f.capacity,f.checkpoint,[f.command]);
+ assert.equal(validated,f.command);assert.deepEqual(plain(f.command),before);
+ const proposal=api.nativePackageLifecycleProposal(f.snapshot,f.capacity,f.checkpoint,f.resources);
+ assert.equal(proposal.proposed.developmentCalls,12);assert.equal(proposal.additions.nativeCalls,0);
+ assert.equal(proposal.proposed.developmentTokens,205000);assert.equal(proposal.proposed.cumulativeTokens,265000);
+ assert.equal(proposal.evidence[0].resources.developmentCalls,6);assert.equal(proposal.evidence[0].resources.packageTokens,235000);assert.deepEqual(plain(f.command),before);
+ for(const value of [0,4,6.1,'6',10001]){f.resources.developmentCalls=value;assert.throws(()=>api.nativePackageRepairCommand(f.capacity,f.checkpoint,[f.command]));}
+});
+
+test('authenticated retained resources execute deterministically with exact raw calls and no new model inference',async()=>{
+ const f=fixture(),retained=f.retain(),before=plain(retained);await f.run();
+ assert.deepEqual(f.stats,{model:0,proof:2});assert.deepEqual(plain(retained),before);
+ const offer=f.calls.find(c=>c.name==='benchmark_lifecycle_offer');assert.equal(offer.args.p_proposal.proposed.developmentCalls,12);
+ assert.equal(offer.args.p_proposal.evidence[0].resources.developmentCalls,6);
+ assert.deepEqual(f.calls.find(c=>c.name==='project_org_decide').args.p_commands,[{...f.command,resources:{...f.resources,proposalId:'4'.repeat(64)}}]);
+});
+
+test('retained resource operation rejects changed source authority and raw commands without inference or authorization',async()=>{
+ for(const mutate of [r=>r.operation='unknown',r=>r.sourceAssignmentId=randomUUID(),r=>r.responseHash='wrong',r=>r.sourceStateHash='wrong',
+  r=>r.developmentMissionId=randomUUID(),r=>r.packageId=randomUUID(),r=>r.taskId=randomUUID(),r=>r.scopeHash='8'.repeat(64),r=>r.capacitySourceStateHash='8'.repeat(64),
+  r=>delete r.commands[0].resources,r=>r.commands[0].resources.developmentCalls=4]){
+  const f=fixture();mutate(f.retain());await assert.rejects(f.run());assert.equal(f.stats.model,0);assert.equal(f.calls.some(c=>c.name==='benchmark_lifecycle_offer'||c.name==='project_org_decide'),false);
+ }
+ const changed=fixture();changed.retain();changed.alterProof();await assert.rejects(changed.run(),/changed during/);assert.equal(changed.stats.model,0);assert.equal(changed.calls.some(c=>c.name==='benchmark_lifecycle_offer'),false);
+});
+
+test('nonmatching native failures retain ordinary evaluation while authentication errors abort without inference',async()=>{
+ const normal=fixture();normal.ineligible();const evaluation={action:'evaluate_package',packageId:normal.capacity.packageId,assignmentId:normal.capacity.taskId,accepted:false,findings:['Saved implementation failed before completion.']};
+ await normal.run([evaluation]);assert.deepEqual(normal.stats,{model:1,proof:1});assert.equal(normal.calls.some(c=>c.name==='benchmark_lifecycle_offer'),false);
+ assert.deepEqual(normal.calls.find(c=>c.name==='project_org_decide').args.p_commands,[evaluation]);
+ const denied=fixture();denied.authenticationError();await assert.rejects(denied.run(),/Authentication failed/);assert.equal(denied.stats.model,0);assert.equal(denied.calls.some(c=>c.name==='project_org_decide'),false);
 });
