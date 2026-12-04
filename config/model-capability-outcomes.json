@@ -1,4 +1,14 @@
 {
   "version": "reviewed-capability-outcomes-v1",
-  "updates": []
+  "updates": [],
+  "maintenance": {
+    "version": "reviewed-katie-learning-v1",
+    "scopes": [{
+      "owner_id": "04ed6c05-a586-4a56-ba81-1b50e378746b",
+      "actor_id": "f94eeb41-9bcd-4eb8-9896-bb92e5e3b5c0"
+    }],
+    "lookback_days": 30,
+    "recent_attempt_pages": 8,
+    "max_responses": 64
+  }
 }

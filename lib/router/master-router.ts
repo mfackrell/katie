@@ -1297,7 +1297,7 @@ export async function chooseProvider(
       consolidatedDecision ? undefined : typeof options?.routingRequestParams === "function"
         ? await options.routingRequestParams(resolvedIntent) : options?.routingRequestParams,
       consolidatedDecision ? undefined : intent, options?.routing_mode !== "best_answer", currentTurnFeedback,
-      consolidatedDecision ? {mode: "consolidated"} : undefined) : undefined;
+      consolidatedDecision ? {mode: "consolidated", registryLookup} : undefined) : undefined;
     judgesStartedAt = performance.now();
     const llmRouting: LlmRoutingResult = await chooseRoutingWithLLM({
       consolidatedDecision,

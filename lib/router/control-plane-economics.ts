@@ -7,7 +7,8 @@ import type { PricingSnapshot } from '@/lib/standalone-accounting/pricing';
 import type { LlmProvider, ChatGenerateParams } from '@/lib/providers/types';
 
 type Candidate = { provider: LlmProvider; modelId: string };
-const preparation = new AsyncLocalStorage<{ prepared?: FrozenPreparedRequest }>();
+export type QuotedEvaluationAdmission={requestHash:string;pricingVersion:string;reservedMicrousd:string;budgetRevision:number};
+const preparation = new AsyncLocalStorage<{ prepared?: FrozenPreparedRequest; singleQuotedRequest?:QuotedEvaluationAdmission & {seen:boolean} }>();
 export const isCapturingControlPlanePreparation = () => preparation.getStore() !== undefined;
 /** An SDK-wrapped quote stop is expected only after its boundary captured data. */
 export function isControlPlanePreparationOnly(error: unknown): boolean {
@@ -26,6 +27,13 @@ export function isControlPlanePreparationOnly(error: unknown): boolean {
 export function captureControlPlanePreparation(prepared: FrozenPreparedRequest): void {
   const capture = preparation.getStore();
   if (!capture) return;
+  if (capture.singleQuotedRequest) {
+    const planned=capture.singleQuotedRequest;
+    if (planned.seen || prepared.hash!==planned.requestHash) throw Object.assign(new Error('The evaluation attempted unplanned inference; no additional provider request was sent.'),
+      {code:'standalone_evaluation_plan_mismatch',terminal:true});
+    planned.seen=true;
+    return;
+  }
   capture.prepared = prepared;
   throw Object.assign(new Error('Preparation only; provider transmission prohibited.'), {
     code: 'standalone_preparation_only', terminal: true,
@@ -107,7 +115,7 @@ export async function rankControlPlaneByActualCost(
 }
 
 /** No transmission, reservation, attempt ordinal, or receipt is created. */
-export async function quoteSerializedRoutingRequest(provider: LlmProvider, params: ChatGenerateParams) {
+export async function quoteSerializedRoutingRequest(provider: LlmProvider, params: ChatGenerateParams, pricing?: PricingSnapshot) {
   if (getAccountingScope()?.kind !== 'standalone') return null;
   const capture: {prepared?: FrozenPreparedRequest} = {};
   try { await preparation.run(capture, () => provider.generate({...params,
@@ -117,6 +125,28 @@ export async function quoteSerializedRoutingRequest(provider: LlmProvider, param
   catch { /* Adapters may wrap the preparation sentinel. */ }
   const request = capture.prepared;
   if (!request || request.provider !== provider.name || request.model !== params.modelId) return null;
-  const quote = estimatePreparedRequest(request);
+  const quote = estimatePreparedRequest(request,pricing);
   return {request_hash: request.hash, endpoint: request.endpoint, ...quote};
+}
+
+/** Offline, explicitly bounded evaluation only. Existing serialized-boundary
+ * interception enforces one already-quoted payload before the attempt ordinal
+ * or any provider transmission. Ordinary routing/accounting is unchanged. */
+export async function executeSingleQuotedEvaluationRequest<T>(expected:QuotedEvaluationAdmission,operation:()=>Promise<T>):Promise<T> {
+  if(getAccountingScope()?.kind!=="standalone"||!/^[a-f0-9]{64}$/.test(expected.requestHash)||!expected.pricingVersion||
+    !/^\d+$/.test(expected.reservedMicrousd)||!Number.isSafeInteger(expected.budgetRevision))throw new Error("A quoted evaluation requires an authenticated standalone workflow");
+  const gate={...expected,seen:false};
+  const result=await preparation.run({singleQuotedRequest:gate},operation);
+  if(!gate.seen)throw new Error("The evaluation did not execute its quoted provider request");
+  return result;
+}
+
+/** Executed by the existing transport immediately after its atomic admission,
+ * before claimDispatch/network. It closes price/config TOCTOU for this bounded
+ * experiment without changing any ordinary conversation spending policy. */
+export function assertQuotedEvaluationAdmission(actual:QuotedEvaluationAdmission):void {
+  const expected=preparation.getStore()?.singleQuotedRequest;if(!expected)return;
+  if(!expected.seen||actual.requestHash!==expected.requestHash||actual.pricingVersion!==expected.pricingVersion||
+    actual.budgetRevision!==expected.budgetRevision||!/^\d+$/.test(actual.reservedMicrousd)||BigInt(actual.reservedMicrousd)>BigInt(expected.reservedMicrousd))
+    throw Object.assign(new Error("The evaluation's price, payload or authorization revision changed before transmission; no provider call was sent."),{code:"standalone_evaluation_admission_changed",terminal:true});
 }

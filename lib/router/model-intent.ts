@@ -15,6 +15,7 @@ import { recordProviderTrace, runProviderAttemptTrace } from "@/lib/diagnostics/
 import { getAccountingScope, isStandaloneAccountingError, runWithStandaloneActivity } from "@/lib/standalone-accounting/context";
 import { rankControlPlaneByActualCost } from "@/lib/router/control-plane-economics";
 import { buildRoutingCapabilityMatrix } from "@/lib/router/capability-matrix";
+import { mentionsExactRoutingModel, routingJudgmentFactValidator } from "@/lib/router/routing-judgment-facts";
 
 export type RoutingMode = "best_answer" | "best_value";
 export type ProviderName = "openai" | "google" | "grok" | "anthropic";
@@ -903,6 +904,7 @@ async function executeControlPlaneJsonTask<T>(args: {
   const params = {
     name: "Katie Control Plane",
     persona: "You are a strict JSON-only control-plane assistant for routing decisions.",
+    ...(args.singleAttempt && args.taskName === "routing-rerank" ? { routingJudge: true as const } : {}),
     summary: "", history: [], user: args.userPrompt,
   };
   const remaining = [...args.decisionProviders];
@@ -2657,6 +2659,8 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
   }
 
   const observedUnderstandings: InferredRequestClassification[] = [];
+  const hasSuppliedPrice = (provider: ProviderName, model: string) => args.consolidatedDecision && validateMatrixFacts
+    ? validateMatrixFacts.hasPrice(provider, model) : Boolean(getModelPrice(provider, model));
   const alternativeClaimsGrounded = (provider: ProviderName, model: string, text: string) => {
     const evidence = args.requestEvidence?.candidates[`${provider}:${model}`]?.quality;
     const clauses = text.split(/[.;\n]|\b(?:but|however|yet)\b/i);
@@ -2811,7 +2815,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
           observation.passes > 0 && observation.provenance.some(id =>
             Boolean(id) && evidenceDescription.includes(id)))) return null;
         if (kind === "reasoned_inference" &&
-          !/unknown|uncertain|unverified|limited evidence/i.test(String(qualification.comparative_uncertainty))) return null;
+          !/unknown|uncertain|unverified|unmeasured|limited evidence/i.test(String(qualification.comparative_uncertainty))) return null;
       }
       const selectionComparisons: Array<{ providerName: ProviderName; modelId: string; whyNotSelected: string }> = [];
       const qualifiedAlternatives: Array<RoutingChoice & {qualification: string}> = [];
@@ -2832,7 +2836,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
           const key = `${provider}:${model}`;
           if (provider && model && reason && voteCandidateKeys.has(key) &&
               key !== `${selectedProvider}:${selectedModel}` && !seen.has(key)) {
-            if (args.consolidatedDecision && !getModelPrice(provider, model) && unsupportedUnknownPriceComparison(reason)) return null;
+            if (args.consolidatedDecision && !hasSuppliedPrice(provider, model) && unsupportedUnknownPriceComparison(reason)) return null;
             seen.add(key);
             selectionComparisons.push({ providerName: provider, modelId: model, whyNotSelected: reason });
             // A rejected comparison is not evidence that a model meets the
@@ -2842,7 +2846,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
               ? row.qualification_reason.trim().slice(0, 500) : "";
             if (args.singleRoundDecision && row.quality_qualified === true && qualification &&
                 alternativeClaimsGrounded(provider, model, `${qualification}. ${reason}`)) {
-              if (!getModelPrice(provider, model) && unsupportedUnknownPriceComparison(qualification)) return null;
+              if (!hasSuppliedPrice(provider, model) && unsupportedUnknownPriceComparison(qualification)) return null;
               qualifiedAlternatives.push({providerName: provider, modelId: model, qualification});
             }
           }
@@ -2858,16 +2862,23 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
           String(qualification?.evidence_basis ?? ""), String(qualification?.cost_after_qualification ?? ""),
           ...selectionComparisons.map(comparison => comparison.whyNotSelected),
           ...(args.singleRoundDecision ? qualifiedAlternatives.map(alternative => alternative.qualification) : [])];
-        const unknownModels = args.candidates.filter(candidate => !getModelPrice(candidate.providerName, candidate.modelId));
+        const unknownModels = args.candidates.filter(candidate => !hasSuppliedPrice(candidate.providerName, candidate.modelId));
         const unknownComparedAlternative = selectionComparisons.some(comparison =>
-          !getModelPrice(comparison.providerName, comparison.modelId));
+          !hasSuppliedPrice(comparison.providerName, comparison.modelId));
         for (const claim of costClaims) {
           for (const clause of claim.split(/[;\n]|\.(?=\s|$)|\b(?:but|however|yet)\b/i)) {
             if (!unsupportedUnknownPriceComparison(clause)) continue;
-            if (!getModelPrice(selectedProvider, selectedModel) ||
-                unknownModels.some(candidate => clause.toLowerCase().includes(candidate.modelId.toLowerCase())) ||
+            if (!hasSuppliedPrice(selectedProvider, selectedModel) ||
+                unknownModels.some(candidate => mentionsExactRoutingModel(clause, candidate.modelId)) ||
                 (unknownComparedAlternative && /\b(?:alternatives?|other models?|all models?|the rest)\b/i.test(clause))) return null;
           }
+        }
+      }
+      if (args.consolidatedDecision && validateMatrixFacts) {
+        const issues = validateMatrixFacts(parsed);
+        if (issues.length) {
+          console.warn("[RoutingJudges] rejected_matrix_facts", { judge: sourceLabel, issues });
+          return null;
         }
       }
       return { selectedProvider, selectedModel, selectionJustification, selectionComparisons, qualifiedAlternatives,
@@ -2950,6 +2961,7 @@ EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, s
   };
   const candidateMatrix = neutral
     ? buildRoutingCapabilityMatrix(args.candidates, args.registryLookup, args.requestEvidence) : undefined;
+  const validateMatrixFacts = candidateMatrix ? routingJudgmentFactValidator(candidateMatrix) : undefined;
   // Consolidated decisions have one complete instruction set. Keep the legacy
   // prefix unchanged for already-persisted resumes and non-standalone routing.
   const judgeBrief = `${args.singleRoundDecision ? singleRoundInstructions : args.consolidatedDecision ? consolidatedInstructions : `${systemPrompt}${bestValueQualityContract}${neutral ? "\nCandidate input uses candidate_matrix: one shared column definition, exact eligible provider:model IDs, factual capabilities, inline prices and sparse evidence-based 1–10 ratings. Read each model's own price and rating vectors; indices are references, not scores or money. Never borrow values from another model or alias. Only named ratingColumns have measured scores; all other dimensions, including conversational abilities unless explicitly listed, are UNMEASURED. Missing prices are unknown, never evidence of cheapness. Do not invent scores, measured advantages or verified task success. Distinguish uncertain inference from supplied evidence in your rationale. Choose which dimensions matter for this request; no fixed weights. Missing ratings mean unknown, never average. Scores are configuration-specific historical measurements, NOT model capability ceilings; lower-effort or different-tool results do not establish inferiority under the current task/settings. A benchmark proxy is not general conversational quality. Numerical registry ratings do not by themselves supply the event IDs required for attributed_feedback or verified_outcome; they can inform reasoned_inference with uncertainty. Read confidence, measurement scope, actual contextual feedback and uncertainty before comparing candidates. All original hard constraints and quality-first Best Answer/Best Value rules still apply." : ""}`}\n\n${JSON.stringify({

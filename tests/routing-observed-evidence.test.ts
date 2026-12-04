@@ -80,7 +80,8 @@ test('model-attributed user feedback retains task, provenance, exact source and 
     source('openai','gpt-5-mini-2025-08-07','social-emotional','positive',
       {observed_at:'2020-01-01T00:00:00Z'}),
   ];
-  const poor = modelAttributedFeedback(rows,'openai','gpt-5-mini','social-emotional');
+  assert.equal(modelAttributedFeedback(rows,'openai','gpt-5-mini','social-emotional'),undefined,'a moving alias cannot borrow snapshot feedback');
+  const poor = modelAttributedFeedback(rows,'openai','gpt-5-mini-2025-08-07','social-emotional');
   assert.equal(poor?.negative,1);
   assert.equal(poor?.positive,0);
   assert.equal(poor?.evidence[0].source_id,'user-msg-1');
@@ -89,14 +90,14 @@ test('model-attributed user feedback retains task, provenance, exact source and 
   assert.match(poor?.uncertainty??'',/No evidence implies global model superiority/i);
   assert.equal(modelAttributedFeedback(rows,'anthropic','claude-sonnet-5-5','social-emotional')?.positive,1);
   assert.equal(modelAttributedFeedback(rows,'openai','gpt-5-mini','rewrite'),undefined);
-  const bestValueOnly = modelAttributedFeedback(rows,'openai','gpt-5-mini','general-text',Date.now(),true);
+  const bestValueOnly = modelAttributedFeedback(rows,'openai','gpt-5-mini-2025-08-07','general-text',Date.now(),true);
   assert.equal(bestValueOnly?.negative,0,'cross-intent feedback is not pre-accepted as task quality');
   assert.equal(bestValueOnly?.positive,0,'unrelated code-generation feedback must not contaminate conversation');
   assert.deepEqual(bestValueOnly?.evidence,[]);
   assert.equal(bestValueOnly?.potentially_comparable?.length,1);
   assert.equal(bestValueOnly?.potentially_comparable?.[0].source_intent,'social-emotional');
   assert.equal(bestValueOnly?.potentially_comparable?.[0].outcome,'negative');
-  assert.equal(modelAttributedFeedback(rows,'openai','gpt-5-mini','general-text'),undefined,
+  assert.equal(modelAttributedFeedback(rows,'openai','gpt-5-mini-2025-08-07','general-text'),undefined,
     'Best Answer retains exact-intent behavior');
   assert.equal(modelAttributedFeedback(rows,'openai','gpt-4o-mini','social-emotional'),undefined);
   assert.doesNotMatch(JSON.stringify(poor),/quality_score|provider_rank|preferred_provider/);
@@ -118,17 +119,17 @@ test('Best Value reads additional attributed feedback; Best Answer invokes only 
   }} as unknown as ReturnType<typeof admin.getSupabaseAdminClient>));
   try {
     const params = {name:'Katie',persona:'existing voice',summary:'',history:[],user:'Keep the conversation going'};
-    const candidates=[buildCandidateMetadata('openai','gpt-5-mini','general-text')];
+    const candidates=[buildCandidateMetadata('openai','gpt-5-mini-2025-08-07','general-text')];
     const providers=[new OpenAiProvider('test-only')];
     const answer=await runWithStandaloneAccounting(owner,()=>resolveRoutingEvidence(
       candidates,providers,params,'general-text',false));
     assert.deepEqual(calls,['standalone_routing_observations']);
-    assert.equal(answer.candidates['openai:gpt-5-mini'].quality.feedback,undefined);
+    assert.equal(answer.candidates['openai:gpt-5-mini-2025-08-07'].quality.feedback,undefined);
     calls.length=0;
     const value=await runWithStandaloneAccounting(owner,()=>resolveRoutingEvidence(
       candidates,providers,params,'general-text',true));
     assert.deepEqual(calls,['standalone_routing_observations','standalone_best_value_quality_feedback']);
-    const feedback=value.candidates['openai:gpt-5-mini'].quality.feedback;
+    const feedback=value.candidates['openai:gpt-5-mini-2025-08-07'].quality.feedback;
     assert.equal(feedback?.negative,0,'different-intent observations are not scored before task review');
     assert.equal(feedback?.potentially_comparable?.[0].outcome,'negative');
     assert.equal(feedback?.potentially_comparable?.[0].source_intent,'social-emotional');
@@ -215,30 +216,10 @@ test('unverified text quality still supplies trusted economic history', () => {
   assert.match(economic.expected_all_in_micro_usd!,/^[0-9]+$/);
 });
 
-test('consolidated evidence starts scoped reads together and never prepares candidate payloads', {timeout:3000}, async () => {
-  const calls:Array<{name:string;args:Record<string,unknown>}> = [];
-  let release!:() => void;
-  const bothReadsStarted = new Promise<void>(resolve => {release=resolve;});
-  const feedback:ObservedModelFeedback = {
-    request_id:'prior-code',observed_at:new Date().toISOString(),provider:'openai',model:'gpt-4o-mini',
-    intent:'code-generation',source:'message_reaction',dimension:'user_satisfaction',outcome:'positive',
-    confidence:'direct_response_reaction',source_id:'code-reaction',task_excerpt:'Fix my duplicate payment handling',
-  };
-  const db=mock.method(admin,'getSupabaseAdminClient',() => ({rpc:async(name:string,args:Record<string,unknown>) => {
-    calls.push({name,args});
-    if (calls.length===2) release();
-    await bothReadsStarted;
-    if (name==='standalone_routing_observations') return {data:{
-      observations:[row(),row('openai','gpt-4o-mini',{request_id:'prior-code',intent:'code-generation',status:'fail'}),
-        row('openai','gpt-4o-mini',{request_id:owner.requestId})],
-      overhead_micro_usd:'17',quality_feedback:[feedback],
-    },error:null};
-    return {data:[feedback,{...feedback,request_id:'prior-finance',intent:'financial-analysis',
-      outcome:'negative',source_id:'finance-reaction',task_excerpt:'Reconcile the cash forecast'},
-      {...feedback,request_id:owner.requestId,source_id:'current-unfinished'}],error:null};
-  }} as unknown as ReturnType<typeof admin.getSupabaseAdminClient>));
-  const provider=new OpenAiProvider('test-only');
+test('consolidated evidence consumes maintained registry data without RPCs or candidate preparation', async () => {
   let preparationCalls=0;
+  const db=mock.method(admin,'getSupabaseAdminClient',()=>{throw Error('Consolidated routing must not read raw evidence');});
+  const provider=new OpenAiProvider('test-only');
   provider.generate=async()=>{preparationCalls++;throw Error('Candidate preparation must not run');};
   try {
     const result=await runWithStandaloneAccounting(owner,()=>resolveRoutingEvidence([
@@ -247,28 +228,9 @@ test('consolidated evidence starts scoped reads together and never prepares cand
     ],[provider],{name:'Katie',persona:'complete unchanged context'.repeat(5000),summary:'',history:[],user:'Next task'},
     undefined,true,undefined,{mode:'consolidated'}));
     assert.equal(preparationCalls,0);
-    assert.deepEqual(calls.map(call=>call.name),['standalone_routing_observations','standalone_best_value_quality_feedback']);
-    for (const {args} of calls) assert.deepEqual({...args,p_intent:undefined},{
-      p_owner:owner.userId,p_actor:owner.actorId,p_chat:owner.chatId,p_request:owner.requestId,p_intent:undefined,
-    });
-    assert.equal(calls[0].args.p_intent,null,'no fabricated pre-classified intent');
-    const selected=result.candidates['openai:gpt-4o-mini'];
-    assert.deepEqual(selected.quality.observations.map(event=>event.source_intent),['rewrite','code-generation']);
-    assert.ok(selected.quality.observations.every(event=>event.comparability==='unassessed'));
-    assert.equal(selected.quality.feedback?.positive,0);
-    assert.equal(selected.quality.feedback?.negative,0);
-    assert.deepEqual(selected.quality.feedback?.evidence,[]);
-    assert.equal(selected.quality.feedback?.potentially_comparable?.length,2,'same receipt is deduplicated; current request is excluded');
-    assert.deepEqual(selected.quality.feedback?.potentially_comparable?.map(event=>event.source_intent),
-      ['code-generation','financial-analysis']);
-    assert.ok(selected.quality.feedback?.potentially_comparable?.every(event=>event.request_id && event.source_id));
-    assert.match(JSON.stringify(selected.economics),/request-total cost is unknown/);
-    assert.doesNotMatch(JSON.stringify(selected.economics),/serialized_request|expected_all_in_micro_usd/);
-    assert.deepEqual(result.candidates['openai:gpt-4.1'].quality,{status:'unknown',observations:[]});
-    const matrix=buildRoutingCapabilityMatrix([buildCandidateMetadata('openai','gpt-4o-mini','general-text')],undefined,result);
-    assert.match(JSON.stringify(matrix.observed),/"source_intent":"rewrite"/);
-    assert.match(JSON.stringify(matrix.observed),/"comparability":"unassessed"/,
-      'compact serialization must preserve source-task scope and unassessed comparability');
+    assert.deepEqual(result.candidates['openai:gpt-4o-mini'].quality,{status:'unknown',observations:[]});
+    assert.match(JSON.stringify(result.candidates['openai:gpt-4o-mini'].economics),/request-total cost is unknown/);
+    assert.doesNotMatch(JSON.stringify(result),/serialized_request|expected_all_in_micro_usd/);
   } finally {db.mock.restore();}
 });
 
@@ -282,7 +244,7 @@ test('unclassified evidence keeps missing task context and stale, foreign-model 
   const result=unclassifiedModelEvidence([row('openai','gpt-5-mini',{status:'unverified'})],[
     make(),make({observed_at:'2020-01-01T00:00:00Z'}),make({observed_at:'2099-01-01T00:00:00Z'}),
     make({model:'gpt-5'}),make({provider:'anthropic'}),
-  ],'openai','gpt-5-mini',now);
+  ],'openai','gpt-5-mini-2025-08-07',now);
   assert.deepEqual(result.observations,[]);
   assert.equal(result.feedback?.potentially_comparable?.length,1);
   assert.equal(result.feedback?.potentially_comparable?.[0].task_excerpt,null);

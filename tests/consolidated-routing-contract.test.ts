@@ -76,7 +76,7 @@ function judgment(message: string, selected: Choice, intent: RequestIntent = 'ge
   };
 }
 
-type Call = { provider: Provider; model: string; input: string; activity: string | undefined };
+type Call = { provider: Provider; model: string; input: string; activity: string | undefined; routingJudge?: true };
 type RouteOptions = NonNullable<Parameters<typeof chooseProvider>[3]>;
 type TestConfig = {
   message?: string;
@@ -99,7 +99,8 @@ async function route(config: TestConfig) {
       const scope = getAccountingScope();
       assert.equal(scope?.kind, 'standalone', 'judge calls must remain in the authenticated owner scope');
       const call: Call = { provider, model: params.modelId!, input: params.user,
-        activity: scope?.kind === 'standalone' ? scope.context.activity : undefined };
+        activity: scope?.kind === 'standalone' ? scope.context.activity : undefined,
+        routingJudge: params.routingJudge };
       calls.push(call);
       const output = await config.output(call);
       return { text: typeof output === 'string' ? output : JSON.stringify(output), provider, model: params.modelId! };
@@ -123,6 +124,7 @@ function payload(call: Call): Record<string, unknown> & { candidate_matrix: Rout
 
 function assertFourCalls(calls: Call[]) {
   assert.equal(calls.length, 4, 'one concurrent stage has four one-shot judges and no fifth classifier');
+  assert.ok(calls.every(call => call.routingJudge === true), 'all four judge adapters must receive the minimal control-plane system contract');
   assert.deepEqual(calls.map(call => call.provider).sort(), Object.keys(inventory).sort());
   assert.equal(new Set(calls.map(call => call.input)).size, 1, 'all judges receive the same complete input');
   assert.equal(new Set(calls.map(call => call.activity)).size, 4, 'judge attempts need independent durable activity identities');

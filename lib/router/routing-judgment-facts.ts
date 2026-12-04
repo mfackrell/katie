@@ -1,0 +1,184 @@
+import type { RoutingCapabilityMatrix } from './capability-matrix';
+
+type RecordValue = Record<string, unknown>;
+const object = (value: unknown): RecordValue => value && typeof value === 'object' && !Array.isArray(value)
+  ? value as RecordValue : {};
+const string = (value: unknown) => typeof value === 'string' ? value : '';
+const normalize = (value: string) => value.toLowerCase().replace(/[_–—-]/g, ' ');
+const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const modelPattern = (modelId: string, flags: string) => new RegExp(
+  `(?<![a-z0-9_./-])${escape(modelId)}(?![a-z0-9_/-]|\\.[a-z0-9])`, flags);
+
+/** A family/prefix is not an exact model/version reference. Sentence punctuation
+ * is allowed; a longer model ID or dotted version is a different identity. */
+export function mentionsExactRoutingModel(text: string, modelId: string): boolean {
+  return modelPattern(modelId, 'i').test(text);
+}
+
+export type RoutingFactIssue = {
+  code: 'missing_rating' | 'contradicted_rating' | 'missing_tariff' | 'unknown_tariff_comparison' | 'contradicted_tariff_comparison';
+  model: string;
+  dimension?: string;
+};
+type ModelFacts = {
+  key: string; model: string;
+  tariffs: Array<readonly [bigint, bigint]>;
+  ratings: Map<string, number[]>;
+};
+const amount = (value: unknown): bigint | null =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? BigInt(value)
+    : typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value) ? BigInt(value) : null;
+
+// Names of the established dimensions, including the ordinary-language labels
+// used in captured judgments. These identify asserted facts, never rank models.
+const dimensions = [
+  ['conversational_intelligence', 'conversational intelligence|conversational tone|conversational|conversation'],
+  ['emotional_intelligence', 'emotional intelligence|emotional nuance|emotional handling|emotional dimensions|emotional tone|social emotional|empathy'],
+  ['contextual_continuity', 'contextual continuity|context continuity|contextual understanding|context understanding'],
+  ['reasoning_depth', 'reasoning depth|reasoning'],
+  ['factual_accuracy', 'factual accuracy|factual'],
+  ['creativity_humor', 'creativity humor|creativity and humor|creativity|humor'],
+  ['coding_debugging', 'coding debugging|coding and debugging|coding|debugging'],
+  ['mathematical_analysis', 'mathematical analysis|mathematical and analytical ability|mathematical|mathematics|math|analytical ability'],
+  ['instruction_following', 'instruction following'],
+  ['reliability', 'reliability'],
+  ['response_speed', 'response speed|speed'],
+  ['cost_efficiency', 'cost efficiency'],
+] as const;
+const dimensionWords = dimensions.map(([, words]) => words).join('|');
+const metric = '(?:ratings?|scores?|proxies|proxy)';
+const beforeMetric = new RegExp(`${metric}\\s+(?:(?:for|on|in|of)\\s+)?(?:(?:${dimensionWords})\\s*(?:,|and|or)\\s*)*$`, 'i');
+const afterMetric = new RegExp(`^\\s*(?:,?\\s*(?:and|or)\\s+(?:${dimensionWords})\\s*)*\\s*(?:${metric}|scor(?:es|ed))\\b`, 'i');
+const clauses = (text: string) => text.split(/[;\n]|\.(?=\s|$)|\b(?:but|however|yet)\b|,\s*and\s+/i);
+
+function deniedRating(clause: string, start: number, end: number): boolean {
+  const before = clause.slice(0, start), after = clause.slice(end);
+  return /\b(?:no|without|neither|unmeasured|unknown|missing|not measured|not supplied)\s+(?:\w+\s+){0,3}$/i.test(before)
+    || new RegExp(`^\\s*(?:${metric}\\s*)?(?:(?:is|are|remain|remains)\\s+)?(?:unknown|unmeasured|missing|unavailable|not (?:supplied|measured|established))\\b`, 'i').test(after);
+}
+
+/** A bounded check of explicit matrix facts, not a quality evaluator. It cannot
+ * establish task fit from prose and never chooses or scores an answering model.
+ * Build once from the exact matrix serialized for these four original judges. */
+export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix) {
+  const models = new Map<string, ModelFacts>();
+  const providerColumn = matrix.columns.indexOf('provider_index');
+  const modelColumn = matrix.columns.indexOf('model');
+  const priceColumn = matrix.columns.indexOf('prices');
+  const ratingColumn = matrix.columns.indexOf('ratings');
+  for (const row of matrix.rows) {
+    const provider = matrix.providers[Number(row[providerColumn])], model = string(row[modelColumn]);
+    if (!provider || !model) continue;
+    const price = Array.isArray(row[priceColumn]) ? row[priceColumn] as unknown[] : [];
+    const tariffs: Array<readonly [bigint, bigint]> = [];
+    const addTariff = (input: unknown, output: unknown) => {
+      const i = amount(input), o = amount(output);
+      if (i !== null && o !== null) tariffs.push([i, o]);
+    };
+    addTariff(price[0], price[1]);
+    // Only reject a general direction when the opposite holds across every
+    // supplied tier combination. Mixed tariffs/tiers do not prove a direction.
+    if (Array.isArray(price[8])) for (const tier of price[8])
+      if (Array.isArray(tier)) addTariff(tier[1], tier[2]);
+    const ratings = new Map<string, number[]>();
+    const rating = Array.isArray(row[ratingColumn]) ? row[ratingColumn] as unknown[] : [];
+    const vector = Array.isArray(rating[0]) ? rating[0] as unknown[] : [];
+    for (const [index, column] of (matrix.ratingColumns ?? []).entries()) {
+      const cell = Array.isArray(vector[index]) ? (vector[index] as unknown[])[0] : vector[index];
+      if (typeof column[0] !== 'string' || !Number.isInteger(cell) || Number(cell) < 1 || Number(cell) > 10) continue;
+      ratings.set(column[0], [...(ratings.get(column[0]) ?? []), Number(cell)]);
+    }
+    const key = `${provider}:${model}`;
+    models.set(key, { key, model, tariffs, ratings });
+  }
+  const referencePatterns = [...models.values()].map(model => ({model,
+    pattern: modelPattern(model.model, 'gi')}));
+  const references = (clause: string) => referencePatterns.flatMap(({ model, pattern }) => {
+    return [...clause.matchAll(pattern)].map(match => ({ model, index: match.index!, end: match.index! + match[0].length }));
+  }).sort((a, b) => a.index - b.index || b.end - a.end);
+
+  const validate = (judgment: unknown): RoutingFactIssue[] => {
+    const parsed = object(judgment), selected = object(parsed.selected);
+    const selectedFacts = models.get(`${string(selected.provider)}:${string(selected.model)}`);
+    if (!selectedFacts) return []; // Eligibility remains enforced by the existing parser.
+    const issues: RoutingFactIssue[] = [];
+    const alternatives = Array.isArray(parsed.alternatives) ? parsed.alternatives.map(object) : [];
+    const otherFacts = alternatives.map(row => models.get(`${string(row.provider)}:${string(row.model)}`)).filter((row): row is ModelFacts => !!row);
+    const qualification = object(parsed.quality_qualification);
+    const fields: Array<{ text: string; subject: ModelFacts; comparison?: ModelFacts }> = [
+      ...[parsed.selection_justification, qualification.selected_fit, qualification.evidence_basis,
+        qualification.comparative_uncertainty, qualification.cost_after_qualification]
+        .filter((value): value is string => typeof value === 'string')
+        .map(text => ({ text, subject: selectedFacts })),
+      ...alternatives.flatMap(row => {
+        const subject = models.get(`${string(row.provider)}:${string(row.model)}`);
+        return subject ? [row.why_not_selected, row.qualification_reason]
+          .filter((value): value is string => typeof value === 'string')
+          .map(text => ({ text, subject, comparison: selectedFacts })) : [];
+      }),
+    ];
+
+    for (const field of fields) for (const raw of clauses(field.text)) {
+      const clause = normalize(raw);
+      const refs = references(raw);
+      for (const [dimension, words] of dimensions) {
+        for (const found of clause.matchAll(new RegExp(`\\b(?:${words})\\b`, 'gi'))) {
+          const start = found.index!, end = start + found[0].length;
+          const before = clause.slice(0, start), after = clause.slice(end);
+          const numeric = after.match(/^\s*(?:(?:rating|score|proxy)\s*)?(?:(?:is|of|equals|:)\s*)?\(?\s*(\d+(?:\.\d+)?)(?:\s*\/\s*10)?(?=[\s,;)\.]|$)/i);
+          const precedingNumeric = before.match(/\b(\d+(?:\.\d+)?)\s*\/\s*10\s+(?:(?:for|in|on)\s+)?$/i);
+          if (!beforeMetric.test(before) && !afterMetric.test(after) && !numeric && !precedingNumeric) continue;
+          if (deniedRating(clause, start, end)) continue;
+          const subject = refs.filter(ref => ref.end <= start).at(-1)?.model ?? field.subject;
+          const values = subject.ratings.get(dimension) ?? [];
+          if (!values.length) issues.push({ code: 'missing_rating', model: subject.key, dimension });
+          // In a '10 vs 9 for another model' expression, attribution of each
+          // numeral is ambiguous; validate presence without inventing attribution.
+          else if (numeric && !/^\s*(?:vs\.?|versus)\b/i.test(after.slice(numeric[0].length)) && !values.includes(Number(numeric[1])))
+            issues.push({ code: 'contradicted_rating', model: subject.key, dimension });
+          else if (precedingNumeric && !values.includes(Number(precedingNumeric[1])))
+            issues.push({ code: 'contradicted_rating', model: subject.key, dimension });
+        }
+      }
+
+      const costRaw = raw.replace(/\bno\s+(?:cheaper|costlier)(?:\s+(?:or|and)\s+(?:cheaper|costlier))*\s+claims?\s+(?:is|are)\s+made\b/gi, '');
+      const costClause = normalize(costRaw);
+      const costRefs = references(costRaw);
+      const known = costClause.match(/\b(?:(?:tariffs?|prices?|pricing)\s+(?:(?:are|is)\s+)?(?:known|listed|supplied|provided|verified|reviewed)|(?:known|listed|supplied|provided|verified|reviewed)\s+tariffs?|(?:both|all) models are priced)\b/i);
+      if (known && !/\b(?:not|no|without|if|might|could|may)\s*(?:(?:inline|actual|verified|reviewed|listed|supplied|documented|current)\s+){0,3}$/i.test(costClause.slice(0, known.index))) {
+          const subject = costRefs.filter(ref => ref.end <= known.index!).at(-1)?.model ?? field.subject;
+          const asserted = /\bboth models are priced\b/.test(known[0]) && otherFacts.length === 1 ? [selectedFacts, ...otherFacts]
+            : /\ball models are priced\b/.test(known[0]) ? [...models.values()] : [subject];
+          for (const model of asserted) if (!model.tariffs.length) issues.push({ code: 'missing_tariff', model: model.key });
+      }
+      const directions = /\b(?:(higher|greater|lower|less)\s+(?:listed\s+|reviewed\s+|unit\s+|per token\s+)?(?:cost|price|pricing|tariff)s?(?:\s+tier)?|(more expensive|less expensive|cheaper|costlier|higher priced|lower priced)|(?:cost|price|pricing|tariff)s?\s+(?:is\s+|are\s+)?(higher|greater|lower|less))\b/gi;
+      for (const claim of costClause.matchAll(directions)) {
+        const prefix = costClause.slice(0, claim.index);
+        if (/\b(?:not|cannot|can't|unable to|no basis to|not known to|not established as)\b[^.;]{0,45}$/i.test(prefix)) continue;
+        // Explicit usage-dependent/hypothetical totals are not unit-tariff facts.
+        if (/\b(?:if|might|could|may|expected|estimated)\b[^.;]{0,60}$/i.test(prefix) || /\btotal\s*$/i.test(prefix)
+          || /\b(?:token volume|output volume|different token counts|cache|cached|caching|write|writes|image|images|audio|video|tools?|batch)\b/i.test(costClause)) continue;
+        const before = costRefs.filter(ref => ref.end <= claim.index!);
+        const subject = before.at(-1)?.model ?? (/\bselected(?: model| candidate)?\b/i.test(prefix) ? selectedFacts : field.subject);
+        const target = costRefs.find(ref => ref.index >= claim.index! + claim[0].length && ref.model.key !== subject.key)?.model
+          ?? (subject.key !== selectedFacts.key ? selectedFacts : field.comparison?.key !== subject.key ? field.comparison : undefined)
+          ?? (otherFacts.length === 1 && otherFacts[0].key !== subject.key ? otherFacts[0] : undefined);
+        // A selected-model paragraph may say 'cheaper options exist'; it does
+        // not assert that the selected model itself has the lower unit price.
+        if (!field.comparison && !before.length && !/\b(?:selected|its)\b/i.test(prefix)) continue;
+        if (!target) continue;
+        if (!subject.tariffs.length || !target.tariffs.length) {
+          issues.push({ code: 'unknown_tariff_comparison', model: subject.key }); continue;
+        }
+        const lower = /lower|less|cheaper/.test(claim[0]);
+        const contradicted = subject.tariffs.every(own => target.tariffs.every(other =>
+          lower ? own[0] >= other[0] && own[1] >= other[1] : own[0] <= other[0] && own[1] <= other[1]));
+        if (contradicted) issues.push({ code: 'contradicted_tariff_comparison', model: subject.key });
+      }
+    }
+    return [...new Map(issues.map(issue => [`${issue.code}:${issue.model}:${issue.dimension ?? ''}`, issue])).values()];
+  };
+  return Object.assign(validate, {
+    hasPrice: (provider: string, model: string) => Boolean(models.get(`${provider}:${model}`)?.tariffs.length),
+  });
+}
