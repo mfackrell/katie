@@ -67,9 +67,14 @@ export async function assertPackageNativeResources(db,c){
  if(!checkpoint.grantId)checkpoint.grantId=(await one('select id from benchmark_execution_grants where developer_approval_id=$1',[approval.id])).id;
  const limits={...proof.limits,cumulativeTokens:260000,developmentTokens:200000,developmentCalls:16,completionTokens:60000,completionCalls:4,assessmentTokens:60000,assessmentCalls:4,ceilingMicrousd:String(Math.max(Number(proof.limits.ceilingMicrousd),260000*Number(proof.pricing.rateMicrousdPerToken))),windowStartsAt:'unchanged',expiresAt:snap.position.expiresAt};
  const proposal={version:'lifecycle-owner-proposal-v1',kind:'proposal_not_authorization',binding:snap.binding,current:snap.position,snapshotHash:snap.snapshotHash,scope:snap.scope,acceptance:snap.acceptance,shortages:['The fifth reserved request cannot fit the current paid native and SMART envelope.'],remaining:{tokens:87822},proposed:limits,expiresAt:Date.now()+30*60*1000};
- const offer=(await one('select benchmark_lifecycle_offer($1,$2,$3) o',[job.id,proposal,checkpoint])).o;
- let command={action:'repair_package',packageId,resources:{previousContractHash:proof.developmentContractHash,previousPackageHash:proof.packageContractHash,developmentTokens:140000,developmentCalls:12,packageTokens:200000,reason:'Continue the exact blocked request and retain completion and independent assessment reserves.',proposalId:offer.id}};
+ let command;
  const decide=cmd=>db.query('select project_org_decide($1,$2,$3)',[managerJob.id,managerJob.lease,JSON.stringify([cmd])]);
+ // Invalid proposal qualification is isolated; it is not a real amendment
+ // created after the retained manager began, and must not become its authority.
+ await probe(async()=>{
+ const offer=(await one('select benchmark_lifecycle_offer($1,$2,$3) o',[job.id,proposal,checkpoint])).o;
+ command={action:'repair_package',packageId,resources:{previousContractHash:proof.developmentContractHash,previousPackageHash:proof.packageContractHash,developmentTokens:140000,developmentCalls:12,packageTokens:200000,reason:'Continue the exact blocked request and retain completion and independent assessment reserves.',proposalId:offer.id}};
+
  await probe(()=>assert.rejects(()=>decide({...command,resources:{...command.resources,previousContractHash:'0'.repeat(64)}}),/Exact failed|source|hash/i));
  await probe(()=>assert.rejects(()=>decide({...command,resources:{...command.resources,previousPackageHash:'0'.repeat(64)}}),/Exact failed|source|hash/i));
  await probe(()=>assert.rejects(()=>decide({...command,resources:{...command.resources,packageTokens:180000}}),/protected reserves|commitments/i));
@@ -78,6 +83,7 @@ export async function assertPackageNativeResources(db,c){
   const original=(await one('select token_limit::int token_limit from project_worker_contracts where package_id=$1 and role=\'development\'',[packageId])).token_limit;
   try{await decide({action:'repair_package',packageId});}catch(error){assert.match(error.message,/repair|rejected|package|native|checkpoint/i);return;}
   assert.equal((await one('select token_limit::int token_limit from project_worker_contracts where package_id=$1 and role=\'development\'',[packageId])).token_limit,original,'Plain repair cannot silently enlarge native resources');
+ });
  });
  const retained=await (await import('./assert-retained-native-resource-floor.mjs')).assertRetainedNativeResourceFloor(db,{...c,manager,capacity,nativeCheckpoint:checkpoint,paid});
  managerJob=retained.claim.job;

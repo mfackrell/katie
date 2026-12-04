@@ -31,6 +31,10 @@ export async function assertRetainedNativeResourceFloor(db,c){
  assert.equal((await one("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null) ok",[source.job.id,source.job.lease,rejection])).ok,true);
  const failed=(await one('select project_org_schedule($1,$2) s',[project,await leaseProject()])).s;
  assert.equal(failed.blocked,'Project management cannot achieve its objective within bounded retry authority','Archive failure plus paid call-floor rejection retain the existing two-failure bound');
+ // Prior fixture stages use wall-clock event ordering. Insert this new block
+ // and its resume in actual order instead of reusing the transaction-start time.
+ const eventDefault=(await one("select pg_get_expr(d.adbin,d.adrelid) expression from pg_attrdef d join pg_attribute a on a.attrelid=d.adrelid and a.attnum=d.adnum where a.attrelid='public.project_events'::regclass and a.attname='created_at'")).expression;
+ await db.query('reset role');await db.query('alter table public.project_events alter column created_at set default clock_timestamp()');await db.query('set role service_role');
  await db.query("select finish_work_project($1,$2,'block',$3)",[project,await leaseProject(),{detail:failed.blocked}]);
  await probe(()=>assert.rejects(()=>db.query("select control_work_project($1,$2,$3,'resume')",[project,c.actor,c.chat]),/blocked|expired|unavailable/i));
  assert.equal((await one("select count(*)::int n from agent_missions where project_id=$1 and project_kind='management' and status='blocked' and project_evidence->>'previousMissionId'=$2",[project,source.mission.project_evidence.previousMissionId])).n,2);
@@ -61,14 +65,85 @@ export async function assertRetainedNativeResourceFloor(db,c){
  assert.equal(p1.active_mission_id,source.mission.project_evidence.previousMissionId,'Existing retained continuation returns to the same native execution checkpoint');
  const scheduled=(await one('select project_org_schedule($1,$2) s',[project,await leaseProject()])).s;
  assert.ok(scheduled.missionId,JSON.stringify(scheduled));
- const claim=(await one('select claim_mission_work() c')).c;assert.equal(claim.mission.id,scheduled.missionId);
+ let claim=(await one('select claim_mission_work() c')).c;assert.equal(claim.mission.id,scheduled.missionId);
  assert.equal(claim.job.payload.deterministicPackageCommissioning.sourceAssignmentId,source.job.id);
  const commands=async()=>(await one('select project_org_retained_package_commands($1,$2) p',[claim.job.id,claim.job.lease])).p;
  const marked=await commands();assert.equal(marked.operation,'native-package-resource-repair');assert.deepEqual(marked.commands,[raw]);
+ claim=await assertRetainedTransportRetry(db,{...c,claim,marked});
+ assert.deepEqual(await commands(),marked,'Second execution retains the exact original paid command and proof');
  for(const reserve of ['reserve_mission_call','reserve_mission_routing_call'])await probe(()=>assert.rejects(()=>db.query('select '+reserve+'($1,$2,$3,$4,100)',[claim.job.id,claim.job.lease,randomUUID(),'openai:gpt-5.3-codex']),/deterministic|retained|purchase/i));
  await probe(()=>assert.rejects(()=>db.query("select project_org_decide($1,$2,'[{\"action\":\"ready\"}]')",[claim.job.id,claim.job.lease]),/source|retained|command/i));
  const historicSource=(await one('select to_jsonb(j) j from mission_assignments j where id=$1',[source.job.id])).j;
  assert.deepEqual(historicSource,before.mission_assignments.find(j=>j.id===source.job.id));
  assert.equal(historicSource.status,'failed');assert.deepEqual(historicSource.payload.managementModelCheckpoint.response,response);
+ await db.query('reset role');await db.query('alter table public.project_events alter column created_at set default '+eventDefault);await db.query('set role service_role');
  return {claim,raw,response,source,history:before};
+}
+
+// Reproduce the actual read-only HttpError, then consume the existing second
+// job attempt. No new mission, model request, development cycle or authority.
+async function assertRetainedTransportRetry(db,c){
+ const {one,probe,install,project,claim,leaseProject}=c,migration='20261204020000_retained_package_transport_retry.sql';
+ const failure={detail:'Server Error',diagnostic:{stage:'work',errorType:'HttpError',httpStatus:502,acceptedIssue:false}};
+ const initial=await c.snapshot();
+ const commandFor=job=>(one('select project_org_retained_package_commands($1,$2) p',[job.id,job.lease])).then(row=>row.p);
+ const retryEvent=async()=>(await one("select to_jsonb(e) e from project_events e where project_id=$1 and event='retained_package_transport_retry' and data->>'assignmentId'=$2",[project,claim.job.id]))?.e;
+ // Future generic-worker retry queues the same assignment and records its
+ // first failure before reclaim. Roll back this branch before the live failure.
+ await probe(async()=>{
+  await db.query('reset role');await install(migration);await db.query('set role service_role');
+  const diagnostics={predicate:(await one('select project_org_retained_transport_failure($1) ok',[failure])).ok,proof:await commandFor(claim.job),approval:c.approval,claim,offers:(await db.query('select to_jsonb(o) o from benchmark_lifecycle_proposals o where task_id=$1',[c.job.id])).rows.map(r=>r.o)};
+  writeFileSync('/tmp/katie-retained-transport-precommit.json',JSON.stringify(diagnostics,null,2));
+  assert.equal(diagnostics.predicate,true);assert.deepEqual(diagnostics.proof,c.marked);
+  assert.ok(diagnostics.offers.every(offer=>offer.id===c.approval.developer_proposal_id),'Only the original consumed native proposal precedes the retry');
+  assert.equal(diagnostics.offers.length,1,'Original consumed authority remains present and immutable');
+  assert.equal((await one("select commit_mission_work($1,$2,$3,'[]','queued',null,null) ok",[claim.job.id,claim.job.lease,failure])).ok,true);
+  const saved=await retryEvent();assert.ok(saved,'Eligible automatic transport retry must retain an immutable failure event');assert.deepEqual(saved.data.result,failure);assert.equal(saved.data.priorAttempts,1);
+  await db.query('reset role');await db.query('update mission_assignments set available_at=now() where id=$1',[claim.job.id]);await db.query('set role service_role');
+  const next=(await one('select claim_mission_work() c')).c;assert.equal(next.job.id,claim.job.id);assert.equal(next.job.attempts,2);
+  const nextProof=await commandFor(next.job);
+  if(!nextProof)writeFileSync('/tmp/katie-retained-transport-reclaim.json',JSON.stringify({next,event:saved,snapshot:await c.snapshot()},null,2));
+  assert.deepEqual(nextProof,c.marked,'Automatic existing retry retains native command authority');
+  assert.equal((await one("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null) ok",[next.job.id,next.job.lease,failure])).ok,true);
+  await db.query("select finish_work_project($1,$2,'block',$3)",[project,await leaseProject(),{detail:'Project management cannot achieve its objective within bounded retry authority'}]);
+  assert.equal((await one('select project_org_retained_package_commands($1,null) p',[next.job.id])).p,null,'Second failed attempt cannot authorize a third');
+  await assert.rejects(()=>db.query("select control_work_project($1,$2,$3,'resume')",[project,c.actor,c.chat]),/blocked|expired|unavailable/i);
+ });
+ assert.deepEqual(await c.snapshot(),initial,'Automatic retry probe rolls back every execution record');
+ assert.equal((await one("select commit_mission_work($1,$2,$3,'[]','failed','blocked',null) ok",[claim.job.id,claim.job.lease,failure])).ok,true);
+ const stopped=(await one('select project_org_schedule($1,$2) s',[project,await leaseProject()])).s;
+ assert.equal(stopped.blocked,'Project management cannot achieve its objective within bounded retry authority');
+ await db.query("select finish_work_project($1,$2,'block',$3)",[project,await leaseProject(),{detail:stopped.blocked}]);
+ await probe(()=>assert.rejects(()=>db.query("select control_work_project($1,$2,$3,'resume')",[project,c.actor,c.chat]),/blocked|expired|unavailable/i));
+ const before=await c.snapshot();
+ await db.query('reset role');await install(migration);await db.query('set role service_role');
+ assert.deepEqual(await c.snapshot(),before,'Transport retry migration changes no paid, failed or authorized record');
+ const eligible=async()=>(await one('select project_org_retained_package_commands($1,null) p',[claim.job.id])).p;
+ assert.deepEqual(await eligible(),c.marked,'Actual zero-call HTTP502 failure admits only the retained paid decision');
+ const negative=async(sql,args=[])=>probe(async()=>{await db.query('reset role');await db.query(sql,args);await db.query('set role service_role');assert.equal(await eligible(),null,sql);});
+ await negative("update mission_assignments set result=jsonb_set(result,'{diagnostic,httpStatus}','403') where id=$1",[claim.job.id]);
+ await negative("update mission_assignments set result=jsonb_set(result,'{diagnostic,httpStatus}','402') where id=$1",[claim.job.id]);
+ await negative('update mission_assignments set attempts=2 where id=$1',[claim.job.id]);
+ await negative('delete from standalone_owner_bindings where owner_id=$1 and actor_id=$2 and chat_id=$3',[c.owner,c.actor,c.chat]);
+ await negative('update project_organization_authority set autonomous_execution=false where project_id=$1',[project]);
+ await negative("update work_projects set deadline=now()-interval '1 second' where id=$1",[project]);
+ await probe(()=>assert.rejects(()=>db.query("select control_work_project($1,$2,$3,'resume')",[project,randomUUID(),c.chat]),/scope|owner|no rows/i));
+ await db.query("select control_work_project($1,$2,$3,'resume')",[project,c.actor,c.chat]);
+ const after=await c.snapshot(),event=await retryEvent();
+ assert.deepEqual(event.data.result,failure);assert.deepEqual(event.data.priorAssignment,before.mission_assignments.find(j=>j.id===claim.job.id));
+ assert.deepEqual(event.data.priorMission,before.agent_missions.find(m=>m.id===claim.mission.id));
+ assert.deepEqual(event.data.priorProject,before.work_projects.find(p=>p.id===project));assert.equal(event.data.priorAttempts,1);
+ for(const table of Object.keys(before).filter(t=>!['work_projects','agent_missions','mission_assignments','project_events'].includes(t)))assert.deepEqual(after[table],before[table],table+' unchanged by same-job retry');
+ for(const table of ['agent_missions','mission_assignments']){assert.equal(after[table].length,before[table].length,'No replacement '+table);for(const row of before[table].filter(r=>r.id!==(table==='agent_missions'?claim.mission.id:claim.job.id)))assert.deepEqual(after[table].find(r=>r.id===row.id),row);}
+ for(const row of before.project_events)assert.deepEqual(after.project_events.find(e=>e.id===row.id),row,'Prior execution events remain unchanged');
+ const oldProject=before.work_projects.find(p=>p.id===project),newProject=after.work_projects.find(p=>p.id===project);
+ for(const key of ['active_mission_id','deadline','token_allowance','max_cycles','max_missions','cycles','failures','approved_hash'])assert.deepEqual(newProject[key],oldProject[key],key+' unchanged');
+ const queued=after.mission_assignments.find(j=>j.id===claim.job.id);assert.equal(queued.status,'queued');assert.equal(queued.attempts,1);assert.deepEqual(queued.result,failure);
+ for(const sql of ['update project_events set data=data where id=$1','delete from project_events where id=$1'])await probe(async()=>{await db.query('reset role');await assert.rejects(()=>db.query(sql,[event.id]),/immutable|append-only/i);});
+ assert.equal(await eligible(),null,'Existing retry receipt cannot be reused');
+ const next=(await one('select claim_mission_work() c')).c;assert.equal(next.job.id,claim.job.id);assert.equal(next.mission.id,claim.mission.id);assert.equal(next.job.attempts,2);assert.deepEqual(next.job.result,failure);
+ for(const key of ['calls','routing_calls','actual_tokens','reserved_tokens'])assert.equal(next.mission[key],0,'Read failure purchases no management inference');
+ assert.equal((await one('select count(*)::int n from mission_calls where job_id=$1',[next.job.id])).n,0);
+ console.log('RETAINED_NATIVE_RESOURCE_FLOOR_TRANSPORT_PASS: old exact502 terminal failure; future automatic queue and authenticated same-job resume; attempt1 preserved then claim2; immutable first failure; no new mission/coding cycle/paid call; denial and third attempt rejected');
+ return next;
 }
