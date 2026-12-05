@@ -1,3 +1,5 @@
+import {readFileSync} from 'node:fs';
+import ts from 'typescript';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -166,4 +168,34 @@ test('eligibility inspection still propagates authentication, unknown, malformed
  await assert.rejects(authenticate(wip.input,true),/checkpoint run attempt mismatch/);
  const malformed=fixture();malformed.state.diagnostics.wipCheckpoint={runId:'47229985534',runAttempt:'1',completedCheckpointSha:malformed.input.context.baselineSha};
  await assert.rejects(authenticate(malformed.input,true),/WIP diagnostic identity differs/);
+});
+
+test('dispatcher authenticates the current WIP rather than inherited clean-baseline recovery history',async()=>{
+ const source=readFileSync('lib/agents/development.ts','utf8');
+ const start=source.indexOf("}else if(a.developer_authority.packageResourceAmendment?.version==='ordinary-package-native-capacity-v1'");
+ const end=source.indexOf('  }catch{continue;} // Ineligible or unavailable evidence',start);
+ assert.ok(start>=0&&end>start,'actual dispatch checkpoint selection must be present');
+ const block=('if(false){}'+source.slice(start+1,end).trimEnd()).replace(/\n\s*}\s*$/,'');
+ // Exercise the actual dispatch branches with the existing authenticators at
+ // their boundary; no network, production state, or paid execution.
+ const compiled=ts.transpileModule('async function check(a,task){for(const candidate of [a]){'+block+'\nreturn true;}return false;}',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const events=[];
+ const marker={version:'ordinary-package-native-capacity-v1',capacitySourceStateHash:'f'.repeat(64)};
+ const wip={kind:'native-unverified-wip',checkpointSha:'a'.repeat(40),verification:'unverified'};
+ const clean={kind:'authenticated-clean-baseline',baselineSha:'b'.repeat(40)};
+ let authenticatedWip=wip,authenticatedClean=clean;
+ const check=new Function('authenticatedNativePackageCapacityCheckpoint','authenticatedLifecycleCheckpoint','digest','verifierRecovery','finalSuccessor','capacityRenewal','replacement',compiled+'\nreturn check;')(
+  async()=>{events.push('clean');return {checkpoint:authenticatedClean}},
+  async()=>{events.push('wip');return {checkpoint:authenticatedWip}},
+  digest,false,false,false,false);
+ const approval=checkpoint=>({id:'successor',developer_authority:{packageResourceAmendment:marker,checkpoint}});
+ assert.equal(await check(approval(wip),{id:'saved-task'}),true);
+ assert.deepEqual(events.splice(0),['wip']);
+ assert.equal(await check(approval({...clean,capacitySourceStateHash:marker.capacitySourceStateHash}),{id:'saved-task'}),true);
+ assert.deepEqual(events.splice(0),['clean']);
+ authenticatedWip={...wip,checkpointSha:'c'.repeat(40)};
+ assert.equal(await check(approval(wip),{id:'saved-task'}),false,'Changed WIP must not dispatch');
+ assert.deepEqual(events.splice(0),['wip']);
+ assert.equal(await check(approval({...clean,capacitySourceStateHash:'9'.repeat(64)}),{id:'saved-task'}),false,'Mismatched clean-baseline provenance must not dispatch');
+ assert.deepEqual(events.splice(0),['clean']);
 });

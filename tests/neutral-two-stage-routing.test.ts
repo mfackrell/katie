@@ -136,7 +136,10 @@ test('reviewed price estimates use tiered input/output rates and disclose cache,
   assert.equal(unknown.pricing,null);assert.equal(unknown.capabilities,null);
 });
 
-for(const video of [false,true]) test(`${video?'video':'image'} compatibility constrains LLM candidates independently of classification`,async()=>{
+for(const video of [false,true]) test(`${video?'video':'image'} compatibility constrains LLM candidates independently of classification`,async t=>{
+  // Replay the historical v1 capability fixture before the later documented
+  // endpoint redirect; current redirect semantics have separate dated tests.
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-11-30T12:00:00.000Z')});
   const rank=mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
   const providers=Object.entries(models).map(([name,ids])=>({name,listModels:async()=>[...ids],generate:async p=>{
     if(p.user.includes('CURRENT_USER_MESSAGE:'))return {text:JSON.stringify(understanding('Describe this')),provider:name,model:p.modelId!};

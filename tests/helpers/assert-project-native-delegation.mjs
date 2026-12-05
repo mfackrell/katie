@@ -193,7 +193,9 @@ export async function assertProjectNativeDelegation(db,rival){
   const html=execFileSync(process.execPath,['--input-type=module','-e',milestone?"import {render} from './app/pilot/view/render.mjs';console.log(render())":"import {sum} from './app/pilot/engine/sum.mjs';console.log('<p id=\"state\">'+sum(2,3)+'</p>')"],{cwd:workspace,encoding:'utf8',env:{PATH:process.env.PATH}}).trim();
   const app=createServer((_req,res)=>{res.setHeader('content-type','text/html');res.end(html);});
   await new Promise(done=>app.listen(0,'127.0.0.1',done));let browserChecks;
-  try{browserChecks=await runScenarios(contract,'http://127.0.0.1:'+app.address().port,{timeout:4000});assert.equal(browserChecks.every(c=>c.passed),!deficient);}
+  // Disposable CI startup consumed nearly the entire 4s fixture deadline.
+  // Keep the real rendered assertion, with bounded startup headroom only here.
+  try{browserChecks=await runScenarios(contract,'http://127.0.0.1:'+app.address().port,{timeout:20000});assert.equal(browserChecks.every(c=>c.passed),!deficient);}
   finally{await new Promise(done=>app.close(done));}
   const result={output:'Real source/test result from deterministic model fixture',verification:{testedHeadSha:head,reviewedHeadSha:head,observedHeadSha:head,changedFiles:assertProjectScope(request,workspace,true).map(path=>({path})),packageDelta:{baseSha:previousHead,headSha:head,changedFiles:git('diff','--name-only',previousHead,head).split('\n').map(path=>({path}))},projectAcceptance:{version:1,projectId:project,contractHash:run.binding.contractHash,headSha:head,passed:browserChecks.every(c=>c.passed),checks:browserChecks},localTest:{command:['node','--test',testPath],exitCode:check.status,stdout:check.stdout},checkpoint}};
   await db.query("update mission_assignments set status='completed',result=$2,lease=null,lease_until=null where id=$1",[job.id,result]);

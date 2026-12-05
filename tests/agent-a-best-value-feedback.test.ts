@@ -161,7 +161,10 @@ function registeredModels(includeIndependentJudges=false):Map<LlmProvider['name'
   return snapshot;
 }
 
-test('Best Value rejects other-model feedback across four one-shot consolidated judgments',async()=>{
+test('Best Value rejects other-model feedback across four one-shot consolidated judgments',async t=>{
+  // The exact Google transport is now a documented redirect. Freeze the source
+  // observation date so this fixture tests current projection rather than wall time.
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-05T00:01:00.000Z')});
   const rank=mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
   const quote=mock.method(evidence,'resolveRoutingEvidence',async(candidates:Parameters<typeof evidence.resolveRoutingEvidence>[0])=>
     ({overhead:{status:'unknown'},candidates:Object.fromEntries(candidates.map(x=>
@@ -207,8 +210,12 @@ test('Best Value rejects other-model feedback across four one-shot consolidated 
       assert.deepEqual(candidates.map(candidate=>candidate.key).sort(),[
         'anthropic:claude-sonnet-4-6','google:gemini-2.5-flash','grok:grok-4.3','openai:gpt-5-mini','openai:gpt-5.4',
       ]);
-      assert.ok(candidates.every(candidate=>candidate.facts[0]==='10000'&&candidate.facts[1]===1),
-        'all fixture candidates retain their verified text-only capability facts');
+      const redirected=candidates.find(candidate=>candidate.key==='google:gemini-2.5-flash');
+      assert.ok(redirected);
+      assert.equal(redirected.facts[0],'?????','historical capabilities do not describe the redirected runtime');
+      assert.deepEqual((redirected.facts[7] as unknown[]).slice(0,2),['gemini-3.5-flash-lite','2026-12-01']);
+      assert.ok(candidates.filter(candidate=>candidate!==redirected).every(candidate=>candidate.facts[0]==='10000'&&candidate.facts[1]===1),
+        'all nonredirected fixture candidates retain their verified text-only capability facts');
       assert.equal(candidates.find(candidate=>candidate.key==='openai:gpt-5-mini')?.observed?.feedback,undefined,
         'the selected model has no attributed feedback');
       const feedback=candidates.find(candidate=>candidate.key==='openai:gpt-5.4')?.observed?.feedback as {
