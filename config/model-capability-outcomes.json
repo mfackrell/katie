@@ -1,4 +1,19 @@
 {
   "version": "reviewed-capability-outcomes-v1",
-  "updates": []
+  "updates": [],
+  "maintenance": {
+    "version": "reviewed-katie-learning-v1",
+    "scopes": [{
+      "owner_id": "04ed6c05-a586-4a56-ba81-1b50e378746b",
+      "actor_id": "f94eeb41-9bcd-4eb8-9896-bb92e5e3b5c0",
+      "reviewed_seed_attempt_ids": [
+        "b05243b8-0b6c-4481-8c96-5bb49ce5afaf",
+        "46811ae8-55a0-42d9-b4e8-3364b72dd90e",
+        "c51425bc-8d56-4ebb-b767-df2ee6c86faf"
+      ]
+    }],
+    "lookback_days": 30,
+    "recent_attempt_pages": 8,
+    "max_responses": 64
+  }
 }

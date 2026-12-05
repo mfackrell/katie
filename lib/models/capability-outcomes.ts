@@ -75,7 +75,7 @@ export function outcomeRuntimeConfiguration(prepared: unknown): JsonRecord {
     : typeof value === "number" && Number.isFinite(value)));
 }
 
-const feedbackLabels: Record<CapabilityDimension, string> = {
+export const CAPABILITY_FEEDBACK_LABELS: Record<CapabilityDimension, string> = {
   conversational_intelligence: "Conversational intelligence", emotional_intelligence: "Emotional intelligence",
   contextual_continuity: "Contextual continuity", reasoning_depth: "Reasoning depth", factual_accuracy: "Factual accuracy",
   creativity_humor: "Creativity and humor", coding_debugging: "Coding and debugging",
@@ -90,24 +90,90 @@ function textMessage(content: unknown): string | undefined {
   return content;
 }
 
-/** Deliberately limited to complete, non-streaming text receipts whose entire
- * output can be bound exactly. Multipart continuations, transformed responses,
- * missing text and unfamiliar receipt formats remain unknown. */
-function receiptText(checkpoint: unknown): string | undefined {
+/** Text must reproduce the COMPLETE provider receipt, including streaming
+ * terminal events. Truncated streams, tools/media and unfamiliar formats stay
+ * unknown. This is an attribution reader, never a provider retry. */
+export function capabilityOutcomeReceiptText(checkpoint: unknown): string | undefined {
   const cp = object(checkpoint);
   if (cp.status !== 200 || typeof cp.body !== "string") return undefined;
   let response: JsonRecord;
-  try { response = object(JSON.parse(cp.body)); } catch { return undefined; }
-  if (typeof response.output_text === "string") return response.output_text;
+  try { response = object(JSON.parse(cp.body)); } catch {
+    const events: JsonRecord[] = [];
+    let done = false;
+    for (const block of cp.body.replace(/\r\n/g,"\n").split("\n\n")) {
+      const data = block.split("\n").filter(line=>line.startsWith("data:"))
+        .map(line=>line.slice(5).trimStart()).join("\n");
+      if (!data) continue;
+      if (data === "[DONE]") {done=true;continue;}
+      try { const event=object(JSON.parse(data)); if (!Object.keys(event).length || event.error || event.type === "error") return undefined; events.push(event); }
+      catch { return undefined; }
+    }
+    if (!events.length) return undefined;
+    const terminal=events.filter(event=>event.type === "response.completed");
+    if (terminal.length === 1) {
+      if (events.some(event=>["response.failed","response.incomplete"].includes(String(event.type)))) return undefined;
+      const final=object(terminal[0].response);
+      if (final.status !== "completed") return undefined;
+      return capabilityOutcomeReceiptText({status:200,body:JSON.stringify(final)});
+    }
+    if (events.some(event=>event.type === "message_start")) {
+      if (!events.some(event=>event.type === "message_stop") || !events.some(event=>event.type === "message_delta" &&
+          ["end_turn","stop_sequence"].includes(String(object(event.delta).stop_reason)))) return undefined;
+      let text="";
+      for (const event of events) {
+        if (event.type === "content_block_start") {
+          const part=object(event.content_block);
+          if (!["text","thinking","redacted_thinking"].includes(String(part.type))) return undefined;
+          if (part.type === "text") {if (typeof part.text !== "string") return undefined; text+=part.text;}
+        }
+        if (event.type === "content_block_delta" && object(event.delta).type === "text_delta") {
+          if (typeof object(event.delta).text !== "string") return undefined;
+          text+=object(event.delta).text;
+        }
+      }
+      return text || undefined;
+    }
+    if (events.some(event=>Array.isArray(event.choices))) {
+      if (!done) return undefined;
+      let text="", finished=false;
+      for (const event of events) {
+        if (!Array.isArray(event.choices) || event.choices.length>1) return undefined;
+        if (!event.choices.length) continue; // usage-only terminal frame
+        const choice=object(event.choices[0]), delta=object(choice.delta);
+        if (choice.index !== 0 || delta.tool_calls || delta.function_call) return undefined;
+        if (typeof delta.content === "string") text+=delta.content;
+        else if (delta.content != null) return undefined;
+        if (choice.finish_reason != null) {if (choice.finish_reason !== "stop") return undefined; finished=true;}
+      }
+      return finished && text ? text : undefined;
+    }
+    if (events.some(event=>Array.isArray(event.candidates))) {
+      let text="", finished=false;
+      for (const event of events) {
+        if (!Array.isArray(event.candidates) || event.candidates.length !== 1) return undefined;
+        const candidate=object(event.candidates[0]), parts=object(candidate.content).parts;
+        if (candidate.finishReason != null) {if (candidate.finishReason !== "STOP") return undefined;finished=true;}
+        if (parts == null && candidate.finishReason === "STOP") continue;
+        if (!Array.isArray(parts) || parts.some(part=>typeof object(part).text !== "string")) return undefined;
+        text+=parts.filter(part=>object(part).thought!==true).map(part=>object(part).text).join("");
+      }
+      return finished && text ? text : undefined;
+    }
+    return undefined;
+  }
+  if (response.error) return undefined;
+  if (typeof response.output_text === "string") return response.status === "completed" ? response.output_text : undefined;
   const choices = response.choices;
   if (Array.isArray(choices) && choices.length === 1) {
+    if (object(choices[0]).finish_reason !== "stop") return undefined;
     const content = object(object(choices[0]).message).content;
     return typeof content === "string" ? content : undefined;
   }
-  if (Array.isArray(response.content) && response.content.every(item => object(item).type === "text"))
+  if (Array.isArray(response.content) && ["end_turn","stop_sequence"].includes(String(response.stop_reason)) && response.content.every(item => object(item).type === "text"))
     return response.content.map(item => object(item).text).every(item => typeof item === "string")
       ? response.content.map(item => object(item).text).join("") : undefined;
   if (Array.isArray(response.output)) {
+    if (response.status !== "completed") return undefined;
     const messages = response.output.filter(item => object(item).type === "message");
     if (messages.length !== 1) return undefined;
     const parts = object(messages[0]).content;
@@ -115,11 +181,33 @@ function receiptText(checkpoint: unknown): string | undefined {
       return parts.map(item => object(item).text).join("\n").trim();
   }
   if (Array.isArray(response.candidates) && response.candidates.length === 1) {
+    if (object(response.candidates[0]).finishReason !== "STOP") return undefined;
     const parts = object(object(response.candidates[0]).content).parts;
     if (Array.isArray(parts) && parts.every(item => typeof object(item).text === "string"))
       return parts.filter(item => object(item).thought !== true).map(item => object(item).text).join("");
   }
   return undefined;
+}
+
+/** Only provider response identities are read; nested output-item IDs are not
+ * model versions or billing receipt IDs. Conflicts remain unknown. */
+export function capabilityOutcomeReceiptIdentity(checkpoint:unknown):{model:string;id:string}|undefined {
+  const cp=object(checkpoint);if(cp.status!==200||typeof cp.body!=="string")return undefined;
+  const roots:JsonRecord[]=[];
+  try{roots.push(object(JSON.parse(cp.body)));}catch{
+    for(const block of cp.body.replace(/\r\n/g,"\n").split("\n\n")){
+      const data=block.split("\n").filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\n");
+      if(!data||data==="[DONE]")continue;try{roots.push(object(JSON.parse(data)));}catch{return undefined;}
+    }
+  }
+  const models=new Set<string>(),ids=new Set<string>();
+  for(const root of roots)for(const value of [root,object(root.response),object(root.message)]){
+    if(nonempty(value.model))models.add(value.model);
+    if(nonempty(value.modelVersion))models.add(value.modelVersion);
+    if(nonempty(value.id))ids.add(value.id);
+    if(nonempty(value.responseId))ids.add(value.responseId);
+  }
+  return models.size===1&&ids.size===1 ? {model:[...models][0],id:[...ids][0]} : undefined;
 }
 
 function expectedRating(update: ReviewedCapabilityOutcome): CapabilityRating {
@@ -180,7 +268,7 @@ export function verifyCapabilityOutcome(update: ReviewedCapabilityOutcome, recor
         request.status !== "completed" || request.actor_id !== update.actor_id || request.chat_id !== update.chat_id ||
         request.request_id !== update.request_id || ![update.model_id,update.resolved_model_id].includes(String(request.assistant_model)) ||
         !nonempty(request.assistant_content) ||
-        hash(request.assistant_content) !== update.response_sha256 || receiptText(attempt.response_checkpoint) !== request.assistant_content ||
+        hash(request.assistant_content) !== update.response_sha256 || capabilityOutcomeReceiptText(attempt.response_checkpoint) !== request.assistant_content ||
         !Number.isFinite(Date.parse(nowIso)) || Date.parse(update.observed_at) > Date.parse(nowIso)) return false;
     const prepared = object(attempt.prepared_payload);
     const frozen = {schemaVersion:prepared.schemaVersion,provider:prepared.provider,model:prepared.model,endpoint:prepared.endpoint,payload:prepared.payload};
@@ -212,7 +300,7 @@ export function verifyCapabilityOutcome(update: ReviewedCapabilityOutcome, recor
       typeof previous.created_at === "string" && Number.isFinite(Date.parse(previous.created_at)) &&
       Date.parse(previous.created_at) <= Date.parse(completed) && Date.parse(previous.created_at) < Date.parse(update.observed_at) &&
       typeof text === "string" && hash(text) === update.feedback_text_sha256 &&
-      text.trim() === `${feedbackLabels[update.dimension]}: ${update.value}/10`;
+      text.trim() === `${CAPABILITY_FEEDBACK_LABELS[update.dimension]}: ${update.value}/10`;
   } catch { return false; }
 }
 

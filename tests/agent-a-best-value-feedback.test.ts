@@ -38,14 +38,20 @@ function fakeDatabase(options?:{lastRole?:string;priorStatus?:string;priorActor?
     chat_requests:{request_id:'req-previous',assistant_message_id:'assistant-previous',assistant_model:options?.requestModel??'gpt-5-mini',completed_at:options?.priorCompletedAt===undefined?'2026-11-18T22:09:59.000Z':options.priorCompletedAt}
   };
   const seen:Array<{table:string;eq:Array<[string,unknown]>;lt:Array<[string,unknown]>}>=[];
-  const db={from:(table:string)=>{
+  const db={rpc:async(name:string,args:Record<string,string>)=>{
+    assert.equal(name,'standalone_load_workflow');
+    if(args.p_owner!==owner.userId)return {data:null,error:null};
+    const identity={owner_id:owner.userId,actor_id:owner.actorId,chat_id:owner.chatId,request_id:args.p_request};
+    return {data:args.p_request==='req-previous' ? {...identity,status:'completed',checkpoints:{'routing-delivery-audit:v1':{provider:'openai',model:options?.auditModel??'gpt-5-mini',classifiedIntent:'social-emotional'}}}
+      : options?.currentExists===false?null:{...identity,...rows.standalone_workflows as object},error:null};
+  },from:(table:string)=>{
     const state={table,eq:[] as Array<[string,unknown]>,lt:[] as Array<[string,unknown]>};
     seen.push(state);
     const query={
       select:()=>query,eq:(key:string,val:unknown)=>{state.eq.push([key,val]);return query;},
       lt:(key:string,val:unknown)=>{state.lt.push([key,val]);return query;},
       order:()=>query,
-      limit:async()=>({data:table==='messages'?[{id:'assistant-previous',role:options?.lastRole??'assistant',model:options?.savedModel??'gpt-5-mini'}]:[],error:null}),
+      limit:async()=>({data:table==='messages'?[{id:'assistant-previous',role:options?.lastRole??'assistant',content:JSON.stringify({text:'Saved answer',model:options?.savedModel??'gpt-5-mini'})}]:[],error:null}),
       maybeSingle:async()=>({data:table==='standalone_workflows'
         ? state.eq.some(([key,val])=>key==='request_id'&&val==='req-previous')
           ? {status:'completed',checkpoints:{'routing-delivery-audit:v1':{provider:'openai',model:options?.auditModel??'gpt-5-mini',classifiedIntent:'social-emotional'}}}
@@ -155,7 +161,10 @@ function registeredModels(includeIndependentJudges=false):Map<LlmProvider['name'
   return snapshot;
 }
 
-test('Best Value rejects other-model feedback across four one-shot consolidated judgments',async()=>{
+test('Best Value rejects other-model feedback across four one-shot consolidated judgments',async t=>{
+  // The exact Google transport is now a documented redirect. Freeze the source
+  // observation date so this fixture tests current projection rather than wall time.
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-05T00:01:00.000Z')});
   const rank=mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
   const quote=mock.method(evidence,'resolveRoutingEvidence',async(candidates:Parameters<typeof evidence.resolveRoutingEvidence>[0])=>
     ({overhead:{status:'unknown'},candidates:Object.fromEntries(candidates.map(x=>
@@ -201,8 +210,12 @@ test('Best Value rejects other-model feedback across four one-shot consolidated 
       assert.deepEqual(candidates.map(candidate=>candidate.key).sort(),[
         'anthropic:claude-sonnet-4-6','google:gemini-2.5-flash','grok:grok-4.3','openai:gpt-5-mini','openai:gpt-5.4',
       ]);
-      assert.ok(candidates.every(candidate=>candidate.facts[0]==='10000'&&candidate.facts[1]===1),
-        'all fixture candidates retain their verified text-only capability facts');
+      const redirected=candidates.find(candidate=>candidate.key==='google:gemini-2.5-flash');
+      assert.ok(redirected);
+      assert.equal(redirected.facts[0],'?????','historical capabilities do not describe the redirected runtime');
+      assert.deepEqual((redirected.facts[7] as unknown[]).slice(0,2),['gemini-3.5-flash-lite','2026-12-01']);
+      assert.ok(candidates.filter(candidate=>candidate!==redirected).every(candidate=>candidate.facts[0]==='10000'&&candidate.facts[1]===1),
+        'all nonredirected fixture candidates retain their verified text-only capability facts');
       assert.equal(candidates.find(candidate=>candidate.key==='openai:gpt-5-mini')?.observed?.feedback,undefined,
         'the selected model has no attributed feedback');
       const feedback=candidates.find(candidate=>candidate.key==='openai:gpt-5.4')?.observed?.feedback as {

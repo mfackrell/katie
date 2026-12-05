@@ -1,10 +1,14 @@
 import { isNonConversationalModel } from "./non-conversational";
 import { getSupabaseAdminClient } from "@/lib/data/supabase/admin";
 import type { LlmProvider } from "@/lib/providers/types";
-import { fetchOfficialModelEvidence, officialModelSpec, type PublishedModelEvidence, type OfficialModelSpec } from "./provider-evidence";
+import { fetchOfficialModelEvidence, officialModelSpec, readDocumentedRuntimeEvidence, refreshDocumentedRuntimeEvidence,
+  type DocumentedRuntimeEvidence, type PublishedModelEvidence, type OfficialModelSpec } from "./provider-evidence";
 import { capabilityRatingSources, readCapabilityRatingSnapshot, refreshCapabilityRatingMetadata, retainCapabilityRatingMetadata,
   type CapabilityRatingSnapshot, type CapabilityRatingSource } from "./capability-ratings";
 import { reviewedCapabilityOutcomes } from "./capability-outcomes";
+import { maintainedCapabilityLearning, type MaintainedModelEvidence } from "./capability-learning";
+import { refreshEvaluationEvidence,storeEvaluationEvidence,readEvaluationEvidence } from "./capability-evaluation-evidence";
+import { loadRoutingPricingSnapshot,retainRoutingPricingMetadata,storeRoutingPricing,readRoutingPricing,type RoutingPricingEvidence } from "./routing-pricing";
 import { getAccountingScope } from "@/lib/standalone-accounting/context";
 
 export type RoutingEligibility = "verified" | "restricted" | "manual_override_only" | "disabled";
@@ -67,6 +71,9 @@ export type RegistryRoutingModel = Pick<
 > & {
   capability_ratings?: CapabilityRatingSnapshot;
   capability_rating_sources?: Record<string, CapabilityRatingSource>;
+  maintained_evidence?: MaintainedModelEvidence;
+  routing_pricing?: RoutingPricingEvidence;
+  documented_runtime?: DocumentedRuntimeEvidence;
   context_window_tokens?: number;
   max_output_tokens?: number;
   supported_endpoints?: string[];
@@ -470,6 +477,18 @@ export async function refreshModelRegistry(providers: LlmProvider[], options?: {
   const nowIso = new Date().toISOString();
   const pricingCatalog = await fetchLiteLlmPricingCatalog();
   const outcomes: ModelRefreshOutcome[] = [];
+  // Read/interpret outcomes ONCE in the existing maintenance job, not once per
+  // candidate or conversational request. No inference is performed here.
+  const [learning,routingPrices,evaluations] = options?.refreshCapabilityRatings ? await Promise.all([
+    maintainedCapabilityLearning.refresh(nowIso),loadRoutingPricingSnapshot(nowIso).catch(()=>undefined),refreshEvaluationEvidence(nowIso),
+  ]) : [undefined,undefined,undefined];
+  if (learning) console.info("[ModelRegistry] capability_learning_refreshed", {
+    inspected_attempts: learning.inspected_attempts, verified_responses: learning.observations.length,
+    rejected_responses: learning.rejected_responses, failed_scope_count: learning.failed_scopes.length,
+  });
+  if(evaluations)console.info("[ModelRegistry] capability_evaluations_refreshed",{
+    verified_model_observations:evaluations.observations.length,rejected:evaluations.rejected,failed_scope_count:evaluations.failedScopes.length,
+  });
 
   for (const provider of providers) {
     try {
@@ -491,6 +510,10 @@ export async function refreshModelRegistry(providers: LlmProvider[], options?: {
         .returns<PriorPublishedSnapshot>();
       if (priorError) throw new Error(priorError.message);
       const priorById = new Map((priorRows ?? []).map((row) => [row.normalized_model_id, row]));
+      const documentedRuntime = options?.verifyPublishedSources
+        ? await refreshDocumentedRuntimeEvidence(provider.name, discovered.map(normalizeModelId),
+            new Map((priorRows ?? []).map(row => [row.normalized_model_id, row.source_metadata ?? {}])), nowIso)
+        : undefined;
       const verifiedById = new Map((priorRows ?? [])
         .filter((row) => row.pricing_status === "verified")
         .map((row) => [row.normalized_model_id, row]));
@@ -542,16 +565,21 @@ export async function refreshModelRegistry(providers: LlmProvider[], options?: {
             nowIso
           );
           const priorMetadata = priorById.get(normalized)?.source_metadata;
-          const retainedRatings = retainCapabilityRatingMetadata(row.source_metadata, priorMetadata);
+          const retainedRatings = retainRoutingPricingMetadata(retainCapabilityRatingMetadata(row.source_metadata, priorMetadata),priorMetadata);
           row.source_metadata = options?.refreshCapabilityRatings
             ? refreshCapabilityRatingMetadata(provider.name, modelId, retainedRatings, nowIso, priorMetadata)
             : retainedRatings;
+          const runtimeEvidence = documentedRuntime?.get(normalized) ?? priorMetadata?.documented_runtime;
+          if (runtimeEvidence) row.source_metadata = {...row.source_metadata, documented_runtime: runtimeEvidence};
           return row;
         });
 
       if (options?.refreshCapabilityRatings) {
         await Promise.all(rows.map(async row => {
           row.source_metadata = await reviewedCapabilityOutcomes.refresh(provider.name, row.model_id, row.source_metadata, nowIso);
+          if (learning) row.source_metadata = maintainedCapabilityLearning.store(provider.name, row.model_id, row.source_metadata, learning);
+          if(evaluations)row.source_metadata=storeEvaluationEvidence(provider.name,row.model_id,row.source_metadata,evaluations);
+          if (routingPrices) row.source_metadata = storeRoutingPricing(provider.name,row.model_id,row.source_metadata,routingPrices);
         }));
       }
 
@@ -717,8 +745,17 @@ export function buildRoutingRegistrySnapshot(
     const meta = persisted.source_metadata ?? {};
     const publicRatings = readCapabilityRatingSnapshot(persisted.provider_name, persisted.model_id, meta, nowIso);
     const scopedRatings = reviewedCapabilityOutcomes.read(persisted.provider_name, persisted.model_id, meta, nowIso);
-    const ratingSnapshot = publicRatings && scopedRatings
-      ? {...publicRatings,scoped_ratings:scopedRatings.ratings} : publicRatings;
+    const learned = maintainedCapabilityLearning.read(persisted.provider_name, persisted.model_id, meta, nowIso);
+    const evaluated=readEvaluationEvidence(persisted.provider_name,persisted.model_id,meta,nowIso);
+    const routingPrice=readRoutingPricing(persisted.provider_name,persisted.model_id,meta,nowIso);
+    const documentedRuntime=readDocumentedRuntimeEvidence(persisted.provider_name,persisted.model_id,meta,nowIso);
+    const scopedCells={...scopedRatings?.ratings};
+    for(const [dimension,rating] of [...Object.entries(evaluated?.ratings??{}),...Object.entries(learned?.ratings ?? {})]) {
+      const key=dimension as keyof typeof scopedCells;
+      if(!scopedCells[key]||Date.parse(rating.observed_at)>Date.parse(scopedCells[key]!.observed_at))scopedCells[key]=rating;
+    }
+    const ratingSnapshot = publicRatings && Object.keys(scopedCells).length
+      ? {...publicRatings,scoped_ratings:scopedCells} : publicRatings;
     const positiveInteger = (value: unknown): number | undefined =>
       typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
     const effective: RegistryRoutingModel = {
@@ -740,7 +777,10 @@ export function buildRoutingRegistrySnapshot(
       speed_tier: persisted.speed_tier,
       cost_tier: persisted.cost_tier,
       ...(ratingSnapshot ? {capability_ratings: ratingSnapshot, capability_rating_sources:
-        {...capabilityRatingSources(publicRatings),...scopedRatings?.sources}} : {}),
+        {...capabilityRatingSources(publicRatings),...scopedRatings?.sources,...evaluated?.sources,...learned?.rating_sources}} : {}),
+      ...(learned ? {maintained_evidence: learned} : {}),
+      ...(routingPrice ? {routing_pricing:routingPrice} : {}),
+      ...(documentedRuntime ? {documented_runtime:documentedRuntime} : {}),
       ...(positiveInteger(meta.context_window_tokens) ? {context_window_tokens: positiveInteger(meta.context_window_tokens)} : {}),
       ...(positiveInteger(meta.max_output_tokens) ? {max_output_tokens: positiveInteger(meta.max_output_tokens)} : {}),
       ...(Array.isArray(meta.supported_endpoints) && meta.supported_endpoints.every(value =>

@@ -12,7 +12,12 @@ export function modules(overrides={}){
   if(cache.has(path))return cache.get(path);
   const exports={};cache.set(path,exports);
   const code=ts.transpileModule(readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
-  vm.runInNewContext(code,{exports,require:n=>n.startsWith('.')?load(resolve(dirname(path),n)):load(n),process,performance,structuredClone,Error,Buffer,Date,JSON,console,Set,Map,URL,URLSearchParams,TextEncoder,TextDecoder,Request,Response,Headers,ReadableStream,AbortController,AbortSignal,File,Blob,fetch,crypto:webcrypto,setTimeout,clearTimeout,setInterval,clearInterval},{filename:path});
+  // Trusted project modules need ordinary Node object identity across imports:
+  // separate VM realms make valid plain JSON fail the production accounting
+  // prototype guard. A CommonJS function keeps module locals isolated while
+  // preserving the real guard, custom imports, cache and test overrides.
+  vm.compileFunction(code,['exports','require','crypto'],{filename:path})(exports,
+   n=>n.startsWith('.')?load(resolve(dirname(path),n)):load(n),webcrypto);
   return exports;
  };
  return load;
