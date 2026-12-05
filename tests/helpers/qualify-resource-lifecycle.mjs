@@ -183,6 +183,9 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    assert.equal(previous.consumed_at,null);
    assert.equal((await db.query('select count(*)::int n from benchmark_execution_grants where developer_approval_id=$1',[expiredId])).rows[0].n,0);
    assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),false,'Expired unused authority cannot dispatch');
+   scenarioConnection=db;await db.query('begin');
+   try{await (await import('./qualify-consolidated-project-window.mjs')).qualifyConsolidatedProjectWindow(db,{ids,expiredId,route,request,one,ledger,authorityHistory,release});}
+   finally{await db.query('rollback');scenarioConnection=null;}
    const renewalResponse=await route.GET(request('GET'));assert.equal(renewalResponse.status,200,await renewalResponse.clone().text());
    const renewal=await renewalResponse.json();assert.equal(renewal.state,'pending',JSON.stringify(renewal));assert.equal(renewal.proposal.renewal.approvalId,expiredId);
    assert.equal(renewal.proposal.checkpointSha,previous.developer_authority.checkpoint.checkpointSha);

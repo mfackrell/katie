@@ -118,7 +118,7 @@ BEGIN
    AND financial_event#>>'{data,objectiveHash}'=financial->>'objective_hash'
    AND financial_event#>>'{data,ceilingMicrousd}'=financial->>'ceiling_microusd'
    AND financial_event#>>'{data,perCallMicrousd}'=financial->>'per_call_microusd'
-   AND financial_event#>>'{data,terms,deadline}'=to_jsonb(p.deadline)#>>'{}'
+   AND (financial_event#>>'{data,terms,deadline}')::timestamptz=p.deadline
    AND financial_event#>'{data,terms,limits}'=jsonb_build_object('codingJobs',p.max_cycles,'missions',p.max_missions,'modelTokens',p.token_allowance)
    AND package IS NOT NULL AND jsonb_array_length(attempts)>0 AND jsonb_array_length(contracts)=3
    AND NOT EXISTS(SELECT 1 FROM project_work_packages w WHERE w.project_id=p.id AND w.id::text<>package->>'id' AND w.status<>'accepted')
@@ -157,7 +157,7 @@ BEGIN
  body:=pg_get_functiondef('public.developer_lifecycle_decide(uuid,uuid,text,text,text)'::regprocedure);
  anchor:=$a$fresh benchmark_native_spending_approvals;n jsonb;limits jsonb;deadline timestamptz;k text;task agent_tasks;mission uuid;$a$;
  IF length(body)-length(replace(body,anchor,''))<>length(anchor) THEN RAISE EXCEPTION 'Unexpected decision declaration'; END IF;
- body:=replace(body,anchor,anchor||' unused jsonb; window_proof jsonb; window_stamp timestamptz; financial_data jsonb;');
+ body:=replace(body,anchor,anchor||' unused jsonb; window_proof jsonb; window_stamp timestamptz; window_cutoff timestamptz; financial_data jsonb;');
 
  anchor:=$a$ s:=developer_lifecycle_snapshot(p_task);$a$;
  IF length(body)-length(replace(body,anchor,''))<>length(anchor) THEN RAISE EXCEPTION 'Unexpected lifecycle snapshot read'; END IF;
@@ -211,19 +211,19 @@ $b$||anchor);
  body:=replace(body,anchor,$b$ IF window_proof IS NOT NULL THEN
   -- One authenticated lifecycle decision is also the existing owner-window
   -- receipt. All original contract documents, limits and attempt rows remain.
-  window_stamp:=clock_timestamp();
+  window_stamp:=clock_timestamp();window_cutoff:=deadline;
   INSERT INTO project_execution_windows(id,project_id,owner_id,release_sha,decision_id,prior_cutoff,cutoff,prior_release_sha,authorized_at)
    VALUES(fresh.id,a.project_id,p_owner,p_release,(window_proof->>'priorDecisionId')::uuid,
-    (window_proof->>'priorCutoff')::timestamptz,deadline,window_proof->>'priorReleaseSha',window_stamp);
+    (window_proof->>'priorCutoff')::timestamptz,window_cutoff,window_proof->>'priorReleaseSha',window_stamp);
   INSERT INTO project_organization_contract_changes(project_id,node_id,window_id,prior_deadline,deadline,prior_tools,tools,prior_submission,transaction_id)
-   SELECT project_id,id,fresh.id,project_organization_nodes.deadline,developer_lifecycle_decide.deadline,tools,tools,completion_submission,txid_current()
+   SELECT project_id,id,fresh.id,project_organization_nodes.deadline,window_cutoff,tools,tools,completion_submission,txid_current()
    FROM project_organization_nodes WHERE project_id=a.project_id;
-  UPDATE project_organization_nodes SET deadline=developer_lifecycle_decide.deadline WHERE project_id=a.project_id;
-  UPDATE project_worker_contracts SET deadline=developer_lifecycle_decide.deadline
+  UPDATE project_organization_nodes SET deadline=window_cutoff WHERE project_id=a.project_id;
+  UPDATE project_worker_contracts SET deadline=window_cutoff
    WHERE package_id=(window_proof->>'packageId')::uuid AND project_id=a.project_id;
-  UPDATE project_work_packages SET deadline=developer_lifecycle_decide.deadline,status='running'
+  UPDATE project_work_packages SET deadline=window_cutoff,status='running'
    WHERE id=(window_proof->>'packageId')::uuid AND project_id=a.project_id;
-  UPDATE agent_missions SET deadline=developer_lifecycle_decide.deadline WHERE id=mission AND project_id=a.project_id;
+  UPDATE agent_missions SET deadline=window_cutoff WHERE id=mission AND project_id=a.project_id;
   SELECT e.data INTO financial_data FROM project_events e WHERE e.id=(window_proof->>'financialEventId')::uuid AND e.project_id=a.project_id;
   IF financial_data IS NULL THEN RAISE EXCEPTION 'Original financial authority receipt unavailable'; END IF;
   UPDATE project_organization_authority SET created_at=window_stamp WHERE project_id=a.project_id;
