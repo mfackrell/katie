@@ -157,6 +157,72 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    await page.reload();await page.getByText(/Amendment authorized; continuation queued/).waitFor();
    assert.equal((await route.POST(request('POST',decision))).status,200);assert.equal(providerCalls,11,'Committed approval/reload does not dispatch');
   });
+
+  if(ordinary&&process.env.KATIE_TEST_EXPIRED_UNUSED_RENEWAL==='1'){
+   // Disposable clock fixture only: reproduce expiration after an approved
+   // continuation never claimed a grant. Preserve the actual host WIP.
+   const expiredId=result.approvalId;
+   await db.query('reset role');
+   const providerDDL=readFileSync('supabase/migrations/20261110010000_provider_controlled_game_trial.sql','utf8');
+   if(!(await db.query("select to_regclass('public.project_provider_requests') table_id")).rows[0].table_id)
+    await db.query(providerDDL.slice(providerDDL.indexOf('create table public.project_provider_requests'),providerDDL.indexOf('create function public.project_provider_request_pending')));
+   await db.query(readFileSync('supabase/migrations/20261205141500_expired_unused_native_renewal.sql','utf8'));
+   await db.query('alter table benchmark_native_spending_approvals disable trigger developer_approval_identity');
+   await db.query("update benchmark_native_spending_approvals set deadline=clock_timestamp()-interval '1 second' where id=$1 and consumed_at is null",[expiredId]);
+   await db.query('alter table benchmark_native_spending_approvals enable trigger developer_approval_identity');
+   const watchdog='No new completed artifact or external execution transition for 02:00:00 in development. Work is blocked; saved results and charges are retained.';
+   await db.query("update work_projects set status='blocked',detail=$2,impediment=$3,progress_since=now()-interval '3 hours',lease=null,lease_until=null,updated_at=now() where id=$1",[ids.project,watchdog,{kind:'blocked',step:'development',impediment:watchdog}]);
+   await db.query("insert into project_events(project_id,event,data) values($1,'block',$2)",[ids.project,{detail:watchdog}]);
+   await db.query("update mission_assignments set status='queued',lease=null,lease_until=null where id=$1",[ids.task]);
+   await db.query('set role service_role');
+   const previous=await one('benchmark_native_spending_approvals','id',expiredId);
+   const blocked=await one('work_projects','id',ids.project),jobBefore=await one('mission_assignments','id',ids.task);
+   const preservedHistory=await authorityHistory(),ledgerBefore=await ledger();
+   const grantCount=async()=>(await db.query('select count(*)::int n from benchmark_execution_grants where account_id=$1',[ids.account])).rows[0].n;
+   const beforeGrants=await grantCount();
+   assert.equal(previous.consumed_at,null);
+   assert.equal((await db.query('select count(*)::int n from benchmark_execution_grants where developer_approval_id=$1',[expiredId])).rows[0].n,0);
+   assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),false,'Expired unused authority cannot dispatch');
+   const renewalResponse=await route.GET(request('GET'));assert.equal(renewalResponse.status,200,await renewalResponse.clone().text());
+   const renewal=await renewalResponse.json();assert.equal(renewal.state,'pending',JSON.stringify(renewal));assert.equal(renewal.proposal.renewal.approvalId,expiredId);
+   assert.equal(renewal.proposal.checkpointSha,previous.developer_authority.checkpoint.checkpointSha);
+   assert.ok(Object.values(renewal.proposal.additions).every(n=>n===0),'No new resource authority');
+   for(const key of ['cumulativeTokens','developmentTokens','developmentCalls','completionTokens','completionCalls','assessmentTokens','assessmentCalls','ceilingMicrousd'])
+    assert.equal(renewal.proposal.proposed[key],previous.developer_authority.limits[key],key);
+   assert.equal(await grantCount(),beforeGrants);assert.deepEqual(await ledger(),ledgerBefore);
+   const renewDecision={taskId:ids.task,proposalId:renewal.proposal.id,decision:'approved'};
+   assert.equal((await route.POST(request('POST',renewDecision,'wrong-owner'))).status,403);
+   scenarioConnection=db;await db.query('begin');
+   await db.query("update agent_tasks set external=external||jsonb_build_object('receipt',external->'receipt'||jsonb_build_object('run_id',999)) where id=$1",[ids.task]);
+   assert.ok((await route.POST(request('POST',renewDecision))).status>=400,'Changed historical receipt must not authorize');
+   await db.query('rollback');scenarioConnection=null;
+   report.expiredUnusedRenewalBrowser=await integratedOwnerBrowser(route,async(page,exchanges)=>{
+    await page.getByRole('button',{name:'Approve exactly this amendment'}).waitFor();
+    assert.ok((await page.locator('body').innerText()).includes('existing project window'));
+    await page.getByRole('button',{name:'Approve exactly this amendment'}).click();
+    await page.getByText(/Amendment authorized; continuation queued/).waitFor();
+    assert.ok(exchanges.some(x=>x.method==='POST'&&x.status===200&&x.request.proposalId===renewDecision.proposalId));
+   });
+   result=await (await route.POST(request('POST',renewDecision))).json();
+   const child=await one('benchmark_native_spending_approvals','id',result.approvalId);
+   assert.equal(child.previous_developer_approval_id,expiredId);
+   assert.equal(child.task_id,ids.task);assert.equal(child.account_id,ids.account);
+   assert.deepEqual(child.developer_authority.limits,previous.developer_authority.limits);
+   assert.deepEqual(child.developer_authority.checkpoint,previous.developer_authority.checkpoint);
+   assert.deepEqual(await one('benchmark_native_spending_approvals','id',expiredId),previous);
+   assert.equal(await grantCount(),beforeGrants,'Consent itself creates no grant');
+   assert.deepEqual(await ledger(),ledgerBefore);
+   const resumed=await one('work_projects','id',ids.project),jobAfter=await one('mission_assignments','id',ids.task);
+   assert.equal(resumed.status,'running');assert.equal(resumed.active_mission_id,ids.mission);assert.equal(resumed.deadline,blocked.deadline);
+   assert.equal(resumed.token_allowance,blocked.token_allowance);assert.equal(resumed.max_missions,blocked.max_missions);
+   assert.ok(Date.parse(resumed.progress_since)>Date.parse(blocked.progress_since));
+   assert.ok(Date.parse(child.deadline)<=Date.parse(blocked.deadline));
+   assert.equal(jobAfter.attempts,jobBefore.attempts);assert.equal(jobAfter.status,'waiting_external');
+   for(const entry of preservedHistory.proposals)assert.deepEqual((await authorityHistory()).proposals.find(x=>x.id===entry.id),entry);
+   for(const entry of preservedHistory.decisions)assert.deepEqual((await authorityHistory()).decisions.find(x=>x.proposal_id===entry.proposal_id),entry);
+   assert.equal(providerCalls,11);
+   console.log('EXPIRED_UNUSED_NATIVE_RENEWAL_PASS: authenticated existing browser and SQL decision; retained checkpoint, unchanged resource limits, no grant on consent');
+  }
   report.authorization=result;
   assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),true);assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),false);assert.equal(trace.filter(t=>t.boundary==='workflow_dispatch').length,1);
   const amendment=ordinary?{approval_id:result.approvalId,release_sha:release}:(await db.query('select * from benchmark_development_resource_amendments where continuation_id=$1',[result.continuationId])).rows[0];assert.ok(amendment);
