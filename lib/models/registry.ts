@@ -1,7 +1,8 @@
 import { isNonConversationalModel } from "./non-conversational";
 import { getSupabaseAdminClient } from "@/lib/data/supabase/admin";
 import type { LlmProvider } from "@/lib/providers/types";
-import { fetchOfficialModelEvidence, officialModelSpec, type PublishedModelEvidence, type OfficialModelSpec } from "./provider-evidence";
+import { fetchOfficialModelEvidence, officialModelSpec, readDocumentedRuntimeEvidence, refreshDocumentedRuntimeEvidence,
+  type DocumentedRuntimeEvidence, type PublishedModelEvidence, type OfficialModelSpec } from "./provider-evidence";
 import { capabilityRatingSources, readCapabilityRatingSnapshot, refreshCapabilityRatingMetadata, retainCapabilityRatingMetadata,
   type CapabilityRatingSnapshot, type CapabilityRatingSource } from "./capability-ratings";
 import { reviewedCapabilityOutcomes } from "./capability-outcomes";
@@ -72,6 +73,7 @@ export type RegistryRoutingModel = Pick<
   capability_rating_sources?: Record<string, CapabilityRatingSource>;
   maintained_evidence?: MaintainedModelEvidence;
   routing_pricing?: RoutingPricingEvidence;
+  documented_runtime?: DocumentedRuntimeEvidence;
   context_window_tokens?: number;
   max_output_tokens?: number;
   supported_endpoints?: string[];
@@ -508,6 +510,10 @@ export async function refreshModelRegistry(providers: LlmProvider[], options?: {
         .returns<PriorPublishedSnapshot>();
       if (priorError) throw new Error(priorError.message);
       const priorById = new Map((priorRows ?? []).map((row) => [row.normalized_model_id, row]));
+      const documentedRuntime = options?.verifyPublishedSources
+        ? await refreshDocumentedRuntimeEvidence(provider.name, discovered.map(normalizeModelId),
+            new Map((priorRows ?? []).map(row => [row.normalized_model_id, row.source_metadata ?? {}])), nowIso)
+        : undefined;
       const verifiedById = new Map((priorRows ?? [])
         .filter((row) => row.pricing_status === "verified")
         .map((row) => [row.normalized_model_id, row]));
@@ -563,6 +569,8 @@ export async function refreshModelRegistry(providers: LlmProvider[], options?: {
           row.source_metadata = options?.refreshCapabilityRatings
             ? refreshCapabilityRatingMetadata(provider.name, modelId, retainedRatings, nowIso, priorMetadata)
             : retainedRatings;
+          const runtimeEvidence = documentedRuntime?.get(normalized) ?? priorMetadata?.documented_runtime;
+          if (runtimeEvidence) row.source_metadata = {...row.source_metadata, documented_runtime: runtimeEvidence};
           return row;
         });
 
@@ -740,6 +748,7 @@ export function buildRoutingRegistrySnapshot(
     const learned = maintainedCapabilityLearning.read(persisted.provider_name, persisted.model_id, meta, nowIso);
     const evaluated=readEvaluationEvidence(persisted.provider_name,persisted.model_id,meta,nowIso);
     const routingPrice=readRoutingPricing(persisted.provider_name,persisted.model_id,meta,nowIso);
+    const documentedRuntime=readDocumentedRuntimeEvidence(persisted.provider_name,persisted.model_id,meta,nowIso);
     const scopedCells={...scopedRatings?.ratings};
     for(const [dimension,rating] of [...Object.entries(evaluated?.ratings??{}),...Object.entries(learned?.ratings ?? {})]) {
       const key=dimension as keyof typeof scopedCells;
@@ -771,6 +780,7 @@ export function buildRoutingRegistrySnapshot(
         {...capabilityRatingSources(publicRatings),...scopedRatings?.sources,...evaluated?.sources,...learned?.rating_sources}} : {}),
       ...(learned ? {maintained_evidence: learned} : {}),
       ...(routingPrice ? {routing_pricing:routingPrice} : {}),
+      ...(documentedRuntime ? {documented_runtime:documentedRuntime} : {}),
       ...(positiveInteger(meta.context_window_tokens) ? {context_window_tokens: positiveInteger(meta.context_window_tokens)} : {}),
       ...(positiveInteger(meta.max_output_tokens) ? {max_output_tokens: positiveInteger(meta.max_output_tokens)} : {}),
       ...(Array.isArray(meta.supported_endpoints) && meta.supported_endpoints.every(value =>

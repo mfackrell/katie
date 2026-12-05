@@ -219,7 +219,11 @@ function capturedPriceProfiles() {
 test('shared provenance decodes losslessly for all 135 captured rows, including missing prices and two reviewed schedules', () => {
   const { original, profiles, registryLookup } = capturedPriceProfiles();
   const before = JSON.stringify({profiles, rows: [...registryLookup.entries()]});
-  const compact = compactRoutingCandidateProfiles(profiles, registryLookup);
+  // Re-encode as of this retained catalog observation. Later documented runtime
+  // changes belong to a fresh selection, never to immutable historical input.
+  const capturedCatalogObservedAt = String(original.priceSources?.[0].retrieved);
+  assert.ok(Number.isFinite(Date.parse(capturedCatalogObservedAt)));
+  const compact = compactRoutingCandidateProfiles(profiles, registryLookup, capturedCatalogObservedAt);
   assert.equal(original.rows.length, 135);
   assert.equal(original.rows.filter(row => decodedPriceSource(original, row)?.status === 'missing').length, 25);
   assert.equal(original.rows.filter(row => decodedPriceSource(original, row)?.kind === 'reviewed_provider_schedule').length, 2);

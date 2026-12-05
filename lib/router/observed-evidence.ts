@@ -7,6 +7,7 @@ import type { CandidateMetadata } from './model-intent';
 import type { ChatGenerateParams, LlmProvider } from '@/lib/providers/types';
 import { lookupRegistryModel, type RegistryRoutingModel } from '@/lib/models/registry';
 import type { MaintainedModelEvidence } from '@/lib/models/capability-learning';
+import { activeDocumentedRedirect, readDocumentedRuntimeEvidence } from '@/lib/models/provider-evidence';
 
 export type ObservedRoutingRow = {
   request_id: string; observed_at: string; provider: string; model: string;
@@ -195,6 +196,7 @@ export async function resolveRoutingEvidence(candidates: CandidateMetadata[], pr
   options?: RoutingEvidenceOptions): Promise<RoutingEvidence> {
   const scope = getAccountingScope();
   const consolidated = options?.mode === 'consolidated';
+  const nowIso = new Date().toISOString();
   const result: RoutingEvidence = {overhead: {status: 'unknown'}, candidates: {}};
   if (scope?.kind !== 'standalone' || !consolidated && !intent) return result;
   let rows: ObservedRoutingRow[] = [], overhead: string | null = null;
@@ -204,7 +206,10 @@ export async function resolveRoutingEvidence(candidates: CandidateMetadata[], pr
     // timeout source. Consume already-maintained, exact-model intelligence from
     // the registry snapshot acquired by the existing candidate read instead.
     for (const candidate of candidates) {
-      const learned=lookupRegistryModel(options?.registryLookup,candidate.providerName,candidate.modelId)?.maintained_evidence;
+      const registry=lookupRegistryModel(options?.registryLookup,candidate.providerName,candidate.modelId);
+      const runtime=registry?.documented_runtime ?? readDocumentedRuntimeEvidence(candidate.providerName,candidate.modelId,{},nowIso);
+      if (activeDocumentedRedirect(runtime,candidate.providerName,candidate.modelId,nowIso)) continue;
+      const learned=registry?.maintained_evidence;
       if (learned) feedbackRows.push(...learned.feedback);
     }
   } else {
@@ -258,7 +263,16 @@ export async function resolveRoutingEvidence(candidates: CandidateMetadata[], pr
       : 'unknown; stage two and later helpers have not completed'};
   for (const candidate of candidates) {
     if (consolidated) {
-      const learned=lookupRegistryModel(options?.registryLookup,candidate.providerName,candidate.modelId)?.maintained_evidence;
+      const registry=lookupRegistryModel(options?.registryLookup,candidate.providerName,candidate.modelId);
+      const runtime=registry?.documented_runtime ?? readDocumentedRuntimeEvidence(candidate.providerName,candidate.modelId,{},nowIso);
+      if (activeDocumentedRedirect(runtime,candidate.providerName,candidate.modelId,nowIso)) {
+        result.candidates[`${candidate.providerName}:${candidate.modelId}`] = {
+          quality:{status:'unknown for documented runtime; original-model evidence remains historical',observations:[]},
+          economics:{status:'unknown',reason:'Documented provider redirect: original-model tariffs and observations do not establish current runtime cost or quality.'},
+        };
+        continue;
+      }
+      const learned=registry?.maintained_evidence;
       const quality=unclassifiedModelEvidence(rows,feedbackRows,candidate.providerName,candidate.modelId);
       if(learned) quality.maintained_measurements={checked_at:learned.checked_at,sample_count:learned.sample_count,measurements:learned.measurements,
         uncertainty:'Exact producing model, owner and actor; observational task mix. Provider elapsed time and server-to-saved-answer time are not submission-to-visible-answer latency. Cost is actual generation cost only. No numeric speed/cost/quality rating or current-task comparability is implied.'};

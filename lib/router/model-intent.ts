@@ -3,6 +3,7 @@ import type { CurrentTurnFeedbackProvenanceV1 } from "@/lib/router/current-turn-
 import { getModelPrice } from "@/lib/standalone-accounting/pricing";
 import type { ProjectTransition } from "@/lib/chat/task-progress";
 import { isNonConversationalModel } from "@/lib/models/non-conversational";
+import { documentedRuntimeAllowsAnswer } from "@/lib/models/provider-evidence";
 import {
   isImageGenerationModel as isGoogleImageGenerationModel,
   isVisionAnalysisModel as isGoogleVisionAnalysisModel
@@ -2416,9 +2417,16 @@ export function filterConsolidatedCandidates(
     const metadata = buildCandidateMetadata(entry.provider.name, modelId, intent ?? "general-text", options);
     if (options.hasImages && !metadata.supports_vision) return false;
     if (options.hasVideoInput && !metadata.supports_video) return false;
-    if (!intents.some(value => modelSupportsIntent(entry.provider.name, modelId, value, options.registryLookup))) return false;
-    if ((intent === "web-search" || intent === "news-summary") &&
-        (entry.provider.name !== "grok" || !getModelPrice(entry.provider.name, modelId))) return false;
+    const documentedRuntime = lookupRegistryModel(options.registryLookup, entry.provider.name, modelId)?.documented_runtime;
+    // This existing answering-candidate boundary is after judge construction.
+    // Check admissible paths before intent is known, then the actual judge's
+    // intent. The same dated facts protect registry/provider-list fallback and
+    // original qualified alternatives; no discovery or inference is added.
+    if (!intents.some(value =>
+      modelSupportsIntent(entry.provider.name, modelId, value, options.registryLookup) &&
+      documentedRuntimeAllowsAnswer(entry.provider.name, modelId, value, documentedRuntime) &&
+      (!(value === "web-search" || value === "news-summary") ||
+        entry.provider.name === "grok" && Boolean(getModelPrice(entry.provider.name, modelId))))) return false;
     const capabilities: Record<RoutingRequiredCapability, boolean> = {
       text: metadata.supports_text, vision: metadata.supports_vision, video: metadata.supports_video,
       web_search: metadata.supports_web_search, image_generation: metadata.supports_image_generation,
