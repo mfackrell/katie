@@ -203,7 +203,12 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
     await page.getByText(/Amendment authorized; continuation queued/).waitFor();
     assert.ok(exchanges.some(x=>x.method==='POST'&&x.status===200&&x.request.proposalId===renewDecision.proposalId));
    });
-   result=await (await route.POST(request('POST',renewDecision))).json();
+   const committed=report.expiredUnusedRenewalBrowser.exchanges.find(x=>x.method==='POST'&&x.status===200&&x.request.proposalId===renewDecision.proposalId);
+   assert.ok(committed?.response?.approvalId,'First committed renewal returns the append-only approval identity');
+   const replay=await route.POST(request('POST',renewDecision));assert.equal(replay.status,200,await replay.clone().text());
+   const repeated=await replay.json();assert.equal(repeated.state,'approved');
+   assert.equal(repeated.decision?.developer_approval_id,committed.response.approvalId,'Idempotent owner response identifies the same committed approval');
+   result=committed.response;
    const child=await one('benchmark_native_spending_approvals','id',result.approvalId);
    assert.equal(child.previous_developer_approval_id,expiredId);
    assert.equal(child.task_id,ids.task);assert.equal(child.account_id,ids.account);
