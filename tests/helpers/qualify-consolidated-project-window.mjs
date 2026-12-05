@@ -9,7 +9,7 @@ import {randomUUID} from 'node:crypto';
 export async function qualifyConsolidatedProjectWindow(db,{ids,expiredId,route,request,one,ledger,authorityHistory,release}){
  const extract=(file,name)=>{
   const s=readFileSync('supabase/migrations/'+file,'utf8');
-  const m=s.match(new RegExp('create table (?:public\\\\.)?'+name+'\\\\s*\\\\([\\\\s\\\\S]*?\\\\);','i'));
+  const m=s.match(new RegExp('create table (?:public\\.)?'+name+'\\s*\\([\\s\\S]*?\\);','i'));
   assert.ok(m,'Existing DDL required: '+name);return m[0];
  };
  const hierarchy='20261109172739_project_management_hierarchy.sql';
