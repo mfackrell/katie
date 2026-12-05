@@ -170,20 +170,84 @@ test('terminal accounting denial cannot become a correction or local routing fal
   } finally{rank.mock.restore();}
 });
 
-test('every eligible provider can win without a family or provider override',async()=>{
+test('every eligible provider can win without a family or provider override',async t=>{
+  // Exercise the actual post-redirect matrix, not the obsolete alias tariff.
+  // A missing tariff is not ineligibility, nor evidence that a model is cheap.
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-05T00:01:00.000Z')});
   const rank=mock.method(economics,'rankControlPlaneByActualCost',async(candidates:unknown[])=>candidates);
-  let selected='';
-  const providers=Object.entries(models).map(([name,ids])=>({name,listModels:async()=>[...ids],generate:async p=>({
-    text:p.user.includes('CURRENT_USER_MESSAGE:')?JSON.stringify(understanding('Continue the scene in my voice','rewrite','high')):JSON.stringify({understanding:understanding('Continue the scene in my voice','rewrite','high'),selected:{provider:selected,model:models[selected as keyof typeof models][0]},selection_justification:"Task-specific mock evidence supports this selection with uncertain comparative quality.",quality_qualification:mockBestValueQualification,alternatives:[{provider:selected==='openai'?'anthropic':'openai',model:selected==='openai'?'claude-sonnet-4-6':'gpt-5.4',why_not_selected:'Alternative is eligible, but evidence for equivalent quality in this mocked task is uncertain.'}]}),
-    provider:name,model:p.modelId!,
-  })} as LlmProvider));
-  try {
-    for(const name of Object.keys(models)){
-      selected=name;
-      const result=await runWithStandaloneAccounting(owner,()=>chooseProvider('Continue the scene in my voice','Actor: distinctive voice. Memory: prior scene.',providers,{modelRegistrySnapshot:registry()}));
-      assert.equal(result.provider.name,name);
-      assert.equal(result.explainer?.selected_source,'llm-primary');
+  let selected:keyof typeof models='openai';
+  let unsupportedCostClaim=false;
+  let classifierCalls=0;
+  const judgeProviders:string[]=[];
+  const judgeInputs:string[]=[];
+  const providers=Object.entries(models).map(([name,ids])=>({name,listModels:async()=>[...ids],generate:async p=>{
+    if(p.user.includes('CURRENT_USER_MESSAGE:')){
+      classifierCalls++;
+      return {text:JSON.stringify(understanding('Continue the scene in my voice','rewrite','high')),provider:name,model:p.modelId!};
     }
+    const payload=JSON.parse(p.user.slice(p.user.lastIndexOf('\n\n')+2)) as {
+      candidate_matrix: import('@/lib/router/capability-matrix').RoutingCapabilityMatrix;
+    };
+    const matrix=payload.candidate_matrix;
+    assert.equal(matrix.version,'routing-capability-matrix-v2');
+    assert.deepEqual(new Set(matrixCandidates(payload).map(c=>c.provider)),new Set(Object.keys(models)));
+    const selectedRow=matrix.rows.find(row=>matrix.providers[Number(row[0])]===selected&&row[1]===models[selected][0]);
+    assert.ok(selectedRow,'the exact selected model remains in the eligible matrix');
+    const hasPrice=Array.isArray(selectedRow[matrix.columns.indexOf('prices')]);
+    if(selected==='google'){
+      const facts=matrix.facts[Number(selectedRow[2])];
+      assert.equal(facts[0],'?????','the redirected runtime cannot inherit the old capability facts');
+      assert.deepEqual((facts[7] as unknown[]).slice(0,2),['gemini-3.5-flash-lite','2026-12-01']);
+      assert.equal(hasPrice,false,'the old Gemini tariff must not reappear to make the test pass');
+    }
+    const quality_qualification={
+      ...mockBestValueQualification,
+      selected_fit:'Provisional task fit for this controlled request; actual response quality is unverified.',
+      evidence_basis:'Offline fixture supplies no verified comparative outcomes.',
+      cost_after_qualification:unsupportedCostClaim
+        ? 'The selected model is cheaper than the eligible alternative.'
+        : hasPrice
+          ? 'Consider supplied unit tariffs only after quality qualification. Total request cost remains unknown.'
+          : 'The selected runtime tariff is unknown. No cheaper or costlier claims are made.',
+    };
+    judgeProviders.push(name);
+    judgeInputs.push(p.user);
+    return {text:JSON.stringify({
+      understanding:understanding('Continue the scene in my voice','rewrite','high'),
+      selected:{provider:selected,model:models[selected][0]},
+      selection_justification:'Task-specific mock evidence supports this selection with uncertain comparative quality.',
+      quality_qualification,
+      alternatives:[{provider:selected==='openai'?'anthropic':'openai',model:selected==='openai'?'claude-sonnet-4-6':'gpt-5.4',
+        why_not_selected:'Alternative is eligible, but evidence for equivalent quality in this mocked task is uncertain.'}],
+    }),provider:name,model:p.modelId!};
+  }} as LlmProvider));
+  const route=()=>runWithStandaloneAccounting(owner,()=>chooseProvider('Continue the scene in my voice','Actor: distinctive voice. Memory: prior scene.',providers,{modelRegistrySnapshot:registry(),routing_mode:'best_value'}));
+  const reset=()=>{judgeProviders.length=0;judgeInputs.length=0;classifierCalls=0;};
+  const assertFourJudges=()=>{
+    assert.deepEqual([...judgeProviders].sort(),Object.keys(models).sort(),'all four independent judges must return decisions');
+    assert.equal(new Set(judgeInputs).size,1,'all four judges must receive the same decision input');
+  };
+  try {
+    for(const name of Object.keys(models) as Array<keyof typeof models>){
+      selected=name;
+      reset();
+      const result=await route();
+      assert.equal(result.provider.name,name);
+      assert.equal(result.modelId,models[name][0]);
+      assert.equal(result.explainer?.selected_source,'llm-primary');
+      assert.equal(result.authority,'llm');
+      assertFourJudges();
+      assert.equal(classifierCalls,0,'no separate classifier on a valid joint decision');
+    }
+    // Same exact candidate and inputs, but an invented price advantage. The
+    // retained v1 contract must reject all four votes, not silently qualify it.
+    selected='google';
+    unsupportedCostClaim=true;
+    reset();
+    const rejected=await route();
+    assertFourJudges();
+    assert.equal(rejected.explainer?.selected_source,'deterministic-fallback');
+    assert.equal(rejected.explainer?.fallback_reason,'llm_router_rejected:all_decision_providers_failed');
   }finally{rank.mock.restore();}
 });
 
