@@ -45,7 +45,7 @@ export async function GET(request:NextRequest){
   if((task.data?.status==='blocked'&&((result.data?.[0]?.proposal as {version?:string}|undefined)?.version!=='ordinary-native-authorization-v1'||task.data.external?.receipt?.outcome==='BLOCKED'))||
      (task.data?.status==='dispatching'&&task.data.external?.receipt?.outcome==='BLOCKED')){
    const current=await db.rpc<LifecycleSnapshot>('benchmark_lifecycle_snapshot',{p_task:taskId});
-   if(current.error)throw Error('Current authority unavailable');
+   if(current.error||!current.data||current.data.ownerId!==principal)throw Error('Current authority unavailable');
    if((task.data.status==='blocked'||current.data?.expiredUnusedRenewal)&&(!result.data?.length||request.nextUrl.searchParams.get('refresh')==='true'||current.data?.snapshotHash!==result.data[0].snapshot_hash||Date.parse(result.data[0].expires_at)<=Date.now())){
     const prepared=await prepareLifecycleOwnerProposal(taskId);
     if('offer' in prepared&&prepared.offer)result={data:[prepared.offer],error:null};

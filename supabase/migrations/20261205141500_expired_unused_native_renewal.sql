@@ -68,7 +68,7 @@ BEGIN
     SELECT a.id,a.previous_developer_approval_id,0
     UNION ALL SELECT x.id,x.previous_developer_approval_id,l.depth+1
      FROM lineage l JOIN benchmark_native_spending_approvals x ON x.id=l.parent
-     WHERE l.depth<64 AND x.task_id=a.task_id AND x.project_id=a.project_id AND x.account_id=a.account_id AND x.owner_id=a.owner_id
+     WHERE l.depth<64 AND x.task_id=a.task_id AND x.project_id=a.project_id AND x.account_id=a.account_id AND x.owner_id=a.owner_id AND x.revoked_at IS NULL
    ) SELECT 1 FROM lineage WHERE id=src.id AND depth>0)
   AND NOT EXISTS(SELECT 1 FROM benchmark_execution_grants x WHERE x.developer_approval_id=a.id
     OR (x.account_id=a.account_id AND x.stopped_at IS NULL AND x.revoked_at IS NULL))
@@ -77,16 +77,7 @@ BEGIN
   AND NOT EXISTS(SELECT 1 FROM mission_assignments x JOIN agent_missions q ON q.id=x.mission_id
     WHERE q.project_id=p.id AND (x.lease IS NOT NULL OR x.lease_until IS NOT NULL OR x.status='running'))
  ,false) THEN RETURN NULL; END IF;
- -- Some historical isolated schema fixtures predate the provider-request table.
- -- Production has it; fail closed if any outstanding provider transport exists.
- IF to_regclass('public.project_provider_requests') IS NOT NULL THEN
-  DECLARE outstanding boolean;
-  BEGIN
-   EXECUTE 'SELECT EXISTS(SELECT 1 FROM public.project_provider_requests WHERE project_id=$1 AND resolved_at IS NULL)'
-    INTO outstanding USING p.id;
-   IF outstanding THEN RETURN NULL; END IF;
-  END;
- END IF;
+ IF EXISTS(SELECT 1 FROM public.project_provider_requests WHERE project_id=p.id AND resolved_at IS NULL) THEN RETURN NULL; END IF;
  FOREACH k IN ARRAY ARRAY['cumulativeTokens','developmentTokens','developmentCalls','completionTokens','completionCalls','assessmentTokens','assessmentCalls','ceilingMicrousd'] LOOP
   IF o.proposal->'proposed'->>k IS DISTINCT FROM a.developer_authority->'limits'->>k THEN RETURN NULL; END IF;
  END LOOP;

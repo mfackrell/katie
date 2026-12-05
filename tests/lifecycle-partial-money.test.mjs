@@ -34,3 +34,21 @@ test('authenticated failed ordinary attempt offers grant renewal without inventi
   const copy=structuredClone(f);mutate(copy);assert.equal(lifecycleProposalFromSnapshot(copy).state,'not_required');
  }
 });
+
+test('expired unused ordinary approval renews only its bounded window even when forecast predicts a shortage',()=>{
+ const f=partialMoneyFixture(),s=f.snapshot,p=s.position;
+ Object.assign(s,{authorityKind:'ordinary-developer',approvalId:'unused-approval',grantRenewable:false});
+ p.expiresAt=f.now-1000;
+ s.expiredUnusedRenewal={kind:'expired-unused-ordinary-v1',approvalId:s.approvalId,sourceApprovalId:'old-paid-approval',sourceGrantId:'old-grant',checkpointSha:f.record.checkpointSha,cutoffMs:f.now+720000};
+ const result=lifecycleProposalFromSnapshot(f);assert.equal(result.state,'awaiting_owner_approval');
+ assert.ok(result.assessment.shortages.includes('money'));
+ assert.deepEqual(result.proposal.renewal,s.expiredUnusedRenewal);
+ assert.equal(result.proposal.proposed.expiresAt,s.expiredUnusedRenewal.cutoffMs);
+ assert.equal(result.proposal.proposed.durationSeconds,s.originalWindowSeconds);
+ assert.equal(result.proposal.proposed.windowStartsAt,'authenticated_commit');
+ for(const key of ['cumulativeTokens','developmentTokens','developmentCalls','completionTokens','completionCalls','assessmentTokens','assessmentCalls','ceilingMicrousd'])
+  assert.equal(result.proposal.proposed[key],p[key],key+' unchanged');
+ assert.ok(Object.values(result.proposal.additions).every(n=>n===0));
+ const bad=structuredClone(f);bad.snapshot.expiredUnusedRenewal.checkpointSha='0'.repeat(40);
+ assert.equal(lifecycleProposalFromSnapshot(bad).state,'evidence_required');
+});
