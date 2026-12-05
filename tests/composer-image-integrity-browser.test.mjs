@@ -119,6 +119,10 @@ test('composer images preserve selection identity through picker, paste, restore
  const verify=(body,count)=>{assert.deepEqual(body.images,[]);assert.equal(receivedCounts.get(body),count,'real server manifest helper receives every selected source');assert.equal(JSON.stringify(body).includes(png),false,'chat contains no original base64 image bytes');assert.equal(JSON.stringify(body).includes('data:image/'),false,'chat contains only compact private image references');assert.equal(body.fileReferences.length,count);assert.equal(body.attachmentManifest.imageCount,count);assert.equal(new Set(body.fileReferences.map(r=>r.fileId)).size,count);assert.ok(body.fileReferences.every(r=>r.attachmentKind==='image'));};
  const waitChats=async count=>{await page.waitForFunction(()=>!document.querySelector('main textarea')?.disabled);await new Promise((resolve,reject)=>{const end=Date.now()+10000;const timer=setInterval(()=>{if(chats.length>=count){clearInterval(timer);resolve();}else if(Date.now()>end){clearInterval(timer);reject(Error('Expected chat transmission'));}},30);});};
  await open();
+ // The existing fixture returns a non-proposal 404 for lifecycle discovery.
+ // An unavailable status endpoint must never place the conversation behind a modal.
+ await page.getByRole('alert').filter({hasText:'Unexpected fixture API: /api/projects/lifecycle-approval'}).waitFor({timeout:15000});
+ assert.equal(await page.getByRole('dialog',{name:'Continue the original development task'}).count(),0,'Status discovery failure is nonblocking');
  // A slow IndexedDB read must not disable an ordinary text-only conversation.
  await send();await waitChats(1);verify(chats[0],0);assert.equal(events.join(','),'chat');
  await page.waitForFunction(()=>[...document.querySelectorAll('main textarea')].at(-1)?.value==='');

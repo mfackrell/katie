@@ -26,6 +26,8 @@ on:
       - 'supabase/migrations/20261204023000_authenticated_retained_transport_continuation.sql'
       - 'supabase/migrations/20261204024500_retained_transport_watchdog.sql'
       - 'supabase/migrations/20261204031500_pending_native_owner_proposal_wait.sql'
+      - 'supabase/migrations/20261204160500_ordinary_native_release_handoff.sql'
+      - 'tests/native-release-handoff-postgres.test.mjs'
       - 'tests/native-owner-proposal-wait-postgres.test.mjs'
       - 'tests/fixtures/native-owner-proposal-scheduler-before-wait.sql'
       - 'tests/helpers/assert-retained-native-resource-floor.mjs'
@@ -134,6 +136,8 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y postgresql-16
           fi
+      - name: Exact ordinary native release continuity without additional authority
+        run: node --test tests/native-release-handoff-postgres.test.mjs
       - name: Pending native owner proposal waits without management inference
         run: node --test tests/native-owner-proposal-wait-postgres.test.mjs
       - name: Native dispatch ownership and generic recovery page fairness
