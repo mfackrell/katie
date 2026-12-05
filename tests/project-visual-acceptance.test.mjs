@@ -8,7 +8,7 @@ import sharp from 'sharp';
 import {chromium as playwright} from 'playwright-core';
 import chromium from '@sparticuz/chromium';
 import {modules} from './helpers/load-project-modules.mjs';
-import {runScenarios,runScenarioMatrix,runVisualChecks} from '../scripts/project-browser-engine.mjs';
+import {runScenarios,runScenarioMatrix,runVisualChecks,launchLocalChromium} from '../scripts/project-browser-engine.mjs';
 import {VISUAL_PROFILES,inspectVisualPage,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview} from '../scripts/project-visual-check.mjs';
 const contract={path:'/',scenarios:[{name:'Board is rendered',steps:[{action:'expectVisible',selector:'#board'}]}]};
 const identity={projectId:'12345678-1234-4234-8234-123456789abc',headSha:'a'.repeat(40),contractHash:'b'.repeat(64)};
@@ -80,4 +80,28 @@ test('skip-link reveal must actually focus, unclip and enter the viewport, then 
    assert.equal(await page.evaluate(()=>document.activeElement?.id),'reset',variant+' must restore the prior focus');
   }}finally{await page.close();}
  }}finally{await browser.close();}
+});
+
+
+test('local Chromium retries only the observed pre-context startup exit, bounded by the original deadline',async()=>{
+ const startup=new Error('browserType.launch: Target page, context or browser has been closed\nBrowser logs:');
+ const deadline=Date.now()+5000, timeouts=[], browser={};
+ const result=await launchLocalChromium(async timeout=>{
+  timeouts.push(timeout);
+  if(timeouts.length===1)throw startup;
+  return browser;
+ },deadline);
+ assert.equal(result,browser);
+ assert.equal(timeouts.length,2);
+ assert.ok(timeouts[0]<=5000&&timeouts[1]<timeouts[0]);
+ let calls=0;
+ await assert.rejects(launchLocalChromium(async()=>{calls++;throw startup},Date.now()+5000),e=>e===startup);
+ assert.equal(calls,2,'Repeated startup failure is terminal');
+ calls=0;
+ await assert.rejects(launchLocalChromium(async()=>{calls++;throw startup},Date.now()+500),e=>e===startup);
+ assert.equal(calls,1,'No renewed deadline for startup');
+ calls=0;
+ const different=new Error('browserType.launch: executable does not exist');
+ await assert.rejects(launchLocalChromium(async()=>{calls++;throw different},Date.now()+5000),e=>e===different);
+ assert.equal(calls,1,'Other setup failures remain terminal');
 });

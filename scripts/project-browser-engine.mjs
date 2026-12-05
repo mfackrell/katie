@@ -13,6 +13,22 @@ export async function prepareTrustedChromium() {
 }
 import {validateContract} from './project-context.mjs';
 const TOTAL_MS=150000;
+
+// Chromium can exit before opening any context (observed during the isolated
+// visual-capture matrix). Retry only that startup failure, within the original
+// deadline and with identical launch options. Never replay a rendered assertion,
+// navigation, click, screenshot or a deployed application's browser session.
+export async function launchLocalChromium(launch,deadline){
+ const remaining=()=>Math.min(20_000,Math.max(1,deadline-Date.now()));
+ try{return await launch(remaining());}
+ catch(error){
+  if(!/^browserType\.launch: Target page, context or browser has been closed(?:\n|$)/.test(String(error?.message??''))||deadline-Date.now()<1500)throw error;
+  console.warn('Local Chromium exited during startup; one bounded fresh launch');
+  await new Promise(resolve=>setTimeout(resolve,250));
+  if(deadline-Date.now()<1000)throw error;
+  return launch(remaining());
+ }
+}
 export function localRequestAllowed(raw, origin, method = 'GET') {
   try {
     const url = new URL(raw);
@@ -53,13 +69,13 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
     // Chromium executable needs its packaged --single-process argument when
     // running inside Vercel. In that mode use a fresh browser per scenario:
     // recycling its contexts can terminate the entire serverless browser.
-    const launch = async () => playwright.launch({
+    const launch = async (launchTimeout=Math.min(20_000, Math.max(1,deadline-Date.now()))) => playwright.launch({
       executablePath: executablePath ?? await chromium.executablePath(),
       args: deployed ? chromium.args : chromium.args.filter(arg=>arg!=='--single-process'),
       ...(proxy?{proxy}:{}), headless: true,
-      timeout: Math.min(20_000, Math.max(1,deadline-Date.now()))
+      timeout: launchTimeout
     });
-    if (!deployed) browser = await launch();
+    if (!deployed) browser = await launchLocalChromium(launch,deadline);
     timer = setTimeout(() => { void browser?.close().catch(() => {}); }, Math.max(1, deadline - Date.now()));
     for (const scenario of visualProfile?[{name:'Rendered visual inspection',steps:[]}]:contract.scenarios) {
     if(deployed) browser = await launch();
