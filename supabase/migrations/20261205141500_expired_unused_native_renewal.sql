@@ -235,13 +235,9 @@ $b$||anchor);
  IF length(body)-length(replace(body,anchor,''))<>length(anchor) THEN RAISE EXCEPTION 'Unexpected project continuation update'; END IF;
  body:=replace(body,anchor,$b$  progress_since=case when unused is not null then clock_timestamp() else progress_since end,
   detail='Owner amendment committed; original Developer task awaiting verified continuation.',updated_at=now() where id=a.project_id;$b$);
- anchor:=$a
-COMMIT;
-previousApprovalId',a.id,'limits',limits));$a$;
+ anchor:=$a$'previousApprovalId',a.id,'limits',limits));$a$;
  IF length(body)-length(replace(body,anchor,''))<>length(anchor) THEN RAISE EXCEPTION 'Unexpected lifecycle receipt'; END IF;
- body:=replace(body,anchor,$b
-COMMIT;
-previousApprovalId',a.id,'limits',limits)||CASE WHEN window_proof IS NULL THEN '{}'::jsonb ELSE
+ body:=replace(body,anchor,$b$'previousApprovalId',a.id,'limits',limits)||CASE WHEN window_proof IS NULL THEN '{}'::jsonb ELSE
   jsonb_build_object('windowId',fresh.id,'renewal',unused,'priorProject',s->'snapshot'->'project','projectDeadline',deadline) END);$b$);
  EXECUTE body;
 END $patch$;
