@@ -70,7 +70,7 @@ test('operator release continuity preserves immutable owner authority and the ac
   const tables=['work_projects','agent_missions','mission_assignments','agent_tasks','benchmark_native_spending_approvals','benchmark_lifecycle_proposals','benchmark_lifecycle_decisions','benchmark_budget_accounts','benchmark_budget_calls','benchmark_execution_grants','project_provider_requests','project_events'];
   const snapshot=async()=>Object.fromEntries(await Promise.all(tables.map(async table=>[table,(await db.query('select to_jsonb(t) value from '+table+' t order by to_jsonb(t)::text')).rows.map(r=>r.value)])));
   const before=await snapshot();
-  await db.query(readFileSync('supabase/migrations/20261204160500_ordinary_native_release_handoff.sql','utf8'));
+  await db.query(readFileSync('supabase/migrations/20261205134500_ordinary_native_release_handoff.sql','utf8'));
   assert.deepEqual(await snapshot(),before,'Installing release continuity cannot modify historical state');
   const args=[ids.approval,source,'dpl_Source123',target,'dpl_Target456',scope,checkpointSha];
   const handoff=async(a=args)=>(await one('select developer_record_native_release_handoff($1,$2,$3,$4,$5,$6,$7) receipt',a)).receipt;
