@@ -118,13 +118,15 @@ function github() {
 // No provider request, dispatcher or mutation of historical recovery records.
 export async function authenticatedLifecycleCheckpoint(taskId:string,approvedContinuation?:string,failedRunLink?:Record<string,unknown>,failedVerifier=false){
  const task=await readTask(taskId),context=await getDevelopmentProjectContext(taskId);
- if(!context||!task.repository_full_name||(task.status!=='blocked'&&!(approvedContinuation&&task.status==='dispatching')))throw Error('A blocked original development task is required');
+ if(!context||!task.repository_full_name||!['blocked','dispatching'].includes(task.status))throw Error('A blocked original development task is required');
  const db=getSupabaseAdminClient(),client=github();
  const one=async(table:string,id:string)=>{const r=await db.from(table).select('*').eq('id',id).maybeSingle<Record<string,unknown>>();if(r.error||!r.data)throw Error('Required lifecycle evidence unavailable');return r.data;};
  const project=await one('work_projects',context.projectId);
  const snap=await db.rpc<LifecycleSnapshot>('benchmark_lifecycle_snapshot',{p_task:taskId});
  if(snap.error||!snap.data)throw Error('Authoritative lifecycle snapshot unavailable');
  if(approvedContinuation&&(snap.data.authorityKind!=='ordinary-developer'||snap.data.approvalId!==approvedContinuation))throw Error('Continuation approval changed');
+ const unusedRenewal=!approvedContinuation&&task.status==='dispatching'?snap.data.expiredUnusedRenewal:null;
+ if(task.status==='dispatching'&&!approvedContinuation&&!unusedRenewal)throw Error('A blocked original development task or exact expired unused renewal is required');
  let releaseSha='';
  const reader=async(path:string,binary=false)=>{
   if(!path.startsWith('/repos/'+task.repository_full_name+'/actions/'))throw Error('Recovery endpoint rejected');
@@ -148,7 +150,12 @@ export async function authenticatedLifecycleCheckpoint(taskId:string,approvedCon
  const metadata=Object.fromEntries(Object.entries(record).filter(([key])=>key!=='checkpointSha'&&key!=='ref'));
  if(commit.data.tree.sha!==record.sourceTreeSha||commit.data.parents[0]?.sha!==record.completedCheckpointSha||
   digest(JSON.parse(commit.data.message))!==digest(metadata))throw Error('Checkpoint metadata differs');
- return {task,context,snapshot:snap.data,record,diagnostics,checkpoint:{...record,scopeHash:record.approvedScopeHash,runId:String(record.runId),releaseSha}};
+ const checkpoint={...record,scopeHash:record.approvedScopeHash,runId:String(record.runId),releaseSha};
+ if(unusedRenewal){
+  const authority=snap.data.snapshot.approval as {developer_authority?:{checkpoint?:unknown}};
+  if(digest(checkpoint)!==digest(authority.developer_authority?.checkpoint))throw Error('Expired unused approval checkpoint differs from authenticated retained evidence');
+ }
+ return {task,context,snapshot:snap.data,record,diagnostics,checkpoint};
 }
 
 // A capacity-denied package can have paid, settled work but no changed source.
