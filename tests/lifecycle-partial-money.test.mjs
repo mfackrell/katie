@@ -52,3 +52,17 @@ test('expired unused ordinary approval renews only its bounded window even when 
  const bad=structuredClone(f);bad.snapshot.expiredUnusedRenewal.checkpointSha='0'.repeat(40);
  assert.equal(lifecycleProposalFromSnapshot(bad).state,'evidence_required');
 });
+
+test('consolidated time-only owner renewal preserves the authorized resources even when the prior project cutoff expired',()=>{
+ const f=partialMoneyFixture(),s=f.snapshot,p=s.position;
+ Object.assign(s,{authorityKind:'ordinary-developer',approvalId:'unused-approval',grantRenewable:false,originalWindowSeconds:86400});
+ p.expiresAt=f.now-1000;
+ s.expiredUnusedRenewal={kind:'expired-unused-ordinary-v1',approvalId:s.approvalId,sourceApprovalId:'old-paid',sourceGrantId:'old-grant',checkpointSha:f.record.checkpointSha,cutoffMs:f.now-500,projectWindow:{priorWindowId:'window',priorCutoff:new Date(f.now-500).toISOString(),stateHash:'a'.repeat(64)}};
+ const result=lifecycleProposalFromSnapshot(f);assert.equal(result.state,'awaiting_owner_approval');
+ assert.deepEqual(result.proposal.renewal,s.expiredUnusedRenewal);
+ assert.equal(result.proposal.proposed.expiresAt,null);
+ assert.equal(result.proposal.proposed.durationSeconds,86400);
+ assert.equal(result.proposal.proposed.windowStartsAt,'authenticated_commit');
+ assert.ok(Object.values(result.proposal.additions).every(n=>n===0));
+ for(const key of ['cumulativeTokens','developmentTokens','developmentCalls','completionTokens','completionCalls','assessmentTokens','assessmentCalls','ceilingMicrousd'])assert.equal(result.proposal.proposed[key],p[key]);
+});
