@@ -6,7 +6,9 @@ import {randomUUID} from 'node:crypto';
 // organization shape. Install the existing table DDL and deadline guard, not
 // a second renewal implementation. The surrounding test then rolls back and
 // independently runs the real authenticated browser and native host.
-export async function qualifyConsolidatedProjectWindow(db,{ids,expiredId,route,request,one,ledger,authorityHistory,release}){
+export async function qualifyConsolidatedProjectWindow(db,{ids,expiredId,route,request,ledger,authorityHistory,release}){
+ // Unlike the surrounding table/column/value helper, this fixture executes complete parameterized SELECT statements.
+ const one=async(sql,params=[]) => (await db.query(sql,params)).rows[0];
  const extract=(file,name)=>{
   const s=readFileSync('supabase/migrations/'+file,'utf8');
   const m=s.match(new RegExp('create table (?:public\\.)?'+name+'\\s*\\([\\s\\S]*?\\);','i'));
