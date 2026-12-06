@@ -238,10 +238,12 @@ function retainedFixture(){
   return github(path,binary);
  };
  const readCommit=input.readCommit;
- input.readCommit=async sha=>sha===checkpointSha?{sha,tree:{sha:treeSha}}:readCommit(sha);
+ const {checkpointSha:ignoredSha,ref:ignoredRef,...metadata}=record;
+ const oldCommit={sha:checkpointSha,tree:{sha:treeSha},parents:[{sha:record.completedCheckpointSha}],message:JSON.stringify(metadata)};
+ input.readCommit=async sha=>sha===checkpointSha?oldCommit:readCommit(sha);
  input.intent='ordinary-retained-wip-capacity-correction';
  input.historicalApprovals=[oldApproval,prior,approval];
- return {...f,record,oldDiagnostics,prior,oldGrant,oldApproval};
+ return {...f,record,oldDiagnostics,prior,oldGrant,oldApproval,oldCommit};
 }
 test('retained capacity proof binds earlier immutable WIP and later unchanged-source failure without granting or overwriting authority',async()=>{
  const f=retainedFixture(),before=clone(f.input.snapshot);
@@ -263,6 +265,12 @@ test('retained capacity proof rejects changed, missing, ambiguous or fabricated 
   f=>{f.prior.developer_authority.checkpoint.checkpointSha='9'.repeat(40);},
   f=>{f.prior.consumed_at='2026-12-03T23:00:00Z';},
   f=>{f.oldGrant.execution_epoch=99;},
+  f=>{f.oldGrant.created_at='2026-12-03T21:59:59Z';},
+  f=>{f.oldApproval.consumed_at='2026-12-03T22:01:01Z';},
+  f=>{f.oldCommit.parents[0].sha='9'.repeat(40);},
+  f=>{f.oldCommit.parents.push({sha:'9'.repeat(40)});},
+  f=>{f.oldCommit.message='{}';},
+  f=>{f.oldCommit.message='not checkpoint metadata';},
   f=>{f.oldDiagnostics.wipCheckpoint.sourceTreeSha='9'.repeat(40);},
   f=>{f.oldDiagnostics.snapshots[0].head='9'.repeat(40);},
   f=>{f.input.historicalApprovals.pop();f.input.historicalApprovals.shift();},
