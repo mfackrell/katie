@@ -369,12 +369,13 @@ const preserveWip=()=>{
  }
 };
 const pauseForCapacity=(phase,findings='')=>{
- if(latestCapacityForecast?.status!=='insufficient')return;
+ const preflight=latestCapacityForecast?.nativePreflight;
+ if(latestCapacityForecast?.status!=='insufficient'&&!['blocked','unavailable'].includes(preflight?.status))return;
  activeWipPhase={phase,reviewFindings:findings,boundary:true};
  preserveWip();
- diagnostics.ownerApprovalRequired={phase,shortages:latestCapacityForecast.shortages,checkpointSha:diagnostics.wipCheckpoint?.checkpointSha};
+ diagnostics.ownerApprovalRequired={phase,shortages:[...new Set([...(latestCapacityForecast.shortages??[]),...(preflight?.shortages??[])])],checkpointSha:diagnostics.wipCheckpoint?.checkpointSha,...(preflight?{nativePreflight:preflight}:{})};
  saveDiagnostics();
- throw Error('NATIVE_OWNER_APPROVAL_REQUIRED: lifecycle capacity shortage; checkpoint preserved');
+ throw Error(preflight?.status==='unavailable'?'NATIVE_OWNER_APPROVAL_REQUIRED: delegated capacity evidence unavailable; checkpoint preserved':'NATIVE_OWNER_APPROVAL_REQUIRED: lifecycle capacity shortage; checkpoint preserved');
 };
 const commitCandidate=(label)=>{
   if(git('rev-parse','HEAD')!==trustedCheckpointSha)
