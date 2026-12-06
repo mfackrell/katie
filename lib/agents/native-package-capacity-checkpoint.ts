@@ -268,6 +268,18 @@ export async function authenticateRetainedNativeCapacity(input:RetainedNativeCap
  if(projectedScope!==binding.scopeHash)deny('retained scope projection differs');
  same(earlierRecord,immutableRecord,'retained diagnostic checkpoint differs');
  if(row(earlierRun).head_sha!==record.releaseSha)deny('retained run release differs');
+ // Match the immutable Git object metadata and first parent as the ordinary
+ // lifecycle checkpoint verifier does. A matching tree alone is insufficient.
+ const {checkpointSha:ignoredSha,ref:ignoredRef,...metadata}=earlierRecord;
+ if(!Array.isArray(commit.parents)||commit.parents.length!==1||row(commit.parents[0]).sha!==record.completedCheckpointSha)
+  deny('retained WIP parent differs');
+ let commitMetadata:unknown;
+ try{commitMetadata=JSON.parse(text(commit.message));}catch{deny('retained WIP metadata unavailable');}
+ same(commitMetadata,metadata,'retained WIP metadata differs');
+ const earlierStart=stamp(row(earlierRun).created_at),earlierFinish=stamp(row(earlierRun).updated_at);
+ if(earlierStart>earlierFinish||stamp(oldGrant.created_at)<earlierStart||stamp(oldGrant.created_at)>earlierFinish||
+  stamp(wipApproval.consumed_at)<earlierStart||stamp(wipApproval.consumed_at)>earlierFinish)
+  deny('retained historical grant does not belong to earlier run');
  const latest=await authenticateCapacityFailure({...input,intent:'ordinary-package-capacity-correction'},false,refs)??deny('latest capacity failure unavailable');
  if(!latest||latest.checkpoint.executionEpoch<=integer(record.executionEpoch)||
   latest.checkpoint.baselineSha!==record.completedCheckpointSha)deny('latest unchanged-source capacity failure differs');
