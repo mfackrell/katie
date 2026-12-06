@@ -199,3 +199,78 @@ test('dispatcher authenticates the current WIP rather than inherited clean-basel
  assert.equal(await check(approval({...clean,capacitySourceStateHash:'9'.repeat(64)}),{id:'saved-task'}),false,'Mismatched clean-baseline provenance must not dispatch');
  assert.deepEqual(events.splice(0),['clean']);
 });
+
+
+const {authenticateRetainedNativeCapacity:authenticateRetained}=load('@/lib/agents/native-package-capacity-checkpoint');
+function retainedFixture(){
+ const f=fixture(),{input,state,approval,grant,calls}=f,saved=input.snapshot.snapshot;
+ const oldRunId='47247852476',oldApprovalId=randomUUID(),priorApprovalId=randomUUID(),oldGrantId=randomUUID(),oldRelease='6'.repeat(40),checkpointSha='7'.repeat(40),treeSha='8'.repeat(40);
+ const oldStart='2026-12-03T22:00:00Z',oldFinish='2026-12-03T22:01:00Z';
+ const record={version:2,kind:'native-unverified-wip',verification:'unverified',phase:'implementation',
+  authorityKind:'ordinary-developer',trialId:null,taskId:input.task.id,projectId:input.context.projectId,runId:oldRunId,runAttempt:'1',
+  approvalId:oldApprovalId,grantId:oldGrantId,executionEpoch:1,releaseSha:oldRelease,baseSha:input.context.baseSha,
+  originalBaselineSha:input.context.baselineSha,completedCheckpointSha:input.context.baseSha,
+  checkpointSha,sourceTreeSha:treeSha,ref:'refs/tags/katie-wip/'+input.task.id+'/'+oldRunId+'-1/1',
+  approvedScopeHash:input.context.scopeHash,approvedScope:{hash:input.context.scopeHash,allowedPaths:input.context.allowedPaths,contractHash:input.context.contractHash},
+  lastCompleted:{checkpointSha:input.context.baseSha}};
+ const oldApproval={...clone(approval),id:oldApprovalId,consumed_at:oldStart};
+ const prior={...clone(approval),id:priorApprovalId,consumed_at:null,previous_developer_approval_id:oldApprovalId,
+  developer_authority:{...clone(approval.developer_authority),checkpoint:{...clone(record),scopeHash:input.context.scopeHash}}};
+ approval.previous_developer_approval_id=priorApprovalId;
+ approval.developer_authority.checkpoint=clone(prior.developer_authority.checkpoint);
+ grant.execution_epoch=2;
+ const oldGrant={...clone(grant),id:oldGrantId,developer_approval_id:oldApprovalId,execution_epoch:1,created_at:oldStart};
+ saved.grants.unshift(oldGrant);
+ const oldCall={...clone(calls[0]),id:randomUUID(),request_key:randomUUID(),provider_request_id:'resp-historical',created_at:oldStart};
+ oldCall.legacy_mission_call_id=oldCall.request_key;
+ calls.unshift(oldCall);
+ input.missionCalls.unshift({id:oldCall.request_key,job_id:input.task.id,lease:oldGrantId,reserved_tokens:oldCall.reserved_tokens,actual_tokens:oldCall.actual_tokens});
+ saved.mission.calls++;saved.mission.actual_tokens+=oldCall.actual_tokens;saved.account.spent_tokens+=oldCall.actual_tokens;
+ state.refs=[{ref:record.ref,object:{sha:checkpointSha}}];
+ const oldRun={...clone(state.run),id:Number(oldRunId),head_sha:oldRelease,created_at:oldStart,updated_at:oldFinish};
+ const oldDiagnostics={taskId:input.task.id,runId:oldRunId,completed:false,wipCheckpoint:clone(record),snapshots:[{label:'final',head:record.completedCheckpointSha}]};
+ const oldArtifact={...clone(state.artifact),id:98765,workflow_run:{id:Number(oldRunId),head_sha:oldRelease}};
+ const github=input.github;
+ input.github=async(path,binary)=>{
+  if(path.endsWith('/actions/runs/'+oldRunId))return oldRun;
+  if(path.endsWith('/actions/runs/'+oldRunId+'/artifacts?per_page=100'))return {total_count:1,artifacts:[oldArtifact]};
+  if(path.endsWith('/actions/artifacts/98765/zip'))return archive(oldDiagnostics);
+  return github(path,binary);
+ };
+ const readCommit=input.readCommit;
+ input.readCommit=async sha=>sha===checkpointSha?{sha,tree:{sha:treeSha}}:readCommit(sha);
+ input.intent='ordinary-retained-wip-capacity-correction';
+ input.historicalApprovals=[oldApproval,prior,approval];
+ return {...f,record,oldDiagnostics,prior,oldGrant,oldApproval};
+}
+test('retained capacity proof binds earlier immutable WIP and later unchanged-source failure without granting or overwriting authority',async()=>{
+ const f=retainedFixture(),before=clone(f.input.snapshot);
+ const proof=await authenticateRetained(f.input);
+ assert.equal(proof.kind,'authenticated-retained-wip-capacity');
+ assert.equal(proof.retainedWip.checkpointSha,f.record.checkpointSha);
+ assert.equal(proof.latestFailure.runId,String(f.state.run.id));
+ assert.equal(proof.latestFailure.admission.reservationTokens,24533);
+ assert.equal(proof.latestFailure.settledCallIds.length,4);
+ assert.equal(proof.latestFailure.settledTokens,f.input.snapshot.snapshot.account.spent_tokens);
+ assert.deepEqual(f.input.snapshot,before);
+ await assert.rejects(authenticate({...f.input,intent:'ordinary-package-capacity-correction'}),/existing WIP/);
+});
+test('retained capacity proof rejects changed, missing, ambiguous or fabricated historical source and latest paid evidence',async()=>{
+ for(const change of [
+  f=>{f.state.refs=[];},
+  f=>{f.state.refs.push(clone(f.state.refs[0]));},
+  f=>{f.state.refs[0].object.sha='9'.repeat(40);},
+  f=>{f.prior.developer_authority.checkpoint.checkpointSha='9'.repeat(40);},
+  f=>{f.prior.consumed_at='2026-12-03T23:00:00Z';},
+  f=>{f.oldGrant.execution_epoch=99;},
+  f=>{f.oldDiagnostics.wipCheckpoint.sourceTreeSha='9'.repeat(40);},
+  f=>{f.oldDiagnostics.snapshots[0].head='9'.repeat(40);},
+  f=>{f.input.historicalApprovals.pop();f.input.historicalApprovals.shift();},
+  f=>{f.state.diagnostics.snapshots[0].status=[' M app/approved/page.tsx'];},
+  f=>{f.input.missionCalls[0].actual_tokens--;},
+  f=>{f.input.dispatchEvents[0].data.releaseSha='9'.repeat(40);},
+ ]){const f=retainedFixture();change(f);await assert.rejects(authenticateRetained(f.input),/DENIED/);}
+ const f=retainedFixture();let reads=0;const list=f.input.listWipRefs;
+ f.input.listWipRefs=async()=>++reads===3?[]:list();
+ await assert.rejects(authenticateRetained(f.input),/retained WIP inventory changed/);
+});
