@@ -255,14 +255,20 @@ export async function authenticateRetainedNativeCapacity(input:RetainedNativeCap
  const commit=row(await input.readCommit(text(record.checkpointSha)));
  if(commit.sha!==record.checkpointSha||row(commit.tree).sha!==record.sourceTreeSha)deny('retained WIP tree differs');
  const historicalTask={...task,external:{...external,receipt:{...row(external.receipt),run_id:Number(runId)}}};
- const earlier=await loadRecoveryDiagnostics({task:historicalTask,repository:text(current.repository),github:input.github});
+ const earlierRunPath=`/repos/${text(current.repository)}/actions/runs/${runId}`;
+ let earlierRun:Row|undefined;
+ const earlier=await loadRecoveryDiagnostics({task:historicalTask,repository:text(current.repository),github:async(path:string,binary?:boolean)=>{
+  const value=await input.github(path,binary);
+  if(path===earlierRunPath&&!binary)earlierRun=structuredClone(row(value));
+  return value;
+ }});
  const earlierRecord=row(earlier.record);
  // scopeHash is projected into the approval by the existing lifecycle offer.
  const {scopeHash:projectedScope,...immutableRecord}=record;
  if(projectedScope!==binding.scopeHash)deny('retained scope projection differs');
  same(earlierRecord,immutableRecord,'retained diagnostic checkpoint differs');
- if(row(earlier.run).head_sha!==record.releaseSha)deny('retained run release differs');
- const latest=await authenticateCapacityFailure({...input,intent:'ordinary-package-capacity-correction'},false,refs);
+ if(row(earlierRun).head_sha!==record.releaseSha)deny('retained run release differs');
+ const latest=await authenticateCapacityFailure({...input,intent:'ordinary-package-capacity-correction'},false,refs)??deny('latest capacity failure unavailable');
  if(!latest||latest.checkpoint.executionEpoch<=integer(record.executionEpoch)||
   latest.checkpoint.baselineSha!==record.completedCheckpointSha)deny('latest unchanged-source capacity failure differs');
  return {kind:'authenticated-retained-wip-capacity' as const,version:1 as const,
