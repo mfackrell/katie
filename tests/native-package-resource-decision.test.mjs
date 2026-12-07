@@ -163,3 +163,17 @@ test('retained proposal fails closed for changed WIP, failure, balances, bounds,
   assert.throws(()=>api.retainedNativePackageLifecycleProposal(f.snapshot,f.capacity,f.checkpoint,f.resources,f.plan));
  }
 });
+
+test('retained consolidated proposal requires an explicit prior window and offers 24 hours after expiry',()=>{
+ const f=retainedPlanFixture(),api=f.load('@/lib/projects/native-package-resources'),now=Date.now();
+ f.snapshot.position.expiresAt=now-1000;
+ const args=[f.snapshot,f.capacity,f.checkpoint,f.resources,f.plan,now];
+ assert.throws(()=>api.retainedNativePackageLifecycleProposal(...args));
+ f.capacity.window={kind:'retained-wip-window-v1',priorWindowId:'old-window',priorDecisionId:'old-decision',priorReleaseSha:'a'.repeat(40),priorCutoff:new Date(now-1000).toISOString(),priorCutoffMs:now-1000,financialEventId:'event',minimumSeconds:30600,durationSeconds:86400,stateHash:'b'.repeat(64)};
+ const r=api.retainedNativePackageLifecycleProposal(...args);
+ assert.equal(r.proposed.windowStartsAt,'authenticated_commit');
+ assert.equal(r.proposed.durationSeconds,86400);assert.equal(r.proposed.expiresAt,null);
+ assert.equal(r.expiresAt,now+3600000);assert.deepEqual(plain(r.evidence[0].window),f.capacity.window);
+ assert.equal(r.proposed.ceilingMicrousd,'7980000');assert.equal(r.conservativeIncrementalMicrousd,'7756726');
+ f.capacity.window.priorCutoffMs++;assert.throws(()=>api.retainedNativePackageLifecycleProposal(...args),/window differs/);
+});

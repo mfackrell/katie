@@ -65,6 +65,11 @@ export async function GET(request:NextRequest){
   const retainedRun=taskId==='1801a8de-17d4-4707-a0d8-de22cc98cd0c'&&
    task.data?.status==='blocked'&&task.data.external?.receipt?.outcome==='BLOCKED'&&
    String(task.data.external.receipt.run_id)==='47674797391';
+  if(retainedRun&&retainedOffer(result.data?.[0])&&Date.parse(result.data![0].expires_at)<=Date.now()){
+   const prior=await db.from('benchmark_lifecycle_decisions').select('decision').eq('proposal_id',result.data![0].id).maybeSingle<{decision:string}>();
+   if(prior.error)throw Error('Retained decision unavailable');
+   if(!prior.data){const prepared=await prepareRetainedNativeOwnerProposal(principal,taskId);result={data:[prepared.offer],error:null};}
+  }
   if(retainedRun&&!retainedOffer(result.data?.[0])){
    const prepared=await prepareRetainedNativeOwnerProposal(principal,taskId);
    result={data:[prepared.offer],error:null};

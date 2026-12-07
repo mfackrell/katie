@@ -172,7 +172,7 @@ export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,g
     approval.consumed_at||approval.revoked_at||!parent.consumed_at||parent.revoked_at||parent.id!==latest.approvalId||
     parent.task_id!==task.id||parent.project_id!==project.id||parent.owner_id!==approval.owner_id||
     parent.account_id!==approval.account_id||approval.task_id!==task.id||approval.project_id!==project.id||
-    approval.deadline!==parent.deadline||Date.parse(approval.deadline)<=Date.now()||
+    Date.parse(approval.deadline)<=Date.now()||
     saved?.approval?.id!==approval.id||snapshot.ownerId!==approval.owner_id||snapshot.accountId!==approval.account_id||
     project.status!=='running'||project.active_mission_id!==saved.mission?.id||saved.mission?.status!=='running'||
     saved.assignment?.id!==task.id||saved.assignment?.status!=='waiting_external'||
@@ -192,6 +192,14 @@ export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,g
     !sha(wip.releaseSha)||!sha(wip.checkpointSha)||!sha(latest.releaseSha)||
     !Array.isArray(refs)||refs.length!==1||refs[0].ref!==wip.ref||refs[0].checkpointSha!==wip.checkpointSha)
    fail('exact authenticated retained owner successor required');
+ if(approval.deadline!==parent.deadline){
+  const window=await readOne('project_execution_windows','id',approval.id),proposed=offer.proposal?.proposed,stamp=Date.parse;
+  if(!window||proposed?.windowStartsAt!=='authenticated_commit'||proposed.durationSeconds!==86400||proposed.expiresAt!==null||
+   window.id!==approval.id||window.project_id!==approval.project_id||window.owner_id!==approval.owner_id||window.release_sha!==proof.releaseSha||
+   stamp(window.prior_cutoff)!==stamp(parent.deadline)||stamp(window.cutoff)!==stamp(approval.deadline)||
+   stamp(window.cutoff)-stamp(window.authorized_at)!==86400000||stamp(project.deadline)!==stamp(approval.deadline)||stamp(saved.mission?.deadline)!==stamp(approval.deadline))
+   fail('retained owner execution-window receipt differs');
+ }else if(offer.proposal?.proposed?.windowStartsAt==='authenticated_commit')fail('retained owner execution window not renewed');
  for(const [actual,expected,label] of [[offer.checkpoint,evidence,'retained owner offer'],[authority.checkpoint,wip,'retained approved WIP'],
    [parent.developer_authority?.checkpoint,wip,'historical parent WIP']])
   if(retainedDigest(actual)!==retainedDigest(expected))fail(label+' differs');

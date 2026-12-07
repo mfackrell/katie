@@ -3,7 +3,9 @@ import type {LifecycleSnapshot,LifecycleProposal} from './lifecycle-owner-types'
 import {canonical} from './contract';
 
 type Row=Record<string,unknown>;
+export type RetainedCapacityWindow={kind:'retained-wip-window-v1';priorWindowId:string;priorDecisionId:string;priorReleaseSha:string;priorCutoff:string;priorCutoffMs:number;financialEventId:string;minimumSeconds:number;durationSeconds:86400;stateHash:string};
 export type NativePackageCapacity={
+ window?:RetainedCapacityWindow;
  packageId:string;taskId:string;approvalId:string;accountId:string;failedRunId:string;
  developmentContractHash:string;packageContractHash:string;scopeHash:string;sourceStateHash:string;
  usage:{nativeTokens:number;smartTokens:number;calls:number};
@@ -47,7 +49,7 @@ export function nativePackageRepairCommand(capacity:NativePackageCapacity,checkp
  return command as Row&{resources:NativePackageRepairResources};
 }
 
-export function nativePackageLifecycleProposal(snapshot:LifecycleSnapshot,capacity:NativePackageCapacity,checkpoint:NativePackageFailureCheckpoint,resources:NativePackageRepairResources,now=Date.now()):Omit<LifecycleProposal,'checkpointSha'>&{checkpointSha:null}{
+export function nativePackageLifecycleProposal(snapshot:LifecycleSnapshot,capacity:NativePackageCapacity,checkpoint:NativePackageFailureCheckpoint,resources:NativePackageRepairResources,now=Date.now(),retainedWindow?:RetainedCapacityWindow):Omit<LifecycleProposal,'checkpointSha'>&{checkpointSha:null}{
  if(snapshot.authorityKind!=='ordinary-developer'||snapshot.binding.taskId!==capacity.taskId||snapshot.accountId!==capacity.accountId
   ||snapshot.approvalId!==capacity.approvalId||snapshot.binding.scopeHash!==capacity.scopeHash||snapshot.revoked||snapshot.frozen
   ||checkpoint.taskId!==snapshot.binding.taskId||checkpoint.projectId!==snapshot.binding.projectId||checkpoint.accountId!==snapshot.accountId||checkpoint.approvalId!==snapshot.approvalId)
@@ -59,7 +61,7 @@ export function nativePackageLifecycleProposal(snapshot:LifecycleSnapshot,capaci
  // Preserve the paid command literally and retain that already-authorized floor.
  const developmentTokens=resources.developmentTokens+completionTokens,developmentCalls=Math.max(resources.developmentCalls,capacity.current.nativeCalls)+current.completionCalls;
  const cumulativeTokens=developmentTokens+assessmentTokens;
- if(developmentTokens<current.developmentTokens||developmentCalls<current.developmentCalls||!integer(current.expiresAt)||current.expiresAt<=now
+ if(developmentTokens<current.developmentTokens||developmentCalls<current.developmentCalls||!integer(current.expiresAt)||(!retainedWindow&&current.expiresAt<=now)
   ||cumulativeTokens<current.cumulativeTokens||!hash(snapshot.snapshotHash)||!snapshot.scope||!snapshot.acceptance||!integer(current.assessmentCalls))throw Error('Native package proposal cannot reduce protected authority or extend an expired window');
  const rate=capacity.pricing?.rateMicrousdPerToken,ceiling=Math.max(Number(current.ceilingMicrousd),Math.ceil(cumulativeTokens*rate));
  if(!Number.isFinite(rate)||rate<=0||!Number.isSafeInteger(ceiling)||ceiling>capacity.pricing.maxCeilingMicrousd)
@@ -67,13 +69,13 @@ export function nativePackageLifecycleProposal(snapshot:LifecycleSnapshot,capaci
  const proposal={version:'lifecycle-owner-proposal-v1' as const,kind:'proposal_not_authorization' as const,
   binding:snapshot.binding,snapshotHash:snapshot.snapshotHash,checkpointSha:null,
   scope:snapshot.scope,acceptance:snapshot.acceptance,currentPhase:'implementation',completed:[],remaining:['implementation','initial_review','repair','verification','final_review','do_completion','assessment','browser_delivery'],current,
-  proposed:{cumulativeTokens,developmentTokens,developmentCalls,completionTokens,completionCalls:current.completionCalls,assessmentTokens,assessmentCalls:current.assessmentCalls,ceilingMicrousd:String(ceiling),expiresAt:current.expiresAt,durationSeconds:null,windowStartsAt:'unchanged' as const},
+  proposed:{cumulativeTokens,developmentTokens,developmentCalls,completionTokens,completionCalls:current.completionCalls,assessmentTokens,assessmentCalls:current.assessmentCalls,ceilingMicrousd:String(ceiling),expiresAt:retainedWindow?null:current.expiresAt,durationSeconds:retainedWindow?retainedWindow.durationSeconds:null,windowStartsAt:retainedWindow?'authenticated_commit' as const:'unchanged' as const},
   additions:{tokens:cumulativeTokens-current.cumulativeTokens,nativeCalls:developmentCalls-current.developmentCalls,developmentTokens:developmentTokens-current.developmentTokens,completionCalls:0,assessmentCalls:0,assessmentTokens:assessmentTokens-current.assessmentTokens},
   monetarySemantics:'Verified conservative pricing bounds this cumulative task allocation within the unchanged existing package and project monetary ceilings.',
   estimatedIncrementalMicrousd:null,conservativeIncrementalMicrousd:null,shortages:['nativeTokens','executionAuthority'],
   uncertainties:['The measured denied request is a lower bound, not a completion estimate.',resources.reason],
   evidence:[{source:'authenticated-native-package-capacity',packageId:capacity.packageId,sourceStateHash:capacity.sourceStateHash,resources,checkpoint}],guaranteedCompletion:false as const,
-  expiresAt:Math.min(now+3600000,current.expiresAt)};
+  expiresAt:retainedWindow?now+3600000:Math.min(now+3600000,current.expiresAt)};
  return {...proposal,id:createHash('sha256').update(canonical(proposal)).digest('hex')};
 }
 
@@ -126,17 +128,22 @@ export function retainedNativePackageLifecycleProposal(snapshot:LifecycleSnapsho
   availableCalls!==plannedCalls+plan.flexibleCalls||!Number.isSafeInteger(plannedTokens)||availableTokens<plannedTokens||
   current.completionCalls<capacity.reserves.completionCalls||current.assessmentCalls===null||current.assessmentCalls<capacity.reserves.assessmentCalls)
   throw Error('Remaining stages must fit explicit conservative tokens and call slots with protected reserves');
- const base=nativePackageLifecycleProposal(snapshot,capacity,failure,resources,now);
+ const window=capacity.window;
+ if(window&&(window.kind!=='retained-wip-window-v1'||window.priorCutoffMs!==current.expiresAt||!hash(window.stateHash)||
+  !integer(window.minimumSeconds)||window.minimumSeconds<1||window.minimumSeconds>=86400||window.durationSeconds!==86400))
+  throw Error('Authenticated retained execution window differs');
+ const renewWindow=window&&current.expiresAt-now<window.minimumSeconds*1000?window:undefined;
+ const base=nativePackageLifecycleProposal(snapshot,capacity,failure,resources,now,renewWindow);
  const committed=Number(current.committedMicrousd),ceiling=Number(base.proposed.ceilingMicrousd);
  if(!integer(committed)||committed>ceiling)throw Error('Settled monetary position differs from proposed ceiling');
  const {id:discardedId,...body}=base;
  void discardedId;
- const proposal={...body,checkpointSha:wip.checkpointSha,
+ const proposal={...body,checkpointSha:wip.checkpointSha,shortages:renewWindow?[...body.shortages,'time']:body.shortages,
   conservativeIncrementalMicrousd:String(ceiling-committed),
   monetarySemantics:'Maximum new native-account exposure is the proposed cumulative ceiling less settled exposure. Existing parent and package monetary authority and per-call ceiling remain unchanged.',
   uncertainties:[...body.uncertainties,'The stage plan uses the largest authenticated prior reservation or denied request; it is a bounded planning estimate, not a completion guarantee. Flexible calls must share the remaining token contingency and are not independently guaranteed at the measured maximum.'],
   evidence:[{source:'authenticated-retained-wip-capacity',sourceStateHash:capacity.sourceStateHash,packageId:capacity.packageId,
    resources,checkpoint,plan:{...plan,maxReservation,plannedCalls,plannedTokens,availableCalls,availableTokens,contingencyTokens:availableTokens-plannedTokens},
-   pricing:capacity.pricing,protectedReserves:capacity.reserves}]};
+   pricing:capacity.pricing,protectedReserves:capacity.reserves,...(renewWindow?{window:renewWindow}:{})}]};
  return {...proposal,id:createHash('sha256').update(canonical(proposal)).digest('hex')};
 }

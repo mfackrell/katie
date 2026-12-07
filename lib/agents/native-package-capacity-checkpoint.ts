@@ -209,6 +209,7 @@ export async function authenticateNativePackageCleanBaseline(input:NativePackage
 export type RetainedNativeCapacityInput=Omit<NativePackageCleanBaselineInput,'intent'|'priorApproval'>&{
  intent:'ordinary-retained-wip-capacity-correction';
  historicalApprovals:Row[];
+ executionWindow?:Row;
 };
 
 /** A later unchanged-source failure does not erase an earlier authorized WIP.
@@ -273,7 +274,7 @@ export async function authenticateRetainedNativeCapacity(input:RetainedNativeCap
  if(row(earlierRun).head_sha!==projectedRelease||
   (earlierRecord.releaseSha!==undefined&&earlierRecord.releaseSha!==projectedRelease))
   deny('retained run release differs');
- const {releaseSha:rawRelease,...rawRecord}=earlierRecord;
+ const rawRecord=Object.fromEntries(Object.entries(earlierRecord).filter(([key])=>key!=='releaseSha'));
  same(rawRecord,immutableRecord,'retained diagnostic checkpoint differs');
  // Match the immutable Git object metadata and first parent as the ordinary
  // lifecycle checkpoint verifier does. A matching tree alone is insufficient.
@@ -309,7 +310,7 @@ export async function authenticateRetainedCapacityDispatch(input:RetainedNativeC
  if(marker.version!=='authenticated-retained-wip-capacity-v1'||evidence.kind!=='authenticated-retained-wip-capacity'||evidence.version!==1||
   fresh.consumed_at||fresh.revoked_at||parent.revoked_at||!parent.consumed_at||
   !/^[a-f0-9]{40}$/.test(release)||authority.releaseSha!==release||
-  stamp(fresh.deadline)<=Date.now()||fresh.deadline!==parent.deadline||
+  stamp(fresh.deadline)<=Date.now()||
   snapshot.approvalId!==fresh.id||snapshot.ownerId!==fresh.owner_id||snapshot.accountId!==fresh.account_id||
   task.status!=='dispatching'||external.developerApprovalId!==fresh.id||external.lifecycleProposalId!==offer.id||
   external.developerDispatchSince||external.developerReleaseSha||project.status!=='running'||project.active_mission_id!==mission.id||
@@ -322,6 +323,15 @@ export async function authenticateRetainedCapacityDispatch(input:RetainedNativeC
   decision.decision!=='approved'||decision.developer_approval_id!==fresh.id||
   rows(saved.grants).some(g=>g.developer_approval_id===fresh.id))
   deny('exact unclaimed retained owner successor required');
+ const proposed=(offer.proposal as Row|undefined)?.proposed as Row|undefined;
+ if(fresh.deadline!==parent.deadline){
+  const window=input.executionWindow;
+  if(!window||proposed?.windowStartsAt!=='authenticated_commit'||proposed.durationSeconds!==86400||proposed.expiresAt!==null||
+   window.id!==fresh.id||window.project_id!==fresh.project_id||window.owner_id!==fresh.owner_id||window.release_sha!==release||
+   stamp(window.prior_cutoff)!==stamp(parent.deadline)||stamp(window.cutoff)!==stamp(fresh.deadline)||
+   stamp(window.cutoff)-stamp(window.authorized_at)!==86400000||stamp(project.deadline)!==stamp(fresh.deadline)||stamp(mission.deadline)!==stamp(fresh.deadline))
+   deny('retained owner execution-window receipt differs');
+ }else if(proposed?.windowStartsAt==='authenticated_commit')deny('retained owner execution window not renewed');
  same(offer.checkpoint,evidence,'owner-approved retained proof differs');
  same(authority.checkpoint,evidence.retainedWip,'approved original WIP differs');
  same(row(parent.developer_authority).checkpoint,evidence.retainedWip,'historical parent WIP differs');

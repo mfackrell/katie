@@ -258,19 +258,20 @@ async function authenticatedRetainedDispatch(taskId:string,approvalId:string,rel
  if(initial.error||!snapshot||snapshot.authorityKind!=='ordinary-developer'||snapshot.approvalId!==approvalId)throw Error('Retained successor snapshot unavailable');
  const offerId=task.external.lifecycleProposalId;
  if(typeof offerId!=='string'||!offerId)throw Error('Retained owner proposal unavailable');
- const [calls,events,approvals,offer,decision]=await Promise.all([
+ const [calls,events,approvals,offer,decision,window]=await Promise.all([
   db.from('mission_calls').select('*').eq('job_id',taskId).order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
   db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',context.projectId).eq('event','developer_native_dispatch_claimed').order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
   db.from('benchmark_native_spending_approvals').select('*').eq('task_id',taskId).eq('project_id',context.projectId).order('id',{ascending:true}).limit(101).returns<Record<string,unknown>>(),
   db.from('benchmark_lifecycle_proposals').select('*').eq('id',offerId).maybeSingle<Record<string,unknown>>(),
-  db.from('benchmark_lifecycle_decisions').select('*').eq('proposal_id',offerId).maybeSingle<Record<string,unknown>>()
+  db.from('benchmark_lifecycle_decisions').select('*').eq('proposal_id',offerId).maybeSingle<Record<string,unknown>>(),
+  db.from('project_execution_windows').select('*').eq('id',approvalId).maybeSingle<Record<string,unknown>>()
  ]);
- if(calls.error||events.error||approvals.error||offer.error||decision.error||!calls.data||!events.data||!approvals.data||
+ if(calls.error||events.error||approvals.error||offer.error||decision.error||window.error||!calls.data||!events.data||!approvals.data||
   !offer.data||!decision.data||calls.data.length>=2000||events.data.length>=2000||approvals.data.length>100)
   throw Error('Complete retained owner decision and history unavailable');
  const repository=task.repository_full_name,[owner,repo]=repository.split('/');
  const evidence=await authenticateRetainedCapacityDispatch({intent:'ordinary-retained-wip-capacity-correction',task,context,
-  snapshot,historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,
+  snapshot,historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,executionWindow:window.data??undefined,
   github:async(path,binary=false)=>{
    if(!path.startsWith('/repos/'+repository+'/actions/'))throw Error('Retained native recovery endpoint rejected');
    const result=await client.request('GET '+path);
@@ -295,6 +296,7 @@ export async function prepareRetainedNativeOwnerProposal(ownerId:string,taskId:s
  const evidence=await authenticatedRetainedNativePackageCapacity(ownerId,taskId,jobId,packageId);
  const {source,capacity,lifecycle,checkpoint}=evidence;
  const pos=lifecycle.position;
+ if(!capacity.window||capacity.window.minimumSeconds!==30600||capacity.window.durationSeconds!==86400)throw Error('Retained execution estimate or prior window changed');
  if(source.projectId!=='5af9f23a-4746-475b-a7f4-87f19fb9e20a'||
   source.sourceMissionId!=='35dfc06b-13c2-4011-be1c-32a722074b18'||
   source.missionId!=='476b0361-25b1-4ae4-9176-19dffaf5bbee'||
@@ -316,7 +318,7 @@ export async function prepareRetainedNativeOwnerProposal(ownerId:string,taskId:s
  },{implementation:5,initialReview:3,repair:2,finalReview:3,flexibleCalls:3});
  const plan=(proposal.evidence[0] as {plan:{maxReservation:number;contingencyTokens:number}}).plan;
  if(proposal.proposed.cumulativeTokens!==570000||proposal.proposed.developmentTokens!==510000||
-  proposal.proposed.developmentCalls!==28||proposal.proposed.completionTokens!==60000||
+  proposal.proposed.developmentCalls!==28||proposal.proposed.windowStartsAt!=='authenticated_commit'||proposal.proposed.durationSeconds!==86400||proposal.proposed.completionTokens!==60000||
   proposal.proposed.completionCalls!==4||proposal.proposed.assessmentTokens!==60000||
   proposal.proposed.assessmentCalls!==4||proposal.proposed.ceilingMicrousd!=='7980000'||
   proposal.conservativeIncrementalMicrousd!=='7756726'||plan.maxReservation!==21198||plan.contingencyTokens!==43363)
