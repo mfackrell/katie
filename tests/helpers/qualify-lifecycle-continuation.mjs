@@ -39,7 +39,7 @@ export async function createLifecycleCheckpoint(db,ids,{initial=false}={}){
   assert.equal(savedBinding.scopeHash,project.approved_hash);
   assert.equal((await one('benchmark_development_dispatches','task_id',ids.task)).contract_hash,context.contractHash);
  }
- const pageFile=context.allowedPaths[0]+'page.tsx';
+ const pageFile=context.allowedPaths[0].endsWith('/')?context.allowedPaths[0]+'page.tsx':context.allowedPaths[0];
  if(initial){
   if(ordinary)return {root,remote,repo,context,baseline,one,trial};
   const task=await one('agent_tasks','id',ids.task),run=task.external.receipt.run_id,release='b'.repeat(40);
@@ -71,7 +71,7 @@ export async function createLifecycleCheckpoint(db,ids,{initial=false}={}){
 }
 export async function qualifyLifecycleContinuation(db,ids,fixture,amendment,options={}){
  const {root,remote,repo,context,baseline,one,trial}=fixture;const ordinary=ids.authorityKind==='ordinary-developer';
- const pageFile=context.allowedPaths[0]+'page.tsx';
+ const pageFile=context.allowedPaths[0].endsWith('/')?context.allowedPaths[0]+'page.tsx':context.allowedPaths[0];
  const runtime=join(root,'runtime-'+(options.runId??132)),workspace=join(root,'runner-'+(options.runId??132)),bin=join(root,'bin');mkdirSync(runtime,{recursive:true});mkdirSync(bin,{recursive:true});
  cpSync(join(repo,'scripts'),join(runtime,'project-tools'),{recursive:true});cpSync(join(repo,'scripts/benchmark'),join(runtime,'native-host'),{recursive:true});
  git(root,'clone','-q','--branch','baseline',remote,workspace);mkdirSync(join(workspace,'node_modules'));execFileSync('cp',['-al',join(repo,'node_modules')+'/.',join(workspace,'node_modules')]);

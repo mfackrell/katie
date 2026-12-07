@@ -69,7 +69,7 @@ test('rejects mismatched, duplicate, absent and nonordinary handoffs before proj
 test('trusted host mounts only the view for ordinary packages and keeps original verifier inputs',()=>{
  const host=readFileSync(new URL('../scripts/benchmark/native-development-host.mjs',import.meta.url),'utf8');
  const workflow=readFileSync(new URL('../.github/workflows/autonomous-development.yml',import.meta.url),'utf8');
- assert.ok(host.includes('ordinary&&!task4a&&project.organization_version===1?nativeWorkerRequestView(requestBody,wipContext):null'));
+ assert.ok(host.includes('const workerRequestView=constrainedOrdinary?nativeWorkerRequestView(requestBody,wipContext):null'));
  assert.ok(host.includes("'--ro-bind',workerRequestFile,'/trusted/AGENT_REQUEST.md'"));
  assert.ok(host.includes("'project-scope.mjs'),requestFile"));
  assert.ok(host.includes("'--request',requestFile,'--output'"));
@@ -86,4 +86,14 @@ test('reserved reference collisions preserve the exact original request',()=>{
  }
  const ctx={...context,extension:{$nativeRequestRef:'projectContext.contract'}};
  const raw=native+'\n<!-- katie-project: '+Buffer.from(JSON.stringify(ctx)).toString('base64url')+' -->\nOwner text';assert.equal(nativeWorkerRequestView(raw,ctx).text,raw);
+});
+
+test('exact worker authority precedes historical director package paths',()=>{
+ const raw=source(context)+'DIRECTOR WORK PACKAGE\n'+JSON.stringify({paths:['app/example/']})+'\nASSIGNMENT: edit only listed files.';
+ const view=nativeWorkerRequestView(raw,context).text;
+ const header=view.slice(0,view.indexOf('\n\n'));
+ assert.ok(header.startsWith('AUTHORITATIVE WORKER WRITE SCOPE'));
+ assert.ok(header.includes(JSON.stringify(context.allowedPaths)));
+ assert.match(header,/Parent package paths, cumulativePaths, historical plans and existing sibling files are context only/);
+ assert.ok(view.includes(JSON.stringify({paths:['app/example/']})));
 });

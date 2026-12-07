@@ -17,6 +17,12 @@ export function accessibleNativeFixtureBaseline(baseline,repository=resolve('.')
  try{
   const source='// Synthetic neutral shell for nonbillable native lifecycle qualification only.\nimport type {ReactNode} from "react";\nexport function ApplicationShell({children}:{children:ReactNode;legacy?:boolean}){return <main id="main-content" style={{minHeight:"100dvh",padding:24,background:"#fff",color:"#111"}}>{children}</main>;}\n';
   const blob=git(['hash-object','-w','--stdin'],source);git(['read-tree',baseline]);git(['update-index','--cacheinfo','100644,'+blob+',components/application-shell.tsx']);
+  if(process.env.KATIE_TEST_TASK2C==='1'){
+   for(const path of ['app/pilot/legacy.ts','app/pilot/legacy.spec.ts']){
+    const legacy=git(['hash-object','-w','--stdin'],'export const legacy = true;\n');
+    git(['update-index','--add','--cacheinfo','100644,'+legacy+','+path]);
+   }
+  }
   const tree=git(['write-tree']);const commit=git(['commit-tree',tree,'-p',baseline], 'Synthetic accessible neutral shell baseline before authorization\n');
   cache.set(key,commit);return commit;
  }finally{rmSync(root,{recursive:true,force:true});}
