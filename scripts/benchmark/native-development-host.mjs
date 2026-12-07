@@ -9,7 +9,7 @@ import {validateProviderFinalReviewHistory} from './provider-execution-recovery.
 import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity,classifyTask4aRecoveryHistory} from './ordinary-native-authority.mjs';
 import {readNativeLifecycleCapacity} from './native-capacity-forecast.mjs';
 import {executeNativeDevelopmentLifecycle,compactNativeLifecycle} from './native-development-lifecycle.mjs';
-import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,loadRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,githubRecoveryReader} from './native-wip-recovery.mjs';
+import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,loadRecoveryDiagnostics,loadRetainedOrdinaryRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,githubRecoveryReader} from './native-wip-recovery.mjs';
 import {restoreNativeVisualEvidence,stageNativeVisualRecovery} from './native-visual-recovery.mjs';
 import {createNativeWipCheckpointer} from './native-wip-checkpoint.mjs';
 import {sanitizeEvidence,worktreeEvidence,NATIVE_EXECUTION_EVIDENCE_VERSION} from './native-execution-evidence.mjs';
@@ -230,9 +230,12 @@ if(!providerExecution&&(priorRefs.length||(task.external?.receipt?.outcome==='BL
  }
  const rawHistoricalReader=githubRecoveryReader(process.env.GITHUB_REPOSITORY);
  const historicalReader=approval.developer_authority?.task4aVerifierRecovery?await task4aVerifierReader(rawHistoricalReader):rawHistoricalReader;
- const {record,diagnostics:priorDiagnostics,run:workflowRun}=linkedEvidence
-  ?await loadTask4aLinkedDiagnostics({task,evidence:linkedEvidence,github:historicalReader})
-  :await loadRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:historicalReader,emptyBaselineSha:!priorRefs.length&&wipContext.baseSha===wipContext.baselineSha?wipContext.baselineSha:null});
+ const retainedCapacity=approval.developer_authority?.retainedCapacityAmendment?.version==='authenticated-retained-wip-capacity-v1';
+ const {record,diagnostics:priorDiagnostics,run:workflowRun}=retainedCapacity
+  ?await loadRetainedOrdinaryRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:historicalReader,approval,project,context:wipContext,refs:priorRefs,proof,snapshot:ordinaryAuthority,readOne})
+  :linkedEvidence
+   ?await loadTask4aLinkedDiagnostics({task,evidence:linkedEvidence,github:historicalReader})
+   :await loadRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:historicalReader,emptyBaselineSha:!priorRefs.length&&wipContext.baseSha===wipContext.baselineSha?wipContext.baselineSha:null});
  // Authenticated diagnostics may carry measured history even when the accepted
  // predecessor stopped at the clean baseline and has no source to restore.
  // Capacity adapters still validate every observation against settled receipts.

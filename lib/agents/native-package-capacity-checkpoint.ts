@@ -264,10 +264,17 @@ export async function authenticateRetainedNativeCapacity(input:RetainedNativeCap
  }});
  const earlierRecord=row(earlier.record);
  // scopeHash is projected into the approval by the existing lifecycle offer.
- const {scopeHash:projectedScope,...immutableRecord}=record;
+ const {scopeHash:projectedScope,releaseSha:projectedRelease,...immutableRecord}=record;
  if(projectedScope!==binding.scopeHash)deny('retained scope projection differs');
- same(earlierRecord,immutableRecord,'retained diagnostic checkpoint differs');
- if(row(earlierRun).head_sha!==record.releaseSha)deny('retained run release differs');
+ // The original lifecycle adapter projects the workflow release into the
+ // owner-approved record. The raw historical Git metadata may predate that
+ // field. Compare every immutable source field, and bind the projected release
+ // independently to the actual historical workflow.
+ if(row(earlierRun).head_sha!==projectedRelease||
+  (earlierRecord.releaseSha!==undefined&&earlierRecord.releaseSha!==projectedRelease))
+  deny('retained run release differs');
+ const {releaseSha:rawRelease,...rawRecord}=earlierRecord;
+ same(rawRecord,immutableRecord,'retained diagnostic checkpoint differs');
  // Match the immutable Git object metadata and first parent as the ordinary
  // lifecycle checkpoint verifier does. A matching tree alone is insufficient.
  const metadata=Object.fromEntries(Object.entries(earlierRecord).filter(([key])=>key!=='checkpointSha'&&key!=='ref'));

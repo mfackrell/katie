@@ -208,14 +208,14 @@ function retainedFixture(){
  const oldStart='2026-12-03T22:00:00Z',oldFinish='2026-12-03T22:01:00Z';
  const record={version:2,kind:'native-unverified-wip',verification:'unverified',phase:'implementation',
   authorityKind:'ordinary-developer',trialId:null,taskId:input.task.id,projectId:input.context.projectId,runId:oldRunId,runAttempt:'1',
-  approvalId:oldApprovalId,grantId:oldGrantId,executionEpoch:1,releaseSha:oldRelease,baseSha:input.context.baseSha,
+  approvalId:oldApprovalId,grantId:oldGrantId,executionEpoch:1,baseSha:input.context.baseSha,
   originalBaselineSha:input.context.baselineSha,completedCheckpointSha:input.context.baseSha,
   checkpointSha,sourceTreeSha:treeSha,ref:'refs/tags/katie-wip/'+input.task.id+'/'+oldRunId+'-1/1',
   approvedScopeHash:input.context.scopeHash,approvedScope:{hash:input.context.scopeHash,allowedPaths:input.context.allowedPaths,contractHash:input.context.contractHash},
   lastCompleted:{checkpointSha:input.context.baseSha}};
  const oldApproval={...clone(approval),id:oldApprovalId,consumed_at:oldStart};
  const prior={...clone(approval),id:priorApprovalId,consumed_at:null,previous_developer_approval_id:oldApprovalId,
-  developer_authority:{...clone(approval.developer_authority),checkpoint:{...clone(record),scopeHash:input.context.scopeHash}}};
+  developer_authority:{...clone(approval.developer_authority),checkpoint:{...clone(record),scopeHash:input.context.scopeHash,releaseSha:oldRelease}}};
  approval.previous_developer_approval_id=priorApprovalId;
  approval.developer_authority.checkpoint=clone(prior.developer_authority.checkpoint);
  grant.execution_epoch=2;
@@ -272,6 +272,7 @@ test('retained capacity proof rejects changed, missing, ambiguous or fabricated 
   f=>{f.oldCommit.message='{}';},
   f=>{f.oldCommit.message='not checkpoint metadata';},
   f=>{f.oldDiagnostics.wipCheckpoint.sourceTreeSha='9'.repeat(40);},
+  f=>{f.oldDiagnostics.wipCheckpoint.releaseSha='9'.repeat(40);},
   f=>{f.oldDiagnostics.snapshots[0].head='9'.repeat(40);},
   f=>{f.input.historicalApprovals.pop();f.input.historicalApprovals.shift();},
   f=>{f.state.diagnostics.snapshots[0].status=[' M app/approved/page.tsx'];},
