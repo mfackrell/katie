@@ -319,6 +319,57 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    for(const name of tables.filter(n=>n!=='benchmark_lifecycle_decisions'))assert.deepEqual(rejected[name],beforeDecision[name],name);
   }finally{await db.query('rollback');}
   assert.deepEqual(await snapshot(),beforeDecision);
+  // The expired execution window must be renewed in the exact same owner
+  // resource decision, without changing the parent limits or attempt history.
+  // Roll back this scenario before the existing unchanged-window test.
+  await db.query('begin');
+  try{
+   await db.query(`
+    alter table project_worker_contracts add column deadline timestamptz;
+    alter table project_organization_nodes add column tools jsonb default '[]',add column completion_submission jsonb;
+    alter table project_organization_authority add column created_at timestamptz,add column ceiling_microusd bigint,add column per_call_microusd bigint;
+    alter table project_events add column id uuid default gen_random_uuid(),add column created_at timestamptz default now();
+    alter table project_organization_decisions add column id uuid,add column project_id uuid;
+    alter table work_projects add column progress_since timestamptz;
+    create table project_execution_windows(id uuid primary key,project_id uuid,owner_id uuid,release_sha text,decision_id uuid,prior_cutoff timestamptz,cutoff timestamptz,prior_release_sha text,authorized_at timestamptz);
+    create table project_organization_contract_changes(project_id uuid,node_id uuid,window_id uuid,prior_deadline timestamptz,deadline timestamptz,prior_tools jsonb,tools jsonb,prior_submission jsonb,transaction_id bigint);
+   `);
+   const expired=new Date(Date.now()-1000),priorCutoff=new Date(expired.getTime()-86400000),stamp=new Date(Date.now()-86401000),windowDecision=randomUUID();
+   for(const table of ['work_projects','agent_missions','project_organization_nodes','project_work_packages','project_worker_contracts','benchmark_native_spending_approvals'])await db.query('update '+table+' set deadline=$1',[expired]);
+   await db.query("update project_worker_contracts set contract=contract||'{\"estimate\":{\"seconds\":21600}}'::jsonb where id=$1",[contractId]);
+   for(const [role,seconds] of [['compose',3600],['review',5400]])await db.query("insert into project_worker_contracts(decision_assignment,id,project_id,package_id,role,contract,token_limit,deadline) values($1,$2,$3,$4,$5,$6,20000,$7)",[priorManagerDecision,randomUUID(),id.project,id.package,role,{tokens:20000,estimate:{seconds}},expired]);
+   await db.query("insert into project_organization_decisions(assignment_id,id,project_id) values($1,$2,$3)",[priorManagerDecision,windowDecision,id.project]);
+   await db.query("insert into project_execution_windows values($1,$2,$3,$4,$5,$6,$7,$4,$8)",[id.approval,id.project,id.owner,release,windowDecision,priorCutoff,expired,stamp]);
+   const financial={owner:id.owner,objectiveHash:(await one('select objective_hash from project_organization_authority')).objective_hash,ceilingMicrousd:300000000,perCallMicrousd:50000000,autonomousExecution:true,terms:{deadline:expired.toISOString(),limits:{modelTokens:1894000,codingJobs:8,missions:64}}};
+   await db.query("update project_organization_authority set created_at=$1,ceiling_microusd=300000000,per_call_microusd=50000000",[stamp]);
+   await db.query("insert into project_events(project_id,event,created_at,data) values($1,'organization_financial_authority',$2,$3)",[id.project,stamp,financial]);
+   const renewedState=structuredClone(decisionState),renewedProposal=structuredClone(decisionProposal);
+   const wp=(await one('select project_retained_wip_window_proof($1) proof',[renewedState.source])).proof;
+   assert.equal(wp.minimumSeconds,30600);assert.equal(wp.priorCutoffMs,expired.getTime());
+   renewedState.capacity.window=wp;renewedState.lifecycle.position.expiresAt=expired.getTime();
+   renewedState.capacity.developmentContractHash=await hash((await one('select contract from project_worker_contracts where id=$1',[contractId])).contract);
+   renewedProposal.current=structuredClone(renewedState.lifecycle.position);
+   renewedProposal.evidence[0].resources.previousContractHash=renewedState.capacity.developmentContractHash;
+   renewedProposal.evidence[0].window=wp;renewedProposal.shortages.push('time');
+   Object.assign(renewedProposal.proposed,{windowStartsAt:'authenticated_commit',expiresAt:null,durationSeconds:86400});
+   renewedProposal.expiresAt=Date.now()+900000;
+   await db.query("update benchmark_lifecycle_proposals set expires_at=now()-interval '1 second' where id=$1",[decisionOffer.id]);
+   const renewedOffer=(await one('select project_retained_wip_store_offer($1,$2,$3) r',[renewedState,renewedProposal,dual])).r;
+   const wrong=structuredClone(renewedProposal);wrong.proposed.durationSeconds=172800;
+   await db.query('savepoint wrong_window');
+   await assert.rejects(()=>db.query('select project_retained_wip_validate_proposal($1,$2,$3)',[renewedState,wrong,dual]),/existing window/);
+   await db.query('rollback to savepoint wrong_window');
+   const renewed=(await one("select project_retained_wip_commit_decision($1,o,$2,$3,'approved',$4,$5) r from benchmark_lifecycle_proposals o where o.id=$6",[renewedState,id.owner,id.task,release,dual,renewedOffer.id])).r;
+   const newWindow=await one('select * from project_execution_windows where id=$1',[renewed.approvalId]);
+   assert.equal(newWindow.cutoff.getTime()-newWindow.authorized_at.getTime(),86400000);
+   assert.equal(newWindow.prior_cutoff.getTime(),expired.getTime());
+   assert.equal((await one('select deadline from work_projects where id=$1',[id.project])).deadline.getTime(),newWindow.cutoff.getTime());
+   assert.equal((await one('select deadline from agent_missions where id=$1',[id.manager])).deadline.getTime(),expired.getTime());
+   assert.equal((await one('select count(*)::int n from project_work_package_attempts')).n,1);
+   assert.equal((await one('select token_allowance from work_projects where id=$1',[id.project])).token_allowance,'1894000');
+   assert.equal((await one('select count(*)::int n from project_execution_windows')).n,2);
+  }finally{await db.query('rollback');}
+  assert.deepEqual(await snapshot(),beforeDecision);
   const committed=await decide();
   assert.equal(committed.state,'approved');assert.notEqual(committed.approvalId,id.approval);
   const afterDecision=await snapshot();
