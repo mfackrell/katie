@@ -249,22 +249,16 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
     add column repository text,add column model text,add column protocol_digest text,add column max_tokens bigint;
    alter table benchmark_execution_grants add column stopped_at timestamptz;
    create function developer_validate_limits(p_limits jsonb) returns boolean
-language plpgsql immutable set search_path=public as $
-declare k text;
-begin
- if jsonb_typeof(p_limits) is distinct from 'object' then return false;end if;
- foreach k in array array['cumulativeTokens','developmentTokens','developmentCalls','completionTokens','completionCalls','assessmentTokens','assessmentCalls','durationSeconds'] loop
-  if coalesce(p_limits->>k,'') !~ '^[0-9]{1,12} exact read-only source and prior decisions, no lease, no paid inference, unchanged canonical bindings, wrong identities, new calls, decisions, contracts, outstanding reservations and replays denied');
- }finally{await db?.end().catch(()=>{});if(started)run('pg_ctl',['-D',data,'-m','immediate','-w','stop']);rmSync(root,{recursive:true,force:true});}
-});
- then return false;end if;
- end loop;
- foreach k in array array['perCallMicrousd','ceilingMicrousd'] loop
-  if coalesce(p_limits->>k,'') !~ '^[0-9]{1,12}(\.[0-9]{1,12})? exact read-only source and prior decisions, no lease, no paid inference, unchanged canonical bindings, wrong identities, new calls, decisions, contracts, outstanding reservations and replays denied');
- }finally{await db?.end().catch(()=>{});if(started)run('pg_ctl',['-D',data,'-m','immediate','-w','stop']);rmSync(root,{recursive:true,force:true});}
-});
- then return false;end if;
- end loop;
+ language plpgsql immutable set search_path=public as $limits$
+ declare k text;
+ begin
+  if jsonb_typeof(p_limits) is distinct from 'object' then return false;end if;
+  foreach k in array array['cumulativeTokens','developmentTokens','developmentCalls','completionTokens','completionCalls','assessmentTokens','assessmentCalls','durationSeconds'] loop
+   if coalesce(p_limits->>k,'') !~ '^[0-9]{1,12}$' then return false;end if;
+  end loop;
+  foreach k in array array['perCallMicrousd','ceilingMicrousd'] loop
+   if coalesce(p_limits->>k,'') !~ '^[0-9]{1,12}([.][0-9]{1,12})?$' then return false;end if;
+  end loop;
  if (select count(*) from jsonb_object_keys(p_limits))<>10 then return false;end if;
  return (p_limits->>'cumulativeTokens')::bigint between 1 and 10000000
   and (p_limits->>'developmentTokens')::bigint between 1 and (p_limits->>'cumulativeTokens')::bigint
@@ -277,7 +271,7 @@ begin
   and (p_limits->>'perCallMicrousd')::numeric>0
   and (p_limits->>'ceilingMicrousd')::numeric>=(p_limits->>'perCallMicrousd')::numeric
   and (p_limits->>'durationSeconds')::bigint between 60 and 31536000;
-end $;
+ end $limits$;
   `);
   const priorContract={tokens:145000,instruction:'Preserved original worker instruction'};
   const priorPackage={tokens:205000,instruction:'Preserved original package instruction'};
