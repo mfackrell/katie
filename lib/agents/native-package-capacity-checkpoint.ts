@@ -287,3 +287,46 @@ export async function authenticateRetainedNativeCapacity(input:RetainedNativeCap
   retainedWip:record,retainedDiagnosticsDigest:digest(earlier.diagnostics),
   latestFailure:latest.checkpoint,snapshot:latest.snapshot};
 }
+
+
+/** Reauthenticate a retained-capacity successor before its one-shot claim.
+ * The current approval is unconsumed. Its actual historical parent, not the
+ * new approval, is the source of the earlier WIP and latest failed-run proof.
+ * Project/account/call/issue/ref evidence is reread from the live sources.
+ */
+export async function authenticateRetainedCapacityDispatch(input:RetainedNativeCapacityInput,offer:Row,decision:Row,release:string){
+ const snapshot=row(input.snapshot),saved=row(snapshot.snapshot),fresh=row(saved.approval);
+ const authority=row(fresh.developer_authority),marker=row(authority.retainedCapacityAmendment),evidence=row(authority.retainedCapacityEvidence);
+ const task=row(input.task),external=row(task.external),parent=row(input.historicalApprovals.find(a=>a.id===fresh.previous_developer_approval_id));
+ const project=row(saved.project),assignment=row(saved.assignment),mission=row(saved.mission);
+ if(marker.version!=='authenticated-retained-wip-capacity-v1'||evidence.kind!=='authenticated-retained-wip-capacity'||evidence.version!==1||
+  fresh.consumed_at||fresh.revoked_at||parent.revoked_at||!parent.consumed_at||
+  !/^[a-f0-9]{40}$/.test(release)||authority.releaseSha!==release||
+  stamp(fresh.deadline)<=Date.now()||fresh.deadline!==parent.deadline||
+  snapshot.approvalId!==fresh.id||snapshot.ownerId!==fresh.owner_id||snapshot.accountId!==fresh.account_id||
+  task.status!=='dispatching'||external.developerApprovalId!==fresh.id||external.lifecycleProposalId!==offer.id||
+  external.developerDispatchSince||external.developerReleaseSha||project.status!=='running'||project.active_mission_id!==mission.id||
+  assignment.id!==task.id||assignment.mission_id!==mission.id||assignment.status!=='waiting_external'||
+  mission.status!=='running'||fresh.task_id!==task.id||fresh.project_id!==project.id||
+  fresh.account_id!==parent.account_id||fresh.owner_id!==parent.owner_id||
+  offer.id!==marker.proposalId||offer.id!==fresh.developer_proposal_id||offer.owner_id!==fresh.owner_id||
+  offer.task_id!==task.id||offer.project_id!==project.id||offer.snapshot_hash!==authority.snapshotHash||
+  decision.proposal_id!==offer.id||decision.owner_id!==fresh.owner_id||
+  decision.decision!=='approved'||decision.developer_approval_id!==fresh.id||
+  rows(saved.grants).some(g=>g.developer_approval_id===fresh.id))
+  deny('exact unclaimed retained owner successor required');
+ same(offer.checkpoint,evidence,'owner-approved retained proof differs');
+ same(authority.checkpoint,evidence.retainedWip,'approved original WIP differs');
+ same(row(parent.developer_authority).checkpoint,evidence.retainedWip,'historical parent WIP differs');
+ same(marker.capacitySourceStateHash,evidence.capacitySourceStateHash,'retained source state differs');
+ same(digest(external.receipt),row(evidence.latestFailure).receiptHash,'latest failed receipt changed');
+ // This is a read-only historical evidence view. Do not mutate the actual
+ // current snapshot, prior approval, task, or any authorization.
+ const historical={...snapshot,approvalId:parent.id,snapshot:{...saved,approval:parent}};
+ const proof=await authenticateRetainedNativeCapacity({...input,snapshot:historical});
+ const actual={kind:proof.kind,version:proof.version,retainedWip:proof.retainedWip,
+  retainedDiagnosticsDigest:proof.retainedDiagnosticsDigest,latestFailure:proof.latestFailure,
+  capacitySourceStateHash:marker.capacitySourceStateHash};
+ same(actual,evidence,'reauthenticated retained capacity evidence changed');
+ return actual;
+}
