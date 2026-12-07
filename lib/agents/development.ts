@@ -22,7 +22,7 @@ import { agentRpc, readTask } from "./store";
 import type { AgentTask } from "./policy";
 import {loadRetainedReviewSettlement,retainedReviewSource} from './retained-review';
 import {authenticateNativePackageCleanBaseline,authenticateRetainedNativeCapacity} from './native-package-capacity-checkpoint';
-import type {NativePackageCapacity} from '@/lib/projects/native-package-resources';
+import {retainedNativePackageLifecycleProposal,type NativePackageCapacity} from '@/lib/projects/native-package-resources';
 export {loadRetainedReviewSettlement} from './retained-review';
 
 export const projectAcceptanceSchema = z.object({
@@ -244,6 +244,50 @@ export async function authenticatedRetainedNativePackageCapacity(ownerId:string,
   checkpoint:{kind:evidence.kind,version:evidence.version,retainedWip:evidence.retainedWip,
    retainedDiagnosticsDigest:evidence.retainedDiagnosticsDigest,latestFailure:evidence.latestFailure,
    capacitySourceStateHash:position.capacity.sourceStateHash}};
+}
+
+// One explicitly commissioned, proposed allocation. This is a server-side
+// plan for the retained package, not a new grant or a general default.
+// The reusable proof, proposal builder and locked SQL independently validate
+// the live state; any drift requires a newly reconciled plan, not auto-sizing.
+export async function prepareRetainedNativeOwnerProposal(ownerId:string,taskId:string){
+ if(taskId!=='1801a8de-17d4-4707-a0d8-de22cc98cd0c')throw Error('No commissioned retained resource plan for this task');
+ const jobId='31b84740-d49b-449a-866c-7c1ec19135f3',packageId='a5a5b658-8170-4a20-a56e-92f8c37c6b9e';
+ const evidence=await authenticatedRetainedNativePackageCapacity(ownerId,taskId,jobId,packageId);
+ const {source,capacity,lifecycle,checkpoint}=evidence;
+ const pos=lifecycle.position;
+ if(source.projectId!=='5af9f23a-4746-475b-a7f4-87f19fb9e20a'||
+  source.sourceMissionId!=='35dfc06b-13c2-4011-be1c-32a722074b18'||
+  source.missionId!=='476b0361-25b1-4ae4-9176-19dffaf5bbee'||
+  checkpoint.retainedWip.checkpointSha!=='c59c6501c6b455caf589600b7b909afea2da709b'||
+  checkpoint.latestFailure.baselineSha!=='7b0a415189ffd849bbaa645ce1bea499693bee94'||
+  capacity.failedRunId!=='47674797391'||capacity.usage.nativeTokens!==94788||
+  capacity.usage.smartTokens!==131063||capacity.usage.calls!==8||
+  capacity.current.developmentTokens!==145000||capacity.bounds.maxDevelopmentTokens!==455902||
+  capacity.bounds.maxPackageTokens!==515902||pos.committedMicrousd!=='223274'||
+  pos.outstandingMicrousd!=='0'||pos.expiresAt!==Date.parse('2026-12-07T16:43:30Z')||
+  checkpoint.latestFailure.admission.reservationTokens!==18885||
+  capacity.pricing.rateMicrousdPerToken!==14||capacity.pricing.maxCeilingMicrousd!==9000000||
+  capacity.pricing.perCallMicrousd!==1680000)
+  throw Error('Commissioned retained capacity position changed; reconcile before presenting an offer');
+ const proposal=retainedNativePackageLifecycleProposal(lifecycle,capacity,checkpoint,{
+  previousContractHash:capacity.developmentContractHash,previousPackageHash:capacity.packageContractHash,
+  developmentTokens:450000,developmentCalls:24,packageTokens:510000,
+  reason:'Bounded remaining implementation, review, repair and final-review plan based on authenticated request reservations; no completion guarantee.'
+ },{implementation:5,initialReview:3,repair:2,finalReview:3,flexibleCalls:3});
+ const plan=(proposal.evidence[0] as {plan:{maxReservation:number;contingencyTokens:number}}).plan;
+ if(proposal.proposed.cumulativeTokens!==570000||proposal.proposed.developmentTokens!==510000||
+  proposal.proposed.developmentCalls!==28||proposal.proposed.completionTokens!==60000||
+  proposal.proposed.completionCalls!==4||proposal.proposed.assessmentTokens!==60000||
+  proposal.proposed.assessmentCalls!==4||proposal.proposed.ceilingMicrousd!=='7980000'||
+  proposal.conservativeIncrementalMicrousd!=='7756726'||plan.maxReservation!==21198||plan.contingencyTokens!==43363)
+  throw Error('Reconciled retained proposal differs from the commissioned terms');
+ if(!await qualifiedOrdinaryDevelopmentRelease())throw Error('Canonical production release unavailable');
+ const saved=await getSupabaseAdminClient().rpc<LifecycleOffer>('project_retained_wip_offer',{
+  p_owner:ownerId,p_task:taskId,p_job:jobId,p_package:packageId,p_proposal:proposal,p_checkpoint:checkpoint
+ });
+ if(saved.error||!saved.data)throw Error('Retained proposal changed before it could be saved');
+ return {state:'pending',offer:saved.data};
 }
 
 // Read-only dual-run proof. Never rewrites the authoritative latest receipt.
