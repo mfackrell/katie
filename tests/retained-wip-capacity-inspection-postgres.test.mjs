@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,rmSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {createServer} from 'node:net';
+import pg from 'pg';
+
+// This isolates the new failed-manager identity gate, not the canonical
+// financial calculation (which is exercised by the native package suite).
+// The actual migration is installed against the predecessor signatures.
+test('retained WIP inspection is read-only, exact-source-bound and not a manager lease',{timeout:90000},async()=>{
+ const bin=process.env.KATIE_TEST_PG_BIN||'/usr/lib/postgresql/16/bin';
+ assert.ok(existsSync(join(bin,'initdb')),'Actual PostgreSQL binaries are required');
+ const root=mkdtempSync(join(tmpdir(),'katie-retained-inspect-')),data=join(root,'data'),log=join(root,'postgres.log');
+ const port=await new Promise((resolve,reject)=>{const s=createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(e=>e?reject(e):resolve(p));});});
+ const tcp=process.env.KATIE_TEST_PG_TCP==='1';
+ const run=(name,args)=>{const r=spawnSync(join(bin,name),args,{encoding:'utf8',timeout:30000});assert.equal(r.status,0,[r.stderr,r.error?.message,existsSync(log)?readFileSync(log,'utf8'):''].filter(Boolean).join('\n'));};
+ let started=false,db;
+ try{
+  run('initdb',['-D',data,'-U','postgres','-A','trust','--no-locale','-E','UTF8']);
+  run('pg_ctl',['-D',data,'-l',log,'-o',tcp?`-h 127.0.0.1 -k '' -p ${port}`:`-h '' -k ${root} -p ${port}`,'-w','start']);started=true;
+  db=new pg.Client({host:tcp?'127.0.0.1':root,port,user:'postgres',database:'postgres',connectionTimeoutMillis:5000});await db.connect();
+  await db.query(`
+  create role anon nologin;create role authenticated nologin;create role service_role nologin;
+  create table work_projects(id uuid primary key,active_mission_id uuid,status text,phase text,deadline timestamptz,approved_hash text,approval_hash text,objective text,clarifications text,actor_id uuid,chat_id uuid);
+  create table agent_missions(id uuid primary key,project_id uuid,project_kind text,status text,deadline timestamptz,project_evidence jsonb,calls int,routing_calls int,actual_tokens bigint,reserved_tokens bigint,detail text);
+  create table mission_assignments(id uuid primary key,mission_id uuid,agent_id uuid,role text,job_key text,status text,attempts int,lease uuid,lease_until timestamptz,payload jsonb,result jsonb);
+  create table project_organization_nodes(id uuid primary key,project_id uuid,agent_id uuid,kind text,status text,deadline timestamptz,acceptance jsonb);
+  create table project_organization_assignments(assignment_id uuid,node_id uuid,contract_hash text);
+  create table project_work_packages(id uuid primary key,project_id uuid,manager_id uuid,scope_hash text,status text,deadline timestamptz);
+  create table project_work_package_attempts(package_id uuid,mission_id uuid);
+  create table agent_tasks(id uuid primary key,status text,external jsonb);
+  create table benchmark_native_spending_approvals(id uuid primary key,task_id uuid,project_id uuid,mission_assignment_id uuid,account_id uuid,owner_id uuid,actor_id uuid,chat_id uuid,developer_proposal_id text,trial_id uuid,previous_developer_approval_id uuid,revoked_at timestamptz,consumed_at timestamptz,deadline timestamptz,developer_authority jsonb);
+  create table benchmark_budget_accounts(id uuid primary key,arm text,developer_task_id uuid,developer_project_id uuid,owner_actor_id uuid,frozen_at timestamptz);
+  create table project_organization_authority(project_id uuid primary key,owner_id uuid,autonomous_execution boolean,objective_hash text);
+  create table benchmark_lifecycle_proposals(id text primary key,task_id uuid,project_id uuid,owner_id uuid,proposal jsonb,checkpoint jsonb);
+  create table benchmark_lifecycle_decisions(proposal_id text,developer_approval_id uuid,owner_id uuid,decision text);
+  create table benchmark_execution_grants(id uuid primary key,developer_approval_id uuid,account_id uuid,revoked_at timestamptz);
+  create table mission_calls(job_id uuid);
+  create table project_organization_decisions(assignment_id uuid);
+  create table project_worker_contracts(decision_assignment uuid);
+  create table benchmark_budget_calls(account_id uuid,state text);
+  create table project_runs(id uuid);
+  create function standalone_authorize_scope(uuid,uuid,uuid) returns boolean language sql as $$select true$$;
+  create function project_canonical(jsonb) returns text language sql as $$select $1::text$$;
+  create function project_org_principal(uuid,uuid) returns project_organization_nodes language plpgsql as $$begin raise exception 'Live management lease required';end$$;
+  create function project_org_package_native_capacity(p_job uuid,p_lease uuid,p_package uuid)
+  returns jsonb language plpgsql security definer set search_path=public,pg_temp as $$
+  DECLARE n project_organization_nodes; inspecting boolean:=false; source_job mission_assignments;
+  BEGIN
+ IF p_lease IS NULL THEN
+   RETURN NULL;
+ ELSE n:=project_org_principal(p_job,p_lease);END IF;
+  RETURN (SELECT jsonb_build_object('taskId',a.task_id,'approvalId',a.id,'accountId',a.account_id,'packageId',p_package,'usage',jsonb_build_object('calls',8,'nativeTokens',94788))
+    FROM benchmark_native_spending_approvals a WHERE a.consumed_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM benchmark_native_spending_approvals b WHERE b.previous_developer_approval_id=a.id));
+  END $$;
+  create function developer_task_binding(p_owner uuid,p_task uuid) returns jsonb language plpgsql security definer set search_path=public as $$
+  declare t agent_tasks;j mission_assignments;m agent_missions;p work_projects;r project_runs;
+  begin
+ select * into t from agent_tasks where id=p_task;
+   select * into j from mission_assignments where id=p_task;
+   select * into m from agent_missions where id=j.mission_id;
+   select * into p from work_projects where id=m.project_id;
+   if p_owner is null or t.id is null
+  or (p.active_mission_id is distinct from m.id AND NOT (
+      false))
+  or p.phase<>'development'
+   then raise exception 'Ordinary binding denied';end if;
+   return jsonb_build_object('mission',to_jsonb(m),'task',to_jsonb(t),
+  'capacityManager',CASE WHEN p.active_mission_id<>m.id THEN
+      NULL
+   ELSE NULL END);
+  end $$;
+  create function developer_lifecycle_snapshot(p_task uuid) returns jsonb language plpgsql security definer set search_path=public as $$
+  declare a benchmark_native_spending_approvals;s jsonb;
+  begin
+   select * into a from benchmark_native_spending_approvals where task_id=p_task and consumed_at is not null;
+ s:=developer_task_binding(a.owner_id,p_task);
+   return jsonb_build_object('approvalId',a.id,'accountId',a.account_id,'missionId',s#>>'{mission,id}',
+    'position',jsonb_build_object('outstandingMicrousd','0','developmentConsumedCalls',8,'accountEncumberedTokens',94788),'snapshot',s);
+  end $$;`);
+  const one=async(sql,args=[])=>(await db.query(sql,args)).rows[0];
+  const id=Object.fromEntries(['project','manager','managerJob','principal','agent','mission','task','package','owner','actor','chat','approval','prior','account','grant','sourceGrant'].map(k=>[k,randomUUID()]));
+  const scope='a'.repeat(64),deadline=new Date(Date.now()+3600000),objective='Continue retained work',detail='NATIVE_PACKAGE_CLEAN_BASELINE_DENIED: WIP inventory contradicts clean baseline diagnostics';
+  const checkpoint={kind:'native-unverified-wip',authorityKind:'ordinary-developer',verification:'unverified',taskId:id.task,projectId:id.project,scopeHash:scope,approvedScopeHash:scope,checkpointSha:'b'.repeat(40),runId:'101',grantId:id.sourceGrant,approvalId:id.prior};
+  const receipt={outcome:'BLOCKED',run_id:102,checks:{build:'failure'},tested_head_sha:null,reviewed_head_sha:null};
+  const authority={checkpoint,binding:{scopeHash:scope}};
+  await db.query("insert into work_projects values($1,$2,'blocked','development',$3,$4,$4,$5,'',$6,$7)",[id.project,id.manager,deadline,scope,objective,id.actor,id.chat]);
+  await db.query("insert into agent_missions values($1,$2,'management','blocked',$3,$4,0,0,0,0,$5),($6,$2,'development','blocked',$3,'{}',8,0,94788,94788,'Native capacity denied')",[id.manager,id.project,deadline,{previousMissionId:id.mission,organizationNodeId:id.principal},detail,id.mission]);
+  await db.query("insert into mission_assignments values($1,$2,$3,'work','plan','failed',1,null,null,$4,$5),($6,$7,$3,'development','development','failed',1,null,null,'{}',$8)",[id.managerJob,id.manager,id.agent,{organizationNodeId:id.principal},{detail,diagnostic:{stage:'work',errorType:'Error',acceptedIssue:false}},id.task,id.mission,{external:{receipt}}]);
+  await db.query("insert into project_organization_nodes values($1,$2,$3,'manager','active',$4,'{}')",[id.principal,id.project,id.agent,deadline]);
+  await db.query("insert into project_organization_assignments values($1,$2,encode(sha256(convert_to('{}','UTF8')),'hex'))",[id.managerJob,id.principal]);
+  await db.query("insert into project_work_packages values($1,$2,$3,$4,'review',$5)",[id.package,id.project,id.principal,scope,deadline]);
+  await db.query('insert into project_work_package_attempts values($1,$2)',[id.package,id.mission]);
+  await db.query("insert into agent_tasks values($1,'blocked',$2)",[id.task,{developerApprovalId:id.approval,receipt}]);
+  await db.query("insert into benchmark_native_spending_approvals values($1,$2,$3,$2,$4,$5,$6,$7,'offer',null,$8,null,now()-interval '1 minute',$9,$10)",[id.approval,id.task,id.project,id.account,id.owner,id.actor,id.chat,id.prior,deadline,authority]);
+  await db.query("insert into benchmark_budget_accounts values($1,'developer',$2,$3,$4,null)",[id.account,id.task,id.project,id.actor]);
+  await db.query("insert into project_organization_authority values($1,$2,true,encode(sha256(convert_to($3,'UTF8')),'hex'))",[id.project,id.owner,objective]);
+  await db.query("insert into benchmark_lifecycle_proposals values('offer',$1,$2,$3,$4,$5)",[id.task,id.project,id.owner,{version:'lifecycle-owner-proposal-v1',kind:'proposal_not_authorization',checkpointSha:checkpoint.checkpointSha},checkpoint]);
+  await db.query("insert into benchmark_lifecycle_decisions values('offer',$1,$2,'approved')",[id.approval,id.owner]);
+  await db.query('insert into benchmark_execution_grants values($1,$2,$3,null),($4,$5,$3,null)',[id.grant,id.approval,id.account,id.sourceGrant,id.prior]);
+  await db.query("insert into benchmark_budget_calls values($1,'settled')",[id.account]);
+  const beforeFunctions=(await db.query("select oid::regprocedure::text name,pg_get_functiondef(oid) body from pg_proc where oid in ('developer_task_binding(uuid,uuid)'::regprocedure,'developer_lifecycle_snapshot(uuid)'::regprocedure,'project_org_package_native_capacity(uuid,uuid,uuid)'::regprocedure) order by name")).rows;
+  const tables=['work_projects','agent_missions','mission_assignments','project_organization_nodes','project_organization_assignments','project_work_packages','project_work_package_attempts','agent_tasks','benchmark_native_spending_approvals','benchmark_budget_accounts','project_organization_authority','benchmark_lifecycle_proposals','benchmark_lifecycle_decisions','benchmark_execution_grants','mission_calls','project_organization_decisions','project_worker_contracts','benchmark_budget_calls'];
+  const snapshot=async()=>Object.fromEntries(await Promise.all(tables.map(async name=>[name,(await db.query('select to_jsonb(t) v from '+name+' t order by to_jsonb(t)::text')).rows])));
+  const before=await snapshot();
+  await db.query(readFileSync('supabase/migrations/20261207014500_retained_wip_capacity_inspection.sql','utf8'));
+  assert.deepEqual(await snapshot(),before);
+  assert.deepEqual((await db.query("select oid::regprocedure::text name,pg_get_functiondef(oid) body from pg_proc where oid in ('developer_task_binding(uuid,uuid)'::regprocedure,'developer_lifecycle_snapshot(uuid)'::regprocedure,'project_org_package_native_capacity(uuid,uuid,uuid)'::regprocedure) order by name")).rows,beforeFunctions);
+  const inspect=async(args=[id.owner,id.task,id.managerJob,id.package])=>{await db.query('set role service_role');try{return (await one('select project_retained_wip_capacity_inspect($1,$2,$3,$4) r',args)).r;}finally{await db.query('reset role');}};
+  const proof=await inspect();assert.equal(proof.source.sourceMissionId,id.mission);assert.equal(proof.source.missionId,id.manager);assert.equal(proof.source.approvalId,id.approval);assert.equal(proof.lifecycle.snapshot.capacityManager.assignmentId,id.managerJob);
+  assert.deepEqual(await inspect(),proof);assert.deepEqual(await snapshot(),before);
+  await assert.rejects(()=>db.query('select developer_task_binding($1,$2)',[id.owner,id.task]),/Ordinary binding denied/);
+  assert.equal((await one('select project_org_package_native_capacity($1,null,$2) r',[id.managerJob,id.package])).r,null);
+  for(let i=0;i<4;i++){const args=[id.owner,id.task,id.managerJob,id.package];args[i]=randomUUID();await assert.rejects(()=>inspect(args),/binding denied/);}
+  const negative=async(sql,args)=>{await db.query('begin');try{await db.query(sql,args);await assert.rejects(()=>inspect(),/binding denied/);}finally{await db.query('rollback');}assert.deepEqual(await snapshot(),before);};
+  await negative('insert into mission_calls values($1)',[id.managerJob]);
+  await negative('insert into project_organization_decisions values($1)',[id.managerJob]);
+  await negative('insert into project_worker_contracts values($1)',[id.managerJob]);
+  await negative("update agent_missions set calls=1 where id=$1",[id.manager]);
+  await negative("update agent_tasks set external=jsonb_set(external,'{receipt,run_id}','101') where id=$1",[id.task]);
+  await negative("update benchmark_lifecycle_decisions set decision='rejected' where developer_approval_id=$1",[id.approval]);
+  await negative("update benchmark_budget_calls set state='unresolved' where account_id=$1",[id.account]);
+  await negative("insert into benchmark_native_spending_approvals(id,previous_developer_approval_id) values($1,$2)",[randomUUID(),id.approval]);
+  for(const role of ['anon','authenticated']){await db.query('set role '+role);await assert.rejects(()=>db.query('select project_retained_wip_capacity_inspect($1,$2,$3,$4)',[id.owner,id.task,id.managerJob,id.package]),{code:'42501'});await db.query('reset role');}
+  console.log('RETAINED_WIP_INSPECTION_PASS: exact read-only source and prior decisions, no lease, no paid inference, unchanged canonical bindings, wrong identities, new calls, decisions, contracts, outstanding reservations and replays denied');
+ }finally{await db?.end().catch(()=>{});if(started)run('pg_ctl',['-D',data,'-m','immediate','-w','stop']);rmSync(root,{recursive:true,force:true});}
+});
