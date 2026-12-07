@@ -53,3 +53,34 @@ test('original ordinary authority uses authenticated exact proposal decision wit
  assert.equal((await route.POST(request())).status,200);assert.equal(calls,1);
  assert.equal((await route.POST(request())).status,200);assert.equal(calls,1);
 });
+
+test('retained owner decision uses exact failed manager binding and reauthenticated evidence, not generic amendment',async t=>{
+ const owner='11111111-1111-4111-8111-111111111111',task='22222222-2222-4222-8222-222222222222',project='33333333-3333-4333-8333-333333333333',mission='44444444-4444-4444-8444-444444444444',job='55555555-5555-4555-8555-555555555555',packageId='66666666-6666-4666-8666-666666666666',id='a'.repeat(64);
+ const checkpoint={kind:'authenticated-retained-wip-capacity',retainedWip:{checkpointSha:'b'.repeat(40)}};
+ const offer={id,owner_id:owner,task_id:task,project_id:project,snapshot_hash:'c'.repeat(64),checkpoint,expires_at:new Date(Date.now()+3600000).toISOString(),proposal:{version:'lifecycle-owner-proposal-v1',evidence:[{packageId}]}};
+ const oldEnv={...process.env},oldFetch=globalThis.fetch;Object.assign(process.env,{VERCEL_ENV:'production',NEXT_PUBLIC_SUPABASE_URL:config.productionDatabaseUrl,NEXT_PUBLIC_SUPABASE_ANON_KEY:'synthetic-public-key',KATIE_OWNER_AUTH_USER_ID:owner});
+ globalThis.fetch=async()=>Response.json({id:owner,is_anonymous:false});t.after(()=>{globalThis.fetch=oldFetch;for(const key of Object.keys(process.env))if(!(key in oldEnv))delete process.env[key];Object.assign(process.env,oldEnv);});
+ let committed=null,calls=0,reads=0,stale=false,qualified=false,managerAvailable=true;
+ const db={from(table){const filters={};const answer=()=>({error:null,data:
+  table==='benchmark_native_spending_approvals'?[{id:'authority'}]:
+  table==='benchmark_lifecycle_proposals'?(filters.id?filters.id===id&&filters.task_id===task&&filters.owner_id===owner?offer:null:[offer]):
+  table==='agent_tasks'?{status:'blocked'}:table==='benchmark_lifecycle_decisions'?committed:
+  table==='work_projects'&&filters.id===project?{active_mission_id:mission}:
+  table==='mission_assignments'&&filters.mission_id===mission&&filters.status==='failed'&&filters.job_key==='plan'&&managerAvailable?{id:job}:null});
+  const chain={select:()=>chain,eq:(k,v)=>{filters[k]=v;return chain;},order:()=>chain,limit:()=>chain,returns:async()=>answer(),maybeSingle:async()=>answer()};return chain;},
+  rpc:async(name,args)=>{assert.equal(name,'project_retained_wip_decide');assert.deepEqual(JSON.parse(JSON.stringify(args)),{p_owner:owner,p_task:task,p_job:job,p_package:packageId,p_proposal:id,p_decision:'approved',p_release:'d'.repeat(40),p_checkpoint:checkpoint});calls++;committed={decision:'approved',developer_approval_id:'synthetic-retained-successor'};return {data:committed,error:null};}};
+ const route=modules({'@/config/benchmark-715-production-qualification.json':config,'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/agents/development':{
+  authenticatedLifecycleCheckpoint:()=>assert.fail('Retained recovery cannot use generic checkpoint'),
+  prepareLifecycleOwnerProposal:()=>assert.fail('Saved retained offer cannot be replaced with generic proposal'),
+  qualifiedOrdinaryDevelopmentRelease:async()=>qualified?'d'.repeat(40):null,
+  authenticatedRetainedNativePackageCapacity:async(...args)=>{assert.deepEqual(args,[owner,task,job,packageId]);reads++;return {lifecycle:{ownerId:owner,snapshotHash:stale?'e'.repeat(64):offer.snapshot_hash},checkpoint};}}})('@/app/api/projects/lifecycle-approval/route');
+ const request=(decision='approved')=>new NextRequest(config.productionUrl+'/api/projects/lifecycle-approval',{method:'POST',headers:{Authorization:'Bearer synthetic-session','Content-Type':'application/json',Origin:config.productionUrl},body:JSON.stringify({taskId:task,proposalId:id,decision})});
+ const poll=()=>new NextRequest(config.productionUrl+'/api/projects/lifecycle-approval?taskId='+task,{headers:{Authorization:'Bearer synthetic-session'}});
+ assert.equal((await (await route.GET(poll())).json()).state,'pending');
+ stale=true;assert.equal((await (await route.GET(poll())).json()).state,'stale');assert.equal((await route.POST(request())).status,409);stale=false;
+ managerAvailable=false;assert.notEqual((await route.POST(request())).status,200);managerAvailable=true;
+ assert.equal((await route.POST(request())).status,409);assert.equal(calls,0);qualified=true;
+ assert.equal((await route.POST(request())).status,200);assert.equal(calls,1);
+ const priorReads=reads;assert.equal((await route.POST(request())).status,200);assert.equal(calls,1);assert.equal(reads,priorReads);
+ assert.equal((await route.POST(request('rejected'))).status,409);
+});
