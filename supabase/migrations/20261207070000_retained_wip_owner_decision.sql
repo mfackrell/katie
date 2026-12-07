@@ -12,7 +12,7 @@ DECLARE source jsonb:=p_state->'source'; cap jsonb:=p_state->'capacity'; s jsonb
  p work_projects; w project_work_packages; c project_worker_contracts;
  j mission_assignments; m agent_missions; t agent_tasks;
  a benchmark_native_spending_approvals; fresh benchmark_native_spending_approvals;
- new_contract jsonb;new_package jsonb;
+ new_contract jsonb;new_package jsonb; window_proof jsonb; new_deadline timestamptz; window_stamp timestamptz; financial_data jsonb;
 BEGIN
  IF NOT coalesce((p_offer.owner_id=p_owner AND p_offer.task_id=p_task
   AND p_offer.project_id::text=source->>'projectId' AND p_offer.snapshot_hash=s->>'snapshotHash'
@@ -38,7 +38,7 @@ BEGIN
  SELECT * INTO t FROM agent_tasks WHERE id=p_task FOR UPDATE;
  SELECT * INTO a FROM benchmark_native_spending_approvals WHERE id=(source->>'approvalId')::uuid FOR UPDATE;
  IF NOT coalesce((p.status='blocked' AND p.phase='development' AND p.active_mission_id::text=source->>'missionId'
-  AND p.lease IS NULL AND p.lease_until IS NULL AND p.deadline>=a.deadline AND a.deadline>clock_timestamp()
+  AND p.lease IS NULL AND p.lease_until IS NULL AND p.deadline>=a.deadline AND (a.deadline>clock_timestamp() OR validated ? 'window')
   AND m.id::text=source->>'sourceMissionId' AND m.project_id=p.id AND m.status='blocked'
   AND j.status='failed' AND j.lease IS NULL AND j.lease_until IS NULL AND t.status='blocked'
   AND t.external->>'developerApprovalId'=a.id::text AND t.external#>>'{receipt,run_id}'=cap->>'failedRunId'
@@ -52,6 +52,13 @@ BEGIN
   AND NOT EXISTS(SELECT 1 FROM benchmark_native_spending_approvals successor WHERE successor.previous_developer_approval_id=a.id)
   AND NOT EXISTS(SELECT 1 FROM benchmark_budget_calls call WHERE call.account_id=a.account_id AND call.state<>'settled')),false)
  THEN RAISE EXCEPTION 'Retained original attempt, accounting or delegated contract changed';END IF;
+ window_proof:=validated->'window';new_deadline:=a.deadline;
+ IF window_proof IS NOT NULL THEN
+  IF project_retained_wip_window_proof(source) IS DISTINCT FROM window_proof THEN RAISE EXCEPTION 'Retained execution window changed'; END IF;
+  window_stamp:=clock_timestamp();
+  new_deadline:=window_stamp+make_interval(secs=>(window_proof->>'durationSeconds')::integer);
+  IF new_deadline<=p.deadline THEN RAISE EXCEPTION 'Retained execution window must extend the previous cutoff'; END IF;
+ END IF;
  resources:=validated->'resources';
  limits:=a.developer_authority->'limits';
  FOREACH k IN ARRAY ARRAY['cumulativeTokens','developmentTokens','developmentCalls','completionTokens','completionCalls','assessmentTokens','assessmentCalls','ceilingMicrousd'] LOOP
@@ -73,7 +80,7 @@ BEGIN
  INSERT INTO benchmark_native_spending_approvals(owner_id,actor_id,chat_id,trial_id,account_id,repository,model,protocol_digest,
   max_tokens,deadline,project_id,mission_assignment_id,task_id,developer_authority,previous_developer_approval_id,developer_proposal_id)
  VALUES(a.owner_id,a.actor_id,a.chat_id,NULL,a.account_id,a.repository,a.model,a.protocol_digest,
-  (limits->>'cumulativeTokens')::bigint,a.deadline,p.id,p_task,p_task,
+  (limits->>'cumulativeTokens')::bigint,new_deadline,p.id,p_task,p_task,
   a.developer_authority||jsonb_build_object('limits',limits,'checkpoint',p_offer.checkpoint->'retainedWip',
    'retainedCapacityEvidence',p_offer.checkpoint,'retainedCapacityAmendment',marker,
    'releaseSha',p_release,'snapshotHash',p_offer.snapshot_hash),a.id,p_offer.id) RETURNING * INTO fresh;
@@ -88,20 +95,36 @@ BEGIN
  UPDATE project_worker_contracts SET token_limit=(resources->>'developmentTokens')::bigint,contract=new_contract WHERE id=c.id;
  UPDATE project_work_packages SET token_limit=(resources->>'packageTokens')::bigint,contract=new_package,
   contract_hash=encode(sha256(convert_to(project_canonical(new_package),'UTF8')),'hex'),status='running' WHERE id=w.id;
+ IF window_proof IS NOT NULL THEN
+  INSERT INTO project_execution_windows(id,project_id,owner_id,release_sha,decision_id,prior_cutoff,cutoff,prior_release_sha,authorized_at)
+  VALUES(fresh.id,p.id,p_owner,p_release,(window_proof->>'priorDecisionId')::uuid,p.deadline,new_deadline,window_proof->>'priorReleaseSha',window_stamp);
+  INSERT INTO project_organization_contract_changes(project_id,node_id,window_id,prior_deadline,deadline,prior_tools,tools,prior_submission,transaction_id)
+  SELECT project_id,id,fresh.id,project_organization_nodes.deadline,new_deadline,tools,tools,completion_submission,txid_current()
+  FROM project_organization_nodes WHERE project_id=p.id;
+  UPDATE project_organization_nodes SET deadline=new_deadline WHERE project_id=p.id;
+  UPDATE project_worker_contracts SET deadline=new_deadline WHERE project_id=p.id AND package_id=w.id;
+  UPDATE project_work_packages SET deadline=new_deadline WHERE id=w.id;
+  UPDATE agent_missions SET deadline=new_deadline WHERE id=m.id;
+  SELECT e.data INTO financial_data FROM project_events e WHERE e.id=(window_proof->>'financialEventId')::uuid AND e.project_id=p.id;
+  IF financial_data IS NULL THEN RAISE EXCEPTION 'Original financial authority receipt unavailable';END IF;
+  UPDATE project_organization_authority SET created_at=window_stamp WHERE project_id=p.id;
+  INSERT INTO project_events(project_id,event,created_at,data) VALUES(p.id,'organization_financial_authority',window_stamp,jsonb_set(financial_data,'{terms,deadline}',to_jsonb(new_deadline)));
+  UPDATE work_projects SET deadline=new_deadline,progress_since=window_stamp WHERE id=p.id;
+ END IF;
  UPDATE benchmark_execution_grants SET stopped_at=coalesce(stopped_at,clock_timestamp()) WHERE account_id=a.account_id AND stopped_at IS NULL;
  UPDATE agent_tasks SET status='dispatching',external=(external-'developerDispatchSince'-'developerReleaseSha')||
   jsonb_build_object('developerApprovalId',fresh.id,'lifecycleProposalId',p_offer.id),updated_at=now() WHERE id=j.id;
  UPDATE mission_assignments SET status='waiting_external',lease=NULL,lease_until=NULL,available_at=now(),updated_at=now() WHERE id=j.id;
  UPDATE agent_missions SET status='running',updated_at=now() WHERE id=m.id;
- -- No parent allowance, deadline, mission/cycle ceiling or budget source is
+ -- No parent financial, token, mission/cycle ceiling or budget source is
  -- amended. Restore only the original active development mission.
  UPDATE work_projects SET status='running',active_mission_id=m.id,lease=NULL,lease_until=NULL,impediment=NULL,
   detail='Owner approved retained delegated capacity; original Developer task awaiting verified continuation.',updated_at=now() WHERE id=p.id;
  INSERT INTO project_events(project_id,event,data) VALUES(p.id,'lifecycle_amendment_authorized',jsonb_build_object(
   'kind','authenticated-retained-wip-capacity-v1','ownerId',p_owner,'proposalId',p_offer.id,'taskId',p_task,
-  'approvalId',fresh.id,'previousApprovalId',a.id,'limits',limits,'failedManagerAssignmentId',source->>'assignmentId'));
+  'approvalId',fresh.id,'previousApprovalId',a.id,'limits',limits,'failedManagerAssignmentId',source->>'assignmentId')||CASE WHEN window_proof IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('windowId',fresh.id,'window',window_proof,'projectDeadline',new_deadline) END);
  RETURN jsonb_build_object('state','approved','proposalId',p_offer.id,'approvalId',fresh.id,
-  'authorityKind','ordinary-developer','deadline',a.deadline);
+  'authorityKind','ordinary-developer','deadline',new_deadline);
 END $function$;
 REVOKE ALL ON FUNCTION public.project_retained_wip_commit_decision(jsonb,benchmark_lifecycle_proposals,uuid,uuid,text,text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 

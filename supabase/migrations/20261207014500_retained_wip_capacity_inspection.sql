@@ -31,14 +31,14 @@ AS $function$
  JOIN benchmark_execution_grants grant_current ON grant_current.developer_approval_id=a.id AND grant_current.account_id=account.id
  JOIN benchmark_execution_grants grant_source ON grant_source.id::text=offer.checkpoint->>'grantId'
    AND grant_source.account_id=account.id AND grant_source.developer_approval_id::text=offer.checkpoint->>'approvalId'
- WHERE manager_job.id=p_job AND p.status='blocked' AND p.phase='development' AND p.deadline>now()
+ WHERE manager_job.id=p_job AND p.status='blocked' AND p.phase='development' AND p.deadline=a.deadline
  AND p.approved_hash IS NOT NULL AND p.approval_hash=p.approved_hash AND w.scope_hash=p.approved_hash
  AND org.autonomous_execution AND org.objective_hash=encode(sha256(convert_to(p.objective||p.clarifications,'UTF8')),'hex')
  AND standalone_authorize_scope(org.owner_id,p.actor_id,p.chat_id)
  AND principal.project_id=p.id AND principal.agent_id=manager_job.agent_id
- AND principal.kind IN ('project_director','manager') AND principal.status='active' AND principal.deadline>now()
+ AND principal.kind IN ('project_director','manager') AND principal.status='active' AND principal.deadline=(SELECT deadline FROM work_projects WHERE id=principal.project_id)
  AND manager_binding.contract_hash=encode(sha256(convert_to(project_canonical(principal.acceptance),'UTF8')),'hex')
- AND manager.project_kind='management' AND manager.status='blocked' AND manager.deadline>now()
+ AND manager.project_kind='management' AND manager.status='blocked' AND manager.deadline=p.deadline
  AND manager.project_evidence=jsonb_build_object('previousMissionId',m.id,'organizationNodeId',principal.id)
  AND manager.calls=0 AND manager.routing_calls=0 AND manager.actual_tokens=0 AND manager.reserved_tokens=0
  AND manager_job.role='work' AND manager_job.job_key='plan' AND manager_job.status='failed'
@@ -51,15 +51,15 @@ AS $function$
  AND NOT EXISTS(SELECT 1 FROM project_organization_decisions WHERE assignment_id=manager_job.id)
  AND NOT EXISTS(SELECT 1 FROM project_worker_contracts WHERE decision_assignment=manager_job.id)
  AND NOT EXISTS(SELECT 1 FROM mission_assignments peer WHERE peer.mission_id=manager.id AND peer.id<>manager_job.id)
- AND w.status IN ('review','rejected') AND w.deadline>now()
- AND m.project_kind='development' AND m.status='blocked' AND m.deadline>now()
+ AND w.status IN ('review','rejected') AND w.deadline=p.deadline
+ AND m.project_kind='development' AND m.status='blocked' AND m.deadline=p.deadline
  AND j.status='failed' AND j.lease IS NULL AND j.lease_until IS NULL AND t.status='blocked'
  AND t.external->'receipt'=j.result#>'{external,receipt}' AND t.external#>>'{receipt,outcome}'='BLOCKED'
  AND t.external#>>'{receipt,checks,build}'='failure'
  AND t.external#>>'{receipt,run_id}'~'^[1-9][0-9]*$' AND t.external#>>'{receipt,run_id}'<>offer.checkpoint->>'runId'
  AND t.external#>>'{receipt,tested_head_sha}' IS NULL AND t.external#>>'{receipt,reviewed_head_sha}' IS NULL
  AND a.actor_id=p.actor_id AND a.chat_id=p.chat_id AND a.trial_id IS NULL AND a.previous_developer_approval_id IS NOT NULL
- AND a.revoked_at IS NULL AND a.consumed_at IS NOT NULL AND a.deadline>now() AND a.deadline<=p.deadline
+ AND a.revoked_at IS NULL AND a.consumed_at IS NOT NULL AND a.deadline=p.deadline
  AND account.arm='developer' AND account.developer_task_id=j.id AND account.developer_project_id=p.id
  AND account.owner_actor_id=p.actor_id AND account.frozen_at IS NULL
  AND grant_current.revoked_at IS NULL AND grant_source.revoked_at IS NULL
@@ -75,6 +75,77 @@ AS $function$
  AND NOT EXISTS(SELECT 1 FROM benchmark_budget_calls call WHERE call.account_id=account.id AND call.state<>'settled');
 $function$;
 REVOKE ALL ON FUNCTION public.project_org_retained_wip_capacity_source(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
+-- Recoverable time is a historical, owner-bound receipt, not permission.
+CREATE FUNCTION public.project_retained_wip_window_proof(p_source jsonb)
+RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=public,pg_temp AS $function$
+DECLARE p work_projects; a benchmark_native_spending_approvals; m agent_missions; w project_work_packages;
+ prior_window jsonb; financial jsonb; financial_event jsonb; nodes jsonb; contracts jsonb;
+ minimum_seconds bigint; duration_seconds integer;
+BEGIN
+ SELECT * INTO p FROM work_projects WHERE id=(p_source->>'projectId')::uuid;
+ SELECT * INTO a FROM benchmark_native_spending_approvals WHERE id=(p_source->>'approvalId')::uuid;
+ SELECT * INTO m FROM agent_missions WHERE id=(p_source->>'sourceMissionId')::uuid;
+ SELECT * INTO w FROM project_work_packages WHERE id=(p_source->>'packageId')::uuid;
+ SELECT to_jsonb(x) INTO prior_window FROM project_execution_windows x
+ JOIN project_organization_decisions d ON d.id=x.decision_id AND d.project_id=p.id
+ WHERE x.id=a.id AND x.project_id=p.id AND x.owner_id=a.owner_id AND x.cutoff=p.deadline;
+ SELECT to_jsonb(f) INTO financial FROM project_organization_authority f WHERE f.project_id=p.id;
+ SELECT to_jsonb(e) INTO financial_event FROM project_events e WHERE e.project_id=p.id
+ AND e.event='organization_financial_authority' AND e.created_at=(financial->>'created_at')::timestamptz;
+ SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id) INTO nodes FROM project_organization_nodes n WHERE n.project_id=p.id;
+ SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id),sum((c.contract#>>'{estimate,seconds}')::bigint)
+ INTO contracts,minimum_seconds FROM project_worker_contracts c WHERE c.package_id=w.id AND c.project_id=p.id;
+ duration_seconds:=(a.developer_authority#>>'{limits,durationSeconds}')::integer;
+ IF NOT coalesce((p.status='blocked' AND a.owner_id::text=p_source->>'ownerId'
+ AND a.project_id=p.id AND a.task_id::text=p_source->>'taskId' AND a.consumed_at IS NOT NULL AND a.revoked_at IS NULL
+ AND a.deadline=p.deadline AND m.deadline=p.deadline AND w.deadline=p.deadline
+ AND m.project_id=p.id AND w.project_id=p.id AND prior_window IS NOT NULL
+ AND financial->>'owner_id'=a.owner_id::text AND financial->>'autonomous_execution'='true'
+ AND financial_event->'data'->>'owner'=a.owner_id::text AND financial_event#>>'{data,objectiveHash}'=financial->>'objective_hash'
+ AND financial_event#>>'{data,ceilingMicrousd}'=financial->>'ceiling_microusd'
+ AND financial_event#>>'{data,perCallMicrousd}'=financial->>'per_call_microusd'
+ AND financial_event#>>'{data,autonomousExecution}'='true'
+ AND (financial_event#>>'{data,terms,deadline}')::timestamptz=p.deadline
+ AND (financial_event#>>'{data,terms,limits,modelTokens}')::bigint=p.token_allowance
+ AND (financial_event#>>'{data,terms,limits,codingJobs}')::integer=p.max_cycles
+ AND (financial_event#>>'{data,terms,limits,missions}')::integer=p.max_missions
+ AND jsonb_array_length(nodes)>0 AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(nodes) n
+ WHERE n->>'status'<>'active' OR (n->>'deadline')::timestamptz IS DISTINCT FROM p.deadline)
+ AND jsonb_array_length(contracts)=3
+ AND (SELECT count(DISTINCT c->>'role') FROM jsonb_array_elements(contracts) c WHERE c->>'role' IN ('development','compose','review'))=3
+ AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(contracts) c WHERE (c->>'deadline')::timestamptz IS DISTINCT FROM p.deadline
+ OR NOT coalesce(c#>>'{contract,estimate,seconds}'~'^[1-9][0-9]{0,5}$',false))
+ AND minimum_seconds>0 AND duration_seconds=86400 AND duration_seconds>minimum_seconds),false)
+ THEN RAISE EXCEPTION 'Retained authenticated execution window or delegated estimates unavailable'; END IF;
+ RETURN jsonb_build_object('kind','retained-wip-window-v1','priorWindowId',prior_window->>'id',
+ 'priorDecisionId',prior_window->>'decision_id','priorReleaseSha',prior_window->>'release_sha',
+ 'priorCutoff',p.deadline,'priorCutoffMs',floor(extract(epoch from p.deadline)*1000)::bigint,
+ 'financialEventId',financial_event->>'id','minimumSeconds',minimum_seconds,'durationSeconds',duration_seconds,
+ 'stateHash',encode(sha256(convert_to(project_canonical(jsonb_build_object('source',p_source,'window',prior_window,
+ 'financial',financial,'financialEvent',financial_event,'nodes',nodes,'contracts',contracts,'deadline',p.deadline)),'UTF8')),'hex'));
+END $function$;
+REVOKE ALL ON FUNCTION public.project_retained_wip_window_proof(jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE FUNCTION public.project_retained_wip_remaining_tokens(p_node uuid,p_cutoff timestamptz)
+RETURNS bigint LANGUAGE plpgsql STABLE SET search_path=public,pg_temp AS $function$
+DECLARE n project_organization_nodes; used bigint; remaining bigint:=9223372036854775807; project uuid;
+BEGIN
+ SELECT * INTO n FROM project_organization_nodes WHERE id=p_node;
+ IF n.id IS NULL THEN RETURN 0;END IF;
+ project:=n.project_id;
+ LOOP
+  IF n.id IS NULL OR n.project_id<>project OR n.status<>'active' OR n.deadline IS DISTINCT FROM p_cutoff THEN RETURN 0;END IF;
+  WITH RECURSIVE tree(id,agent_id) AS (SELECT n.id,n.agent_id UNION ALL SELECT x.id,x.agent_id FROM project_organization_nodes x JOIN tree t ON x.parent_id=t.id)
+  SELECT coalesce((SELECT sum(CASE WHEN c.status='completed' AND c.actual_tokens=0 THEN 0 ELSE greatest(c.reserved_tokens,coalesce(c.actual_tokens,0)) END) FROM mission_calls c JOIN project_organization_assignments b ON b.assignment_id=c.job_id WHERE b.node_id IN(SELECT id FROM tree)),0)
+  +coalesce((SELECT sum(greatest(c.reserved_tokens,coalesce(c.actual_tokens,0))) FROM benchmark_budget_calls c JOIN benchmark_budget_accounts a ON a.id=c.account_id JOIN mission_assignments j ON j.id=a.developer_task_id WHERE a.developer_project_id=n.project_id AND c.legacy_mission_call_id IS NULL AND j.agent_id IN(SELECT agent_id FROM tree)),0) INTO used;
+  remaining:=least(remaining,n.token_limit-used);
+  EXIT WHEN n.parent_id IS NULL;
+  SELECT * INTO n FROM project_organization_nodes WHERE id=n.parent_id;
+ END LOOP;
+ RETURN greatest(0,remaining);
+END $function$;
+REVOKE ALL ON FUNCTION public.project_retained_wip_remaining_tokens(uuid,timestamptz) FROM PUBLIC,anon,authenticated,service_role;
 
 -- Reuse the deployed canonical capacity arithmetic and all its independent
 -- financial, SMART, scope and accounting predicates. Clone the read-only
@@ -95,11 +166,19 @@ BEGIN
  SELECT * INTO source_job FROM mission_assignments WHERE id=p_job;
  SELECT principal.* INTO n FROM project_organization_nodes principal JOIN project_organization_assignments binding ON binding.node_id=principal.id
   WHERE binding.assignment_id=source_job.id AND principal.agent_id=source_job.agent_id
-   AND principal.kind IN ('project_director','manager') AND principal.status='active' AND principal.deadline>now()
+   AND principal.kind IN ('project_director','manager') AND principal.status='active' AND principal.deadline=(SELECT deadline FROM work_projects WHERE id=principal.project_id)
    AND binding.contract_hash=encode(sha256(convert_to(project_canonical(principal.acceptance),'UTF8')),'hex');
  IF source_job.id IS NULL OR n.id IS NULL THEN RETURN NULL;END IF;
  inspecting:=true;
 $new$||substring(body FROM last_pos+length(end_anchor));
+ -- Only the isolated read-only copy may inspect the exact prior window.
+ body:=replace(body,'p.deadline>now()','p.deadline=a.deadline');
+ body:=replace(body,'w.deadline>now()','w.deadline=p.deadline');
+ body:=replace(body,'c.deadline>now()','c.deadline=p.deadline');
+ body:=replace(body,'m.deadline>now()','m.deadline=p.deadline');
+ body:=replace(body,'a.deadline>now()','a.deadline=p.deadline');
+ body:=replace(body,'project_org_remaining_tokens(n.id)','project_retained_wip_remaining_tokens(n.id,p.deadline)');
+ body:=replace(body,'project_org_remaining_tokens(worker.id)','project_retained_wip_remaining_tokens(worker.id,p.deadline)');
  EXECUTE body;
 END $patch$;
 REVOKE ALL ON FUNCTION public.project_org_retained_wip_capacity_position(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
@@ -174,6 +253,9 @@ BEGIN
   OR (snapshot#>>'{position,developmentConsumedCalls}')::bigint IS DISTINCT FROM (position#>>'{usage,calls}')::bigint
   OR (snapshot#>>'{position,accountEncumberedTokens}')::bigint IS DISTINCT FROM (position#>>'{usage,nativeTokens}')::bigint
  THEN RAISE EXCEPTION 'Retained capacity snapshot and delegated position differ';END IF;
+ IF snapshot->'position' ? 'expiresAt' THEN
+  position:=position||jsonb_build_object('window',project_retained_wip_window_proof(source));
+ END IF;
  RETURN jsonb_build_object('source',source,'capacity',position,'lifecycle',snapshot);
 END $function$;
 REVOKE ALL ON FUNCTION public.project_retained_wip_capacity_inspect(uuid,uuid,uuid,uuid) FROM PUBLIC,anon,authenticated;

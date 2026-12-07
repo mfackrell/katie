@@ -15,6 +15,7 @@ DECLARE cap jsonb:=p_state->'capacity'; s jsonb:=p_state->'lifecycle'; source js
  completion_calls bigint; assessment_calls bigint; consumed bigint; smart bigint; actual bigint; conservative bigint;
  n_calls bigint; max_request bigint; requested bigint; planned bigint; flexible bigint; available bigint; contingency bigint;
  ceiling numeric; committed numeric; rate numeric; key text; call_count bigint; distinct_count bigint;
+ window_proof jsonb:=cap->'window'; renew_window boolean:=coalesce(proposed->>'windowStartsAt'='authenticated_commit',false);
 BEGIN
  IF NOT coalesce((s->>'authorityKind'='ordinary-developer' AND s->>'revoked'='false' AND s->>'frozen'='false'
   AND source->>'ownerId'=s->>'ownerId' AND source->>'taskId'=s#>>'{binding,taskId}'
@@ -29,7 +30,7 @@ BEGIN
   AND p_proposal->'scope'=s->'scope' AND p_proposal->'acceptance'=s->'acceptance'
   AND p_proposal->'completed'='[]'::jsonb AND p_proposal->>'currentPhase'='implementation'
   AND p_proposal->'remaining'='["implementation","initial_review","repair","verification","final_review","do_completion","assessment","browser_delivery"]'::jsonb
-  AND p_proposal->'shortages'='["nativeTokens","executionAuthority"]'::jsonb
+  AND p_proposal->'shortages'=CASE WHEN renew_window THEN '["nativeTokens","executionAuthority","time"]'::jsonb ELSE '["nativeTokens","executionAuthority"]'::jsonb END
   AND jsonb_array_length(p_proposal->'evidence')=1 AND evidence->>'source'='authenticated-retained-wip-capacity'
   AND evidence->>'sourceStateHash'=cap->>'sourceStateHash' AND evidence->>'packageId'=cap->>'packageId'
   AND evidence->'checkpoint'=p_checkpoint AND evidence->'pricing'=cap->'pricing' AND evidence->'protectedReserves'=cap->'reserves'
@@ -116,9 +117,17 @@ BEGIN
   AND proposed->'completionCalls'=to_jsonb(completion_calls) AND proposed->'assessmentCalls'=to_jsonb(assessment_calls)
   AND (proposed->>'ceilingMicrousd')::numeric=ceiling
   AND (p_proposal->>'conservativeIncrementalMicrousd')::numeric=ceiling-committed
-  AND proposed->>'windowStartsAt'='unchanged' AND proposed->'durationSeconds'='null'::jsonb
-  AND proposed->'expiresAt'=pos->'expiresAt' AND (pos->>'expiresAt')::numeric>extract(epoch from clock_timestamp())*1000
-  AND (p_proposal->>'expiresAt')::numeric<= (pos->>'expiresAt')::numeric
+  AND (CASE WHEN renew_window THEN
+    window_proof IS NOT NULL AND evidence->'window'=window_proof
+    AND window_proof->>'kind'='retained-wip-window-v1' AND window_proof->'priorCutoffMs'=pos->'expiresAt'
+    AND window_proof->'durationSeconds'='86400'::jsonb AND (window_proof->>'minimumSeconds')::bigint BETWEEN 1 AND 86399
+    AND (pos->>'expiresAt')::numeric-extract(epoch from clock_timestamp())*1000<(window_proof->>'minimumSeconds')::bigint*1000
+    AND proposed->'durationSeconds'=window_proof->'durationSeconds' AND proposed->'expiresAt'='null'::jsonb
+   ELSE proposed->>'windowStartsAt'='unchanged' AND proposed->'durationSeconds'='null'::jsonb
+    AND NOT (evidence ? 'window') AND proposed->'expiresAt'=pos->'expiresAt'
+    AND (pos->>'expiresAt')::numeric>extract(epoch from clock_timestamp())*1000
+    AND (window_proof IS NULL OR (pos->>'expiresAt')::numeric-extract(epoch from clock_timestamp())*1000>=(window_proof->>'minimumSeconds')::bigint*1000)
+    AND (p_proposal->>'expiresAt')::numeric<= (pos->>'expiresAt')::numeric END)
   AND (p_proposal->>'expiresAt')::numeric>extract(epoch from clock_timestamp())*1000
   AND (p_proposal->>'expiresAt')::numeric<=extract(epoch from clock_timestamp()+interval '1 hour')*1000
   AND p_proposal#>'{additions,tokens}'=to_jsonb(development+completion+assessment-(pos->>'cumulativeTokens')::bigint)
@@ -127,7 +136,7 @@ BEGIN
   AND p_proposal#>'{additions,completionCalls}'='0'::jsonb AND p_proposal#>'{additions,assessmentCalls}'='0'::jsonb
   AND p_proposal#>'{additions,assessmentTokens}'='0'::jsonb),false)
  THEN RAISE EXCEPTION 'Retained proposal changes existing window, reserves, or monetary envelope';END IF;
- RETURN jsonb_build_object('resources',resources,'plan',plan,'ceilingMicrousd',ceiling,'incrementalMicrousd',ceiling-committed);
+ RETURN jsonb_build_object('resources',resources,'plan',plan,'ceilingMicrousd',ceiling,'incrementalMicrousd',ceiling-committed)||CASE WHEN renew_window THEN jsonb_build_object('window',window_proof) ELSE '{}'::jsonb END;
 END $function$;
 REVOKE ALL ON FUNCTION public.project_retained_wip_validate_proposal(jsonb,jsonb,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 COMMIT;
