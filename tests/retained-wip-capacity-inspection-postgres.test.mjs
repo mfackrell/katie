@@ -126,6 +126,73 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
   await negative("update benchmark_budget_calls set state='unresolved' where account_id=$1",[id.account]);
   await negative("insert into benchmark_native_spending_approvals(id,previous_developer_approval_id) values($1,$2)",[randomUUID(),id.approval]);
   for(const role of ['anon','authenticated']){await db.query('set role '+role);await assert.rejects(()=>db.query('select project_retained_wip_capacity_inspect($1,$2,$3,$4)',[id.owner,id.task,id.managerJob,id.package]),{code:'42501'});await db.query('reset role');}
+  // Independent SQL validation of the complete proposed resource position.
+  // Deliberately no offer, decision, grant or dispatch is created in this test.
+  await db.query(readFileSync('supabase/migrations/20261207032000_retained_wip_proposal_validation.sql','utf8'));
+  const baseline='c'.repeat(40),release='d'.repeat(40),sourceHash='e'.repeat(64),packageHash='f'.repeat(64),contractHash='1'.repeat(64);
+  const retained={...checkpoint,phase:'implementation',completedCheckpointSha:baseline};
+  const latestReceipt={...receipt,run_id:102};
+  const receiptHash=(await one("select encode(sha256(convert_to(project_canonical($1::jsonb),'UTF8')),'hex') hash",[latestReceipt])).hash;
+  const failure={kind:'authenticated-clean-baseline',taskId:id.task,projectId:id.project,accountId:id.account,approvalId:id.approval,
+   runId:'102',scopeHash:scope,baselineSha:baseline,releaseSha:release,sourceTreeSha:'3'.repeat(40),grantId:id.grant,
+   receiptHash,accountingDigest:'4'.repeat(64),diagnosticsDigest:'5'.repeat(64),settledTokens:94788,
+   admission:{code:'GATEWAY_ADMISSION_DENIED',runId:'102',jobId:103,requestHash:'6'.repeat(64),logDigest:'7'.repeat(64),
+    reservationTokens:18885,inputTokens:15000,opaqueTokens:861,outputTokens:2000,protocolTokens:1024}};
+  const dual={kind:'authenticated-retained-wip-capacity',version:1,retainedWip:retained,retainedDiagnosticsDigest:'8'.repeat(64),
+   capacitySourceStateHash:sourceHash,latestFailure:failure};
+  const binding={taskId:id.task,projectId:id.project,scopeHash:scope,baselineSha:baseline,contractHash};
+  const position={cumulativeTokens:265000,developmentTokens:205000,developmentCalls:16,completionTokens:60000,completionCalls:4,
+   assessmentTokens:60000,assessmentCalls:4,accountEncumberedTokens:94788,developmentConsumedCalls:8,committedMicrousd:'223274',
+   outstandingMicrousd:'0',ceilingMicrousd:'3710000',expiresAt:Date.now()+1800000};
+  const reserved=[21198,20000,18000,16000,15000,14000,13000,13865],actual=[16000,14000,13000,12000,11000,10000,9000,9788];
+  const cap={packageId:id.package,taskId:id.task,approvalId:id.approval,accountId:id.account,failedRunId:'102',developmentContractHash:contractHash,
+   packageContractHash:packageHash,scopeHash:scope,sourceStateHash:sourceHash,usage:{nativeTokens:94788,smartTokens:131063,calls:8},
+   current:{developmentTokens:145000,packageTokens:205000,nativeCalls:12},limits:{developmentTokens:205000,completionTokens:60000},
+   reserves:{completionTokens:60000,assessmentTokens:60000,completionCalls:4,assessmentCalls:4},
+   bounds:{maxDevelopmentTokens:455902,maxPackageTokens:515902},pricing:{rateMicrousdPerToken:14,maxCeilingMicrousd:9000000,perCallMicrousd:1680000}};
+  const lifecycle={authorityKind:'ordinary-developer',revoked:false,frozen:false,ownerId:id.owner,accountId:id.account,approvalId:id.approval,
+   missionId:id.mission,binding,scope:{specification:'original'},acceptance:{original:true},snapshotHash:'9'.repeat(64),position,
+   snapshot:{approval:{developer_authority:{checkpoint:retained}},task:{external:{receipt:latestReceipt,developerReleaseSha:release}},
+    grants:[{id:id.grant,developer_approval_id:id.approval,account_id:id.account,mission_assignment_id:id.task,revoked_at:null}],
+    calls:reserved.map((reserved_tokens,i)=>({id:String(i),reserved_tokens,actual_tokens:actual[i],state:'settled'}))}};
+  const state={source:proof.source,capacity:cap,lifecycle};
+  const resources={previousContractHash:contractHash,previousPackageHash:packageHash,developmentTokens:450000,developmentCalls:24,
+   packageTokens:510000,reason:'Retain the exact attempt and all protected reserves.'};
+  const plan={implementation:5,initialReview:3,repair:2,finalReview:3,flexibleCalls:3,maxReservation:21198,plannedCalls:13,
+   plannedTokens:275574,availableCalls:16,availableTokens:318937,contingencyTokens:43363};
+  const proposal={version:'lifecycle-owner-proposal-v1',kind:'proposal_not_authorization',guaranteedCompletion:false,binding,
+   snapshotHash:lifecycle.snapshotHash,scope:lifecycle.scope,acceptance:lifecycle.acceptance,checkpointSha:retained.checkpointSha,
+   currentPhase:'implementation',completed:[],remaining:['implementation','initial_review','repair','verification','final_review','do_completion','assessment','browser_delivery'],
+   shortages:['nativeTokens','executionAuthority'],current:position,proposed:{cumulativeTokens:570000,developmentTokens:510000,developmentCalls:28,
+    completionTokens:60000,completionCalls:4,assessmentTokens:60000,assessmentCalls:4,ceilingMicrousd:'7980000',expiresAt:position.expiresAt,
+    windowStartsAt:'unchanged',durationSeconds:null},additions:{tokens:305000,developmentTokens:305000,nativeCalls:12,completionCalls:0,assessmentCalls:0,assessmentTokens:0},
+   conservativeIncrementalMicrousd:'7756726',expiresAt:Date.now()+900000,
+   evidence:[{source:'authenticated-retained-wip-capacity',sourceStateHash:sourceHash,packageId:id.package,checkpoint:dual,resources,plan,
+    pricing:cap.pricing,protectedReserves:cap.reserves}]};
+  const validate=async(values=[state,proposal,dual])=>(await one('select project_retained_wip_validate_proposal($1,$2,$3) r',values)).r;
+  const validated=await validate();assert.equal(validated.ceilingMicrousd,7980000);assert.equal(validated.incrementalMicrousd,7756726);
+  assert.deepEqual(validated.plan,plan);assert.deepEqual(validated.resources,resources);
+  for(const mutate of [
+   (s,p)=>p.proposed.developmentTokens++, (s,p)=>p.proposed.completionCalls--,
+   (s,p)=>p.proposed.expiresAt++, (s,p)=>p.conservativeIncrementalMicrousd='1',
+   (s,p)=>p.evidence[0].resources.packageTokens=515903,
+   (s,p)=>p.evidence[0].plan.contingencyTokens++,
+   (s,p)=>p.evidence[0].plan.finalReview=0,
+   (s,p)=>p.evidence[0].resources.previousContractHash='0'.repeat(64),
+   (s,p)=>p.evidence[0].checkpoint.latestFailure.receiptHash='0'.repeat(64),
+   s=>s.capacity.bounds.maxDevelopmentTokens=449999,
+   s=>s.lifecycle.snapshot.calls[0].state='reserved',
+   s=>s.lifecycle.snapshot.calls[0].reserved_tokens=40000,
+   s=>s.lifecycle.snapshot.calls[0].id=s.lifecycle.snapshot.calls[1].id,
+   s=>s.lifecycle.snapshot.grants[0].revoked_at='2026-12-01',
+   s=>s.lifecycle.snapshot.task.external.receipt.run_id=999,
+   s=>s.lifecycle.snapshot.approval.developer_authority.checkpoint.checkpointSha='0'.repeat(40),
+   s=>s.source.sourceMissionId=randomUUID(),
+  ]){const values=JSON.parse(JSON.stringify([state,proposal,dual]));mutate(...values);
+   await assert.rejects(()=>validate(values),/Retained proposal|remaining-stage plan|settled request inventory/);}
+  for(const role of ['anon','authenticated','service_role']){await db.query('set role '+role);
+   await assert.rejects(()=>validate(),{code:'42501'});await db.query('reset role');}
+  assert.deepEqual(await snapshot(),before);
   console.log('RETAINED_WIP_INSPECTION_PASS: exact read-only source and prior decisions, no lease, no paid inference, unchanged canonical bindings, wrong identities, new calls, decisions, contracts, outstanding reservations and replays denied');
  }finally{await db?.end().catch(()=>{});if(started)run('pg_ctl',['-D',data,'-m','immediate','-w','stop']);rmSync(root,{recursive:true,force:true});}
 });
