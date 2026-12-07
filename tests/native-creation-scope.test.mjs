@@ -34,7 +34,9 @@ test('test generation and its output obey the same frozen implementation paths',
   const text=prompt(phase);
   assert.match(text,/Test files, browser probes, fixtures, screenshots, reports and generated test output are subject to the SAME approved paths/);
   assert.match(text,/Do not default to a repository-level tests\/ directory unless that directory is explicitly authorized/);
-  assert.match(text,/Put task-specific tests inside an approved implementation directory and invoke them by their exact path/);
+  assert.match(text,/Before writing any test or running a command that generates files, check its destination against allowedPaths in the immutable request/);
+  assert.match(text,/Use only an explicitly approved test file, or a descendant of an allowedPaths entry ending in \/, and invoke tests by their exact path/);
+  assert.match(text,/Do not edit an existing legacy test merely because it is in the same directory/);
   assert.match(text,/Disable or redirect generated output/);
   assert.match(text,/never remove, widen or bypass the scope guard/);
  }
