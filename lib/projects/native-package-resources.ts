@@ -76,3 +76,67 @@ export function nativePackageLifecycleProposal(snapshot:LifecycleSnapshot,capaci
   expiresAt:Math.min(now+3600000,current.expiresAt)};
  return {...proposal,id:createHash('sha256').update(canonical(proposal)).digest('hex')};
 }
+
+export type RetainedPackageCapacityCheckpoint=Row&{
+ kind:'authenticated-retained-wip-capacity';version:1;retainedWip:Row;
+ retainedDiagnosticsDigest:string;latestFailure:NativePackageFailureCheckpoint;capacitySourceStateHash:string;
+};
+export type RetainedPackageStagePlan={implementation:number;initialReview:number;repair:number;finalReview:number;flexibleCalls:number};
+
+/** Pure proposal construction only. The retained checkpoint and the later
+ * unchanged-source denial are separate evidence, never interchangeable.
+ * A live owner decision must independently revalidate this exact proposal
+ * under the database lock before any delegated resource amendment. */
+export function retainedNativePackageLifecycleProposal(snapshot:LifecycleSnapshot,capacity:NativePackageCapacity,
+ checkpoint:RetainedPackageCapacityCheckpoint,resources:NativePackageRepairResources,plan:RetainedPackageStagePlan,now=Date.now()):LifecycleProposal{
+ const wip=checkpoint.retainedWip,failure=checkpoint.latestFailure,current=snapshot.position;
+ const approval=snapshot.snapshot.approval as Row,authority=approval.developer_authority as Row|undefined;
+ if(checkpoint.kind!=='authenticated-retained-wip-capacity'||checkpoint.version!==1||
+  checkpoint.capacitySourceStateHash!==capacity.sourceStateHash||!hash(checkpoint.retainedDiagnosticsDigest)||
+  !wip||wip.kind!=='native-unverified-wip'||wip.verification!=='unverified'||wip.authorityKind!=='ordinary-developer'||
+  wip.phase!=='implementation'||wip.taskId!==capacity.taskId||wip.projectId!==snapshot.binding.projectId||
+  wip.scopeHash!==capacity.scopeHash||wip.approvedScopeHash!==capacity.scopeHash||
+  wip.completedCheckpointSha!==snapshot.binding.baselineSha||typeof wip.checkpointSha!=='string'||!/^[a-f0-9]{40}$/.test(wip.checkpointSha)||
+  wip.checkpointSha===wip.completedCheckpointSha||String(wip.runId)===String(capacity.failedRunId)||
+  !authority?.checkpoint||canonical(authority.checkpoint)!==canonical(wip)||failure?.kind!=='authenticated-clean-baseline'||
+  failure.baselineSha!==wip.completedCheckpointSha||failure.settledTokens!==capacity.usage.nativeTokens||
+  !hash(failure.accountingDigest)||!hash(failure.receiptHash)||
+  current.outstandingMicrousd!=='0'||current.developmentConsumedCalls!==capacity.usage.calls||
+  current.accountEncumberedTokens!==capacity.usage.nativeTokens)
+  throw Error('Authenticated retained WIP and settled failure accounting required');
+ nativePackageResourceInstruction(capacity,failure);
+ const entries=snapshot.snapshot.calls;
+ if(!Array.isArray(entries)||entries.length!==capacity.usage.calls||!entries.length||
+  new Set(entries.map(c=>c.id)).size!==entries.length||entries.some(c=>!c.id||c.state!=='settled'||
+   !integer(c.reserved_tokens)||!integer(c.actual_tokens)||c.actual_tokens<1||c.actual_tokens>c.reserved_tokens))
+  throw Error('Complete settled request inventory required');
+ const actual=entries.reduce((sum,c)=>sum+c.actual_tokens,0),conservative=entries.reduce((sum,c)=>sum+c.reserved_tokens,0);
+ if(actual!==capacity.usage.nativeTokens||conservative>capacity.usage.smartTokens)
+  throw Error('Settled history differs from delegated capacity');
+ const keys=['implementation','initialReview','repair','finalReview','flexibleCalls'] as const;
+ if(!plan||Object.keys(plan).sort().join(',')!==[...keys].sort().join(',')||
+  keys.some(k=>!integer(plan[k])||plan[k]>10000||k!=='flexibleCalls'&&plan[k]<1))
+  throw Error('Explicit bounded remaining-stage plan required');
+ const plannedCalls=plan.implementation+plan.initialReview+plan.repair+plan.finalReview;
+ const maxReservation=Math.max(failure.admission.reservationTokens,...entries.map(c=>c.reserved_tokens));
+ const plannedTokens=plannedCalls*maxReservation,availableTokens=resources.developmentTokens-capacity.usage.smartTokens;
+ const availableCalls=resources.developmentCalls-capacity.usage.calls;
+ if(resources.developmentTokens<=capacity.current.developmentTokens||resources.developmentCalls<capacity.current.nativeCalls||
+  resources.developmentCalls>10000-capacity.reserves.completionCalls||
+  availableCalls!==plannedCalls+plan.flexibleCalls||!Number.isSafeInteger(plannedTokens)||availableTokens<plannedTokens||
+  current.completionCalls<capacity.reserves.completionCalls||current.assessmentCalls===null||current.assessmentCalls<capacity.reserves.assessmentCalls)
+  throw Error('Remaining stages must fit explicit conservative tokens and call slots with protected reserves');
+ const base=nativePackageLifecycleProposal(snapshot,capacity,failure,resources,now);
+ const committed=Number(current.committedMicrousd),ceiling=Number(base.proposed.ceilingMicrousd);
+ if(!integer(committed)||committed>ceiling)throw Error('Settled monetary position differs from proposed ceiling');
+ const {id:discardedId,...body}=base;
+ void discardedId;
+ const proposal={...body,checkpointSha:wip.checkpointSha,
+  conservativeIncrementalMicrousd:String(ceiling-committed),
+  monetarySemantics:'Maximum new native-account exposure is the proposed cumulative ceiling less settled exposure. Existing parent and package monetary authority and per-call ceiling remain unchanged.',
+  uncertainties:[...body.uncertainties,'The stage plan uses the largest authenticated prior reservation or denied request; it is a bounded planning estimate, not a completion guarantee. Flexible calls must share the remaining token contingency and are not independently guaranteed at the measured maximum.'],
+  evidence:[{source:'authenticated-retained-wip-capacity',sourceStateHash:capacity.sourceStateHash,packageId:capacity.packageId,
+   resources,checkpoint,plan:{...plan,maxReservation,plannedCalls,plannedTokens,availableCalls,availableTokens,contingencyTokens:availableTokens-plannedTokens},
+   pricing:capacity.pricing,protectedReserves:capacity.reserves}]};
+ return {...proposal,id:createHash('sha256').update(canonical(proposal)).digest('hex')};
+}
