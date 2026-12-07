@@ -102,3 +102,64 @@ test('nonmatching native failures retain ordinary evaluation while authenticatio
  assert.deepEqual(normal.calls.find(c=>c.name==='project_org_decide').args.p_commands,[evaluation]);
  const denied=fixture();denied.authenticationError();await assert.rejects(denied.run(),/Authentication failed/);assert.equal(denied.stats.model,0);assert.equal(denied.calls.some(c=>c.name==='project_org_decide'),false);
 });
+
+function retainedPlanFixture(){
+ const f=fixture(),{capacity,snapshot,resources}=f;
+ const wip={kind:'native-unverified-wip',verification:'unverified',authorityKind:'ordinary-developer',phase:'implementation',
+  taskId:capacity.taskId,projectId:snapshot.binding.projectId,scopeHash:capacity.scopeHash,approvedScopeHash:capacity.scopeHash,
+  completedCheckpointSha:snapshot.binding.baselineSha,checkpointSha:'7'.repeat(40),runId:'47229985533'};
+ Object.assign(capacity,{current:{developmentTokens:145000,packageTokens:205000,nativeCalls:12},
+  usage:{nativeTokens:94788,smartTokens:131063,calls:8,packageTokens:131063},
+  bounds:{maxDevelopmentTokens:455902,maxPackageTokens:515902}});
+ Object.assign(snapshot.position,{cumulativeTokens:265000,developmentTokens:205000,developmentCalls:16,
+  accountEncumberedTokens:94788,developmentEncumberedTokens:94788,developmentConsumedCalls:8,committedMicrousd:'223274',ceilingMicrousd:'3710000'});
+ snapshot.snapshot.approval.developer_authority={checkpoint:wip};
+ const reservations=[21198,20000,18000,16000,15000,14000,13000,13865];
+ const actuals=[16000,14000,13000,12000,11000,10000,9000,9788];
+ snapshot.snapshot.calls=reservations.map((reserved_tokens,i)=>({id:String(i),reserved_tokens,actual_tokens:actuals[i],state:'settled'}));
+ Object.assign(resources,{developmentTokens:450000,developmentCalls:24,packageTokens:510000});
+ const checkpoint={kind:'authenticated-retained-wip-capacity',version:1,retainedWip:wip,retainedDiagnosticsDigest:'9'.repeat(64),
+  capacitySourceStateHash:capacity.sourceStateHash,latestFailure:{...f.checkpoint,baselineSha:wip.completedCheckpointSha,
+   settledTokens:94788,accountingDigest:'8'.repeat(64),receiptHash:'6'.repeat(64),
+   admission:{...f.checkpoint.admission,reservationTokens:18885}}};
+ const plan={implementation:5,initialReview:3,repair:2,finalReview:3,flexibleCalls:3};
+ return {...f,checkpoint,plan};
+}
+
+test('retained WIP proposal preserves both authenticated sources and exact bounded stage allocation, without authorizing',()=>{
+ const f=retainedPlanFixture(),api=f.load('@/lib/projects/native-package-resources');
+ const input=[f.snapshot,f.capacity,f.checkpoint,f.resources,f.plan],before=plain(input);
+ const result=api.retainedNativePackageLifecycleProposal(...input);
+ assert.equal(result.kind,'proposal_not_authorization');assert.equal(result.checkpointSha,f.checkpoint.retainedWip.checkpointSha);
+ assert.equal(result.proposed.developmentTokens,510000);assert.equal(result.proposed.cumulativeTokens,570000);
+ assert.equal(result.proposed.developmentCalls,28);assert.equal(result.proposed.ceilingMicrousd,'7980000');
+ assert.equal(result.conservativeIncrementalMicrousd,'7756726');assert.equal(result.proposed.expiresAt,f.snapshot.position.expiresAt);
+ assert.equal(result.proposed.windowStartsAt,'unchanged');assert.equal(result.guaranteedCompletion,false);
+ assert.equal(result.evidence[0].plan.maxReservation,21198);assert.equal(result.evidence[0].plan.plannedCalls,13);
+ assert.equal(result.evidence[0].plan.plannedTokens,275574);assert.equal(result.evidence[0].plan.contingencyTokens,43363);
+ assert.equal(result.evidence[0].plan.availableCalls,16);assert.deepEqual(plain(input),before);
+});
+
+test('retained proposal fails closed for changed WIP, failure, balances, bounds, reserves and incomplete stage plan',()=>{
+ for(const mutate of [
+  f=>f.checkpoint.retainedWip={...f.checkpoint.retainedWip,checkpointSha:'a'.repeat(40)},
+  f=>f.checkpoint.latestFailure.runId='wrong',
+  f=>f.checkpoint.capacitySourceStateHash='0'.repeat(64),
+  f=>f.snapshot.position.outstandingMicrousd='1',
+  f=>f.snapshot.position.developmentConsumedCalls--,
+  f=>f.snapshot.snapshot.calls[0].state='reserved',
+  f=>f.snapshot.snapshot.calls[0].reserved_tokens=100000,
+  f=>f.snapshot.snapshot.calls.pop(),
+  f=>f.capacity.usage.smartTokens=180000,
+  f=>f.resources.developmentTokens=455903,
+  f=>f.resources.developmentTokens=400000,
+  f=>f.resources.packageTokens=515903,
+  f=>f.plan.flexibleCalls++,
+  f=>f.plan.finalReview=0,
+  f=>f.snapshot.position.completionCalls=3,
+  f=>f.snapshot.position.expiresAt=Date.now()-1,
+ ]){
+  const f=retainedPlanFixture(),api=f.load('@/lib/projects/native-package-resources');mutate(f);
+  assert.throws(()=>api.retainedNativePackageLifecycleProposal(f.snapshot,f.capacity,f.checkpoint,f.resources,f.plan));
+ }
+});
