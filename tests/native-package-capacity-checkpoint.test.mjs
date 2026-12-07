@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {encodeDeveloperHandoff} from '../scripts/benchmark/developer-dispatch-contract.mjs';
+import {loadRetainedOrdinaryRecoveryDiagnostics} from '../scripts/benchmark/native-wip-recovery.mjs';
 const load=modules(),{digest}=load('@/lib/projects/contract');
 const {authenticateNativePackageCleanBaseline:authenticate,parseNativeCapacityDenial:parseDenial}=load('@/lib/agents/native-package-capacity-checkpoint');
 const clone=value=>JSON.parse(JSON.stringify(value));
@@ -282,4 +283,99 @@ test('retained capacity proof rejects changed, missing, ambiguous or fabricated 
  const f=retainedFixture();let reads=0;const list=f.input.listWipRefs;
  f.input.listWipRefs=async()=>++reads===3?[]:list();
  await assert.rejects(authenticateRetained(f.input),/retained WIP inventory changed/);
+});
+
+
+// Synthetic consent/claim fixture; no actual owner approval or paid call.
+async function retainedSuccessorFixture(){
+ const f=retainedFixture(),{input,state,approval}=f;
+ const saved=input.snapshot.snapshot,deadline=new Date(Date.now()+3600000).toISOString();
+ approval.deadline=deadline;
+ const verified=await authenticateRetained(input);
+ const evidence={kind:verified.kind,version:verified.version,retainedWip:verified.retainedWip,
+  retainedDiagnosticsDigest:verified.retainedDiagnosticsDigest,latestFailure:verified.latestFailure,capacitySourceStateHash:'9'.repeat(64)};
+ const release='f'.repeat(40),id=randomUUID(),offerId='a'.repeat(64),snapshotHash='b'.repeat(64);
+ const fresh={...clone(approval),id,consumed_at:null,previous_developer_approval_id:approval.id,developer_proposal_id:offerId,
+  developer_authority:{...clone(approval.developer_authority),releaseSha:release,snapshotHash,retainedCapacityEvidence:evidence,
+   retainedCapacityAmendment:{version:'authenticated-retained-wip-capacity-v1',proposalId:offerId,capacitySourceStateHash:evidence.capacitySourceStateHash}}};
+ const offer={id:offerId,owner_id:fresh.owner_id,task_id:fresh.task_id,project_id:fresh.project_id,snapshot_hash:snapshotHash,checkpoint:clone(evidence)};
+ const decision={proposal_id:offerId,owner_id:fresh.owner_id,decision:'approved',developer_approval_id:id};
+ input.historicalApprovals.push(fresh);
+ Object.assign(saved.project,{status:'running'});saved.mission.status='running';saved.assignment.status='waiting_external';
+ input.task.status='dispatching';
+ Object.assign(input.task.external,{developerApprovalId:id,lifecycleProposalId:offerId});
+ saved.task=clone(input.task);saved.approval=fresh;input.snapshot.approvalId=id;
+ const proof={authorityKind:'ordinary-developer',approvalId:id,releaseSha:release,taskId:fresh.task_id,projectId:fresh.project_id,accountId:fresh.account_id,scopeHash:input.context.scopeHash};
+ const readOne=async(table,column,value)=>{
+  const data=table==='benchmark_native_spending_approvals'?input.historicalApprovals:
+    table==='benchmark_lifecycle_proposals'?[offer]:table==='benchmark_lifecycle_decisions'?[decision]:
+    table==='mission_calls'?input.missionCalls:[];
+  const row=data.find(x=>x[column]===value);assert.ok(row,table+' '+column);return clone(row);
+ };
+ const hostInput={task:input.task,repository:'mfackrell/katie',github:input.github,approval:fresh,project:saved.project,
+  context:input.context,refs:state.refs.map(r=>({ref:r.ref,checkpointSha:r.object.sha})),proof,snapshot:input.snapshot,readOne};
+ return {...f,evidence,fresh,offer,decision,release,hostInput};
+}
+const {authenticateRetainedCapacityDispatch:authenticateSuccessor}=load('@/lib/agents/native-package-capacity-checkpoint');
+test('real successor dispatcher reauthenticates both immutable artifacts before claim and denies changed owner consent',async()=>{
+ const f=await retainedSuccessorFixture();
+ const before=clone(f.input.snapshot);
+ assert.deepEqual(clone(await authenticateSuccessor(f.input,f.offer,f.decision,f.release)),clone(f.evidence));
+ assert.deepEqual(f.input.snapshot,before);
+ f.decision.decision='rejected';
+ await assert.rejects(authenticateSuccessor(f.input,f.offer,f.decision,f.release),/exact unclaimed retained owner successor/);
+ f.decision.decision='approved';f.state.diagnostics.snapshots[0].status=[' M app/approved/page.tsx'];
+ await assert.rejects(authenticateSuccessor(f.input,f.offer,f.decision,f.release),/DENIED/);
+});
+test('trusted host selects the earlier original WIP only after exact successor consent and latest unchanged-source proof',async()=>{
+ const f=await retainedSuccessorFixture(),h=f.hostInput;
+ Object.assign(f.input.task.external,{developerReleaseSha:f.release,developerDispatchSince:new Date().toISOString()});
+ const before=clone(f.input.snapshot);
+ const result=await loadRetainedOrdinaryRecoveryDiagnostics(h);
+ assert.deepEqual(result.record,f.record);
+ assert.equal(result.run.id,Number(f.record.runId));
+ assert.deepEqual(f.input.snapshot,before,'Host evidence preparation does not consume the new approval');
+ assert.equal(f.fresh.consumed_at,null);
+ for(const change of [
+  x=>{x.decision.decision='rejected';},
+  x=>{x.offer.checkpoint.latestFailure.admission.reservationTokens++;},
+  x=>{x.input.task.external.receipt.run_id++;},
+  x=>{x.hostInput.refs[0].checkpointSha='f'.repeat(40);},
+  x=>{x.hostInput.refs.push(clone(x.hostInput.refs[0]));},
+  x=>{x.fresh.consumed_at=new Date().toISOString();},
+  x=>{x.input.missionCalls[0].actual_tokens--;},
+  x=>{x.state.diagnostics.snapshots[0].status=[' M app/approved/page.tsx'];},
+  x=>{x.oldDiagnostics.wipCheckpoint.releaseSha='a'.repeat(40);},
+  x=>{x.oldDiagnostics.wipCheckpoint.sourceTreeSha='a'.repeat(40);}
+ ]){
+  const invalid=await retainedSuccessorFixture();Object.assign(invalid.input.task.external,{developerReleaseSha:invalid.release,developerDispatchSince:new Date().toISOString()});
+  change(invalid);await assert.rejects(loadRetainedOrdinaryRecoveryDiagnostics(invalid.hostInput),/NATIVE_WIP_RECOVERY_DENIED/);
+ }
+});
+test('retained ordinary one-shot dispatcher rejects changed predecessor before the existing atomic dispatch claim',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const src=readFileSync('lib/agents/development.ts','utf8'),fn=src.indexOf('async function dispatchOrdinaryNativeDevelopment');
+ const start=src.indexOf('  const issue=Number(task.external.issueNumber);',fn),end=src.indexOf('\n if(rows.data.length<8)',start);
+ assert.ok(start>0&&end>start);
+ const code=ts.transpileModule('(async()=>{for(const a of [approval]){'+src.slice(start,end)+'return false;})()',
+  {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const f=await retainedSuccessorFixture(),events=[];let claimed=false,uncertain=false;
+ const c=f.input.context,task=f.input.task,release=f.release;
+ const previous={authorityKind:'ordinary-developer',taskId:task.id,projectId:c.projectId,approvalId:f.approval.id,
+  accountId:f.approval.account_id,scopeHash:c.scopeHash,contractHash:c.contractHash,baselineSha:c.baselineSha,releaseSha:f.evidence.latestFailure.releaseSha};
+ const context={task,release,c,key:'test-only',retainedEvidence:f.evidence,authority:{authorityKind:'ordinary-developer'},
+  postpaid:false,finalExecution:false,verifierExecution:false,capacityRenewal:false,replacement:false,body:'new signed body',
+  approval:f.fresh,binding:{owner:'mfackrell',repo:'katie'},marker:()=> 'task-marker',unpackDevelopmentRequest:x=>x,readDeveloperHandoff:()=>previous,
+  readTask:async()=>task,save:async()=>events.push('save'),
+  db:{rpc:async(name,args)=>{assert.equal(name,'developer_claim_dispatch');assert.equal(args.p_approval,f.fresh.id);assert.equal(args.p_release,release);
+   events.push('claim');const accepted=!claimed;claimed=true;return {data:accepted,error:null};}},
+  client:{issues:{get:async()=>({data:{user:{login:'mfackrell'},body:'task-marker\nprior signed request'}}),update:async()=>events.push('issue-update')},
+   actions:{createWorkflowDispatch:async()=>{events.push('dispatch');if(uncertain)throw Error('uncertain GitHub acceptance');}}}};
+ previous.releaseSha='0'.repeat(40);
+ assert.equal(await runInNewContext(code,context),false);assert.deepEqual(events,[],'Changed historical handoff may not claim');
+ previous.releaseSha=f.evidence.latestFailure.releaseSha;uncertain=true;
+ await assert.rejects(runInNewContext(code,context),/uncertain GitHub acceptance/);
+ assert.deepEqual(events,['claim','issue-update','dispatch']);
+ events.length=0;
+ assert.equal(await runInNewContext(code,context),false);assert.deepEqual(events,['claim'],'Uncertain external acceptance does not permit another dispatch');
 });

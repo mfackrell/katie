@@ -304,7 +304,7 @@ export async function prepareRetainedNativeOwnerProposal(ownerId:string,taskId:s
   capacity.usage.smartTokens!==131063||capacity.usage.calls!==8||
   capacity.current.developmentTokens!==145000||capacity.bounds.maxDevelopmentTokens!==455902||
   capacity.bounds.maxPackageTokens!==515902||pos.committedMicrousd!=='223274'||
-  pos.outstandingMicrousd!=='0'||pos.expiresAt!==Date.parse('2026-12-07T16:43:30Z')||
+  pos.outstandingMicrousd!=='0'||pos.expiresAt!==Date.parse('2026-12-07T16:43:30.497Z')||
   checkpoint.latestFailure.admission.reservationTokens!==18885||
   capacity.pricing.rateMicrousdPerToken!==14||capacity.pricing.maxCeilingMicrousd!==9000000||
   capacity.pricing.perCallMicrousd!==1680000)
