@@ -231,6 +231,137 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
   await db.query("update benchmark_lifecycle_proposals set expires_at=now()-interval '1 second' where id=$1",[offered.id]);
   assert.equal((await store()).id,offered.id);
   assert.equal((await one("select count(*)::int n from project_events where event='lifecycle_owner_approval_requested'")).n,1);
+  // Isolated transaction qualification, using the real SQL validation and
+  // exact original attempt identities. The synthetic inspected position is
+  // passed only by the test database owner to the private helper, never by
+  // a service caller. This does not qualify the complete live route.
+  await db.query(`
+   alter table work_projects add column lease uuid,add column lease_until timestamptz,add column impediment text,
+    add column detail text,add column updated_at timestamptz,add column token_allowance bigint default 1894000,
+    add column max_missions int default 64,add column max_cycles int default 8;
+   alter table project_work_packages add column contract jsonb,add column contract_hash text,add column token_limit bigint;
+   alter table project_worker_contracts add column id uuid primary key,add column project_id uuid,add column package_id uuid,
+    add column role text,add column contract jsonb,add column token_limit bigint;
+   alter table mission_assignments add column available_at timestamptz,add column updated_at timestamptz;
+   alter table agent_missions add column updated_at timestamptz;
+   alter table agent_tasks add column updated_at timestamptz;
+   alter table benchmark_native_spending_approvals alter column id set default gen_random_uuid(),
+    add column repository text,add column model text,add column protocol_digest text,add column max_tokens bigint;
+   alter table benchmark_execution_grants add column stopped_at timestamptz;
+   create function developer_validate_limits(p_limits jsonb) returns boolean
+language plpgsql immutable set search_path=public as $
+declare k text;
+begin
+ if jsonb_typeof(p_limits) is distinct from 'object' then return false;end if;
+ foreach k in array array['cumulativeTokens','developmentTokens','developmentCalls','completionTokens','completionCalls','assessmentTokens','assessmentCalls','durationSeconds'] loop
+  if coalesce(p_limits->>k,'') !~ '^[0-9]{1,12} exact read-only source and prior decisions, no lease, no paid inference, unchanged canonical bindings, wrong identities, new calls, decisions, contracts, outstanding reservations and replays denied');
+ }finally{await db?.end().catch(()=>{});if(started)run('pg_ctl',['-D',data,'-m','immediate','-w','stop']);rmSync(root,{recursive:true,force:true});}
+});
+ then return false;end if;
+ end loop;
+ foreach k in array array['perCallMicrousd','ceilingMicrousd'] loop
+  if coalesce(p_limits->>k,'') !~ '^[0-9]{1,12}(\.[0-9]{1,12})? exact read-only source and prior decisions, no lease, no paid inference, unchanged canonical bindings, wrong identities, new calls, decisions, contracts, outstanding reservations and replays denied');
+ }finally{await db?.end().catch(()=>{});if(started)run('pg_ctl',['-D',data,'-m','immediate','-w','stop']);rmSync(root,{recursive:true,force:true});}
+});
+ then return false;end if;
+ end loop;
+ if (select count(*) from jsonb_object_keys(p_limits))<>10 then return false;end if;
+ return (p_limits->>'cumulativeTokens')::bigint between 1 and 10000000
+  and (p_limits->>'developmentTokens')::bigint between 1 and (p_limits->>'cumulativeTokens')::bigint
+  and (p_limits->>'completionTokens')::bigint between 1 and (p_limits->>'developmentTokens')::bigint
+  and (p_limits->>'assessmentTokens')::bigint between 1 and (p_limits->>'cumulativeTokens')::bigint
+  and (p_limits->>'completionTokens')::bigint+(p_limits->>'assessmentTokens')::bigint<=(p_limits->>'cumulativeTokens')::bigint
+  and (p_limits->>'developmentCalls')::bigint between 1 and 10000
+  and (p_limits->>'completionCalls')::bigint between 1 and (p_limits->>'developmentCalls')::bigint
+  and (p_limits->>'assessmentCalls')::bigint between 1 and 10000
+  and (p_limits->>'perCallMicrousd')::numeric>0
+  and (p_limits->>'ceilingMicrousd')::numeric>=(p_limits->>'perCallMicrousd')::numeric
+  and (p_limits->>'durationSeconds')::bigint between 60 and 31536000;
+end $;
+  `);
+  const priorContract={tokens:145000,instruction:'Preserved original worker instruction'};
+  const priorPackage={tokens:205000,instruction:'Preserved original package instruction'};
+  const hash=async v=>(await one("select encode(sha256(convert_to(project_canonical($1::jsonb),'UTF8')),'hex') h",[v])).h;
+  const realContractHash=await hash(priorContract),realPackageHash=await hash(priorPackage);
+  const contractId=randomUUID(),priorManagerDecision=randomUUID();
+  await db.query("insert into project_worker_contracts values($1,$2,$3,$4,'development',$5,145000)",
+   [priorManagerDecision,contractId,id.project,id.package,priorContract]);
+  await db.query("update project_work_packages set contract=$2,contract_hash=$3,token_limit=205000 where id=$1",
+   [id.package,priorPackage,realPackageHash]);
+  const oldLimits={cumulativeTokens:265000,developmentTokens:205000,developmentCalls:16,completionTokens:60000,completionCalls:4,
+   assessmentTokens:60000,assessmentCalls:4,perCallMicrousd:1680000,ceilingMicrousd:3710000,durationSeconds:86400};
+  await db.query("update benchmark_native_spending_approvals set developer_authority=$2,repository='mfackrell/katie',model='gpt-5.3-codex',protocol_digest=$3,max_tokens=265000 where id=$1",
+   [id.approval,{...authority,checkpoint:retained,limits:oldLimits},'a'.repeat(64)]);
+  await db.query("update benchmark_lifecycle_proposals set checkpoint=$1 where id='offer'",[retained]);
+  const decisionState=structuredClone(state),decisionProposal=structuredClone(proposal);
+  decisionState.capacity.developmentContractHash=realContractHash;decisionState.capacity.packageContractHash=realPackageHash;
+  decisionProposal.evidence[0].resources.previousContractHash=realContractHash;
+  decisionProposal.evidence[0].resources.previousPackageHash=realPackageHash;
+  const decisionOffer=(await one('select project_retained_wip_store_offer($1,$2,$3) r',[decisionState,decisionProposal,dual])).r;
+  await db.query(readFileSync('supabase/migrations/20261207070000_retained_wip_owner_decision.sql','utf8'));
+  const decide=async({owner=id.owner,task=id.task,choice='approved',qualified=release,evidence=dual,current=decisionState}={})=>
+   (await one('select project_retained_wip_commit_decision($1,o,$2,$3,$4,$5,$6) r from benchmark_lifecycle_proposals o where o.id=$7',
+     [current,owner,task,choice,qualified,evidence,decisionOffer.id])).r;
+  const beforeDecision=await snapshot();
+  for(const args of [{owner:randomUUID()},{task:randomUUID()},{choice:'invented'},{qualified:null},
+   {evidence:{...dual,retainedDiagnosticsDigest:'0'.repeat(64)}},
+   {current:{...decisionState,capacity:{...decisionState.capacity,bounds:{maxDevelopmentTokens:449999,maxPackageTokens:515902}}}}]){
+   await assert.rejects(()=>decide(args),/Exact undecided|Fresh authenticated|Retained proposal/);
+   assert.deepEqual(await snapshot(),beforeDecision);
+  }
+  for(const role of ['anon','authenticated','service_role']){
+   await db.query('set role '+role);
+   await assert.rejects(()=>decide(),{code:'42501'});
+   if(role!=='service_role')await assert.rejects(()=>db.query('select project_retained_wip_decide($1,$2,$3,$4,$5,$6,$7,$8)',
+    [id.owner,id.task,id.managerJob,id.package,decisionOffer.id,'approved',release,dual]),{code:'42501'});
+   await db.query('reset role');
+  }
+  // Rejection is a decision only; verify that it cannot restore the pointer
+  // or increase limits, then roll back the synthetic rejection.
+  await db.query('begin');
+  try{
+   assert.equal((await decide({choice:'rejected'})).state,'rejected');
+   const rejected=await snapshot();
+   for(const name of tables.filter(n=>n!=='benchmark_lifecycle_decisions'))assert.deepEqual(rejected[name],beforeDecision[name],name);
+  }finally{await db.query('rollback');}
+  assert.deepEqual(await snapshot(),beforeDecision);
+  const committed=await decide();
+  assert.equal(committed.state,'approved');assert.notEqual(committed.approvalId,id.approval);
+  const afterDecision=await snapshot();
+  const row=(snap,name,uuid)=>snap[name].find(x=>x.v.id===uuid).v;
+  const originalProject=row(beforeDecision,'work_projects',id.project),restoredProject=row(afterDecision,'work_projects',id.project);
+  assert.equal(restoredProject.active_mission_id,id.mission);assert.equal(restoredProject.status,'running');
+  for(const k of ['token_allowance','deadline','max_missions','max_cycles','approved_hash','approval_hash','objective','actor_id','chat_id'])
+   assert.deepEqual(restoredProject[k],originalProject[k],k);
+  assert.deepEqual(row(afterDecision,'agent_missions',id.manager),row(beforeDecision,'agent_missions',id.manager));
+  assert.deepEqual(row(afterDecision,'mission_assignments',id.managerJob),row(beforeDecision,'mission_assignments',id.managerJob));
+  assert.deepEqual(row(afterDecision,'benchmark_native_spending_approvals',id.approval),row(beforeDecision,'benchmark_native_spending_approvals',id.approval));
+  const successor=row(afterDecision,'benchmark_native_spending_approvals',committed.approvalId);
+  assert.equal(successor.previous_developer_approval_id,id.approval);assert.equal(successor.account_id,id.account);
+  assert.equal(successor.task_id,id.task);assert.equal(successor.deadline,row(beforeDecision,'benchmark_native_spending_approvals',id.approval).deadline);
+  assert.equal(successor.consumed_at,null);assert.deepEqual(successor.developer_authority.checkpoint,retained);
+  assert.deepEqual(successor.developer_authority.retainedCapacityEvidence,dual);
+  assert.equal(successor.developer_authority.limits.developmentTokens,510000);
+  assert.equal(successor.developer_authority.limits.perCallMicrousd,1680000);
+  assert.equal(successor.developer_authority.limits.durationSeconds,86400);
+  assert.equal(row(afterDecision,'project_worker_contracts',contractId).token_limit,450000);
+  assert.equal(row(afterDecision,'project_worker_contracts',contractId).decision_assignment,priorManagerDecision);
+  assert.equal(row(afterDecision,'project_work_packages',id.package).token_limit,510000);
+  assert.equal(row(afterDecision,'agent_tasks',id.task).status,'dispatching');
+  assert.deepEqual(row(afterDecision,'agent_tasks',id.task).external.receipt,receipt);
+  for(const name of ['project_work_package_attempts','project_organization_decisions','mission_calls','benchmark_budget_calls','benchmark_budget_accounts','project_organization_authority','project_organization_nodes'])
+   assert.deepEqual(afterDecision[name],beforeDecision[name],name);
+  assert.equal(afterDecision.benchmark_execution_grants.length,beforeDecision.benchmark_execution_grants.length);
+  assert.equal(afterDecision.benchmark_native_spending_approvals.length,beforeDecision.benchmark_native_spending_approvals.length+1);
+  await db.query('set role service_role');
+  try{
+   const replay=(await one('select project_retained_wip_decide($1,$2,$3,$4,$5,$6,$7,$8) r',
+    [id.owner,id.task,id.managerJob,id.package,decisionOffer.id,'approved',release,dual])).r;
+   assert.equal(replay.approvalId,committed.approvalId);
+   await assert.rejects(()=>db.query('select project_retained_wip_decide($1,$2,$3,$4,$5,$6,$7,$8)',
+    [id.owner,id.task,id.managerJob,id.package,decisionOffer.id,'rejected',null,null]),/already committed/);
+  }finally{await db.query('reset role');}
+  assert.deepEqual(await snapshot(),afterDecision);
   console.log('RETAINED_WIP_INSPECTION_PASS: exact read-only source and prior decisions, no lease, no paid inference, unchanged canonical bindings, wrong identities, new calls, decisions, contracts, outstanding reservations and replays denied');
  }finally{await db?.end().catch(()=>{});if(started)run('pg_ctl',['-D',data,'-m','immediate','-w','stop']);rmSync(root,{recursive:true,force:true});}
 });
