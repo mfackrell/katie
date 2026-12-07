@@ -116,7 +116,7 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
   await assert.rejects(()=>db.query('select developer_task_binding($1,$2)',[id.owner,id.task]),/Ordinary binding denied/);
   assert.equal((await one('select project_org_package_native_capacity($1,null,$2) r',[id.managerJob,id.package])).r,null);
   for(let i=0;i<4;i++){const args=[id.owner,id.task,id.managerJob,id.package];args[i]=randomUUID();await assert.rejects(()=>inspect(args),/binding denied/);}
-  const negative=async(sql,args)=>{await db.query('begin');try{await db.query(sql,args);await assert.rejects(()=>inspect(),/binding denied/);}finally{await db.query('rollback');}assert.deepEqual(await snapshot(),before);};
+  const negative=async(sql,args)=>{await db.query('begin');try{await db.query(sql,args);await db.query('set local role service_role');await assert.rejects(()=>db.query('select project_retained_wip_capacity_inspect($1,$2,$3,$4)',[id.owner,id.task,id.managerJob,id.package]),/binding denied/);}finally{await db.query('rollback');}assert.deepEqual(await snapshot(),before);};
   await negative('insert into mission_calls values($1)',[id.managerJob]);
   await negative('insert into project_organization_decisions values($1)',[id.managerJob]);
   await negative('insert into project_worker_contracts values($1)',[id.managerJob]);
