@@ -9,7 +9,7 @@ DECLARE s jsonb:=p_state->'lifecycle'; source jsonb:=p_state->'source';
  owner_id_value uuid; task_id_value uuid; project_id_value uuid;
 BEGIN
  PERFORM project_retained_wip_validate_proposal(p_state,p_proposal,p_checkpoint);
- IF p_proposal ? 'renewal' OR p_proposal->'proposed'-'cumulativeTokens'-'developmentTokens'-'developmentCalls'
+ IF p_proposal ? 'renewal' OR (p_proposal->'proposed')-'cumulativeTokens'-'developmentTokens'-'developmentCalls'
    -'completionTokens'-'completionCalls'-'assessmentTokens'-'assessmentCalls'-'ceilingMicrousd'
    -'expiresAt'-'durationSeconds'-'windowStartsAt'<>'{}'::jsonb
  THEN RAISE EXCEPTION 'Retained proposal must not add renewal or parent authority terms';END IF;
