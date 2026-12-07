@@ -4,7 +4,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,symlinkSync,rmSync} fro
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {assertTrustedBoundary,protectedNativeMounts,protectedGitConfig} from '../scripts/benchmark/native-trust-boundary.mjs';
+import {assertTrustedBoundary,protectedNativeMounts,protectedDelegatedSourceMounts,protectedGitConfig} from '../scripts/benchmark/native-trust-boundary.mjs';
 const withRepo=fn=>{
  const root=mkdtempSync(join(tmpdir(),'katie-trust-test-'));
  try{
@@ -86,4 +86,28 @@ test('checkpoint, recovery and publication use the same protected Git boundary',
  assert.match(publish,/git push origin/);
  assert.match(publish,/git commit -m/);
  assert.match(workflow,/native-trust-boundary,shared-native-phase,shared-native-policy,shared-native-container\}\.mjs/);
+});
+
+test('file-scoped worker protects tracked legacy siblings while creating approved new source',t=>{
+ withRepo(root=>{
+  mkdirSync(join(root,'app','example'),{recursive:true});
+  for(const [path,content] of [['page.tsx','PAGE'],['legacy.ts','LEGACY'],['legacy.spec.ts','OLD TEST']])writeFileSync(join(root,'app/example',path),content);
+  execFileSync('git',['-C',root,'add','app']);
+  execFileSync('git',['-C',root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','legacy baseline']);
+  const boundary=assertTrustedBoundary(root);
+  const context={allowedPaths:['app/example/page.tsx','app/example/engine.ts','app/example/new.spec.ts'],cumulativePaths:['app/example/']};
+  const mounts=protectedDelegatedSourceMounts(boundary,context);
+  assert.deepEqual(mounts.filter((_,i)=>i%3===2).sort(),['/work/app/example/legacy.spec.ts','/work/app/example/legacy.ts']);
+  if(spawnSync('bwrap',['--unshare-user','--ro-bind','/','/','--','/bin/true']).status!==0){
+   if(process.env.KATIE_REQUIRE_NATIVE_BWRAP==='1')throw Error('Required native sandbox unavailable');
+   return t.skip('bubblewrap user namespaces unavailable');
+  }
+  const cmd='if printf BAD > app/example/legacy.ts; then exit 1; fi; if printf BAD > app/example/legacy.spec.ts; then exit 1; fi; printf UPDATED > app/example/page.tsx && printf ENGINE > app/example/engine.ts && printf TEST > app/example/new.spec.ts';
+  const result=spawnSync('bwrap',['--die-with-parent','--unshare-all','--ro-bind','/usr','/usr','--ro-bind','/bin','/bin','--ro-bind','/lib','/lib','--ro-bind','/lib64','/lib64','--bind',root,'/work',...protectedNativeMounts(boundary),...mounts,'--proc','/proc','--dev','/dev','--chdir','/work','/bin/sh','-c',cmd],{encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(readFileSync(join(root,'app/example/legacy.ts'),'utf8'),'LEGACY');
+  assert.equal(readFileSync(join(root,'app/example/legacy.spec.ts'),'utf8'),'OLD TEST');
+  assert.equal(readFileSync(join(root,'app/example/page.tsx'),'utf8'),'UPDATED');
+  assert.equal(readFileSync(join(root,'app/example/engine.ts'),'utf8'),'ENGINE');
+ });
 });

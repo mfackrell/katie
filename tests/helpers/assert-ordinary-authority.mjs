@@ -46,7 +46,7 @@ export async function assertOrdinaryAuthority(db,rival,options={}){
  const nativeSource=process.env.KATIE_TEST_ORDINARY_HOST==='1'||options.nativeSource===true;
  const declaredBaseline=nativeSource||options.initialLifecycle?'0015bcdb8ac9ad94b7c74d1a4cd76737903b1319':'b'.repeat(40);
  const contract={path:'/pilot',scenarios:[{name:'Recovered',steps:[{action:'expectText',selector:'#state',value:'Recovered'}]}]},scope='a'.repeat(64),baseline=nativeSource?accessibleNativeFixtureBaseline(declaredBaseline):declaredBaseline,contractHash='c'.repeat(64);
- const spec={name:'Synthetic display',summary:'Repair displayed state',requirements:['Display Recovered'],allowedPaths:['app/pilot/'],milestones:[{title:'Display',instruction:'Implement approved display',contract}],finalContract:contract};
+ const spec={name:'Synthetic display',summary:'Repair displayed state',requirements:['Display Recovered'],allowedPaths:process.env.KATIE_TEST_TASK2C==='1'?['app/pilot/page.tsx','app/pilot/engine.ts']:['app/pilot/'],milestones:[{title:'Display',instruction:'Implement approved display',contract}],finalContract:contract};
  // Declare a frozen fixture before approval; the actual scope approval RPC owns
  // the transition. No production scope or records are imported or changed.
  await db.query("update work_projects set status='awaiting_approval',phase='approval',spec=$2,baseline_sha=$3,approval_hash=$4,repository_full_name='mfackrell/katie' where id=$1",[project,spec,baseline,scope]);
