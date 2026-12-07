@@ -193,6 +193,44 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
   for(const role of ['anon','authenticated','service_role']){await db.query('set role '+role);
    await assert.rejects(()=>validate(),{code:'42501'});await db.query('reset role');}
   assert.deepEqual(await snapshot(),before);
+  // Exercise persistence separately from authority. The exact synthetic
+  // snapshot above is passed only to the private helper by the test database
+  // owner; production callers must pass the independently inspected state.
+  await db.query(`
+   alter table benchmark_lifecycle_proposals add column snapshot_hash text,add column fingerprint text,
+    add column expires_at timestamptz,add column created_at timestamptz default now();
+   create table project_events(project_id uuid,event text,data jsonb);
+  `);
+  await db.query(readFileSync('supabase/migrations/20261207051500_retained_wip_offer.sql','utf8'));
+  const store=async(p=proposal,c=dual)=>(await one('select project_retained_wip_store_offer($1,$2,$3) r',[state,p,c])).r;
+  const beforeOffer=await snapshot();
+  const offered=await store();
+  assert.equal(offered.owner_id,id.owner);assert.equal(offered.task_id,id.task);
+  assert.equal(offered.project_id,id.project);assert.equal(offered.snapshot_hash,lifecycle.snapshotHash);
+  assert.equal(offered.checkpoint.retainedWip.checkpointSha,retained.checkpointSha);
+  assert.equal(offered.proposal.conservativeIncrementalMicrousd,'7756726');
+  assert.match(offered.id,/^[a-f0-9]{64}$/);
+  const afterOffer=await snapshot();
+  for(const name of tables.filter(n=>n!=='benchmark_lifecycle_proposals'))assert.deepEqual(afterOffer[name],beforeOffer[name],name);
+  assert.equal(afterOffer.benchmark_lifecycle_proposals.length,beforeOffer.benchmark_lifecycle_proposals.length+1);
+  assert.equal((await one("select count(*)::int n from project_events where event='lifecycle_owner_approval_requested'")).n,1);
+  assert.deepEqual(await store(),offered);
+  assert.deepEqual(await store({...proposal,expiresAt:proposal.expiresAt-1000}),offered);
+  const alternate=structuredClone(proposal);alternate.evidence[0].resources.reason='Another valid allocation rationale';
+  await assert.rejects(()=>store(alternate),/existing undecided owner proposal/);
+  await assert.rejects(()=>store({...proposal,id:'0'.repeat(64)}),/digest differs/);
+  await assert.rejects(()=>store({...proposal,renewal:{}}),/must not add renewal/);
+  for(const role of ['anon','authenticated','service_role']){
+   await db.query('set role '+role);
+   await assert.rejects(()=>store(),{code:'42501'});
+   if(role!=='service_role')await assert.rejects(()=>db.query('select project_retained_wip_offer($1,$2,$3,$4,$5,$6)',[id.owner,id.task,id.managerJob,id.package,proposal,dual]),{code:'42501'});
+   await db.query('reset role');
+  }
+  // An expired, previously rejected exact offer is not recreated.
+  await db.query("insert into benchmark_lifecycle_decisions values($1,null,$2,'rejected')",[offered.id,id.owner]);
+  await db.query("update benchmark_lifecycle_proposals set expires_at=now()-interval '1 second' where id=$1",[offered.id]);
+  assert.equal((await store()).id,offered.id);
+  assert.equal((await one("select count(*)::int n from project_events where event='lifecycle_owner_approval_requested'")).n,1);
   console.log('RETAINED_WIP_INSPECTION_PASS: exact read-only source and prior decisions, no lease, no paid inference, unchanged canonical bindings, wrong identities, new calls, decisions, contracts, outstanding reservations and replays denied');
  }finally{await db?.end().catch(()=>{});if(started)run('pg_ctl',['-D',data,'-m','immediate','-w','stop']);rmSync(root,{recursive:true,force:true});}
 });
