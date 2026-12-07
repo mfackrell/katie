@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity} from '../scripts/benchmark/ordinary-native-authority.mjs';
+import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity,boundedRetainedNativePlan} from '../scripts/benchmark/ordinary-native-authority.mjs';
 function fixture(){
  const binding={taskId:'task',projectId:'project',scopeHash:'a'.repeat(64),contractHash:'b'.repeat(64),baselineSha:'c'.repeat(40)};
  const proof={...binding,authorityKind:'ordinary-developer',accountId:'account',approvalId:'approval',releaseSha:'d'.repeat(40)};
@@ -93,4 +93,43 @@ test('ordinary forecast uses only reconciled measured multi-call phase observati
  assert.equal(result.stages.find(s=>s.stage==='repair').metrics.calls.projected,3);
  f.observations[0].inputTokens=999;
  const invalid=await readOrdinaryLifecycleCapacity(f);assert.equal(invalid.stages.find(s=>s.stage==='repair').metrics.calls.projected,null);
+});
+
+function retainedPlanFixture(){
+ const now=Date.now();
+ return {now,pricing:{status:'verified',serviceTier:'default',verifiedAt:now,inputUsdPerMillion:'1.75',outputUsdPerMillion:'14'},
+  position:{cumulativeTokens:570000,accountEncumberedTokens:94788,developmentTokens:510000,developmentEncumberedTokens:94788,completionTokens:60000,assessmentTokens:60000,developmentCalls:28,developmentConsumedCalls:8,completionCalls:4,ceilingMicrousd:'7980000',committedMicrousd:'223274',outstandingMicrousd:'0'},
+  delegated:{version:'ordinary-delegated-forecast-v1',nativeRemaining:318937,packageMoneyRemainingMicrousd:'8776726'},
+  stages:['implementation','initial_review','repair','final_review'].map(stage=>({stage,remainingUnits:1,minimumCalls:2,metrics:{calls:{projected:null}}})),
+  calls:[18885,21198,18400,16000,18000,13000,12000,13580].map(reserved_tokens=>({state:'settled',reserved_tokens}))};
+}
+test('paid retained work fits the bounded whole-stage plan only within conservative delegated capacity',()=>{
+ const f=retainedPlanFixture(),r=boundedRetainedNativePlan(f);
+ assert.equal(r.status,'bounded_plan_fits');assert.equal(r.requiredCalls,13);
+ assert.equal(r.requiredTokens,275574);assert.equal(r.remainingTokens,318937);
+ assert.equal(r.contingencyTokens,43363);assert.equal(r.flexibleCalls,3);assert.equal(r.guaranteed,false);
+ f.delegated.nativeRemaining=13937;
+ const blocked=boundedRetainedNativePlan(f);
+ assert.equal(blocked.status,'blocked');assert.ok(blocked.shortages.includes('nativeTokens'));
+});
+test('retained work reserves independent review and repair slots, rejects missing receipts or stale pricing',()=>{
+ const f=retainedPlanFixture();
+ f.position.developmentCalls=16;
+ assert.ok(boundedRetainedNativePlan(f).shortages.includes('nativeCalls'));
+ f.calls[0].state='unresolved';assert.equal(boundedRetainedNativePlan(f).status,'unavailable');
+ f.calls[0].state='settled';f.pricing.verifiedAt-=86400001;assert.equal(boundedRetainedNativePlan(f).status,'unavailable');
+});
+test('paid SMART forecast uses locked delegated evidence and retains empirical uncertainty',async()=>{
+ const f=fixture(),p=retainedPlanFixture();
+ f.project.organization_version=1;f.approval.previous_developer_approval_id='prior';
+ f.phase='implementation';Object.assign(f.snapshot.position,p.position);
+ f.snapshot.snapshot.calls=p.calls;f.snapshot.pricing=p.pricing;
+ f.snapshot.delegatedForecast={...p.delegated,nativeRemaining:13937};
+ f.db.rpc=async(name,args)=>{assert.equal(name,'developer_package_forecast_snapshot');assert.deepEqual(args,{p_task:f.task.id});return {data:f.snapshot,error:null};};
+ const result=await readOrdinaryLifecycleCapacity(f);
+ assert.equal(result.nativePreflight.status,'blocked');
+ assert.ok(result.nativePreflight.shortages.includes('nativeTokens'));
+ assert.notEqual(result.status,'sufficient');
+ f.db.rpc=async()=>({data:null,error:'unavailable'});
+ assert.equal((await readOrdinaryLifecycleCapacity(f)).nativePreflight.status,'unavailable');
 });

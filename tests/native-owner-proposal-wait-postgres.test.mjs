@@ -89,6 +89,30 @@ test('current ordinary WIP owner proposal waits without purchasing management or
   await negative('changed current expiry',()=>db.query("update benchmark_execution_grants set deadline=deadline-interval '1 second' where id=$1",[ids.grant]));
   await negative('older undecided offer cannot override newer rejected offer',async()=>{const id='d'.repeat(64);await db.query("insert into benchmark_lifecycle_proposals select $2,project_id,task_id,owner_id,now(),expires_at,proposal,checkpoint from benchmark_lifecycle_proposals where id=$1",[offerId,id]);await db.query("insert into benchmark_lifecycle_decisions values($1,'rejected')",[id]);});
   assert.deepEqual(await snapshot(),before);assert.equal((await one('select count(*)::int n from fixture_schedule_calls')).n,0);
+  // A renewed, consumed WIP approval can fail before any new proposal exists.
+  // It must not enter management merely because the earlier offer is decided.
+  await db.query('alter table benchmark_native_spending_approvals add column developer_proposal_id text;alter table benchmark_lifecycle_decisions add column developer_approval_id uuid,add column owner_id uuid');
+  await db.query(readFileSync('supabase/migrations/20261206182000_retained_native_build_wait.sql','utf8'));
+  const renewed=randomUUID(),renewedGrant=randomUUID();
+  await db.query(`insert into benchmark_native_spending_approvals(id,task_id,project_id,account_id,owner_id,actor_id,chat_id,mission_assignment_id,trial_id,revoked_at,consumed_at,deadline,developer_authority,previous_developer_approval_id,developer_proposal_id)
+   select $2,task_id,project_id,account_id,owner_id,actor_id,chat_id,mission_assignment_id,trial_id,revoked_at,now(),deadline,
+   developer_authority||jsonb_build_object('checkpoint',$3::jsonb),id,$4 from benchmark_native_spending_approvals where id=$1`,[ids.approval,renewed,checkpoint,offerId]);
+  await db.query('insert into benchmark_lifecycle_decisions(proposal_id,decision,developer_approval_id,owner_id) values($1,\'approved\',$2,$3)',[offerId,renewed,ids.owner]);
+  await db.query('insert into benchmark_execution_grants values($1,$2,$3,$4,null)',[renewedGrant,renewed,ids.account,deadline]);
+  await db.query('update agent_tasks set external=$2 where id=$1',[ids.task,{developerApprovalId:renewed,receipt:{outcome:'BLOCKED',run_id:47674797391,checks:{build:'failure'},tested_head_sha:null,reviewed_head_sha:null}}]);
+  const retainedBefore=await snapshot();
+  const retainedExpected={waiting:true,detail:'Retained native build failed; authenticated recovery evidence is required before management scheduling.'};
+  for(let i=0;i<3;i++)assert.deepEqual(await schedule(),retainedExpected);
+  assert.deepEqual(await snapshot(),retainedBefore);
+  assert.equal((await one('select count(*)::int n from fixture_schedule_calls')).n,0);
+  await assert.rejects(()=>schedule(randomUUID()),/Project lease required/);
+  const retainedNegative=async(label,change)=>{await db.query('begin');try{await change();assert.deepEqual(await schedule(),{existingScheduler:true},label);}finally{await db.query('rollback');}assert.deepEqual(await snapshot(),retainedBefore);};
+  await retainedNegative('not an authenticated decision',()=>db.query("update benchmark_lifecycle_decisions set decision='rejected' where proposal_id=$1",[offerId]));
+  await retainedNegative('not a later failed run',()=>db.query("update agent_tasks set external=jsonb_set(external,'{receipt,run_id}','47247852476') where id=$1",[ids.task]));
+  await retainedNegative('not a build failure',()=>db.query("update agent_tasks set external=jsonb_set(external,'{receipt,checks,build}','\"success\"') where id=$1",[ids.task]));
+  await retainedNegative('checkpoint changed',()=>db.query("update benchmark_native_spending_approvals set developer_authority=developer_authority-'checkpoint' where id=$1",[renewed]));
+  await retainedNegative('successor already exists',()=>db.query('insert into benchmark_native_spending_approvals(id,previous_developer_approval_id) values($1,$2)',[randomUUID(),renewed]));
+  for(const role of ['anon','authenticated','service_role']){await db.query('set role '+role);await assert.rejects(()=>db.query('select project_org_retained_native_build_wait($1)',[ids.project]),{code:'42501'});await db.query('reset role');}
   console.log('NATIVE_OWNER_PROPOSAL_WAIT_PASS: exact pending WIP offer stops management without changing authority, active mission, charges or clocks; stale, decided, successor, expired and changed limits fall through; no owner approval executed');
  }finally{
   await db?.end().catch(()=>{});if(started)run('pg_ctl',['-D',data,'-m','immediate','-w','stop']);rmSync(root,{recursive:true,force:true});

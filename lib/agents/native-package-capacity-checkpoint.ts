@@ -60,7 +60,7 @@ export function parseNativeCapacityDenial(logs:string,settledCalls:Row[],inspect
 
 /** Read-only evidence for the existing ordinary dispatcher. This is not a WIP
  * commit, resource amendment, execution grant, retry, or acceptance receipt. */
-export async function authenticateNativePackageCleanBaseline(input:NativePackageCleanBaselineInput,inspectEligibility=false){
+async function authenticateCapacityFailure(input:NativePackageCleanBaselineInput,inspectEligibility=false,retainedRefs?:Row[]){
  if(input.intent!=='ordinary-package-capacity-correction')deny('explicit ordinary package correction required');
  const task=structuredClone(input.task),context=structuredClone(input.context),snapshot=structuredClone(input.snapshot);
  const saved=row(snapshot.snapshot),project=row(saved.project),assignment=row(saved.assignment),mission=row(saved.mission);
@@ -99,7 +99,8 @@ export async function authenticateNativePackageCleanBaseline(input:NativePackage
   deny('historical grant binding differs');
  const inventory=await input.listWipRefs();
  const refs:unknown[]=Array.isArray(inventory)&&inventory.length<1000?inventory:deny('bounded WIP inventory required');
- if(refs.length&&!inspectEligibility)deny('existing WIP requires ordinary checkpoint recovery');
+ if(refs.length&&!inspectEligibility&&!retainedRefs)deny('existing WIP requires ordinary checkpoint recovery');
+ if(retainedRefs)same(refs,retainedRefs,'retained WIP inventory changed');
  if(refs.some(value=>{const ref=row(value);return typeof ref.ref!=='string'||!ref.ref.startsWith('refs/tags/katie-wip/'+taskId+'/')||!/^[a-f0-9]{40}$/.test(String(row(ref.object).sha??''));}))deny('WIP inventory identity differs');
  let run:Row|undefined,artifactSha256='';
  const runId=String(row(external.receipt).run_id),runPath=`/repos/${repository}/actions/runs/${runId}`;
@@ -119,7 +120,7 @@ export async function authenticateNativePackageCleanBaseline(input:NativePackage
    deny('authenticated WIP diagnostic identity differs');
   return null;
  }
- if(refs.length)deny('WIP inventory contradicts clean baseline diagnostics');
+ if(refs.length&&!retainedRefs)deny('WIP inventory contradicts clean baseline diagnostics');
  if(inspectEligibility&&context.baseSha!==baselineSha)return null;
  if(loaded.record!==null||!run||!artifactSha256)deny('clean original baseline was not authenticated');
  const failedRun:Row=run??deny('failed run unavailable'),started=stamp(failedRun.created_at),finished=stamp(failedRun.updated_at),releaseSha=text(failedRun.head_sha);
@@ -180,7 +181,8 @@ export async function authenticateNativePackageCleanBaseline(input:NativePackage
  const admission={...parsedAdmission,runId,jobId};
  const commit=row(await input.readCommit(baselineSha)),sourceTreeSha=text(row(commit.tree).sha);
  if(commit.sha!==baselineSha||!/^[a-f0-9]{40}$/.test(sourceTreeSha))deny('original baseline object differs');
- const finalRefs=await input.listWipRefs();if(!Array.isArray(finalRefs)||finalRefs.length)deny('WIP appeared during proof preparation');
+ const finalRefs=await input.listWipRefs();if(!Array.isArray(finalRefs)||!retainedRefs&&finalRefs.length)deny('WIP appeared during proof preparation');
+ if(retainedRefs)same(finalRefs,retainedRefs,'retained WIP inventory changed during proof preparation');
  const immutableGrant=Object.fromEntries(Object.entries(grant).filter(([key])=>!['stopped_at','revoked_at','token_digest'].includes(key)));
  const checkpoint:NativePackageCleanBaselineProof={kind:'authenticated-clean-baseline',version:1,taskId,projectId,accountId,approvalId,grantId,executionEpoch,
   runId,runAttempt,releaseSha,baselineSha,sourceTreeSha,scopeHash,contractHash,
@@ -195,4 +197,153 @@ export async function authenticateNativePackageCleanBaseline(input:NativePackage
   same(source,checkpoint,'successor source proof differs');
  }
  return {kind:'authenticated-clean-baseline' as const,record:null,checkpoint,diagnostics:loaded.diagnostics,snapshot};
+}
+
+
+// Keep the existing clean-baseline path strict. The distinct retained proof
+// is evidence only; callers must never substitute its latest failure for WIP.
+export async function authenticateNativePackageCleanBaseline(input:NativePackageCleanBaselineInput,inspectEligibility=false){
+ return authenticateCapacityFailure(input,inspectEligibility);
+}
+
+export type RetainedNativeCapacityInput=Omit<NativePackageCleanBaselineInput,'intent'|'priorApproval'>&{
+ intent:'ordinary-retained-wip-capacity-correction';
+ historicalApprovals:Row[];
+ executionWindow?:Row;
+};
+
+/** A later unchanged-source failure does not erase an earlier authorized WIP.
+ * Authenticate both sources independently. No authority or dispatch mutation.
+ * Only server-sourced, complete approval history is admissible. */
+export async function authenticateRetainedNativeCapacity(input:RetainedNativeCapacityInput){
+ if(input.intent!=='ordinary-retained-wip-capacity-correction')deny('explicit retained capacity correction required');
+ const saved=row(input.snapshot.snapshot),current=row(saved.approval),authority=row(current.developer_authority);
+ const record=row(authority.checkpoint),binding=row(saved.binding),task=input.task,external=row(task.external);
+ const account=row(saved.account),project=row(saved.project),grants=rows(saved.grants);
+ const history=rows(input.historicalApprovals),byId=new Map(history.map(a=>[a.id,a]));
+ if(byId.size!==history.length||history.length<2||history.length>100)deny('complete unique approval history required');
+ const wipApproval=row(byId.get(record.approvalId)),prior=row(byId.get(current.previous_developer_approval_id));
+ const runId=text(record.runId),latestRunId=String(row(external.receipt).run_id);
+ if(record.version!==2||record.kind!=='native-unverified-wip'||record.verification!=='unverified'||record.phase!=='implementation'||
+  record.authorityKind!=='ordinary-developer'||record.trialId!==null||record.taskId!==task.id||record.projectId!==project.id||
+  record.baseSha!==binding.baseSha||record.originalBaselineSha!==binding.baselineSha||record.completedCheckpointSha!==binding.baseSha||
+  record.approvedScopeHash!==binding.scopeHash||record.scopeHash!==binding.scopeHash||
+  !/^[1-9][0-9]*$/.test(runId)||runId===latestRunId||
+  !['checkpointSha','sourceTreeSha','releaseSha'].every(k=>typeof record[k]==='string'&&/^[a-f0-9]{40}$/.test(String(record[k])))||
+  record.checkpointSha===record.completedCheckpointSha||!/^refs\/tags\/katie-wip\//.test(text(record.ref)))deny('retained immutable checkpoint identity differs');
+ same(record.approvedScope,{hash:binding.scopeHash,allowedPaths:binding.allowedPaths,contractHash:binding.contractHash},'retained approved scope differs');
+ same(row(record.lastCompleted).checkpointSha,record.completedCheckpointSha,'retained completed checkpoint differs');
+ same(row(prior.developer_authority).checkpoint,record,'renewal changed the retained checkpoint');
+ if(prior.consumed_at||prior.previous_developer_approval_id!==wipApproval.id||!wipApproval.consumed_at||
+  !current.consumed_at||current.revoked_at||wipApproval.id===current.id)deny('retained renewal history differs');
+ for(const approval of [current,prior,wipApproval]){
+  if(approval.task_id!==task.id||approval.project_id!==project.id||approval.account_id!==account.id||
+   approval.owner_id!==current.owner_id||approval.actor_id!==current.actor_id||approval.chat_id!==current.chat_id||
+   approval.repository!==current.repository||approval.model!==current.model||approval.protocol_digest!==current.protocol_digest||
+   approval.trial_id!==null||row(approval.developer_authority).version!=='ordinary-developer-v1')deny('retained approval binding differs');
+  same(row(approval.developer_authority).binding,binding,'retained approval scope differs');
+ }
+ const oldGrants=grants.filter(g=>g.developer_approval_id===wipApproval.id);
+ if(oldGrants.length!==1)deny('unique retained historical grant required');
+ const oldGrant=oldGrants[0];
+ if(oldGrant.id!==record.grantId||oldGrant.account_id!==account.id||oldGrant.project_id!==project.id||
+  oldGrant.mission_assignment_id!==task.id||oldGrant.owner_actor_id!==current.actor_id||oldGrant.repository!==current.repository||
+  oldGrant.model!==current.model||oldGrant.protocol_digest!==current.protocol_digest||
+  oldGrant.trial_id!==null||oldGrant.execution_epoch!==record.executionEpoch)deny('retained historical grant differs');
+ const refs=rows(await input.listWipRefs());
+ if(refs.length!==1||refs[0].ref!==record.ref||!String(record.ref).startsWith('refs/tags/katie-wip/'+task.id+'/'+runId+'-'+record.runAttempt+'/')||
+  row(refs[0].object).sha!==record.checkpointSha)deny('exact retained WIP ref required');
+ const commit=row(await input.readCommit(text(record.checkpointSha)));
+ if(commit.sha!==record.checkpointSha||row(commit.tree).sha!==record.sourceTreeSha)deny('retained WIP tree differs');
+ const historicalTask={...task,external:{...external,receipt:{...row(external.receipt),run_id:Number(runId)}}};
+ const earlierRunPath=`/repos/${text(current.repository)}/actions/runs/${runId}`;
+ let earlierRun:Row|undefined;
+ const earlier=await loadRecoveryDiagnostics({task:historicalTask,repository:text(current.repository),github:async(path:string,binary?:boolean)=>{
+  const value=await input.github(path,binary);
+  if(path===earlierRunPath&&!binary)earlierRun=structuredClone(row(value));
+  return value;
+ }});
+ const earlierRecord=row(earlier.record);
+ // scopeHash is projected into the approval by the existing lifecycle offer.
+ const {scopeHash:projectedScope,releaseSha:projectedRelease,...immutableRecord}=record;
+ if(projectedScope!==binding.scopeHash)deny('retained scope projection differs');
+ // The original lifecycle adapter projects the workflow release into the
+ // owner-approved record. The raw historical Git metadata may predate that
+ // field. Compare every immutable source field, and bind the projected release
+ // independently to the actual historical workflow.
+ if(row(earlierRun).head_sha!==projectedRelease||
+  (earlierRecord.releaseSha!==undefined&&earlierRecord.releaseSha!==projectedRelease))
+  deny('retained run release differs');
+ const rawRecord=Object.fromEntries(Object.entries(earlierRecord).filter(([key])=>key!=='releaseSha'));
+ same(rawRecord,immutableRecord,'retained diagnostic checkpoint differs');
+ // Match the immutable Git object metadata and first parent as the ordinary
+ // lifecycle checkpoint verifier does. A matching tree alone is insufficient.
+ const metadata=Object.fromEntries(Object.entries(earlierRecord).filter(([key])=>key!=='checkpointSha'&&key!=='ref'));
+ if(!Array.isArray(commit.parents)||commit.parents.length!==1||row(commit.parents[0]).sha!==record.completedCheckpointSha)
+  deny('retained WIP parent differs');
+ let commitMetadata:unknown;
+ try{commitMetadata=JSON.parse(text(commit.message));}catch{deny('retained WIP metadata unavailable');}
+ same(commitMetadata,metadata,'retained WIP metadata differs');
+ const earlierStart=stamp(row(earlierRun).created_at),earlierFinish=stamp(row(earlierRun).updated_at);
+ if(earlierStart>earlierFinish||stamp(oldGrant.created_at)<earlierStart||stamp(oldGrant.created_at)>earlierFinish||
+  stamp(wipApproval.consumed_at)<earlierStart||stamp(wipApproval.consumed_at)>earlierFinish)
+  deny('retained historical grant does not belong to earlier run');
+ const latest=await authenticateCapacityFailure({...input,intent:'ordinary-package-capacity-correction'},false,refs)??deny('latest capacity failure unavailable');
+ if(!latest||latest.checkpoint.executionEpoch<=integer(record.executionEpoch)||
+  latest.checkpoint.baselineSha!==record.completedCheckpointSha)deny('latest unchanged-source capacity failure differs');
+ return {kind:'authenticated-retained-wip-capacity' as const,version:1 as const,
+  retainedWip:record,retainedDiagnosticsDigest:digest(earlier.diagnostics),
+  latestFailure:latest.checkpoint,snapshot:latest.snapshot};
+}
+
+
+/** Reauthenticate a retained-capacity successor before its one-shot claim.
+ * The current approval is unconsumed. Its actual historical parent, not the
+ * new approval, is the source of the earlier WIP and latest failed-run proof.
+ * Project/account/call/issue/ref evidence is reread from the live sources.
+ */
+export async function authenticateRetainedCapacityDispatch(input:RetainedNativeCapacityInput,offer:Row,decision:Row,release:string){
+ const snapshot=row(input.snapshot),saved=row(snapshot.snapshot),fresh=row(saved.approval);
+ const authority=row(fresh.developer_authority),marker=row(authority.retainedCapacityAmendment),evidence=row(authority.retainedCapacityEvidence);
+ const task=row(input.task),external=row(task.external),parent=row(input.historicalApprovals.find(a=>a.id===fresh.previous_developer_approval_id));
+ const project=row(saved.project),assignment=row(saved.assignment),mission=row(saved.mission);
+ if(marker.version!=='authenticated-retained-wip-capacity-v1'||evidence.kind!=='authenticated-retained-wip-capacity'||evidence.version!==1||
+  fresh.consumed_at||fresh.revoked_at||parent.revoked_at||!parent.consumed_at||
+  !/^[a-f0-9]{40}$/.test(release)||authority.releaseSha!==release||
+  stamp(fresh.deadline)<=Date.now()||
+  snapshot.approvalId!==fresh.id||snapshot.ownerId!==fresh.owner_id||snapshot.accountId!==fresh.account_id||
+  task.status!=='dispatching'||external.developerApprovalId!==fresh.id||external.lifecycleProposalId!==offer.id||
+  external.developerDispatchSince||external.developerReleaseSha||project.status!=='running'||project.active_mission_id!==mission.id||
+  assignment.id!==task.id||assignment.mission_id!==mission.id||assignment.status!=='waiting_external'||
+  mission.status!=='running'||fresh.task_id!==task.id||fresh.project_id!==project.id||
+  fresh.account_id!==parent.account_id||fresh.owner_id!==parent.owner_id||
+  offer.id!==marker.proposalId||offer.id!==fresh.developer_proposal_id||offer.owner_id!==fresh.owner_id||
+  offer.task_id!==task.id||offer.project_id!==project.id||offer.snapshot_hash!==authority.snapshotHash||
+  decision.proposal_id!==offer.id||decision.owner_id!==fresh.owner_id||
+  decision.decision!=='approved'||decision.developer_approval_id!==fresh.id||
+  rows(saved.grants).some(g=>g.developer_approval_id===fresh.id))
+  deny('exact unclaimed retained owner successor required');
+ const proposed=(offer.proposal as Row|undefined)?.proposed as Row|undefined;
+ if(fresh.deadline!==parent.deadline){
+  const window=input.executionWindow;
+  if(!window||proposed?.windowStartsAt!=='authenticated_commit'||proposed.durationSeconds!==86400||proposed.expiresAt!==null||
+   window.id!==fresh.id||window.project_id!==fresh.project_id||window.owner_id!==fresh.owner_id||window.release_sha!==release||
+   stamp(window.prior_cutoff)!==stamp(parent.deadline)||stamp(window.cutoff)!==stamp(fresh.deadline)||
+   stamp(window.cutoff)-stamp(window.authorized_at)!==86400000||stamp(project.deadline)!==stamp(fresh.deadline)||stamp(mission.deadline)!==stamp(fresh.deadline))
+   deny('retained owner execution-window receipt differs');
+ }else if(proposed?.windowStartsAt==='authenticated_commit')deny('retained owner execution window not renewed');
+ same(offer.checkpoint,evidence,'owner-approved retained proof differs');
+ same(authority.checkpoint,evidence.retainedWip,'approved original WIP differs');
+ same(row(parent.developer_authority).checkpoint,evidence.retainedWip,'historical parent WIP differs');
+ same(marker.capacitySourceStateHash,evidence.capacitySourceStateHash,'retained source state differs');
+ same(digest(external.receipt),row(evidence.latestFailure).receiptHash,'latest failed receipt changed');
+ // This is a read-only historical evidence view. Do not mutate the actual
+ // current snapshot, prior approval, task, or any authorization.
+ const historical={...snapshot,approvalId:parent.id,snapshot:{...saved,approval:parent}};
+ const proof=await authenticateRetainedNativeCapacity({...input,snapshot:historical});
+ const actual={kind:proof.kind,version:proof.version,retainedWip:proof.retainedWip,
+  retainedDiagnosticsDigest:proof.retainedDiagnosticsDigest,latestFailure:proof.latestFailure,
+  capacitySourceStateHash:marker.capacitySourceStateHash};
+ same(actual,evidence,'reauthenticated retained capacity evidence changed');
+ return actual;
 }

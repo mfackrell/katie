@@ -150,6 +150,103 @@ export async function loadRecoveryDiagnostics({task,repository,github,emptyBasel
  return {record,diagnostics,run};
 }
 
+
+// An owner-approved retained-capacity successor has TWO authenticated sources:
+// the earlier immutable WIP and the latest unchanged-source paid failure.
+// Never substitute the newer failed receipt for the earlier WIP artifact.
+// This is a read-only, pregrant step in the trusted native host.
+const retainedCanonical=value=>Array.isArray(value)?'['+value.map(retainedCanonical).join(',')+']':
+ value&&typeof value==='object'?'{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+retainedCanonical(value[k])).join(',')+'}':JSON.stringify(value);
+const retainedDigest=value=>createHash('sha256').update(retainedCanonical(value)).digest('hex');
+export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,github,approval,project,context,refs,proof,snapshot,readOne}){
+ const authority=approval.developer_authority,marker=authority?.retainedCapacityAmendment,evidence=authority?.retainedCapacityEvidence;
+ const saved=snapshot?.snapshot,wip=evidence?.retainedWip,latest=evidence?.latestFailure;
+ const parent=await readOne('benchmark_native_spending_approvals','id',approval.previous_developer_approval_id);
+ const offer=await readOne('benchmark_lifecycle_proposals','id',approval.developer_proposal_id);
+ const decision=await readOne('benchmark_lifecycle_decisions','proposal_id',offer.id);
+ if(marker?.version!=='authenticated-retained-wip-capacity-v1'||evidence?.kind!=='authenticated-retained-wip-capacity'||evidence.version!==1||
+    !wip||!latest||wip.version!==2||wip.kind!=='native-unverified-wip'||wip.phase!=='implementation'||wip.verification!=='unverified'||
+    latest.kind!=='authenticated-clean-baseline'||latest.version!==1||
+    proof.authorityKind!=='ordinary-developer'||proof.approvalId!==approval.id||proof.releaseSha!==authority.releaseSha||
+    proof.taskId!==task.id||proof.projectId!==project.id||proof.accountId!==approval.account_id||
+    approval.consumed_at||approval.revoked_at||!parent.consumed_at||parent.revoked_at||parent.id!==latest.approvalId||
+    parent.task_id!==task.id||parent.project_id!==project.id||parent.owner_id!==approval.owner_id||
+    parent.account_id!==approval.account_id||approval.task_id!==task.id||approval.project_id!==project.id||
+    Date.parse(approval.deadline)<=Date.now()||
+    saved?.approval?.id!==approval.id||snapshot.ownerId!==approval.owner_id||snapshot.accountId!==approval.account_id||
+    project.status!=='running'||project.active_mission_id!==saved.mission?.id||saved.mission?.status!=='running'||
+    saved.assignment?.id!==task.id||saved.assignment?.status!=='waiting_external'||
+    task.external?.developerApprovalId!==approval.id||task.external?.developerReleaseSha!==proof.releaseSha||
+    !task.external?.developerDispatchSince||task.external?.lifecycleProposalId!==offer.id||
+    marker.proposalId!==offer.id||offer.owner_id!==approval.owner_id||offer.task_id!==task.id||
+    offer.project_id!==project.id||offer.snapshot_hash!==authority.snapshotHash||
+    decision.owner_id!==approval.owner_id||decision.proposal_id!==offer.id||decision.decision!=='approved'||decision.developer_approval_id!==approval.id||
+    saved.grants?.some(g=>g.developer_approval_id===approval.id)||
+    marker.capacitySourceStateHash!==evidence.capacitySourceStateHash||
+    wip.taskId!==task.id||wip.projectId!==project.id||wip.authorityKind!=='ordinary-developer'||wip.trialId!==null||
+    latest.taskId!==task.id||latest.projectId!==project.id||latest.accountId!==approval.account_id||
+    wip.scopeHash!==project.approved_hash||wip.approvedScopeHash!==proof.scopeHash||
+    latest.scopeHash!==proof.scopeHash||latest.contractHash!==context.contractHash||
+    wip.completedCheckpointSha!==context.baseSha||latest.baselineSha!==context.baseSha||
+    String(task.external.receipt?.run_id)!==latest.runId||wip.runId===latest.runId||
+    !sha(wip.releaseSha)||!sha(wip.checkpointSha)||!sha(latest.releaseSha)||
+    !Array.isArray(refs)||refs.length!==1||refs[0].ref!==wip.ref||refs[0].checkpointSha!==wip.checkpointSha)
+   fail('exact authenticated retained owner successor required');
+ if(approval.deadline!==parent.deadline){
+  const window=await readOne('project_execution_windows','id',approval.id),proposed=offer.proposal?.proposed,stamp=Date.parse;
+  if(!window||proposed?.windowStartsAt!=='authenticated_commit'||proposed.durationSeconds!==86400||proposed.expiresAt!==null||
+   window.id!==approval.id||window.project_id!==approval.project_id||window.owner_id!==approval.owner_id||window.release_sha!==proof.releaseSha||
+   stamp(window.prior_cutoff)!==stamp(parent.deadline)||stamp(window.cutoff)!==stamp(approval.deadline)||
+   stamp(window.cutoff)-stamp(window.authorized_at)!==86400000||stamp(project.deadline)!==stamp(approval.deadline)||stamp(saved.mission?.deadline)!==stamp(approval.deadline))
+   fail('retained owner execution-window receipt differs');
+ }else if(offer.proposal?.proposed?.windowStartsAt==='authenticated_commit')fail('retained owner execution window not renewed');
+ for(const [actual,expected,label] of [[offer.checkpoint,evidence,'retained owner offer'],[authority.checkpoint,wip,'retained approved WIP'],
+   [parent.developer_authority?.checkpoint,wip,'historical parent WIP']])
+  if(retainedDigest(actual)!==retainedDigest(expected))fail(label+' differs');
+ if(retainedDigest(task.external.receipt)!==latest.receiptHash)fail('latest retained failed receipt changed');
+ // Reconcile the immutable accounting digest used by the owner offer, rather
+ // than trusting an unsigned tag or a newly synthesized paid history.
+ const calls=saved.calls,grants=saved.grants;
+ if(!Array.isArray(calls)||!calls.length||calls.length>2000||calls.some(c=>c.state!=='settled')||
+    !Array.isArray(grants))fail('complete settled retained history required');
+ const sourceGrant=grants.filter(g=>g.developer_approval_id===parent.id);
+ if(sourceGrant.length!==1||sourceGrant[0].id!==latest.grantId||
+    sourceGrant[0].execution_epoch!==latest.executionEpoch||sourceGrant[0].revoked_at)
+  fail('latest retained grant changed');
+ const grant=Object.fromEntries(Object.entries(sourceGrant[0]).filter(([k])=>!['stopped_at','revoked_at','token_digest'].includes(k)));
+ const missionCalls=[];
+ for(const call of calls){
+  if(!call.legacy_mission_call_id)fail('retained call lacks its original mission projection');
+  missionCalls.push(await readOne('mission_calls','id',call.legacy_mission_call_id));
+ }
+ const sorted=rows=>[...rows].sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+ if(retainedDigest({approval:parent,grant,calls:sorted(calls),missionCalls:sorted(missionCalls)})!==latest.accountingDigest)
+  fail('retained accounting changed since authenticated owner decision');
+ // The newer artifact must still prove the unchanged baseline. Its precise
+ // bytes and decoded diagnostics were both bound into the owner decision.
+ let latestRun,latestArchive;
+ const latestReader=async(path,binary=false)=>{
+  const value=await github(path,binary);
+  if(path==='/repos/'+repository+'/actions/runs/'+latest.runId&&!binary)latestRun=value;
+  if(binary)latestArchive=createHash('sha256').update(value).digest('hex');
+  return value;
+ };
+ const newer=await loadRecoveryDiagnostics({task,repository,github:latestReader,emptyBaselineSha:latest.baselineSha});
+ if(newer.record!==null||latestRun?.head_sha!==latest.releaseSha||latestRun.run_attempt!==latest.runAttempt||
+    latestArchive!==latest.artifactSha256||retainedDigest(newer.diagnostics)!==latest.diagnosticsDigest)
+  fail('latest unchanged-source retained diagnostic changed');
+ const earlierTask={...task,external:{...task.external,receipt:{...task.external.receipt,run_id:Number(wip.runId)}}};
+ const earlier=await loadRecoveryDiagnostics({task:earlierTask,repository,github});
+ const {scopeHash:projectedScope,releaseSha:projectedRelease,...original}=wip;
+ if(!earlier.record||projectedScope!==proof.scopeHash||earlier.run?.head_sha!==projectedRelease||
+    (earlier.record.releaseSha!==undefined&&earlier.record.releaseSha!==projectedRelease))
+  fail('retained historical workflow release changed');
+ const {releaseSha:rawRelease,...rawRecord}=earlier.record;
+ if(retainedDigest(rawRecord)!==retainedDigest(original)||retainedDigest(earlier.diagnostics)!==evidence.retainedDiagnosticsDigest)
+  fail('retained original checkpoint diagnostic changed');
+ return earlier;
+}
+
 export function recoveryCompletedEvidence(record,diagnostics){
  const last=structuredClone(record.lastCompleted);
  if(last?.adaptiveRepair?.version===2){

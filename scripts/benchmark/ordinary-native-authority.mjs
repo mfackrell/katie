@@ -52,6 +52,42 @@ export async function readOrdinaryNativeAuthority({db,proof,approval,project,acc
 
 import {assessLifecycleCapacity,STAGES} from './lifecycle-capacity.mjs';
 import {capacityProgress} from './native-capacity-forecast.mjs';
+// A bounded work plan is a policy estimate, not an empirical completion
+// guarantee. Use the largest actual admitted reservation as its measured
+// request basis. The native hard admission and independent review rules stay
+// in force even when this preflight finds a feasible plan.
+export function boundedRetainedNativePlan({position:p,delegated:d,stages,calls,pricing,now}){
+ const integer=n=>Number.isSafeInteger(n)&&n>=0;
+ const validStages=Array.isArray(stages)&&['implementation','initial_review','repair','final_review'].every(stage=>stages.filter(s=>s.stage===stage).length===1);
+ const unavailable=(reason)=>({status:'unavailable',reason,shortages:[],guaranteed:false});
+ if(d?.version!=='ordinary-delegated-forecast-v1'||!integer(d.nativeRemaining)||!validStages||!Array.isArray(calls))return unavailable('delegated_position_or_stage_plan_missing');
+ const history=calls.filter(c=>c.state==='settled');
+ if(!history.length||calls.some(c=>c.state!=='settled'||!integer(c.reserved_tokens)||c.reserved_tokens===0))return unavailable('settled_request_bounds_missing');
+ if(!['cumulativeTokens','accountEncumberedTokens','developmentTokens','developmentEncumberedTokens','completionTokens','assessmentTokens','developmentCalls','developmentConsumedCalls','completionCalls'].every(k=>integer(p?.[k])))return unavailable('account_position_missing');
+ const rate=Math.max(Number(pricing?.inputUsdPerMillion),Number(pricing?.outputUsdPerMillion));
+ if(pricing?.status!=='verified'||pricing?.serviceTier!=='default'||!integer(pricing?.verifiedAt)||!integer(now)||pricing.verifiedAt>now||now-pricing.verifiedAt>86400000||!Number.isFinite(rate)||rate<=0)return unavailable('verified_price_missing');
+ const money=Number(d.packageMoneyRemainingMicrousd),ceiling=Number(p.ceilingMicrousd),exposure=Number(p.committedMicrousd)+Number(p.outstandingMicrousd);
+ if(![money,ceiling,exposure].every(n=>Number.isFinite(n)&&n>=0))return unavailable('monetary_position_missing');
+ const baseline={implementation:5,initial_review:3,repair:2,final_review:3};
+ const planned=stages.filter(s=>Object.hasOwn(baseline,s.stage)).map(s=>{
+  if(!integer(s.remainingUnits))return null;
+  const count=Math.max(baseline[s.stage]*s.remainingUnits,s.minimumCalls??0,s.metrics?.calls?.projected??0);
+  return integer(count)?{stage:s.stage,calls:count}:null;
+ });
+ if(planned.some(s=>s===null))return unavailable('bounded_stage_counts_missing');
+ const peak=Math.max(...history.map(c=>c.reserved_tokens)),requiredCalls=planned.reduce((n,s)=>n+s.calls,0),requiredTokens=peak*requiredCalls;
+ if(!integer(requiredTokens))return unavailable('bounded_plan_overflow');
+ const remainingCalls=Math.max(0,p.developmentCalls-p.developmentConsumedCalls-p.completionCalls);
+ const remainingTokens=Math.max(0,Math.min(d.nativeRemaining,p.developmentTokens-p.developmentEncumberedTokens-p.completionTokens,p.cumulativeTokens-p.accountEncumberedTokens-p.completionTokens-p.assessmentTokens));
+ const remainingMoney=Math.max(0,Math.min(money,ceiling-exposure));
+ const requiredMoney=Math.ceil(requiredTokens*rate);
+ const shortages=[];
+ if(remainingCalls<requiredCalls)shortages.push('nativeCalls');
+ if(remainingTokens<requiredTokens)shortages.push('nativeTokens');
+ if(remainingMoney<requiredMoney)shortages.push('money');
+ return {status:shortages.length?'blocked':'bounded_plan_fits',method:'measured_peak_request_times_bounded_remaining_stage_calls',planned,peakRequestTokens:peak,requiredCalls,requiredTokens,requiredMoneyMicrousd:requiredMoney,remainingCalls,remainingTokens,remainingMoneyMicrousd:remainingMoney,contingencyTokens:Math.max(0,remainingTokens-requiredTokens),flexibleCalls:Math.max(0,remainingCalls-requiredCalls),shortages,guaranteed:false};
+}
+
 export async function readOrdinaryLifecycleCapacity({db,task,project,approval,context,recovery,phase,completedStages=[],notRequiredStages=[],grantId=null,observations=[],now=Date.now()}){
  const binding={taskId:task.id,projectId:project.id,baselineSha:context.baselineSha,scopeHash:project.approved_hash,contractHash:context.contractHash};
  const progress=capacityProgress({binding,recovery,phase,completedStages,notRequiredStages});
@@ -59,7 +95,8 @@ export async function readOrdinaryLifecycleCapacity({db,task,project,approval,co
   authorization:{live:!approval.revoked_at&&Date.parse(approval.deadline)>now,deadline:Date.parse(approval.deadline),executionAuthorized:approval.revoked_at?false:null},
   otherApiCostMicrousd:Object.fromEntries(Object.keys(STAGES).map(k=>[k,k==='browser_delivery'?null:'0']))};
  try{
-  const {data:s,error}=await db.rpc('benchmark_lifecycle_snapshot',{p_task:task.id});
+  const delegated=project.organization_version===1&&!approval.developer_authority?.task4aContinuationId;
+  const {data:s,error}=await db.rpc(delegated?'developer_package_forecast_snapshot':'benchmark_lifecycle_snapshot',{p_task:task.id});
   if(error||!s||s.authorityKind!=='ordinary-developer'||s.snapshot?.approval?.id!==approval.id||Object.keys(binding).some(k=>s.binding[k]!==binding[k]))throw Error('snapshot unavailable');
   const p=s.position,g=s.snapshot.grants?.find(row=>row.id===grantId);
   input.authorization={source:'locked_ordinary_lifecycle_snapshot',live:!s.revoked&&!s.frozen&&p.expiresAt>now,deadline:p.expiresAt,
@@ -76,8 +113,18 @@ export async function readOrdinaryLifecycleCapacity({db,task,project,approval,co
    rows.forEach(c=>seen.add(c.id));return true;
   });
   input.pricing.native=s.pricing;
-  return assessLifecycleCapacity(input);
+  const result=assessLifecycleCapacity(input);
+  // Paid SMART continuations cannot consume another call merely because the
+  // statistical forecast is indeterminate. Preserve the empirical forecast
+  // and report the independently bounded planning gate separately.
+  if(delegated&&approval.previous_developer_approval_id&&s.snapshot.calls?.length){
+   result.delegatedForecast=s.delegatedForecast??null;
+   result.nativePreflight=boundedRetainedNativePlan({position:p,delegated:s.delegatedForecast,stages:result.stages,calls:s.snapshot.calls,pricing:s.pricing,now});
+  }
+  return result;
  }catch{
-  const result=assessLifecycleCapacity(input);result.uncertainties.push('ordinary_authoritative_snapshot_unavailable');return result;
+  const result=assessLifecycleCapacity(input);result.uncertainties.push('ordinary_authoritative_snapshot_unavailable');
+  if(project.organization_version===1&&!approval.developer_authority?.task4aContinuationId&&approval.previous_developer_approval_id)result.nativePreflight={status:'unavailable',reason:'locked_delegated_snapshot_unavailable',shortages:[],guaranteed:false};
+  return result;
  }
 }
