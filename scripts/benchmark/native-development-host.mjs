@@ -31,7 +31,7 @@ import {createResponsesProvider,NATIVE_INPUT_COUNT_VERSION} from './native-provi
 import {assertBenchmarkDollarCeiling,readVerifiedBenchmarkPricing} from './paid-dollar-ceiling.mjs';
 import {tokenDigest} from './authenticated-native-gateway.mjs';
 import {readNativeHandoff} from './native-dispatch-contract.mjs';
-import {assertTrustedBoundary,protectedNativeMounts,protectedGitConfig} from './native-trust-boundary.mjs';
+import {assertTrustedBoundary,protectedNativeMounts,protectedDelegatedSourceMounts,protectedGitConfig} from './native-trust-boundary.mjs';
 import {sharedNativeContainerArgs} from './shared-native-container.mjs';
 const require=createRequire(join(process.cwd(),'package.json'));
 const {createClient}=require('@supabase/supabase-js');
@@ -190,7 +190,8 @@ if(project.organization_version===1){
 }
 // Decode transport and reference exact duplicates only for ordinary packages.
 // Every verifier and checkpoint continues to receive the original signed file.
-const workerRequestView=ordinary&&!task4a&&project.organization_version===1?nativeWorkerRequestView(requestBody,wipContext):null;
+const constrainedOrdinary=ordinary&&!task4a&&(project.organization_version===1||wipContext.allowedPaths.some(p=>!p.endsWith('/')));
+const workerRequestView=constrainedOrdinary?nativeWorkerRequestView(requestBody,wipContext):null;
 const priorRefs=recoveryRefs(boundary.root,task.id);
 let recoveryPlan=null,priorCapacityObservations=[],priorRepairIterations=[],priorLifecycleEvidence=null,priorVisualRecovery=null;
 // Only this exact owner-confirmed, pre-provider native-gate failure can start
@@ -272,6 +273,7 @@ if(providerExecution&&proof.recovery){
 }else if(providerExecution&&(priorRefs.length||task.external?.receipt))denied('provider execution does not replay a previous run');
 // Source restoration is nonbillable and must succeed before consuming consent.
 const recovery=recoveryPlan?.restore()??null;
+const delegatedSourceMounts=constrainedOrdinary?protectedDelegatedSourceMounts(boundary,wipContext):[];
 // Restore original pixels before consuming fresh consent or dispatching a review.
 // A completed review needs no new image transport or model request.
 const visualAction=recovery?.lastCompleted?.adaptiveRepair?.nextAction??recovery?.phase;
@@ -470,6 +472,7 @@ try{
    readOnly:reviewing,
    extraMounts:[
     ...protectedNativeMounts(boundary),
+    ...delegatedSourceMounts,
     '--dir','/trusted',
     '--ro-bind',childFile,'/trusted/native-development-child.mjs',
     '--ro-bind',join(process.env.RUNNER_TEMP,'native-host','native-execution-evidence.mjs'),'/trusted/native-execution-evidence.mjs',

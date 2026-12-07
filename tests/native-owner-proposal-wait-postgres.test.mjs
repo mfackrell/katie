@@ -112,6 +112,33 @@ test('current ordinary WIP owner proposal waits without purchasing management or
   await retainedNegative('not a build failure',()=>db.query("update agent_tasks set external=jsonb_set(external,'{receipt,checks,build}','\"success\"') where id=$1",[ids.task]));
   await retainedNegative('checkpoint changed',()=>db.query("update benchmark_native_spending_approvals set developer_authority=developer_authority-'checkpoint' where id=$1",[renewed]));
   await retainedNegative('successor already exists',()=>db.query('insert into benchmark_native_spending_approvals(id,previous_developer_approval_id) values($1,$2)',[randomUUID(),renewed]));
+  // Reproduce the newer nested capacity receipt and twelve settled calls
+  // in disposable PostgreSQL. The old predicate falls through.
+  const envelope={kind:'authenticated-retained-wip-capacity',version:1,retainedWip:checkpoint,capacitySourceStateHash:'e'.repeat(64)};
+  const marker={version:'authenticated-retained-wip-capacity-v1',proposalId:offerId,capacitySourceStateHash:envelope.capacitySourceStateHash};
+  await db.query('update benchmark_lifecycle_proposals set checkpoint=$2 where id=$1',[offerId,envelope]);
+  await db.query("update benchmark_native_spending_approvals set developer_authority=developer_authority||jsonb_build_object('retainedCapacityEvidence',$2::jsonb,'retainedCapacityAmendment',$3::jsonb) where id=$1",[renewed,envelope,marker]);
+  await db.query("update agent_tasks set external=jsonb_set(external,'{receipt,run_id}','47856811505') where id=$1",[ids.task]);
+  await db.query("delete from benchmark_budget_calls where account_id=$1",[ids.account]);
+  for(const tokens of [8000,9000,10000,12000,13000,14000,15000,13788,7481,10006,11390,16573])await db.query("insert into benchmark_budget_calls values($1,$2,'settled',$3)",[randomUUID(),ids.account,tokens]);
+  await db.query("update benchmark_budget_accounts set spent_tokens=140238 where id=$1",[ids.account]);
+  assert.equal((await one("select sum(actual_tokens)::int n from benchmark_budget_calls where account_id=$1",[ids.account])).n,140238);
+  await db.query("update agent_missions set calls=12,actual_tokens=140238,reserved_tokens=140238 where id=$1",[ids.mission]);
+  assert.deepEqual(await schedule(),{existingScheduler:true});
+  await db.query('truncate fixture_schedule_calls');
+  const nestedBefore=await snapshot();
+  await db.query(readFileSync('supabase/migrations/20261207160000_retained_native_build_wait_scope.sql','utf8'));
+  assert.deepEqual(await snapshot(),nestedBefore);
+  for(let i=0;i<3;i++)assert.deepEqual(await schedule(),retainedExpected);
+  assert.deepEqual(await snapshot(),nestedBefore);
+  assert.equal((await one('select count(*)::int n from fixture_schedule_calls')).n,0);
+  for(const key of ['retainedCapacityEvidence','retainedCapacityAmendment']){
+   await db.query('begin');try{
+    await db.query('update benchmark_native_spending_approvals set developer_authority=developer_authority-$2::text where id=$1',[renewed,key]);
+    assert.deepEqual(await schedule(),{existingScheduler:true});
+   }finally{await db.query('rollback');}
+  }
+  assert.deepEqual(await snapshot(),nestedBefore);
   for(const role of ['anon','authenticated','service_role']){await db.query('set role '+role);await assert.rejects(()=>db.query('select project_org_retained_native_build_wait($1)',[ids.project]),{code:'42501'});await db.query('reset role');}
   console.log('NATIVE_OWNER_PROPOSAL_WAIT_PASS: exact pending WIP offer stops management without changing authority, active mission, charges or clocks; stale, decided, successor, expired and changed limits fall through; no owner approval executed');
  }finally{
