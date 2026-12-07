@@ -103,11 +103,58 @@ $new$||substring(body FROM last_pos+length(end_anchor));
  EXECUTE body;
 END $patch$;
 REVOKE ALL ON FUNCTION public.project_org_retained_wip_capacity_position(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+-- The canonical ordinary task binding remains unchanged. This isolated
+-- reader has the same repository, owner, scope, task and contract checks,
+-- with the single failed-manager exception verified by the separate source
+-- proof. It cannot be used to admit an execution or a generic decision.
+DO $patch$
+DECLARE body text;start_anchor text;end_anchor text;first_pos integer;last_pos integer;
+BEGIN
+ body:=pg_get_functiondef('public.developer_task_binding(uuid,uuid)'::regprocedure);
+ IF position('FUNCTION public.developer_task_binding(p_owner uuid, p_task uuid)' IN body)=0 THEN
+  RAISE EXCEPTION 'Unexpected ordinary binding signature';END IF;
+ body:=replace(body,'FUNCTION public.developer_task_binding(p_owner uuid, p_task uuid)',
+  'FUNCTION public.developer_retained_wip_binding(p_owner uuid,p_task uuid,p_job uuid,p_package uuid)');
+ start_anchor:='  or (p.active_mission_id is distinct from m.id AND NOT (';
+ end_anchor:='  or p.phase<>''development''';
+ first_pos:=position(start_anchor IN body);last_pos:=position(end_anchor IN body);
+ IF first_pos=0 OR last_pos<=first_pos THEN RAISE EXCEPTION 'Unexpected ordinary binding pointer predecessor';END IF;
+ body:=substring(body FROM 1 FOR first_pos-1)||$new$  or NOT coalesce((retained->>'taskId'=p_task::text AND retained->>'ownerId'=p_owner::text
+   AND retained->>'projectId'=p.id::text AND retained->>'sourceMissionId'=m.id::text
+   AND retained->>'missionId'=p.active_mission_id::text),false)
+$new$||substring(body FROM last_pos);
+ IF position('r project_runs;' IN body)=0 OR position(' select * into t from agent_tasks' IN body)=0 THEN
+  RAISE EXCEPTION 'Unexpected ordinary binding source predecessor';END IF;
+ body:=replace(body,'r project_runs;','r project_runs;retained jsonb;');
+ body:=replace(body,' select * into t from agent_tasks',$new$ retained:=project_org_retained_wip_capacity_source(p_job,p_package);
+ select * into t from agent_tasks$new$);
+ start_anchor:='  ''capacityManager'',CASE WHEN p.active_mission_id<>m.id THEN';
+ end_anchor:='   ELSE NULL END);';
+ first_pos:=position(start_anchor IN body);last_pos:=position(end_anchor IN body);
+ IF first_pos=0 OR last_pos<=first_pos THEN RAISE EXCEPTION 'Unexpected ordinary capacity manager projection';END IF;
+ body:=substring(body FROM 1 FOR first_pos-1)||$new$  'capacityManager',retained);
+$new$||substring(body FROM last_pos+length(end_anchor));
+ EXECUTE body;
+
+ body:=pg_get_functiondef('public.developer_lifecycle_snapshot(uuid)'::regprocedure);
+ IF position('FUNCTION public.developer_lifecycle_snapshot(p_task uuid)' IN body)=0
+  OR position(' s:=developer_task_binding(a.owner_id,p_task);' IN body)=0 THEN
+  RAISE EXCEPTION 'Unexpected ordinary snapshot predecessor';END IF;
+ body:=replace(body,'FUNCTION public.developer_lifecycle_snapshot(p_task uuid)',
+  'FUNCTION public.developer_retained_wip_snapshot(p_task uuid,p_owner uuid,p_job uuid,p_package uuid)');
+ body:=replace(body,' s:=developer_task_binding(a.owner_id,p_task);',$new$
+ if a.owner_id is distinct from p_owner then raise exception 'Retained capacity owner binding denied';end if;
+ s:=developer_retained_wip_binding(p_owner,p_task,p_job,p_package);$new$);
+ EXECUTE body;
+END $patch$;
+REVOKE ALL ON FUNCTION public.developer_retained_wip_binding(uuid,uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION public.developer_retained_wip_snapshot(uuid,uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
 -- An explicit owner/task/package/failed-manager read is the only new entry.
 -- It contains no operation that can approve, change limits, or restore a pointer.
 CREATE FUNCTION public.project_retained_wip_capacity_inspect(p_owner uuid,p_task uuid,p_job uuid,p_package uuid)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $function$
-DECLARE source jsonb;position jsonb;
+DECLARE source jsonb;position jsonb;snapshot jsonb;
 BEGIN
  PERFORM pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
  source:=project_org_retained_wip_capacity_source(p_job,p_package);
@@ -119,7 +166,15 @@ BEGIN
   OR position->>'approvalId' IS DISTINCT FROM source->>'approvalId'
   OR position->>'packageId' IS DISTINCT FROM p_package::text THEN
   RAISE EXCEPTION 'Retained capacity accounting or delegated bounds unavailable';END IF;
- RETURN jsonb_build_object('source',source,'capacity',position);
+ snapshot:=developer_retained_wip_snapshot(p_task,p_owner,p_job,p_package);
+ IF snapshot->>'approvalId' IS DISTINCT FROM source->>'approvalId'
+  OR snapshot->>'missionId' IS DISTINCT FROM source->>'sourceMissionId'
+  OR snapshot->>'accountId' IS DISTINCT FROM position->>'accountId'
+  OR snapshot#>>'{position,outstandingMicrousd}' IS DISTINCT FROM '0'
+  OR (snapshot#>>'{position,developmentConsumedCalls}')::bigint IS DISTINCT FROM (position#>>'{usage,calls}')::bigint
+  OR (snapshot#>>'{position,accountEncumberedTokens}')::bigint IS DISTINCT FROM (position#>>'{usage,nativeTokens}')::bigint
+ THEN RAISE EXCEPTION 'Retained capacity snapshot and delegated position differ';END IF;
+ RETURN jsonb_build_object('source',source,'capacity',position,'lifecycle',snapshot);
 END $function$;
 REVOKE ALL ON FUNCTION public.project_retained_wip_capacity_inspect(uuid,uuid,uuid,uuid) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.project_retained_wip_capacity_inspect(uuid,uuid,uuid,uuid) TO service_role;
