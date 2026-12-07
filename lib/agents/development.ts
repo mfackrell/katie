@@ -21,7 +21,7 @@ import { getSupabaseAdminClient } from "@/lib/data/supabase/admin";
 import { agentRpc, readTask } from "./store";
 import type { AgentTask } from "./policy";
 import {loadRetainedReviewSettlement,retainedReviewSource} from './retained-review';
-import {authenticateNativePackageCleanBaseline,authenticateRetainedNativeCapacity} from './native-package-capacity-checkpoint';
+import {authenticateNativePackageCleanBaseline,authenticateRetainedNativeCapacity,authenticateRetainedCapacityDispatch} from './native-package-capacity-checkpoint';
 import {retainedNativePackageLifecycleProposal,type NativePackageCapacity} from '@/lib/projects/native-package-resources';
 export {loadRetainedReviewSettlement} from './retained-review';
 
@@ -244,6 +244,45 @@ export async function authenticatedRetainedNativePackageCapacity(ownerId:string,
   checkpoint:{kind:evidence.kind,version:evidence.version,retainedWip:evidence.retainedWip,
    retainedDiagnosticsDigest:evidence.retainedDiagnosticsDigest,latestFailure:evidence.latestFailure,
    capacitySourceStateHash:position.capacity.sourceStateHash}};
+}
+
+// Recheck the actual owner-approved successor using the current running
+// original task binding and the two immutable historical sources.
+async function authenticatedRetainedDispatch(taskId:string,approvalId:string,release:string){
+ const task=await readTask(taskId),context=await getDevelopmentProjectContext(taskId);
+ if(!context||task.repository_full_name!=='mfackrell/katie'||task.status!=='dispatching')throw Error('Retained successor task unavailable');
+ const db=getSupabaseAdminClient(),client=github(),key=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;
+ if(!key||key.length<32)throw Error('Retained successor handoff unavailable');
+ const inspect=()=>db.rpc<LifecycleSnapshot>('benchmark_lifecycle_snapshot',{p_task:taskId});
+ const initial=await inspect(),snapshot=initial.data;
+ if(initial.error||!snapshot||snapshot.authorityKind!=='ordinary-developer'||snapshot.approvalId!==approvalId)throw Error('Retained successor snapshot unavailable');
+ const offerId=task.external.lifecycleProposalId;
+ if(typeof offerId!=='string'||!offerId)throw Error('Retained owner proposal unavailable');
+ const [calls,events,approvals,offer,decision]=await Promise.all([
+  db.from('mission_calls').select('*').eq('job_id',taskId).order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
+  db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',context.projectId).eq('event','developer_native_dispatch_claimed').order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
+  db.from('benchmark_native_spending_approvals').select('*').eq('task_id',taskId).eq('project_id',context.projectId).order('id',{ascending:true}).limit(101).returns<Record<string,unknown>>(),
+  db.from('benchmark_lifecycle_proposals').select('*').eq('id',offerId).maybeSingle<Record<string,unknown>>(),
+  db.from('benchmark_lifecycle_decisions').select('*').eq('proposal_id',offerId).maybeSingle<Record<string,unknown>>()
+ ]);
+ if(calls.error||events.error||approvals.error||offer.error||decision.error||!calls.data||!events.data||!approvals.data||
+  !offer.data||!decision.data||calls.data.length>=2000||events.data.length>=2000||approvals.data.length>100)
+  throw Error('Complete retained owner decision and history unavailable');
+ const repository=task.repository_full_name,[owner,repo]=repository.split('/');
+ const evidence=await authenticateRetainedCapacityDispatch({intent:'ordinary-retained-wip-capacity-correction',task,context,
+  snapshot,historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,
+  github:async(path,binary=false)=>{
+   if(!path.startsWith('/repos/'+repository+'/actions/'))throw Error('Retained native recovery endpoint rejected');
+   const result=await client.request('GET '+path);
+   return binary?(typeof result.data==='string'?Buffer.from(result.data):Buffer.from(result.data as ArrayBuffer)):result.data;
+  },
+  listWipRefs:async()=>(await client.git.listMatchingRefs({owner,repo,ref:'tags/katie-wip/'+taskId+'/'})).data,
+  readCommit:async sha=>(await client.git.getCommit({owner,repo,commit_sha:sha})).data,
+  readIssue:async issue=>(await client.issues.get({owner,repo,issue_number:issue})).data
+ },offer.data,decision.data,release);
+ const rechecked=await inspect();
+ if(rechecked.error||!rechecked.data||digest(rechecked.data)!==digest(snapshot))throw Error('Retained successor source changed during authentication');
+ return evidence;
 }
 
 // One explicitly commissioned, proposed allocation. This is a server-side
@@ -975,7 +1014,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
  const now=new Date().toISOString();
  // Traverse read-only pages so stale approvals cannot hide another task's authority.
  for(let offset=0;;offset+=8){
- const rows=await db.from('benchmark_native_spending_approvals').select('*').is('trial_id',null).is('consumed_at',null).is('revoked_at',null).or('deadline.gt.'+now).order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+7).returns<{id:string;task_id:string;project_id:string;account_id:string;model:string;deadline:string;previous_developer_approval_id:string|null;developer_authority:{checkpoint?:unknown;binding:unknown;packageResourceAmendment?:{version?:string;capacitySourceStateHash?:string};task4aContinuationId?:string;task4aRecovery?:{version?:string};task4aOwnerRenewal?:{version?:string;previousApprovalId?:string;previousContinuationId?:string;originalClaimId?:string;consentDigest?:string;productionReleaseSha?:string};task4aPostpaid?:{version?:string;ownerDigest?:string;priorApprovalId?:string;priorGrantId?:string;genericConflictApprovalId?:string}}}>();
+ const rows=await db.from('benchmark_native_spending_approvals').select('*').is('trial_id',null).is('consumed_at',null).is('revoked_at',null).or('deadline.gt.'+now).order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+7).returns<{id:string;task_id:string;project_id:string;account_id:string;model:string;deadline:string;previous_developer_approval_id:string|null;developer_authority:{checkpoint?:unknown;binding:unknown;retainedCapacityAmendment?:{version?:string};packageResourceAmendment?:{version?:string;capacitySourceStateHash?:string};task4aContinuationId?:string;task4aRecovery?:{version?:string};task4aOwnerRenewal?:{version?:string;previousApprovalId?:string;previousContinuationId?:string;originalClaimId?:string;consentDigest?:string;productionReleaseSha?:string};task4aPostpaid?:{version?:string;ownerDigest?:string;priorApprovalId?:string;priorGrantId?:string;genericConflictApprovalId?:string}}}>();
  if(rows.error)throw Error('Ordinary authority inspection unavailable');
  if(!rows.data?.length)return false;
  release??=await qualifiedOrdinaryDevelopmentRelease();if(!release)return false;
@@ -990,6 +1029,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
   if(onlyTaskId&&a.task_id!==onlyTaskId)continue;
   if(!a.developer_authority||Date.parse(a.deadline)<=Date.now())continue;
   let task:AgentTask,c:Awaited<ReturnType<typeof getDevelopmentProjectContext>>;
+  let retainedEvidence:Awaited<ReturnType<typeof authenticatedRetainedDispatch>>|undefined;
   // The original post-paid owner consent deliberately leaves project/mission
   // BLOCKED until task4a_postpaid_claim validates all three immutable receipts.
   // Ordinary dispatch's scope loader requires RUNNING, making that claim
@@ -1036,6 +1076,9 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
         p_task:task.id,p_approval:a.id
       });
       if(error||ready!==true)continue;
+    }else if(a.developer_authority.retainedCapacityAmendment?.version==='authenticated-retained-wip-capacity-v1'){
+      retainedEvidence=await authenticatedRetainedDispatch(task.id,a.id,release);
+      if(digest(retainedEvidence.retainedWip)!==digest(a.developer_authority.checkpoint))continue;
     }else if(a.developer_authority.packageResourceAmendment?.version==='ordinary-package-native-capacity-v1'&&
       (a.developer_authority.checkpoint as {kind?:unknown}|undefined)?.kind==='authenticated-clean-baseline'){
       // The package marker remains immutable history when a later owner
@@ -1086,7 +1129,16 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
    const priorBody=unpackDevelopmentRequest(existing.data.body??'');
    if(existing.data.user?.login.toLowerCase()!==binding.owner.toLowerCase()||
      !priorBody.startsWith(marker(task)+'\n'))continue;
-   if(postpaid&&capacityRenewal){
+   if(retainedEvidence){
+     // The immutable owner decision covers one successor from the actual
+     // retained WIP, with the latest failed-run handoff still on this issue.
+     const previous=readDeveloperHandoff(priorBody,key,0),failure=retainedEvidence.latestFailure;
+     if(authority.authorityKind!=='ordinary-developer'||previous.authorityKind!=='ordinary-developer'||
+       previous.taskId!==task.id||previous.projectId!==c.projectId||previous.approvalId!==a.previous_developer_approval_id||
+       previous.approvalId!==failure.approvalId||previous.accountId!==a.account_id||
+       previous.scopeHash!==c.scopeHash||previous.contractHash!==c.contractHash||previous.baselineSha!==c.baselineSha||
+       previous.releaseSha!==failure.releaseSha)continue;
+   }else if(postpaid&&capacityRenewal){
      const previous=readDeveloperHandoff(priorBody,key,0);
      if(previous.authorityKind!=='task4a-developer'||previous.taskId!==task.id||previous.projectId!==c.projectId||
         previous.approvalId!==a.previous_developer_approval_id||previous.accountId!==a.account_id||previous.scopeHash!==c.scopeHash||
