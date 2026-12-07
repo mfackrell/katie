@@ -270,7 +270,7 @@ export async function authenticateRetainedNativeCapacity(input:RetainedNativeCap
  if(row(earlierRun).head_sha!==record.releaseSha)deny('retained run release differs');
  // Match the immutable Git object metadata and first parent as the ordinary
  // lifecycle checkpoint verifier does. A matching tree alone is insufficient.
- const {checkpointSha:ignoredSha,ref:ignoredRef,...metadata}=earlierRecord;
+ const metadata=Object.fromEntries(Object.entries(earlierRecord).filter(([key])=>key!=='checkpointSha'&&key!=='ref'));
  if(!Array.isArray(commit.parents)||commit.parents.length!==1||row(commit.parents[0]).sha!==record.completedCheckpointSha)
   deny('retained WIP parent differs');
  let commitMetadata:unknown;
