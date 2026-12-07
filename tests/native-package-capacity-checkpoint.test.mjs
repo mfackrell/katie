@@ -379,3 +379,30 @@ test('retained ordinary one-shot dispatcher rejects changed predecessor before t
  events.length=0;
  assert.equal(await runInNewContext(code,context),false);assert.deepEqual(events,['claim'],'Uncertain external acceptance does not permit another dispatch');
 });
+
+
+test('renewed retained successor requires the exact authenticated time receipt at dispatch and native host',async()=>{
+ const f=await retainedSuccessorFixture(),saved=f.input.snapshot.snapshot,prior=f.approval.deadline;
+ const stamp=new Date(Date.now()).toISOString(),deadline=new Date(Date.parse(stamp)+86400000).toISOString();
+ f.fresh.deadline=deadline;saved.project.deadline=deadline;saved.mission.deadline=deadline;
+ f.offer.proposal={proposed:{windowStartsAt:'authenticated_commit',durationSeconds:86400,expiresAt:null}};
+ const window={id:f.fresh.id,project_id:f.fresh.project_id,owner_id:f.fresh.owner_id,release_sha:f.release,
+  prior_cutoff:prior,cutoff:deadline,authorized_at:stamp};
+ // The old approval must stay immutable; no grant yet exists.
+ f.input.executionWindow=window;
+ const before=clone(f.input.snapshot);
+ assert.deepEqual(clone(await authenticateSuccessor(f.input,f.offer,f.decision,f.release)),clone(f.evidence));
+ assert.deepEqual(clone(f.input.snapshot),before);
+ assert.equal(f.approval.deadline,prior);
+ f.input.executionWindow={...window,prior_cutoff:deadline};
+ await assert.rejects(authenticateSuccessor(f.input,f.offer,f.decision,f.release),/execution-window receipt differs/);
+ f.input.executionWindow=window;
+ const h=f.hostInput,read=h.readOne;
+ h.readOne=async(table,column,value)=>table==='project_execution_windows'?clone(f.input.executionWindow):read(table,column,value);
+ Object.assign(f.input.task.external,{developerReleaseSha:f.release,developerDispatchSince:stamp});
+ const result=await loadRetainedOrdinaryRecoveryDiagnostics(h);
+ assert.deepEqual(result.record,f.record);
+ assert.equal(f.fresh.consumed_at,null);
+ f.input.executionWindow={...window,cutoff:new Date(Date.parse(deadline)+1000).toISOString()};
+ await assert.rejects(loadRetainedOrdinaryRecoveryDiagnostics(h),/execution-window receipt differs/);
+});
