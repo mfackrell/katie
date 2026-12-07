@@ -321,7 +321,7 @@ test('real successor dispatcher reauthenticates both immutable artifacts before 
  const f=await retainedSuccessorFixture();
  const before=clone(f.input.snapshot);
  assert.deepEqual(clone(await authenticateSuccessor(f.input,f.offer,f.decision,f.release)),clone(f.evidence));
- assert.deepEqual(f.input.snapshot,before);
+ assert.deepEqual(clone(f.input.snapshot),before);
  f.decision.decision='rejected';
  await assert.rejects(authenticateSuccessor(f.input,f.offer,f.decision,f.release),/exact unclaimed retained owner successor/);
  f.decision.decision='approved';f.state.diagnostics.snapshots[0].status=[' M app/approved/page.tsx'];
@@ -334,7 +334,7 @@ test('trusted host selects the earlier original WIP only after exact successor c
  const result=await loadRetainedOrdinaryRecoveryDiagnostics(h);
  assert.deepEqual(result.record,f.record);
  assert.equal(result.run.id,Number(f.record.runId));
- assert.deepEqual(f.input.snapshot,before,'Host evidence preparation does not consume the new approval');
+ assert.deepEqual(clone(f.input.snapshot),before,'Host evidence preparation does not consume the new approval');
  assert.equal(f.fresh.consumed_at,null);
  for(const change of [
   x=>{x.decision.decision='rejected';},
