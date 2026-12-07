@@ -2,7 +2,7 @@ import type {LifecycleSnapshot,LifecycleOffer,LifecycleDecision} from '@/lib/pro
 import {NextRequest,NextResponse} from 'next/server';
 import {z} from 'zod';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
-import {authenticatedRetainedNativePackageCapacity,authenticatedLifecycleCheckpoint,prepareLifecycleOwnerProposal,qualifiedDevelopmentAmendmentRelease,qualifiedOrdinaryDevelopmentRelease} from '@/lib/agents/development';
+import {authenticatedRetainedNativePackageCapacity,authenticatedLifecycleCheckpoint,prepareLifecycleOwnerProposal,prepareRetainedNativeOwnerProposal,qualifiedDevelopmentAmendmentRelease,qualifiedOrdinaryDevelopmentRelease} from '@/lib/agents/development';
 import {digest} from '@/lib/projects/contract';
 import config from '@/config/benchmark-715-production-qualification.json';
 export const runtime='nodejs';
@@ -56,9 +56,19 @@ export async function GET(request:NextRequest){
   }
   let result=await db.from('benchmark_lifecycle_proposals').select('*').eq('owner_id',principal).eq('task_id',taskId).order('created_at',{ascending:false}).limit(1).returns<LifecycleOffer>();
   if(result.error)throw Error('Proposal records unavailable');
-  const task=await db.from('agent_tasks').select('status,external').eq('id',taskId).maybeSingle<{status:string;external?:{receipt?:{outcome?:string}}}>();
+  const task=await db.from('agent_tasks').select('status,external').eq('id',taskId).maybeSingle<{status:string;external?:{receipt?:{outcome?:string;run_id?:string|number}}}>();
   if(task.error)throw Error('Task state unavailable');
-  if(!retainedOffer(result.data?.[0])&&((task.data?.status==='blocked'&&((result.data?.[0]?.proposal as {version?:string}|undefined)?.version!=='ordinary-native-authorization-v1'||task.data.external?.receipt?.outcome==='BLOCKED'))||
+  // The failed manager makes the generic snapshot intentionally ineligible.
+  // Only the exact commissioned retained run can enter the separate proof
+  // and offer path. Existing retained offers (including decisions) are
+  // never replaced by generic owner polling or refreshed into a new grant.
+  const retainedRun=taskId==='1801a8de-17d4-4707-a0d8-de22cc98cd0c'&&
+   task.data?.status==='blocked'&&task.data.external?.receipt?.outcome==='BLOCKED'&&
+   String(task.data.external.receipt.run_id)==='47674797391';
+  if(retainedRun&&!retainedOffer(result.data?.[0])){
+   const prepared=await prepareRetainedNativeOwnerProposal(principal,taskId);
+   result={data:[prepared.offer],error:null};
+  }else if(!retainedOffer(result.data?.[0])&&((task.data?.status==='blocked'&&((result.data?.[0]?.proposal as {version?:string}|undefined)?.version!=='ordinary-native-authorization-v1'||task.data.external?.receipt?.outcome==='BLOCKED'))||
      (task.data?.status==='dispatching'&&task.data.external?.receipt?.outcome==='BLOCKED'))){
    const current=await db.rpc<LifecycleSnapshot>('benchmark_lifecycle_snapshot',{p_task:taskId});
    if(current.error||!current.data||current.data.ownerId!==principal)throw Error('Current authority unavailable');
