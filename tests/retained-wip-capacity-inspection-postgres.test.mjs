@@ -425,6 +425,7 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    Object.assign(renewedProposal.proposed,{windowStartsAt:'authenticated_commit',expiresAt:null,durationSeconds:86400});
    renewedProposal.expiresAt=Date.now()+900000;
    await db.query("update benchmark_lifecycle_proposals set expires_at=now()-interval '1 second' where id=$1",[decisionOffer.id]);
+   await db.query('savepoint before_clean_renewal');
    const renewedOffer=(await one('select project_retained_wip_store_offer($1,$2,$3) r',[renewedState,renewedProposal,dual])).r;
    const wrong=structuredClone(renewedProposal);wrong.proposed.durationSeconds=172800;
    await db.query('savepoint wrong_window');
@@ -439,6 +440,99 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    assert.equal((await one('select count(*)::int n from project_work_package_attempts')).n,1);
    assert.equal((await one('select token_allowance from work_projects where id=$1',[id.project])).token_allowance,'1894000');
    assert.equal((await one('select count(*)::int n from project_execution_windows')).n,2);
+   await db.query('rollback to savepoint before_clean_renewal');
+   // Exact rejected-successor transaction, using actual predecessor guards.
+   // The disposable fixture supplies the authenticated GitHub/ledger evidence;
+   // the real SQL owner decision must atomically restore the original mission,
+   // expand only the displayed token limits and retain every original row.
+   const workerId=randomUUID();
+   await db.query(`
+    alter table project_organization_nodes add column parent_id uuid,add column token_limit bigint,
+     add column scope_paths jsonb,add column objective text,add column area text,add column management_contract jsonb,add column depth int;
+    alter table project_organization_nodes alter column tools drop default;
+    alter table project_organization_nodes alter column tools type text[] using ARRAY[]::text[];
+    alter table project_organization_contract_changes alter column prior_tools type text[] using ARRAY[]::text[],
+     alter column tools type text[] using ARRAY[]::text[],add column decision_id uuid;
+    alter table project_organization_decisions add column node_id uuid;
+    alter table project_work_packages add column worker_id uuid;
+    alter table project_worker_contracts add column worker_id uuid;
+    alter table mission_calls add column id uuid,add column lease uuid;
+    create table project_hierarchy_recovery_receipts(authorization_id uuid,project_id uuid,cutoff timestamptz,
+     transaction_id bigint,owner_id uuid,release_sha text,decision_id uuid,prior_cutoff timestamptz);
+   `);
+   await db.query("update project_organization_nodes set kind='project_director',token_limit=1894000 where id=$1",[id.principal]);
+   await db.query("insert into project_organization_nodes(id,project_id,agent_id,kind,status,deadline,acceptance,parent_id,token_limit,tools) values($1,$2,$3,'worker','active',$4,'{}',$5,665720,ARRAY[]::text[])",[workerId,id.project,randomUUID(),expired,id.principal]);
+   await db.query("update project_work_packages set worker_id=$1,token_limit=510000,contract=jsonb_set(contract,'{tokens}','510000') where id=$2",[workerId,id.package]);
+   await db.query("update project_worker_contracts set worker_id=$1,token_limit=450000,contract=jsonb_set(contract,'{tokens}','450000') where id=$2",[workerId,contractId]);
+   const newPackageHash=await hash((await one('select contract from project_work_packages where id=$1',[id.package])).contract);
+   await db.query("update project_work_packages set contract_hash=$1 where id=$2",[newPackageHash,id.package]);
+   const newContractHash=await hash((await one('select contract from project_worker_contracts where id=$1',[contractId])).contract);
+   const priorLimits={...oldLimits,cumulativeTokens:570000,developmentTokens:510000,developmentCalls:28,ceilingMicrousd:7980000};
+   const originalWip={...retained,approvedScope:{allowedPaths:['app/approved/page.tsx']}};
+   await db.query("update benchmark_native_spending_approvals set max_tokens=570000,developer_authority=$1 where id=$2",[{...authority,checkpoint:originalWip,limits:priorLimits},id.approval]);
+   const guardSource="CREATE OR REPLACE FUNCTION public.project_org_change_allowed(p_node uuid, p_project uuid, p_parent uuid, p_old_deadline timestamp with time zone, p_deadline timestamp with time zone, p_old_tools text[], p_tools text[])\n RETURNS boolean\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\n select exists(\n  select 1 from project_organization_contract_changes c\n  left join project_execution_windows w on w.id=c.window_id and w.project_id=c.project_id\n  left join project_organization_decisions d on d.id=c.decision_id and d.project_id=c.project_id and d.node_id=p_parent\n  left join project_hierarchy_recovery_receipts r on r.authorization_id=c.window_id and r.project_id=c.project_id\n  where c.node_id=p_node and c.project_id=p_project and c.transaction_id=txid_current()\n    and c.prior_deadline=p_old_deadline and c.deadline=p_deadline\n    and c.prior_tools=p_old_tools and c.tools=p_tools\n    and (\n      (w.id is not null and w.cutoff=p_deadline and w.prior_cutoff=p_old_deadline and p_tools=p_old_tools)\n      or (w.id is not null and r.authorization_id=w.id and r.cutoff=p_deadline\n          and r.transaction_id=txid_current() and r.owner_id=w.owner_id and r.release_sha=w.release_sha\n          and r.decision_id=w.decision_id and r.prior_cutoff=w.prior_cutoff\n          and p_tools=p_old_tools)\n      or d.id is not null\n    )\n );\n$function$\n;\nCREATE OR REPLACE FUNCTION public.project_org_identity_guard()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'public'\nAS $function$\nbegin\n if tg_op='DELETE' or (new.project_id,new.kind,new.scope_paths,new.objective,new.acceptance,new.area,new.management_contract)\n is distinct from (old.project_id,old.kind,old.scope_paths,old.objective,old.acceptance,old.area,old.management_contract)\n then raise exception 'Organizational identity and delegated authority are immutable'; end if;\n if (new.parent_id,new.agent_id,new.depth) is distinct from (old.parent_id,old.agent_id,old.depth) and current_user in ('service_role','anon','authenticated') then raise exception 'Reporting and leadership changes require a management decision';end if;\n if new.parent_id is distinct from old.parent_id and (not exists(select 1 from project_organization_nodes where id=new.parent_id and project_id=new.project_id and kind<>'worker') or exists(with recursive chain(id,parent_id) as(select id,parent_id from project_organization_nodes where id=new.parent_id union all select x.id,x.parent_id from project_organization_nodes x join chain c on x.id=c.parent_id) select 1 from chain where id=new.id)) then raise exception 'Circular or invalid reporting relationship';end if;\n if (new.deadline,new.tools) is distinct from (old.deadline,old.tools)\n and not project_org_change_allowed(old.id,old.project_id,old.parent_id,old.deadline,new.deadline,old.tools,new.tools)\n then raise exception 'Delegation amendment requires exact authenticated authorization';end if;\n if new.token_limit is distinct from old.token_limit and not (current_user not in ('service_role','anon','authenticated') and exists(select 1 from project_events e where e.project_id=old.project_id and e.event='research_resource_authorization' and e.data->>'transactionId'=txid_current()::text and exists(select 1 from jsonb_array_elements(e.data->'nodeChanges') x where x->'prior'=to_jsonb(old) and x->'next'=to_jsonb(new)))) and (current_user in ('service_role','anon','authenticated') or not exists(\n  select 1 from public.project_events e join public.project_organization_decisions d on d.id::text=e.data->>'decisionId'\n   and d.project_id=e.project_id and d.node_id=old.parent_id\n  where e.project_id=old.project_id and e.event='worker_allocation_rebalanced'\n   and e.data->>'nodeId'=old.id::text and e.data->>'parentId'=old.parent_id::text\n   and e.data->>'transactionId'=txid_current()::text\n   and e.data->'priorGrant'=to_jsonb(old) and e.data->'grant'=to_jsonb(new)\n   and e.data->>'assignmentId'=d.assignment_id::text))\n then raise exception 'Token allocation amendment requires its exact authenticated immutable receipt';end if;\n return new;\nend $function$\n";
+   await db.query(guardSource);
+   await db.query("create trigger fixture_org_identity before update or delete on project_organization_nodes for each row execute function project_org_identity_guard()");
+   await db.query(readFileSync('supabase/migrations/20261208143000_retained_owner_reentry.sql','utf8').replace(/^BEGIN;\s*/,'').replace(/COMMIT;\s*$/,''));
+   await db.query('savepoint unauthorized_node');
+   await assert.rejects(()=>db.query("update project_organization_nodes set token_limit=token_limit+1 where id=$1",[workerId]),/Token allocation amendment/);
+   await db.query('rollback to savepoint unauthorized_node');
+   const rejectedState=structuredClone(renewedState);
+   rejectedState.source.inspectionKind='rejected-checkpoint-inspection';
+   const priorPlan=structuredClone(plan);
+   Object.assign(rejectedState.capacity,{current:{developmentTokens:450000,packageTokens:510000,nativeCalls:24},
+    usage:{nativeTokens:140238,smartTokens:193274,calls:12,packageTokens:193274},
+    remaining:{projectTokens:382628,parentTokens:422849,workerTokens:337059},commitments:{otherWorkerUnspentTokens:52333},
+    rejectedReentry:{priorPlan,projectTokens:1894000,rootId:id.principal,rootTokens:1894000,workerId,workerTokens:665720,otherWorkerContractTokens:187720,otherPackageTokens:0},
+    developmentContractHash:newContractHash,packageContractHash:newPackageHash});
+   rejectedState.lifecycle.snapshot.approval.developer_authority.checkpoint=originalWip;
+   Object.assign(rejectedState.lifecycle.position,{cumulativeTokens:570000,developmentTokens:510000,developmentCalls:28,developmentConsumedCalls:12,accountEncumberedTokens:140238,committedMicrousd:'348371',ceilingMicrousd:'7980000'});
+   const latestReserved=[14740,15340,14858,17273],latestActual=[11000,11200,11500,11750],requests=[];
+   for(let k=0;k<4;k++){
+    const callId=randomUUID(),missionCallId=randomUUID();
+    rejectedState.lifecycle.snapshot.calls.push({id:callId,legacy_mission_call_id:missionCallId,reserved_tokens:latestReserved[k],actual_tokens:latestActual[k],state:'settled'});
+    await db.query('insert into mission_calls(job_id,id,lease) values($1,$2,$3)',[id.task,missionCallId,id.grant]);
+    requests.push({callId,requestHash:String(k+1).repeat(64),reservationTokens:latestReserved[k],actualTokens:latestActual[k],inputTokens:latestReserved[k]-5120,opaqueTokens:0,outputTokens:4096,protocolTokens:1024});
+   }
+   const rejectedFailure={...failure,kind:'authenticated-rejected-checkpoint',version:1,settledTokens:140238,
+    diagnostic:{kind:'rejected-retained-checkpoint-diagnostic',runId:failure.runId,releaseSha:release,baselineSha:baseline,retainedCheckpointSha:originalWip.checkpointSha,artifactSha256:'a'.repeat(64),diagnosticsDigest:'b'.repeat(64),unauthorized:[{status:' M',path:'app/approved/legacy.ts'}]},
+    history:{code:'NATIVE_WIP_CHECKPOINT_DENIED',runId:failure.runId,jobId:103,logDigest:'c'.repeat(64),maxObservedReservation:17273,requests},
+    settledCallIds:requests.map(r=>r.callId).sort()};
+   delete rejectedFailure.admission;
+   const rejectedDual={...dual,retainedWip:originalWip,latestFailure:rejectedFailure,lineage:{kind:'consumed-retained-owner-lineage',approvalId:id.approval,retainedCheckpointSha:originalWip.checkpointSha,lineageDigest:'d'.repeat(64)}};
+   const nextWindow=(await one('select project_retained_wip_window_proof($1) proof',[rejectedState.source])).proof;
+   rejectedState.capacity.window=nextWindow;
+   const rejectedProposal=structuredClone(renewedProposal);
+   rejectedProposal.current=structuredClone(rejectedState.lifecycle.position);
+   Object.assign(rejectedProposal.proposed,{cumulativeTokens:632211,developmentTokens:572211,developmentCalls:32,ceilingMicrousd:'8850954'});
+   Object.assign(rejectedProposal.additions,{tokens:62211,developmentTokens:62211,nativeCalls:4});
+   rejectedProposal.conservativeIncrementalMicrousd='8502583';rejectedProposal.expiresAt=Date.now()+900000;
+   const ev=rejectedProposal.evidence[0];
+   Object.assign(ev,{checkpoint:rejectedDual,plan:priorPlan,window:nextWindow,currentDelegated:rejectedState.capacity.current,
+    parentAmendment:{projectTokens:{current:1894000,proposed:1950309},root:{id:id.principal,current:1894000,proposed:1950309},worker:{id:workerId,current:665720,proposed:699931}}});
+   Object.assign(ev.resources,{previousContractHash:newContractHash,previousPackageHash:newPackageHash,developmentTokens:512211,packageTokens:572211,developmentCalls:28});
+   const deniedProposal=structuredClone(rejectedProposal);deniedProposal.evidence[0].parentAmendment.projectTokens.proposed++;
+   await db.query('savepoint rejected_parent');
+   await assert.rejects(()=>db.query('select project_retained_wip_validate_proposal($1,$2,$3)',[rejectedState,deniedProposal,rejectedDual]),/minimum parent adjustment/);
+   await db.query('rollback to savepoint rejected_parent');
+   const beforeRejectedOffer=await snapshot();
+   const reentryOffer=(await one('select project_retained_wip_store_offer($1,$2,$3) r',[rejectedState,rejectedProposal,rejectedDual])).r;
+   const afterRejectedOffer=await snapshot();
+   for(const name of tables.filter(n=>n!=='benchmark_lifecycle_proposals'))assert.deepEqual(afterRejectedOffer[name],beforeRejectedOffer[name],name);
+   const reentry=(await one("select project_retained_wip_commit_decision($1,o,$2,$3,'approved',$4,$5) r from benchmark_lifecycle_proposals o where o.id=$6",[rejectedState,id.owner,id.task,release,rejectedDual,reentryOffer.id])).r;
+   assert.equal(reentry.state,'approved');
+   assert.equal((await one('select token_allowance from work_projects where id=$1',[id.project])).token_allowance,'1950309');
+   assert.equal((await one('select token_limit from project_organization_nodes where id=$1',[workerId])).token_limit,'699931');
+   assert.equal((await one('select token_limit from project_organization_nodes where id=$1',[id.principal])).token_limit,'1950309');
+   assert.equal((await one('select active_mission_id from work_projects where id=$1',[id.project])).active_mission_id,id.mission);
+   assert.equal((await one('select count(*)::int n from project_work_package_attempts')).n,1);
+   assert.equal((await one('select count(*)::int n from benchmark_execution_grants')).n,beforeRejectedOffer.benchmark_execution_grants.length);
+   assert.equal((await one('select consumed_at from benchmark_native_spending_approvals where id=$1',[reentry.approvalId])).consumed_at,null);
+   const afterRejectedDecision=await snapshot();
+   for(const name of ['project_work_package_attempts','mission_calls','benchmark_budget_calls','benchmark_budget_accounts','project_organization_decisions'])
+    assert.deepEqual(afterRejectedDecision[name],beforeRejectedOffer[name],name);
+   console.log('REJECTED_RETAINED_OWNER_TRANSACTION_PASS: original task, authentic decision, exact resource and time changes, real immutable node guards, no grant or charge.');
+
   }finally{await db.query('rollback');}
   assert.deepEqual(await snapshot(),beforeDecision);
   const committed=await decide();
