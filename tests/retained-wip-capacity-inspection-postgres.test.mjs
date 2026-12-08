@@ -131,6 +131,16 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
   await db.query(readFileSync('supabase/migrations/20261208011500_retained_wip_nested_source.sql','utf8'));
   assert.deepEqual(await snapshot(),before);
   assert.deepEqual((await inspect()).source,proof.source);
+  const strictReaders=async()=>(await db.query("select oid::regprocedure::text name,pg_get_functiondef(oid) body from pg_proc where oid in ('project_org_retained_wip_capacity_source(uuid,uuid)'::regprocedure,'project_org_retained_wip_capacity_position(uuid,uuid,uuid)'::regprocedure,'developer_retained_wip_binding(uuid,uuid,uuid,uuid)'::regprocedure,'developer_retained_wip_snapshot(uuid,uuid,uuid,uuid)'::regprocedure,'project_retained_wip_capacity_inspect(uuid,uuid,uuid,uuid)'::regprocedure) order by name")).rows;
+  const strictBefore=await strictReaders();
+  await db.query(readFileSync('supabase/migrations/20261208130000_retained_wip_rejected_inspection.sql','utf8'));
+  assert.deepEqual(await strictReaders(),strictBefore);
+  assert.deepEqual(await snapshot(),before);
+  const rejectedArgs=[id.owner,id.task,id.managerJob,id.package,'rejected-checkpoint-inspection'];
+  const rejectedQuery='select project_retained_wip_capacity_inspect($1,$2,$3,$4,$5) r';
+  await db.query('set role service_role');
+  await assert.rejects(()=>db.query(rejectedQuery,rejectedArgs),/binding denied/);
+  await db.query('reset role');
   const nestedSourceHash='9'.repeat(64);
   const nestedSourceOffer={kind:'authenticated-retained-wip-capacity',version:1,retainedWip:checkpoint,capacitySourceStateHash:nestedSourceHash};
   const nestedSourceAuthority={...authority,retainedCapacityEvidence:nestedSourceOffer,
@@ -165,6 +175,26 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    // The new envelope handling must not silently reclassify a rejected WIP.
    await db.query('update agent_missions set detail=$2 where id=$1',[id.manager,'NATIVE_WIP_RECOVERY_DENIED: diagnostics do not identify unfinished same-task WIP']);
    assert.equal(await source(),null);
+   const rejectedDetail='NATIVE_WIP_RECOVERY_DENIED: diagnostics do not identify unfinished same-task WIP';
+   await db.query("update mission_assignments set result=jsonb_set(result,'{detail}',to_jsonb($2::text)) where id=$1",[id.managerJob,rejectedDetail]);
+   const rejectedBefore=await snapshot();
+   await db.query('set role service_role');
+   const rejectedProof=(await one(rejectedQuery,rejectedArgs)).r;
+   assert.deepEqual(rejectedProof.source,{...proof.source,inspectionKind:'rejected-checkpoint-inspection'});
+   assert.equal(rejectedProof.lifecycle.approvalId,id.approval);
+   assert.equal(rejectedProof.capacity.approvalId,id.approval);
+   assert.deepEqual((await one(rejectedQuery,rejectedArgs)).r,rejectedProof);
+   const denied=async(action,pattern)=>{await db.query('savepoint rejected_denial');try{await assert.rejects(action,pattern);}finally{await db.query('rollback to savepoint rejected_denial');await db.query('release savepoint rejected_denial');}};
+   await denied(()=>db.query('select project_retained_wip_capacity_inspect($1,$2,$3,$4)',rejectedArgs.slice(0,4)),/binding denied/);
+   await denied(()=>db.query(rejectedQuery,[...rejectedArgs.slice(0,4),'clean-capacity']),/binding denied/);
+   await denied(()=>db.query(rejectedQuery,[randomUUID(),...rejectedArgs.slice(1)]),/binding denied/);
+   await denied(()=>db.query('select project_org_retained_wip_capacity_source($1,$2,$3)',[id.managerJob,id.package,rejectedArgs[4]]),{code:'42501'});
+   await db.query('reset role');
+   await db.query('set role authenticated');
+   await denied(()=>db.query(rejectedQuery,rejectedArgs),{code:'42501'});
+   await db.query('reset role');
+   assert.equal(await source(),null);
+   assert.deepEqual(await snapshot(),rejectedBefore);
   }finally{await db.query('rollback');}
   assert.deepEqual(await snapshot(),before);
   // Independent SQL validation of the complete proposed resource position.
