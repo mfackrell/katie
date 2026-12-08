@@ -100,7 +100,15 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
  const oversized=structuredClone(commission);oversized.tasks.development.inventory[0].contextChars=999999;await rejects(()=>decide(s,[oversized]),/decompose before dispatch/);
  const wrongParent=structuredClone(commission);wrongParent.tasks.development.parentObjective='Unapproved parent';await rejects(()=>decide(s,[wrongParent]),/SMART contract/);
  // Unsupported direct rosters fail before any coding allowance is consumed.
- for(const amendment of [appoint('Additional writer',10000,['analysis']),{action:'amend_delegation',nodeId:reviewer.id,expectedTools:reviewer.tools,expectedDeadline:reviewer.deadline.toISOString(),tools:[...reviewer.tools,'development'],reason:'Synthetic reviewer authority boundary'}]){
+ // Read the exact stored prior contract as PostgreSQL JSON. pg's JavaScript
+ // Date conversion loses fractional microseconds from the retained window;
+ // the authenticated amendment compares timestamptz at full precision.
+ const priorReviewer=(await db.query("select to_jsonb(n) prior,(deadline-interval '1 microsecond')::text stale_deadline from project_organization_nodes n where id=$1",[reviewer.id])).rows[0];
+ assert.equal(priorReviewer.prior.id,reviewer.id);
+ assert.deepEqual(priorReviewer.prior.tools,reviewer.tools);
+ const reviewerAmendment={action:'amend_delegation',nodeId:reviewer.id,expectedTools:priorReviewer.prior.tools,expectedDeadline:priorReviewer.prior.deadline,tools:[...priorReviewer.prior.tools,'development'],reason:'Synthetic reviewer authority boundary'};
+ await rejects(()=>decide(s,[{...reviewerAmendment,expectedDeadline:priorReviewer.stale_deadline}]),/Delegation changed; refresh the exact prior contract/);
+ for(const amendment of [appoint('Additional writer',10000,['analysis']),reviewerAmendment]){
   await beginProbe();await decide(s,[amendment]);
   await db.query('reset role');await db.query('update project_organization_nodes set decision_needed=true where id=$1',[director.id]);await db.query('set role service_role');
   const unsupported=await session();
