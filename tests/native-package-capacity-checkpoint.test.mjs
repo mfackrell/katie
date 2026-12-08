@@ -124,7 +124,7 @@ test('rejected retained checkpoint logs bind exactly the settled requests withou
  assert.equal(proof.maxObservedReservation,18273);
  assert.equal(proof.requests.reduce((n,r)=>n+r.reservationTokens,0),62211);
  assert.equal(proof.requests.reduce((n,r)=>n+r.actualTokens,0),45450);
- assert.deepEqual(proof.requests.map(r=>r.callId),calls.map(c=>c.id));
+ assert.deepEqual(Array.from(proof.requests,r=>r.callId),calls.map(c=>c.id));
  assert.match(proof.logDigest,/^[a-f0-9]{64}$/);
  assert.equal('admission' in proof,false);
  assert.deepEqual(calls,before);
