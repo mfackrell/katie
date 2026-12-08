@@ -14,7 +14,7 @@ import {
   KATIE_EVALUATION_FIXTURES,EVALUATION_PLAN_KEY,EVALUATION_RESULTS_KEY,EVALUATION_ASSESSMENT_KEY,
   validateEvaluationChoices,prepareEvaluationPlan,publicEvaluationPreview,runControlledEvaluation,
   validateEvaluationAssessment,assessmentRequestId,evaluationDigest,isEvaluationHash,
-  summarizeEvaluationAttempts,type EvaluationPlan,type EvaluationResult,
+  summarizeEvaluationAttempts,deriveEvaluationRecovery,type EvaluationPlan,type EvaluationResult,
 } from "@/lib/models/capability-evaluation";
 
 export const runtime="nodejs";
@@ -42,6 +42,18 @@ async function loadScopedWorkflow(ownerId:string,actorId:string,chatId:string,re
   const workflow=object(result.data);
   if(workflow.owner_id!==ownerId||workflow.actor_id!==actorId||workflow.chat_id!==chatId||workflow.request_id!==requestId)throw new Error("Evaluation workflow not found for this owner and conversation");
   return workflow;
+}
+async function recoveryFor(scope:{ownerId:string;actorId:string;chatId:string},sourceRequestId:string){
+  const source=await loadScopedWorkflow(scope.ownerId,scope.actorId,scope.chatId,sourceRequestId);
+  const plan=object(object(source.checkpoints)[EVALUATION_PLAN_KEY]) as unknown as EvaluationPlan;
+  if(!Array.isArray(plan.calls)||plan.calls.length<2||plan.calls.length>28)throw new Error("Invalid original evaluation plan");
+  const client=getSupabaseAdminClient(),ledger=createStandaloneLedger();
+  const [count,attempts]=await Promise.all([
+    client.from("standalone_provider_attempts").select("id",{count:"exact",head:true}).eq("owner_id",scope.ownerId).eq("request_id",sourceRequestId),
+    Promise.all(plan.calls.map(call=>ledger.lookupAttempt(scope.ownerId,sourceRequestId,"model_evaluation_answer_"+call.id+":0"))),
+  ]);
+  if(count.error||count.count===null)throw new Error("Original evaluation accounting unavailable");
+  return deriveEvaluationRecovery(source,attempts,count.count);
 }
 function workflowRequest(request:NextRequest,requestId:string,body:Record<string,unknown>){
   const headers=new Headers(request.headers);headers.set("x-request-id",requestId);headers.set("content-type","application/json");
@@ -103,21 +115,28 @@ export async function POST(request:NextRequest){
       });
     }
     if(raw.operation!=="preview"&&raw.operation!=="run")return json({error:"Use preview, run or assess"},400);
-    const choices=validateEvaluationChoices(raw),requestId=choices.requestId??randomUUID();choices.requestId=requestId;
+    const recovering=raw.recoverySourceRequestId!==undefined;
+    if(recovering&&(typeof raw.recoverySourceRequestId!=="string"||!raw.recoverySourceRequestId))return json({error:"Original evaluation request required"},400);
+    const residual=recovering?await recoveryFor(scope,String(raw.recoverySourceRequestId)):null;
+    const choices=residual?.choices??validateEvaluationChoices(raw),requestId=choices.requestId??randomUUID();choices.requestId=requestId;
+    if(residual&&raw.operation==="run"){
+      const submitted=validateEvaluationChoices(raw);
+      if(evaluationDigest(submitted)!==evaluationDigest(choices))return json({error:"Residual run changed its exact request, models, missing fixtures or remaining limit"},409);
+    }
     const available=await eligibleConfiguration();
     if(choices.models.some(model=>!available.models.some(candidate=>candidate.provider===model.provider&&candidate.modelId===model.modelId)))return json({error:"Every exact model must remain eligible and its provider available"},409);
     const secret=process.env.INTERNAL_API_TOKEN??process.env.SUPABASE_SERVICE_ROLE_KEY;
     if(!secret)throw new Error("Evaluation blinding secret unavailable");
     if(raw.operation==="preview"){
-      const context=await assembleContext(scope.actorId,scope.chatId);
-      const plan=await runWithStandaloneAccounting({userId:scope.ownerId,actorId:scope.actorId,chatId:scope.chatId,requestId},()=>prepareEvaluationPlan(choices,context,available.providers,secret));
+      const context=residual?.context??await assembleContext(scope.actorId,scope.chatId);
+      const plan=await runWithStandaloneAccounting({userId:scope.ownerId,actorId:scope.actorId,chatId:scope.chatId,requestId},()=>prepareEvaluationPlan(choices,context,available.providers,secret,residual?.recovery));
       return json(publicEvaluationPreview(plan));
     }
     if(!raw.requestId||!isEvaluationHash(raw.planHash))return json({error:"Run requires the preview's exact requestId and planHash"},400);
-    const body={actorId:scope.actorId,chatId:scope.chatId,operation:"run",...choices,planHash:raw.planHash};
+    const body={actorId:scope.actorId,chatId:scope.chatId,operation:"run",...choices,planHash:raw.planHash,...(residual?{recoverySourceRequestId:residual.recovery.sourceRequestId}:{})};
     return await executeStandaloneWorkflow(workflowRequest(request,requestId,body),body,async()=>{
       const plan=await cachedWorkflowValue(EVALUATION_PLAN_KEY,async()=>{
-        const context=await assembleContext(scope.actorId,scope.chatId),prepared=await prepareEvaluationPlan(choices,context,available.providers,secret);
+        const context=residual?.context??await assembleContext(scope.actorId,scope.chatId),prepared=await prepareEvaluationPlan(choices,context,available.providers,secret,residual?.recovery);
         if(prepared.planHash!==raw.planHash||prepared.blockers.length)throw new Error("Preview changed or quote is blocked; no paid evaluation call was sent. Preview again.");
         return prepared;
       });

@@ -27,10 +27,11 @@ export type EvaluationFixture={id:string;label:string;context:string;prompt:stri
 export const KATIE_EVALUATION_FIXTURE_VERSION=fixturesManifest.version;
 export const KATIE_EVALUATION_FIXTURES=fixturesManifest.fixtures as EvaluationFixture[];
 export type EvaluationChoices={requestId?:string;models:EvaluationModel[];fixtureIds:string[];spendingLimitMicrousd:string};
+export type EvaluationRecovery={sourceRequestId:string;sourcePlanHash:string;sourcePacketSha256:string;settledMicrousd:string;originalLimitMicrousd:string;receiptBindingsSha256:string};
 export type EvaluationPlan={
   version:"katie-evaluation-plan-v1";requestId:string;ownerId:string;actorId:string;chatId:string;planHash:string;
   fixtureVersion:string;pricingVersion:string;budgetRevision:number;spendingLimitMicrousd:string;reservedMicrousd:string;blockers:string[];
-  personaSha256:string;personaCharacters:number;fixtureIds:string[];models:EvaluationModel[];
+  personaSha256:string;personaCharacters:number;fixtureIds:string[];models:EvaluationModel[];recovery?:EvaluationRecovery;
   calls:Array<{id:string;answerId:string;fixtureId:string;model:EvaluationModel;params:ChatGenerateParams;commonInputSha256:string;requestHash:string;reservedMicrousd:string;inputAllowance:number;outputAllowance:number}>;
 };
 export type EvaluationAnswer={
@@ -82,7 +83,7 @@ export function validateEvaluationChoices(input:unknown):EvaluationChoices {
 }
 
 export async function prepareEvaluationPlan(choices:EvaluationChoices,context:Pick<ChatGenerateParams,"name"|"persona"|"cacheablePersona">,
-  providers:LlmProvider[],secret:string):Promise<EvaluationPlan> {
+  providers:LlmProvider[],secret:string,recovery?:EvaluationRecovery):Promise<EvaluationPlan> {
   const scope=getAccountingScope();if(scope?.kind!=="standalone"||!secret)throw new Error("Evaluation preview requires verified owner context");
   const ledger=createStandaloneLedger(),configuration=await ledger.readConfiguration(scope.context.userId);
   if(!configuration)throw new Error("Owner accounting configuration unavailable");
@@ -111,12 +112,76 @@ export async function prepareEvaluationPlan(choices:EvaluationChoices,context:Pi
   const body={version:"katie-evaluation-plan-v1" as const,requestId,ownerId:scope.context.userId,actorId:scope.context.actorId,chatId:scope.context.chatId,
     fixtureVersion:fixturesManifest.version,pricingVersion:pricing.version,budgetRevision:configuration.budget_revision,
     spendingLimitMicrousd:choices.spendingLimitMicrousd,reservedMicrousd:reserved.toString(),blockers,
-    personaSha256:evaluationTextHash(context.persona),personaCharacters:context.persona.length,fixtureIds:[...choices.fixtureIds],models:structuredClone(choices.models),calls};
+    personaSha256:evaluationTextHash(context.persona),personaCharacters:context.persona.length,fixtureIds:[...choices.fixtureIds],models:structuredClone(choices.models),calls,...(recovery?{recovery}: {})};
   return {...body,planHash:evaluationDigest(body)};
 }
+
+/** Recover only fixtures omitted from a completed, receipt-backed original comparison.
+ * This is not a new spending authorization. The source plan and all its original
+ * attempts must match, and every retry uses a single deterministic workflow ID. */
+export function deriveEvaluationRecovery(source:Record<string,unknown>,attempts:Array<LedgerAttempt|null>,attemptCount:number){
+  const checkpoints=object(source.checkpoints);
+  const plan=checkpoints[EVALUATION_PLAN_KEY] as EvaluationPlan|undefined;
+  const result=checkpoints[EVALUATION_RESULTS_KEY] as EvaluationResult|undefined;
+  const reject=()=>{throw new Error("Original evaluation recovery evidence is incomplete or changed; no call was authorized");};
+  if(source.status!=="completed"||!plan||!result||plan.version!=="katie-evaluation-plan-v1"||
+    result.version!=="katie-evaluation-results-v1"||plan.recovery||plan.fixtureVersion!==KATIE_EVALUATION_FIXTURE_VERSION||
+    plan.requestId!==source.request_id||plan.ownerId!==source.owner_id||plan.actorId!==source.actor_id||plan.chatId!==source.chat_id)return reject();
+  const {planHash,...body}=plan;
+  const original=validateEvaluationChoices({requestId:plan.requestId,models:plan.models,fixtureIds:plan.fixtureIds,spendingLimitMicrousd:plan.spendingLimitMicrousd});
+  const missing=KATIE_EVALUATION_FIXTURES.filter(fixture=>!original.fixtureIds.includes(fixture.id)).map(fixture=>fixture.id);
+  if(!missing.length||plan.blockers.length||evaluationDigest(body)!==planHash||result.planHash!==planHash||
+    plan.calls.length!==original.models.length*original.fixtureIds.length||plan.calls.length!==result.answers.length||
+    attempts.length!==plan.calls.length||attemptCount!==plan.calls.length||
+    canonicalJson(makeBlindedEvaluationPacket(plan,result.answers))!==canonicalJson(result.packet))return reject();
+  const context=(({name,persona,cacheablePersona})=>({name,persona,...(cacheablePersona?{cacheablePersona}: {})}))(plan.calls[0].params);
+  if(evaluationTextHash(context.persona)!==plan.personaSha256||context.persona.length!==plan.personaCharacters)return reject();
+  const seen=new Set<string>(),answerIds=new Set<string>(),receiptIds=new Set<string>(),bindings:unknown[]=[];
+  let settled=0n;
+  for(const call of plan.calls){
+    const fixture=KATIE_EVALUATION_FIXTURES.find(row=>row.id===call.fixtureId);
+    const index=original.models.findIndex(row=>row.provider===call.model.provider&&row.modelId===call.model.modelId);
+    const key=call.fixtureId+":"+index;
+    const {modelId,...common}=call.params;
+    const attemptKey="model_evaluation_answer_"+call.id+":0";
+    const answer=result.answers.find(row=>row.answerId===call.answerId);
+    const attempt=attempts.find(row=>row?.attempt_key===attemptKey);
+    if(!fixture||!original.fixtureIds.includes(call.fixtureId)||index<0||call.id!==call.fixtureId+"-"+index||
+      seen.has(key)||answerIds.has(call.answerId)||!answer||!attempt||receiptIds.has(attempt.id)||
+      modelId!==call.model.modelId||canonicalJson(common)!==canonicalJson({...context,summary:fixture.context,history:[],user:fixture.prompt,routingMode:"best_answer",promptCacheKey:conversationCacheKey(plan.actorId,plan.chatId)})||
+      evaluationDigest(common)!==call.commonInputSha256||answer.commonInputSha256!==call.commonInputSha256||answer.fixtureId!==call.fixtureId||
+      answer.provider!==call.model.provider||answer.requestedModelId!==call.model.modelId||answer.resolvedModelId!==call.model.modelId||
+      answer.attemptKey!==attemptKey||answer.attemptId!==attempt.id||answer.answerSha256!==evaluationTextHash(answer.text)||
+      attempt.owner_id!==plan.ownerId||attempt.actor_id!==plan.actorId||attempt.chat_id!==plan.chatId||attempt.request_id!==plan.requestId||
+      attempt.state!=="settled"||attempt.provider!==call.model.provider||attempt.model!==call.model.modelId||
+      (attempt.resolved_model??attempt.model)!==call.model.modelId||attempt.prepared_hash!==call.requestHash||
+      answer.preparedSha256!==call.requestHash||attempt.pricing_version!==plan.pricingVersion||answer.pricingVersion!==plan.pricingVersion||
+      !attempt.provider_receipt_id||attempt.provider_receipt_id!==answer.providerReceiptId||
+      evaluationDigest(attempt.response_checkpoint)!==answer.checkpointSha256||
+      typeof attempt.actual_microusd!=="string"||!moneyPattern.test(attempt.actual_microusd)||attempt.actual_microusd!==answer.actualMicrousd||
+      attempt.usage?.inputTokens!==answer.inputTokens||attempt.usage?.outputTokens!==answer.outputTokens||attempt.settled_at!==answer.observedAt)return reject();
+    const receipt=capabilityOutcomeReceiptIdentity(attempt.response_checkpoint);
+    const prepared=object(attempt.prepared_payload);
+    if(receipt?.id!==attempt.provider_receipt_id||receipt?.model!==call.model.modelId||
+      capabilityOutcomeReceiptText(attempt.response_checkpoint)!==answer.text||
+      evaluationDigest({schemaVersion:prepared.schemaVersion,provider:prepared.provider,model:prepared.model,endpoint:prepared.endpoint,payload:prepared.payload})!==call.requestHash)return reject();
+    seen.add(key);answerIds.add(call.answerId);receiptIds.add(attempt.id);
+    settled+=BigInt(attempt.actual_microusd);
+    bindings.push({attemptId:attempt.id,attemptKey,receiptId:attempt.provider_receipt_id,preparedSha256:call.requestHash,checkpointSha256:answer.checkpointSha256,actualMicrousd:attempt.actual_microusd});
+  }
+  const limit=BigInt(original.spendingLimitMicrousd);
+  if(settled.toString()!==result.actualMicrousd||settled>=limit)return reject();
+  const hash=evaluationDigest({kind:"katie-evaluation-missing-fixtures-v1",ownerId:plan.ownerId,sourceRequestId:plan.requestId});
+  const requestId=hash.slice(0,8)+"-"+hash.slice(8,12)+"-5"+hash.slice(13,16)+"-8"+hash.slice(17,20)+"-"+hash.slice(20,32);
+  const choices=validateEvaluationChoices({requestId,models:original.models,fixtureIds:missing,spendingLimitMicrousd:(limit-settled).toString()});
+  const recovery:EvaluationRecovery={sourceRequestId:plan.requestId,sourcePlanHash:planHash,sourcePacketSha256:result.packet.packetSha256,
+    settledMicrousd:settled.toString(),originalLimitMicrousd:limit.toString(),receiptBindingsSha256:evaluationDigest(bindings)};
+  return {choices,context,recovery};
+}
+
 export function publicEvaluationPreview(plan:EvaluationPlan){
   return {requestId:plan.requestId,planHash:plan.planHash,reservedMicrousd:plan.reservedMicrousd,spendingLimitMicrousd:plan.spendingLimitMicrousd,
-    blockers:plan.blockers,personaSha256:plan.personaSha256,personaCharacters:plan.personaCharacters,fixtureVersion:plan.fixtureVersion,pricingVersion:plan.pricingVersion,
+    blockers:plan.blockers,...(plan.recovery?{recovery:plan.recovery}:{}),personaSha256:plan.personaSha256,personaCharacters:plan.personaCharacters,fixtureVersion:plan.fixtureVersion,pricingVersion:plan.pricingVersion,
     calls:plan.calls.map(call=>({fixtureId:call.fixtureId,provider:call.model.provider,modelId:call.model.modelId,inputAllowance:call.inputAllowance,outputAllowance:call.outputAllowance,reservedMicrousd:call.reservedMicrousd,requestHash:call.requestHash})),
     costCaveat:"Conservative serialized-call reservations include full allowed output/reasoning and assume no cache savings. They are estimates, not guarantees about a provider's invoice. Unplanned continuations/retries are blocked; actual settled costs are reported separately."};
 }

@@ -15,7 +15,7 @@ import { GoogleProvider } from "../lib/providers/google-provider";
 import { conversationCacheKey } from "../lib/providers/openai-cache";
 import { EVALUATION_PLAN_KEY,EVALUATION_RESULTS_KEY,KATIE_EVALUATION_FIXTURES,evaluationDigest,evaluationTextHash,
   prepareEvaluationPlan,runControlledEvaluation,validateEvaluationChoices,validateEvaluationAssessment,evaluationRatings,
-  summarizeEvaluationAttempts,assessmentRequestId,type EvaluationPlan,type EvaluationResult } from "../lib/models/capability-evaluation";
+  summarizeEvaluationAttempts,assessmentRequestId,deriveEvaluationRecovery,type EvaluationPlan,type EvaluationResult } from "../lib/models/capability-evaluation";
 import { verifyEvaluationEvidence,storeEvaluationEvidence,readEvaluationEvidence,type EvaluationEvidenceBatch } from "../lib/models/capability-evaluation-evidence";
 
 const owner=maintenance.maintenance.scopes[0];
@@ -24,7 +24,7 @@ const measuredAt="2026-12-03T12:00:00.000Z",assessedAt="2026-12-04T12:00:00.000Z
 const persona={name:"Katie",persona:"Synthetic test persona: keep conversational context and be precise."};
 const choices=()=>validateEvaluationChoices({requestId:identity.requestId,models:[{provider:"openai",modelId:"gpt-4o-mini"},{provider:"anthropic",modelId:"claude-sonnet-5-5"}],fixtureIds:["casual-humor"],spendingLimitMicrousd:"2000000"});
 
-function harness(t:TestContext,options:{incomplete?:boolean;cost?:(index:number,quoted:string)=>string}={}){
+function harness(t:TestContext,options:{incomplete?:boolean;exactIdentity?:boolean;cost?:(index:number,quoted:string)=>string}={}){
   const configuration:LedgerConfiguration={owner_id:identity.userId,timezone:"America/Chicago",per_call_limit_microusd:"2000000",request_limit_microusd:"2000000",budget_revision:3};
   let pricing:PricingSnapshot=PRICING_SNAPSHOT,sends=0;
   const attempts:LedgerAttempt[]=[],checkpoints:Record<string,unknown>={};
@@ -42,7 +42,7 @@ function harness(t:TestContext,options:{incomplete?:boolean;cost?:(index:number,
     const quote=estimatePreparedRequest(prepared,pricing);
     assertQuotedEvaluationAdmission({requestHash:prepared.hash,pricingVersion:pricing.version,reservedMicrousd:quote.reservationMicrousd!,budgetRevision:configuration.budget_revision});
     const admitted=nextStandaloneAttempt()!;sends++;
-    const text=`Synthetic answer ${sends}: keep the same context.`,resolved=`${params.modelId}-exact-fixture-version`;
+    const text=`Synthetic answer ${sends}: keep the same context.`,resolved=options.exactIdentity?params.modelId!:`${params.modelId}-exact-fixture-version`;
     const receiptId=`synthetic-receipt-${sends}`;
     const body=name==="openai"?{id:receiptId,model:resolved,choices:[{message:{content:text},finish_reason:options.incomplete?"length":"stop"}]}:
       {id:receiptId,model:resolved,content:[{type:"text",text}],stop_reason:options.incomplete?"max_tokens":"end_turn"};
@@ -203,4 +203,37 @@ test("bounded assessment discovery retains prior valid grades without refreshing
   const removed=storeEvaluationEvidence(first.provider,first.modelId,old,{...batch,inspectedAssessments:[`${identity.userId}:${identity.actorId}:${assessmentId}`],rejected:1});
   assert.equal(runWithStandaloneAccounting({...identity,requestId:"later-request"},()=>readEvaluationEvidence(first.provider,first.modelId,removed,later)),undefined);
   assert.equal(getAccountingScope(),undefined,"background maintenance does not install conversation accounting");
+});
+
+test("missing-fixture recovery derives a single immutable residual quote from exact settled original evidence",async t=>{
+  const h=harness(t,{exactIdentity:true}), selected={...choices(),fixtureIds:KATIE_EVALUATION_FIXTURES.filter(f=>f.id!=="casual-humor").map(f=>f.id)};
+  const frozen={...persona,cacheablePersona:"Synthetic frozen cacheable instructions"};
+  const plan=await runWithStandaloneAccounting(identity,()=>prepareEvaluationPlan(selected,frozen,h.providers,"synthetic-blinding-secret"));
+  const result=await runWithStandaloneAccounting(identity,()=>runControlledEvaluation(plan,h.providers));
+  const source={owner_id:identity.userId,actor_id:identity.actorId,chat_id:identity.chatId,request_id:identity.requestId,status:"completed",
+    checkpoints:{[EVALUATION_PLAN_KEY]:plan,[EVALUATION_RESULTS_KEY]:result}};
+  assert.equal(h.sends,12);
+  const residual=deriveEvaluationRecovery(source,h.attempts,12);
+  assert.deepEqual(residual.context,frozen);
+  assert.deepEqual(residual.choices.models,selected.models);
+  assert.deepEqual(residual.choices.fixtureIds,["casual-humor"]);
+  assert.equal(residual.choices.spendingLimitMicrousd,"1999628");
+  assert.equal(residual.recovery.settledMicrousd,"372");
+  assert.equal(residual.recovery.sourcePlanHash,plan.planHash);
+  assert.deepEqual(deriveEvaluationRecovery(source,h.attempts,12),residual);
+  const nextIdentity={...identity,requestId:residual.choices.requestId!};
+  const quoted=await runWithStandaloneAccounting(nextIdentity,()=>prepareEvaluationPlan(residual.choices,residual.context,h.providers,"synthetic-blinding-secret",residual.recovery));
+  assert.equal(quoted.calls.length,2);assert.deepEqual(quoted.blockers,[]);
+  assert.equal(quoted.spendingLimitMicrousd,"1999628");
+  assert.deepEqual(quoted.recovery,residual.recovery);
+  assert.equal(quoted.personaSha256,plan.personaSha256);
+  assert.equal(h.sends,12,"recovery and quotation must send no paid calls");
+  assert.throws(()=>deriveEvaluationRecovery(source,h.attempts,13),/incomplete or changed/);
+  assert.throws(()=>deriveEvaluationRecovery(source,h.attempts.slice(1),12),/incomplete or changed/);
+  const changed=structuredClone(h.attempts);changed[0].actual_microusd="32";
+  assert.throws(()=>deriveEvaluationRecovery(source,changed,12),/incomplete or changed/);
+  const wrong=structuredClone(source);wrong.chat_id="another-chat";
+  assert.throws(()=>deriveEvaluationRecovery(wrong,h.attempts,12),/incomplete or changed/);
+  const altered=structuredClone(source);altered.checkpoints[EVALUATION_PLAN_KEY].calls[0].params.persona="changed";
+  assert.throws(()=>deriveEvaluationRecovery(altered,h.attempts,12),/incomplete or changed/);
 });
