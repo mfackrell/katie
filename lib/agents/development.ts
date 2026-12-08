@@ -328,8 +328,8 @@ async function authenticatedRetainedDispatch(taskId:string,approvalId:string,rel
   const ids=[...new Set(approvals.data.flatMap(a=>typeof a.developer_proposal_id==='string'?[a.developer_proposal_id]:[]))];
   if(!ids.length||ids.length>100)throw Error('Complete retained successor owner history unavailable');
   const [offers,decisions]=await Promise.all([
-   db.from('benchmark_lifecycle_proposals').select('*').eq('task_id',taskId).eq('project_id',context.projectId).eq('owner_id',snapshot.ownerId).in('id',ids).order('id',{ascending:true}).limit(101).returns<Record<string,unknown>[]>(),
-   db.from('benchmark_lifecycle_decisions').select('*').eq('owner_id',snapshot.ownerId).in('proposal_id',ids).order('proposal_id',{ascending:true}).limit(101).returns<Record<string,unknown>[]>()
+   db.from('benchmark_lifecycle_proposals').select('*').eq('task_id',taskId).eq('project_id',context.projectId).eq('owner_id',snapshot.ownerId).in('id',ids).order('id',{ascending:true}).limit(101).returns<Record<string,unknown>>(),
+   db.from('benchmark_lifecycle_decisions').select('*').eq('owner_id',snapshot.ownerId).in('proposal_id',ids).order('proposal_id',{ascending:true}).limit(101).returns<Record<string,unknown>>()
   ]);
   if(offers.error||decisions.error||offers.data?.length!==ids.length||decisions.data?.length!==ids.length)throw Error('Complete retained successor owner history unavailable');
   ownerHistory={historicalOffers:offers.data,historicalDecisions:decisions.data};
