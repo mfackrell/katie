@@ -10,6 +10,7 @@ import {VISUAL_PROFILES,visualManifest,saveVisualEvidence,readVisualEvidence,vis
 import {compactNativeEvidence} from '../scripts/benchmark/native-development-lifecycle.mjs';
 import {stageNativeVisualRecovery,restoreNativeVisualEvidence} from '../scripts/benchmark/native-visual-recovery.mjs';
 import {archiveNativeVisualEvidence,readRecoveryArtifact,installRecoveryGithubFixture} from './helpers/native-recovery-artifacts.mjs';
+import {githubTransport} from './helpers/lifecycle-qualification-adapters.mjs';
 
 test('resource-shortage recovery restores actual failed screenshot bytes after the old runtime is deleted',{timeout:90000},async t=>{
  const root=mkdtempSync(join(tmpdir(),'resource-visual-artifacts-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -49,4 +50,31 @@ test('resource lifecycle archives the real staged subset before destroying the f
  assert.match(source,/import\s*\{[^}]*archiveNativeVisualEvidence[^}]*\}\s*from ['"]\.\/native-recovery-artifacts\.mjs['"]/);
  assert.match(source.slice(archive,remove),/total_count:2,artifacts:\[\{[\s\S]*?\},visualArtifact\]/);
  assert.match(readFileSync('tests/helpers/qualify-lifecycle-continuation.mjs','utf8'),/installRecoveryGithubFixture\(bin,root\)/);
+});
+
+// Both the existing dispatcher adapter and the actual host gh executable must
+// see exactly the same earlier WIP and latest rejected-run bytes.
+test('retained owner continuation fixture exposes both immutable runs and exact latest job logs through both existing transports',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'retained-owner-transport-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const history=join(root,'retained-runs','131'),bin=join(root,'bin');mkdirSync(history,{recursive:true});mkdirSync(bin);
+ const prefix='/repos/mfackrell/katie/actions/';
+ const save=(dir,id,artifactId,body)=>{
+  const workflow={id,head_sha:String(id%10).repeat(40)};
+  writeFileSync(join(dir,'workflow.json'),JSON.stringify(workflow));writeFileSync(join(dir,'artifact.zip'),body);
+  writeFileSync(join(dir,'artifacts.json'),JSON.stringify({total_count:1,artifacts:[{id:artifactId,name:'native-execution-diagnostics',size_in_bytes:body.length,workflow_run:{id,head_sha:workflow.head_sha}}]}));
+ };
+ const earlier=Buffer.from('earlier immutable checkpoint bytes'),latest=Buffer.from('latest rejected checkpoint bytes'),logs=Buffer.from('NATIVE_GATEWAY_DENIAL_CODE NATIVE_WIP_CHECKPOINT_DENIED\n');
+ save(history,131,301,earlier);save(root,132,302,latest);
+ const jobs={total_count:1,jobs:[{id:403,run_id:132,name:'build',conclusion:'failure'}]};
+ writeFileSync(join(root,'jobs.json'),JSON.stringify(jobs));writeFileSync(join(root,'job-403.log'),logs);
+ installRecoveryGithubFixture(bin,root);
+ const Github=githubTransport({fixture:{root},release:'a'.repeat(40),trace:[],issue:{}}),github=new Github();
+ for(const [path,expected] of [['runs/131',{id:131,head_sha:'1'.repeat(40)}],['runs/132',{id:132,head_sha:'2'.repeat(40)}],['artifacts/301/zip',earlier],['artifacts/302/zip',latest],['runs/132/jobs?filter=all&per_page=100',jobs],['jobs/403/logs',logs]]){
+  const bytes=execFileSync(join(bin,'gh'),['api',prefix+path],{stdio:['ignore','pipe','pipe']});
+  assert.deepEqual(Buffer.isBuffer(expected)?bytes:JSON.parse(bytes.toString('utf8')),expected);
+  assert.deepEqual((await github.request('GET '+prefix+path)).data,expected);
+ }
+ assert.throws(()=>readRecoveryArtifact(root,prefix+'jobs/404/logs',true),/Unknown/);
+ save(root,132,301,latest);
+ assert.throws(()=>readRecoveryArtifact(root,prefix+'artifacts/301/zip',true),/ambiguous/);
 });

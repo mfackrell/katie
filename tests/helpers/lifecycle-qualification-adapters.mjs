@@ -1,7 +1,8 @@
 // External transport adapters only. All planning/authorization/dispatch functions
 // execute their production implementation against a disposable PostgreSQL DB.
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,existsSync} from 'node:fs';
+import {readRecoveryArtifact} from './native-recovery-artifacts.mjs';
 import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {syntheticPreviewOrigin} from './lifecycle-preview-transport.mjs';
@@ -45,7 +46,7 @@ export function githubTransport({fixture,release,trace,issue}){
  const bound=args=>{assert.equal(args.owner,'mfackrell');assert.equal(args.repo,'katie');};
  return class GitHub{
   users={getAuthenticated:async()=>({data:{login:'mfackrell',type:'User'}})};
-  request=async path=>{assert.ok(path.startsWith('GET /repos/mfackrell/katie/actions/'));return {data:path.endsWith('/zip')?binary(Number(path.match(/artifacts\/(\d+)/)[1])):path.includes('/artifacts?')?artifacts():workflow()};};
+  request=async path=>{assert.ok(path.startsWith('GET /repos/mfackrell/katie/actions/'));if(existsSync(fixture.root+'/retained-runs')&&!path.endsWith('/artifacts/2/zip'))return {data:readRecoveryArtifact(fixture.root,path.slice(4),path.endsWith('/zip')||path.endsWith('/logs'))};return {data:path.endsWith('/zip')?binary(Number(path.match(/artifacts\/(\d+)/)[1])):path.includes('/artifacts?')?artifacts():workflow()};};
   repos={listDeployments:async args=>{bound(args);assert.equal(args.sha,fixture.completion.reviewedHeadSha);return {data:[{id:132,sha:args.sha,creator:{login:'vercel[bot]'},production_environment:false,environment:'Preview'}]};},listDeploymentStatuses:async args=>{bound(args);assert.equal(args.deployment_id,132);return {data:[{id:133,state:'success',creator:{login:'vercel[bot]'},environment:'Preview',environment_url:syntheticPreviewOrigin}]};},compareCommitsWithBasehead:async args=>{bound(args);assert.equal(args.basehead,fixture.baseline+'...'+fixture.completion.reviewedHeadSha);return {data:{files:verifiedFiles()}};},get:async args=>{bound(args);return {data:{full_name:'mfackrell/katie',owner:{login:'mfackrell',type:'User'},default_branch:'main',permissions:{push:true}}};},getCommit:async()=>({data:{sha:release}}),getContent:async({path,ref})=>{assert.equal(ref,release);return {data:{type:'file',content:readFileSync(resolve(path)).toString('base64')}};}};
   git={listMatchingRefs:async({ref})=>({data:git('for-each-ref','--format=%(refname) %(objectname)','refs/'+ref).split('\n').filter(Boolean).map(line=>{const[ref,sha]=line.split(' ');return {ref,object:{sha}};})}),getCommit:async({commit_sha})=>({data:{tree:{sha:git('show','-s','--format=%T',commit_sha)},parents:git('show','-s','--format=%P',commit_sha).split(' ').map(sha=>({sha})),message:git('show','-s','--format=%B',commit_sha)}})};
   pulls={get:async args=>{bound(args);assert.equal(args.pull_number,829);assert.ok(fixture.completion);return {data:{number:829,html_url:'https://github.com/mfackrell/katie/pull/829',state:'open',draft:true,merged:false,changed_files:verifiedFiles().length,head:{sha:fixture.completion.reviewedHeadSha,ref:'agent/synthetic-task2c',repo:{full_name:'mfackrell/katie'}},base:{sha:fixture.baseline,repo:{full_name:'mfackrell/katie'}}}};}};
