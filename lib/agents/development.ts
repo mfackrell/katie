@@ -21,7 +21,7 @@ import { getSupabaseAdminClient } from "@/lib/data/supabase/admin";
 import { agentRpc, readTask } from "./store";
 import type { AgentTask } from "./policy";
 import {loadRetainedReviewSettlement,retainedReviewSource} from './retained-review';
-import {authenticateNativePackageCleanBaseline,authenticateRetainedNativeCapacity,authenticateRetainedCapacityDispatch} from './native-package-capacity-checkpoint';
+import {authenticateNativePackageCleanBaseline,authenticateRetainedNativeCapacity,authenticateRetainedCapacityDispatch,inspectRejectedRetainedNativeCapacity} from './native-package-capacity-checkpoint';
 import {retainedNativePackageLifecycleProposal,type NativePackageCapacity} from '@/lib/projects/native-package-resources';
 export {loadRetainedReviewSettlement} from './retained-review';
 
@@ -200,22 +200,24 @@ export async function authenticatedNativePackageCapacityCheckpoint(taskId:string
  return evidence?{...evidence,snapshot:snap.data}:null;
 }
 
-// Only an explicitly authenticated owner route may request this read-only
-// proof. It never leases the failed manager or changes the task's receipt.
-export async function authenticatedRetainedNativePackageCapacity(ownerId:string,taskId:string,failedManagerAssignmentId:string,packageId:string){
+// Shared read-only source; only the explicit rejected inspection supplies the additional RPC argument.
+async function readRetainedNativePackageInspection(ownerId:string,taskId:string,failedManagerAssignmentId:string,packageId:string,rejected=false){
  const task=await readTask(taskId),context=await getDevelopmentProjectContext(taskId);
  if(!context||task.status!=='blocked'||task.repository_full_name!=='mfackrell/katie')throw Error('Original retained development context unavailable');
  const db=getSupabaseAdminClient(),client=github(),key=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;
  if(!key||key.length<32)throw Error('Native package handoff authentication unavailable');
  const inspect=()=>db.rpc<{source:Record<string,unknown>;capacity:NativePackageCapacity;lifecycle:LifecycleSnapshot}>('project_retained_wip_capacity_inspect',{
-  p_owner:ownerId,p_task:taskId,p_job:failedManagerAssignmentId,p_package:packageId
+  p_owner:ownerId,p_task:taskId,p_job:failedManagerAssignmentId,p_package:packageId,
+  ...(rejected?{p_inspection:'rejected-checkpoint-inspection'}:{})
  });
  const initial=await inspect(),position=initial.data;
  if(initial.error||!position||position.lifecycle.authorityKind!=='ordinary-developer'||
   position.lifecycle.ownerId!==ownerId||position.source.taskId!==taskId||position.source.projectId!==context.projectId||
   position.source.assignmentId!==failedManagerAssignmentId||position.source.packageId!==packageId||
   position.capacity.taskId!==taskId||position.capacity.packageId!==packageId||
-  position.capacity.approvalId!==position.lifecycle.approvalId)throw Error('Authoritative retained capacity inspection unavailable');
+  position.capacity.approvalId!==position.lifecycle.approvalId||
+  (rejected?position.source.inspectionKind!=='rejected-checkpoint-inspection':position.source.inspectionKind!==undefined))throw Error('Authoritative retained capacity inspection unavailable');
+ const readHistory=async()=>{
  const [calls,events,approvals]=await Promise.all([
   db.from('mission_calls').select('*').eq('job_id',taskId).order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
   db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',context.projectId).eq('event','developer_native_dispatch_claimed').order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
@@ -223,20 +225,44 @@ export async function authenticatedRetainedNativePackageCapacity(ownerId:string,
  ]);
  if(calls.error||events.error||approvals.error||!calls.data||!events.data||!approvals.data||
   calls.data.length>=2000||events.data.length>=2000||approvals.data.length>100)throw Error('Complete retained native history unavailable');
+ return {historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data};
+ };
  const [owner,repo]=task.repository_full_name.split('/'),repository=task.repository_full_name;
- const evidence=await authenticateRetainedNativeCapacity({intent:'ordinary-retained-wip-capacity-correction',task,context,
-  snapshot:position.lifecycle,historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,
-  github:async(path,binary=false)=>{
+ const input={task,context,snapshot:position.lifecycle,handoffKey:key,
+  github:async(path:string,binary=false)=>{
    if(!path.startsWith('/repos/'+repository+'/actions/'))throw Error('Retained native recovery endpoint rejected');
    const result=await client.request('GET '+path);
    return binary?(typeof result.data==='string'?Buffer.from(result.data):Buffer.from(result.data as ArrayBuffer)):result.data;
   },
   listWipRefs:async()=>(await client.git.listMatchingRefs({owner,repo,ref:'tags/katie-wip/'+taskId+'/'})).data,
-  readCommit:async sha=>(await client.git.getCommit({owner,repo,commit_sha:sha})).data,
-  readIssue:async issue=>(await client.issues.get({owner,repo,issue_number:issue})).data
- });
- const rechecked=await inspect();
- if(rechecked.error||!rechecked.data||digest(rechecked.data)!==digest(position))throw Error('Retained native capacity source changed during authentication');
+  readCommit:async(sha:string)=>(await client.git.getCommit({owner,repo,commit_sha:sha})).data,
+  readIssue:async(issue:number)=>(await client.issues.get({owner,repo,issue_number:issue})).data
+ };
+ const recheck=async()=>{
+  const rechecked=await inspect();
+  if(rechecked.error||!rechecked.data||digest(rechecked.data)!==digest(position))throw Error('Retained native capacity source changed during authentication');
+ };
+ const readOwnerHistory=async(approvals:Record<string,unknown>[])=>{
+  const ids=[...new Set(approvals.flatMap(a=>typeof a.developer_proposal_id==='string'?[a.developer_proposal_id]:[]))];
+  if(!ids.length||ids.length>100)throw Error('Complete retained owner history unavailable');
+  const [offers,decisions]=await Promise.all([
+   db.from('benchmark_lifecycle_proposals').select('*').eq('task_id',taskId).eq('project_id',context.projectId).eq('owner_id',ownerId).in('id',ids).order('id',{ascending:true}).limit(101).returns<Record<string,unknown>>(),
+   db.from('benchmark_lifecycle_decisions').select('*').eq('owner_id',ownerId).in('proposal_id',ids).order('proposal_id',{ascending:true}).limit(101).returns<Record<string,unknown>>()
+  ]);
+  if(offers.error||decisions.error||!offers.data||!decisions.data||offers.data.length>100||decisions.data.length>100)
+   throw Error('Complete retained owner history unavailable');
+  return {historicalOffers:offers.data,historicalDecisions:decisions.data};
+ };
+ return {position,input,readHistory,readOwnerHistory,recheck};
+}
+
+// Existing strict owner reader: the rejected mode is never passed by this
+// path, and its authenticated-clean-baseline checkpoint shape is unchanged.
+export async function authenticatedRetainedNativePackageCapacity(ownerId:string,taskId:string,failedManagerAssignmentId:string,packageId:string){
+ const reader=await readRetainedNativePackageInspection(ownerId,taskId,failedManagerAssignmentId,packageId);
+ const {position}=reader;
+ const evidence=await authenticateRetainedNativeCapacity({intent:'ordinary-retained-wip-capacity-correction',...reader.input,...await reader.readHistory()});
+ await reader.recheck();
  if(evidence.latestFailure.approvalId!==position.capacity.approvalId||
   evidence.latestFailure.runId!==position.capacity.failedRunId||
   evidence.latestFailure.settledTokens!==position.capacity.usage.nativeTokens)throw Error('Retained capacity receipts and delegated accounting differ');
@@ -244,6 +270,30 @@ export async function authenticatedRetainedNativePackageCapacity(ownerId:string,
   checkpoint:{kind:evidence.kind,version:evidence.version,retainedWip:evidence.retainedWip,
    retainedDiagnosticsDigest:evidence.retainedDiagnosticsDigest,latestFailure:evidence.latestFailure,
    capacitySourceStateHash:position.capacity.sourceStateHash}};
+}
+
+// Explicit server-owned rejected-state inspection. The caller must establish
+// the authenticated owner. No offer, grant, decision or dispatch is returned.
+export async function authenticatedRejectedRetainedNativePackageInspection(ownerId:string,taskId:string,failedManagerAssignmentId:string,packageId:string){
+ const reader=await readRetainedNativePackageInspection(ownerId,taskId,failedManagerAssignmentId,packageId,true);
+ const {position}=reader;
+ const history=await reader.readHistory(),ownerHistory=await reader.readOwnerHistory(history.historicalApprovals);
+ const evidence=await inspectRejectedRetainedNativeCapacity({intent:'ordinary-retained-rejected-checkpoint-inspection',packageId,
+  ...reader.input,...history,...ownerHistory});
+ const again=await reader.readHistory(),againOwner=await reader.readOwnerHistory(again.historicalApprovals);
+ if(digest(again)!==digest(history)||digest(againOwner)!==digest(ownerHistory))throw Error('Retained native history changed during authentication');
+ await reader.recheck();
+ // The SQL delegated charge can include other admissions under the same
+ // contract. It must not understate the authenticated native receipt charge.
+ const conservativeNativeTokens=history.missionCalls.reduce((sum,call)=>sum+Math.max(Number(call.reserved_tokens),Number(call.actual_tokens)),0);
+ if(evidence.latestFailure.approvalId!==position.capacity.approvalId||
+  evidence.latestFailure.accountId!==position.capacity.accountId||evidence.latestFailure.scopeHash!==position.capacity.scopeHash||
+  evidence.latestFailure.runId!==String(position.capacity.failedRunId)||
+  evidence.latestFailure.settledTokens!==position.capacity.usage.nativeTokens||
+  history.missionCalls.length!==position.capacity.usage.calls||
+  !Number.isSafeInteger(conservativeNativeTokens)||conservativeNativeTokens>position.capacity.usage.smartTokens)
+  throw Error('Rejected retained capacity receipts and delegated accounting differ');
+ return {source:position.source,capacity:position.capacity,lifecycle:position.lifecycle,evidence,conservativeNativeTokens};
 }
 
 // Recheck the actual owner-approved successor using the current running

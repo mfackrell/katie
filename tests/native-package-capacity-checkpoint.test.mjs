@@ -581,3 +581,58 @@ test('integrated rejected inspection fails closed for mismatched history, signed
   f=>{f.state.refs.push(clone(f.state.refs[0]));},
  ]){const f=await rejectedNestedFixture();mutate(f);await assert.rejects(inspectRejectedRetained(f.rejectedInput));}
 });
+
+test('server rejected inspection uses only explicit read-only RPC and bound historical offers/decisions',async()=>{
+ const previousKey=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY,previousToken=process.env.GITHUB_TOKEN;
+ try{
+  process.env.GITHUB_TOKEN='fixture-only';
+  for(const mode of ['valid','strict','wrong-mode','missing-decision','drift','short-charge']){
+   const f=await rejectedNestedFixture(),i=f.rejectedInput,s=i.snapshot,saved=s.snapshot;
+   process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY=i.handoffKey;
+   const ownerId=s.ownerId,taskId=i.task.id,projectId=i.context.projectId,jobId=saved.capacityManager.assignmentId,packageId=i.packageId;
+   const conservative=i.missionCalls.reduce((n,c)=>n+Math.max(c.reserved_tokens,c.actual_tokens),0);
+   const position={source:{inspectionKind:'rejected-checkpoint-inspection',taskId,projectId,assignmentId:jobId,packageId},
+    capacity:{taskId,packageId,approvalId:s.approvalId,accountId:s.accountId,scopeHash:i.context.scopeHash,failedRunId:String(f.rejectedState.run.id),
+     usage:{nativeTokens:saved.account.spent_tokens,smartTokens:mode==='short-charge'?conservative-1:conservative,calls:i.missionCalls.length}},lifecycle:s};
+   if(mode==='wrong-mode')delete position.source.inspectionKind;
+   const tables={mission_calls:i.missionCalls,project_events:i.dispatchEvents,benchmark_native_spending_approvals:i.historicalApprovals,
+    benchmark_lifecycle_proposals:i.historicalOffers,benchmark_lifecycle_decisions:mode==='missing-decision'?i.historicalDecisions.slice(0,-1):i.historicalDecisions};
+   let reads=0,historyReads=0;
+   const db={rpc:async(name,args)=>{
+    assert.equal(name,'project_retained_wip_capacity_inspect');
+    assert.deepEqual(clone(args),{p_owner:ownerId,p_task:taskId,p_job:jobId,p_package:packageId,...(mode==='strict'?{}:{p_inspection:'rejected-checkpoint-inspection'})});
+    reads++;
+    if(mode==='strict')return {data:null,error:{message:'strict reader denied rejected state'}};
+    return {data:clone(position),error:null};
+   },from(table){
+    assert.ok(table in tables);const filters=[],sort=[];
+    const q={select(){return q;},eq(k,v){filters.push([k,v]);return q;},in(k,v){filters.push([k,clone(v)]);return q;},
+     order(k){sort.push(k);return q;},limit(){return q;},async returns(){
+      if(table==='benchmark_lifecycle_proposals'||table==='benchmark_lifecycle_decisions'){
+       assert.ok(filters.some(([k,v])=>k==='owner_id'&&v===ownerId));
+       assert.ok(filters.some(([k,v])=>k===(table==='benchmark_lifecycle_proposals'?'id':'proposal_id')&&Array.isArray(v)&&v.includes(f.fresh.developer_proposal_id)));
+      }
+      const result=clone(tables[table]);if(table==='benchmark_lifecycle_decisions'&&mode==='drift'&&++historyReads===2)result[0].decision='rejected';
+      return {data:result,error:null};
+     }};return q;
+   }};
+   class GitHub{
+    request=async command=>{assert.ok(command.startsWith('GET /repos/mfackrell/katie/actions/'));return {data:await i.github(command.slice(4),true)};};
+    git={listMatchingRefs:async()=>({data:await i.listWipRefs()}),getCommit:async({commit_sha})=>({data:await i.readCommit(commit_sha)})};
+    issues={get:async n=>({data:await i.readIssue(n.issue_number)})};
+   }
+   const service=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
+    '@/lib/agents/store':{readTask:async()=>i.task},'@/lib/projects/store':{getDevelopmentProjectContext:async()=>i.context}})('@/lib/agents/development');
+   const args=[ownerId,taskId,jobId,packageId];
+   if(mode==='strict'){await assert.rejects(service.authenticatedRetainedNativePackageCapacity(...args),/inspection unavailable/);assert.equal(reads,1);continue;}
+   if(mode!=='valid'){await assert.rejects(service.authenticatedRejectedRetainedNativePackageInspection(...args));continue;}
+   const before=clone(position),result=await service.authenticatedRejectedRetainedNativePackageInspection(...args);
+   assert.equal(result.evidence.kind,'inspected-retained-rejected-checkpoint');
+   assert.equal(result.conservativeNativeTokens,conservative);assert.equal('checkpoint' in result,false);
+   assert.equal(reads,2);assert.deepEqual(clone(position),before);
+  }
+ }finally{
+  if(previousKey===undefined)delete process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;else process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY=previousKey;
+  if(previousToken===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=previousToken;
+ }
+});
