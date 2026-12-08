@@ -126,6 +126,47 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
   await negative("update benchmark_budget_calls set state='unresolved' where account_id=$1",[id.account]);
   await negative("insert into benchmark_native_spending_approvals(id,previous_developer_approval_id) values($1,$2)",[randomUUID(),id.approval]);
   for(const role of ['anon','authenticated']){await db.query('set role '+role);await assert.rejects(()=>db.query('select project_retained_wip_capacity_inspect($1,$2,$3,$4)',[id.owner,id.task,id.managerJob,id.package]),{code:'42501'});await db.query('reset role');}
+  // A genuinely consumed successor may store the original WIP in an envelope.
+  // Do not treat arbitrary nested JSON as an authenticated checkpoint.
+  await db.query(readFileSync('supabase/migrations/20261208011500_retained_wip_nested_source.sql','utf8'));
+  assert.deepEqual(await snapshot(),before);
+  assert.deepEqual((await inspect()).source,proof.source);
+  const nestedSourceHash='9'.repeat(64);
+  const nestedSourceOffer={kind:'authenticated-retained-wip-capacity',version:1,retainedWip:checkpoint,capacitySourceStateHash:nestedSourceHash};
+  const nestedSourceAuthority={...authority,retainedCapacityEvidence:nestedSourceOffer,
+   retainedCapacityAmendment:{version:'authenticated-retained-wip-capacity-v1',packageId:id.package,proposalId:'offer',capacitySourceStateHash:nestedSourceHash}};
+  await db.query('begin');
+  try{
+   await db.query("update benchmark_lifecycle_proposals set checkpoint=$1 where id='offer'",[nestedSourceOffer]);
+   await db.query('update benchmark_native_spending_approvals set developer_authority=$2 where id=$1',[id.approval,nestedSourceAuthority]);
+   const nestedBefore=await snapshot();
+   assert.deepEqual((await inspect()).source,proof.source);
+   assert.deepEqual(await snapshot(),nestedBefore);
+   const source=async()=>(await one('select project_org_retained_wip_capacity_source($1,$2) r',[id.managerJob,id.package])).r;
+   for(const invalid of [
+    {...nestedSourceOffer,version:2},
+    {...nestedSourceOffer,retainedWip:{...checkpoint,grantId:randomUUID()}},
+    {...nestedSourceOffer,capacitySourceStateHash:'0'.repeat(64)}
+   ]){
+    await db.query("update benchmark_lifecycle_proposals set checkpoint=$1 where id='offer'",[invalid]);
+    assert.equal(await source(),null);
+   }
+   await db.query("update benchmark_lifecycle_proposals set checkpoint=$1 where id='offer'",[nestedSourceOffer]);
+   for(const invalid of [
+    {...nestedSourceAuthority,retainedCapacityAmendment:{...nestedSourceAuthority.retainedCapacityAmendment,packageId:randomUUID()}},
+    {...nestedSourceAuthority,retainedCapacityAmendment:{...nestedSourceAuthority.retainedCapacityAmendment,proposalId:'stale-offer'}},
+    {...nestedSourceAuthority,retainedCapacityEvidence:null}
+   ]){
+    await db.query('update benchmark_native_spending_approvals set developer_authority=$2 where id=$1',[id.approval,invalid]);
+    assert.equal(await source(),null);
+   }
+   await db.query('update benchmark_native_spending_approvals set developer_authority=$2 where id=$1',[id.approval,nestedSourceAuthority]);
+   assert.deepEqual(await source(),proof.source);
+   // The new envelope handling must not silently reclassify a rejected WIP.
+   await db.query('update agent_missions set detail=$2 where id=$1',[id.manager,'NATIVE_WIP_RECOVERY_DENIED: diagnostics do not identify unfinished same-task WIP']);
+   assert.equal(await source(),null);
+  }finally{await db.query('rollback');}
+  assert.deepEqual(await snapshot(),before);
   // Independent SQL validation of the complete proposed resource position.
   // Deliberately no offer, decision, grant or dispatch is created in this test.
   await db.query(readFileSync('supabase/migrations/20261207032000_retained_wip_proposal_validation.sql','utf8'));
