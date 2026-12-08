@@ -250,6 +250,8 @@ export type RetainedNativeCapacityInput=Omit<NativePackageCleanBaselineInput,'in
  intent:'ordinary-retained-wip-capacity-correction';
  historicalApprovals:Row[];
  executionWindow?:Row;
+ historicalOffers?:Row[];
+ historicalDecisions?:Row[];
 };
 
 
@@ -508,10 +510,13 @@ export async function authenticateRetainedCapacityDispatch(input:RetainedNativeC
  // This is a read-only historical evidence view. Do not mutate the actual
  // current snapshot, prior approval, task, or any authorization.
  const historical={...snapshot,approvalId:parent.id,snapshot:{...saved,approval:parent}};
- const proof=await authenticateRetainedNativeCapacity({...input,snapshot:historical});
- const actual={kind:proof.kind,version:proof.version,retainedWip:proof.retainedWip,
+ const rejected=row(evidence.latestFailure).kind==='authenticated-rejected-checkpoint';
+ const proof=rejected?await inspectRejectedRetainedNativeCapacity({...input,snapshot:historical,intent:'ordinary-retained-rejected-checkpoint-inspection',
+  packageId:text(marker.packageId),historicalOffers:rows(input.historicalOffers),historicalDecisions:rows(input.historicalDecisions)}):
+  await authenticateRetainedNativeCapacity({...input,snapshot:historical});
+ const actual={kind:'authenticated-retained-wip-capacity' as const,version:1 as const,retainedWip:proof.retainedWip,
   retainedDiagnosticsDigest:proof.retainedDiagnosticsDigest,latestFailure:proof.latestFailure,
-  capacitySourceStateHash:marker.capacitySourceStateHash};
+  capacitySourceStateHash:marker.capacitySourceStateHash,...('lineage' in proof?{lineage:proof.lineage}:{})};
  same(actual,evidence,'reauthenticated retained capacity evidence changed');
  return actual;
 }

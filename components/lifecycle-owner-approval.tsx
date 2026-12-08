@@ -116,7 +116,16 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
   <p className="mt-2">These are requested maximum limits, not estimated spending or guaranteed completion capacity. Expected incremental spending remains unknown. Protected resources cannot be used for ordinary repair. Proposal expires {date(p.expiresAt)}.</p>
   <details className="mt-3"><summary>Review exact authority and frozen scope</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(p,null,2)}</pre></details>
  </>);
+ const reentry=p&&Array.isArray(p.evidence)?p.evidence.find((e:unknown)=>Boolean(e&&typeof e==='object'&&'parentAmendment' in e)) as {parentAmendment?:{projectTokens:{current:number;proposed:number};root:{current:number;proposed:number};worker:{current:number;proposed:number}};currentDelegated?:{developmentTokens:number;packageTokens:number};resources?:{developmentTokens:number;packageTokens:number}}|undefined:undefined;
+ const parent=reentry?.parentAmendment;
  const rows=p?[
+  ...(parent&&reentry?.currentDelegated&&reentry.resources?[
+   ['Parent project token ceiling',number(parent.projectTokens.current),number(parent.projectTokens.proposed)],
+   ['Project director token allocation',number(parent.root.current),number(parent.root.proposed)],
+   ['Development worker allocation',number(parent.worker.current),number(parent.worker.proposed)],
+   ['Delegated development token ceiling',number(reentry.currentDelegated.developmentTokens),number(reentry.resources.developmentTokens)],
+   ['Package token ceiling',number(reentry.currentDelegated.packageTokens),number(reentry.resources.packageTokens)],
+  ]:[]),
   ['Cumulative token ceiling',number(p.current.cumulativeTokens),number(p.proposed.cumulativeTokens)],
   ['Development token ceiling',number(p.current.developmentTokens),number(p.proposed.developmentTokens)],
   ['Development call ceiling (includes completion)',number(p.current.developmentCalls),number(p.proposed.developmentCalls)],

@@ -4,7 +4,10 @@ import {canonical} from './contract';
 
 type Row=Record<string,unknown>;
 export type RetainedCapacityWindow={kind:'retained-wip-window-v1';priorWindowId:string;priorDecisionId:string;priorReleaseSha:string;priorCutoff:string;priorCutoffMs:number;financialEventId:string;minimumSeconds:number;durationSeconds:86400;stateHash:string};
+export type RetainedReentryPosition={priorPlan:RetainedPackageStagePlan&{maxReservation:number;plannedCalls:number;plannedTokens:number;availableCalls:number;availableTokens:number;contingencyTokens:number};projectTokens:number;rootId:string;rootTokens:number;workerId:string;workerTokens:number;otherWorkerContractTokens:number;otherPackageTokens:number};
+export type RetainedParentAmendment={projectTokens:{current:number;proposed:number};root:{id:string;current:number;proposed:number};worker:{id:string;current:number;proposed:number}};
 export type NativePackageCapacity={
+ rejectedReentry?:RetainedReentryPosition;
  window?:RetainedCapacityWindow;
  packageId:string;taskId:string;approvalId:string;accountId:string;failedRunId:string;
  developmentContractHash:string;packageContractHash:string;scopeHash:string;sourceStateHash:string;
@@ -55,6 +58,9 @@ export function nativePackageLifecycleProposal(snapshot:LifecycleSnapshot,capaci
   ||checkpoint.taskId!==snapshot.binding.taskId||checkpoint.projectId!==snapshot.binding.projectId||checkpoint.accountId!==snapshot.accountId||checkpoint.approvalId!==snapshot.approvalId)
   throw Error('Current native package lifecycle authority changed');
  nativePackageRepairCommand(capacity,checkpoint,[{action:'repair_package',packageId:capacity.packageId,resources}]);
+ return nativePackageLifecycleBody(snapshot,capacity,checkpoint,resources,now,retainedWindow);
+}
+function nativePackageLifecycleBody(snapshot:LifecycleSnapshot,capacity:NativePackageCapacity,checkpoint:Row,resources:NativePackageRepairResources,now:number,retainedWindow?:RetainedCapacityWindow):Omit<LifecycleProposal,'checkpointSha'>&{checkpointSha:null}{
  const current=snapshot.position;
  const completionTokens=Math.max(current.completionTokens,capacity.reserves.completionTokens),assessmentTokens=Math.max(current.assessmentTokens,capacity.reserves.assessmentTokens);
  // A manager can retain fewer requested calls than the existing authorization.
@@ -145,5 +151,86 @@ export function retainedNativePackageLifecycleProposal(snapshot:LifecycleSnapsho
   evidence:[{source:'authenticated-retained-wip-capacity',sourceStateHash:capacity.sourceStateHash,packageId:capacity.packageId,
    resources,checkpoint,plan:{...plan,maxReservation,plannedCalls,plannedTokens,availableCalls,availableTokens,contingencyTokens:availableTokens-plannedTokens},
    pricing:capacity.pricing,protectedReserves:capacity.reserves,...(renewWindow?{window:renewWindow}:{})}]};
+ return {...proposal,id:createHash('sha256').update(canonical(proposal)).digest('hex')};
+}
+
+
+// Reuse the existing retained owner proposal and transaction for a rejected
+// dirty implementation. This is NOT a clean-baseline capacity denial. Restore
+// the previously approved remaining lifecycle allocation, not a smaller
+// speculative plan. The parent token adjustment is explicit, minimal and
+// contingent on the same authenticated owner decision; no money is added to
+// the parent or package monetary envelope.
+export type RejectedRetainedPackageCheckpoint=Row&{
+ kind:'authenticated-retained-wip-capacity';version:1;retainedWip:Row;
+ retainedDiagnosticsDigest:string;latestFailure:Row;lineage:Row;capacitySourceStateHash:string;
+};
+export function rejectedRetainedNativePackageLifecycleProposal(snapshot:LifecycleSnapshot,capacity:NativePackageCapacity,checkpoint:RejectedRetainedPackageCheckpoint,now=Date.now()):LifecycleProposal{
+ const wip=checkpoint.retainedWip,failure=checkpoint.latestFailure,current=snapshot.position,reentry=capacity.rejectedReentry;
+ const authority=(snapshot.snapshot.approval as Row).developer_authority as Row|undefined;
+ const diagnostic=failure.diagnostic as Row|undefined,history=failure.history as Row|undefined;
+ if(!reentry||!capacity.remaining||!capacity.commitments||snapshot.authorityKind!=='ordinary-developer'||snapshot.revoked||snapshot.frozen||
+  snapshot.binding.taskId!==capacity.taskId||snapshot.binding.scopeHash!==capacity.scopeHash||snapshot.accountId!==capacity.accountId||snapshot.approvalId!==capacity.approvalId||
+  checkpoint.kind!=='authenticated-retained-wip-capacity'||checkpoint.version!==1||checkpoint.capacitySourceStateHash!==capacity.sourceStateHash||
+  !hash(checkpoint.retainedDiagnosticsDigest)||checkpoint.lineage.approvalId!==capacity.approvalId||!hash(checkpoint.lineage.lineageDigest)||
+  !authority?.checkpoint||canonical(authority.checkpoint)!==canonical(wip)||wip.kind!=='native-unverified-wip'||wip.verification!=='unverified'||wip.phase!=='implementation'||
+  wip.authorityKind!=='ordinary-developer'||wip.taskId!==capacity.taskId||wip.projectId!==snapshot.binding.projectId||wip.scopeHash!==capacity.scopeHash||
+  wip.approvedScopeHash!==capacity.scopeHash||wip.completedCheckpointSha!==snapshot.binding.baselineSha||typeof wip.checkpointSha!=='string'||!/^[a-f0-9]{40}$/.test(wip.checkpointSha)||wip.checkpointSha===wip.completedCheckpointSha||
+  checkpoint.lineage.retainedCheckpointSha!==wip.checkpointSha||failure.kind!=='authenticated-rejected-checkpoint'||failure.version!==1||
+  failure.approvalId!==capacity.approvalId||failure.taskId!==capacity.taskId||failure.projectId!==snapshot.binding.projectId||failure.accountId!==capacity.accountId||
+  failure.scopeHash!==capacity.scopeHash||failure.runId!==String(capacity.failedRunId)||failure.baselineSha!==wip.completedCheckpointSha||failure.settledTokens!==capacity.usage.nativeTokens||
+  !hash(failure.accountingDigest)||!hash(failure.receiptHash)||diagnostic?.kind!=='rejected-retained-checkpoint-diagnostic'||diagnostic.retainedCheckpointSha!==wip.checkpointSha||
+  diagnostic.runId!==failure.runId||!hash(diagnostic.artifactSha256)||!hash(diagnostic.diagnosticsDigest)||!Array.isArray(diagnostic.unauthorized)||!diagnostic.unauthorized.length||
+  history?.code!=='NATIVE_WIP_CHECKPOINT_DENIED'||history.runId!==failure.runId||!hash(history.logDigest)||!integer(history.maxObservedReservation)||
+  current.outstandingMicrousd!=='0'||current.developmentConsumedCalls!==capacity.usage.calls||current.accountEncumberedTokens!==capacity.usage.nativeTokens)
+  throw Error('Authenticated rejected retained checkpoint and current authority required');
+ const entries=snapshot.snapshot.calls as {id:string;state:string;reserved_tokens:number;actual_tokens:number}[];
+ if(!Array.isArray(entries)||entries.length!==capacity.usage.calls||new Set(entries.map(c=>c.id)).size!==entries.length||entries.some(c=>!c.id||c.state!=='settled'||!integer(c.reserved_tokens)||!integer(c.actual_tokens)||c.actual_tokens<1||c.actual_tokens>c.reserved_tokens))
+  throw Error('Complete settled retained request inventory required');
+ const actual=entries.reduce((n,c)=>n+c.actual_tokens,0),reserved=entries.reduce((n,c)=>n+c.reserved_tokens,0);
+ if(actual!==capacity.usage.nativeTokens||reserved>capacity.usage.smartTokens)throw Error('Settled retained usage differs');
+ const prior=reentry.priorPlan,keys=['implementation','initialReview','repair','finalReview','flexibleCalls'] as const;
+ if(!prior||keys.some(k=>!integer(prior[k])||prior[k]>10000||k!=='flexibleCalls'&&prior[k]<1)||
+  ![prior.maxReservation,prior.plannedCalls,prior.plannedTokens,prior.availableCalls,prior.availableTokens,prior.contingencyTokens].every(integer))
+  throw Error('Previous authenticated completion plan unavailable');
+ const plannedCalls=prior.implementation+prior.initialReview+prior.repair+prior.finalReview;
+ const maxReservation=Math.max(history.maxObservedReservation,...entries.map(c=>c.reserved_tokens));
+ if(prior.maxReservation!==maxReservation||prior.plannedCalls!==plannedCalls||prior.plannedTokens!==plannedCalls*maxReservation||
+  prior.availableCalls!==plannedCalls+prior.flexibleCalls||prior.availableTokens!==prior.plannedTokens+prior.contingencyTokens||prior.contingencyTokens<maxReservation)
+  throw Error('Previous completion plan no longer fits measured request evidence');
+ const resources:NativePackageRepairResources={previousContractHash:capacity.developmentContractHash,previousPackageHash:capacity.packageContractHash,
+  developmentTokens:capacity.usage.smartTokens+prior.availableTokens,developmentCalls:capacity.usage.calls+prior.availableCalls,
+  packageTokens:capacity.usage.smartTokens+prior.availableTokens+capacity.reserves.completionTokens,
+  reason:'Restore the previously authenticated remaining implementation, review, repair and final-review allocation, including its contingency, after the rejected checkpoint. No completion guarantee.'};
+ const completion=capacity.reserves.completionTokens,assessment=capacity.reserves.assessmentTokens;
+ const demand=resources.packageTokens+assessment-capacity.usage.smartTokens;
+ const projectDelta=Math.max(0,demand-capacity.remaining.projectTokens);
+ const workerDelta=Math.max(0,resources.developmentTokens+reentry.otherWorkerContractTokens-reentry.workerTokens,
+  prior.availableTokens+capacity.commitments.otherWorkerUnspentTokens-capacity.remaining.workerTokens);
+ if(![projectDelta,workerDelta,reentry.projectTokens,reentry.rootTokens,reentry.workerTokens,reentry.otherWorkerContractTokens,reentry.otherPackageTokens].every(integer)||
+  reentry.rootTokens!==reentry.projectTokens||!reentry.rootId||!reentry.workerId||reentry.rootId===reentry.workerId||
+  resources.developmentTokens<capacity.current.developmentTokens||resources.packageTokens<capacity.current.packageTokens||resources.developmentCalls<capacity.current.nativeCalls||
+  resources.packageTokens+reentry.otherPackageTokens>reentry.rootTokens+projectDelta||demand>capacity.remaining.parentTokens+projectDelta||
+  resources.developmentCalls>10000-capacity.reserves.completionCalls||
+  current.completionTokens!==completion||current.assessmentTokens!==assessment||current.completionCalls!==capacity.reserves.completionCalls||current.assessmentCalls!==capacity.reserves.assessmentCalls)
+  throw Error('Restored plan exceeds the authenticated parent or protected allocation');
+ const parentAmendment:RetainedParentAmendment={projectTokens:{current:reentry.projectTokens,proposed:reentry.projectTokens+projectDelta},
+  root:{id:reentry.rootId,current:reentry.rootTokens,proposed:reentry.rootTokens+projectDelta},
+  worker:{id:reentry.workerId,current:reentry.workerTokens,proposed:reentry.workerTokens+workerDelta}};
+ const window=capacity.window;
+ if(!window||window.kind!=='retained-wip-window-v1'||window.priorCutoffMs!==current.expiresAt||!hash(window.stateHash)||
+  !integer(window.minimumSeconds)||window.minimumSeconds<1||window.minimumSeconds>=86400||window.durationSeconds!==86400||
+  current.expiresAt-now>=window.minimumSeconds*1000)
+  throw Error('Consolidated retained execution-window requirement changed');
+ const base=nativePackageLifecycleBody(snapshot,capacity,failure,resources,now,window),{id:discarded,...body}=base;
+ void discarded;
+ const committed=Number(current.committedMicrousd),ceiling=Number(base.proposed.ceilingMicrousd);
+ if(!integer(committed)||committed>ceiling)throw Error('Settled exposure differs');
+ const proposal={...body,checkpointSha:wip.checkpointSha,shortages:['nativeTokens','executionAuthority','time'],
+  monetarySemantics:'Maximum additional native exposure is the cumulative native ceiling less all settled charges. Parent and package monetary ceilings and protected reserves remain unchanged. Only the listed parent and delegated token allocations increase.',
+  conservativeIncrementalMicrousd:String(ceiling-committed),
+  uncertainties:[resources.reason,'The original bounded plan uses the largest authenticated request reservation. Flexible calls share its remaining contingency; this is a planning estimate, not guaranteed completion.'],
+  evidence:[{source:'authenticated-retained-wip-capacity',sourceStateHash:capacity.sourceStateHash,packageId:capacity.packageId,resources,checkpoint,
+   plan:prior,pricing:capacity.pricing,protectedReserves:capacity.reserves,window,parentAmendment,currentDelegated:capacity.current}]};
  return {...proposal,id:createHash('sha256').update(canonical(proposal)).digest('hex')};
 }

@@ -22,7 +22,7 @@ import { agentRpc, readTask } from "./store";
 import type { AgentTask } from "./policy";
 import {loadRetainedReviewSettlement,retainedReviewSource} from './retained-review';
 import {authenticateNativePackageCleanBaseline,authenticateRetainedNativeCapacity,authenticateRetainedCapacityDispatch,inspectRejectedRetainedNativeCapacity} from './native-package-capacity-checkpoint';
-import {retainedNativePackageLifecycleProposal,type NativePackageCapacity} from '@/lib/projects/native-package-resources';
+import {retainedNativePackageLifecycleProposal,rejectedRetainedNativePackageLifecycleProposal,type NativePackageCapacity} from '@/lib/projects/native-package-resources';
 export {loadRetainedReviewSettlement} from './retained-review';
 
 export const projectAcceptanceSchema = z.object({
@@ -293,7 +293,10 @@ export async function authenticatedRejectedRetainedNativePackageInspection(owner
   history.missionCalls.length!==position.capacity.usage.calls||
   !Number.isSafeInteger(conservativeNativeTokens)||conservativeNativeTokens>position.capacity.usage.smartTokens)
   throw Error('Rejected retained capacity receipts and delegated accounting differ');
- return {source:position.source,capacity:position.capacity,lifecycle:position.lifecycle,evidence,conservativeNativeTokens};
+ return {source:position.source,capacity:position.capacity,lifecycle:position.lifecycle,evidence,conservativeNativeTokens,
+  checkpoint:{kind:'authenticated-retained-wip-capacity' as const,version:1 as const,retainedWip:evidence.retainedWip,
+   retainedDiagnosticsDigest:evidence.retainedDiagnosticsDigest,latestFailure:evidence.latestFailure,lineage:evidence.lineage,
+   capacitySourceStateHash:position.capacity.sourceStateHash}};
 }
 
 // Recheck the actual owner-approved successor using the current running
@@ -320,8 +323,19 @@ async function authenticatedRetainedDispatch(taskId:string,approvalId:string,rel
   !offer.data||!decision.data||calls.data.length>=2000||events.data.length>=2000||approvals.data.length>100)
   throw Error('Complete retained owner decision and history unavailable');
  const repository=task.repository_full_name,[owner,repo]=repository.split('/');
+ let ownerHistory:{historicalOffers:Record<string,unknown>[];historicalDecisions:Record<string,unknown>[]}|undefined;
+ if(((offer.data.checkpoint as {latestFailure?:{kind?:string}}|undefined)?.latestFailure)?.kind==='authenticated-rejected-checkpoint'){
+  const ids=[...new Set(approvals.data.flatMap(a=>typeof a.developer_proposal_id==='string'?[a.developer_proposal_id]:[]))];
+  if(!ids.length||ids.length>100)throw Error('Complete retained successor owner history unavailable');
+  const [offers,decisions]=await Promise.all([
+   db.from('benchmark_lifecycle_proposals').select('*').eq('task_id',taskId).eq('project_id',context.projectId).eq('owner_id',snapshot.ownerId).in('id',ids).order('id',{ascending:true}).limit(101).returns<Record<string,unknown>[]>(),
+   db.from('benchmark_lifecycle_decisions').select('*').eq('owner_id',snapshot.ownerId).in('proposal_id',ids).order('proposal_id',{ascending:true}).limit(101).returns<Record<string,unknown>[]>()
+  ]);
+  if(offers.error||decisions.error||offers.data?.length!==ids.length||decisions.data?.length!==ids.length)throw Error('Complete retained successor owner history unavailable');
+  ownerHistory={historicalOffers:offers.data,historicalDecisions:decisions.data};
+ }
  const evidence=await authenticateRetainedCapacityDispatch({intent:'ordinary-retained-wip-capacity-correction',task,context,
-  snapshot,historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,executionWindow:window.data??undefined,
+  snapshot,historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,executionWindow:window.data??undefined,...ownerHistory,
   github:async(path,binary=false)=>{
    if(!path.startsWith('/repos/'+repository+'/actions/'))throw Error('Retained native recovery endpoint rejected');
    const result=await client.request('GET '+path);
@@ -342,7 +356,22 @@ async function authenticatedRetainedDispatch(taskId:string,approvalId:string,rel
 // the live state; any drift requires a newly reconciled plan, not auto-sizing.
 export async function prepareRetainedNativeOwnerProposal(ownerId:string,taskId:string){
  if(taskId!=='1801a8de-17d4-4707-a0d8-de22cc98cd0c')throw Error('No commissioned retained resource plan for this task');
- const jobId='31b84740-d49b-449a-866c-7c1ec19135f3',packageId='a5a5b658-8170-4a20-a56e-92f8c37c6b9e';
+ const original=await readTask(taskId),packageId='a5a5b658-8170-4a20-a56e-92f8c37c6b9e';
+ const failedRun=String((original.external.receipt as {run_id?:unknown}|undefined)?.run_id);
+ if(failedRun==='47856811505'){
+  const jobId='c3c0c121-b2d3-4895-96c0-ff25a5303175';
+  const {source,capacity,lifecycle,checkpoint}=await authenticatedRejectedRetainedNativePackageInspection(ownerId,taskId,jobId,packageId);
+  if(source.projectId!=='5af9f23a-4746-475b-a7f4-87f19fb9e20a'||source.sourceMissionId!=='35dfc06b-13c2-4011-be1c-32a722074b18'||
+   source.missionId!=='b40ee140-3c8b-4a29-8e0c-2b67036b11c6'||checkpoint.retainedWip.checkpointSha!=='c59c6501c6b455caf589600b7b909afea2da709b'||
+   checkpoint.latestFailure.runId!==failedRun||checkpoint.latestFailure.approvalId!=='2ca9cca8-9cc4-4664-8169-b94d032b1ae5')
+   throw Error('Commissioned rejected retained task changed');
+  const proposal=rejectedRetainedNativePackageLifecycleProposal(lifecycle,capacity,checkpoint);
+  if(!await qualifiedOrdinaryDevelopmentRelease())throw Error('Canonical production release unavailable');
+  const saved=await getSupabaseAdminClient().rpc<LifecycleOffer>('project_retained_wip_offer',{p_owner:ownerId,p_task:taskId,p_job:jobId,p_package:packageId,p_proposal:proposal,p_checkpoint:checkpoint});
+  if(saved.error||!saved.data)throw Error('Retained proposal changed before it could be saved');
+  return {state:'pending',offer:saved.data};
+ }
+ const jobId='31b84740-d49b-449a-866c-7c1ec19135f3';
  const evidence=await authenticatedRetainedNativePackageCapacity(ownerId,taskId,jobId,packageId);
  const {source,capacity,lifecycle,checkpoint}=evidence;
  const pos=lifecycle.position;

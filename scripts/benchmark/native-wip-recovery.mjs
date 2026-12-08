@@ -217,7 +217,7 @@ export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,g
  const decision=await readOne('benchmark_lifecycle_decisions','proposal_id',offer.id);
  if(marker?.version!=='authenticated-retained-wip-capacity-v1'||evidence?.kind!=='authenticated-retained-wip-capacity'||evidence.version!==1||
     !wip||!latest||wip.version!==2||wip.kind!=='native-unverified-wip'||wip.phase!=='implementation'||wip.verification!=='unverified'||
-    latest.kind!=='authenticated-clean-baseline'||latest.version!==1||
+    !['authenticated-clean-baseline','authenticated-rejected-checkpoint'].includes(latest.kind)||latest.version!==1||
     proof.authorityKind!=='ordinary-developer'||proof.approvalId!==approval.id||proof.releaseSha!==authority.releaseSha||
     proof.taskId!==task.id||proof.projectId!==project.id||proof.accountId!==approval.account_id||
     approval.consumed_at||approval.revoked_at||!parent.consumed_at||parent.revoked_at||parent.id!==latest.approvalId||
@@ -282,10 +282,23 @@ export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,g
   if(binary)latestArchive=createHash('sha256').update(value).digest('hex');
   return value;
  };
+ if(latest.kind==='authenticated-rejected-checkpoint'){
+  const actual=await loadRejectedRetainedCheckpointDiagnostics({task,repository,github:latestReader,retainedWip:wip});
+  if(retainedDigest(actual)!==retainedDigest(latest.diagnostic)||latestRun?.head_sha!==latest.releaseSha||
+   latestRun.run_attempt!==latest.runAttempt||latestArchive!==latest.diagnostic.artifactSha256||
+   latest.history?.code!=='NATIVE_WIP_CHECKPOINT_DENIED'||latest.history.runId!==latest.runId||
+   !Number.isSafeInteger(latest.history.jobId)||latest.history.jobId<1||
+   evidence.lineage?.kind!=='consumed-retained-owner-lineage'||evidence.lineage.approvalId!==parent.id||
+   evidence.lineage.retainedCheckpointSha!==wip.checkpointSha)
+   fail('latest rejected retained diagnostic changed');
+  const logs=await github('/repos/'+repository+'/actions/jobs/'+latest.history.jobId+'/logs',true);
+  if(createHash('sha256').update(logs).digest('hex')!==latest.history.logDigest)fail('latest rejected request log changed');
+ }else{
  const newer=await loadRecoveryDiagnostics({task,repository,github:latestReader,emptyBaselineSha:latest.baselineSha});
  if(newer.record!==null||latestRun?.head_sha!==latest.releaseSha||latestRun.run_attempt!==latest.runAttempt||
     latestArchive!==latest.artifactSha256||retainedDigest(newer.diagnostics)!==latest.diagnosticsDigest)
   fail('latest unchanged-source retained diagnostic changed');
+ }
  const earlierTask={...task,external:{...task.external,receipt:{...task.external.receipt,run_id:Number(wip.runId)}}};
  const earlier=await loadRecoveryDiagnostics({task:earlierTask,repository,github});
  const {scopeHash:projectedScope,releaseSha:projectedRelease,...original}=wip;
