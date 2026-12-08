@@ -11,6 +11,7 @@ type Configuration = {
   maxSpendingMicrousd: string;
 };
 type Scope = { actorId: string; chatId: string };
+type Conversation = { id: string; actorId: string; title: string };
 type Plan = Scope & {
   requestId: string;
   planHash: string;
@@ -24,6 +25,7 @@ type Preview = {
   reservedMicrousd: string;
   spendingLimitMicrousd: string;
   blockers: string[];
+  calls: { fixtureId: string; provider: string; modelId: string; reservedMicrousd: string }[];
 };
 const endpoint = "/api/internal/model-registry/evaluate";
 const savedKey = "katie.modelEvaluation.v1";
@@ -43,6 +45,41 @@ async function request(query: string, body?: unknown) {
   if (!response.ok) throw new Error(data.error ?? `Evaluation request failed (${response.status}).`);
   return data;
 }
+function modelKey(model: Model) { return `${model.provider}:${model.modelId}`; }
+function sameScope(left: Scope, right: Scope) { return left.actorId === right.actorId && left.chatId === right.chatId; }
+function planMatches(plan: Plan, scope: Scope | null, choices: readonly string[], fixtures: readonly string[]) {
+  return Boolean(scope && sameScope(plan, scope) && plan.models.length === choices.length &&
+    plan.models.every((model, index) => modelKey(model) === choices[index]) &&
+    plan.fixtureIds.length === fixtures.length && plan.fixtureIds.every(id => fixtures.includes(id)));
+}
+function savedPlan(): Plan | null {
+  try {
+    const raw = window.localStorage.getItem(savedKey);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as Plan;
+    if (typeof saved.actorId === "string" && typeof saved.chatId === "string" &&
+        typeof saved.requestId === "string" && saved.requestId.length > 0 &&
+        typeof saved.planHash === "string" && /^[a-f0-9]{64}$/.test(saved.planHash) &&
+        Array.isArray(saved.models) && saved.models.length === 2 && saved.models.every(model => model &&
+          typeof model.provider === "string" && model.provider.length > 0 && typeof model.modelId === "string" && model.modelId.length > 0) &&
+        Array.isArray(saved.fixtureIds) && saved.fixtureIds.length > 0 && saved.fixtureIds.every(id => typeof id === "string" && id.length > 0) &&
+        typeof saved.spendingLimitMicrousd === "string" && /^\d+$/.test(saved.spendingLimitMicrousd)) return saved;
+  } catch { /* Invalid local preferences cannot authorize execution. */ }
+  return null;
+}
+function quoteMatches(data: Preview, models: Model[], fixtures: string[], limit: string) {
+  if (data.blockers.length) return false;
+  const expected = new Set(fixtures.flatMap(id => models.map(model => `${id}:${modelKey(model)}`)));
+  const actual = Array.isArray(data.calls) ? data.calls.map(call => `${call.fixtureId}:${modelKey(call)}`) : [];
+  return data.spendingLimitMicrousd === limit && typeof data.requestId === "string" &&
+    /^[a-f0-9]{64}$/.test(data.planHash) && /^\d+$/.test(data.reservedMicrousd) &&
+    BigInt(data.reservedMicrousd) <= BigInt(limit) &&
+    actual.length === expected.size && new Set(actual).size === expected.size && actual.every(key => expected.has(key));
+}
+function statusOf(value: unknown): string | null {
+  if (!value || typeof value !== "object" || !("status" in value)) return null;
+  return typeof value.status === "string" ? value.status : null;
+}
 function scopeQuery(scope: Scope, requestId?: string) {
   return `?${new URLSearchParams({ actorId: scope.actorId, chatId: scope.chatId, ...(requestId ? { requestId } : {}) })}`;
 }
@@ -52,6 +89,7 @@ export function ModelEvaluationPanel() {
   const [opened, setOpened] = useState(false);
   const [scope, setScope] = useState<Scope | null>(null);
   const [configuration, setConfiguration] = useState<Configuration | null>(null);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [choices, setChoices] = useState<[string, string]>(["", ""]);
   const [fixtureIds, setFixtureIds] = useState<string[]>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -62,6 +100,8 @@ export function ModelEvaluationPanel() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [assessment, setAssessment] = useState("");
+  const [savedStatus, setSavedStatus] = useState<string | null>(null);
+  const matchesSaved = Boolean(plan && planMatches(plan, scope, choices, fixtureIds));
 
   async function work(action: () => Promise<void>) {
     if (working.current) return;
@@ -70,34 +110,55 @@ export function ModelEvaluationPanel() {
     catch (cause) { setError(cause instanceof Error ? cause.message : "Could not complete the evaluation operation."); }
     finally { working.current = false; setBusy(false); }
   }
-  async function load() {
-    const actorId = window.localStorage.getItem("katie.activeActorId");
-    const chatId = window.localStorage.getItem("katie.activeChatId");
-    if (!actorId || !chatId) throw new Error("Open the Katie conversation you want to evaluate, then return to Settings.");
-    const nextScope = { actorId, chatId };
+  async function loadScope(nextScope: Scope, saved = savedPlan()) {
     const data = await request(scopeQuery(nextScope)) as Configuration;
-    setScope(nextScope); setConfiguration(data);
-    const raw = window.localStorage.getItem(savedKey);
-    if (raw) {
+    setScope(nextScope); setConfiguration(data); setPreview(null); setResult(null); setSavedStatus(null);
+    if (saved && sameScope(saved, nextScope)) {
+      setPlan(saved);
+      setChoices([modelKey(saved.models[0]), modelKey(saved.models[1])]);
+      setFixtureIds([...saved.fixtureIds]);
+      setNotice("Recovered the exact saved evaluation. Its original selections and limit are preserved.");
       try {
-        const saved = JSON.parse(raw) as Plan;
-        if (saved.actorId === actorId && saved.chatId === chatId && typeof saved.requestId === "string" && saved.requestId.length > 0 &&
-            typeof saved.planHash === "string" && /^[a-f0-9]{64}$/.test(saved.planHash) &&
-            Array.isArray(saved.models) && saved.models.length === 2 && saved.models.every(model => model &&
-              typeof model.provider === "string" && model.provider.length > 0 && typeof model.modelId === "string" && model.modelId.length > 0) &&
-            Array.isArray(saved.fixtureIds) && saved.fixtureIds.length > 0 && saved.fixtureIds.every(id => typeof id === "string" && id.length > 0) &&
-            typeof saved.spendingLimitMicrousd === "string" && /^\d+$/.test(saved.spendingLimitMicrousd)) {
-          setPlan(saved);
-          setNotice("A saved evaluation is available. Check its status before starting another.");
-        }
-      } catch { /* Invalid local preferences cannot authorize execution. */ }
+        const existing = await request(scopeQuery(saved, saved.requestId));
+        setResult(existing); setSavedStatus(statusOf(existing));
+      } catch { /* A preview may have been saved before any workflow existed. The original exact request can still be resumed. */ }
+    } else {
+      setPlan(null); setChoices(["", ""]);
+      setFixtureIds(data.fixtures.map(fixture => fixture.id));
     }
   }
+  async function load() {
+    const saved = savedPlan();
+    let active: Scope | null = null;
+    try {
+      const actorId = window.localStorage.getItem("katie.activeActorId");
+      const chatId = window.localStorage.getItem("katie.activeChatId");
+      if (actorId && chatId) active = { actorId, chatId };
+    } catch { /* The authenticated conversation picker does not rely on active browser storage. */ }
+    const preferred = saved ?? active;
+    if (preferred) {
+      try { await loadScope(preferred, saved); return; }
+      catch { /* A stale/missing active conversation is not an authorization grant. Use the existing owner-scoped conversation list. */ }
+    }
+    const headers = await ownerConversationHeaders();
+    if (!headers.Authorization) throw new Error("Sign in to Katie as the owner to compare models.");
+    const response = await fetch("/api/chats", { headers, cache: "no-store" });
+    if (!response.ok) throw new Error("Could not load authorized conversations.");
+    const payload = await response.json() as { chats?: Conversation[] };
+    if (!Array.isArray(payload.chats)) throw new Error("Authorized conversations are unavailable.");
+    const available = payload.chats.filter(chat => typeof chat.id === "string" && typeof chat.actorId === "string" && typeof chat.title === "string");
+    setConversations(available);
+    if (!available.length) throw new Error("No authorized conversation is available for evaluation.");
+    setNotice("Choose an existing conversation here. Katie will verify its evaluation scope before loading models.");
+  }
+
   useEffect(() => { if (opened && !configuration) void work(load); }, [opened]);
 
   function invalidate() { setPreview(null); setNotice(""); }
   async function prepare() {
     if (!scope || !configuration) return;
+    setPreview(null);
+    if (plan && savedStatus !== null && savedStatus !== "completed") throw new Error("Recover the saved evaluation before creating a different quote.");
     const models = choices.map(choice => configuration.models.find(model => `${model.provider}:${model.modelId}` === choice));
     if (models.some(model => !model) || choices[0] === choices[1] || !fixtureIds.length)
       throw new Error("Choose two different models and at least one conversation fixture.");
@@ -105,12 +166,13 @@ export function ModelEvaluationPanel() {
     const data = await request("", { ...scope, operation: "preview", models: selectedModels,
       fixtureIds, spendingLimitMicrousd: configuration.maxSpendingMicrousd }) as Preview;
     if (!data.blockers.length) {
+      if (!quoteMatches(data, selectedModels, fixtureIds, configuration.maxSpendingMicrousd)) throw new Error("The returned quote does not match the exact selected models, fixtures and limit. No evaluation was started.");
       const nextPlan: Plan = { ...scope, requestId: data.requestId, planHash: data.planHash,
         models: selectedModels, fixtureIds, spendingLimitMicrousd: data.spendingLimitMicrousd };
       // Persist the admitted request identity before any paid execution. A retry
       // uses this identity; it cannot silently create a replacement budget.
       window.localStorage.setItem(savedKey, JSON.stringify(nextPlan));
-      setPlan(nextPlan);
+      setPlan(nextPlan); setSavedStatus(null);
     }
     // Publish the runnable quote only after its exact request identity was
     // saved. A failed storage write must never pair a new quote with an older
@@ -118,13 +180,18 @@ export function ModelEvaluationPanel() {
     setPreview(data); setResult(null);
   }
   async function run() {
-    if (!plan) return;
-    setResult(await request("", { ...plan, operation: "run" }));
+    if (!plan || !planMatches(plan, scope, choices, fixtureIds)) throw new Error("The saved evaluation does not match the selected models and fixtures.");
+    if (preview && (preview.blockers.length || preview.requestId !== plan.requestId || preview.planHash !== plan.planHash ||
+        !quoteMatches(preview, plan.models, plan.fixtureIds, plan.spendingLimitMicrousd))) throw new Error("Refresh the exact quote before running.");
+    if (savedStatus === "completed") throw new Error("This evaluation is already completed.");
+    const response = await request("", { ...plan, operation: "run" });
+    setResult(response); setSavedStatus(statusOf(response));
     setNotice("Evaluation returned. Read its saved status and independent assessments before accepting ratings.");
   }
   async function refresh() {
     if (!plan) return;
-    setResult(await request(scopeQuery(plan, plan.requestId)));
+    const response = await request(scopeQuery(plan, plan.requestId));
+    setResult(response); setSavedStatus(statusOf(response));
   }
   async function recordAssessment() {
     if (!plan) return;
@@ -142,7 +209,16 @@ export function ModelEvaluationPanel() {
       Compare two models using identical Katie instructions and conversation fixtures. The displayed limit covers the whole comparison, and all calls remain in Katie’s existing accounting. Responses need independent assessment before they establish capability ratings.
     </p>
     {opened && <div className="mt-4 space-y-4">
-      {!configuration && <><SelfToolsOwnerSession /><button type="button" className={button} disabled={busy} onClick={() => void work(load)}>Load owner evaluation settings</button></>}
+      {!configuration && <><SelfToolsOwnerSession /><button type="button" className={button} disabled={busy} onClick={() => void work(load)}>Load owner evaluation settings</button>
+        {!!conversations.length && <label className="block space-y-2 text-sm"><span>Evaluation conversation</span>
+          <select className={field} value="" disabled={busy} onChange={event => {
+            const chat = conversations.find(row => row.id === event.target.value);
+            if (chat) void work(() => loadScope({ actorId: chat.actorId, chatId: chat.id }));
+          }}>
+            <option value="">Choose an authorized conversation</option>
+            {conversations.map(chat => <option key={chat.id} value={chat.id}>{chat.title}</option>)}
+          </select>
+        </label>}</>}
       {configuration && <>
         <p className="text-sm">Maximum for the entire evaluation: <strong>{dollars(configuration.maxSpendingMicrousd)}</strong>. Previewing prices does not call the models.</p>
         <div className="grid gap-4 sm:grid-cols-2">
@@ -158,7 +234,9 @@ export function ModelEvaluationPanel() {
             </select>
           </label>)}
         </div>
-        <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium">Conversation fixtures</legend>
+        <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium">Conversation fixtures — {fixtureIds.length} of {configuration.fixtures.length} selected ({fixtureIds.length * 2} model calls)</legend>
+          <button type="button" className={button} disabled={busy || fixtureIds.length === configuration.fixtures.length} onClick={() => { setFixtureIds(configuration.fixtures.map(fixture => fixture.id)); invalidate(); }}>Select all fixtures</button>
+          {fixtureIds.length < configuration.fixtures.length && <p className="text-sm text-amber-200">Partial evaluation. Not included: {configuration.fixtures.filter(fixture => !fixtureIds.includes(fixture.id)).map(fixture => fixture.label).join("; ")}</p>}
           {configuration.fixtures.map(fixture => <label key={fixture.id} className="flex items-center gap-2 text-sm">
             <input type="checkbox" disabled={busy} checked={fixtureIds.includes(fixture.id)} onChange={event => {
               setFixtureIds(current => event.target.checked ? [...current, fixture.id] : current.filter(id => id !== fixture.id)); invalidate();
@@ -169,14 +247,15 @@ export function ModelEvaluationPanel() {
       </>}
       {preview && <div className="space-y-3 rounded-lg border border-white/15 p-4">
         <p>Reserved maximum: <strong>{dollars(preview.reservedMicrousd)}</strong> within {dollars(preview.spendingLimitMicrousd)} total.</p>
+        {plan && matchesSaved && preview.requestId === plan.requestId && preview.planHash === plan.planHash && <p className="text-sm">Exact quote: {plan.models.map(modelKey).join(" / ")} · {plan.fixtureIds.length} fixtures · {plan.fixtureIds.length * plan.models.length} calls.</p>}
         {!!preview.blockers.length && <ul className="list-disc pl-5 text-sm text-amber-200">{preview.blockers.map((blocker, index) => <li key={index}>{blocker}</li>)}</ul>}
-        {!preview.blockers.length && <button type="button" className={button} disabled={busy || !plan} onClick={() => void work(run)}>Run this evaluation within the displayed limit</button>}
+        {!preview.blockers.length && <button type="button" className={button} disabled={busy || !plan || !matchesSaved || preview.requestId !== plan.requestId || preview.planHash !== plan.planHash || savedStatus === "completed"} onClick={() => void work(run)}>Run this evaluation within the displayed limit</button>}
       </div>}
       {plan && <div className="space-y-3">
-        <p className="text-sm text-zinc-400">Saved evaluation: {plan.models.map(model => model.modelId).join(" / ")} · {plan.fixtureIds.length} fixtures · {dollars(plan.spendingLimitMicrousd)} original limit.</p>
+        <p className="text-sm text-zinc-400">Saved evaluation: {plan.models.map(model => model.modelId).join(" / ")} · {plan.fixtureIds.length} fixtures · {plan.fixtureIds.length * plan.models.length} calls · {dollars(plan.spendingLimitMicrousd)} original limit. {savedStatus && `Status: ${savedStatus}.`}</p>
         <div className="flex flex-wrap gap-3">
         <button type="button" className={button} disabled={busy} onClick={() => void work(refresh)}>Check saved evaluation</button>
-        {!preview && <button type="button" className={button} disabled={busy} onClick={() => void work(run)}>Resume saved evaluation within its original limit</button>}
+        {!preview && savedStatus !== "completed" && <button type="button" className={button} disabled={busy || !matchesSaved} onClick={() => void work(run)}>Resume exact saved evaluation within its original limit</button>}
         </div>
       </div>}
       {busy && <p role="status" className="text-sm">Working on the evaluation… Closing this panel does not cancel an admitted model call.</p>}
