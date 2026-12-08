@@ -218,7 +218,24 @@ export async function qualifyRejectedRetainedHistory(db,rival){
    const schedulerPatch=sliceSql(execution,"('public.project_org_schedule(uuid,uuid)',","('public.finish_work_project_lifecycle(uuid,uuid,text,jsonb)',");
    const match=schedulerPatch.match(/\$before\$([\s\S]*?)\$before\$,\s*\$after\$([\s\S]*?)\$after\$/);
    assert.ok(match,'Missing exact historical scheduler patch');
-   const scheduler=(await one("select pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure) v")).v;
+   let scheduler=(await one("select pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure) v")).v;
+   // The frozen ordinary hierarchy starts at the November 16 exception
+   // wrapper. The Mission104 patch expects the lock introduced by the
+   // November 24 commissioning capacity migration, not that older wrapper.
+   // Install its exact preceding scheduler patch and immutable receipt DDL;
+   // the ordinary project cannot enter the special commissioning branch.
+   if(!scheduler.includes(match[1])&&!scheduler.includes(match[2])){
+    const predecessor=migration('20261124173000_owner_coding_capacity_recovery.sql');
+    if(await absent('project_coding_capacity_receipts'))await db.query(sliceSql(predecessor,'CREATE TABLE public.project_coding_capacity_receipts(','-- Bind owner consent'));
+    assert.equal((await one('select count(*)::int n from project_coding_capacity_receipts')).n,0,'No special commissioning authority in ordinary fixture');
+    const prior=sliceSql(predecessor,"b:=pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure);","b:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);");
+    const priorMatch=prior.match(/\$old\$([\s\S]*?)\$old\$;\s*t:=\$new\$([\s\S]*?)\$new\$;/);
+    assert.ok(priorMatch,'Missing canonical commissioning scheduler predecessor');
+    assert.equal(scheduler.split(priorMatch[1]).length,3,'Expected original scheduler and recovery fallback');
+    // Canonical migration deliberately replaces only the first occurrence.
+    await db.query(scheduler.replace(priorMatch[1],priorMatch[2]));
+    scheduler=(await one("select pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure) v")).v;
+   }
    if(!scheduler.includes(match[2])){
     assert.equal(scheduler.split(match[1]).length,2,'Unexpected Mission104 scheduler predecessor');
     await db.query(sliceSql(checkpointSql,'CREATE OR REPLACE FUNCTION public.project_org_package_execution_schedule(','CREATE OR REPLACE FUNCTION public.project_org_package_corrective_gate_allowed('));
