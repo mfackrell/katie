@@ -19,6 +19,7 @@ type Plan = Scope & {
   fixtureIds: string[];
   spendingLimitMicrousd: string;
   submitted?: boolean;
+  recoverySourceRequestId?: string;
 };
 type Preview = {
   requestId: string;
@@ -26,6 +27,7 @@ type Preview = {
   reservedMicrousd: string;
   spendingLimitMicrousd: string;
   blockers: string[];
+  recovery?: { sourceRequestId: string; sourcePlanHash: string; sourcePacketSha256: string; settledMicrousd: string; originalLimitMicrousd: string; receiptBindingsSha256: string };
   calls: { fixtureId: string; provider: string; modelId: string; reservedMicrousd: string }[];
 };
 const endpoint = "/api/internal/model-registry/evaluate";
@@ -65,7 +67,8 @@ function savedPlan(): Plan | null {
           typeof model.provider === "string" && model.provider.length > 0 && typeof model.modelId === "string" && model.modelId.length > 0) &&
         Array.isArray(saved.fixtureIds) && saved.fixtureIds.length > 0 && saved.fixtureIds.every(id => typeof id === "string" && id.length > 0) &&
         new Set(saved.fixtureIds).size === saved.fixtureIds.length && new Set(saved.models.map(modelKey)).size === 2 &&
-        typeof saved.spendingLimitMicrousd === "string" && /^\d+$/.test(saved.spendingLimitMicrousd)) return saved;
+        typeof saved.spendingLimitMicrousd === "string" && /^\d+$/.test(saved.spendingLimitMicrousd) &&
+        (saved.recoverySourceRequestId === undefined || typeof saved.recoverySourceRequestId === "string" && saved.recoverySourceRequestId.length > 0 && saved.recoverySourceRequestId !== saved.requestId)) return saved;
   } catch { /* Invalid local preferences cannot authorize execution. */ }
   return null;
 }
@@ -104,6 +107,7 @@ export function ModelEvaluationPanel() {
   const [assessment, setAssessment] = useState("");
   const [savedStatus, setSavedStatus] = useState<string | null>(null);
   const matchesSaved = Boolean(plan && planMatches(plan, scope, choices, fixtureIds));
+  const canRecover = Boolean(plan && configuration && !plan.recoverySourceRequestId && savedStatus === "completed" && configuration.fixtures.some(fixture => !plan.fixtureIds.includes(fixture.id)));
 
   async function work(action: () => Promise<void>) {
     if (working.current) return;
@@ -164,6 +168,7 @@ export function ModelEvaluationPanel() {
   function invalidate() { setPreview(null); setNotice(""); }
   async function prepare() {
     if (!scope || !configuration) return;
+    if (canRecover) throw new Error("Complete the missing fixtures using the remaining original limit instead of creating a replacement budget.");
     setPreview(null);
     if (plan && (plan.submitted || savedStatus !== null) && savedStatus !== "completed") throw new Error("Recover the saved evaluation before creating a different quote.");
     const models = choices.map(choice => configuration.models.find(model => `${model.provider}:${model.modelId}` === choice));
@@ -186,6 +191,28 @@ export function ModelEvaluationPanel() {
     // runnable plan that happens to remain in component state.
     setPreview(data); setResult(null);
   }
+  async function prepareRemaining() {
+    if (!plan || !scope || !configuration || !canRecover || !sameScope(plan, scope)) throw new Error("A completed original partial comparison is required.");
+    setPreview(null);
+    const missing = configuration.fixtures.filter(fixture => !plan.fixtureIds.includes(fixture.id)).map(fixture => fixture.id);
+    const data = await request("", { ...scope, operation: "preview", recoverySourceRequestId: plan.requestId }) as Preview;
+    const binding = data.recovery;
+    if (!binding || binding.sourceRequestId !== plan.requestId || binding.sourcePlanHash !== plan.planHash ||
+        binding.originalLimitMicrousd !== plan.spendingLimitMicrousd || !/^\d+$/.test(binding.settledMicrousd) ||
+        !/^[a-f0-9]{64}$/.test(binding.sourcePacketSha256) || !/^[a-f0-9]{64}$/.test(binding.receiptBindingsSha256) ||
+        BigInt(binding.settledMicrousd) >= BigInt(plan.spendingLimitMicrousd) ||
+        data.spendingLimitMicrousd !== (BigInt(plan.spendingLimitMicrousd) - BigInt(binding.settledMicrousd)).toString() ||
+        data.requestId === plan.requestId) throw new Error("The residual quote is not bound to the original comparison and its remaining limit.");
+    if (!data.blockers.length) {
+      if (!quoteMatches(data, plan.models, missing, data.spendingLimitMicrousd)) throw new Error("The residual quote does not match the original models and missing fixtures.");
+      const nextPlan: Plan = { ...scope, requestId: data.requestId, planHash: data.planHash, models: plan.models,
+        fixtureIds: missing, spendingLimitMicrousd: data.spendingLimitMicrousd, recoverySourceRequestId: plan.requestId };
+      window.localStorage.setItem(savedKey, JSON.stringify(nextPlan));
+      setPlan(nextPlan); setChoices([modelKey(nextPlan.models[0]), modelKey(nextPlan.models[1])]); setFixtureIds(missing);
+      setSavedStatus(null); setResult(null);
+    }
+    setPreview(data);
+  }
   async function run() {
     if (!plan || !planMatches(plan, scope, choices, fixtureIds)) throw new Error("The saved evaluation does not match the selected models and fixtures.");
     if (preview && (preview.blockers.length || preview.requestId !== plan.requestId || preview.planHash !== plan.planHash ||
@@ -205,12 +232,12 @@ export function ModelEvaluationPanel() {
     const response = await request(scopeQuery(plan, plan.requestId));
     setResult(response); setSavedStatus(statusOf(response));
   }
-  async function recordAssessment() {
+  async function recordAssessment(sourceRequestId?: string) {
     if (!plan) return;
     const packet: unknown = JSON.parse(assessment);
     if (!packet || typeof packet !== "object" || Array.isArray(packet)) throw new Error("Paste an independent assessment object.");
     const response = await request("", { ...packet, actorId: plan.actorId, chatId: plan.chatId,
-      operation: "assess", sourceRequestId: plan.requestId });
+      operation: "assess", sourceRequestId: sourceRequestId ?? plan.requestId });
     setResult(response); setAssessment("");
     setNotice("Assessment recorded. Its answer hashes, rubric checks and assessor provenance remain available for review.");
   }
@@ -255,10 +282,12 @@ export function ModelEvaluationPanel() {
             }} />{fixture.label}
           </label>)}
         </fieldset>
-        <button type="button" className={button} disabled={busy || !choices[0] || !choices[1] || choices[0] === choices[1] || !fixtureIds.length} onClick={() => void work(prepare)}>Preview evaluation and cost</button>
+        <button type="button" className={button} disabled={busy || canRecover || !choices[0] || !choices[1] || choices[0] === choices[1] || !fixtureIds.length} onClick={() => void work(prepare)}>Preview evaluation and cost</button>
+        {canRecover && <button type="button" className={button} disabled={busy} onClick={() => void work(prepareRemaining)}>Preview only missing fixtures using remaining original limit</button>}
       </>}
       {preview && <div className="space-y-3 rounded-lg border border-white/15 p-4">
         <p>Reserved maximum: <strong>{dollars(preview.reservedMicrousd)}</strong> within {dollars(preview.spendingLimitMicrousd)} total.</p>
+        {preview.recovery && <p className="text-sm">Original limit {dollars(preview.recovery.originalLimitMicrousd)}; already settled {dollars(preview.recovery.settledMicrousd)}; only missing fixtures, with original frozen instructions and remaining authorization.</p>}
         {plan && matchesSaved && preview.requestId === plan.requestId && preview.planHash === plan.planHash && <p className="text-sm">Exact quote: {plan.models.map(modelKey).join(" / ")} · {plan.fixtureIds.length} fixtures · {plan.fixtureIds.length * plan.models.length} calls.</p>}
         {!!preview.blockers.length && <ul className="list-disc pl-5 text-sm text-amber-200">{preview.blockers.map((blocker, index) => <li key={index}>{blocker}</li>)}</ul>}
         {!preview.blockers.length && <button type="button" className={button} disabled={busy || !plan || !matchesSaved || preview.requestId !== plan.requestId || preview.planHash !== plan.planHash || savedStatus === "completed"} onClick={() => void work(run)}>Run this evaluation within the displayed limit</button>}
@@ -283,7 +312,9 @@ export function ModelEvaluationPanel() {
             onChange={event => setAssessment(event.target.value)} />
         </label>
         <button type="button" className={`${button} mt-3`} disabled={busy || !assessment.trim()}
-          onClick={() => void work(recordAssessment)}>Record assessment for the saved evaluation</button>
+          onClick={() => void work(() => recordAssessment())}>Record assessment for the saved evaluation</button>
+        {plan.recoverySourceRequestId && <button type="button" className={`${button} mt-3`} disabled={busy || !assessment.trim()}
+          onClick={() => void work(() => recordAssessment(plan.recoverySourceRequestId))}>Record assessment for the original evaluation</button>}
       </details>}
     </div>}
   </details>;

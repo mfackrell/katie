@@ -16,7 +16,7 @@ const fixtures=Array.from({length:7},(_,i)=>({id:"fixture-"+(i+1),label:"Fixture
 const hash="a".repeat(64),requestId="fixture-evaluation-request";
 const key="katie.modelEvaluation.v1";
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-function harness({active=false,saved,existingStatus,wrongQuote=false,authenticated=true,failRun=false}={}){
+function harness({active=false,saved,existingStatus,wrongQuote=false,authenticated=true,failRun=false,wrongResidual=false}={}){
   const slots=[],requests=[],storage=new Map();
   if(active){storage.set("katie.activeActorId",chat.actorId);storage.set("katie.activeChatId",chat.id);}
   if(saved)storage.set(key,JSON.stringify(saved));
@@ -42,6 +42,12 @@ function harness({active=false,saved,existingStatus,wrongQuote=false,authenticat
       if(url.includes("requestId="))return existingStatus?ok({requestId,status:existingStatus}):error("Workflow not found");
       if(options.method!=="POST")return url.includes("actorId=actor-test")&&url.includes("chatId=chat-test")?
         ok({models,fixtures,maxSpendingMicrousd:"2000000"}):error("Scope denied");
+      if(body.operation==="preview"&&body.recoverySourceRequestId){
+        assert.equal(body.recoverySourceRequestId,requestId);
+        const calls=models.map(model=>({...model,fixtureId:fixtures[0].id,reservedMicrousd:"1000"}));
+        return ok({requestId:"residual-request",planHash:"b".repeat(64),blockers:[],calls,reservedMicrousd:"2000",
+          spendingLimitMicrousd:wrongResidual?"2000000":"1910126",recovery:{sourceRequestId:requestId,sourcePlanHash:hash,sourcePacketSha256:"c".repeat(64),receiptBindingsSha256:"d".repeat(64),settledMicrousd:"89874",originalLimitMicrousd:"2000000"}});
+      }
       if(body.operation==="preview"){
         const calls=body.fixtureIds.flatMap(fixtureId=>body.models.map(model=>({...model,fixtureId,reservedMicrousd:"1000"})));
         if(wrongQuote)calls[0]={...calls[0],modelId:"unapproved-alias"};
@@ -112,4 +118,30 @@ test("lost response keeps the original submitted identity; recovery cannot creat
   const reload=harness({saved:JSON.parse(h.storage.get(key))});await open(reload);
   assert.match(content(reload.render()),/Recover this exact request/);
   assert.equal(reload.requests.filter(r=>r.method==="POST").length,0);
+});
+
+test("completed partial comparison recovers only the missing fixture using its original residual cap",async()=>{
+  const h=harness({saved,existingStatus:"completed"});await open(h);
+  assert.equal(button(h,"Preview evaluation and cost").props.disabled,true);
+  click(h,"Preview only missing fixtures using remaining original limit");await flush();
+  assert.match(content(h.render()),/1 fixtures · 2 calls/);
+  const recovered=JSON.parse(h.storage.get(key));
+  assert.equal(recovered.recoverySourceRequestId,requestId);
+  assert.equal(recovered.requestId,"residual-request");
+  assert.equal(recovered.spendingLimitMicrousd,"1910126");
+  assert.deepEqual(recovered.fixtureIds,[fixtures[0].id]);
+  assert.deepEqual(recovered.models,models);
+  click(h,"Run this evaluation within the displayed limit");await flush();
+  const runs=h.requests.filter(r=>r.body?.operation==="run");
+  assert.equal(runs.length,1);assert.equal(runs[0].body.recoverySourceRequestId,requestId);
+  assert.equal(runs[0].body.spendingLimitMicrousd,"1910126");
+  assert.deepEqual(runs[0].body.fixtureIds,[fixtures[0].id]);
+});
+test("a fresh full-budget quote presented as recovery is rejected before any dispatch",async()=>{
+  const h=harness({saved,existingStatus:"completed",wrongResidual:true});await open(h);
+  click(h,"Preview only missing fixtures using remaining original limit");await flush();
+  assert.match(content(h.render()),/residual quote is not bound/);
+  assert.equal(JSON.parse(h.storage.get(key)).requestId,requestId);
+  assert.ok(!button(h,"Run this evaluation within the displayed limit"));
+  assert.equal(h.requests.filter(r=>r.body?.operation==="run").length,0);
 });
