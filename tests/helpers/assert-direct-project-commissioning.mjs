@@ -4,8 +4,8 @@ import {randomUUID} from 'node:crypto';
 // Native commands, owner consent, SMART admission and native delegation run in
 // real PostgreSQL. No provider calls or application generation occur here.
 export async function assertDirectProjectCommissioning(db,rival,options={}){
- const authorityCeiling=process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1'?300000000:2000000;
- const authorityPerCall=process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1'?50000000:500000;
+ const authorityCeiling=options.retainedHistory||process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1'?300000000:2000000;
+ const authorityPerCall=options.retainedHistory||process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1'?50000000:500000;
  const beginProbe=()=>db.query(options.transactional?'savepoint direct_admission_probe':'begin');
  const endProbe=async()=>{await db.query(options.transactional?'rollback to savepoint direct_admission_probe':'rollback');if(options.transactional)await db.query('release savepoint direct_admission_probe');};
  const rejects=async(action,pattern)=>{
@@ -20,7 +20,8 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
  await db.query("insert into repo_sync_runs(id,repository_full_name) values($1,'mfackrell/katie')",[repo]);
  await db.query('select standalone_bind_scope($1,$2,$3)',[owner,actor,chat]);
  await db.query('set role service_role');
- await db.query('select create_work_project($1,$2,$3,$4,$5,$6)',[project,'direct-'+project,actor,chat,'Show the sum of two approved values and independently verify it',repo]);
+ await db.query('select create_work_project($1,$2,$3,$4,$5,$6)',[project,'direct-'+project,actor,chat,options.retainedHistory?'Render the approved recovered state and independently verify it':'Show the sum of two approved values and independently verify it',repo]);
+ if(options.retainedHistory){await db.query('reset role');await db.query("update work_projects set deadline=clock_timestamp()+interval '1 hour' where id=$1",[project]);await db.query('set role service_role');}
  const p=(await db.query('select to_jsonb(p) p from work_projects p where id=$1',[project])).rows[0].p;
  const objectiveHash=(await db.query("select encode(sha256(convert_to(objective||clarifications,'UTF8')),'hex') h from work_projects where id=$1",[project])).rows[0].h;
  const terms={objective:p.objective,clarifications:p.clarifications,repositoryId:p.repository_id,repository:p.repository_full_name,deadline:p.deadline,limits:{codingJobs:p.max_cycles,missions:p.max_missions,modelTokens:p.token_allowance}};
@@ -44,12 +45,12 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
  assert.equal(director.kind,'project_director');
  await rejects(async()=>db.query('select project_org_assert_execution($1)',[director.agent_id]),/cannot execute/);
  await rejects(async()=>db.query("select create_agent_task($1,$2,'Write the application','general',null)",[randomUUID(),director.agent_id]),/cannot create execution/);
- const deadline=new Date(Date.parse(p.deadline)-1000).toISOString();
+ const deadline=options.retainedHistory?p.deadline:new Date(Date.parse(p.deadline)-1000).toISOString();
  const appoint=(name,tokens,tools,extra={})=>({action:'appoint',name,kind:'worker',managementLevel:'worker',area:name.toLowerCase(),objective:'Deliver '+name,acceptance:['Verified '+name],tokens,deadline,tools,paths:[],...extra});
  await rejects(()=>decide(s,[appoint('Overallocated',p.token_allowance+1,['analysis'])]),/resources exceed/);
  await rejects(()=>decide(s,[appoint('Escaped capability',1000,['production_deploy'])]),/authority exceeds/);
  await rejects(()=>decide(s,[appoint('QA',1000,['analysis','development'],{area:'quality_assurance'})]),/Independent QA/);
- await decide(s,[{action:'plan',purpose:p.objective,direction:'Use one developer with distinct independent review',outcomes:[{criterion:'The approved sum is visible',verification:'Independent source and browser checks'}],milestones:[{objective:'One integrated outcome'}],organizations:[]},appoint('Developer',300000,['analysis','development','repository_review']),appoint('Reviewer',100000,['analysis','repository_review']),{action:'ready'}]);
+ await decide(s,[{action:'plan',purpose:p.objective,direction:'Use one developer with distinct independent review',outcomes:[{criterion:'The approved sum is visible',verification:'Independent source and browser checks'}],milestones:[{objective:'One integrated outcome'}],organizations:[]},appoint('Developer',options.retainedHistory?170000:300000,['analysis','development','repository_review']),appoint('Reviewer',100000,['analysis','repository_review']),{action:'ready'}]);
  const rows=await nodes(),coder=rows.find(n=>n.name==='Developer'),reviewer=rows.find(n=>n.name==='Reviewer');
  assert.equal(rows.length,3);assert.equal(coder.parent_id,director.id);assert.equal(reviewer.parent_id,director.id);
  assert.notEqual(coder.agent_id,reviewer.agent_id);assert.ok(rows.every(n=>n.kind!=='manager'));
@@ -74,8 +75,8 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
  assert.equal((await db.query('select count(*)::int n from project_worker_admissions where assignment_id=$1',[plan.id])).rows[0].n,1,'Initial plan requires genuine root-owned SMART admission');
  if(process.env.KATIE_TEST_SPECIFICATION_EXECUTION_OWNER==='1')await (await import('./assert-specification-execution-owner.mjs')).assertSpecificationExecutionOwner(db,{project,actor,chat,owner,p,director,coder,reviewer,initial,plan,deadline,leaseProject,session,decide});
  await endProbe();
- const contract={path:'/',scenarios:[{name:'Correct sum',steps:[{action:'expectText',selector:'#state',value:'5'}]}]},scope='d'.repeat(64),baseline=options.baseline??'a'.repeat(40),paths=['app/pilot/'];
- const spec={name:'Sum',summary:'One bounded component',requirements:['Render 2 + 3 as 5'],allowedPaths:paths,milestones:[{title:'Correct sum',instruction:'Implement the approved sum view',contract}],finalContract:contract};
+ const contract=options.retainedHistory?{path:'/pilot',scenarios:[{name:'Recovered',steps:[{action:'expectText',selector:'#state',value:'Recovered'}]}]}:{path:'/',scenarios:[{name:'Correct sum',steps:[{action:'expectText',selector:'#state',value:'5'}]}]},scope='d'.repeat(64),baseline=options.baseline??'a'.repeat(40),paths=['app/pilot/'];
+ const spec={name:options.retainedHistory?'Retained display':'Sum',summary:'One bounded component',requirements:[options.retainedHistory?'Render Recovered':'Render 2 + 3 as 5'],allowedPaths:paths,milestones:[{title:options.retainedHistory?'Recovered display':'Correct sum',instruction:'Implement the approved view',contract}],finalContract:contract};
  await db.query("update work_projects set status='awaiting_approval',phase='approval',spec=$2,approval_hash=$3,baseline_sha=$4,repository_full_name='mfackrell/katie' where id=$1",[project,spec,scope,baseline]);
  await db.query("select control_work_project($1,$2,$3,'approve',p_hash=>$4)",[project,actor,chat,scope]);
  s=await session();assert.equal(s.node.id,director.id);
@@ -83,8 +84,8 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
  await decide(s,[{action:'grant_scope',nodeId:coder.id,paths},{action:'grant_scope',nodeId:reviewer.id,paths}]);
  assert.equal((await nodes())[0].decision_needed,true,'Real scope prework schedules the separate direct package decision');
  s=await session();assert.equal(s.node.id,director.id);
- const task=(role,taskPaths=[])=>({objective:role+' the bounded sum component',deliverable:role+' verified artifact',instruction:'Perform '+role+' against the approved component and return its evidence.',parentObjective:director.objective,capability:'analysis',acceptance:[{criterion:'Approved component criterion passes',evidence:'Immutable source and executed test receipt'}],inventory:[{item:'Approved sum source and test files',contextChars:1000}],estimate:{basis:'declared_inventory',rationale:'One bounded module and focused test',uncertainty:'Estimate may require bounded correction',tokens:1000,seconds:60},paths:taskPaths,tokens:role==='development'?(options.developmentTokens??280000):10000,maxAssignments:2,deadline});
- const commission={action:'commission_package',workerId:coder.id,writerId:coder.id,reviewerId:reviewer.id,milestoneIndex:0,objective:p.objective,deliverables:['Sum view and focused tests'],interfaces:['The sum is visible in #state'],acceptance:['Rendered sum equals 5'],dependencies:[],paths,tokens:options.packageTokens??350000,ceilingMicrousd:1500000,deadline,maxAttempts:2,tasks:{development:task('development',['app/pilot/sum.mjs','app/pilot/sum.test.mjs']),compose:task('compose'),review:task('review')}};
+ const task=(role,taskPaths=[])=>({objective:role+' the bounded sum component',deliverable:role+' verified artifact',instruction:'Perform '+role+' against the approved component and return its evidence.',parentObjective:director.objective,capability:'analysis',acceptance:[{criterion:'Approved component criterion passes',evidence:'Immutable source and executed test receipt'}],inventory:[{item:'Approved sum source and test files',contextChars:1000}],estimate:{basis:'declared_inventory',rationale:'One bounded module and focused test',uncertainty:'Estimate may require bounded correction',tokens:1000,seconds:options.retainedHistory?1500:60},paths:taskPaths,tokens:role==='development'?(options.developmentTokens??280000):10000,maxAssignments:2,deadline});
+ const commission={action:'commission_package',workerId:coder.id,writerId:coder.id,reviewerId:reviewer.id,milestoneIndex:0,objective:p.objective,deliverables:['Approved view and focused tests'],interfaces:['The approved state is visible in #state'],acceptance:[options.retainedHistory?'Rendered state equals Recovered':'Rendered sum equals 5'],dependencies:[],paths,tokens:options.packageTokens??350000,ceilingMicrousd:options.retainedHistory?9000000:1500000,deadline,maxAttempts:2,tasks:{development:task('development',options.retainedHistory?['app/pilot/page.tsx','app/pilot/engine.ts']:['app/pilot/sum.mjs','app/pilot/sum.test.mjs']),compose:task('compose'),review:task('review')}};
  for(const [patch,error] of [[{reviewerId:coder.id},/Independent technical reviewer/],[{workerId:director.id},/immediately delegated/],[{workerId:randomUUID()},/immediately delegated/],[{paths:['app/escape/']},/delegated scope/],[{tokens:p.token_allowance+1},/resources exceed/],[{dependencies:[randomUUID()]},/dependency must precede/],[{tasks:{}},/SMART contract/]])await rejects(()=>decide(s,[{...commission,...patch}]),error);
  const rejectProjectChange=async(patch,error)=>{
   await beginProbe();await db.query('reset role');

@@ -148,11 +148,12 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    const archivePath=join(root,'artifact.zip');
    // Preserve both earlier diagnostics in their immutable historical directories
    // before the ordinary completion transport begins observing run 132.
-   assert.ok(existsSync(join(root,'retained-runs',String(workflow.id))),'Latest rejected-run artifacts must be retained independently');
+   retained.prepareCompletion();assert.ok(existsSync(join(root,'retained-runs',String(workflow.id))),'Latest rejected-run artifacts must be retained independently');
    writeFileSync(archivePath,archive(second.diagnostics));
    const completedWorkflow={...workflow,id:132,head_sha:release,event:'workflow_dispatch',conclusion:'success',created_at:new Date().toISOString()};
    const visualArtifact=await archiveNativeVisualEvidence(second.runtime,root,completedWorkflow);
    writeFileSync(join(root,'artifacts.json'),JSON.stringify({total_count:2,artifacts:[{id:13201,name:'native-execution-diagnostics',expired:false,size_in_bytes:readFileSync(archivePath).length,workflow_run:{id:132,head_sha:release}},visualArtifact]}));
+   writeFileSync(join(root,'workflow.json'),JSON.stringify(completedWorkflow));
    report.retainedProof=proof.checkpoint;
   }else{
   if(ordinary){assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),true,'Initial ordinary owner authority dispatches through existing runtime');assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),false);}
@@ -342,16 +343,27 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   }
   assert.deepEqual(completionJobs.map(j=>j.role),['compose','review']);assert.notEqual(completionJobs[0].agentId,completionJobs[1].agentId);
   assert.equal((await one('agent_missions','id',ids.mission)).status,'completed');
+  if(rejected){
+   const c=retained.organization,turn=await c.session();
+   assert.equal(turn.node.id,c.director.id);
+   await c.decide(turn,[{action:'evaluate_package',packageId:retained.packageId,assignmentId:ids.task,accepted:true,checks:c.pkg.contract.acceptance.map(criterion=>({criterion,passed:true,assignmentId:ids.task,evaluation:'Actual native source, verification and independent review on '+completion.reviewedHeadSha}))}]);
+   assert.equal((await one('project_work_packages','id',retained.packageId)).status,'accepted');
+  }
   await load('@/lib/projects/worker').runProjectBatch();
   assert.equal((await one('work_projects','id',ids.project)).verified_sha,completion.reviewedHeadSha);
   report.completionWorkers=completionJobs;
   const projectWorker=load('@/lib/projects/worker'),assessmentJobs=[];
-  for(let step=0;step<8;step++){
+  for(let step=0;step<(rejected?16:8);step++){
    const current=await one('work_projects','id',ids.project);
    trace.push({boundary:'project_stage',phase:current.phase,status:current.status,missionId:current.active_mission_id});
    if(current.status==='completed')break;
    assert.equal(current.status,'running',current.detail);
    if(current.phase==='assessment'&&current.active_mission_id){
+    if(rejected){
+     const c=retained.organization;
+     const pending=(await db.query("select j.id,j.role from mission_assignments j join agent_missions m on m.id=j.mission_id where m.project_id=$1 and m.project_kind='assessment' and m.status='running' and j.status='queued' and not exists(select 1 from project_worker_admissions a where a.assignment_id=j.id) and not exists(select 1 from project_worker_contracts w where w.target_assignment=j.id) and not exists(select 1 from unnest(j.dependencies) dep join mission_assignments predecessor on predecessor.mission_id=m.id and predecessor.job_key=dep where predecessor.status<>'completed') order by j.created_at,j.job_key",[ids.project])).rows;
+     if(pending.length){const turn=await c.session();assert.equal(turn.node.id,c.director.id);await c.decide(turn,pending.map(job=>({action:'authorize_assignment',assignmentId:job.id,smart:{...c.task(job.role,[]),deadline:current.deadline}})));}
+    }
     const next=(await db.query('select claim_mission_work() c')).rows[0].c;
     assert.equal(next?.mission.id,current.active_mission_id);assert.equal(next.mission.project_kind,'assessment');
     assert.ok(['plan','compose','review'].includes(next.job.role));
@@ -363,6 +375,7 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   const finished=await one('work_projects','id',ids.project);
   assert.equal(finished.status,'completed',finished.detail);assert.equal(finished.verified_sha,completion.reviewedHeadSha);
   assert.equal(finished.approved_hash,scope);assert.equal(finished.baseline_sha,baseline);assert.ok(finished.result);
+  if(rejected)assert.equal((await db.query("select count(*)::int n from project_events where project_id=$1 and event='single_package_project_accepted'",[ids.project])).rows[0].n,1,'Actual independent assessment must close the same accepted package');
   assert.deepEqual(assessmentJobs.map(j=>j.role),['plan','compose','review']);assert.notEqual(assessmentJobs[1].agentId,assessmentJobs[2].agentId);
   const finalLedger=await ledger();for(const row of historical.calls)assert.deepEqual(finalLedger.calls.find(c=>c.id===row.id),row);
   for(const row of historical.exposures)assert.deepEqual(finalLedger.exposures.find(e=>e.call_id===row.call_id),row);
