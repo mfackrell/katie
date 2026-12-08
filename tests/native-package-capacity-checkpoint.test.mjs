@@ -476,7 +476,9 @@ test('consumed nested retained owner lineage binds the prior renewal and unused 
  assert.equal(result.retainedCheckpointSha,f.record.checkpointSha);
  assert.equal(result.priorFailureRunId,String(f.state.run.id));
  assert.match(result.lineageDigest,/^[a-f0-9]{64}$/);
- assert.deepEqual(f.lineageInput,before);
+ // The fixture includes objects returned by the isolated VM; compare their
+ // complete JSON data in the same realm without weakening the immutability assertion.
+ assert.deepEqual(clone(f.lineageInput),before);
  // Existing ordinary clean-denial authentication cannot silently accept this
  // consumed nested successor as its immediate unused renewal predecessor.
  await assert.rejects(authenticateRetained(f.input),/retained renewal history differs/);
