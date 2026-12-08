@@ -231,8 +231,12 @@ export async function qualifyRejectedRetainedHistory(db,rival){
     const prior=sliceSql(predecessor,"b:=pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure);","b:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);");
     const priorMatch=prior.match(/\$old\$([\s\S]*?)\$old\$;\s*t:=\$new\$([\s\S]*?)\$new\$;/);
     assert.ok(priorMatch,'Missing canonical commissioning scheduler predecessor');
-    assert.equal(scheduler.split(priorMatch[1]).length,3,'Expected original scheduler and recovery fallback');
-    // Canonical migration deliberately replaces only the first occurrence.
+    // The frozen November 16 wrapper assigns the initial call to r, but
+    // returns the recovery fallback directly. Only the initial assignment
+    // matches the November 24 migration's exact replacement anchor.
+    assert.equal(scheduler.split(priorMatch[1]).length,2,'Expected one original scheduler assignment');
+    assert.equal(scheduler.split('return project_org_schedule_before_exception_recovery(p_project,p_lease);').length,2,'Expected distinct recovery fallback');
+    // Preserve the canonical first-occurrence replacement and fallback.
     await db.query(scheduler.replace(priorMatch[1],priorMatch[2]));
     scheduler=(await one("select pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure) v")).v;
    }
