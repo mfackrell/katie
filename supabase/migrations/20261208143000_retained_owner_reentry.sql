@@ -147,6 +147,7 @@ BEGIN
    AND native_calls-consumed=(prior_plan->>'availableCalls')::bigint AND package_tokens=development+completion
    AND reentry->>'rootId'=source->>'principalId' AND reentry->>'rootId'<>reentry->>'workerId'
    AND (reentry->>'rootTokens')::bigint=(reentry->>'projectTokens')::bigint
+   AND (cap#>>'{usage,packageTokens}')::bigint=smart
    AND evidence->'parentAmendment'=parent_amendment AND evidence->'currentDelegated'=cap->'current'
    AND package_tokens+(reentry->>'otherPackageTokens')::bigint<=(reentry->>'rootTokens')::bigint+project_delta
    AND demand<=(cap#>>'{remaining,parentTokens}')::bigint+project_delta

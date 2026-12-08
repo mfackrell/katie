@@ -177,3 +177,39 @@ test('retained consolidated proposal requires an explicit prior window and offer
  assert.equal(r.proposed.ceilingMicrousd,'7980000');assert.equal(r.conservativeIncrementalMicrousd,'7756726');
  f.capacity.window.priorCutoffMs++;assert.throws(()=>api.retainedNativePackageLifecycleProposal(...args),/window differs/);
 });
+
+test('rejected retained proposal restores the prior complete lifecycle allocation, not another partial paid retry',()=>{
+ const f=retainedPlanFixture(),api=f.load('@/lib/projects/native-package-resources'),now=Date.now();
+ const prior=api.retainedNativePackageLifecycleProposal(f.snapshot,f.capacity,f.checkpoint,f.resources,f.plan,now).evidence[0].plan;
+ const {capacity,snapshot,checkpoint}=f,wip=checkpoint.retainedWip;
+ const reservations=[14740,15340,14858,17273],actuals=[11000,11200,11500,11750];
+ assert.equal(reservations.reduce((a,b)=>a+b,0),62211);
+ assert.equal(actuals.reduce((a,b)=>a+b,0),45450);
+ snapshot.snapshot.calls.push(...reservations.map((reserved_tokens,i)=>({id:String(i+8),reserved_tokens,actual_tokens:actuals[i],state:'settled'})));
+ Object.assign(capacity,{current:{developmentTokens:450000,packageTokens:510000,nativeCalls:24},
+  usage:{nativeTokens:140238,smartTokens:193274,calls:12,packageTokens:193274},
+  remaining:{projectTokens:382628,parentTokens:422849,workerTokens:337059},
+  commitments:{otherWorkerUnspentTokens:52333},
+  rejectedReentry:{priorPlan:plain(prior),projectTokens:1894000,rootTokens:1894000,rootId:randomUUID(),workerId:randomUUID(),workerTokens:665720,otherWorkerContractTokens:187720,otherPackageTokens:0}});
+ Object.assign(snapshot.position,{cumulativeTokens:570000,developmentTokens:510000,developmentCalls:28,
+  accountEncumberedTokens:140238,developmentEncumberedTokens:140238,developmentConsumedCalls:12,committedMicrousd:'348371',ceilingMicrousd:'7980000',expiresAt:now-1000});
+ capacity.window={kind:'retained-wip-window-v1',priorWindowId:randomUUID(),priorDecisionId:randomUUID(),priorReleaseSha:'a'.repeat(40),
+  priorCutoff:new Date(now-1000).toISOString(),priorCutoffMs:now-1000,financialEventId:randomUUID(),minimumSeconds:30600,durationSeconds:86400,stateHash:'b'.repeat(64)};
+ checkpoint.lineage={approvalId:capacity.approvalId,lineageDigest:'a'.repeat(64),retainedCheckpointSha:wip.checkpointSha};
+ checkpoint.latestFailure={...checkpoint.latestFailure,kind:'authenticated-rejected-checkpoint',version:1,settledTokens:140238,
+  diagnostic:{kind:'rejected-retained-checkpoint-diagnostic',retainedCheckpointSha:wip.checkpointSha,runId:capacity.failedRunId,
+   artifactSha256:'b'.repeat(64),diagnosticsDigest:'c'.repeat(64),unauthorized:[{status:' M',path:'app/legacy.ts'}]},
+  history:{code:'NATIVE_WIP_CHECKPOINT_DENIED',runId:capacity.failedRunId,logDigest:'d'.repeat(64),maxObservedReservation:17273}};
+ delete checkpoint.latestFailure.admission;
+ const input=[snapshot,capacity,checkpoint,now],before=plain(input);
+ const proposal=api.rejectedRetainedNativePackageLifecycleProposal(...input),entry=proposal.evidence[0];
+ assert.equal(proposal.proposed.cumulativeTokens,632211);
+ assert.equal(proposal.proposed.developmentTokens,572211);assert.equal(proposal.proposed.developmentCalls,32);
+ assert.equal(proposal.proposed.ceilingMicrousd,'8850954');assert.equal(proposal.conservativeIncrementalMicrousd,'8502583');
+ assert.equal(proposal.proposed.durationSeconds,86400);assert.equal(proposal.proposed.windowStartsAt,'authenticated_commit');
+ assert.equal(entry.resources.developmentTokens,512211);assert.equal(entry.resources.packageTokens,572211);
+ assert.equal(entry.parentAmendment.projectTokens.proposed,1950309);assert.equal(entry.parentAmendment.worker.proposed,699931);
+ assert.deepEqual(plain(entry.plan),plain(prior));assert.deepEqual(plain(input),before);
+ capacity.usage.packageTokens++;assert.throws(()=>api.rejectedRetainedNativePackageLifecycleProposal(...input),/Settled retained usage differs/);capacity.usage.packageTokens--;
+ capacity.rejectedReentry.priorPlan.availableTokens--;assert.throws(()=>api.rejectedRetainedNativePackageLifecycleProposal(...input),/Previous completion plan/);
+});

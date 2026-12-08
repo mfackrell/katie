@@ -628,11 +628,49 @@ test('server rejected inspection uses only explicit read-only RPC and bound hist
    if(mode!=='valid'){await assert.rejects(service.authenticatedRejectedRetainedNativePackageInspection(...args));continue;}
    const before=clone(position),result=await service.authenticatedRejectedRetainedNativePackageInspection(...args);
    assert.equal(result.evidence.kind,'inspected-retained-rejected-checkpoint');
-   assert.equal(result.conservativeNativeTokens,conservative);assert.equal('checkpoint' in result,false);
+   assert.equal(result.conservativeNativeTokens,conservative);assert.equal(result.checkpoint.latestFailure.kind,'authenticated-rejected-checkpoint');
    assert.equal(reads,2);assert.deepEqual(clone(position),before);
   }
  }finally{
   if(previousKey===undefined)delete process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;else process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY=previousKey;
   if(previousToken===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=previousToken;
  }
+});
+
+test('rejected retained successor authenticates owner lineage and rejected diagnostics through the actual dispatcher and native host',async()=>{
+ const f=await rejectedNestedFixture(),input=f.rejectedInput,saved=input.snapshot.snapshot,parent=clone(saved.approval);
+ const p=await inspectRejectedRetained(input),evidence=clone({kind:'authenticated-retained-wip-capacity',version:1,retainedWip:p.retainedWip,
+  retainedDiagnosticsDigest:p.retainedDiagnosticsDigest,latestFailure:p.latestFailure,lineage:p.lineage,capacitySourceStateHash:'9'.repeat(64)});
+ const release='e'.repeat(40),id=randomUUID(),offerId='f'.repeat(64),snapshotHash='8'.repeat(64);
+ const stamp=new Date().toISOString(),deadline=new Date(Date.parse(stamp)+86400000).toISOString();
+ const fresh={...parent,id,consumed_at:null,deadline,previous_developer_approval_id:parent.id,developer_proposal_id:offerId,
+  developer_authority:{...parent.developer_authority,releaseSha:release,snapshotHash,retainedCapacityEvidence:evidence,
+   retainedCapacityAmendment:{version:'authenticated-retained-wip-capacity-v1',proposalId:offerId,packageId:input.packageId,capacitySourceStateHash:evidence.capacitySourceStateHash}}};
+ const offer={id:offerId,owner_id:fresh.owner_id,task_id:fresh.task_id,project_id:fresh.project_id,snapshot_hash:snapshotHash,checkpoint:clone(evidence),
+  proposal:{proposed:{windowStartsAt:'authenticated_commit',durationSeconds:86400,expiresAt:null}}};
+ const decision={proposal_id:offerId,owner_id:fresh.owner_id,decision:'approved',developer_approval_id:id};
+ const window={id,project_id:fresh.project_id,owner_id:fresh.owner_id,release_sha:release,prior_cutoff:parent.deadline,cutoff:deadline,authorized_at:stamp};
+ input.executionWindow=window;input.historicalApprovals.push(fresh);input.historicalOffers.push(offer);input.historicalDecisions.push(decision);
+ Object.assign(saved.project,{status:'running',active_mission_id:saved.mission.id,deadline});
+ Object.assign(saved.mission,{status:'running',deadline});saved.assignment.status='waiting_external';
+ input.task.status='dispatching';Object.assign(input.task.external,{developerApprovalId:id,lifecycleProposalId:offerId});
+ delete input.task.external.developerDispatchSince;delete input.task.external.developerReleaseSha;
+ saved.task=clone(input.task);saved.approval=fresh;input.snapshot.approvalId=id;
+ const before=clone(input.snapshot);
+ assert.deepEqual(clone(await authenticateSuccessor(input,offer,decision,release)),evidence);
+ assert.deepEqual(clone(input.snapshot),before);
+ const proof={authorityKind:'ordinary-developer',approvalId:id,releaseSha:release,taskId:fresh.task_id,projectId:fresh.project_id,accountId:fresh.account_id,scopeHash:input.context.scopeHash};
+ const readOne=async(table,column,value)=>{
+  const data=table==='benchmark_native_spending_approvals'?input.historicalApprovals:
+   table==='benchmark_lifecycle_proposals'?input.historicalOffers:table==='benchmark_lifecycle_decisions'?input.historicalDecisions:
+   table==='project_execution_windows'?[window]:table==='mission_calls'?input.missionCalls:[];
+  const row=data.find(x=>x[column]===value);assert.ok(row,table+' '+column);return clone(row);
+ };
+ Object.assign(input.task.external,{developerReleaseSha:release,developerDispatchSince:stamp});
+ const host={task:input.task,repository:'mfackrell/katie',github:input.github,approval:fresh,project:saved.project,context:input.context,
+  refs:f.state.refs.map(r=>({ref:r.ref,checkpointSha:r.object.sha})),proof,snapshot:input.snapshot,readOne};
+ const recovered=await loadRetainedOrdinaryRecoveryDiagnostics(host);
+ assert.deepEqual(recovered.record,f.record);assert.notEqual(recovered.run.id,Number(evidence.latestFailure.runId));assert.equal(fresh.consumed_at,null);
+ f.rejectedState.logs+='\nchanged receipt';
+ await assert.rejects(loadRetainedOrdinaryRecoveryDiagnostics(host),/latest rejected request log changed/);
 });

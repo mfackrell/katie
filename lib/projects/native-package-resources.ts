@@ -11,7 +11,7 @@ export type NativePackageCapacity={
  window?:RetainedCapacityWindow;
  packageId:string;taskId:string;approvalId:string;accountId:string;failedRunId:string;
  developmentContractHash:string;packageContractHash:string;scopeHash:string;sourceStateHash:string;
- usage:{nativeTokens:number;smartTokens:number;calls:number};
+ usage:{nativeTokens:number;smartTokens:number;calls:number;packageTokens?:number};
  current:{developmentTokens:number;packageTokens:number;nativeCalls:number};
  limits:Record<string,number|string>;
  reserves:{completionTokens:number;assessmentTokens:number;completionCalls:number;assessmentCalls:number};
@@ -188,7 +188,7 @@ export function rejectedRetainedNativePackageLifecycleProposal(snapshot:Lifecycl
  if(!Array.isArray(entries)||entries.length!==capacity.usage.calls||new Set(entries.map(c=>c.id)).size!==entries.length||entries.some(c=>!c.id||c.state!=='settled'||!integer(c.reserved_tokens)||!integer(c.actual_tokens)||c.actual_tokens<1||c.actual_tokens>c.reserved_tokens))
   throw Error('Complete settled retained request inventory required');
  const actual=entries.reduce((n,c)=>n+c.actual_tokens,0),reserved=entries.reduce((n,c)=>n+c.reserved_tokens,0);
- if(actual!==capacity.usage.nativeTokens||reserved>capacity.usage.smartTokens)throw Error('Settled retained usage differs');
+ if(actual!==capacity.usage.nativeTokens||reserved>capacity.usage.smartTokens||capacity.usage.packageTokens!==capacity.usage.smartTokens)throw Error('Settled retained usage differs');
  const prior=reentry.priorPlan,keys=['implementation','initialReview','repair','finalReview','flexibleCalls'] as const;
  if(!prior||keys.some(k=>!integer(prior[k])||prior[k]>10000||k!=='flexibleCalls'&&prior[k]<1)||
   ![prior.maxReservation,prior.plannedCalls,prior.plannedTokens,prior.availableCalls,prior.availableTokens,prior.contingencyTokens].every(integer))
