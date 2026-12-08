@@ -18,6 +18,7 @@ type Plan = Scope & {
   models: Model[];
   fixtureIds: string[];
   spendingLimitMicrousd: string;
+  submitted?: boolean;
 };
 type Preview = {
   requestId: string;
@@ -63,6 +64,7 @@ function savedPlan(): Plan | null {
         Array.isArray(saved.models) && saved.models.length === 2 && saved.models.every(model => model &&
           typeof model.provider === "string" && model.provider.length > 0 && typeof model.modelId === "string" && model.modelId.length > 0) &&
         Array.isArray(saved.fixtureIds) && saved.fixtureIds.length > 0 && saved.fixtureIds.every(id => typeof id === "string" && id.length > 0) &&
+        new Set(saved.fixtureIds).size === saved.fixtureIds.length && new Set(saved.models.map(modelKey)).size === 2 &&
         typeof saved.spendingLimitMicrousd === "string" && /^\d+$/.test(saved.spendingLimitMicrousd)) return saved;
   } catch { /* Invalid local preferences cannot authorize execution. */ }
   return null;
@@ -121,7 +123,12 @@ export function ModelEvaluationPanel() {
       try {
         const existing = await request(scopeQuery(saved, saved.requestId));
         setResult(existing); setSavedStatus(statusOf(existing));
-      } catch { /* A preview may have been saved before any workflow existed. The original exact request can still be resumed. */ }
+      } catch {
+        if (saved.submitted) {
+          setSavedStatus("status_unavailable");
+          setNotice("The submitted evaluation status is unavailable. Recover this exact request before creating another quote.");
+        }
+      }
     } else {
       setPlan(null); setChoices(["", ""]);
       setFixtureIds(data.fixtures.map(fixture => fixture.id));
@@ -135,10 +142,10 @@ export function ModelEvaluationPanel() {
       const chatId = window.localStorage.getItem("katie.activeChatId");
       if (actorId && chatId) active = { actorId, chatId };
     } catch { /* The authenticated conversation picker does not rely on active browser storage. */ }
-    const preferred = saved ?? active;
-    if (preferred) {
-      try { await loadScope(preferred, saved); return; }
-      catch { /* A stale/missing active conversation is not an authorization grant. Use the existing owner-scoped conversation list. */ }
+    const preferred = [active, saved].filter((candidate): candidate is Scope => candidate !== null);
+    for (const candidate of preferred) {
+      try { await loadScope(candidate, saved); return; }
+      catch { /* Stale browser context grants no authority. Use the existing owner-scoped conversation list. */ }
     }
     const headers = await ownerConversationHeaders();
     if (!headers.Authorization) throw new Error("Sign in to Katie as the owner to compare models.");
@@ -158,7 +165,7 @@ export function ModelEvaluationPanel() {
   async function prepare() {
     if (!scope || !configuration) return;
     setPreview(null);
-    if (plan && savedStatus !== null && savedStatus !== "completed") throw new Error("Recover the saved evaluation before creating a different quote.");
+    if (plan && (plan.submitted || savedStatus !== null) && savedStatus !== "completed") throw new Error("Recover the saved evaluation before creating a different quote.");
     const models = choices.map(choice => configuration.models.find(model => `${model.provider}:${model.modelId}` === choice));
     if (models.some(model => !model) || choices[0] === choices[1] || !fixtureIds.length)
       throw new Error("Choose two different models and at least one conversation fixture.");
@@ -184,8 +191,13 @@ export function ModelEvaluationPanel() {
     if (preview && (preview.blockers.length || preview.requestId !== plan.requestId || preview.planHash !== plan.planHash ||
         !quoteMatches(preview, plan.models, plan.fixtureIds, plan.spendingLimitMicrousd))) throw new Error("Refresh the exact quote before running.");
     if (savedStatus === "completed") throw new Error("This evaluation is already completed.");
+    // Persist submission state before dispatch; a lost response must not turn
+    // into a new, separately budgeted evaluation after a reload.
+    const submittedPlan = { ...plan, submitted: true };
+    window.localStorage.setItem(savedKey, JSON.stringify(submittedPlan));
+    setPlan(submittedPlan); setSavedStatus("submitted");
     const response = await request("", { ...plan, operation: "run" });
-    setResult(response); setSavedStatus(statusOf(response));
+    setResult(response); setSavedStatus(statusOf(response) ?? "status_unavailable");
     setNotice("Evaluation returned. Read its saved status and independent assessments before accepting ratings.");
   }
   async function refresh() {
