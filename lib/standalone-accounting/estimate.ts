@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { deepFreeze, getModelPrice, priceTokenUsage, PRICING_SNAPSHOT, type PricingSnapshot, OPENAI_NO_FEE_CACHE_RETENTIONS, type AccountingProvider, type ModelPrice } from "./pricing";
 import { isBoundedGrokWebRequest, boundedGrokWebReservationMicrousd, boundedGrokWebCostFromReceipt, GROK_BOUNDED_WEB_POLICY_VERSION } from "./grok-web-search";
 /** Changing counting/admissibility rules requires a new estimator identity. */
-export const ESTIMATOR_VERSION = "standalone-estimator-v8";
+export const ESTIMATOR_VERSION = "standalone-estimator-v9";
 export const PROVIDER_COUNT_ESTIMATOR_VERSION = "standalone-provider-count-v1";
 export type ProviderInputCount = Readonly<{ inputTokens: number; requestHash: string }>;
 

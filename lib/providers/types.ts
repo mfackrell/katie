@@ -136,6 +136,8 @@ export interface ChatGenerateParams {
   cacheablePersona?: string;
   /** Internal opt-in: bounded structured frame observations, no SDK inference retries. */
   boundedFrameObservations?: true;
+  /** Server-only one-shot routing judge; use its decision instructions without answering persona boilerplate. */
+  routingJudge?: true;
   /** Server-restored historical evidence; never accepted directly from the browser request. */
   previousWebsiteEvidence?: WebsiteEvidence;
   name: string;

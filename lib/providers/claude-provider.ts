@@ -229,7 +229,8 @@ export class ClaudeProvider implements LlmProvider {
     const attachmentContext = formatAttachmentContext(params.attachments, {
       userMessage: params.user
     });
-    const systemPrompt = `${MATH_EXECUTION_PROTOCOL}\n\nCORE_PERSONA: ${params.persona}\n\nMEMORY_CONTEXT:\n${params.summary}\nEND_MEMORY_CONTEXT\n\n${getKatieOperationalRealityStatement()}\n\n${getKatieReasoningExplainerStatement()}`;
+    const systemPrompt = params.routingJudge ? params.persona
+      : `${MATH_EXECUTION_PROTOCOL}\n\nCORE_PERSONA: ${params.persona}\n\nMEMORY_CONTEXT:\n${params.summary}\nEND_MEMORY_CONTEXT\n\n${getKatieOperationalRealityStatement()}\n\n${getKatieReasoningExplainerStatement()}`;
     const system = attachmentContext ? `${systemPrompt}\n\n${attachmentContext}` : systemPrompt;
     const messages: ClaudeMessage[] = [
       ...params.history.map((entry) => ({
@@ -256,7 +257,7 @@ export class ClaudeProvider implements LlmProvider {
       }
     ];
 
-    return { selectedModel, system, messages, cacheablePrefix: params.cacheablePersona ? `${MATH_EXECUTION_PROTOCOL}\n\nCORE_PERSONA: ${params.cacheablePersona}` : undefined };
+    return { selectedModel, system, messages, cacheablePrefix: !params.routingJudge && params.cacheablePersona ? `${MATH_EXECUTION_PROTOCOL}\n\nCORE_PERSONA: ${params.cacheablePersona}` : undefined };
   }
 
   private async postMessage(params: {
@@ -518,6 +519,12 @@ export class ClaudeProvider implements LlmProvider {
         });
       }
 
+      // A judge is one paid decision, including provider output exhaustion.
+      // Its original response/usage is already checkpointed by accounting.
+      if (params.routingJudge) throw new ProviderResponseError(
+        "The routing judge exhausted its output allowance without completing its decision.",
+        false, "OUTPUT_TOKEN_EXHAUSTED");
+
       if (passIndex < CLAUDE_MAX_CONTINUATIONS) {
         continuationCount += 1;
         console.warn("[ClaudeProvider] Output reached max_tokens; continuing generation.", {
@@ -611,6 +618,10 @@ export class ClaudeProvider implements LlmProvider {
           truncated: false
         });
       }
+
+      if (params.routingJudge) throw new ProviderResponseError(
+        "The routing judge exhausted its output allowance without completing its decision.",
+        false, "OUTPUT_TOKEN_EXHAUSTED");
 
       if (passIndex < CLAUDE_MAX_CONTINUATIONS) {
         continuationCount += 1;

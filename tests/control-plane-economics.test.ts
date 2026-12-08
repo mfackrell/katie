@@ -4,6 +4,8 @@ import { OpenAiProvider } from '@/lib/providers/openai-provider';
 import { captureControlPlanePreparation, rankControlPlaneByActualCost } from '@/lib/router/control-plane-economics';
 import { prepareStandaloneRequest } from '@/lib/standalone-accounting/estimate';
 import { StandaloneAccountingError } from '@/lib/standalone-accounting/ledger';
+import * as ledgerModule from '@/lib/standalone-accounting/ledger';
+import type { LedgerAttempt } from '@/lib/standalone-accounting/types';
 import { resolveProjectTransition } from '@/lib/router/model-intent';
 import type { LlmProvider } from '@/lib/providers/types';
 import { selectControlPlaneDecisionModels } from '@/lib/router/master-router';
@@ -17,6 +19,60 @@ const pricing: PricingSnapshot = {...PRICING_SNAPSHOT,version:'test-cost-compari
   {provider:'openai',model:'gpt-5.6-sol',inputNanoUsd:'100000',outputNanoUsd:'1000000',maxContextTokens:1_000_000,maxOutputTokens:100_000,source:'test fixture'},
   {provider:'openai',model:'gpt-5-mini',inputNanoUsd:'100',outputNanoUsd:'1000',maxContextTokens:1_000_000,maxOutputTokens:100_000,source:'test fixture'},
 ]};
+
+test('fixed judge exposes the already-loaded immutable attempt without another ledger read or quote', async t => {
+  const prepared = prepareStandaloneRequest('openai', 'gpt-4.1-mini', '/v1/chat/completions', {
+    model: 'gpt-4.1-mini', messages: [{role: 'user', content: 'Controlled saved routing input'}], max_tokens: 4096,
+  });
+  const saved = {provider: 'openai', model: 'gpt-4.1-mini', state: 'settled',
+    prepared_hash: prepared.hash, prepared_payload: prepared} as unknown as LedgerAttempt;
+  let reads = 0, received: LedgerAttempt | undefined;
+  t.mock.method(ledgerModule, 'createStandaloneLedger', () => ({lookupAttempt: async (_owner: string, _request: string, key: string) => {
+    reads++; assert.equal(key, 'control_plane_routing-rerank_judge_0:0'); return saved;
+  }}) as ReturnType<typeof ledgerModule.createStandaloneLedger>);
+  const provider: LlmProvider = {name: 'openai', listModels: async () => ['gpt-4.1-mini'],
+    generate: async () => {throw new Error('Existing fixed-judge lookup must not quote or dispatch');}};
+  const candidate = {provider, modelId: 'gpt-4.1-mini'};
+  const result = await runWithStandaloneAccounting({...owner, resumed: true}, () =>
+    rankControlPlaneByActualCost([candidate], params, undefined, 'control_plane_routing-rerank_judge_0',
+      attempt => {received = attempt;}));
+  assert.equal(reads, 1); assert.equal(received, saved); assert.deepEqual(result, [candidate]);
+});
+
+test('an unavailable original fixed judge never advances to a replacement attempt on resume', async t => {
+  let saved: LedgerAttempt;
+  const reads: string[] = [];
+  let preparations = 0, bindings = 0;
+  const activity = 'control_plane_routing-rerank_judge_0';
+  t.mock.method(ledgerModule, 'createStandaloneLedger', () => ({lookupAttempt: async (_owner: string, _request: string, key: string) => {
+    reads.push(key); return saved;
+  }}) as ReturnType<typeof ledgerModule.createStandaloneLedger>);
+  const provider: LlmProvider = {name: 'openai', listModels: async () => ['gpt-4.1-mini'],
+    generate: async () => {preparations++; throw new Error('No replacement judge may be prepared or sent');}};
+  const original = {provider: 'anthropic', model: 'removed-original-judge', prepared_hash: 'original-immutable-hash'};
+  const cases = [
+    {...original, state: 'uncertain', actual_microusd: null},
+    {...original, state: 'paused', actual_microusd: null},
+    {...original, state: 'settled', actual_microusd: '1'},
+    {...original, state: 'settled', actual_microusd: '0', usage: {nonbillableRejected: true},
+      evidence: {kind: 'provider_rejection', rejectionReason: 'insufficient_prepaid_balance', httpStatus: 400},
+      response_checkpoint: {status: 400}},
+  ];
+  for (const value of cases) {
+    saved = value as unknown as LedgerAttempt;
+    const originalRecord = JSON.stringify(saved);
+    await runWithStandaloneAccounting({...owner, resumed: true}, async () => {
+      const ranked = await rankControlPlaneByActualCost([{provider, modelId: 'gpt-4.1-mini'}], params,
+        undefined, activity, () => {bindings++;});
+      assert.deepEqual(ranked, [], 'other original judges may proceed; this lane cannot be replaced');
+      const scope = getAccountingScope();
+      assert.equal(scope?.kind === 'standalone' ? scope.counter.get(activity) ?? 0 : -1, 0);
+    });
+    assert.equal(JSON.stringify(saved), originalRecord, 'the original outcome and accounting record remain intact');
+  }
+  assert.deepEqual(reads, cases.map(() => `${activity}:0`));
+  assert.equal(preparations, 0); assert.equal(bindings, 0);
+});
 
 test('routine helper compares qualified serialized requests before choosing expensive curated-first model', async () => {
   const originalFetch = globalThis.fetch;

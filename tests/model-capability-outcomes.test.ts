@@ -18,7 +18,7 @@ function fixture(model = "gpt-6.2-astra") {
   const answer = "The fixture response contains a correct unit but a factual error.";
   const prepared = freezePreparedRequest("openai",model,"/v1/responses",
     {model,input:"Synthetic task",reasoning:{effort:"high"},max_output_tokens:200});
-  const checkpoint = {status:200,statusText:"OK",headers:[],body:JSON.stringify({model,id:"fixture-receipt",output_text:answer})};
+  const checkpoint = {status:200,statusText:"OK",headers:[],body:JSON.stringify({model,id:"fixture-receipt",status:"completed",output_text:answer})};
   const audit = {mode:"always",status:"completed_with_review_notes",finalHash:hash(answer),
     reviewer:{provider:"anthropic",modelId:"fixture-reviewer"},contractValidation:{verdict:"approve"},
     reviews:[{phase:"comparison",answerHash:hash(answer),review:{verdict:"revise",findings:"One factual check failed.",

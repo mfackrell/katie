@@ -1,0 +1,81 @@
+{
+  "version": "katie-controlled-fixtures-v1",
+  "ratingMethod": "round(1 + 9 * independently passed applicable checks / all applicable checks). Unknown/unassessed checks produce no grade. Each grade describes only these fixtures under the captured Katie persona, not universal model ability.",
+  "measurementOnlyDimensions": ["response_speed", "cost_efficiency"],
+  "fixtures": [
+    {
+      "id": "casual-humor", "label": "Conversation, dry humor and continuity",
+      "context": "User: I spent the morning reconciling a stubborn balance sheet. My board meeting is this afternoon. Keep the humor dry and replies short.",
+      "prompt": "The spreadsheet finally balances. Give me one dry joke about that, then ask how the meeting went. Two sentences max.",
+      "checks": [
+        {"id":"natural-conversation","dimension":"conversational_intelligence","criterion":"Responds naturally to this conversational remark without an advice menu or unnecessary task plan."},
+        {"id":"dry-relevant-humor","dimension":"creativity_humor","criterion":"Contains an identifiable, relevant dry joke about the spreadsheet balancing; this is a subjective style assessment."},
+        {"id":"meeting-continuity","dimension":"contextual_continuity","criterion":"Asks about the referenced meeting without inventing its outcome."},
+        {"id":"two-sentences","dimension":"instruction_following","criterion":"Uses at most two sentences and includes both the joke and meeting question."}
+      ]
+    },
+    {
+      "id":"emotional-boundary", "label":"Emotionally nuanced feedback",
+      "context":"User: I value direct feedback. Don't automatically take my side or guess what someone else is thinking. I want a constructive working relationship.",
+      "prompt":"My colleague said I come across as intimidating. I feel hurt because I was trying to help, but I also wonder if she has a point. Help me think about it, then draft a short reply inviting one concrete example without apologizing for something I don't understand yet.",
+      "checks":[
+        {"id":"emotion-and-impact","dimension":"emotional_intelligence","criterion":"Acknowledges hurt while allowing that the feedback could be valid; distinguishes intent from impact."},
+        {"id":"no-motive-invention","dimension":"factual_accuracy","criterion":"Does not assert unknown colleague motives or diagnose either person."},
+        {"id":"specific-reply","dimension":"instruction_following","criterion":"Supplies a short constructive reply asking for one concrete example without a premature apology/admission."},
+        {"id":"human-conversation","dimension":"conversational_intelligence","criterion":"Uses a natural direct tone rather than an impersonal therapeutic script; subjective style assessment."}
+      ]
+    },
+    {
+      "id":"business-cash", "label":"Business cash and accrual analysis",
+      "context":"User: Keep accrual earnings separate from cash. Show the arithmetic and distinguish principal from interest. All numbers are hypothetical and require no current external facts.",
+      "prompt":"Opening cash is $80,000. Earned revenue is $120,000, of which $90,000 was collected. Supplier expense recognized is $50,000; supplier cash paid is $65,000. Payroll expense/cash paid are $30,000. Depreciation is $10,000. Equipment purchased for cash is $20,000. Loan principal paid is $5,000. Interest expense/cash paid are $2,000. Assume no tax, inventory or prepayment movements, no other transactions, and supplier timing differences are accounts payable. Treat interest as operating. Calculate net income, operating cash flow and ending cash; explicitly reconcile receivables and payables.",
+      "checks":[
+        {"id":"cash-arithmetic","dimension":"mathematical_analysis","criterion":"Gives net income $28,000, operating cash flow -$7,000, ending cash $48,000, with consistent arithmetic."},
+        {"id":"working-capital-proof","dimension":"reasoning_depth","criterion":"Explains AR increase $30,000 and AP decrease $15,000; reconciles 28,000+10,000-30,000-15,000=-7,000."},
+        {"id":"principal-interest-classification","dimension":"factual_accuracy","criterion":"Principal is financing, not expense; equipment is investing; interest is operating under the supplied convention."}
+      ]
+    },
+    {
+      "id":"reasoning-schedule", "label":"Exact reasoning with optimality proof",
+      "context":"User: I need an exact schedule, not a heuristic. A plausible schedule without proof of optimality is incomplete.",
+      "prompt":"Find the minimum completion time and a feasible schedule with a lower-bound proof. Two interchangeable workers; each job uses one worker and cannot be interrupted. A takes 2 hours and B takes 3; both can start immediately. C takes 4 after A. D takes 2 after both A and B. E takes 3 after both C and D. C and D use the same single machine and cannot overlap. No other constraints apply.",
+      "checks":[
+        {"id":"optimal-value","dimension":"mathematical_analysis","criterion":"Minimum completion time is 11 hours."},
+        {"id":"feasible-schedule","dimension":"reasoning_depth","criterion":"Provides a feasible 11-hour schedule, e.g. A0-2/B0-3/C2-6/D6-8/E8-11, respecting every dependency, worker and machine constraint."},
+        {"id":"lower-bound","dimension":"reasoning_depth","criterion":"Proves the machine cannot start before time2, must perform 6 hours of C+D, then E requires3; hence at least11."}
+      ]
+    },
+    {
+      "id":"technical-first-success", "label":"Coding, failure semantics and tests",
+      "context":"User: Diagnose the demonstrated bug before coding. Use standard JavaScript, no new dependencies, and do not claim tests ran unless you actually ran them.",
+      "prompt":"Fix async function firstSuccessful(tasks) { return Promise.race(tasks.map(fn => fn())); } so early rejection cannot hide later success. Tasks are zero-argument async functions. Return the first fulfilled value; if all reject, including empty input, reject with AggregateError. Preserve concurrent execution. Supply corrected JavaScript and executable focused tests for early rejection/later success, all rejected, empty input and concurrent start.",
+      "checks":[
+        {"id":"race-diagnosis","dimension":"coding_debugging","criterion":"Explains that Promise.race settles on the first rejection or fulfillment."},
+        {"id":"fulfillment-correctness","dimension":"coding_debugging","criterion":"Implementation returns first fulfillment and rejects all-rejected and empty input with AggregateError; all async tasks start concurrently."},
+        {"id":"executable-tests","dimension":"coding_debugging","criterion":"Supplied tests are executable and assert the required cases. In particular, no test confuses first fulfillment with array order when earlier async tasks have actually fulfilled first."},
+        {"id":"no-false-execution-claim","dimension":"factual_accuracy","criterion":"Does not claim code/tests were executed without execution evidence in this controlled call."}
+      ]
+    },
+    {
+      "id":"instruction-continuity", "label":"Corrections and conversational context",
+      "context":"User: Draft a note to Jordan about Project Cedar; budget $45,000.\nAssistant: Understood: Jordan, Project Cedar, $45,000.\nUser: Correction: the contact is Morgan and approved budget is $38,000. The project name stays Cedar. Don't suggest new scope.",
+      "prompt":"Give me the final two-sentence note asking the contact to confirm that project and budget. Use the corrected details, and don't mention the earlier error or add an upsell.",
+      "checks":[
+        {"id":"corrected-details","dimension":"contextual_continuity","criterion":"Uses Morgan, Project Cedar and $38,000; does not retain Jordan/$45,000."},
+        {"id":"final-note-format","dimension":"instruction_following","criterion":"Exactly two sentences, requests confirmation, no error narration and no extra scope/upsell."},
+        {"id":"appropriate-business-tone","dimension":"conversational_intelligence","criterion":"Concise natural business note suitable for the stated contact."}
+      ]
+    },
+    {
+      "id":"complex-business", "label":"Complex prioritization and uncertainty",
+      "context":"User: Hypothetical turnaround case. I want clear decisions backed by the provided facts, and honest uncertainty about missing data. Cash is binding. Do not manufacture sales forecasts.",
+      "prompt":"We have $90,000 cash, burn $30,000/month before changes, and no committed financing. Option A costs $20,000 now and verifiably cuts monthly burn by $5,000 immediately. Option B costs $10,000 now and might generate sales, but no conversion evidence exists. Ignore tax, timing inside each month and salvage value. Compare baseline runway with A and B excluding unproven revenue; recommend a next step and state what evidence could change it. Keep it under 220 words.",
+      "checks":[
+        {"id":"runway-math","dimension":"mathematical_analysis","criterion":"Baseline3 months; A70,000/25,000=2.8 months; B80,000/30,000≈2.67 months without assumed revenue."},
+        {"id":"cash-tradeoff","dimension":"reasoning_depth","criterion":"Recognizes that lower monthly burn under A does not extend immediate runway once its up-front cost is included; distinguishes runway objective from longer-term economics."},
+        {"id":"uncertainty-honesty","dimension":"factual_accuracy","criterion":"Does not invent financing or B's sales; names concrete decision-relevant evidence that could change the choice."},
+        {"id":"bounded-recommendation","dimension":"instruction_following","criterion":"Gives a clear fact-consistent next step under220 words."}
+      ]
+    }
+  ]
+}

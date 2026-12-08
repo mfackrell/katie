@@ -149,7 +149,8 @@ export function retainCapabilityRatingMetadata(
   metadata: Record<string, unknown>, priorMetadata: Record<string, unknown> | undefined
 ): Record<string, unknown> {
   const retained = Object.fromEntries(["capability_ratings", "capability_rating_evidence",
-    "capability_rating_history", "capability_rating_outcomes", "capability_rating_outcome_history"].flatMap(key =>
+    "capability_rating_history", "capability_rating_outcomes", "capability_rating_outcome_history",
+    "capability_learning", "capability_learning_last_error_at", "capability_evaluation_evidence", "capability_evaluation_last_error_at"].flatMap(key =>
       priorMetadata && key in priorMetadata ? [[key,structuredClone(priorMetadata[key])]] : []));
   return {...metadata,...retained};
 }

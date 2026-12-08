@@ -1,5 +1,6 @@
 "use client";
 import { SelfToolsOwnerSession } from '@/components/self-tools-owner-session';
+import { ModelEvaluationPanel } from '@/components/model-evaluation-panel';
 import { ownerConversationHeaders } from '@/lib/tools/browser-owner-session';
 import { LifecycleOwnerApproval } from "@/components/lifecycle-owner-approval";
 import { BenchmarkOwnerApproval } from "@/components/benchmark-owner-approval";
@@ -1001,6 +1002,7 @@ export function SettingsScreen() {
           <p className="mt-2 text-sm leading-6 text-zinc-400">{description}</p>
         </section>
       ))}
+      <ModelEvaluationPanel />
       <section className="py-6">
         <h2 className="font-semibold">Advanced</h2>
         <p className="my-3 text-sm text-zinc-400">

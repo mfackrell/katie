@@ -975,23 +975,54 @@ async function executeChat(request: NextRequest) {
     if (newAttachments.length > 5) return NextResponse.json({ error: "Attach up to five files per message." }, { status: 400 });
     const currentAttachmentCounts=validateHydratedAttachmentManifest(payload.attachmentManifest,newAttachments);
     console.info("[Chat API] current-turn attachment integrity",{newCount:newAttachments.length,...currentAttachmentCounts,manifestPresent:payload.attachmentManifest!==undefined});
-    const attachmentHistory = await cachedWorkflowValue("attachment-history", () => getRecentMessages(chatId, 60));
-    const catalog = benchmarkRelay || currentAgentTask()?.snapshot.attachments === false ? [] : await cachedWorkflowValue("attachment-catalog", () => loadActorAttachmentCatalog(actorId, async () => {
-      const actorChats = await listChatsByActorId(actorId);
-      const ownedChatIds = new Set(actorChats.map(chat => chat.id));
-      const files: ConversationAttachment[] = [];
-      for (const chat of actorChats) {
-        const entries = await loadConversationAttachmentCatalog(chat.id, async () => {
-          const firstSeen = new Map<string, ConversationAttachment>();
-          for (const item of await getMessages(chat.id)) for (const file of item.attachments ?? []) {
-            if (!firstSeen.has(file.id)) firstSeen.set(file.id, { ...file, chatId: file.chatId ?? chat.id, actorId, createdAt: file.createdAt ?? item.createdAt });
-          }
-          return [...firstSeen.values()].filter(file => ownedChatIds.has(file.chatId!));
+    // These four source reads depend only on the already authorized actor/chat.
+    // Preserve each checkpoint and its original error boundary, while avoiding
+    // serial network waits before attachment restoration and model selection.
+    const contextPreparationStartedAt = performance.now();
+    const measureContextPreparation = async <T>(stage: string, load: () => Promise<T>) => {
+      const startedAt = performance.now();
+      let outcome = "completed";
+      try { return { ok: true as const, value: await load() }; }
+      catch (error) { outcome = "failed"; return { ok: false as const, error }; }
+      finally {
+        console.info("[ContextPreparation] source", {
+          requestId: verifiedWorkflow?.workflow.request_id ?? null,
+          stage, elapsedMs: Math.round((performance.now() - startedAt) * 1000) / 1000, outcome,
         });
-        files.push(...entries.map(file => ({ ...file, chatId: file.chatId ?? chat.id, actorId })).filter(file => ownedChatIds.has(file.chatId)));
       }
-      return files;
-    }));
+    };
+    const contextPreparationResults = await Promise.all([
+      measureContextPreparation("attachment-history", () => cachedWorkflowValue("attachment-history", () => getRecentMessages(chatId, 60))),
+      measureContextPreparation<ConversationAttachment[]>("attachment-catalog", async () => benchmarkRelay || currentAgentTask()?.snapshot.attachments === false ? [] : cachedWorkflowValue("attachment-catalog", () => loadActorAttachmentCatalog(actorId, async () => {
+            const actorChats = await listChatsByActorId(actorId);
+            const ownedChatIds = new Set(actorChats.map(chat => chat.id));
+            const files: ConversationAttachment[] = [];
+            for (const chat of actorChats) {
+              const entries = await loadConversationAttachmentCatalog(chat.id, async () => {
+                const firstSeen = new Map<string, ConversationAttachment>();
+                for (const item of await getMessages(chat.id)) for (const file of item.attachments ?? []) {
+                  if (!firstSeen.has(file.id)) firstSeen.set(file.id, { ...file, chatId: file.chatId ?? chat.id, actorId, createdAt: file.createdAt ?? item.createdAt });
+                }
+                return [...firstSeen.values()].filter(file => ownedChatIds.has(file.chatId!));
+              });
+              files.push(...entries.map(file => ({ ...file, chatId: file.chatId ?? chat.id, actorId })).filter(file => ownedChatIds.has(file.chatId)));
+            }
+            return files;
+          }))),
+      measureContextPreparation("task-progress", () => cachedWorkflowValue("task-progress", () => loadTaskProgress(actorId, chatId))),
+      measureContextPreparation("actor-projects", async () => currentAgentTask() ? [] : cachedWorkflowValue("actor-projects", () => loadActorTaskProjects(actorId))),
+    ] as const);
+    console.info("[ContextPreparation] source-join", {
+      requestId: verifiedWorkflow?.workflow.request_id ?? null,
+      elapsedMs: Math.round((performance.now() - contextPreparationStartedAt) * 1000) / 1000,
+      sourceCount: contextPreparationResults.length,
+    });
+    const preparedContextValue = <T>(result: { ok: true; value: T } | { ok: false; error: unknown }): T => {
+      if (!result.ok) throw result.error;
+      return result.value;
+    };
+    const attachmentHistory = preparedContextValue(contextPreparationResults[0]);
+    const catalog = preparedContextValue(contextPreparationResults[1]);
     const imageFollowup = benchmarkRelay || currentAgentTask() ? null : await cachedWorkflowValue("image-source-followup", async () => {
       let imageHistory = attachmentHistory;
       if (payload.imageSource && !imageHistory.some(turn=>turn.id===payload.imageSource!.messageId)) {
@@ -1033,11 +1064,11 @@ async function executeChat(request: NextRequest) {
     const taskProgressAssistantMessageId = workflowMessageId("assistant") ?? crypto.randomUUID();
     // Standalone workflow replay can return a cached checkpoint without
     // running loadTaskProgress. Verify its source before history reconciliation.
-    const cachedTaskProgress = await cachedWorkflowValue("task-progress", () => loadTaskProgress(actorId, chatId));
+    const cachedTaskProgress = preparedContextValue(contextPreparationResults[2]);
     const verifiedTaskProgress = await verifyTaskProgressForUse(actorId, chatId, cachedTaskProgress);
     const priorTaskProgress = isolateCompanionProgress(mergeTaskProjects(
       syncTaskProgress(verifiedTaskProgress, attachmentHistory),
-      currentAgentTask() ? [] : await cachedWorkflowValue("actor-projects", () => loadActorTaskProjects(actorId)),
+      preparedContextValue(contextPreparationResults[3]),
     ));
     // Resolve task identity from firsthand text BEFORE historical files can
     // influence routing. The later model router cannot silently replace it.

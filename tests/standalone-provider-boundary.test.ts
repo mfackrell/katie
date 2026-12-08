@@ -18,6 +18,8 @@ import type { GenerateContentParameters } from '@google/genai';
 import { selectStoredAttachments } from '../lib/chat/attachment-selection';
 import { ClaudeProvider } from '../lib/providers/claude-provider';
 import { claudeCachedSystem } from '../lib/providers/claude-cache';
+import { ProviderResponseError } from '../lib/providers/response-errors';
+import { executeSingleQuotedEvaluationRequest } from '../lib/router/control-plane-economics';
 
 const context = { userId: 'owner', actorId: 'actor', chatId: 'chat', requestId: 'request' };
 
@@ -131,6 +133,55 @@ function fakeLedger(paused = false, pricing: PricingSnapshot = PRICING_SNAPSHOT)
   } as unknown as ReturnType<typeof createStandaloneLedger>;
   return { service, attempts, events, identifiers, uncertaintyReasons, factory: () => service };
 }
+
+test('controlled evaluation rejects pricing, reservation and revision drift at actual admission before paid dispatch', async t => {
+  const prepared = prepareStandaloneRequest('openai', 'gpt-4o', '/v1/chat/completions', JSON.parse(request.body));
+  const quote = estimatePreparedRequest(prepared);
+  assert.ok(quote.reservationMicrousd);
+  for (const failure of ['pricing', 'reservation', 'revision'] as const) {
+    const pricing = failure === 'pricing' ? { ...PRICING_SNAPSHOT, version: 'changed-after-preview' } : PRICING_SNAPSHOT;
+    const fake = fakeLedger(false, pricing), admit = fake.service.admit;
+    t.mock.method(fake.service, 'admit', async (input: AdmitAttemptInput) => {
+      const attempt = await admit(input); attempt.budget_revision = failure === 'revision' ? 8 : 7; return attempt;
+    });
+    let sends = 0;
+    const send = createAccountingFetch('openai', async () => { sends++; return receipt(); }, fake.factory);
+    const expected = { requestHash: prepared.hash, pricingVersion: PRICING_SNAPSHOT.version, budgetRevision: 7,
+      reservedMicrousd: failure === 'reservation' ? '1' : quote.reservationMicrousd! };
+    await assert.rejects(runWithStandaloneAccounting({ ...context, requestId: `evaluation-${failure}` }, () =>
+      executeSingleQuotedEvaluationRequest(expected, () => send('https://api.openai.com/v1/chat/completions', request))),
+      (error: unknown) => (error as {code?:string}).code === 'standalone_evaluation_admission_changed');
+    assert.equal(sends, 0, `${failure} drift cannot incur a provider charge`);
+    assert.equal(fake.attempts.length, 1, 'the no-send admitted attempt remains recorded');
+    assert.equal(fake.attempts[0].state, 'reserved');
+    assert.equal(fake.events.includes('claim'), false, 'evaluation drift is checked before claiming dispatch');
+  }
+});
+
+test('controlled evaluation transmits one exact quoted request and replays its paid receipt without another inference', async t => {
+  const prepared = prepareStandaloneRequest('openai', 'gpt-4o', '/v1/chat/completions', JSON.parse(request.body));
+  const quote = estimatePreparedRequest(prepared), fake = fakeLedger(), admit = fake.service.admit;
+  t.mock.method(fake.service, 'admit', async (input: AdmitAttemptInput) => {
+    const attempt = await admit(input); attempt.budget_revision = 7; return attempt;
+  });
+  let sends = 0;
+  const send = createAccountingFetch('openai', async (_url, init) => {
+    sends++; assert.equal(init?.body, prepared.serializedBody); return receipt('evaluation-one');
+  }, fake.factory);
+  const expected = { requestHash: prepared.hash, pricingVersion: PRICING_SNAPSHOT.version, budgetRevision: 7,
+    reservedMicrousd: quote.reservationMicrousd! };
+  const invoke = () => send('https://api.openai.com/v1/chat/completions', request);
+  const first = await runWithStandaloneAccounting(context, () => executeSingleQuotedEvaluationRequest(expected, invoke));
+  const replay = await runWithStandaloneAccounting(context, () => executeSingleQuotedEvaluationRequest(expected, invoke));
+  assert.equal(await first.text(), await replay.text());
+  await assert.rejects(runWithStandaloneAccounting(context, () => executeSingleQuotedEvaluationRequest(expected,
+    async () => { await invoke(); return invoke(); })),
+    (error: unknown) => (error as {code?:string}).code === 'standalone_evaluation_plan_mismatch');
+  assert.equal(sends, 1); assert.equal(fake.attempts.length, 1);
+  assert.equal(fake.attempts[0].state, 'settled');
+  assert.equal(fake.attempts[0].actual_microusd, '450');
+  assert.ok(fake.attempts[0].response_checkpoint, 'blocking an unplanned continuation retains the paid original receipt');
+});
 
 test('paid transport rejects missing identity while unknown model price remains reporting-only', async () => {
   let sends = 0;
@@ -518,6 +569,45 @@ for (const scenario of ['one-hour', 'missing-lifetime', 'conflicting-split', 'sc
 
 // Capture before per-test transport replacement; all accounting policy stays real.
 const actualAccountingFetch = createAccountingFetch;
+for (const streaming of [false, true]) test(`Claude routing judge output exhaustion keeps one paid attempt and its receipt (${streaming ? 'stream' : 'normal'})`, async t => {
+  // Use this suite's explicit synthetic Haiku tariff fixture for settlement.
+  const fake = fakeLedger(false, haiku55Pricing);
+  const paidBodies: Array<Record<string, unknown>> = [];
+  t.mock.method(accountingDispatch, 'createAccountingFetch', (provider: Parameters<typeof createAccountingFetch>[0]) =>
+    actualAccountingFetch(provider, async (url, init) => {
+      if (String(url).endsWith('/count_tokens')) return Response.json({ input_tokens: 100 });
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      paidBodies.push(body);
+      const message = { id: 'judge-exhausted', model: 'claude-haiku-5-5', content: [{ type: 'text', text: '{"selected_model":' }],
+        stop_reason: 'max_tokens', usage: { input_tokens: 100, output_tokens: 16384 } };
+      if (!streaming) return Response.json(message);
+      const events = [
+        { type: 'message_start', message: { ...message, content: [], stop_reason: null, usage: { input_tokens: 100, output_tokens: 0 } } },
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: '{"selected_model":' } },
+        { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 16384 } },
+        { type: 'message_stop' },
+      ];
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''),
+        { headers: { 'content-type': 'text/event-stream' } });
+    }, fake.factory));
+  const provider = new ClaudeProvider('offline-fixture');
+  const params = { name: 'Katie Control Plane', persona: 'Return the routing decision as JSON.', summary: '', history: [],
+    user: 'Select the answering model from the supplied matrix.', modelId: 'claude-haiku-5-5', routingJudge: true as const };
+  const invoke = () => runWithStandaloneAccounting({ ...context, requestId: `judge-exhausted-${streaming}` }, () =>
+    runWithStandaloneActivity('control_plane_routing-rerank_judge_1', () =>
+      streaming ? provider.generateStream(params, {}) : provider.generate(params)));
+  for (let replay = 0; replay < 2; replay++) {
+    await assert.rejects(invoke(), error => error instanceof ProviderResponseError && !error.retryable && error.code === 'OUTPUT_TOKEN_EXHAUSTED');
+  }
+  assert.equal(paidBodies.length, 1, 'neither output continuation nor durable resume transmits a second judge call');
+  assert.equal(paidBodies[0].max_tokens, 16384, 'existing output allowance is preserved');
+  assert.equal(fake.attempts.length, 1);
+  assert.equal(fake.attempts[0].state, 'settled');
+  assert.equal(fake.attempts[0].usage?.outputTokens, 16384, 'original billed usage survives rejection');
+  assert.ok(fake.attempts[0].response_checkpoint, 'the original incomplete provider response remains durable');
+  assert.ok(BigInt(fake.attempts[0].actual_microusd!) > 0n, 'the paid incomplete response is still accounted');
+});
+
 function googleFixture(t: TestContext) {
   const fake = fakeLedger(), sent: string[] = [];
   t.mock.method(accountingDispatch, 'createAccountingFetch', (provider: Parameters<typeof createAccountingFetch>[0]) =>

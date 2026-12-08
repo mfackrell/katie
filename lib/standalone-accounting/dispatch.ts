@@ -1,4 +1,4 @@
-import { captureControlPlanePreparation, isCapturingControlPlanePreparation } from '@/lib/router/control-plane-economics';
+import { assertQuotedEvaluationAdmission, captureControlPlanePreparation, isCapturingControlPlanePreparation } from '@/lib/router/control-plane-economics';
 import { freezeStoredImages } from './immutable-media';
 import { loadStandalonePricing } from './pricing-intake';
 import { createStandaloneLedger, StandaloneAccountingError } from './ledger';
@@ -518,6 +518,10 @@ export function createAccountingFetch(provider: AccountingProvider, transport: t
       reservedMicrousd: estimate.reservationMicrousd, category: context.activity ?? 'standalone',
       preflightEstimate: estimate, estimatorVersion: estimate.estimatorVersion, reason: context.reason ?? context.activity ?? 'Standalone provider request' });
     traceAttemptIdentity({attemptId: attempt.id});
+    // Explicit offline evaluations bind the actual admitted price/quote, not a
+    // prior catalog read. The existing ordinary accounting path is unchanged.
+    assertQuotedEvaluationAdmission({ requestHash: prepared.hash, pricingVersion: pricing.version,
+      reservedMicrousd: estimate.reservationMicrousd, budgetRevision: attempt.budget_revision });
     
     if (signal?.aborted) { await ledger.cancel(context.userId, attempt.id); throw failure('cancelled', 'Provider request was cancelled before dispatch.'); }
     const claimed = await ledger.claimDispatch(context.userId, attempt.id);
