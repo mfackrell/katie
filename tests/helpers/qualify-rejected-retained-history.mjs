@@ -192,7 +192,42 @@ export async function qualifyRejectedRetainedHistory(db,rival){
    assert.ok(begin>=0&&body>begin&&end>body);await db.query(sql.slice(begin,end));
   }
   await db.query(migration('20261208143000_retained_owner_reentry.sql'));
-  await db.query(migration('20261128203500_direct_package_assessed_closure.sql'));
+  // The ordinary full-schema predecessor predates Mission104 and the
+   // single-package assessed-closure migration. Install the exact canonical
+   // predecessor DDL and functions for this ordinary route, not substitute
+   // predicates or synthetic authorization receipts for the legacy route.
+   const sliceSql=(sql,start,end)=>{
+    const a=sql.indexOf(start),b=sql.indexOf(end,a+start.length);
+    assert.ok(a>=0&&b>a,'Missing canonical migration section: '+start);
+    return sql.slice(a,b);
+   };
+   const execution=migration('20261124233000_mission104_package_execution_authority.sql');
+   const checkpointSql=migration('20261127165500_retained_native_checkpoint_continuation.sql');
+   const paidSql=migration('20261125190000_package_completion_recovery.sql');
+   const reviewedSql=migration('20261128193901_single_package_reviewed_completion.sql');
+   const absent=async name=>!(await one('select to_regclass($1) v',['public.'+name])).v;
+   if(await absent('project_package_execution_receipts')){
+    await db.query(sliceSql(execution,'create table public.project_package_execution_receipts(','create function public.project_org_package_execution_fingerprint('));
+    await db.query('revoke all on function public.project_org_package_execution_required(uuid) from public,anon,authenticated,service_role;grant execute on function public.project_org_package_execution_required(uuid) to service_role;');
+   }
+   if(await absent('project_package_paid_responses'))await db.query(sliceSql(paidSql,'create table public.project_package_paid_responses(','create table public.project_package_completion_receipts('));
+   if(await absent('project_package_checkpoint_continuations'))await db.query(sliceSql(checkpointSql,'CREATE TABLE public.project_package_checkpoint_continuations (','CREATE FUNCTION public.project_org_package_checkpoint_terms()'));
+   // Install the scheduler's actual historical package gate with the original
+   // migration's exact source-anchor check. Ordinary projects have no such
+   // receipt; the legacy branch is never authorized by this fixture.
+   const schedulerPatch=sliceSql(execution,"('public.project_org_schedule(uuid,uuid)',","('public.finish_work_project_lifecycle(uuid,uuid,text,jsonb)',");
+   const match=schedulerPatch.match(/\$before\$([\s\S]*?)\$before\$,\s*\$after\$([\s\S]*?)\$after\$/);
+   assert.ok(match,'Missing exact historical scheduler patch');
+   const scheduler=(await one("select pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure) v")).v;
+   if(!scheduler.includes(match[2])){
+    assert.equal(scheduler.split(match[1]).length,2,'Unexpected Mission104 scheduler predecessor');
+    await db.query(sliceSql(checkpointSql,'CREATE OR REPLACE FUNCTION public.project_org_package_execution_schedule(','CREATE OR REPLACE FUNCTION public.project_org_package_corrective_gate_allowed('));
+    await db.query(scheduler.replace(match[1],match[2]));
+   }
+   assert.equal((await one('select project_org_package_execution_required($1) v',[project])).v,false);
+   assert.equal((await one('select count(*)::int n from project_package_checkpoint_continuations where project_id=$1',[project])).n,0);
+   await db.query(sliceSql(reviewedSql,'CREATE OR REPLACE FUNCTION public.project_org_closure_guard()','CREATE OR REPLACE FUNCTION public.project_review_settlement_consumption_guard()'));
+   await db.query(migration('20261128203500_direct_package_assessed_closure.sql'));
   const followup=migration('20261129000000_project_followup_context.sql');
   if(!(await one("select to_regprocedure('public.project_followup_source(uuid)') v")).v){
    await db.query(followup.slice(followup.indexOf('create function public.project_followup_source(p_project uuid)'),followup.indexOf('create function public.create_project_followup('))+"revoke all on function public.project_followup_source(uuid) from public,anon,authenticated,service_role;grant execute on function public.project_followup_source(uuid) to service_role;");
