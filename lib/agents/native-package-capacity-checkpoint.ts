@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {digest} from '@/lib/projects/contract';
-import {loadRecoveryDiagnostics} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {loadRecoveryDiagnostics,loadRejectedRetainedCheckpointDiagnostics} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {readDeveloperHandoff} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
 import {unpackDevelopmentRequest} from '../../scripts/request-envelope.mjs';
 
@@ -81,7 +81,8 @@ export function parseNativeRejectedCheckpointHistory(logs:string,settledCalls:Ro
 
 /** Read-only evidence for the existing ordinary dispatcher. This is not a WIP
  * commit, resource amendment, execution grant, retry, or acceptance receipt. */
-async function authenticateCapacityFailure(input:NativePackageCleanBaselineInput,inspectEligibility=false,retainedRefs?:Row[]){
+async function authenticatePaidFailureSource(input:NativePackageCleanBaselineInput,inspectEligibility=false,retainedRefs?:Row[],rejectedWip?:Row){
+ if(rejectedWip&&(inspectEligibility||!retainedRefs?.length||input.priorApproval))deny('explicit retained rejected checkpoint source required');
  if(input.intent!=='ordinary-package-capacity-correction')deny('explicit ordinary package correction required');
  const task=structuredClone(input.task),context=structuredClone(input.context),snapshot=structuredClone(input.snapshot);
  const saved=row(snapshot.snapshot),project=row(saved.project),assignment=row(saved.assignment),mission=row(saved.mission);
@@ -131,9 +132,15 @@ async function authenticateCapacityFailure(input:NativePackageCleanBaselineInput
   if(binary){const bytes=Buffer.isBuffer(value)?value:deny('diagnostic archive unavailable');artifactSha256=createHash('sha256').update(bytes).digest('hex');}
   return value;
  };
- const loaded=await loadRecoveryDiagnostics({task,repository,github:reader,emptyBaselineSha:inspectEligibility?context.baseSha:baselineSha});
- if(inspectEligibility&&loaded.record!==null){
-  const record=row(loaded.record);
+ const rejected=rejectedWip?await loadRejectedRetainedCheckpointDiagnostics({task,repository,github:reader,retainedWip:rejectedWip}):null;
+ const loaded=rejectedWip?null:await loadRecoveryDiagnostics({task,repository,github:reader,emptyBaselineSha:inspectEligibility?context.baseSha:baselineSha});
+ if(rejectedWip){
+  if(!rejected||rejected.runId!==runId||rejected.artifactSha256!==artifactSha256||rejected.baselineSha!==baselineSha||
+   rejected.retainedCheckpointSha!==rejectedWip.checkpointSha||!run||!artifactSha256)deny('rejected checkpoint source differs');
+ }else{
+ const clean=loaded??deny('clean baseline diagnostics unavailable');
+ if(inspectEligibility&&clean.record!==null){
+  const record=row(clean.record);
   if(![1,2].includes(Number(record.version))||record.kind!=='native-unverified-wip'||record.verification!=='unverified'
    ||!(record.version===2?['implementation','review','repair','final-review','do_completion']:['implementation','repair']).includes(String(record.phase))
    ||!['checkpointSha','completedCheckpointSha','sourceTreeSha'].every(key=>typeof record[key]==='string'&&/^[a-f0-9]{40}$/.test(record[key] as string))
@@ -143,7 +150,8 @@ async function authenticateCapacityFailure(input:NativePackageCleanBaselineInput
  }
  if(refs.length&&!retainedRefs)deny('WIP inventory contradicts clean baseline diagnostics');
  if(inspectEligibility&&context.baseSha!==baselineSha)return null;
- if(loaded.record!==null||!run||!artifactSha256)deny('clean original baseline was not authenticated');
+ if(clean.record!==null||!run||!artifactSha256)deny('clean original baseline was not authenticated');
+ }
  const failedRun:Row=run??deny('failed run unavailable'),started=stamp(failedRun.created_at),finished=stamp(failedRun.updated_at),releaseSha=text(failedRun.head_sha);
  if(started>finished||stamp(grant.created_at)<started||stamp(grant.created_at)>finished||
   stamp(approval.consumed_at)<started||stamp(approval.consumed_at)>finished)deny('grant does not belong to failed run');
@@ -197,6 +205,17 @@ async function authenticateCapacityFailure(input:NativePackageCleanBaselineInput
  const rawLogs=await input.github(`/repos/${repository}/actions/jobs/${jobId}/logs`,true);
  if(!Buffer.isBuffer(rawLogs)&&typeof rawLogs!=='string')deny('authenticated native job log unavailable');
  const logText=Buffer.isBuffer(rawLogs)?rawLogs.toString('utf8'):typeof rawLogs==='string'?rawLogs:deny('native job log unavailable');
+ return {snapshot,approval,grant,taskId,projectId,accountId,approvalId,grantId,executionEpoch,runId,runAttempt,releaseSha,baselineSha,scopeHash,contractHash,
+  artifactSha256,external,sourceCalls,settledTokens,calls,missionCalls,jobId,logText,loaded,rejected,successorHeader,current};
+}
+
+// Keep the existing capacity proof distinct from a rejected dirty checkpoint.
+async function authenticateCapacityFailure(input:NativePackageCleanBaselineInput,inspectEligibility=false,retainedRefs?:Row[]){
+ const source=await authenticatePaidFailureSource(input,inspectEligibility,retainedRefs);
+ if(!source)return null;
+ const {snapshot,approval,grant,taskId,projectId,accountId,approvalId,grantId,executionEpoch,runId,runAttempt,releaseSha,baselineSha,scopeHash,contractHash,
+  artifactSha256,external,sourceCalls,settledTokens,calls,missionCalls,jobId,logText,successorHeader,current}=source;
+ const loaded=source.loaded??deny('clean baseline diagnostics unavailable');
  const parsedAdmission=parseNativeCapacityDenial(logText,sourceCalls,inspectEligibility);
  if(!parsedAdmission)return null;
  const admission={...parsedAdmission,runId,jobId};
@@ -321,7 +340,7 @@ export function inspectConsumedRetainedOwnerLineage(input:{
 /** A later unchanged-source failure does not erase an earlier authorized WIP.
  * Authenticate both sources independently. No authority or dispatch mutation.
  * Only server-sourced, complete approval history is admissible. */
-export async function authenticateRetainedNativeCapacity(input:RetainedNativeCapacityInput){
+async function authenticateRetainedWipSource(input:RetainedNativeCapacityInput,consumedLineage?:ReturnType<typeof inspectConsumedRetainedOwnerLineage>){
  if(input.intent!=='ordinary-retained-wip-capacity-correction')deny('explicit retained capacity correction required');
  const saved=row(input.snapshot.snapshot),current=row(saved.approval),authority=row(current.developer_authority);
  const record=row(authority.checkpoint),binding=row(saved.binding),task=input.task,external=row(task.external);
@@ -340,7 +359,11 @@ export async function authenticateRetainedNativeCapacity(input:RetainedNativeCap
  same(record.approvedScope,{hash:binding.scopeHash,allowedPaths:binding.allowedPaths,contractHash:binding.contractHash},'retained approved scope differs');
  same(row(record.lastCompleted).checkpointSha,record.completedCheckpointSha,'retained completed checkpoint differs');
  same(row(prior.developer_authority).checkpoint,record,'renewal changed the retained checkpoint');
- if(prior.consumed_at||prior.previous_developer_approval_id!==wipApproval.id||!wipApproval.consumed_at||
+ if(consumedLineage){
+  if(consumedLineage.approvalId!==current.id||consumedLineage.renewalApprovalId!==prior.id||
+   consumedLineage.originalApprovalId!==wipApproval.id||consumedLineage.retainedCheckpointSha!==record.checkpointSha||
+   !prior.consumed_at||!wipApproval.consumed_at||!current.consumed_at||current.revoked_at)deny('consumed retained lineage differs');
+ }else if(prior.consumed_at||prior.previous_developer_approval_id!==wipApproval.id||!wipApproval.consumed_at||
   !current.consumed_at||current.revoked_at||wipApproval.id===current.id)deny('retained renewal history differs');
  for(const approval of [current,prior,wipApproval]){
   if(approval.task_id!==task.id||approval.project_id!==project.id||approval.account_id!==account.id||
@@ -394,14 +417,53 @@ export async function authenticateRetainedNativeCapacity(input:RetainedNativeCap
  if(earlierStart>earlierFinish||stamp(oldGrant.created_at)<earlierStart||stamp(oldGrant.created_at)>earlierFinish||
   stamp(wipApproval.consumed_at)<earlierStart||stamp(wipApproval.consumed_at)>earlierFinish)
   deny('retained historical grant does not belong to earlier run');
+ return {record,refs,retainedDiagnosticsDigest:digest(earlier.diagnostics)};
+}
+
+export async function authenticateRetainedNativeCapacity(input:RetainedNativeCapacityInput){
+ const {record,refs,retainedDiagnosticsDigest}=await authenticateRetainedWipSource(input);
  const latest=await authenticateCapacityFailure({...input,intent:'ordinary-package-capacity-correction'},false,refs)??deny('latest capacity failure unavailable');
  if(!latest||latest.checkpoint.executionEpoch<=integer(record.executionEpoch)||
   latest.checkpoint.baselineSha!==record.completedCheckpointSha)deny('latest unchanged-source capacity failure differs');
  return {kind:'authenticated-retained-wip-capacity' as const,version:1 as const,
-  retainedWip:record,retainedDiagnosticsDigest:digest(earlier.diagnostics),
+  retainedWip:record,retainedDiagnosticsDigest,
   latestFailure:latest.checkpoint,snapshot:latest.snapshot};
 }
 
+
+export type RejectedRetainedInspectionInput=Omit<RetainedNativeCapacityInput,'intent'>&{
+ intent:'ordinary-retained-rejected-checkpoint-inspection';packageId:string;historicalOffers:Row[];historicalDecisions:Row[];
+};
+
+/** Integrated read-only inspection of the earlier immutable WIP, consumed
+ * owner lineage and later rejected implementation. This is not an approval,
+ * resource amendment, restored source, grant, or dispatch capability.
+ */
+export async function inspectRejectedRetainedNativeCapacity(input:RejectedRetainedInspectionInput){
+ if(input.intent!=='ordinary-retained-rejected-checkpoint-inspection')deny('explicit rejected checkpoint inspection required');
+ const lineage=inspectConsumedRetainedOwnerLineage(input);
+ const {record,refs,retainedDiagnosticsDigest}=await authenticateRetainedWipSource({...input,intent:'ordinary-retained-wip-capacity-correction'},lineage);
+ const source=await authenticatePaidFailureSource({...input,intent:'ordinary-package-capacity-correction'},false,refs,record)??deny('latest rejected checkpoint unavailable');
+ const rejected=source.rejected??deny('rejected checkpoint diagnostics unavailable');
+ if(source.loaded||source.successorHeader||source.approvalId!==lineage.approvalId||source.executionEpoch<=integer(record.executionEpoch)||
+  source.baselineSha!==record.completedCheckpointSha||source.runId===lineage.priorFailureRunId||
+  rejected.runAttempt!==source.runAttempt||rejected.releaseSha!==source.releaseSha)
+  deny('latest retained rejected checkpoint failure differs');
+ const {snapshot,approval,grant,taskId,projectId,accountId,approvalId,grantId,executionEpoch,runId,runAttempt,releaseSha,baselineSha,scopeHash,contractHash,
+  external,sourceCalls,settledTokens,calls,missionCalls,jobId,logText}=source;
+ const history=parseNativeRejectedCheckpointHistory(logText,sourceCalls);
+ const commit=row(await input.readCommit(baselineSha)),sourceTreeSha=text(row(commit.tree).sha);
+ if(commit.sha!==baselineSha||!/^[a-f0-9]{40}$/.test(sourceTreeSha))deny('original baseline object differs');
+ same(await input.listWipRefs(),refs,'retained WIP inventory changed during proof preparation');
+ const immutableGrant=Object.fromEntries(Object.entries(grant).filter(([key])=>!['stopped_at','revoked_at','token_digest'].includes(key)));
+ return {kind:'inspected-retained-rejected-checkpoint' as const,version:1 as const,lineage,
+  retainedWip:record,retainedDiagnosticsDigest,latestFailure:{
+   kind:'authenticated-rejected-checkpoint' as const,version:1 as const,taskId,projectId,accountId,approvalId,grantId,executionEpoch,runId,runAttempt,
+   releaseSha,baselineSha,sourceTreeSha,scopeHash,contractHash,diagnostic:rejected,receiptHash:digest(external.receipt),
+   history:{...history,runId,jobId},settledCallIds:sourceCalls.map(c=>text(c.id)).sort(),settledTokens,
+   accountingDigest:digest({approval,grant:immutableGrant,calls:[...calls].sort((a,b)=>String(a.id).localeCompare(String(b.id))),missionCalls:[...missionCalls].sort((a,b)=>String(a.id).localeCompare(String(b.id)))})
+  },snapshot};
+}
 
 /** Reauthenticate a retained-capacity successor before its one-shot claim.
  * The current approval is unconsumed. Its actual historical parent, not the

@@ -502,3 +502,82 @@ test('consumed nested lineage rejects stale evidence, missing links, changed own
   f=>{f.input.snapshot.snapshot.grants.at(-1).execution_epoch=1;},
  ]){const f=await consumedNestedLineageFixture();mutate(f);assert.throws(()=>inspectLineage(f.lineageInput),/DENIED/);}
 });
+
+
+const {inspectRejectedRetainedNativeCapacity:inspectRejectedRetained}=load('@/lib/agents/native-package-capacity-checkpoint');
+async function rejectedNestedFixture(){
+ const f=await consumedNestedLineageFixture(),{input,state,fresh,lineageInput,record}=f;
+ const saved=input.snapshot.snapshot,currentGrant=saved.grants.at(-1),runId='47856811505',jobId=146759901474;
+ const started='2026-12-04T00:00:30Z',finished='2026-12-04T00:03:00Z';
+ const run={...clone(state.run),id:Number(runId),head_sha:f.release,created_at:started,updated_at:finished};
+ const build={...clone(state.build),id:jobId,run_id:run.id,started_at:started,completed_at:finished};
+ const artifact={...clone(state.artifact),id:16076411669,workflow_run:{id:run.id,head_sha:run.head_sha}};
+ const diagnostics={version:'bounded-execution-v1',taskId:input.task.id,runId,completed:false,failure:'NATIVE_WIP_CHECKPOINT_DENIED',
+  wipFailure:'NATIVE_WIP_CHECKPOINT_DENIED',lifecycleEvidence:null,recovery:{verification:'unverified',phase:'implementation',
+   checkpointSha:record.checkpointSha,completedCheckpointSha:record.completedCheckpointSha},
+  phases:[{phase:'implementation',terminalEvent:'turn.failed',outcome:{code:1}}],
+  snapshots:[{label:'final',head:record.completedCheckpointSha,status:[' M app/approved/page.tsx',' M app/approved/legacy.ts']}]};
+ const latest=saved.calls.filter(c=>input.missionCalls.some(m=>m.id===c.request_key&&m.lease===f.grant.id)).map((c,i)=>{
+  const next={...clone(c),id:randomUUID(),request_key:randomUUID(),provider_request_id:'resp-rejected-'+i,created_at:'2026-12-04T00:01:'+String(10+i*3).padStart(2,'0')+'Z'};
+  next.legacy_mission_call_id=next.request_key;return next;
+ });
+ const logs=state.logs.split('\n').slice(0,latest.length).map(line=>line.replace(/^\S+ /,'2026-12-04T00:01:10.000Z '));
+ logs.push('2026-12-04T00:01:50.000Z NATIVE_GATEWAY_DENIAL_CODE NATIVE_WIP_CHECKPOINT_DENIED');
+ for(const c of latest){
+  saved.calls.push(c);input.missionCalls.push({id:c.request_key,job_id:input.task.id,lease:currentGrant.id,reserved_tokens:c.reserved_tokens,actual_tokens:c.actual_tokens});
+  saved.mission.calls++;saved.mission.actual_tokens+=c.actual_tokens;saved.account.spent_tokens+=c.actual_tokens;
+ }
+ input.task.status='blocked';saved.project.status='blocked';saved.mission.status='blocked';saved.assignment.status='failed';
+ saved.capacityManager={assignmentId:randomUUID(),missionId:randomUUID(),sourceMissionId:saved.mission.id,principalId:randomUUID()};
+ saved.project.active_mission_id=saved.capacityManager.missionId;
+ input.task.external.receipt={...input.task.external.receipt,run_id:run.id,checks:{build:'failure'}};
+ saved.task=clone(input.task);
+ input.dispatchEvents.push({event:'developer_native_dispatch_claimed',project_id:fresh.project_id,
+  data:{approvalId:fresh.id,taskId:fresh.task_id,releaseSha:f.release},created_at:'2026-12-04T00:00:20Z'});
+ const issue={user:{login:'mfackrell'},body:'<!-- katie-managed-task:'+fresh.task_id+' -->\n\n'+encodeDeveloperHandoff({
+  taskId:fresh.task_id,projectId:fresh.project_id,accountId:fresh.account_id,approvalId:fresh.id,authorityKind:'ordinary-developer',
+  scopeHash:input.context.scopeHash,contractHash:input.context.contractHash,baselineSha:input.context.baselineSha,releaseSha:f.release,
+  expiresAt:Date.parse('2026-12-04T00:10:00Z')},input.handoffKey,Date.parse(started))};
+ const rejectedState={run,build,artifact,diagnostics,logs:logs.join('\n'),issue};
+ const github=input.github;
+ input.github=async(path,binary)=>{
+  if(path.endsWith('/actions/runs/'+runId))return rejectedState.run;
+  if(path.endsWith('/actions/runs/'+runId+'/artifacts?per_page=100'))return {total_count:1,artifacts:[rejectedState.artifact]};
+  if(path.endsWith('/actions/artifacts/'+artifact.id+'/zip'))return archive(rejectedState.diagnostics);
+  if(path.endsWith('/actions/runs/'+runId+'/jobs?filter=all&per_page=100'))return {total_count:1,jobs:[rejectedState.build]};
+  if(path.endsWith('/actions/jobs/'+jobId+'/logs'))return Buffer.from(rejectedState.logs);
+  return github(path,binary);
+ };
+ input.readIssue=async()=>rejectedState.issue;
+ const rejectedInput={...input,...lineageInput,intent:'ordinary-retained-rejected-checkpoint-inspection'};
+ return {...f,rejectedInput,rejectedState,latest,currentGrant};
+}
+test('integrated retained rejected inspection authenticates original Git WIP, consumed owner lineage, latest signed run and settled calls without admission',async()=>{
+ const f=await rejectedNestedFixture(),before=clone(f.rejectedInput.snapshot),proof=await inspectRejectedRetained(f.rejectedInput);
+ assert.equal(proof.kind,'inspected-retained-rejected-checkpoint');
+ assert.equal(proof.lineage.approvalId,f.fresh.id);
+ assert.equal(proof.retainedWip.checkpointSha,f.record.checkpointSha);
+ assert.equal(proof.latestFailure.kind,'authenticated-rejected-checkpoint');
+ assert.equal(proof.latestFailure.runId,String(f.rejectedState.run.id));
+ assert.equal(proof.latestFailure.history.code,'NATIVE_WIP_CHECKPOINT_DENIED');
+ assert.equal(proof.latestFailure.history.requests.length,f.latest.length);
+ assert.deepEqual(clone(proof.latestFailure.settledCallIds),f.latest.map(c=>c.id).sort());
+ assert.equal(proof.latestFailure.settledTokens,before.snapshot.account.spent_tokens);
+ assert.equal('admission' in proof.latestFailure,false);
+ assert.equal('checkpointSha' in proof.latestFailure,false);
+ assert.deepEqual(clone(proof.latestFailure.diagnostic.unauthorized),[{status:' M',path:'app/approved/legacy.ts'}]);
+ assert.deepEqual(clone(f.rejectedInput.snapshot),before);
+ await assert.rejects(authenticateRetained(f.input),/retained renewal history differs/);
+});
+test('integrated rejected inspection fails closed for mismatched history, signed identity, dirty evidence, accounting or WIP',async()=>{
+ for(const mutate of [
+  f=>{f.lineageInput.historicalDecisions[3].decision='rejected';},
+  f=>{f.rejectedState.issue.body='not a signed issue';},
+  f=>{f.rejectedState.diagnostics.failure='GATEWAY_ADMISSION_DENIED';},
+  f=>{f.rejectedState.diagnostics.snapshots[0].status=[' M app/approved/page.tsx'];},
+  f=>{f.rejectedState.logs=f.rejectedState.logs.replace('NATIVE_WIP_CHECKPOINT_DENIED','GATEWAY_ADMISSION_DENIED');},
+  f=>{f.latest[0].state='reserved';},
+  f=>{f.currentGrant.created_at='2026-12-03T23:00:00Z';},
+  f=>{f.state.refs.push(clone(f.state.refs[0]));},
+ ]){const f=await rejectedNestedFixture();mutate(f);await assert.rejects(inspectRejectedRetained(f.rejectedInput));}
+});
