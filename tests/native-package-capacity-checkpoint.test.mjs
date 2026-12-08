@@ -438,3 +438,65 @@ test('renewed retained successor requires the exact authenticated time receipt a
  f.input.executionWindow={...window,cutoff:new Date(Date.parse(deadline)+1000).toISOString()};
  await assert.rejects(loadRetainedOrdinaryRecoveryDiagnostics(h),/execution-window receipt differs/);
 });
+
+
+const {inspectConsumedRetainedOwnerLineage:inspectLineage}=load('@/lib/agents/native-package-capacity-checkpoint');
+async function consumedNestedLineageFixture(){
+ const f=await retainedSuccessorFixture(),{input,oldApproval,prior,approval,fresh,offer,decision,evidence}=f;
+ const saved=input.snapshot.snapshot,packageId=randomUUID();
+ const chain=[oldApproval,prior,approval,fresh];
+ const created=['2026-12-03T21:59:00Z','2026-12-03T22:02:00Z','2026-12-03T23:43:00Z','2026-12-04T00:00:00Z'];
+ fresh.consumed_at='2026-12-04T00:01:00Z';
+ oldApproval.developer_authority.checkpoint={kind:'prior-original-proof'};
+ fresh.developer_authority.retainedCapacityAmendment.packageId=packageId;
+ const offers=[],decisions=[];
+ for(let i=0;i<chain.length;i++){
+  const a=chain[i];
+  a.created_at=created[i];
+  a.developer_proposal_id=i===3?offer.id:String(i+1).repeat(64);
+  a.developer_authority.snapshotHash=i===3?offer.snapshot_hash:String(i+5).repeat(64);
+  offers.push(i===3?{...offer,created_at:created[i],proposal:{evidence:[{source:evidence.kind,packageId,
+   sourceStateHash:evidence.capacitySourceStateHash,checkpoint:clone(evidence)}]}}:
+   {id:a.developer_proposal_id,owner_id:a.owner_id,task_id:a.task_id,project_id:a.project_id,
+    snapshot_hash:a.developer_authority.snapshotHash,checkpoint:clone(a.developer_authority.checkpoint),created_at:created[i]});
+  decisions.push(i===3?{...decision,created_at:created[i]}:
+   {proposal_id:a.developer_proposal_id,owner_id:a.owner_id,decision:'approved',developer_approval_id:a.id,created_at:created[i]});
+ }
+ saved.grants.push({...clone(f.grant),id:randomUUID(),developer_approval_id:fresh.id,execution_epoch:3,created_at:fresh.consumed_at});
+ return {...f,lineageInput:{snapshot:input.snapshot,packageId,historicalApprovals:chain,historicalOffers:offers,historicalDecisions:decisions}};
+}
+test('consumed nested retained owner lineage binds the prior renewal and unused ancestor to the original WIP without authorizing execution',async()=>{
+ const f=await consumedNestedLineageFixture(),before=clone(f.lineageInput);
+ const result=inspectLineage(f.lineageInput);
+ assert.equal(result.kind,'consumed-retained-owner-lineage');
+ assert.equal(result.approvalId,f.fresh.id);
+ assert.equal(result.renewalApprovalId,f.approval.id);
+ assert.equal(result.unusedApprovalId,f.prior.id);
+ assert.equal(result.originalApprovalId,f.oldApproval.id);
+ assert.equal(result.retainedCheckpointSha,f.record.checkpointSha);
+ assert.equal(result.priorFailureRunId,String(f.state.run.id));
+ assert.match(result.lineageDigest,/^[a-f0-9]{64}$/);
+ assert.deepEqual(f.lineageInput,before);
+ // Existing ordinary clean-denial authentication cannot silently accept this
+ // consumed nested successor as its immediate unused renewal predecessor.
+ await assert.rejects(authenticateRetained(f.input),/retained renewal history differs/);
+});
+test('consumed nested lineage rejects stale evidence, missing links, changed owner decisions and grants',async()=>{
+ for(const mutate of [
+  f=>{f.fresh.consumed_at=null;},
+  f=>{f.prior.consumed_at='2026-12-03T22:03:00Z';},
+  f=>{f.fresh.previous_developer_approval_id=f.prior.id;},
+  f=>{f.approval.previous_developer_approval_id=f.oldApproval.id;},
+  f=>{f.lineageInput.historicalApprovals.shift();},
+  f=>{f.lineageInput.historicalApprovals.push(clone(f.fresh));},
+  f=>{f.lineageInput.historicalOffers[3].checkpoint.latestFailure.runId='999';},
+  f=>{f.lineageInput.historicalOffers[3].proposal.evidence[0].packageId=randomUUID();},
+  f=>{f.lineageInput.historicalDecisions[2].decision='rejected';},
+  f=>{f.lineageInput.historicalDecisions[3].developer_approval_id=f.approval.id;},
+  f=>{f.lineageInput.historicalDecisions[1].owner_id=randomUUID();},
+  f=>{f.fresh.developer_authority.retainedCapacityAmendment.packageId=randomUUID();},
+  f=>{f.approval.developer_authority.checkpoint.checkpointSha='9'.repeat(40);},
+  f=>{f.input.snapshot.snapshot.grants.push({...clone(f.grant),developer_approval_id:f.prior.id});},
+  f=>{f.input.snapshot.snapshot.grants.at(-1).execution_epoch=1;},
+ ]){const f=await consumedNestedLineageFixture();mutate(f);assert.throws(()=>inspectLineage(f.lineageInput),/DENIED/);}
+});

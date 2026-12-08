@@ -233,6 +233,91 @@ export type RetainedNativeCapacityInput=Omit<NativePackageCleanBaselineInput,'in
  executionWindow?:Row;
 };
 
+
+/** Read-only lineage inspection for an already-consumed retained owner
+ * amendment. Callers must supply complete, server-owned approval/offer/decision
+ * rows. The earlier WIP, paid failure, and latest rejected checkpoint must still
+ * be authenticated separately. This is not an admission or continuation.
+ */
+export function inspectConsumedRetainedOwnerLineage(input:{
+ snapshot:Row;packageId:string;historicalApprovals:Row[];historicalOffers:Row[];historicalDecisions:Row[];
+}){
+ const snapshot=row(input.snapshot),saved=row(snapshot.snapshot),current=row(saved.approval);
+ const authority=row(current.developer_authority),record=row(authority.checkpoint);
+ const marker=row(authority.retainedCapacityAmendment),evidence=row(authority.retainedCapacityEvidence),failure=row(evidence.latestFailure);
+ const binding=row(saved.binding),history=rows(input.historicalApprovals),offers=rows(input.historicalOffers),decisions=rows(input.historicalDecisions);
+ const byId=new Map(history.map(a=>[a.id,a])),byOffer=new Map(offers.map(o=>[o.id,o])),byDecision=new Map(decisions.map(d=>[d.proposal_id,d]));
+ if(history.length<4||history.length>100||byId.size!==history.length||byOffer.size!==offers.length||byDecision.size!==decisions.length||
+  offers.length>100||decisions.length>100)deny('complete unique retained owner history required');
+ same(byId.get(current.id),current,'current consumed approval differs from history');
+ const renewal=row(byId.get(current.previous_developer_approval_id));
+ const unused=row(byId.get(renewal.previous_developer_approval_id));
+ const original=row(byId.get(record.approvalId));
+ const chain=[original,unused,renewal,current];
+ if(new Set(chain.map(a=>a.id)).size!==4||unused.previous_developer_approval_id!==original.id||
+  !original.consumed_at||unused.consumed_at||!renewal.consumed_at||!current.consumed_at||
+  snapshot.authorityKind!=='ordinary-developer'||snapshot.approvalId!==current.id||snapshot.ownerId!==current.owner_id||
+  snapshot.accountId!==current.account_id||
+  record.kind!=='native-unverified-wip'||record.version!==2||record.verification!=='unverified'||record.phase!=='implementation'||
+  record.authorityKind!=='ordinary-developer'||record.trialId!==null||record.taskId!==current.task_id||
+  record.projectId!==current.project_id||record.scopeHash!==binding.scopeHash||record.approvedScopeHash!==binding.scopeHash)
+  deny('exact consumed retained approval lineage required');
+ for(const approval of chain){
+  const a=row(approval.developer_authority);
+  if(approval.revoked_at||approval.trial_id!==null||a.version!=='ordinary-developer-v1'||
+   ['task_id','project_id','account_id','owner_id','actor_id','chat_id','repository','model','protocol_digest'].some(key=>approval[key]!==current[key]))
+   deny('retained owner lineage binding differs');
+  same(a.binding,binding,'retained owner lineage scope differs');
+  const offer=row(byOffer.get(approval.developer_proposal_id)),decision=row(byDecision.get(approval.developer_proposal_id));
+  if(offer.id!==approval.developer_proposal_id||offer.owner_id!==approval.owner_id||offer.task_id!==approval.task_id||
+   offer.project_id!==approval.project_id||offer.snapshot_hash!==a.snapshotHash||
+   decision.proposal_id!==offer.id||decision.owner_id!==approval.owner_id||decision.decision!=='approved'||
+   decision.developer_approval_id!==approval.id||
+   stamp(decision.created_at)!==stamp(approval.created_at)||stamp(offer.created_at)>stamp(decision.created_at)||
+   (approval.consumed_at&&stamp(approval.consumed_at)<stamp(decision.created_at)))
+   deny('retained historical owner decision differs');
+  same(offer.checkpoint,approval.id===current.id?evidence:a.checkpoint,'retained historical offer checkpoint differs');
+ }
+ if(stamp(original.consumed_at)>stamp(unused.created_at)||stamp(unused.created_at)>stamp(renewal.created_at)||
+  stamp(renewal.consumed_at)>stamp(current.created_at))deny('retained owner lineage chronology differs');
+ same(row(unused.developer_authority).checkpoint,record,'unused retained owner checkpoint differs');
+ same(row(renewal.developer_authority).checkpoint,record,'renewed retained owner checkpoint differs');
+ same(evidence.retainedWip,record,'consumed nested owner WIP differs');
+ const currentOffer=row(byOffer.get(current.developer_proposal_id)),proposalEvidence=rows(row(currentOffer.proposal).evidence);
+ const entry=row(proposalEvidence[0]);
+ if(marker.version!=='authenticated-retained-wip-capacity-v1'||marker.packageId!==input.packageId||
+  marker.proposalId!==currentOffer.id||evidence.kind!=='authenticated-retained-wip-capacity'||evidence.version!==1||
+  marker.capacitySourceStateHash!==evidence.capacitySourceStateHash||!/^[a-f0-9]{64}$/.test(text(evidence.capacitySourceStateHash))||
+  proposalEvidence.length!==1||entry.source!==evidence.kind||entry.packageId!==input.packageId||
+  entry.sourceStateHash!==evidence.capacitySourceStateHash||
+  failure.kind!=='authenticated-clean-baseline'||failure.version!==1||failure.approvalId!==renewal.id||
+  failure.taskId!==current.task_id||failure.projectId!==current.project_id||failure.accountId!==current.account_id||
+  failure.scopeHash!==binding.scopeHash||failure.contractHash!==binding.contractHash||
+  failure.baselineSha!==record.completedCheckpointSha||String(failure.runId)===String(record.runId))
+  deny('consumed nested owner amendment evidence differs');
+ same(entry.checkpoint,evidence,'consumed nested proposal evidence differs');
+ const grants=rows(saved.grants),grantFor=(approval:Row)=>{
+  const matches=grants.filter(g=>g.developer_approval_id===approval.id);
+  if(matches.length!==1)deny('unique consumed lineage grant required');
+  const g=matches[0];
+  if(g.account_id!==approval.account_id||g.project_id!==approval.project_id||g.mission_assignment_id!==approval.task_id||
+   g.owner_actor_id!==approval.actor_id||g.repository!==approval.repository||g.model!==approval.model||
+   g.protocol_digest!==approval.protocol_digest||g.trial_id!==null)deny('consumed lineage grant binding differs');
+  return g;
+ };
+ const originalGrant=grantFor(original),renewalGrant=grantFor(renewal),currentGrant=grantFor(current);
+ if(grants.some(g=>g.developer_approval_id===unused.id)||originalGrant.id!==record.grantId||
+  originalGrant.execution_epoch!==record.executionEpoch||renewalGrant.id!==failure.grantId||
+  renewalGrant.execution_epoch!==failure.executionEpoch||
+  integer(originalGrant.execution_epoch)>=integer(renewalGrant.execution_epoch)||
+  integer(renewalGrant.execution_epoch)>=integer(currentGrant.execution_epoch))
+  deny('consumed lineage grant history differs');
+ return {kind:'consumed-retained-owner-lineage' as const,approvalId:text(current.id),renewalApprovalId:text(renewal.id),
+  unusedApprovalId:text(unused.id),originalApprovalId:text(original.id),retainedCheckpointSha:text(record.checkpointSha),
+  priorFailureRunId:text(failure.runId),lineageDigest:digest({chain,offers:chain.map(a=>byOffer.get(a.developer_proposal_id)),
+   decisions:chain.map(a=>byDecision.get(a.developer_proposal_id))})};
+}
+
 /** A later unchanged-source failure does not erase an earlier authorized WIP.
  * Authenticate both sources independently. No authority or dispatch mutation.
  * Only server-sourced, complete approval history is admissible. */
