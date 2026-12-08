@@ -90,10 +90,13 @@ test("residual preview/run uses original owner-scoped receipts and frozen contex
   const recovery={sourceRequestId:requestId,sourcePlanHash:"a".repeat(64),sourcePacketSha256:"b".repeat(64),settledMicrousd:"89874",originalLimitMicrousd:"2000000",receiptBindingsSha256:"c".repeat(64)};
   const choices=evaluation.validateEvaluationChoices({...body,requestId:residualId,spendingLimitMicrousd:"1910126"});
   const originalContext={name:"Katie",persona:"Original frozen instructions",cacheablePersona:"Original frozen cacheable instructions"};
-  const fakeAttempts=[{attempt_key:"model_evaluation_answer_business-cash-0:0"},{attempt_key:"model_evaluation_answer_business-cash-1:0"}] as LedgerAttempt[];
-  const countQuery={select(columns:string,options:unknown){assert.equal(columns,"id");assert.deepEqual(options,{count:"exact",head:true});return this;},
+  const fakeAttempts=[{id:"attempt-0",attempt_key:"model_evaluation_answer_business-cash-0:0"},{id:"attempt-1",attempt_key:"model_evaluation_answer_business-cash-1:0"}] as LedgerAttempt[];
+  let accountingRows:{id:string}[]|null=fakeAttempts.map(({id})=>({id}));
+  const countQuery={select(columns:string){assert.equal(columns,"id");return this;},
     eq(column:string,value:string){if(column==="owner_id"){assert.equal(value,scope.owner_id);return this;}
-      assert.equal(column,"request_id");assert.equal(value,requestId);return Promise.resolve({count:2,error:null});}};
+      assert.equal(column,"request_id");assert.equal(value,requestId);return this;},
+    limit(value:number){assert.equal(value,3);return this;},
+    returns(){return Promise.resolve({data:accountingRows,error:null});}};
   t.mock.method(admin,"getSupabaseAdminClient",()=>({rpc:async(name:string,args:Record<string,unknown>)=>{
     assert.equal(name,"standalone_load_workflow");assert.equal(args.p_owner,scope.owner_id);assert.equal(args.p_request,requestId);
     return {data:source,error:null};},from:(table:string)=>{assert.equal(table,"standalone_provider_attempts");return countQuery;}} as unknown as ReturnType<typeof admin.getSupabaseAdminClient>));
@@ -108,6 +111,14 @@ test("residual preview/run uses original owner-scoped receipts and frozen contex
     return {requestId:residualId,planHash,blockers:[],reservedMicrousd:"100",spendingLimitMicrousd:choices.spendingLimitMicrousd,recovery,
       calls:choices.models.map(model=>({fixtureId:"casual-humor",model,inputAllowance:10,outputAllowance:10,reservedMicrousd:"50",requestHash:"d".repeat(64)}))} as unknown as evaluation.EvaluationPlan;
   });
+  for(const invalid of [null,[{id:"attempt-0"}],[{id:"attempt-0"},{id:"attempt-1"},{id:"extra-attempt"}],
+    [{id:"attempt-0"},{id:"different-attempt"}],[{id:"attempt-0"},{id:"attempt-0"}]]){
+    accountingRows=invalid;
+    const blocked=await POST(request({actorId:scope.actor_id,chatId,operation:"preview",recoverySourceRequestId:requestId}));
+    assert.equal(blocked.status,400);assert.match((await blocked.json()).error,/Original evaluation accounting/);
+    assert.deepEqual(counts,{providers:0,context:0,workflow:0,inference:0});
+  }
+  accountingRows=fakeAttempts.map(({id})=>({id}));
   const preview=await POST(request({actorId:scope.actor_id,chatId,operation:"preview",recoverySourceRequestId:requestId}));
   assert.equal(preview.status,200);const data=await preview.json();
   assert.equal(data.requestId,residualId);assert.equal(data.spendingLimitMicrousd,"1910126");assert.equal(data.calls.length,2);

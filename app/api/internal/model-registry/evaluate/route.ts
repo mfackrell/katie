@@ -48,12 +48,18 @@ async function recoveryFor(scope:{ownerId:string;actorId:string;chatId:string},s
   const plan=object(object(source.checkpoints)[EVALUATION_PLAN_KEY]) as unknown as EvaluationPlan;
   if(!Array.isArray(plan.calls)||plan.calls.length<2||plan.calls.length>28)throw new Error("Invalid original evaluation plan");
   const client=getSupabaseAdminClient(),ledger=createStandaloneLedger();
-  const [count,attempts]=await Promise.all([
-    client.from("standalone_provider_attempts").select("id",{count:"exact",head:true}).eq("owner_id",scope.ownerId).eq("request_id",sourceRequestId),
+  // The existing PostgREST client returns rows, not SDK count metadata.
+  // Fetch one sentinel beyond the maximum expected count to detect extra attempts.
+  const [rows,attempts]=await Promise.all([
+    client.from("standalone_provider_attempts").select("id").eq("owner_id",scope.ownerId).eq("request_id",sourceRequestId).limit(plan.calls.length+1).returns<{id:string}>(),
     Promise.all(plan.calls.map(call=>ledger.lookupAttempt(scope.ownerId,sourceRequestId,"model_evaluation_answer_"+call.id+":0"))),
   ]);
-  if(count.error||count.count===null)throw new Error("Original evaluation accounting unavailable");
-  return deriveEvaluationRecovery(source,attempts,count.count);
+  if(rows.error||!Array.isArray(rows.data))throw new Error("Original evaluation accounting unavailable");
+  const rowIds=new Set(rows.data.map(row=>row?.id));
+  if(rows.data.length!==plan.calls.length||rowIds.size!==plan.calls.length||
+    attempts.some(attempt=>!attempt||typeof attempt.id!=="string"||!rowIds.has(attempt.id)))
+    throw new Error("Original evaluation accounting changed; no call was authorized");
+  return deriveEvaluationRecovery(source,attempts,rows.data.length);
 }
 function workflowRequest(request:NextRequest,requestId:string,body:Record<string,unknown>){
   const headers=new Headers(request.headers);headers.set("x-request-id",requestId);headers.set("content-type","application/json");
