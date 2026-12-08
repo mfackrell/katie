@@ -26,7 +26,7 @@ const integer=(value:unknown):number=>Number.isSafeInteger(Number(value))&&Numbe
 const stamp=(value:unknown):number=>typeof value==='string'&&Number.isFinite(Date.parse(value))?Date.parse(value):deny('timestamp unavailable');
 const same=(a:unknown,b:unknown,reason:string)=>{if(digest(a??null)!==digest(b??null))deny(reason);};
 
-export function parseNativeCapacityDenial(logs:string,settledCalls:Row[],inspectEligibility=false){
+function nativeRequestHistory(logs:string,settledCalls:Row[]){
  if(typeof logs!=='string'||Buffer.byteLength(logs)>8*1024*1024)deny('bounded native job log required');
  const events=logs.split(/\r?\n/).flatMap(line=>{
   const match=line.match(/^\d{4}-\d\d-\d\dT[\d:.]+Z (NATIVE_GATEWAY_INPUT_COUNT|NATIVE_GATEWAY_DENIAL_CODE) (.+)$/);
@@ -46,6 +46,11 @@ export function parseNativeCapacityDenial(logs:string,settledCalls:Row[],inspect
  if(new Set(counts.map(c=>c.requestHash)).size!==counts.length)deny('ambiguous native request sequence');
  const ordered=[...settledCalls].sort((a,b)=>stamp(a.created_at)-stamp(b.created_at));
  if(ordered.some((call,index)=>call.state!=='settled'||integer(call.reserved_tokens)!==counts[index]?.reservationTokens))deny('native count history does not match settled source calls');
+ return {counts,terminal,ordered};
+}
+
+export function parseNativeCapacityDenial(logs:string,settledCalls:Row[],inspectEligibility=false){
+ const {counts,terminal}=nativeRequestHistory(logs,settledCalls);
  // Only a complete authenticated nonmatching history is ineligible. Unknown
  // errors and malformed/missing counts remain failures, never a fallback.
  if(inspectEligibility&&counts.length>=settledCalls.length&&counts.length<=settledCalls.length+1
@@ -56,6 +61,22 @@ export function parseNativeCapacityDenial(logs:string,settledCalls:Row[],inspect
   ].includes(terminal.text)))return null;
  if(counts.length!==settledCalls.length+1||terminal?.text!=='GATEWAY_ADMISSION_DENIED')deny('one terminal native capacity denial required');
  return {code:'GATEWAY_ADMISSION_DENIED' as const,...counts.at(-1)!,logDigest:createHash('sha256').update(logs).digest('hex')};
+}
+
+// A dirty checkpoint rejection has only already-settled requests, not a
+// denied next reservation. Keep this evidence distinct from a clean-baseline
+// capacity failure. The caller must independently authenticate the source
+// grant, workflow attempt, artifact, original retained WIP and receipts.
+export function parseNativeRejectedCheckpointHistory(logs:string,settledCalls:Row[]){
+ const {counts,terminal,ordered}=nativeRequestHistory(logs,settledCalls);
+ if(terminal?.text!=='NATIVE_WIP_CHECKPOINT_DENIED'||!ordered.length||counts.length!==ordered.length||
+  new Set(ordered.map(call=>text(call.id))).size!==ordered.length||
+  ordered.some(call=>integer(call.actual_tokens)<1||integer(call.actual_tokens)>integer(call.reserved_tokens)))
+  deny('complete settled rejected checkpoint history required');
+ return {code:'NATIVE_WIP_CHECKPOINT_DENIED' as const,
+  logDigest:createHash('sha256').update(logs).digest('hex'),
+  requests:counts.map((count,index)=>({...count,callId:text(ordered[index].id),actualTokens:integer(ordered[index].actual_tokens)})),
+  maxObservedReservation:Math.max(...counts.map(count=>count.reservationTokens))};
 }
 
 /** Read-only evidence for the existing ordinary dispatcher. This is not a WIP

@@ -7,7 +7,7 @@ import {modules} from './helpers/load-project-modules.mjs';
 import {encodeDeveloperHandoff} from '../scripts/benchmark/developer-dispatch-contract.mjs';
 import {loadRetainedOrdinaryRecoveryDiagnostics} from '../scripts/benchmark/native-wip-recovery.mjs';
 const load=modules(),{digest}=load('@/lib/projects/contract');
-const {authenticateNativePackageCleanBaseline:authenticate,parseNativeCapacityDenial:parseDenial}=load('@/lib/agents/native-package-capacity-checkpoint');
+const {authenticateNativePackageCleanBaseline:authenticate,parseNativeCapacityDenial:parseDenial,parseNativeRejectedCheckpointHistory:parseRejectedHistory}=load('@/lib/agents/native-package-capacity-checkpoint');
 const clone=value=>JSON.parse(JSON.stringify(value));
 function archive(value){
  const name=Buffer.from('native-metered-review.json.diagnostics.json'),body=Buffer.from(JSON.stringify(value));
@@ -108,6 +108,38 @@ test('capacity diagnosis requires every actual count and one final authenticated
  for(const log of [f.state.logs.replace('24533','24532'),f.state.logs.replace('GATEWAY_ADMISSION_DENIED','GATEWAY_REQUEST_DENIED'),f.state.logs.split('\n').slice(1).join('\n'),f.state.logs+'\n2026-12-03T23:45:48.000Z NATIVE_GATEWAY_DENIAL_CODE GATEWAY_ADMISSION_DENIED'])assert.throws(()=>parseDenial(log,f.calls),/DENIED/);
  const changed=clone(f.calls);changed[0].reserved_tokens--;assert.throws(()=>parseDenial(f.state.logs,changed),/settled source calls/);
  f.state.build.run_id++;await assert.rejects(authenticate(f.input),/failed-run job attempt/);
+});
+
+test('rejected retained checkpoint logs bind exactly the settled requests without inventing an admission denial',()=>{
+ const f=fixture(),observed=[{input:7399,reserved:12519,actual:7481},{input:9898,reserved:15018,actual:10006},
+  {input:11281,reserved:16401,actual:11390},{input:13153,reserved:18273,actual:16573}];
+ const calls=clone(f.calls);
+ observed.forEach((o,i)=>Object.assign(calls[i],{reserved_tokens:o.reserved,actual_tokens:o.actual}));
+ const counts=observed.map((o,i)=>`2026-12-07T15:41:${35+i*3}.000Z NATIVE_GATEWAY_INPUT_COUNT ${JSON.stringify({
+  inputTokens:o.input,opaqueHeadroom:0,outputCap:4096,protocolHeadroom:1024,reservationTokens:o.reserved,requestHash:String(i+1).repeat(64)})}`);
+ const terminal='2026-12-07T15:42:22.0976595Z NATIVE_GATEWAY_DENIAL_CODE NATIVE_WIP_CHECKPOINT_DENIED';
+ const logs=[...counts,terminal].join('\n'),before=clone(calls);
+ const proof=parseRejectedHistory(logs,[...calls].reverse());
+ assert.equal(proof.code,'NATIVE_WIP_CHECKPOINT_DENIED');
+ assert.equal(proof.maxObservedReservation,18273);
+ assert.equal(proof.requests.reduce((n,r)=>n+r.reservationTokens,0),62211);
+ assert.equal(proof.requests.reduce((n,r)=>n+r.actualTokens,0),45450);
+ assert.deepEqual(proof.requests.map(r=>r.callId),calls.map(c=>c.id));
+ assert.match(proof.logDigest,/^[a-f0-9]{64}$/);
+ assert.equal('admission' in proof,false);
+ assert.deepEqual(calls,before);
+ assert.throws(()=>parseDenial(logs,calls),/DENIED/);
+ assert.throws(()=>parseDenial(logs,calls,true),/DENIED/);
+ for(const log of [
+  counts.join('\n'),[...counts.slice(1),terminal].join('\n'),
+  [...counts,counts[3],terminal].join('\n'),logs+'\n'+terminal,
+  logs.replace('NATIVE_WIP_CHECKPOINT_DENIED','GATEWAY_ADMISSION_DENIED'),
+  logs.replace('12519','12518'),logs.replace('2'.repeat(64),'1'.repeat(64)),
+ ])assert.throws(()=>parseRejectedHistory(log,calls),/DENIED/);
+ for(const change of [
+  x=>{x[1].id=x[0].id;},x=>{x[0].state='unresolved';},x=>{x[0].reserved_tokens--;},
+  x=>{x[0].actual_tokens=0;},x=>{x[0].actual_tokens=x[0].reserved_tokens+1;},
+ ]){const bad=clone(calls);change(bad);assert.throws(()=>parseRejectedHistory(logs,bad),/DENIED/);}
 });
 
 test('complete all-attempt inventory selects only the authenticated attempt without unstable attempt endpoints',async()=>{
