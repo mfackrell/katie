@@ -64,6 +64,7 @@ BEGIN
   SELECT jsonb_build_object('priorPlan',prior_plan,'projectTokens',p.token_allowance,'rootId',n.id,'rootTokens',n.token_limit,
    'workerId',worker.id,'workerTokens',worker.token_limit,
    'otherWorkerContractTokens',(SELECT coalesce(sum(c.token_limit),0) FROM project_worker_contracts c WHERE c.worker_id=worker.id AND NOT(c.package_id=w.id AND c.role='development')),
+   'otherChildTokens',(SELECT coalesce(sum(x.token_limit),0) FROM project_organization_nodes x WHERE x.project_id=p.id AND x.parent_id=n.id AND x.id<>worker.id),
    'otherPackageTokens',(SELECT coalesce(sum(x.token_limit),0) FROM project_work_packages x WHERE x.manager_id=n.id AND x.id<>w.id))
   INTO reentry FROM work_projects p JOIN project_work_packages w ON w.project_id=p.id AND w.id=p_package
   JOIN project_organization_nodes n ON n.id=w.manager_id AND n.project_id=p.id AND n.kind='project_director' AND n.parent_id IS NULL

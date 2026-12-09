@@ -142,6 +142,9 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    assert.equal(resumed.active_mission_id,ids.mission);
    assert.equal((await one('mission_assignments','id',ids.task)).attempts,attemptBefore.attempts);
    report.authorization=result;
+   const assessmentHeadroom=(await db.query('select n.token_limit-coalesce((select sum(c.token_limit) from project_worker_contracts c where c.worker_id=n.id),0) remaining from project_organization_nodes n where n.id=$1',[retained.organization.coder.id])).rows[0];
+   assert.ok(Number(assessmentHeadroom.remaining)>=pending.proposal.proposed.assessmentTokens,'Authenticated worker allocation must leave room for separate final assessment SMART contracts');
+   report.assessmentDelegatedHeadroom=Number(assessmentHeadroom.remaining);
    assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),true);
    assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),false);
    assert.equal(trace.filter(t=>t.boundary==='workflow_dispatch').length,1);

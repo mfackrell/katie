@@ -190,7 +190,7 @@ test('rejected retained proposal restores the prior complete lifecycle allocatio
   usage:{nativeTokens:140238,smartTokens:193274,calls:12,packageTokens:193274},
   remaining:{projectTokens:382628,parentTokens:422849,workerTokens:337059},
   commitments:{otherWorkerUnspentTokens:52333},
-  rejectedReentry:{priorPlan:plain(prior),projectTokens:1894000,rootTokens:1894000,rootId:randomUUID(),workerId:randomUUID(),workerTokens:665720,otherWorkerContractTokens:187720,otherPackageTokens:0}});
+  rejectedReentry:{priorPlan:plain(prior),projectTokens:1894000,rootTokens:1894000,rootId:randomUUID(),workerId:randomUUID(),workerTokens:665720,otherWorkerContractTokens:187720,otherChildTokens:731541,otherPackageTokens:0}});
  Object.assign(snapshot.position,{cumulativeTokens:570000,developmentTokens:510000,developmentCalls:28,
   accountEncumberedTokens:140238,developmentEncumberedTokens:140238,developmentConsumedCalls:12,committedMicrousd:'348371',ceilingMicrousd:'7980000',expiresAt:now-1000});
  capacity.window={kind:'retained-wip-window-v1',priorWindowId:randomUUID(),priorDecisionId:randomUUID(),priorReleaseSha:'a'.repeat(40),
@@ -208,8 +208,12 @@ test('rejected retained proposal restores the prior complete lifecycle allocatio
  assert.equal(proposal.proposed.ceilingMicrousd,'8850954');assert.equal(proposal.conservativeIncrementalMicrousd,'8502583');
  assert.equal(proposal.proposed.durationSeconds,86400);assert.equal(proposal.proposed.windowStartsAt,'authenticated_commit');
  assert.equal(entry.resources.developmentTokens,512211);assert.equal(entry.resources.packageTokens,572211);
- assert.equal(entry.parentAmendment.projectTokens.proposed,1950309);assert.equal(entry.parentAmendment.worker.proposed,699931);
+ assert.equal(entry.parentAmendment.projectTokens.proposed,1950309);assert.equal(entry.parentAmendment.worker.proposed,759931);
+ assert.equal(entry.parentAmendment.worker.proposed-entry.resources.developmentTokens-capacity.rejectedReentry.otherWorkerContractTokens,capacity.reserves.assessmentTokens);
+ assert.equal(proposal.proposed.assessmentTokens,snapshot.position.assessmentTokens);assert.equal(proposal.proposed.assessmentCalls,snapshot.position.assessmentCalls);
+ assert.match(proposal.uncertainties.join(' '),/delegated worker headroom/);
  assert.deepEqual(plain(entry.plan),plain(prior));assert.deepEqual(plain(input),before);
+ capacity.rejectedReentry.otherChildTokens=1950309;assert.throws(()=>api.rejectedRetainedNativePackageLifecycleProposal(...input),/parent or protected allocation/);capacity.rejectedReentry.otherChildTokens=731541;
  capacity.usage.packageTokens++;assert.throws(()=>api.rejectedRetainedNativePackageLifecycleProposal(...input),/Settled retained usage differs/);capacity.usage.packageTokens--;
  capacity.rejectedReentry.priorPlan.availableTokens--;assert.throws(()=>api.rejectedRetainedNativePackageLifecycleProposal(...input),/Previous completion plan/);
 });

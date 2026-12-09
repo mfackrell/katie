@@ -4,7 +4,7 @@ import {canonical} from './contract';
 
 type Row=Record<string,unknown>;
 export type RetainedCapacityWindow={kind:'retained-wip-window-v1';priorWindowId:string;priorDecisionId:string;priorReleaseSha:string;priorCutoff:string;priorCutoffMs:number;financialEventId:string;minimumSeconds:number;durationSeconds:86400;stateHash:string};
-export type RetainedReentryPosition={priorPlan:RetainedPackageStagePlan&{maxReservation:number;plannedCalls:number;plannedTokens:number;availableCalls:number;availableTokens:number;contingencyTokens:number};projectTokens:number;rootId:string;rootTokens:number;workerId:string;workerTokens:number;otherWorkerContractTokens:number;otherPackageTokens:number};
+export type RetainedReentryPosition={priorPlan:RetainedPackageStagePlan&{maxReservation:number;plannedCalls:number;plannedTokens:number;availableCalls:number;availableTokens:number;contingencyTokens:number};projectTokens:number;rootId:string;rootTokens:number;workerId:string;workerTokens:number;otherWorkerContractTokens:number;otherChildTokens:number;otherPackageTokens:number};
 export type RetainedParentAmendment={projectTokens:{current:number;proposed:number};root:{id:string;current:number;proposed:number};worker:{id:string;current:number;proposed:number}};
 export type NativePackageCapacity={
  rejectedReentry?:RetainedReentryPosition;
@@ -205,12 +205,17 @@ export function rejectedRetainedNativePackageLifecycleProposal(snapshot:Lifecycl
  const completion=capacity.reserves.completionTokens,assessment=capacity.reserves.assessmentTokens;
  const demand=resources.packageTokens+assessment-capacity.usage.smartTokens;
  const projectDelta=Math.max(0,demand-capacity.remaining.projectTokens);
- const workerDelta=Math.max(0,resources.developmentTokens+reentry.otherWorkerContractTokens-reentry.workerTokens,
-  prior.availableTokens+capacity.commitments.otherWorkerUnspentTokens-capacity.remaining.workerTokens);
- if(![projectDelta,workerDelta,reentry.projectTokens,reentry.rootTokens,reentry.workerTokens,reentry.otherWorkerContractTokens,reentry.otherPackageTokens].every(integer)||
+ // Assessment plan/composition need their own SMART contracts after the
+ // accepted package. Completed contract ceilings remain cumulative. Keep the
+ // existing shared assessment reserve available in the worker delegation;
+ // this does not add any native assessment tokens, calls or spending.
+ const workerDelta=Math.max(0,resources.developmentTokens+reentry.otherWorkerContractTokens+assessment-reentry.workerTokens,
+  prior.availableTokens+capacity.commitments.otherWorkerUnspentTokens+assessment-capacity.remaining.workerTokens);
+ if(![projectDelta,workerDelta,reentry.projectTokens,reentry.rootTokens,reentry.workerTokens,reentry.otherWorkerContractTokens,reentry.otherChildTokens,reentry.otherPackageTokens].every(integer)||
   reentry.rootTokens!==reentry.projectTokens||!reentry.rootId||!reentry.workerId||reentry.rootId===reentry.workerId||
   resources.developmentTokens<capacity.current.developmentTokens||resources.packageTokens<capacity.current.packageTokens||resources.developmentCalls<capacity.current.nativeCalls||
   resources.packageTokens+reentry.otherPackageTokens>reentry.rootTokens+projectDelta||demand>capacity.remaining.parentTokens+projectDelta||
+  reentry.workerTokens+workerDelta+reentry.otherChildTokens>reentry.rootTokens+projectDelta||
   resources.developmentCalls>10000-capacity.reserves.completionCalls||
   current.completionTokens!==completion||current.assessmentTokens!==assessment||current.completionCalls!==capacity.reserves.completionCalls||current.assessmentCalls!==capacity.reserves.assessmentCalls)
   throw Error('Restored plan exceeds the authenticated parent or protected allocation');
@@ -229,7 +234,7 @@ export function rejectedRetainedNativePackageLifecycleProposal(snapshot:Lifecycl
  const proposal={...body,checkpointSha:wip.checkpointSha,shortages:['nativeTokens','executionAuthority','time'],
   monetarySemantics:'Maximum additional native exposure is the cumulative native ceiling less all settled charges. Parent and package monetary ceilings and protected reserves remain unchanged. Only the listed parent and delegated token allocations increase.',
   conservativeIncrementalMicrousd:String(ceiling-committed),
-  uncertainties:[resources.reason,'The original bounded plan uses the largest authenticated request reservation. Flexible calls share its remaining contingency; this is a planning estimate, not guaranteed completion.'],
+  uncertainties:[resources.reason,'The existing protected assessment reserve is also retained as delegated worker headroom for separate final assessment contracts. Native assessment tokens, calls and spending limits are unchanged.','The original bounded plan uses the largest authenticated request reservation. Flexible calls share its remaining contingency; this is a planning estimate, not guaranteed completion.'],
   evidence:[{source:'authenticated-retained-wip-capacity',sourceStateHash:capacity.sourceStateHash,packageId:capacity.packageId,resources,checkpoint,
    plan:prior,pricing:capacity.pricing,protectedReserves:capacity.reserves,window,parentAmendment,currentDelegated:capacity.current}]};
  return {...proposal,id:createHash('sha256').update(canonical(proposal)).digest('hex')};

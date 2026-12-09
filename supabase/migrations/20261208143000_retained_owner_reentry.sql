@@ -138,8 +138,11 @@ BEGIN
   -- previous consumed ceilings. All historic receipts remain charged.
   demand:=package_tokens+assessment-(cap#>>'{usage,smartTokens}')::bigint;
   project_delta:=greatest(0,demand-(cap#>>'{remaining,projectTokens}')::bigint);
-  worker_delta:=greatest(0,development+(reentry->>'otherWorkerContractTokens')::bigint-(reentry->>'workerTokens')::bigint,
-   development-smart+(cap#>>'{commitments,otherWorkerUnspentTokens}')::bigint-(cap#>>'{remaining,workerTokens}')::bigint);
+  -- Final assessment uses separate SMART contracts after package acceptance.
+  -- Preserve the shared assessment reserve in the worker's cumulative
+  -- delegation as well as the existing native/project protected envelope.
+  worker_delta:=greatest(0,development+(reentry->>'otherWorkerContractTokens')::bigint+assessment-(reentry->>'workerTokens')::bigint,
+   development-smart+(cap#>>'{commitments,otherWorkerUnspentTokens}')::bigint+assessment-(cap#>>'{remaining,workerTokens}')::bigint);
   parent_amendment:=jsonb_build_object('projectTokens',jsonb_build_object('current',(reentry->>'projectTokens')::bigint,'proposed',(reentry->>'projectTokens')::bigint+project_delta),
    'root',jsonb_build_object('id',reentry->>'rootId','current',(reentry->>'rootTokens')::bigint,'proposed',(reentry->>'rootTokens')::bigint+project_delta),
    'worker',jsonb_build_object('id',reentry->>'workerId','current',(reentry->>'workerTokens')::bigint,'proposed',(reentry->>'workerTokens')::bigint+worker_delta));
@@ -150,6 +153,8 @@ BEGIN
    AND (cap#>>'{usage,packageTokens}')::bigint=smart
    AND evidence->'parentAmendment'=parent_amendment AND evidence->'currentDelegated'=cap->'current'
    AND package_tokens+(reentry->>'otherPackageTokens')::bigint<=(reentry->>'rootTokens')::bigint+project_delta
+   AND (reentry->>'otherChildTokens')::bigint>=0
+   AND (reentry->>'workerTokens')::bigint+worker_delta+(reentry->>'otherChildTokens')::bigint<=(reentry->>'rootTokens')::bigint+project_delta
    AND demand<=(cap#>>'{remaining,parentTokens}')::bigint+project_delta
    AND (prior_plan->>'contingencyTokens')::bigint>=max_request),false)
   THEN RAISE EXCEPTION 'Rejected retained completion plan or minimum parent adjustment differs';END IF;

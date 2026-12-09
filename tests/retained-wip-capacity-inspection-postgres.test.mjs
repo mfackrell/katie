@@ -483,7 +483,7 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    Object.assign(rejectedState.capacity,{current:{developmentTokens:450000,packageTokens:510000,nativeCalls:24},
     usage:{nativeTokens:140238,smartTokens:193274,calls:12,packageTokens:193274},
     remaining:{projectTokens:382628,parentTokens:422849,workerTokens:337059},commitments:{otherWorkerUnspentTokens:52333},
-    rejectedReentry:{priorPlan,projectTokens:1894000,rootId:id.principal,rootTokens:1894000,workerId,workerTokens:665720,otherWorkerContractTokens:187720,otherPackageTokens:0},
+    rejectedReentry:{priorPlan,projectTokens:1894000,rootId:id.principal,rootTokens:1894000,workerId,workerTokens:665720,otherWorkerContractTokens:187720,otherChildTokens:0,otherPackageTokens:0},
     developmentContractHash:newContractHash,packageContractHash:newPackageHash});
    rejectedState.lifecycle.snapshot.approval.developer_authority.checkpoint=originalWip;
    Object.assign(rejectedState.lifecycle.position,{cumulativeTokens:570000,developmentTokens:510000,developmentCalls:28,developmentConsumedCalls:12,accountEncumberedTokens:140238,committedMicrousd:'348371',ceilingMicrousd:'7980000'});
@@ -509,12 +509,16 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    rejectedProposal.conservativeIncrementalMicrousd='8502583';rejectedProposal.expiresAt=Date.now()+900000;
    const ev=rejectedProposal.evidence[0];
    Object.assign(ev,{checkpoint:rejectedDual,plan:priorPlan,window:nextWindow,currentDelegated:rejectedState.capacity.current,
-    parentAmendment:{projectTokens:{current:1894000,proposed:1950309},root:{id:id.principal,current:1894000,proposed:1950309},worker:{id:workerId,current:665720,proposed:699931}}});
+    parentAmendment:{projectTokens:{current:1894000,proposed:1950309},root:{id:id.principal,current:1894000,proposed:1950309},worker:{id:workerId,current:665720,proposed:759931}}});
    Object.assign(ev.resources,{previousContractHash:newContractHash,previousPackageHash:newPackageHash,developmentTokens:512211,packageTokens:572211,developmentCalls:28});
    const deniedProposal=structuredClone(rejectedProposal);deniedProposal.evidence[0].parentAmendment.projectTokens.proposed++;
    await db.query('savepoint rejected_parent');
    await assert.rejects(()=>db.query('select project_retained_wip_validate_proposal($1,$2,$3)',[rejectedState,deniedProposal,rejectedDual]),/minimum parent adjustment/);
    await db.query('rollback to savepoint rejected_parent');
+   const noAssessmentDelegation=structuredClone(rejectedProposal);noAssessmentDelegation.evidence[0].parentAmendment.worker.proposed=699931;
+   await db.query('savepoint rejected_assessment_delegation');
+   await assert.rejects(()=>db.query('select project_retained_wip_validate_proposal($1,$2,$3)',[rejectedState,noAssessmentDelegation,rejectedDual]),/minimum parent adjustment/);
+   await db.query('rollback to savepoint rejected_assessment_delegation');
    const beforeRejectedOffer=await snapshot();
    const reentryOffer=(await one('select project_retained_wip_store_offer($1,$2,$3) r',[rejectedState,rejectedProposal,rejectedDual])).r;
    const afterRejectedOffer=await snapshot();
@@ -522,7 +526,7 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    const reentry=(await one("select project_retained_wip_commit_decision($1,o,$2,$3,'approved',$4,$5) r from benchmark_lifecycle_proposals o where o.id=$6",[rejectedState,id.owner,id.task,release,rejectedDual,reentryOffer.id])).r;
    assert.equal(reentry.state,'approved');
    assert.equal((await one('select token_allowance from work_projects where id=$1',[id.project])).token_allowance,'1950309');
-   assert.equal((await one('select token_limit from project_organization_nodes where id=$1',[workerId])).token_limit,'699931');
+   assert.equal((await one('select token_limit from project_organization_nodes where id=$1',[workerId])).token_limit,'759931');
    assert.equal((await one('select token_limit from project_organization_nodes where id=$1',[id.principal])).token_limit,'1950309');
    assert.equal((await one('select active_mission_id from work_projects where id=$1',[id.project])).active_mission_id,id.mission);
    assert.equal((await one('select count(*)::int n from project_work_package_attempts')).n,1);
