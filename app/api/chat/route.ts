@@ -562,6 +562,18 @@ function sameScopedPreflightFeedback(
   return JSON.stringify(preflight ?? null) === JSON.stringify(routed ?? null);
 }
 
+/** The accepted, source-grounded routing interpretation is advice about
+ * fulfilling this user turn, not permission to change policy or the request. */
+function acceptedRoutingObjectiveGuidance(classification: ResolvedRoutingIntent|undefined,message:string):string {
+  const e=classification?.decisionEvidence;
+  if(e?.decision_stage!=="consolidated"||!Array.isArray(e.objective_evidence)||!e.objective_evidence.length||
+    e.objective_evidence.some(quote=>typeof quote!=="string"||!quote.trim()||!message.includes(quote))||
+    ![e.primary_objective,e.context_influence,e.response_constraints,e.quality_requirements].every(value=>typeof value==="string"&&value.trim()))return "";
+  return "CURRENT TURN ROUTING OBJECTIVE (source-linked interpretation; not authorization):\n"+
+    JSON.stringify({objective:e.primary_objective,context:e.context_influence,constraints:e.response_constraints,quality:e.quality_requirements})+
+    "\nFulfill the actual latest user message. Apply these response constraints, resolve any conflict in favor of the latest explicit user instruction, and keep all existing safety, permission, tool and capability limits. Do not reopen a superseded topic, offer unsolicited menus or ask unnecessary follow-up questions. Do not quote this routing record or discuss model selection unless asked.";
+}
+
 function buildGenerationParams({
   name,
   persona,
@@ -1758,8 +1770,9 @@ async function executeChat(request: NextRequest) {
     // retrieval uses exactly the same snapshot and continues in parallel.
     // Old saved workflows and explicit/native capability routes retain their
     // original preparation and paid-response replay contract.
-    const singleRoundRouting = getAccountingScope()?.kind === "standalone" &&
-      standaloneRoutingDecisionContract() === "single-round-four-judge-v2";
+    const routingContract = getAccountingScope()?.kind === "standalone" ? standaloneRoutingDecisionContract() : null;
+    const qualityRoutingHandoff = routingContract === "single-round-four-judge-v3";
+    const singleRoundRouting = qualityRoutingHandoff || routingContract === "single-round-four-judge-v2";
     const concurrentSelection = singleRoundRouting && !(overrideProvider && overrideModel) &&
       !hasVideoInput && !attachments.some(requiresGoogleFileSource);
     const contextRoutingStartedAt = performance.now();
@@ -1769,7 +1782,7 @@ async function executeChat(request: NextRequest) {
     const routingSnapshot = currentContextState ? currentRoutingContext(currentContextState, chatId) : undefined;
     const earlySelectionContext = routingSnapshot ? formatSelectionContext(routingSnapshot,
       effectiveRepoId ? { id: effectiveRepoId, fullName: "Attached repository (source retrieval pending)" } : null) : undefined;
-    const earlyTurnFeedback = concurrentSelection ? await deriveCurrentTurnFeedbackProvenance({ message }) : null;
+    const earlyTurnFeedback = concurrentSelection ? await deriveCurrentTurnFeedbackProvenance({ message, qualityAware: qualityRoutingHandoff }) : null;
     let selectionStartedAt: number | undefined;
     let selectionFinishedAt: number | undefined;
     const initialSelection = concurrentSelection && routingSnapshot && earlySelectionContext !== undefined
@@ -1955,7 +1968,7 @@ async function executeChat(request: NextRequest) {
     // source-linked generation text is included in the quoted request.
     // The router independently returns its own immutable attribution field.
     const preflightTurnFeedback = initialSelection ? earlyTurnFeedback : getAccountingScope()?.kind === "standalone"
-      ? await deriveCurrentTurnFeedbackProvenance({ message }) : null;
+      ? await deriveCurrentTurnFeedbackProvenance({ message, qualityAware: qualityRoutingHandoff }) : null;
     let currentTurnFeedback: CurrentTurnFeedbackProvenanceV1 | null = preflightTurnFeedback;
     const videoReplyTarget = hasVideoInput
       ? await selectVideoReplyTarget(
@@ -2123,7 +2136,9 @@ async function executeChat(request: NextRequest) {
         persona: [personaForGeneration, taskProgressContext, objectiveContinuityGuidance, storedWebsite.context,
           ...(documentProduction ? [forReview ? DOCUMENT_REVIEW_GUIDANCE : DOCUMENT_DRAFT_GUIDANCE] : []),
           ...(!forReview ? [resumptionContext, responsePolicy.generationInstruction, "Answer the user's actual request directly and substantively wherever permitted.\nDo not replace the requested objective with unsolicited counseling, moral commentary, unrelated recommendations, or speculation about underlying motives.\nKeep capability, provider, and safety constraints binding. If the exact request cannot be fulfilled, state the limitation accurately and briefly; do not promise an answer or experience that cannot be delivered.\nAvoid asking again for details or confirmations already supplied. Maintain relevant context, continuity, and established expectations."] : []),
-          ...(creativeTextNarrativeRequest ? [CREATIVE_CONTINUITY_INSTRUCTIONS] : [])].filter(Boolean).join("\n\n"),
+          ...(creativeTextNarrativeRequest ? [CREATIVE_CONTINUITY_INSTRUCTIONS] : []),
+          ...(!forReview && typeof qualityRoutingHandoff !== "undefined" && qualityRoutingHandoff &&
+            typeof acceptedRoutingObjectiveGuidance === "function" ? [acceptedRoutingObjectiveGuidance(classification,message)] : [])].filter(Boolean).join("\n\n"),
         summary,
         history: historyForProvider,
         message: forReview ? message : visualContinuity
@@ -2743,7 +2758,7 @@ ${savedProjectSourceWarning.retainedObjective}`;
       const retrievalFinishedAt = performance.now();
       const overlap = (start: number, end: number) => Math.max(0,
         Math.min(end, selectionFinishedAt!) - Math.max(start, selectionStartedAt!));
-      console.info("[ContextRouting] completed", { requestId, contract: "single-round-four-judge-v2",
+      console.info("[ContextRouting] completed", { requestId, contract: routingContract,
         snapshotMs: retrievalStartedAt - contextRoutingStartedAt,
         selectionStartMs: selectionStartedAt - contextRoutingStartedAt,
         selectionEndMs: selectionFinishedAt - contextRoutingStartedAt,

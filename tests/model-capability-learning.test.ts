@@ -293,3 +293,10 @@ test("retrospective review uses exact private settled evidence, not delivery or 
   assert.equal(runWithStandaloneAccounting(accounting,()=>maintainer.read("openai",requested,metadata,now)),undefined);
   assert.equal(maintainer.read("openai",model,metadata,now),undefined);
 });
+
+test("explicit repeated-topic correction is not a new task or third-party feedback",()=>{
+  assert.equal(classifyCurrentTurnFeedback("Would you drop the topic already?").polarity,"negative");
+  assert.equal(classifyCurrentTurnFeedback("I said YOU drop it.").dimension,"continuity");
+  assert.equal(classifyCurrentTurnFeedback("I said YOU drop it.",false).polarity,"none");
+  assert.equal(classifyCurrentTurnFeedback("My colleague said I should drop the subject.").polarity,"none");
+});
