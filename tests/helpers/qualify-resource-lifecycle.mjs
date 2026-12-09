@@ -405,6 +405,23 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   assert.notEqual(advancement.status,'error_recorded',advanced.detail);
   assert.equal(advanced.verified_sha,completion.reviewedHeadSha,JSON.stringify({phase:advanced.phase,status:advanced.status,detail:advanced.detail}));
   report.completionWorkers=completionJobs;
+  const directEvidence=async(stage)=>{
+   // Read only the existing private predicate in this isolated test database.
+   // Neither production runtime nor service_role receives new privileges.
+   await db.query('reset role');
+   try{
+    const source=(await db.query('select project_org_direct_package_evidence($1) evidence',[ids.project])).rows[0].evidence;
+    const state=(await db.query(`select p.phase,p.status,p.active_mission_id,p.milestone_index,p.verified_sha,
+     m.project_kind,m.status mission_status,
+     (select jsonb_agg(jsonb_build_object('id',j.id,'role',j.role,'status',j.status,'dependencies',j.dependencies,'verdict',j.result->>'verdict') order by j.job_key) from mission_assignments j where j.mission_id=p.active_mission_id) jobs,
+     (select jsonb_agg(jsonb_build_object('id',e.id,'reason',e.reason,'status',e.status) order by e.id) from project_organization_exceptions e where e.project_id=p.id) exceptions
+     from work_projects p left join agent_missions m on m.id=p.active_mission_id where p.id=$1`,[ids.project])).rows[0];
+    (report.directPackageEvidence??=[]).push({stage,source,state});
+    assert.equal(source?.assignmentId,ids.task,'Accepted original package must remain eligible for ordinary direct closure: '+JSON.stringify({stage,state}));
+    assert.equal(source?.head,completion.reviewedHeadSha);
+   }finally{await db.query('set role service_role');}
+  };
+  if(rejected)await directEvidence('accepted-development');
   const projectWorker=load('@/lib/projects/worker'),assessmentJobs=[];
   for(let step=0;step<(rejected?16:8);step++){
    const current=await one('work_projects','id',ids.project);
@@ -422,6 +439,10 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
     assert.ok(['plan','compose','review'].includes(next.job.role));
     assessmentJobs.push({id:next.job.id,role:next.job.role,agentId:next.job.agent_id});await worker.executeClaim(next);
     if((await one('agent_missions','id',current.active_mission_id)).status!=='completed')continue;
+    if(rejected){
+     assert.deepEqual(assessmentJobs.map(j=>j.role),['plan','compose','review']);
+     await directEvidence('completed-assessment');
+    }
    }
    const outcome=await projectWorker.runProjectBatch();assert.notEqual(outcome.status,'error_recorded',JSON.stringify(await one('work_projects','id',ids.project)));
   }

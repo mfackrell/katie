@@ -301,6 +301,12 @@ export async function qualifyRejectedRetainedHistory(db,rival){
    assert.equal((await one('select count(*)::int n from project_package_checkpoint_continuations where project_id=$1',[project])).n,0);
    await db.query(sliceSql(reviewedSql,'CREATE OR REPLACE FUNCTION public.project_org_closure_guard()','CREATE OR REPLACE FUNCTION public.project_review_settlement_consumption_guard()'));
    await db.query(migration('20261128203500_direct_package_assessed_closure.sql'));
+   // The frozen November scheduler also predates dependency-ready SMART
+   // commissioning. Production does not create a management turn for an
+   // unready downstream assignment or one with an existing admission.
+   await db.query(migration('20261130141000_dependency_ready_smart_commissioning.sql'));
+   assert.equal((await one("select md5(prosrc) hash from pg_proc where oid='public.project_smart_pending(uuid)'::regprocedure")).hash,'c4c3bf82cb401690100d8d4909fe3534','Exact deployed dependency-ready SMART scheduler');
+   assert.equal((await one("select md5(prosrc) hash from pg_proc where oid='public.project_org_direct_package_evidence(uuid)'::regprocedure")).hash,'f223b80458c550eaa3e54b19e15a2d48','Exact deployed direct-package evidence predicate');
   const followup=migration('20261129000000_project_followup_context.sql');
   if(!(await one("select to_regprocedure('public.project_followup_source(uuid)') v")).v){
    await db.query(followup.slice(followup.indexOf('create function public.project_followup_source(p_project uuid)'),followup.indexOf('create function public.create_project_followup('))+"revoke all on function public.project_followup_source(uuid) from public,anon,authenticated,service_role;grant execute on function public.project_followup_source(uuid) to service_role;");
