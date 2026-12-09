@@ -216,7 +216,9 @@ export async function qualifyRejectedRetainedHistory(db,rival){
   assert.ok(smartStart>=0&&smartEnd>smartStart,'Missing canonical SMART admission body');
   await db.query(requestAdmission.slice(smartStart,smartEnd));
   const packageContext=migration('20261203233000_retained_package_commissioning.sql');
-  const contextAnchor=packageContext.indexOf("body:=pg_get_functiondef('"+smartSignature+"')");
+  const contextNeedle="body:=pg_get_functiondef('"+smartSignature+"'::regprocedure);";
+  const contextAnchor=packageContext.indexOf(contextNeedle);
+  assert.equal(packageContext.split(contextNeedle).length,2,'Expected exactly one canonical SMART context patch');
   const contextStart=packageContext.lastIndexOf('DO $patch$',contextAnchor);
   const nextFunction=packageContext.indexOf(" body:=pg_get_functiondef('public.prepare_mission_development(uuid,uuid)'",contextAnchor);
   assert.ok(contextStart>=0&&contextAnchor>contextStart&&nextFunction>contextAnchor,'Missing deployed SMART context predecessor');
