@@ -33,7 +33,7 @@ test('Agent A native PG predecessor scope and settlement-time attribution predic
     await db.connect();
     await db.query([
       'create table standalone_workflows(owner_id text not null,actor_id text not null,chat_id text not null,request_id text not null,status text not null,created_at timestamptz not null,checkpoints jsonb not null default \'{}\'::jsonb,primary key(owner_id,actor_id,chat_id,request_id));',
-      'create table messages(id text primary key,actor_id text not null,chat_id text not null,role text not null,model text,created_at timestamptz not null);',
+      'create table messages(id text primary key,actor_id text not null,chat_id text not null,role text not null,content text,created_at timestamptz not null);',
       'create table chat_requests(request_id text primary key,actor_id text not null,chat_id text not null,assistant_message_id text,assistant_model text,status text not null,completed_at timestamptz);'
     ].join('\n'));
     const owner='owner-1',actor='actor-1',chat='chat-1';
@@ -44,12 +44,12 @@ test('Agent A native PG predecessor scope and settlement-time attribution predic
     await db.query('insert into standalone_workflows values ($1,$2,$3,$4,$5,$6,$7)',
       [owner,actor,chat,'prior','completed','2026-11-18T22:09:00.000Z',audit('gpt-5-mini')]);
     await db.query('insert into messages values ($1,$2,$3,$4,$5,$6)',
-      ['prior-assistant',actor,chat,'assistant','gpt-5-mini','2026-11-18T22:09:30.000Z']);
+      ['prior-assistant',actor,chat,'assistant',JSON.stringify({text:'Saved answer',model:'gpt-5-mini'}),'2026-11-18T22:09:30.000Z']);
     await db.query('insert into chat_requests values ($1,$2,$3,$4,$5,$6,$7)',
       ['prior',actor,chat,'prior-assistant','gpt-5-mini','completed','2026-11-18T22:09:59.000Z']);
     // App uses identical equality, less-than and descending-order predicates.
     const recent=async(a=actor,c=chat)=>(await db.query(
-      'select id,role,model from messages where actor_id=$1 and chat_id=$2 and created_at<$3 order by created_at desc limit 1',
+      'select id,role,content from messages where actor_id=$1 and chat_id=$2 and created_at<$3 order by created_at desc limit 1',
       [a,c,now])).rows[0]??null;
     const priorReceipt=async(a=actor,c=chat,id='prior-assistant')=>(await db.query(
       "select request_id,assistant_message_id,assistant_model,completed_at from chat_requests where actor_id=$1 and chat_id=$2 and assistant_message_id=$3 and status='completed'",
@@ -62,7 +62,11 @@ test('Agent A native PG predecessor scope and settlement-time attribution predic
     // The production module's filters, immediate-predecessor selection and
     // settlement/model checks are NOT reimplemented in this integration assertion.
     let currentScope={userId:owner,actorId:actor,chatId:chat,requestId:'current'};
-    const adapter={from:(table)=>{
+    const adapter={rpc:async(name,args)=>{
+      assert.equal(name,'standalone_load_workflow');
+      const row=(await db.query('select * from standalone_workflows where owner_id=$1 and request_id=$2',[args.p_owner,args.p_request])).rows[0]??null;
+      return {data:row?Object.fromEntries(Object.entries(row).map(([key,value])=>[key,value instanceof Date?value.toISOString():value])):null,error:null};
+    },from:(table)=>{
       assert.ok(['messages','chat_requests','standalone_workflows'].includes(table));
       const terms=[],sort=[];
       let columns='*';
@@ -125,7 +129,7 @@ test('Agent A native PG predecessor scope and settlement-time attribution predic
     assert.equal((await criticize()).target.status,'unattributed',
       'real PostgreSQL intervening user must prevent stale target attribution');
     await db.query('insert into messages values($1,$2,$3,$4,$5,$6)',
-      ['future-assistant',actor,chat,'assistant','gpt-5.4','2026-11-18T22:10:01Z']);
+      ['future-assistant',actor,chat,'assistant',JSON.stringify({text:'Future',model:'gpt-5.4'}),'2026-11-18T22:10:01Z']);
     assert.equal((await recent())?.id,'intervening-user',
       'newer replies must not become past feedback targets');
   }finally{

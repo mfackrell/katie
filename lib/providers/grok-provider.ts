@@ -523,7 +523,9 @@ ${getKatieReasoningExplainerStatement()}` }]
 
     try {
       const attachmentContext = formatAttachmentContext(params.attachments, { userMessage: params.user });
-      const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
+      const messages: OpenAI.Chat.ChatCompletionMessageParam[] = params.routingJudge
+        ? [{ role: "system", content: params.persona }]
+        : [
         { role: "system", content: `${MATH_EXECUTION_PROTOCOL}\n\nCORE_PERSONA: ${params.persona}` },
         { role: "system", content: `MEMORY_CONTEXT:\n${params.summary}\nEND_MEMORY_CONTEXT` },
         { role: "system", content: buildMemoryContext(params.history) },

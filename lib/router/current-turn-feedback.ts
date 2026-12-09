@@ -36,11 +36,26 @@ export function classifyCurrentTurnFeedback(message: string): {
   polarity: Polarity; dimension: Dimension; correctionExcerpt: string | null;
 } {
   const text = message.trim();
-  const negative = /\b(?:that|this|your|you)\b[\s\S]{0,110}\b(?:terrible|awful|bad|wrong|horrible|poor|unhelpful|repetitive|repeated|repeating|missed|failed|mistake|incorrect|worse)\b|\b(?:not what i (?:asked|wanted|requested)|did(?:n't| not) (?:answer|understand|follow)|stop repeating)\b/i.test(text);
-  const positive = /\b(?:that|this|your|you)\b[\s\S]{0,90}\b(?:great|excellent|perfect|helpful|fantastic|better|nailed|improved|correct|spot on|exactly right)\b|\b(?:exactly what i (?:asked|wanted)|well done|good job)\b/i.test(text);
-  const polarity: Polarity = positive && negative ? "ambiguous" : negative ? "negative" : positive ? "positive" : "none";
+  const positiveWords="great|excellent|perfect|helpful|fantastic|better|nailed|improved|correct|spot on|exactly right";
+  const negativeWords="terrible|awful|bad|wrong|horrible|poor|unhelpful|repetitive|repeated|repeating|missed|failed|mistake|incorrect|worse";
+  // An assessment needs an answer-directed referent. A sentence such as
+  // 'You said my colleague was terrible' is not criticism of Katie's answer.
+  const referent="(?:\\b(?:that|this)\\s+(?:is|was|isn't|wasn't|seems|sounds)\\b|\\b(?:your|the last|the previous)\\s+(?:answer|response|reply|calculation|code|explanation|forecast|recommendation|work|analysis|summary|draft|suggestion|reasoning|tone|joke|math|logic|plan)\\b|\\byou(?=\\s+(?:are|were|got|keep|missed|misunderstood|forgot|ignored|repeated|didn't|did not|failed|nailed|improved)\\b))";
+  const negation="\\b(?:not|isn't|wasn't|aren't|weren't)\\s+(?:(?:very|really|exactly|particularly|remotely|at all)\\s+)?";
+  const negatedPraise=new RegExp(`${negation}(?:${positiveWords})\\b`,"gi");
+  const negatedCriticism=new RegExp(`${negation}(?:${negativeWords})\\b`,"gi");
+  const directed=new RegExp(referent,"i").test(text);
+  const deniesPraise=directed&&negatedPraise.test(text),deniesCriticism=directed&&negatedCriticism.test(text);
+  // Remove negated spans before matching positive/negative vocabulary. Mixed
+  // assessments stay ambiguous; 'not correct' can never become praise.
+  const affirmed=text.replace(negatedPraise,"[negated assessment]").replace(negatedCriticism,"[negated assessment]");
+  const unwantedQuestions=/^why\b[\s\S]{0,32}\bdo you keep asking me\b[\s\S]{0,200}\b(?:we(?:'re| are) supposed to|i (?:asked|wanted|requested))\b/i.test(text);
+  const directKatieRebuke=/^(?:please\s+)?stop being (?:so\s+)?stupid[,\s]+katie[.!?]*$/i.test(text);
+  const negative=deniesPraise||unwantedQuestions||directKatieRebuke||new RegExp(`${referent}[\\s\\S]{0,110}\\b(?:${negativeWords})\\b|\\b(?:not what i (?:asked|wanted|requested)|did(?:n't| not) (?:answer|understand|follow)|stop repeating)\\b`,"i").test(affirmed);
+  const positive=new RegExp(`${referent}[\\s\\S]{0,90}\\b(?:${positiveWords})\\b|\\b(?:exactly what i (?:asked|wanted)|well done|good job)\\b`,"i").test(affirmed);
+  const polarity: Polarity = positive && negative ? "ambiguous" : negative ? "negative" : positive ? "positive" : deniesCriticism ? "ambiguous" : "none";
   const dimension: Dimension = polarity === "none" ? "unspecified" :
-    /\b(?:repeat|repetitive|same thing|continuity)\b/i.test(text) ? "continuity" :
+    /\b(?:repeat|repetitive|same thing|continuity|keep asking)\b/i.test(text) ? "continuity" :
     /\b(?:initiative|objective|missed|not what i|understand|follow)\b/i.test(text) ? "objective_fidelity" :
     /\b(?:incorrect|wrong|inaccurate|fact)\b/i.test(text) ? "accuracy" : "user_satisfaction";
   return {polarity,dimension,correctionExcerpt:polarity === "none" ? null : text.slice(0,600)};
@@ -79,23 +94,25 @@ export async function deriveCurrentTurnFeedbackProvenance(input: {
 
   try {
     const db=getSupabaseAdminClient();
-    const {data:currentRow,error:currentError}=await db.from("standalone_workflows")
-      .select("created_at").eq("owner_id",userId).eq("actor_id",actorId)
-      .eq("chat_id",chatId).eq("request_id",requestId).maybeSingle();
-    const current=currentRow as {created_at?:string} | null;
-    if (currentError || !current?.created_at)
+    // The ledger intentionally denies direct table SELECT. Use its existing
+    // owner-scoped reader and validate the complete returned identity.
+    const {data:currentRow,error:currentError}=await db.rpc("standalone_load_workflow",{p_owner:userId,p_request:requestId});
+    const current=currentRow as {created_at?:string;owner_id?:string;actor_id?:string;chat_id?:string;request_id?:string} | null;
+    if (currentError || !current?.created_at || current.owner_id!==userId || current.actor_id!==actorId || current.chat_id!==chatId || current.request_id!==requestId)
       return unattributed(source,"missing_receipt",applicableToOngoingObjective);
 
     // Do not skip an intervening user or an incomplete/error assistant message:
     // the critic's target must be the immediate saved predecessor.
     const {data:previousRows,error:previousError}=await db.from("messages")
-      .select("id,role,model").eq("actor_id",actorId).eq("chat_id",chatId)
+      .select("id,role,content").eq("actor_id",actorId).eq("chat_id",chatId)
       .lt("created_at",current.created_at).order("created_at",{ascending:false}).limit(1);
     if (previousError) return unattributed(source,"missing_receipt",applicableToOngoingObjective);
-    const previous=previousRows as Array<{id:string;role:string;model:string|null}> | null;
+    const previous=previousRows as Array<{id:string;role:string;content:string}> | null;
     const last=previous?.[0];
     if (!last || last.role !== "assistant")
       return unattributed(source,"no_prior_completed_reply",applicableToOngoingObjective);
+    let savedModel:unknown;
+    try {savedModel=(JSON.parse(last.content) as {model?:unknown}).model;} catch { /* Legacy text has no verified model identity. */ }
 
     const {data:priorRequestRow,error:requestError}=await db.from("chat_requests")
       .select("request_id,assistant_message_id,assistant_model,completed_at").eq("actor_id",actorId).eq("chat_id",chatId)
@@ -111,12 +128,9 @@ export async function deriveCurrentTurnFeedbackProvenance(input: {
         completedAt > startedAt)
       return unattributed(source,"missing_receipt",applicableToOngoingObjective);
 
-    const {data:priorWorkflowRow,error:workflowError}=await db.from("standalone_workflows")
-      .select("status,checkpoints").eq("owner_id",userId).eq("actor_id",actorId)
-      .eq("chat_id",chatId).eq("request_id",priorRequest.request_id)
-      .eq("status","completed").maybeSingle();
-    const priorWorkflow=priorWorkflowRow as {checkpoints?:Record<string,unknown>|null;status?:string} | null;
-    if (workflowError || !priorWorkflow)
+    const {data:priorWorkflowRow,error:workflowError}=await db.rpc("standalone_load_workflow",{p_owner:userId,p_request:priorRequest.request_id});
+    const priorWorkflow=priorWorkflowRow as {checkpoints?:Record<string,unknown>|null;status?:string;owner_id?:string;actor_id?:string;chat_id?:string;request_id?:string} | null;
+    if (workflowError || !priorWorkflow || priorWorkflow.status!=="completed" || priorWorkflow.owner_id!==userId || priorWorkflow.actor_id!==actorId || priorWorkflow.chat_id!==chatId || priorWorkflow.request_id!==priorRequest.request_id)
       return unattributed(source,"scope_mismatch",applicableToOngoingObjective);
     const checkpoints=priorWorkflow.checkpoints as Record<string,unknown> | null;
     const audit=checkpoints?.["routing-delivery-audit:v1"];
@@ -126,8 +140,8 @@ export async function deriveCurrentTurnFeedbackProvenance(input: {
         typeof model!=="string" || !model.trim() ||
         // Three independent persisted records must agree on the producing model.
         // A stale/wrong audit must never assign praise or criticism elsewhere.
-        !priorRequest.assistant_model || !last.model ||
-        priorRequest.assistant_model !== model || last.model !== model)
+        !priorRequest.assistant_model || typeof savedModel!=="string" ||
+        priorRequest.assistant_model !== model || savedModel !== model)
       return unattributed(source,"missing_receipt",applicableToOngoingObjective);
     return {
       version:"current-turn-feedback-v1",source,

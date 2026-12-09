@@ -33,6 +33,7 @@ const BEHAVIORAL_DIRECTIVE =
   "Always respond in a conversational style. Use a direct, clear, and action-oriented voice. Be direct and to the point. Clearly state the purpose or opinion upfront. Use straightforward language. Focus on actionable points and clear reasoning.";
 
 function buildSystemInstruction(params: ChatGenerateParams): string {
+  if (params.routingJudge) return params.persona;
   return `${MATH_EXECUTION_PROTOCOL}
 
 IDENTITY:

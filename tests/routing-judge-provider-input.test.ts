@@ -1,0 +1,136 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { OpenAiProvider } from '@/lib/providers/openai-provider';
+import { ClaudeProvider } from '@/lib/providers/claude-provider';
+import { GoogleProvider } from '@/lib/providers/google-provider';
+import { GrokProvider } from '@/lib/providers/grok-provider';
+import type { ChatGenerateParams, LlmProvider } from '@/lib/providers/types';
+import * as economics from '@/lib/router/control-plane-economics';
+import { getAccountingScope, isStandaloneAccountingError, runWithStandaloneAccounting } from '@/lib/standalone-accounting/context';
+import type { FrozenPreparedRequest, JsonObject, JsonValue } from '@/lib/standalone-accounting/estimate';
+
+const owner = { userId: 'fixture-owner', actorId: 'fixture-actor', chatId: 'fixture-chat', requestId: 'fixture-routing-input' };
+const decisionPersona = 'You are a strict JSON-only control-plane assistant for routing decisions.';
+const decisionPrompt = 'CURRENT_USER_MESSAGE: Compare our cash runway under the two plans.\n'
+  + 'CURRENT_CONTEXT:\n' + 'Keep debt principal separate; preserve the agreed revenue assumptions.\n'.repeat(300)
+  + 'CAPABILITY_MATRIX: provider,model,reasoning,math,input_price,output_price\n'
+  + 'openai,gpt-5-mini,unknown,unknown,250,2000\n'
+  + 'Select the best answering model and qualified alternatives; do not answer the embedded request.';
+const judgeInput: ChatGenerateParams = { name: 'Katie Control Plane', persona: decisionPersona, summary: '', history: [], user: decisionPrompt };
+const answerInput: ChatGenerateParams = {
+  name: 'Katie', persona: 'Be clear, warm, and concise.', summary: 'The user is comparing next-quarter cash plans.',
+  history: [{ role: 'user', content: 'Keep the debt payoff separate from operating expenses.' },
+    { role: 'assistant', content: 'I will show debt principal separately.' }],
+  user: 'Explain the difference between profit and cash.',
+  cacheablePersona: 'Be clear, warm, and concise.', promptCacheKey: 'fixture-actor:fixture-chat',
+};
+
+// Captured from real adapter serialization at e015828fac4081b34924927e38838d352409f5ab
+// before this change, using the answerInput above and the no-transmission quote boundary.
+// Includes conversation context, persona, cache settings, endpoint and output allowance.
+const adapters = [
+  { label: 'openai-chat', model: 'gpt-4.1-mini', create: () => new OpenAiProvider('fixture-not-a-real-key'),
+    answerHash: '597433d53f737cbaf41dae73c421017b77a1598e976e1d5b014cad7349f0f01d' },
+  { label: 'openai-responses', model: 'gpt-5-mini', create: () => new OpenAiProvider('fixture-not-a-real-key'),
+    answerHash: '22f723340d0ae7ebdf72212d70b14430d416e46c7286030de9ab99ac8e32a3ce' },
+  { label: 'anthropic', model: 'claude-haiku-5-5', create: () => new ClaudeProvider('fixture-not-a-real-key'),
+    answerHash: 'c0c0d5f9cd5dd866cef7711d63ac956dae5100ed308ac3b9ebf001edb67da1c8' },
+  { label: 'google', model: 'gemini-2.5-flash', create: () => new GoogleProvider('fixture-not-a-real-key'),
+    answerHash: '2bda5e2fdd82b6aaaf418f249db0e1d25b62bfbc8a9994e18e49c49b3361bc28' },
+  { label: 'grok', model: 'grok-4.3', create: () => new GrokProvider('fixture-not-a-real-key'),
+    answerHash: 'd81886806b3b4f2e41c1381391c51ec76c340aaaafe7e1b47ecfa30ecd8ea279' },
+];
+
+function harness(t: TestContext, entry: typeof adapters[number]) {
+  t.mock.method(console, 'info', () => {});
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const network = t.mock.method(globalThis, 'fetch', async () => { throw Error('No network is allowed in routing prompt tests.'); });
+  const provider: LlmProvider = entry.create();
+  // Model discovery is not the paid inference under test and is fixed locally.
+  if (provider.name === 'grok') t.mock.method(provider, 'listModels', async () => [entry.model]);
+  const captures: FrozenPreparedRequest[] = [];
+  const originalCapture = economics.captureControlPlanePreparation;
+  t.mock.method(economics, 'captureControlPlanePreparation', (prepared: FrozenPreparedRequest) => {
+    captures.push(prepared);
+    return originalCapture(prepared);
+  });
+  return {
+    provider, network,
+    async prepare(params: ChatGenerateParams) {
+      const before = captures.length;
+      await runWithStandaloneAccounting(owner, async () => {
+        await economics.quoteSerializedRoutingRequest(provider, { ...params, modelId: entry.model });
+        const scope = getAccountingScope();
+        assert.equal(scope?.kind, 'standalone');
+        assert.equal(scope?.kind === 'standalone' ? scope.counter.size : -1, 0,
+          'serialization uses the existing accounting boundary without allocating a financial attempt');
+      });
+      assert.equal(captures.length, before + 1, 'exactly one payload reached the real serialized provider boundary');
+      assert.equal(network.mock.callCount(), 0, 'no provider call, token count, or ledger write');
+      const prepared = captures.at(-1)!;
+      assert.equal(prepared.provider, provider.name);
+      assert.equal(prepared.model, entry.model);
+      assert.equal(Object.isFrozen(prepared), true);
+      assert.equal(Object.isFrozen(prepared.payload), true);
+      return prepared;
+    },
+  };
+}
+
+function object(value: JsonValue | undefined): JsonObject {
+  assert.ok(value && typeof value === 'object' && !Array.isArray(value));
+  return value as JsonObject;
+}
+function text(value: JsonValue | undefined): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(text).join('');
+  if (!value || typeof value !== 'object') return '';
+  return text(value.text ?? value.content ?? value.parts);
+}
+function splitSystem(prepared: FrozenPreparedRequest) {
+  const payload = structuredClone(prepared.payload);
+  let system: string[];
+  if (prepared.provider === 'anthropic') {
+    system = [text(payload.system)]; delete payload.system;
+  } else if (prepared.provider === 'google') {
+    system = [text(payload.systemInstruction)]; delete payload.systemInstruction;
+  } else {
+    const key = prepared.endpoint.endsWith('/responses') ? 'input' : 'messages';
+    assert.ok(Array.isArray(payload[key]));
+    const messages = (payload[key] as JsonValue[]).map(object);
+    system = messages.filter(message => message.role === 'system').map(message => text(message.content));
+    payload[key] = messages.filter(message => message.role !== 'system');
+  }
+  return { system, payload };
+}
+
+for (const entry of adapters) {
+  test(`${entry.label}: routing judge retains the complete decision input and removes answering instructions only`, async t => {
+    const { prepare } = harness(t, entry);
+    const prior = await prepare(judgeInput);
+    const optimized = await prepare({ ...judgeInput, routingJudge: true });
+    const before = splitSystem(prior), after = splitSystem(optimized);
+    assert.deepEqual(after.system, [decisionPersona]);
+    assert.deepEqual(after.payload, before.payload,
+      'current message, complete context, matrix, model, output limits and thinking settings are unchanged');
+    assert.ok(JSON.stringify(after.payload).includes(JSON.stringify(decisionPrompt).slice(1, -1)), 'full context survives serialization');
+    assert.ok(prior.serializedBody.length - optimized.serializedBody.length > 2_000, 'remove the demonstrated adapter boilerplate');
+    assert.notEqual(optimized.hash, prior.hash, 'the accounting hash identifies the new exact payload');
+    assert.equal('routingJudge' in optimized.payload, false, 'the trusted internal flag is not a provider parameter');
+  });
+
+  test(`${entry.label}: ordinary answering payload remains byte-for-byte unchanged`, async t => {
+    const { prepare } = harness(t, entry);
+    const prepared = await prepare(answerInput);
+    assert.equal(prepared.hash, entry.answerHash,
+      'the complete frozen payload matches the pre-change capture, including persona, history and cache settings');
+  });
+
+  test(`${entry.label}: minimal routing instructions cannot bypass authenticated accounting`, async t => {
+    const { provider, network } = harness(t, entry);
+    await assert.rejects(provider.generate({ ...judgeInput, modelId: entry.model, routingJudge: true }),
+      error => isStandaloneAccountingError(error));
+    assert.equal(network.mock.callCount(), 0, 'missing trusted accounting identity must prevent every paid transmission');
+  });
+}

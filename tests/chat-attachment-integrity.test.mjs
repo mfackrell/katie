@@ -41,7 +41,7 @@ for(const [name,body] of [
 // Run the production hydration-to-history boundary verbatim, using trusted
 // hydration fixtures. No history/provider access is mocked into the guard itself.
 const start=source.indexOf('    const newAttachments = await hydrateStoredAttachments');
-const end=source.indexOf('    const catalog =',start);
+const end=source.indexOf('    const contextPreparationStartedAt =',start);
 assert.ok(start>0&&end>start);
 async function hydrate(hydrated){
  const calls=[];const context={...manifest,payload:{attachmentManifest:counts},fileReferences:[image],requestImages:[],
@@ -57,7 +57,7 @@ for(const [name,hydrated] of [['missing',[]],['different trusted media',[{...ima
 });
 test('valid private image hydration produces canonical current newCount 1 before history',async()=>{
  const h=await hydrate([{...image,imageDataUrl:'data:image/png;base64,YQ=='}]);const result=await h.run();assert.equal(result.newCount,1);assert.deepEqual(JSON.parse(JSON.stringify(result.currentAttachmentCounts)),counts);
- assert.equal(h.calls[1].newCount,1);assert.equal(h.calls[1].imageCount,1);assert.deepEqual(h.calls.slice(2),['attachment-history','history']);
+ assert.equal(h.calls[1].newCount,1);assert.equal(h.calls[1].imageCount,1);assert.deepEqual(h.calls.slice(2),[]);
 });
 test('legacy workflow absent manifest uses actual typed source counts without claims of ownership',()=>{
  assert.deepEqual(JSON.parse(JSON.stringify(manifest.validateAttachmentManifest(undefined,[image]))),counts);

@@ -22,6 +22,7 @@ test('owner sees one exact proposal; only committed decisions change status',{ti
     if(fail)return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({state:'stale',error:'Task changed. Refresh before deciding again.'})});
     state=posts.at(-1).decision;
    }
+   if(state==='unavailable')return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({state:'evidence_required',error:'Approval evidence unavailable; no proposal.'})});
    return route.fulfill({contentType:'application/json',body:JSON.stringify({state,proposal})});
   });
   await page.goto('http://localhost/approval');
@@ -43,6 +44,12 @@ test('owner sees one exact proposal; only committed decisions change status',{ti
   assert.equal(await page.getByText('Amendment authorized; continuation queued',{exact:true}).count(),0);release();release=undefined;
   await page.getByText('Amendment authorized; continuation queued',{exact:true}).waitFor();
   assert.deepEqual(errors,[]);
+  // A failed status fetch cannot create a blocking modal without an actual offer.
+  state='unavailable';await page.reload();const statusRegion=page.getByRole('region',{name:'Development resource approval'});
+  await statusRegion.getByRole('alert').waitFor();assert.equal(await statusRegion.getByRole('alert').innerText(),'Approval evidence unavailable; no proposal.');
+  assert.equal(await page.getByRole('dialog').count(),0);assert.equal(await initial.count(),0);
+  const decisionsBeforeRefresh=posts.length;state='pending';await statusRegion.getByRole('button',{name:'Refresh proposal and status'}).click();
+  await page.getByRole('dialog').waitFor();await initial.waitFor();assert.equal(posts.length,decisionsBeforeRefresh);assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 });
 

@@ -5,7 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 
 const source = fs.readFileSync("lib/router/model-intent.ts", "utf8");
-const parserStart = source.indexOf("const parseRoutingJudgeResponse = (raw: string, sourceLabel = \"unknown:unknown\") => {");
+const parserStart = source.indexOf("const parseRoutingJudgeResponse = (");
 const parserEnd = source.indexOf("\n  const inputPreparationStarted", parserStart);
 assert.ok(parserStart >= 0 && parserEnd > parserStart, "exercise the real production routing parser");
 const parserScript = ts.transpileModule(
@@ -44,6 +44,7 @@ function parse(payload, options = {}) {
   const optionsCandidates = options.candidates ?? candidates;
   const context = vm.createContext({
     neutral: true,
+    currentMatrixFacts: undefined, // These existing fixtures exercise the legacy non-consolidated contract.
     bestValueRequiresQualification: optionsCandidates.length > 1,
     args: { candidates: optionsCandidates, routing_mode: "best_value", requestEvidence: options.requestEvidence },
     candidateKeySet: new Set(optionsCandidates.map(c => c.providerName + ":" + c.modelId)),

@@ -5,6 +5,9 @@ import { getModelPrice, priceTokenUsage } from '@/lib/standalone-accounting/pric
 import { quoteSerializedRoutingRequest } from './control-plane-economics';
 import type { CandidateMetadata } from './model-intent';
 import type { ChatGenerateParams, LlmProvider } from '@/lib/providers/types';
+import { lookupRegistryModel, type RegistryRoutingModel } from '@/lib/models/registry';
+import type { MaintainedModelEvidence } from '@/lib/models/capability-learning';
+import { activeDocumentedRedirect, readDocumentedRuntimeEvidence } from '@/lib/models/provider-evidence';
 
 export type ObservedRoutingRow = {
   request_id: string; observed_at: string; provider: string; model: string;
@@ -14,12 +17,14 @@ export type ObservedRoutingRow = {
 };
 export type ObservedModelFeedback = {
   request_id: string; observed_at: string; provider: string; model: string; intent: string;
-  source: 'message_reaction' | 'adjacent_user_feedback' | 'internal_review';
+  source: 'message_reaction' | 'adjacent_user_feedback' | 'internal_review' | 'provider_execution';
   dimension: string; outcome: 'positive' | 'negative' | 'ambiguous';
   confidence: string; source_id: string; task_excerpt?: string | null;
+  excerpt?: string; source_sha256?: string; verified_at?: string;
 };
 type FeedbackEvent = {source: string; source_id: string; request_id?: string; observed_at: string;
-  dimension: string; outcome: string; confidence: string; task_excerpt: string | null; source_intent?: string};
+  dimension: string; outcome: string; confidence: string; task_excerpt: string | null; source_intent?: string;
+  excerpt?: string; source_sha256?: string; verified_at?: string};
 export type RoutingQualityEvidence = {status: string; observations: Array<{source: string; provenance: string[]; sample_count: number;
   latest_observation: string; passes: number; failures: number; uncertainty: string;
   source_intent?: string; comparability?: 'unassessed'}>;
@@ -29,10 +34,11 @@ export type RoutingQualityEvidence = {status: string; observations: Array<{sourc
     potentially_comparable?: Array<FeedbackEvent & {source_intent: string}>;
     uncertainty: string;
   };
+  maintained_measurements?: {checked_at:string;sample_count:number;measurements:MaintainedModelEvidence['measurements'];uncertainty:string};
 };
 type Quality = RoutingQualityEvidence;
 export type RoutingEvidence = {overhead: unknown; candidates: Record<string, {quality: Quality; economics: unknown}>};
-export type RoutingEvidenceOptions = {mode: 'consolidated'};
+export type RoutingEvidenceOptions = {mode: 'consolidated';registryLookup?:Map<string,RegistryRoutingModel>};
 
 /** Only categorical server audits for this task, actor and conversation are admitted.
  * Selection frequency, registry tiers and provider reputation are never quality scores. */
@@ -59,8 +65,7 @@ export function modelAttributedFeedback(
   rows: ObservedModelFeedback[], provider: string, model: string, intent: string,
   now = Date.now(), bestValueComparable = false
 ): Quality['feedback'] | undefined {
-  const matchesModel = (observed: string) => observed === model ||
-    (observed.startsWith(model + '-') && /^\d{4}-\d{2}-\d{2}$/.test(observed.slice(model.length+1)));
+  const matchesModel = (observed: string) => observed === model;
   // Best Answer retains exact-intent matching. Best Value may surface
   // nearby conversational labels only when the original task excerpt exists;
   // the selector still must establish actual objective-level comparability.
@@ -84,6 +89,9 @@ export function modelAttributedFeedback(
     source: row.source, source_id: row.source_id, observed_at: row.observed_at,
     dimension: row.dimension, outcome: row.outcome, confidence: row.confidence,
     task_excerpt: row.task_excerpt?.slice(0,160) ?? null,
+    ...(row.excerpt ? {excerpt:row.excerpt.slice(0,240)} : {}),
+    ...(row.source_sha256 ? {source_sha256:row.source_sha256} : {}),
+    ...(row.verified_at ? {verified_at:row.verified_at} : {}),
     ...(bestValueComparable ? {source_intent: row.intent} : {}),
   });
   return {
@@ -101,7 +109,7 @@ export function modelAttributedFeedback(
         'selection-biased. No evidence implies global model superiority.'
       : 'User reactions and context-attributed comments are task-specific and can be ambiguous. ' +
         'Review verdicts are internal and selection-biased. No evidence implies global model superiority; ' +
-        'the same model alias can resolve to a dated version shown in the underlying provider receipt.',
+        'only exact producing model identities are admitted; no dated-snapshot feedback is borrowed by a moving alias.',
   };
 }
 
@@ -116,8 +124,7 @@ export function unclassifiedModelEvidence(
     .map(row => row.intent))].flatMap(intent => qualityFromObservations(rows, provider, model, intent, now)
     .observations.map(observation => ({...observation, source_intent: intent, comparability: 'unassessed' as const,
       uncertainty: 'Source task comparability is unassessed. ' + observation.uncertainty})));
-  const matchesModel = (observed: string) => observed === model ||
-    (observed.startsWith(model + '-') && /^\d{4}-\d{2}-\d{2}$/.test(observed.slice(model.length+1)));
+  const matchesModel = (observed: string) => observed === model;
   const possible = feedbackRows.filter(row => row.provider === provider && matchesModel(row.model) &&
     ['positive','negative','ambiguous'].includes(row.outcome) &&
     Number.isFinite(Date.parse(row.observed_at)) &&
@@ -126,6 +133,9 @@ export function unclassifiedModelEvidence(
     .map(row => ({source:row.source, source_id:row.source_id, request_id:row.request_id,
       observed_at:row.observed_at, dimension:row.dimension, outcome:row.outcome,
       confidence:row.confidence, task_excerpt:row.task_excerpt?.slice(0,160) ?? null,
+      ...(row.excerpt ? {excerpt:row.excerpt.slice(0,240)} : {}),
+      ...(row.source_sha256 ? {source_sha256:row.source_sha256} : {}),
+      ...(row.verified_at ? {verified_at:row.verified_at} : {}),
       source_intent:row.intent}));
   return {
     status: observations.length || possible.length
@@ -186,10 +196,23 @@ export async function resolveRoutingEvidence(candidates: CandidateMetadata[], pr
   options?: RoutingEvidenceOptions): Promise<RoutingEvidence> {
   const scope = getAccountingScope();
   const consolidated = options?.mode === 'consolidated';
+  const nowIso = new Date().toISOString();
   const result: RoutingEvidence = {overhead: {status: 'unknown'}, candidates: {}};
   if (scope?.kind !== 'standalone' || !consolidated && !intent) return result;
   let rows: ObservedRoutingRow[] = [], overhead: string | null = null;
   let feedbackRows: ObservedModelFeedback[] = [];
+  if (consolidated) {
+    // The old long-conversation RPC is a demonstrated synchronous latency and
+    // timeout source. Consume already-maintained, exact-model intelligence from
+    // the registry snapshot acquired by the existing candidate read instead.
+    for (const candidate of candidates) {
+      const registry=lookupRegistryModel(options?.registryLookup,candidate.providerName,candidate.modelId);
+      const runtime=registry?.documented_runtime ?? readDocumentedRuntimeEvidence(candidate.providerName,candidate.modelId,{},nowIso);
+      if (activeDocumentedRedirect(runtime,candidate.providerName,candidate.modelId,nowIso)) continue;
+      const learned=registry?.maintained_evidence;
+      if (learned) feedbackRows.push(...learned.feedback);
+    }
+  } else {
   // These independent, bounded reads share the existing verified owner/actor/
   // chat scope. Neither depends on AI classification or provider preparation.
   const [observed, broaderFeedback] = await Promise.allSettled([
@@ -210,11 +233,12 @@ export async function resolveRoutingEvidence(candidates: CandidateMetadata[], pr
       Array.isArray(broaderFeedback.value.data)) {
     feedbackRows = [...feedbackRows,...broaderFeedback.value.data];
   }
+  }
   // The present correction may arrive before saveMessage. Admit it only when
   // the trusted scoped provenance links it to a prior completed assistant.
   // Never infer praise from silence or attach criticism to the NEXT model.
   const currentPolarity=currentTurnFeedback?.source.polarity;
-  if (bestValueQuality && currentTurnFeedback?.target.status === 'attributed' &&
+  if ((bestValueQuality || consolidated) && currentTurnFeedback?.target.status === 'attributed' &&
       currentPolarity && currentPolarity !== 'none' &&
       currentTurnFeedback.source.requestId === scope.context.requestId) {
     const {source,target}=currentTurnFeedback;
@@ -239,8 +263,21 @@ export async function resolveRoutingEvidence(candidates: CandidateMetadata[], pr
       : 'unknown; stage two and later helpers have not completed'};
   for (const candidate of candidates) {
     if (consolidated) {
+      const registry=lookupRegistryModel(options?.registryLookup,candidate.providerName,candidate.modelId);
+      const runtime=registry?.documented_runtime ?? readDocumentedRuntimeEvidence(candidate.providerName,candidate.modelId,{},nowIso);
+      if (activeDocumentedRedirect(runtime,candidate.providerName,candidate.modelId,nowIso)) {
+        result.candidates[`${candidate.providerName}:${candidate.modelId}`] = {
+          quality:{status:'unknown for documented runtime; original-model evidence remains historical',observations:[]},
+          economics:{status:'unknown',reason:'Documented provider redirect: original-model tariffs and observations do not establish current runtime cost or quality.'},
+        };
+        continue;
+      }
+      const learned=registry?.maintained_evidence;
+      const quality=unclassifiedModelEvidence(rows,feedbackRows,candidate.providerName,candidate.modelId);
+      if(learned) quality.maintained_measurements={checked_at:learned.checked_at,sample_count:learned.sample_count,measurements:learned.measurements,
+        uncertainty:'Exact producing model, owner and actor; observational task mix. Provider elapsed time and server-to-saved-answer time are not submission-to-visible-answer latency. Cost is actual generation cost only. No numeric speed/cost/quality rating or current-task comparability is implied.'};
       result.candidates[`${candidate.providerName}:${candidate.modelId}`] = {
-        quality:unclassifiedModelEvidence(rows,feedbackRows,candidate.providerName,candidate.modelId),
+        quality,
         economics:{status:'unknown',reason:'Candidate unit tariffs are factual; request-total cost is unknown until the selected provider payload is prepared. No candidate-native quote or synthetic text-only estimate was made.'},
       };
       continue;
