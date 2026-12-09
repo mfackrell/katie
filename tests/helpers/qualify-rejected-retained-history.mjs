@@ -195,13 +195,39 @@ export async function qualifyRejectedRetainedHistory(db,rival){
   // The frozen ordinary fixture predates the December 1 commitment
   // accounting helper required by the real retained capacity inspection.
   // Install its exact deployed definition and ACL, not a stub or a new
-  // capacity formula. The unrelated SMART amendment body is not replaced.
+  // capacity formula. The final assessment commissions separate SMART
+  // assignments after development has settled. The frozen November SMART
+  // body charges cumulative contract ceilings against remaining tokens a
+  // second time; the deployed body instead checks unspent commitments while
+  // separately enforcing the cumulative delegated ceiling. Install the
+  // complete canonical SMART body and its subsequent package-context patch.
   const commitments=migration('20261201153000_worker_commitment_accounting.sql');
   const commitmentStart=commitments.indexOf('CREATE OR REPLACE FUNCTION public.project_worker_unspent_commitments(');
   const commitmentEnd=commitments.indexOf('CREATE OR REPLACE FUNCTION public.project_smart_contract(',commitmentStart);
   assert.ok(commitmentStart>=0&&commitmentEnd>commitmentStart,'Missing canonical worker commitment accounting');
   await db.query(commitments.slice(commitmentStart,commitmentEnd));
   assert.ok((await one("select to_regprocedure('public.project_worker_unspent_commitments(uuid,uuid,bigint)') v")).v);
+  const smartSignature='public.project_smart_contract(uuid,uuid,uuid,text,jsonb,uuid,uuid,uuid)';
+  const oldSmart=(await one('select pg_get_functiondef($1::regprocedure) v',[smartSignature])).v;
+  assert.ok(oldSmart.includes('budget+coalesce((select sum(token_limit) from project_worker_contracts where worker_id=w.id),0)>project_org_remaining_tokens(w.id)'),'Expected historical double-counting SMART predecessor');
+  const requestAdmission=migration('20261201174500_lifecycle_request_admission.sql');
+  const smartStart=requestAdmission.indexOf('CREATE OR REPLACE FUNCTION public.project_smart_contract(');
+  const smartEnd=requestAdmission.indexOf('CREATE OR REPLACE FUNCTION public.recover_mission_credit_failure(',smartStart);
+  assert.ok(smartStart>=0&&smartEnd>smartStart,'Missing canonical SMART admission body');
+  await db.query(requestAdmission.slice(smartStart,smartEnd));
+  const packageContext=migration('20261203233000_retained_package_commissioning.sql');
+  const contextAnchor=packageContext.indexOf("body:=pg_get_functiondef('"+smartSignature+"')");
+  const contextStart=packageContext.lastIndexOf('DO $patch$',contextAnchor);
+  const nextFunction=packageContext.indexOf(" body:=pg_get_functiondef('public.prepare_mission_development(uuid,uuid)'",contextAnchor);
+  assert.ok(contextStart>=0&&contextAnchor>contextStart&&nextFunction>contextAnchor,'Missing deployed SMART context predecessor');
+  // This DO block contains a second patch for a different native entrypoint.
+  // Execute only the original SMART patch, with its exact anchor assertion.
+  await db.query(packageContext.slice(contextStart,nextFunction)+'END $patch$;');
+  const deployedSmart=(await one('select pg_get_functiondef($1::regprocedure) v',[smartSignature])).v;
+  assert.ok(deployedSmart.includes('budget+coalesce((select sum(token_limit) from project_worker_contracts where worker_id=w.id),0)>w.token_limit'));
+  assert.ok(deployedSmart.includes('project_worker_unspent_commitments(w.id,null,budget)>project_org_remaining_tokens(w.id)'));
+  assert.ok(deployedSmart.includes('package.commissioned_by=p_job'));
+  assert.ok(!deployedSmart.includes('budget+coalesce((select sum(token_limit) from project_worker_contracts where worker_id=w.id),0)>project_org_remaining_tokens(w.id)'));
   await db.query(migration('20261204003000_package_native_resource_amendment.sql'));
   const floor=migration('20261204013500_retained_native_resource_floor.sql');
   const floorStart=floor.indexOf('DO $patch$'),floorEnd=floor.indexOf('END $patch$;',floorStart)+'END $patch$;'.length;
