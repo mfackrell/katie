@@ -145,6 +145,25 @@ export async function qualifyRejectedRetainedHistory(db,rival){
   preserveCurrent();writeRun({...clean,end:await stamp(),diagnostics:{taskId:task,runId:'103',completed:false,phases:[{phase:'implementation'}],snapshots:[{label:'final',head:baseline,status:[]}]},denial:'GATEWAY_ADMISSION_DENIED',deniedReservation:8192});
   await blockHistory(103);
   const preceding=await native.authenticateRetainedNativeCapacity({...await proofInput(),intent:'ordinary-retained-wip-capacity-correction'});
+  // Preserve a genuine historical owner-level resource escalation in the
+  // disposable fixture using the original Director's actual decision RPC.
+  // This is prior synthetic history, NOT an added live management mission.
+  await db.query('reset role');
+  await db.query("update work_projects set status='running',active_mission_id=$2 where id=$1",[project,mission]);
+  await db.query("update project_work_packages set status='review' where id=$1",[c.pkg.id]);
+  await db.query('set role service_role');
+  const escalationDetail='Historical native resource admission denial; owner resource decision is required before the retained task can finish.';
+  const raiseTurn=await c.session({releaseProjectLease:true});
+  assert.equal(raiseTurn.node.id,c.director.id);
+  assert.equal((await c.decide(raiseTurn,[{action:'exception',reason:'resources',detail:escalationDetail}])).rows[0].project_org_decide,true);
+  const raised=(await one('select to_jsonb(e) v from project_organization_exceptions e where project_id=$1 and detail=$2',[project,escalationDetail])).v;
+  assert.equal(raised.status,'open');assert.equal(raised.owner_id,c.director.id);
+  const escalationTurn=await c.session({releaseProjectLease:true});
+  assert.equal(escalationTurn.node.id,c.director.id);
+  assert.equal((await c.decide(escalationTurn,[{action:'escalate',exceptionId:raised.id}])).rows[0].project_org_decide,true);
+  const ownerEscalation=await row('project_organization_exceptions','id',raised.id);
+  assert.deepEqual(ownerEscalation,{...raised,status:'owner_required'});
+  await blockHistory(103);
   const evidence={kind:preceding.kind,version:preceding.version,retainedWip:preceding.retainedWip,retainedDiagnosticsDigest:preceding.retainedDiagnosticsDigest,latestFailure:preceding.latestFailure,capacitySourceStateHash:digest({fixture:task,prior:'clean-capacity'})};
   // The previous synthetic consent must model the production bounded plan,
   // not merely the eight requests used by the deterministic provider fixture.
@@ -319,6 +338,6 @@ export async function qualifyRejectedRetainedHistory(db,rival){
   // earlier immutable WIP from the bare remote.
   rmSync(workspace,{recursive:true,force:true});
   const prepareCompletion=()=>preserveCurrent();
-  await qualifyResourceLifecycle(db,rival,ids,{approval_id:current,release_sha:release},{retained:{fixture,issue,signing,release,managerJobId:manager.job.id,packageId:c.pkg.id,restoredPage,organization:c,prepareCompletion}});
+  await qualifyResourceLifecycle(db,rival,ids,{approval_id:current,release_sha:release},{retained:{fixture,issue,signing,release,managerJobId:manager.job.id,packageId:c.pkg.id,restoredPage,organization:c,prepareCompletion,ownerEscalation,escalationAssignment:escalationTurn.job}});
  }finally{rmSync(root,{recursive:true,force:true});}
 }

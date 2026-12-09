@@ -487,7 +487,7 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    await db.query("insert into agent_missions(id,project_id,project_kind,status,deadline,project_evidence,calls,routing_calls,actual_tokens,reserved_tokens) values($1,$2,'management','completed',$3,'{}',0,0,0,0)",[escalationMission,id.project,expired]);
    await db.query("insert into mission_assignments(id,mission_id,agent_id,role,job_key,status,attempts) values($1,$2,$3,'work','plan','completed',1)",[escalationJob,escalationMission,id.agent]);
    await db.query("insert into project_organization_exceptions values($1,$2,$3,$3,'resources','Historical exhausted worker allocation','owner_required',null,$4)",[exceptionId,id.project,id.principal,historicalAt]);
-   await db.query("insert into project_organization_decisions(assignment_id,id,project_id,node_id,decision,created_at) values($1,$2,$3,$4,$5,$6)",[escalationJob,escalationId,id.project,id.principal,[{action:'escalate',exceptionId}],new Date(historicalAt.getTime()+1000)]);
+   await db.query("insert into project_organization_decisions(assignment_id,id,project_id,node_id,decision,created_at) values($1,$2,$3,$4,$5,$6)",[escalationJob,escalationId,id.project,id.principal,JSON.stringify([{action:'escalate',exceptionId}]),new Date(historicalAt.getTime()+1000)]);
    const handoff=(await one('select project_retained_wip_owner_exception_handoff($1,$2) v',[id.project,id.principal])).v;
    assert.equal(handoff.length,1);
    assert.equal(handoff[0].exception.id,exceptionId);assert.equal(handoff[0].escalation.decisionId,escalationId);

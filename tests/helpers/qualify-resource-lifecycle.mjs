@@ -102,6 +102,13 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    assert.equal(proof.checkpoint.retainedWip.phase,'implementation');
    assert.equal(proof.checkpoint.lineage.kind,'consumed-retained-owner-lineage');
    const proposal=load('@/lib/projects/native-package-resources').rejectedRetainedNativePackageLifecycleProposal(proof.lifecycle,proof.capacity,proof.checkpoint);
+   const handoff=proposal.evidence[0].ownerExceptionHandoff;
+   assert.ok(retained.ownerEscalation,'The integrated history must contain a real owner escalation');
+   assert.equal(handoff.length,1);
+   assert.deepEqual(handoff[0].exception,retained.ownerEscalation);
+   assert.equal(handoff[0].escalation.assignmentId,retained.escalationAssignment);
+   assert.equal(handoff[0].escalation.command.exceptionId,retained.ownerEscalation.id);
+   report.ownerExceptionHandoff=handoff;
    const saved=(await db.query('select project_retained_wip_offer($1,$2,$3,$4,$5,$6) o',[ids.owner,ids.task,retained.managerJobId,retained.packageId,proposal,proof.checkpoint])).rows[0].o;
    assert.equal(saved.id,proposal.id);
    historical=await ledger();report.historicalCalls=historical.calls;report.originalAuthorityHistory=originalAuthorityHistory;
@@ -114,7 +121,10 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    const decision={taskId:ids.task,proposalId:saved.id,decision:'approved'};
    assert.equal((await route.POST(request('POST',decision,'wrong-owner'))).status,403);
    assert.deepEqual(await ledger(),historical);assert.deepEqual(await grants(),beforeGrants);
+   assert.deepEqual(await one('project_organization_exceptions','id',retained.ownerEscalation.id),retained.ownerEscalation,'An unauthenticated decision cannot return an escalation');
    report.ownerBrowser=await integratedOwnerBrowser(route,async(page,exchanges)=>{
+    await page.getByText(retained.ownerEscalation.id,{exact:true}).waitFor();
+    await page.getByText('Historical owner escalations included in this decision',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Approve exactly this amendment'}).click();
     await page.getByText(/Amendment authorized; continuation queued/).waitFor();
     const committed=exchanges.find(x=>x.method==='POST'&&x.status===200&&x.request.proposalId===saved.id);
@@ -122,6 +132,10 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
     result=committed.response;
    });
    assert.ok(result?.approvalId);
+   const returnedEscalation={...retained.ownerEscalation,status:'open'};
+   assert.deepEqual(await one('project_organization_exceptions','id',retained.ownerEscalation.id),returnedEscalation,'Owner consent returns the exact escalation but cannot resolve it');
+   const handoffReceipt=(await db.query("select data->'ownerExceptionHandoff' v from project_events where project_id=$1 and event='worker_resource_amended' and data->>'approvalId'=$2",[ids.project,result.approvalId])).rows[0].v;
+   assert.deepEqual(handoffReceipt,handoff);
    // Canonical retained owner decision stops the consumed grant atomically.
    // It must neither issue a successor grant nor alter any other historical field.
    const consumed=beforeGrants.filter(g=>g.stopped_at===null);
@@ -136,6 +150,7 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    const replay=await route.POST(request('POST',decision));assert.equal(replay.status,200,await replay.clone().text());
    assert.equal((await replay.json()).decision.developer_approval_id,result.approvalId);
    assert.deepEqual(await grants(),afterDecisionGrants,'Replaying consent cannot issue or modify a grant');
+   assert.deepEqual(await one('project_organization_exceptions','id',retained.ownerEscalation.id),returnedEscalation,'Replaying the owner decision preserves the returned open exception');
    assert.deepEqual((await ledger()).calls,historical.calls);
    assert.deepEqual(await one('mission_assignments','id',retained.managerJobId),managerBefore,'Failed manager is not re-leased or rewritten');
    const resumed=await one('work_projects','id',ids.project);
@@ -402,7 +417,13 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    const exceptions=async()=>(await db.query('select to_jsonb(e) v from project_organization_exceptions e where project_id=$1 order by created_at,id',[ids.project])).rows.map(r=>r.v);
    const beforeExceptions=await exceptions(),unresolved=beforeExceptions.filter(e=>e.status!=='resolved');
    assert.ok(unresolved.length>0,'Historical rejected execution must retain routine failure exceptions');
-   assert.ok(unresolved.every(e=>e.status==='open'&&e.reason==='routine'&&e.owner_id===c.director.id&&e.origin_id===c.coder.id),'Unrelated or owner-required exceptions cannot be cleared using a completed development receipt');
+   const returnedIds=new Set(report.ownerExceptionHandoff.map(entry=>entry.exception.id));
+   assert.equal(returnedIds.size,1);
+   const returned=unresolved.find(e=>returnedIds.has(e.id));
+   assert.deepEqual(returned,{...retained.ownerEscalation,status:'open'},'Only the exact owner-returned escalation is eligible for normal resolution');
+   assert.ok(unresolved.every(e=>e.status==='open'&&e.owner_id===c.director.id&&(
+    e.reason==='routine'&&e.origin_id===c.coder.id||returnedIds.has(e.id)&&e.origin_id===c.director.id&&e.reason==='resources'
+   )),'Unrelated or owner-required exceptions cannot be cleared using a completed development receipt');
    const developerEvidence=await one('mission_assignments','id',ids.task);
    assert.equal(developerEvidence.status,'completed');
    assert.equal(developerEvidence.result.verification.testedHeadSha,completion.reviewedHeadSha);
@@ -411,7 +432,7 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    const unchangedLedger=await ledger();
    const dispositionTurn=await c.session({releaseProjectLease:true});
    assert.equal(dispositionTurn.node.id,c.director.id);
-   const resolution=unresolved.map(e=>({action:'resolve',exceptionId:e.id,assignmentId:ids.task,evidence:'Original retained development assignment '+ids.task+' completed under its authenticated owner continuation. Independently reviewed head '+completion.reviewedHeadSha+' passed the approved contract after repair. Historical failed execution and its charges remain preserved. Prior failure: '+e.detail.slice(0,1000)}));
+   const resolution=unresolved.map(e=>({action:'resolve',exceptionId:e.id,assignmentId:ids.task,evidence:(returnedIds.has(e.id)?'Authenticated owner amendment '+report.authorization.approvalId+' returned this exact escalation for evidence-bound disposition. ':'')+'Original retained development assignment '+ids.task+' completed under its authenticated owner continuation. Independently reviewed head '+completion.reviewedHeadSha+' passed the approved contract after repair. Historical failed execution and its charges remain preserved. Prior failure: '+e.detail.slice(0,1000)}));
    // A nonexistent or uncompleted evidence assignment cannot close a failure.
    await assert.rejects(c.decide(dispositionTurn,[{...resolution[0],assignmentId:randomUUID()}]),/authenticated subordinate evidence/);
    assert.deepEqual(await exceptions(),beforeExceptions);
