@@ -19,9 +19,32 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
  await db.query("insert into chats(id,actor_id,title) values($1,$2,'Single objective direct commissioning')",[chat,actor]);
  await db.query("insert into repo_sync_runs(id,repository_full_name) values($1,'mfackrell/katie')",[repo]);
  await db.query('select standalone_bind_scope($1,$2,$3)',[owner,actor,chat]);
- await db.query('set role service_role');
- await db.query('select create_work_project($1,$2,$3,$4,$5,$6)',[project,'direct-'+project,actor,chat,options.retainedHistory?'Render the approved recovered state and independently verify it':'Show the sum of two approved values and independently verify it',repo]);
- if(options.retainedHistory){await db.query('reset role');await db.query("update work_projects set deadline=clock_timestamp()+interval '1 hour' where id=$1",[project]);await db.query('set role service_role');}
+ const createProject=()=>db.query('select create_work_project($1,$2,$3,$4,$5,$6)',[project,'direct-'+project,actor,chat,options.retainedHistory?'Render the approved recovered state and independently verify it':'Show the sum of two approved values and independently verify it',repo]);
+ if(options.retainedHistory){
+  // The canonical insert trigger bootstraps the director using NEW.deadline.
+  // Shortening only the project after insertion produces an impossible prior
+  // owner contract and fails the exact retained-source deadline predicate.
+  // Set the disposable fixture's creation default for this one transaction;
+  // restore the original schema default before commit. No authority row or
+  // production function is modified, and the real creation trigger still runs.
+  assert.equal(Boolean(options.transactional),false);
+  const original=(await db.query("select pg_get_expr(d.adbin,d.adrelid) expression from pg_attrdef d join pg_attribute a on a.attrelid=d.adrelid and a.attnum=d.adnum where d.adrelid='public.work_projects'::regclass and a.attname='deadline'")).rows[0].expression;
+  assert.ok(original);
+  await db.query('begin');
+  try{
+   await db.query("alter table public.work_projects alter column deadline set default (clock_timestamp()+interval '1 hour')");
+   await db.query('set local role service_role');
+   await createProject();
+   await db.query('reset role');
+   await db.query('alter table public.work_projects alter column deadline set default '+original);
+   const restored=(await db.query("select pg_get_expr(d.adbin,d.adrelid) expression from pg_attrdef d join pg_attribute a on a.attrelid=d.adrelid and a.attnum=d.adnum where d.adrelid='public.work_projects'::regclass and a.attname='deadline'")).rows[0].expression;
+   assert.equal(restored,original);
+   const root=(await db.query("select p.deadline=n.deadline exact_deadline from work_projects p join project_organization_nodes n on n.project_id=p.id and n.parent_id is null and n.kind='project_director' where p.id=$1",[project])).rows;
+   assert.deepEqual(root,[{exact_deadline:true}]);
+   await db.query('commit');
+  }catch(error){await db.query('rollback');throw error;}
+  await db.query('set role service_role');
+ }else{await db.query('set role service_role');await createProject();}
  const p=(await db.query('select to_jsonb(p) p from work_projects p where id=$1',[project])).rows[0].p;
  const objectiveHash=(await db.query("select encode(sha256(convert_to(objective||clarifications,'UTF8')),'hex') h from work_projects where id=$1",[project])).rows[0].h;
  const terms={objective:p.objective,clarifications:p.clarifications,repositoryId:p.repository_id,repository:p.repository_full_name,deadline:p.deadline,limits:{codingJobs:p.max_cycles,missions:p.max_missions,modelTokens:p.token_allowance}};
