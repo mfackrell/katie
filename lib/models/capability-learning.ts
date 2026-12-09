@@ -18,6 +18,17 @@ const count=(value:unknown):value is number=>typeof value === "number" && Number
 const micro=(value:unknown):value is string=>typeof value === "string" && /^(0|[1-9]\d*)$/.test(value);
 const DAY=86400000;
 const VERSION="capability-learning-v1";
+// Private retrospective review descriptors are stored alongside existing
+// registry metadata. They are not owner-authored grades or delivery counts.
+const conversationDimensions = ["conversational_intelligence","emotional_intelligence","contextual_continuity","instruction_following","creativity_humor"] as const;
+type ConversationDimension = typeof conversationDimensions[number];
+type ReviewScore = 0|1|2;
+type ReviewedConversationAssessment = {
+  version:"conversation-rubric-v1"; owner_id:string; actor_id:string; request_id:string;
+  attempt_id:string; provider:string; resolved_model_id:string; prepared_sha256:string;
+  checkpoint_sha256:string; response_sha256:string; reviewed_at:string;
+  scores:Partial<Record<ConversationDimension,ReviewScore>>;
+};
 export type CapabilityLearningScope={owner_id:string;actor_id:string;reviewed_seed_attempt_ids?:string[]};
 export type CapabilityLearningConfig={version:string;scopes:CapabilityLearningScope[];lookback_days:number;recent_attempt_pages:number;max_responses:number};
 export type LearningSourceRecords={workflow:unknown;attempt:unknown;request:unknown;assistant:unknown;nextMessage?:unknown;reaction?:unknown};
@@ -240,6 +251,47 @@ async function loadRecentResponses(scope:CapabilityLearningScope,config:Capabili
   return {records:records.filter((value):value is NonNullable<typeof value>=>!!value),inspected,attempt_ids:selected.map(row=>String(row.id))};
 }
 
+/** Only already verified, current, same-scope receipts may support a reviewed
+ * conversational grade. Never infer a grade from feedback, delivery or model
+ * family. No transcript, reviewer identity claim, or new synchronous I/O. */
+function reviewedConversationGrades(rows:MaintainedResponseObservation[],metadata:RecordValue,nowIso:string) {
+  const raw=metadata.capability_reviewed_assessments;
+  const assessments=Array.isArray(raw)&&raw.length<=64 ? raw.map(object) : [];
+  const matches=new Map<string,{row:MaintainedResponseObservation;review:ReviewedConversationAssessment}>();
+  for(const row of rows){
+    if(row.kind!=="saved_answer")continue;
+    const found=assessments.filter(review=>review.version==="conversation-rubric-v1" &&
+      review.owner_id===row.owner_id&&review.actor_id===row.actor_id&&review.request_id===row.request_id&&
+      review.attempt_id===row.attempt_id&&review.provider===row.provider&&review.resolved_model_id===row.resolved_model_id&&
+      review.prepared_sha256===row.prepared_sha256&&review.checkpoint_sha256===row.checkpoint_sha256&&
+      !!row.response_sha256&&review.response_sha256===row.response_sha256&&
+      Number.isFinite(stamp(review.reviewed_at))&&stamp(review.reviewed_at)>=stamp(row.observed_at)&&stamp(review.reviewed_at)<=stamp(nowIso)&&
+      review.scores&&typeof review.scores==="object"&&!Array.isArray(review.scores)&&
+      Object.entries(object(review.scores)).length>0&&Object.entries(object(review.scores)).every(([key,value])=>
+        conversationDimensions.includes(key as ConversationDimension)&&(value===0||value===1||value===2)));
+    // Duplicate/conflicting assessments are not counted twice.
+    if(found.length===1)matches.set(row.attempt_id,{row,review:found[0] as ReviewedConversationAssessment});
+  }
+  const ratings:MaintainedModelEvidence['ratings']={},rating_sources:MaintainedModelEvidence['rating_sources']={};
+  for(const dimension of conversationDimensions){
+    const relevant=[...matches.values()].filter(({review})=>review.scores[dimension]!==undefined);
+    if(!relevant.length)continue;
+    const latest=relevant.map(({row})=>row.observed_at).sort((a,b)=>stamp(b)-stamp(a))[0];
+    const evidenceIds=relevant.map(({review})=>digest(review)).sort();
+    const id="scoped-conversation-review:"+digest({dimension,evidenceIds});
+    const aliases=[...new Set(relevant.map(({row})=>row.requested_model_id).filter(name=>name!==relevant[0].row.resolved_model_id))].sort();
+    ratings[dimension]={value:Math.round(1+9*relevant.reduce((n,{review})=>n+review.scores[dimension]!,0)/(2*relevant.length)),
+      confidence:"low",evidence_ids:evidenceIds,source_id:id,
+      configuration:canonicalJson([...new Set(relevant.map(({row})=>canonicalJson(row.runtime_configuration)))].sort()),
+      observed_at:latest,benchmark_model_version:relevant[0].row.resolved_model_id};
+    rating_sources[id]={dimension,metric:"Retrospective independent conversation rubric",url:"",
+      method:"0=failed, 1=partial, 2=met; round(1+9*sum/(2*n)); omit non-applicable dimensions",
+      confidence:"low",scope:`Current owner/actor only. n=${relevant.length} reviewed real replies; selection-biased, not blinded or a controlled benchmark. Latest observation ${latest}. ${aliases.length?`Historical requests via ${aliases.join(", ")} resolved to this exact snapshot; relevant historical risk, NOT a current alias score. `:""}Compare task relevance; do not generalize to all users/tasks.`,
+      configuration_caveat:"Exact saved response, frozen request and settled receipt hashes verified by existing learning maintenance; reviewed grade, not a delivery count."};
+  }
+  return {ratings,rating_sources};
+}
+
 export function createCapabilityLearningMaintainer(config:CapabilityLearningConfig) {
   if(!nonempty(config.version)||!Array.isArray(config.scopes)||config.scopes.some(scope=>!nonempty(scope.owner_id)||!nonempty(scope.actor_id)||
       scope.reviewed_seed_attempt_ids!==undefined&&(!Array.isArray(scope.reviewed_seed_attempt_ids)||scope.reviewed_seed_attempt_ids.length>8||
@@ -306,6 +358,13 @@ export function createCapabilityLearningMaintainer(config:CapabilityLearningConf
           method:"Literal dimension-specific user value; no sentiment conversion or inferred missing scores",confidence:"low",
           scope:`Current owner and Katie actor only; one task, subjective and selection-biased. Observed ${event.observed_at}. Task: ${row.task_excerpt || "unknown"}. Compare task relevance; not a global grade.`,
           configuration_caveat:`Exact receipt/version/prepared runtime. Last source verification ${row.verified_at}; not an independently controlled benchmark.`};
+      }
+      const reviewedGrades=reviewedConversationGrades(rows,metadata,nowIso);
+      for(const [dimension,grade] of Object.entries(reviewedGrades.ratings)){
+        const key=dimension as CapabilityDimension;
+        // Preserve explicit owner grades; do not silently relabel them as an
+        // independent evaluation or replace them with retrospective scoring.
+        if(!ratings[key]&&grade){ratings[key]=grade;rating_sources[grade.source_id]=reviewedGrades.rating_sources[grade.source_id];}
       }
       return {checked_at:raw.checked_at,sample_count:rows.length,ratings,rating_sources,
         feedback:rows.flatMap(row=>row.feedback.filter(event=>event.source!=="internal_review"||event.outcome==="negative").map(event=>({...event,request_id:row.request_id,provider:row.provider,model:row.resolved_model_id,

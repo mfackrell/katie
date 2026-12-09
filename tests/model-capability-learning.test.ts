@@ -266,3 +266,30 @@ test("consolidated judges receive maintained criticism and metrics with ZERO sou
     assert.doesNotMatch(JSON.stringify(wire),/fixture-owner|fixture-actor|original-conversation/);
   }finally{db.mock.restore();}
 });
+
+test("retrospective review uses exact private settled evidence, not delivery or an alias score",async()=>{
+  const {records,model,requested}=fixture();
+  const maintainer=createCapabilityLearningMaintainer(config);
+  const batch=await maintainer.refresh(now,async()=>({records:[records],inspected:1}));
+  const row=batch.observations[0];
+  const descriptor={version:"conversation-rubric-v1",owner_id:row.owner_id,actor_id:row.actor_id,request_id:row.request_id,
+    attempt_id:row.attempt_id,provider:row.provider,resolved_model_id:row.resolved_model_id,
+    prepared_sha256:row.prepared_sha256,checkpoint_sha256:row.checkpoint_sha256,response_sha256:row.response_sha256,
+    reviewed_at:now,scores:{conversational_intelligence:0,contextual_continuity:1,instruction_following:2}};
+  const metadata=maintainer.store("openai",model,{capability_reviewed_assessments:[descriptor]},batch);
+  const read=(meta:Record<string,unknown>)=>runWithStandaloneAccounting(accounting,()=>maintainer.read("openai",model,meta,now));
+  const result=read(metadata)!;
+  assert.equal(result.ratings.conversational_intelligence?.value,1);
+  assert.equal(result.ratings.contextual_continuity?.value,6);
+  assert.equal(result.ratings.instruction_following?.value,10);
+  assert.equal(result.ratings.emotional_intelligence,undefined);
+  assert.equal(result.ratings.creativity_humor,undefined);
+  assert.equal(result.ratings.conversational_intelligence?.confidence,"low");
+  assert.match(result.rating_sources[result.ratings.contextual_continuity!.source_id].scope,/n=1 reviewed real replies/);
+  assert.match(result.rating_sources[result.ratings.contextual_continuity!.source_id].scope,/NOT a current alias score/);
+  for(const change of [{response_sha256:"0".repeat(64)},{prepared_sha256:"0".repeat(64)},{actor_id:"other-actor"},{resolved_model_id:requested},{scores:{conversational_intelligence:3}}])
+    assert.deepEqual(read({...metadata,capability_reviewed_assessments:[{...descriptor,...change}]})?.ratings,{});
+  assert.deepEqual(read({...metadata,capability_reviewed_assessments:[descriptor,descriptor]})?.ratings,{});
+  assert.equal(runWithStandaloneAccounting(accounting,()=>maintainer.read("openai",requested,metadata,now)),undefined);
+  assert.equal(maintainer.read("openai",model,metadata,now),undefined);
+});
