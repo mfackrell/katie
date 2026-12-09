@@ -189,7 +189,57 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
   await db.query("insert into agent_tasks(id,agent_id,actor_id,chat_id,snapshot,definition_version,kind,initial_input,input,repository_id,repository_full_name,request_id,status,external) values($1::uuid,$2,$3,$4,$5,$6,'development',$8,$8,$7,'mfackrell/katie',$1::text,'dispatching','{}')",[job.id,agent.id,agent.actor_id,taskChat,agent.config,agent.version,repo,prepared]);
  }
  await rejects(async()=>db.query('select project_org_prepare_native($1,$2)',[job.id,randomUUID()]),/Live delegated/);
- assert.equal((await db.query('select project_org_prepare_native($1,$2) ok',[job.id,lease])).rows[0].ok,true);
+ const prepareNative=async()=>assert.equal((await db.query('select project_org_prepare_native($1,$2) ok',[job.id,lease])).rows[0].ok,true);
+ if(options.retainedHistory){
+  // The real hierarchy first prepares an initial offer, then approves a
+  // distinct offer bounded by the original delegated envelope. In the
+  // historical scenario the unused first offer has already expired.
+  // Model its historical clock at INSERT only, retaining its canonical digest,
+  // fingerprint and original resource terms. Never UPDATE/DELETE an immutable
+  // offer, invent a decision, or alter a production authorization function.
+  assert.equal(Boolean(options.transactional),false);
+  assert.match(job.id,/^[0-9a-f-]{36}$/);
+  await db.query('reset role');
+  await db.query('begin');
+  let expiredOffer;
+  try{
+   await db.query(`create function public.fixture_historical_preliminary_offer() returns trigger
+    language plpgsql set search_path=public as $fixture$
+    begin
+     if new.task_id::text=TG_ARGV[0] and not exists(select 1 from benchmark_lifecycle_proposals where task_id=new.task_id) then
+      if new.proposal->>'version' is distinct from 'ordinary-native-authorization-v1'
+       or new.proposal->>'kind' is distinct from 'proposal_not_authorization'
+       or new.proposal ? 'id' then raise exception 'Unexpected historical preliminary offer';end if;
+      new.created_at:=new.created_at-interval '2 hours';
+      new.expires_at:=new.expires_at-interval '2 hours';
+      new.proposal:=jsonb_set(new.proposal,'{expiresAt}',to_jsonb(floor(extract(epoch from new.expires_at)*1000)::bigint));
+      new.id:=encode(sha256(convert_to(project_canonical(new.proposal),'UTF8')),'hex');
+     end if;
+     return new;
+    end $fixture$;
+    create trigger fixture_historical_preliminary_offer before insert on public.benchmark_lifecycle_proposals
+     for each row execute function public.fixture_historical_preliminary_offer('${job.id}');`);
+   await db.query('set local role service_role');
+   await prepareNative();
+   await db.query('reset role');
+   await db.query('drop trigger fixture_historical_preliminary_offer on public.benchmark_lifecycle_proposals; drop function public.fixture_historical_preliminary_offer()');
+   const offers=(await db.query(`select o.id,o.expires_at<=clock_timestamp() expired,d.decision,
+    o.id=encode(sha256(convert_to(project_canonical(o.proposal),'UTF8')),'hex') exact_digest,
+    (o.proposal->>'expiresAt')::bigint=floor(extract(epoch from o.expires_at)*1000)::bigint exact_expiry
+    from benchmark_lifecycle_proposals o left join benchmark_lifecycle_decisions d on d.proposal_id=o.id
+    where o.task_id=$1 order by o.created_at,o.id`,[job.id])).rows;
+   assert.equal(offers.length,2,'The canonical preliminary and delegated initial offers both remain');
+   assert.deepEqual(offers.map(({expired,decision,exact_digest,exact_expiry})=>({expired,decision,exact_digest,exact_expiry})),[
+    {expired:true,decision:null,exact_digest:true,exact_expiry:true},
+    {expired:false,decision:'approved',exact_digest:true,exact_expiry:true}]);
+   const delegation=(await db.query('select proposal_id from project_organization_native_delegations where task_id=$1',[job.id])).rows[0];
+   assert.equal(delegation.proposal_id,offers[1].id);
+   expiredOffer=offers[0].id;
+   await db.query('commit');
+  }catch(error){await db.query('rollback');throw error;}
+  try{await rejects(()=>db.query("update benchmark_lifecycle_proposals set expires_at=expires_at+interval '1 second' where id=$1",[expiredOffer]),/immutable/);}
+  finally{await db.query('set role service_role');}
+ }else await prepareNative();
  const delegation=(await db.query('select * from project_organization_native_delegations where task_id=$1',[job.id])).rows[0];
  const approval=(await db.query('select * from benchmark_native_spending_approvals where id=$1',[delegation.approval_id])).rows[0];
  assert.equal(approval.owner_id,owner);assert.equal(approval.task_id,job.id);assert.equal(approval.trial_id,null);
