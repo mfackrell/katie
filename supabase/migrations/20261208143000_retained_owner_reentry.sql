@@ -1,4 +1,51 @@
 BEGIN;
+-- Returning a historical owner escalation to its existing Director is not
+-- resolution. Bind the exact prior escalation and row to the SAME owner
+-- proposal, then require the normal evidence-bound resolve command after
+-- the original work completes. No new public endpoint or authority rail.
+CREATE FUNCTION public.project_retained_wip_owner_exception_handoff(p_project uuid,p_root uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path=public,pg_temp AS $function$
+DECLARE inventory jsonb; required_count bigint;
+BEGIN
+ SELECT count(*) INTO required_count FROM project_organization_exceptions
+ WHERE project_id=p_project AND status='owner_required';
+ SELECT coalesce(jsonb_agg(jsonb_build_object('exception',to_jsonb(e),'escalation',escalation.proof) ORDER BY e.id),'[]'::jsonb)
+ INTO inventory
+ FROM project_organization_exceptions e
+ JOIN project_organization_nodes root ON root.id=p_root AND root.project_id=e.project_id
+  AND root.kind='project_director' AND root.parent_id IS NULL AND root.status='active'
+ JOIN LATERAL (
+  SELECT jsonb_build_object('decisionId',d.id,'assignmentId',j.id,'missionId',m.id,'createdAt',d.created_at,
+   'command',command.value) proof
+  FROM project_organization_decisions d
+  JOIN mission_assignments j ON j.id=d.assignment_id AND j.agent_id=root.agent_id AND j.status='completed'
+  JOIN agent_missions m ON m.id=j.mission_id AND m.project_id=e.project_id AND m.project_kind='management' AND m.status='completed'
+  CROSS JOIN LATERAL jsonb_array_elements(d.decision) command(value)
+  WHERE d.project_id=e.project_id AND d.node_id=root.id AND d.created_at>=e.created_at
+   AND command.value->>'action'='escalate' AND command.value->>'exceptionId'=e.id::text
+  ORDER BY d.created_at DESC,d.id DESC LIMIT 1
+ ) escalation ON true
+ WHERE e.project_id=p_project AND e.status='owner_required'
+  AND e.owner_id=root.id AND e.origin_id=root.id AND e.resolution IS NULL
+  AND e.reason IN('resources','authority');
+ IF jsonb_array_length(inventory)<>required_count OR required_count>100
+ THEN RAISE EXCEPTION 'Historical owner escalation requires separate exact authority or evidence';END IF;
+ RETURN inventory;
+END $function$;
+REVOKE ALL ON FUNCTION public.project_retained_wip_owner_exception_handoff(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
+DO $patch$
+DECLARE body text;anchor text;
+BEGIN
+ body:=pg_get_functiondef('public.project_retained_wip_capacity_inspect(uuid,uuid,uuid,uuid,text)'::regprocedure);
+ anchor:='position:=position||jsonb_build_object(''rejectedReentry'',reentry);';
+ IF (length(body)-length(replace(body,anchor,'')))/length(anchor)<>1
+ THEN RAISE EXCEPTION 'Unexpected rejected retained inspection predecessor';END IF;
+ EXECUTE replace(body,anchor,$new$
+  reentry:=reentry||jsonb_build_object('ownerExceptionHandoff',
+   project_retained_wip_owner_exception_handoff((source->>'projectId')::uuid,(source->>'principalId')::uuid));
+  position:=position||jsonb_build_object('rejectedReentry',reentry);$new$);
+END $patch$;
 -- Existing authenticated retained owner transaction: rejected dirty checkpoint,
 -- exact previous completion plan, minimum parent token adjustment and one
 -- original task successor. No existing limits are changed by installation.
@@ -152,6 +199,8 @@ BEGIN
    AND (reentry->>'rootTokens')::bigint=(reentry->>'projectTokens')::bigint
    AND (cap#>>'{usage,packageTokens}')::bigint=smart
    AND evidence->'parentAmendment'=parent_amendment AND evidence->'currentDelegated'=cap->'current'
+   AND jsonb_typeof(coalesce(reentry->'ownerExceptionHandoff','[]'::jsonb))='array'
+   AND coalesce(evidence->'ownerExceptionHandoff','[]'::jsonb)=coalesce(reentry->'ownerExceptionHandoff','[]'::jsonb)
    AND package_tokens+(reentry->>'otherPackageTokens')::bigint<=(reentry->>'rootTokens')::bigint+project_delta
    AND (reentry->>'otherChildTokens')::bigint>=0
    AND (reentry->>'workerTokens')::bigint+worker_delta+(reentry->>'otherChildTokens')::bigint<=(reentry->>'rootTokens')::bigint+project_delta
@@ -211,7 +260,8 @@ BEGIN
  THEN RAISE EXCEPTION 'Retained proposal changes existing window, reserves, or monetary envelope';END IF;
  RETURN jsonb_build_object('resources',resources,'plan',plan,'ceilingMicrousd',ceiling,'incrementalMicrousd',ceiling-committed)
  ||CASE WHEN renew_window THEN jsonb_build_object('window',window_proof) ELSE '{}'::jsonb END
- ||CASE WHEN rejected THEN jsonb_build_object('parentAmendment',parent_amendment) ELSE '{}'::jsonb END;
+ ||CASE WHEN rejected THEN jsonb_build_object('parentAmendment',parent_amendment,
+  'ownerExceptionHandoff',coalesce(reentry->'ownerExceptionHandoff','[]'::jsonb)) ELSE '{}'::jsonb END;
 END $function$;
 REVOKE ALL ON FUNCTION public.project_retained_wip_validate_proposal(jsonb,jsonb,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 -- Offer creation is not authorization. Only the server's authenticated
@@ -298,6 +348,7 @@ DECLARE source jsonb:=p_state->'source'; cap jsonb:=p_state->'capacity'; s jsonb
  a benchmark_native_spending_approvals; fresh benchmark_native_spending_approvals;
  new_contract jsonb;new_package jsonb; window_proof jsonb; new_deadline timestamptz; window_stamp timestamptz; financial_data jsonb;
  parent_amendment jsonb;node_changes jsonb;node_change jsonb; new_parent_tokens bigint;
+ exception_handoff jsonb; exception_entry jsonb;
 BEGIN
  IF NOT coalesce((p_offer.owner_id=p_owner AND p_offer.task_id=p_task
   AND p_offer.project_id::text=source->>'projectId' AND p_offer.snapshot_hash=s->>'snapshotHash'
@@ -348,6 +399,10 @@ BEGIN
  IF parent_amendment IS NOT NULL THEN
   IF window_proof IS NULL OR p.token_allowance<>(parent_amendment#>>'{projectTokens,current}')::bigint THEN
    RAISE EXCEPTION 'Retained parent amendment changed';END IF;
+  exception_handoff:=validated->'ownerExceptionHandoff';
+  PERFORM 1 FROM project_organization_exceptions WHERE project_id=p.id AND status='owner_required' ORDER BY id FOR UPDATE;
+  IF exception_handoff IS DISTINCT FROM project_retained_wip_owner_exception_handoff(p.id,(source->>'principalId')::uuid)
+  THEN RAISE EXCEPTION 'Historical owner escalation changed; refresh the exact proposal';END IF;
   new_parent_tokens:=(parent_amendment#>>'{projectTokens,proposed}')::bigint;
   SELECT jsonb_agg(jsonb_build_object('prior',to_jsonb(n),'next',jsonb_set(to_jsonb(n),'{token_limit}',v->'proposed')) ORDER BY n.id)
   INTO node_changes FROM jsonb_array_elements(jsonb_build_array(parent_amendment->'root',parent_amendment->'worker')) v
@@ -385,8 +440,18 @@ BEGIN
   'failedManagerAssignmentId',source->>'assignmentId','priorContract',to_jsonb(c),'contract',new_contract,
   'priorPackage',to_jsonb(w),'packageContract',new_package,'priorAssignment',to_jsonb(j),'priorMission',to_jsonb(m),
   'priorTask',to_jsonb(t),'priorApproval',to_jsonb(a),'checkpoint',p_offer.checkpoint,'sourceStateHash',cap->>'sourceStateHash',
-  'newOwnerConsent',true)||CASE WHEN parent_amendment IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('parentAmendment',parent_amendment,'nodeChanges',node_changes,'transactionId',txid_current()::text,'approvalId',fresh.id) END);
+  'newOwnerConsent',true)||CASE WHEN parent_amendment IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('parentAmendment',parent_amendment,'nodeChanges',node_changes,'transactionId',txid_current()::text,'approvalId',fresh.id,'ownerExceptionHandoff',exception_handoff) END);
  IF parent_amendment IS NOT NULL THEN
+  -- The immutable worker_resource_amended event retains the complete prior
+  -- owner_required rows and escalation decisions. An authenticated owner
+  -- return to the Director leaves every exception OPEN, never resolved.
+  FOR exception_entry IN SELECT value FROM jsonb_array_elements(exception_handoff) LOOP
+   UPDATE project_organization_exceptions e SET status='open'
+   WHERE e.project_id=p.id AND e.id::text=exception_entry#>>'{exception,id}'
+    AND e.status='owner_required' AND e.owner_id=(source->>'principalId')::uuid
+    AND to_jsonb(e)=exception_entry->'exception';
+   IF NOT FOUND THEN RAISE EXCEPTION 'Historical owner escalation changed';END IF;
+  END LOOP;
   FOR node_change IN SELECT value FROM jsonb_array_elements(node_changes) LOOP
    UPDATE project_organization_nodes SET token_limit=(node_change#>>'{next,token_limit}')::bigint
    WHERE id=(node_change#>>'{prior,id}')::uuid AND to_jsonb(project_organization_nodes)=node_change->'prior';

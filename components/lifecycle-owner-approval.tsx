@@ -116,7 +116,7 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
   <p className="mt-2">These are requested maximum limits, not estimated spending or guaranteed completion capacity. Expected incremental spending remains unknown. Protected resources cannot be used for ordinary repair. Proposal expires {date(p.expiresAt)}.</p>
   <details className="mt-3"><summary>Review exact authority and frozen scope</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(p,null,2)}</pre></details>
  </>);
- const reentry=p&&Array.isArray(p.evidence)?p.evidence.find((e:unknown)=>Boolean(e&&typeof e==='object'&&'parentAmendment' in e)) as {parentAmendment?:{projectTokens:{current:number;proposed:number};root:{current:number;proposed:number};worker:{current:number;proposed:number}};currentDelegated?:{developmentTokens:number;packageTokens:number};resources?:{developmentTokens:number;packageTokens:number}}|undefined:undefined;
+ const reentry=p&&Array.isArray(p.evidence)?p.evidence.find((e:unknown)=>Boolean(e&&typeof e==='object'&&'parentAmendment' in e)) as {parentAmendment?:{projectTokens:{current:number;proposed:number};root:{current:number;proposed:number};worker:{current:number;proposed:number}};currentDelegated?:{developmentTokens:number;packageTokens:number};resources?:{developmentTokens:number;packageTokens:number};ownerExceptionHandoff?:Array<{exception:{id:string;reason:string;detail:string}}>}|undefined:undefined;
  const parent=reentry?.parentAmendment;
  const rows=p?[
   ...(parent&&reentry?.currentDelegated&&reentry.resources?[
@@ -144,6 +144,11 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
    <p className="mt-2 text-sm">Remaining cumulative tokens: {number(p.current.cumulativeTokens-(p.current.accountEncumberedTokens??NaN))}. Remaining native calls outside completion: {number(p.current.developmentCalls-(p.current.developmentConsumedCalls??NaN)-p.current.completionCalls)}. Historical committed spending: {dollars(p.current.committedMicrousd)}. Outstanding conservative exposure: {dollars(p.current.outstandingMicrousd)}.</p>
    {p.conservativeIncrementalMicrousd===null&&p.knownEstimatedIncrementalMicrousd&&Boolean(p.unestimatedCostStages?.length)&&<p className="mt-2 text-sm">Known stages’ estimated spending: {dollars(p.knownEstimatedIncrementalMicrousd)}. Costs remain unestimated for: {p.unestimatedCostStages!.join(', ')}. This subtotal does not establish total completion funding; total completion cost remains unknown.</p>}
    <p className="mt-2 text-sm">Estimated incremental API spending: {dollars(p.estimatedIncrementalMicrousd)}; conservative estimate: {dollars(p.conservativeIncrementalMicrousd)}. Expected spending is separate from the replacement cumulative dollar ceiling above. Estimates do not guarantee completion. Protected reserves remain unavailable for ordinary repair.</p>
+   {Boolean(reentry?.ownerExceptionHandoff?.length)&&<section className="mt-3 text-sm">
+    <p className="font-semibold">Historical owner escalations included in this decision</p>
+    <p>Return the exact listed resource and authority exceptions to the original Project Director. Each remains open until actual completed evidence supports its existing resolution command. This approval does not clear an exception, change scope, or add spending authority beyond the displayed limits.</p>
+    <ul className="mt-2 list-disc space-y-2 pl-5">{reentry!.ownerExceptionHandoff!.map(({exception})=><li key={exception.id}><span className="break-all">{exception.id}</span> — {exception.reason}: {exception.detail}</li>)}</ul>
+   </section>}
    <p className="mt-2 text-sm">Uncertainty: {p.uncertainties.join('; ')||'No additional uncertainty reported'}. Proposal expires: {date(p.expiresAt)}.</p>
    <details className="mt-3"><summary>Review frozen scope, acceptance and estimate evidence</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify({scope:p.scope,acceptance:p.acceptance,evidence:p.evidence,exactProposal:p},null,2)}</pre></details>
   </>}

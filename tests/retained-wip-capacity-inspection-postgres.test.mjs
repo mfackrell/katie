@@ -453,7 +453,9 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
     alter table project_organization_nodes alter column tools type text[] using ARRAY[]::text[];
     alter table project_organization_contract_changes alter column prior_tools type text[] using ARRAY[]::text[],
      alter column tools type text[] using ARRAY[]::text[],add column decision_id uuid;
-    alter table project_organization_decisions add column node_id uuid;
+    alter table project_organization_decisions add column node_id uuid,add column decision jsonb,add column created_at timestamptz default now();
+    create table project_organization_exceptions(id uuid primary key,project_id uuid,origin_id uuid,owner_id uuid,
+     reason text,detail text,status text,resolution text,created_at timestamptz);
     alter table project_work_packages add column worker_id uuid;
     alter table project_worker_contracts add column worker_id uuid;
     alter table mission_calls add column id uuid,add column lease uuid;
@@ -477,13 +479,35 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    await db.query('savepoint unauthorized_node');
    await assert.rejects(()=>db.query("update project_organization_nodes set token_limit=token_limit+1 where id=$1",[workerId]),/Token allocation amendment/);
    await db.query('rollback to savepoint unauthorized_node');
+   // Historical facts imported only in the isolated test database. The
+   // actual existing owner transaction must bind the exact completed
+   // escalation, preserve its row, and return it OPEN, never resolved.
+   const escalationMission=randomUUID(),escalationJob=randomUUID(),escalationId=randomUUID(),exceptionId=randomUUID();
+   const historicalAt=new Date(expired.getTime()-120000);
+   await db.query("insert into agent_missions(id,project_id,project_kind,status,deadline,project_evidence,calls,routing_calls,actual_tokens,reserved_tokens) values($1,$2,'management','completed',$3,'{}',0,0,0,0)",[escalationMission,id.project,expired]);
+   await db.query("insert into mission_assignments(id,mission_id,agent_id,role,job_key,status,attempts) values($1,$2,$3,'work','plan','completed',1)",[escalationJob,escalationMission,id.agent]);
+   await db.query("insert into project_organization_exceptions values($1,$2,$3,$3,'resources','Historical exhausted worker allocation','owner_required',null,$4)",[exceptionId,id.project,id.principal,historicalAt]);
+   await db.query("insert into project_organization_decisions(assignment_id,id,project_id,node_id,decision,created_at) values($1,$2,$3,$4,$5,$6)",[escalationJob,escalationId,id.project,id.principal,[{action:'escalate',exceptionId}],new Date(historicalAt.getTime()+1000)]);
+   const handoff=(await one('select project_retained_wip_owner_exception_handoff($1,$2) v',[id.project,id.principal])).v;
+   assert.equal(handoff.length,1);
+   assert.equal(handoff[0].exception.id,exceptionId);assert.equal(handoff[0].escalation.decisionId,escalationId);
+   assert.equal(handoff[0].exception.status,'owner_required');
+   for(const role of ['anon','authenticated','service_role']){
+    await db.query('savepoint private_exception_handoff');await db.query('set local role '+role);
+    await assert.rejects(db.query('select project_retained_wip_owner_exception_handoff($1,$2)',[id.project,id.principal]),{code:'42501'});
+    await db.query('rollback to savepoint private_exception_handoff');
+   }
+   await db.query('savepoint unrelated_escalation');
+   await db.query("update project_organization_exceptions set reason='security' where id=$1",[exceptionId]);
+   await assert.rejects(db.query('select project_retained_wip_owner_exception_handoff($1,$2)',[id.project,id.principal]),/separate exact authority/);
+   await db.query('rollback to savepoint unrelated_escalation');
    const rejectedState=structuredClone(renewedState);
    rejectedState.source.inspectionKind='rejected-checkpoint-inspection';
    const priorPlan=structuredClone(plan);
    Object.assign(rejectedState.capacity,{current:{developmentTokens:450000,packageTokens:510000,nativeCalls:24},
     usage:{nativeTokens:140238,smartTokens:193274,calls:12,packageTokens:193274},
     remaining:{projectTokens:382628,parentTokens:422849,workerTokens:337059},commitments:{otherWorkerUnspentTokens:52333},
-    rejectedReentry:{priorPlan,projectTokens:1894000,rootId:id.principal,rootTokens:1894000,workerId,workerTokens:665720,otherWorkerContractTokens:187720,otherChildTokens:0,otherPackageTokens:0},
+    rejectedReentry:{priorPlan,projectTokens:1894000,rootId:id.principal,rootTokens:1894000,workerId,workerTokens:665720,otherWorkerContractTokens:187720,otherChildTokens:0,otherPackageTokens:0,ownerExceptionHandoff:handoff},
     developmentContractHash:newContractHash,packageContractHash:newPackageHash});
    rejectedState.lifecycle.snapshot.approval.developer_authority.checkpoint=originalWip;
    Object.assign(rejectedState.lifecycle.position,{cumulativeTokens:570000,developmentTokens:510000,developmentCalls:28,developmentConsumedCalls:12,accountEncumberedTokens:140238,committedMicrousd:'348371',ceilingMicrousd:'7980000'});
@@ -508,7 +532,7 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    Object.assign(rejectedProposal.additions,{tokens:62211,developmentTokens:62211,nativeCalls:4});
    rejectedProposal.conservativeIncrementalMicrousd='8502583';rejectedProposal.expiresAt=Date.now()+900000;
    const ev=rejectedProposal.evidence[0];
-   Object.assign(ev,{checkpoint:rejectedDual,plan:priorPlan,window:nextWindow,currentDelegated:rejectedState.capacity.current,
+   Object.assign(ev,{checkpoint:rejectedDual,plan:priorPlan,window:nextWindow,currentDelegated:rejectedState.capacity.current,ownerExceptionHandoff:handoff,
     parentAmendment:{projectTokens:{current:1894000,proposed:1950309},root:{id:id.principal,current:1894000,proposed:1950309},worker:{id:workerId,current:665720,proposed:759931}}});
    Object.assign(ev.resources,{previousContractHash:newContractHash,previousPackageHash:newPackageHash,developmentTokens:512211,packageTokens:572211,developmentCalls:28});
    const deniedProposal=structuredClone(rejectedProposal);deniedProposal.evidence[0].parentAmendment.projectTokens.proposed++;
@@ -519,11 +543,29 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    await db.query('savepoint rejected_assessment_delegation');
    await assert.rejects(()=>db.query('select project_retained_wip_validate_proposal($1,$2,$3)',[rejectedState,noAssessmentDelegation,rejectedDual]),/minimum parent adjustment/);
    await db.query('rollback to savepoint rejected_assessment_delegation');
+   const omittedHandoff=structuredClone(rejectedProposal);delete omittedHandoff.evidence[0].ownerExceptionHandoff;
+   await db.query('savepoint omitted_handoff');
+   await assert.rejects(db.query('select project_retained_wip_validate_proposal($1,$2,$3)',[rejectedState,omittedHandoff,rejectedDual]),/minimum parent adjustment/);
+   await db.query('rollback to savepoint omitted_handoff');
    const beforeRejectedOffer=await snapshot();
    const reentryOffer=(await one('select project_retained_wip_store_offer($1,$2,$3) r',[rejectedState,rejectedProposal,rejectedDual])).r;
    const afterRejectedOffer=await snapshot();
    for(const name of tables.filter(n=>n!=='benchmark_lifecycle_proposals'))assert.deepEqual(afterRejectedOffer[name],beforeRejectedOffer[name],name);
-   const reentry=(await one("select project_retained_wip_commit_decision($1,o,$2,$3,'approved',$4,$5) r from benchmark_lifecycle_proposals o where o.id=$6",[rejectedState,id.owner,id.task,release,rejectedDual,reentryOffer.id])).r;
+   const decideReentry=choice=>one('select project_retained_wip_commit_decision($1,o,$2,$3,$4,$5,$6) r from benchmark_lifecycle_proposals o where o.id=$7',[rejectedState,id.owner,id.task,choice,release,rejectedDual,reentryOffer.id]).then(x=>x.r);
+   const exceptionBefore=(await one('select to_jsonb(e) v from project_organization_exceptions e where id=$1',[exceptionId])).v;
+   assert.deepEqual(exceptionBefore,handoff[0].exception);
+   await db.query('savepoint rejected_handoff');
+   assert.equal((await decideReentry('rejected')).state,'rejected');
+   assert.deepEqual((await one('select to_jsonb(e) v from project_organization_exceptions e where id=$1',[exceptionId])).v,exceptionBefore);
+   await db.query('rollback to savepoint rejected_handoff');
+   await db.query('savepoint stale_handoff');
+   await db.query("update project_organization_exceptions set detail=detail||' changed' where id=$1",[exceptionId]);
+   await assert.rejects(decideReentry('approved'),/Historical owner escalation changed/);
+   await db.query('rollback to savepoint stale_handoff');
+   const reentry=await decideReentry('approved');
+   assert.deepEqual((await one('select to_jsonb(e) v from project_organization_exceptions e where id=$1',[exceptionId])).v,{...exceptionBefore,status:'open'});
+   const immutableHandoff=(await one("select data->'ownerExceptionHandoff' v from project_events where project_id=$1 and event='worker_resource_amended' and data->>'approvalId'=$2",[id.project,reentry.approvalId])).v;
+   assert.deepEqual(immutableHandoff,handoff,'The original escalation and owner_required row remain in the existing immutable amendment receipt');
    assert.equal(reentry.state,'approved');
    assert.equal((await one('select token_allowance from work_projects where id=$1',[id.project])).token_allowance,'1950309');
    assert.equal((await one('select token_limit from project_organization_nodes where id=$1',[workerId])).token_limit,'759931');

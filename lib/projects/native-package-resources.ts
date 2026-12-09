@@ -4,7 +4,8 @@ import {canonical} from './contract';
 
 type Row=Record<string,unknown>;
 export type RetainedCapacityWindow={kind:'retained-wip-window-v1';priorWindowId:string;priorDecisionId:string;priorReleaseSha:string;priorCutoff:string;priorCutoffMs:number;financialEventId:string;minimumSeconds:number;durationSeconds:86400;stateHash:string};
-export type RetainedReentryPosition={priorPlan:RetainedPackageStagePlan&{maxReservation:number;plannedCalls:number;plannedTokens:number;availableCalls:number;availableTokens:number;contingencyTokens:number};projectTokens:number;rootId:string;rootTokens:number;workerId:string;workerTokens:number;otherWorkerContractTokens:number;otherChildTokens:number;otherPackageTokens:number};
+export type RetainedOwnerExceptionHandoff={exception:{id:string;project_id:string;origin_id:string;owner_id:string;reason:'resources'|'authority';status:'owner_required';detail:string;resolution:null;created_at:string};escalation:{decisionId:string;assignmentId:string;missionId:string;createdAt:string;command:{action:'escalate';exceptionId:string}}};
+export type RetainedReentryPosition={ownerExceptionHandoff?:RetainedOwnerExceptionHandoff[];priorPlan:RetainedPackageStagePlan&{maxReservation:number;plannedCalls:number;plannedTokens:number;availableCalls:number;availableTokens:number;contingencyTokens:number};projectTokens:number;rootId:string;rootTokens:number;workerId:string;workerTokens:number;otherWorkerContractTokens:number;otherChildTokens:number;otherPackageTokens:number};
 export type RetainedParentAmendment={projectTokens:{current:number;proposed:number};root:{id:string;current:number;proposed:number};worker:{id:string;current:number;proposed:number}};
 export type NativePackageCapacity={
  rejectedReentry?:RetainedReentryPosition;
@@ -222,6 +223,16 @@ export function rejectedRetainedNativePackageLifecycleProposal(snapshot:Lifecycl
  const parentAmendment:RetainedParentAmendment={projectTokens:{current:reentry.projectTokens,proposed:reentry.projectTokens+projectDelta},
   root:{id:reentry.rootId,current:reentry.rootTokens,proposed:reentry.rootTokens+projectDelta},
   worker:{id:reentry.workerId,current:reentry.workerTokens,proposed:reentry.workerTokens+workerDelta}};
+ const ownerExceptionHandoff=reentry.ownerExceptionHandoff??[];
+ if(!Array.isArray(ownerExceptionHandoff)||ownerExceptionHandoff.length>100||
+  new Set(ownerExceptionHandoff.map(entry=>entry.exception?.id)).size!==ownerExceptionHandoff.length||
+  ownerExceptionHandoff.some(entry=>!entry.exception?.id||entry.exception.project_id!==snapshot.binding.projectId||
+   entry.exception.owner_id!==reentry.rootId||entry.exception.origin_id!==reentry.rootId||
+   entry.exception.status!=='owner_required'||!['resources','authority'].includes(entry.exception.reason)||
+   entry.exception.resolution!==null||!entry.exception.detail||!entry.escalation?.decisionId||
+   !entry.escalation.assignmentId||!entry.escalation.missionId||entry.escalation.command?.action!=='escalate'||
+   entry.escalation.command.exceptionId!==entry.exception.id))
+  throw Error('Exact historical owner escalation evidence required');
  const window=capacity.window;
  if(!window||window.kind!=='retained-wip-window-v1'||window.priorCutoffMs!==current.expiresAt||!hash(window.stateHash)||
   !integer(window.minimumSeconds)||window.minimumSeconds<1||window.minimumSeconds>=86400||window.durationSeconds!==86400||
@@ -234,8 +245,9 @@ export function rejectedRetainedNativePackageLifecycleProposal(snapshot:Lifecycl
  const proposal={...body,checkpointSha:wip.checkpointSha,shortages:['nativeTokens','executionAuthority','time'],
   monetarySemantics:'Maximum additional native exposure is the cumulative native ceiling less all settled charges. Parent and package monetary ceilings and protected reserves remain unchanged. Only the listed parent and delegated token allocations increase.',
   conservativeIncrementalMicrousd:String(ceiling-committed),
-  uncertainties:[resources.reason,'The existing protected assessment reserve is also retained as delegated worker headroom for separate final assessment contracts. Native assessment tokens, calls and spending limits are unchanged.','The original bounded plan uses the largest authenticated request reservation. Flexible calls share its remaining contingency; this is a planning estimate, not guaranteed completion.'],
+  uncertainties:[resources.reason,...(ownerExceptionHandoff.length?['The listed historical owner-level resource/authority escalations are returned to the original Director for evidence-bound disposition. They remain open until the normal resolution controls accept completed evidence. No exception is declared resolved by this approval.']:[]),'The existing protected assessment reserve is also retained as delegated worker headroom for separate final assessment contracts. Native assessment tokens, calls and spending limits are unchanged.','The original bounded plan uses the largest authenticated request reservation. Flexible calls share its remaining contingency; this is a planning estimate, not guaranteed completion.'],
   evidence:[{source:'authenticated-retained-wip-capacity',sourceStateHash:capacity.sourceStateHash,packageId:capacity.packageId,resources,checkpoint,
-   plan:prior,pricing:capacity.pricing,protectedReserves:capacity.reserves,window,parentAmendment,currentDelegated:capacity.current}]};
+   plan:prior,pricing:capacity.pricing,protectedReserves:capacity.reserves,window,parentAmendment,currentDelegated:capacity.current,
+   ...(ownerExceptionHandoff.length?{ownerExceptionHandoff}: {})}]};
  return {...proposal,id:createHash('sha256').update(canonical(proposal)).digest('hex')};
 }
