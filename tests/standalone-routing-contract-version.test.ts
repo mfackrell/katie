@@ -369,3 +369,18 @@ test(`${contract ? 'saved ' + contract : 'fresh single-round work'} uses four jo
       'only the new contract requests explicitly qualified recovery alternatives');
   }
 });
+
+// Offline replay of demonstrated failure shapes, not a claim of new model votes.
+import { routingJudgmentFactValidator } from '../lib/router/routing-judgment-facts';
+import type { RoutingCapabilityMatrix } from '../lib/router/capability-matrix';
+test('cost-led conversational vote requires relevant measured quality on both candidates',()=>{
+  const matrix=(known:boolean)=>({version:'routing-capability-matrix-v2',providers:['openai','anthropic'],columns:['provider_index','model','facts_index','prices','ratings'],facts:[[]],ratingColumns:[['conversational_intelligence'],['reasoning_depth']],rows:[[0,'fixture-a',0,[1,1],[[known?3:'-',9],0]],[1,'fixture-b',0,[2,2],[[known?8:'-',9],0]]]}) as unknown as RoutingCapabilityMatrix;
+  const vote={selected:{provider:'openai',model:'fixture-a'},selection_justification:'Low complexity and low cost make this adequate.',quality_qualification:{selected_fit:'Text support is available.',evidence_basis:'Reasoning depth is known.',cost_after_qualification:'Selected is cheaper.'},alternatives:[{provider:'anthropic',model:'fixture-b',quality_qualified:true}]};
+  assert.equal(routingJudgmentFactValidator(matrix(false)).conversationTradeoffSupported(vote),false);
+  assert.equal(routingJudgmentFactValidator(matrix(true)).conversationTradeoffSupported(vote),false);
+  const uncertain={...vote,selection_justification:'Provisional quality-first fit.',quality_qualification:{...vote.quality_qualification,cost_after_qualification:'Cost not used; quality unverified.'}};
+  assert.equal(routingJudgmentFactValidator(matrix(false)).conversationTradeoffSupported(uncertain),true);
+  const evidence={...vote,quality_qualification:{...vote.quality_qualification,selected_fit:'Compare conversational intelligence on the specific task.',evidence_basis:'Conversational intelligence measured in the same task scope.'}};
+  assert.equal(routingJudgmentFactValidator(matrix(true)).conversationTradeoffSupported(evidence),true);
+  assert.equal(routingJudgmentFactValidator(matrix(false)).conversationTradeoffSupported(evidence),false);
+});
