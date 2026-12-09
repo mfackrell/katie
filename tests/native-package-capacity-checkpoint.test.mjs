@@ -7,7 +7,7 @@ import {modules} from './helpers/load-project-modules.mjs';
 import {encodeDeveloperHandoff} from '../scripts/benchmark/developer-dispatch-contract.mjs';
 import {loadRetainedOrdinaryRecoveryDiagnostics} from '../scripts/benchmark/native-wip-recovery.mjs';
 const load=modules(),{digest}=load('@/lib/projects/contract');
-const {authenticateNativePackageCleanBaseline:authenticate,parseNativeCapacityDenial:parseDenial}=load('@/lib/agents/native-package-capacity-checkpoint');
+const {authenticateNativePackageCleanBaseline:authenticate,parseNativeCapacityDenial:parseDenial,parseNativeRejectedCheckpointHistory:parseRejectedHistory}=load('@/lib/agents/native-package-capacity-checkpoint');
 const clone=value=>JSON.parse(JSON.stringify(value));
 function archive(value){
  const name=Buffer.from('native-metered-review.json.diagnostics.json'),body=Buffer.from(JSON.stringify(value));
@@ -108,6 +108,38 @@ test('capacity diagnosis requires every actual count and one final authenticated
  for(const log of [f.state.logs.replace('24533','24532'),f.state.logs.replace('GATEWAY_ADMISSION_DENIED','GATEWAY_REQUEST_DENIED'),f.state.logs.split('\n').slice(1).join('\n'),f.state.logs+'\n2026-12-03T23:45:48.000Z NATIVE_GATEWAY_DENIAL_CODE GATEWAY_ADMISSION_DENIED'])assert.throws(()=>parseDenial(log,f.calls),/DENIED/);
  const changed=clone(f.calls);changed[0].reserved_tokens--;assert.throws(()=>parseDenial(f.state.logs,changed),/settled source calls/);
  f.state.build.run_id++;await assert.rejects(authenticate(f.input),/failed-run job attempt/);
+});
+
+test('rejected retained checkpoint logs bind exactly the settled requests without inventing an admission denial',()=>{
+ const f=fixture(),observed=[{input:7399,reserved:12519,actual:7481},{input:9898,reserved:15018,actual:10006},
+  {input:11281,reserved:16401,actual:11390},{input:13153,reserved:18273,actual:16573}];
+ const calls=clone(f.calls);
+ observed.forEach((o,i)=>Object.assign(calls[i],{reserved_tokens:o.reserved,actual_tokens:o.actual}));
+ const counts=observed.map((o,i)=>`2026-12-07T15:41:${35+i*3}.000Z NATIVE_GATEWAY_INPUT_COUNT ${JSON.stringify({
+  inputTokens:o.input,opaqueHeadroom:0,outputCap:4096,protocolHeadroom:1024,reservationTokens:o.reserved,requestHash:String(i+1).repeat(64)})}`);
+ const terminal='2026-12-07T15:42:22.0976595Z NATIVE_GATEWAY_DENIAL_CODE NATIVE_WIP_CHECKPOINT_DENIED';
+ const logs=[...counts,terminal].join('\n'),before=clone(calls);
+ const proof=parseRejectedHistory(logs,[...calls].reverse());
+ assert.equal(proof.code,'NATIVE_WIP_CHECKPOINT_DENIED');
+ assert.equal(proof.maxObservedReservation,18273);
+ assert.equal(proof.requests.reduce((n,r)=>n+r.reservationTokens,0),62211);
+ assert.equal(proof.requests.reduce((n,r)=>n+r.actualTokens,0),45450);
+ assert.deepEqual(Array.from(proof.requests,r=>r.callId),calls.map(c=>c.id));
+ assert.match(proof.logDigest,/^[a-f0-9]{64}$/);
+ assert.equal('admission' in proof,false);
+ assert.deepEqual(calls,before);
+ assert.throws(()=>parseDenial(logs,calls),/DENIED/);
+ assert.throws(()=>parseDenial(logs,calls,true),/DENIED/);
+ for(const log of [
+  counts.join('\n'),[...counts.slice(1),terminal].join('\n'),
+  [...counts,counts[3],terminal].join('\n'),logs+'\n'+terminal,
+  logs.replace('NATIVE_WIP_CHECKPOINT_DENIED','GATEWAY_ADMISSION_DENIED'),
+  logs.replace('12519','12518'),logs.replace('2'.repeat(64),'1'.repeat(64)),
+ ])assert.throws(()=>parseRejectedHistory(log,calls),/DENIED/);
+ for(const change of [
+  x=>{x[1].id=x[0].id;},x=>{x[0].state='unresolved';},x=>{x[0].reserved_tokens--;},
+  x=>{x[0].actual_tokens=0;},x=>{x[0].actual_tokens=x[0].reserved_tokens+1;},
+ ]){const bad=clone(calls);change(bad);assert.throws(()=>parseRejectedHistory(logs,bad),/DENIED/);}
 });
 
 test('complete all-attempt inventory selects only the authenticated attempt without unstable attempt endpoints',async()=>{
@@ -405,4 +437,240 @@ test('renewed retained successor requires the exact authenticated time receipt a
  assert.equal(f.fresh.consumed_at,null);
  f.input.executionWindow={...window,cutoff:new Date(Date.parse(deadline)+1000).toISOString()};
  await assert.rejects(loadRetainedOrdinaryRecoveryDiagnostics(h),/execution-window receipt differs/);
+});
+
+
+const {inspectConsumedRetainedOwnerLineage:inspectLineage}=load('@/lib/agents/native-package-capacity-checkpoint');
+async function consumedNestedLineageFixture(){
+ const f=await retainedSuccessorFixture(),{input,oldApproval,prior,approval,fresh,offer,decision,evidence}=f;
+ const saved=input.snapshot.snapshot,packageId=randomUUID();
+ const chain=[oldApproval,prior,approval,fresh];
+ const created=['2026-12-03T21:59:00Z','2026-12-03T22:02:00Z','2026-12-03T23:43:00Z','2026-12-04T00:00:00Z'];
+ fresh.consumed_at='2026-12-04T00:01:00Z';
+ oldApproval.developer_authority.checkpoint={kind:'prior-original-proof'};
+ fresh.developer_authority.retainedCapacityAmendment.packageId=packageId;
+ const offers=[],decisions=[];
+ for(let i=0;i<chain.length;i++){
+  const a=chain[i];
+  a.created_at=created[i];
+  a.developer_proposal_id=i===3?offer.id:String(i+1).repeat(64);
+  a.developer_authority.snapshotHash=i===3?offer.snapshot_hash:String(i+5).repeat(64);
+  offers.push(i===3?{...offer,created_at:created[i],proposal:{evidence:[{source:evidence.kind,packageId,
+   sourceStateHash:evidence.capacitySourceStateHash,checkpoint:clone(evidence)}]}}:
+   {id:a.developer_proposal_id,owner_id:a.owner_id,task_id:a.task_id,project_id:a.project_id,
+    snapshot_hash:a.developer_authority.snapshotHash,checkpoint:clone(a.developer_authority.checkpoint),created_at:created[i]});
+  decisions.push(i===3?{...decision,created_at:created[i]}:
+   {proposal_id:a.developer_proposal_id,owner_id:a.owner_id,decision:'approved',developer_approval_id:a.id,created_at:created[i]});
+ }
+ saved.grants.push({...clone(f.grant),id:randomUUID(),developer_approval_id:fresh.id,execution_epoch:3,created_at:fresh.consumed_at});
+ return {...f,lineageInput:{snapshot:input.snapshot,packageId,historicalApprovals:chain,historicalOffers:offers,historicalDecisions:decisions}};
+}
+test('consumed nested retained owner lineage binds the prior renewal and unused ancestor to the original WIP without authorizing execution',async()=>{
+ const f=await consumedNestedLineageFixture(),before=clone(f.lineageInput);
+ const result=inspectLineage(f.lineageInput);
+ assert.equal(result.kind,'consumed-retained-owner-lineage');
+ assert.equal(result.approvalId,f.fresh.id);
+ assert.equal(result.renewalApprovalId,f.approval.id);
+ assert.equal(result.unusedApprovalId,f.prior.id);
+ assert.equal(result.originalApprovalId,f.oldApproval.id);
+ assert.equal(result.retainedCheckpointSha,f.record.checkpointSha);
+ assert.equal(result.priorFailureRunId,String(f.state.run.id));
+ assert.match(result.lineageDigest,/^[a-f0-9]{64}$/);
+ // The fixture includes objects returned by the isolated VM; compare their
+ // complete JSON data in the same realm without weakening the immutability assertion.
+ assert.deepEqual(clone(f.lineageInput),before);
+ // Existing ordinary clean-denial authentication cannot silently accept this
+ // consumed nested successor as its immediate unused renewal predecessor.
+ await assert.rejects(authenticateRetained(f.input),/retained renewal history differs/);
+});
+test('consumed nested lineage rejects stale evidence, missing links, changed owner decisions and grants',async()=>{
+ for(const mutate of [
+  f=>{f.fresh.consumed_at=null;},
+  f=>{f.prior.consumed_at='2026-12-03T22:03:00Z';},
+  f=>{f.fresh.previous_developer_approval_id=f.prior.id;},
+  f=>{f.approval.previous_developer_approval_id=f.oldApproval.id;},
+  f=>{f.lineageInput.historicalApprovals.shift();},
+  f=>{f.lineageInput.historicalApprovals.push(clone(f.fresh));},
+  f=>{f.lineageInput.historicalOffers[3].checkpoint.latestFailure.runId='999';},
+  f=>{f.lineageInput.historicalOffers[3].proposal.evidence[0].packageId=randomUUID();},
+  f=>{f.lineageInput.historicalDecisions[2].decision='rejected';},
+  f=>{f.lineageInput.historicalDecisions[3].developer_approval_id=f.approval.id;},
+  f=>{f.lineageInput.historicalDecisions[1].owner_id=randomUUID();},
+  f=>{f.fresh.developer_authority.retainedCapacityAmendment.packageId=randomUUID();},
+  f=>{f.approval.developer_authority.checkpoint.checkpointSha='9'.repeat(40);},
+  f=>{f.input.snapshot.snapshot.grants.push({...clone(f.grant),developer_approval_id:f.prior.id});},
+  f=>{f.input.snapshot.snapshot.grants.at(-1).execution_epoch=1;},
+ ]){const f=await consumedNestedLineageFixture();mutate(f);assert.throws(()=>inspectLineage(f.lineageInput),/DENIED/);}
+});
+
+
+const {inspectRejectedRetainedNativeCapacity:inspectRejectedRetained}=load('@/lib/agents/native-package-capacity-checkpoint');
+async function rejectedNestedFixture(){
+ const f=await consumedNestedLineageFixture(),{input,state,fresh,lineageInput,record}=f;
+ const saved=input.snapshot.snapshot,currentGrant=saved.grants.at(-1),runId='47856811505',jobId=146759901474;
+ const started='2026-12-04T00:00:30Z',finished='2026-12-04T00:03:00Z';
+ const run={...clone(state.run),id:Number(runId),head_sha:f.release,created_at:started,updated_at:finished};
+ const build={...clone(state.build),id:jobId,run_id:run.id,started_at:started,completed_at:finished};
+ const artifact={...clone(state.artifact),id:16076411669,workflow_run:{id:run.id,head_sha:run.head_sha}};
+ const diagnostics={version:'bounded-execution-v1',taskId:input.task.id,runId,completed:false,failure:'NATIVE_WIP_CHECKPOINT_DENIED',
+  wipFailure:'NATIVE_WIP_CHECKPOINT_DENIED',lifecycleEvidence:null,recovery:{verification:'unverified',phase:'implementation',
+   checkpointSha:record.checkpointSha,completedCheckpointSha:record.completedCheckpointSha},
+  phases:[{phase:'implementation',terminalEvent:'turn.failed',outcome:{code:1}}],
+  snapshots:[{label:'final',head:record.completedCheckpointSha,status:[' M app/approved/page.tsx',' M app/approved/legacy.ts']}]};
+ const latest=saved.calls.filter(c=>input.missionCalls.some(m=>m.id===c.request_key&&m.lease===f.grant.id)).map((c,i)=>{
+  const next={...clone(c),id:randomUUID(),request_key:randomUUID(),provider_request_id:'resp-rejected-'+i,created_at:'2026-12-04T00:01:'+String(10+i*3).padStart(2,'0')+'Z'};
+  next.legacy_mission_call_id=next.request_key;return next;
+ });
+ const logs=state.logs.split('\n').slice(0,latest.length).map(line=>line.replace(/^\S+ /,'2026-12-04T00:01:10.000Z '));
+ logs.push('2026-12-04T00:01:50.000Z NATIVE_GATEWAY_DENIAL_CODE NATIVE_WIP_CHECKPOINT_DENIED');
+ for(const c of latest){
+  saved.calls.push(c);input.missionCalls.push({id:c.request_key,job_id:input.task.id,lease:currentGrant.id,reserved_tokens:c.reserved_tokens,actual_tokens:c.actual_tokens});
+  saved.mission.calls++;saved.mission.actual_tokens+=c.actual_tokens;saved.account.spent_tokens+=c.actual_tokens;
+ }
+ input.task.status='blocked';saved.project.status='blocked';saved.mission.status='blocked';saved.assignment.status='failed';
+ saved.capacityManager={assignmentId:randomUUID(),missionId:randomUUID(),sourceMissionId:saved.mission.id,principalId:randomUUID()};
+ saved.project.active_mission_id=saved.capacityManager.missionId;
+ input.task.external.receipt={...input.task.external.receipt,run_id:run.id,checks:{build:'failure'}};
+ saved.task=clone(input.task);
+ input.dispatchEvents.push({event:'developer_native_dispatch_claimed',project_id:fresh.project_id,
+  data:{approvalId:fresh.id,taskId:fresh.task_id,releaseSha:f.release},created_at:'2026-12-04T00:00:20Z'});
+ const issue={user:{login:'mfackrell'},body:'<!-- katie-managed-task:'+fresh.task_id+' -->\n\n'+encodeDeveloperHandoff({
+  taskId:fresh.task_id,projectId:fresh.project_id,accountId:fresh.account_id,approvalId:fresh.id,authorityKind:'ordinary-developer',
+  scopeHash:input.context.scopeHash,contractHash:input.context.contractHash,baselineSha:input.context.baselineSha,releaseSha:f.release,
+  expiresAt:Date.parse('2026-12-04T00:10:00Z')},input.handoffKey,Date.parse(started))};
+ const rejectedState={run,build,artifact,diagnostics,logs:logs.join('\n'),issue};
+ const github=input.github;
+ input.github=async(path,binary)=>{
+  if(path.endsWith('/actions/runs/'+runId))return rejectedState.run;
+  if(path.endsWith('/actions/runs/'+runId+'/artifacts?per_page=100'))return {total_count:1,artifacts:[rejectedState.artifact]};
+  if(path.endsWith('/actions/artifacts/'+artifact.id+'/zip'))return archive(rejectedState.diagnostics);
+  if(path.endsWith('/actions/runs/'+runId+'/jobs?filter=all&per_page=100'))return {total_count:1,jobs:[rejectedState.build]};
+  if(path.endsWith('/actions/jobs/'+jobId+'/logs'))return Buffer.from(rejectedState.logs);
+  return github(path,binary);
+ };
+ input.readIssue=async()=>rejectedState.issue;
+ const rejectedInput={...input,...lineageInput,intent:'ordinary-retained-rejected-checkpoint-inspection'};
+ return {...f,rejectedInput,rejectedState,latest,currentGrant};
+}
+test('integrated retained rejected inspection authenticates original Git WIP, consumed owner lineage, latest signed run and settled calls without admission',async()=>{
+ const f=await rejectedNestedFixture(),before=clone(f.rejectedInput.snapshot),proof=await inspectRejectedRetained(f.rejectedInput);
+ assert.equal(proof.kind,'inspected-retained-rejected-checkpoint');
+ assert.equal(proof.lineage.approvalId,f.fresh.id);
+ assert.equal(proof.retainedWip.checkpointSha,f.record.checkpointSha);
+ assert.equal(proof.latestFailure.kind,'authenticated-rejected-checkpoint');
+ assert.equal(proof.latestFailure.runId,String(f.rejectedState.run.id));
+ assert.equal(proof.latestFailure.history.code,'NATIVE_WIP_CHECKPOINT_DENIED');
+ assert.equal(proof.latestFailure.history.requests.length,f.latest.length);
+ assert.deepEqual(clone(proof.latestFailure.settledCallIds),f.latest.map(c=>c.id).sort());
+ assert.equal(proof.latestFailure.settledTokens,before.snapshot.account.spent_tokens);
+ assert.equal('admission' in proof.latestFailure,false);
+ assert.equal('checkpointSha' in proof.latestFailure,false);
+ assert.deepEqual(clone(proof.latestFailure.diagnostic.unauthorized),[{status:' M',path:'app/approved/legacy.ts'}]);
+ assert.deepEqual(clone(f.rejectedInput.snapshot),before);
+ await assert.rejects(authenticateRetained(f.input),/retained renewal history differs/);
+});
+test('integrated rejected inspection fails closed for mismatched history, signed identity, dirty evidence, accounting or WIP',async()=>{
+ for(const mutate of [
+  f=>{f.lineageInput.historicalDecisions[3].decision='rejected';},
+  f=>{f.rejectedState.issue.body='not a signed issue';},
+  f=>{f.rejectedState.diagnostics.failure='GATEWAY_ADMISSION_DENIED';},
+  f=>{f.rejectedState.diagnostics.snapshots[0].status=[' M app/approved/page.tsx'];},
+  f=>{f.rejectedState.logs=f.rejectedState.logs.replace('NATIVE_WIP_CHECKPOINT_DENIED','GATEWAY_ADMISSION_DENIED');},
+  f=>{f.latest[0].state='reserved';},
+  f=>{f.currentGrant.created_at='2026-12-03T23:00:00Z';},
+  f=>{f.state.refs.push(clone(f.state.refs[0]));},
+ ]){const f=await rejectedNestedFixture();mutate(f);await assert.rejects(inspectRejectedRetained(f.rejectedInput));}
+});
+
+test('server rejected inspection uses only explicit read-only RPC and bound historical offers/decisions',async()=>{
+ const previousKey=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY,previousToken=process.env.GITHUB_TOKEN;
+ try{
+  process.env.GITHUB_TOKEN='fixture-only';
+  for(const mode of ['valid','strict','wrong-mode','missing-decision','drift','short-charge']){
+   const f=await rejectedNestedFixture(),i=f.rejectedInput,s=i.snapshot,saved=s.snapshot;
+   process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY=i.handoffKey;
+   const ownerId=s.ownerId,taskId=i.task.id,projectId=i.context.projectId,jobId=saved.capacityManager.assignmentId,packageId=i.packageId;
+   const conservative=i.missionCalls.reduce((n,c)=>n+Math.max(c.reserved_tokens,c.actual_tokens),0);
+   const position={source:{inspectionKind:'rejected-checkpoint-inspection',taskId,projectId,assignmentId:jobId,packageId},
+    capacity:{taskId,packageId,approvalId:s.approvalId,accountId:s.accountId,scopeHash:i.context.scopeHash,failedRunId:String(f.rejectedState.run.id),
+     usage:{nativeTokens:saved.account.spent_tokens,smartTokens:mode==='short-charge'?conservative-1:conservative,calls:i.missionCalls.length}},lifecycle:s};
+   if(mode==='wrong-mode')delete position.source.inspectionKind;
+   const tables={mission_calls:i.missionCalls,project_events:i.dispatchEvents,benchmark_native_spending_approvals:i.historicalApprovals,
+    benchmark_lifecycle_proposals:i.historicalOffers,benchmark_lifecycle_decisions:mode==='missing-decision'?i.historicalDecisions.slice(0,-1):i.historicalDecisions};
+   let reads=0,historyReads=0;
+   const db={rpc:async(name,args)=>{
+    assert.equal(name,'project_retained_wip_capacity_inspect');
+    assert.deepEqual(clone(args),{p_owner:ownerId,p_task:taskId,p_job:jobId,p_package:packageId,...(mode==='strict'?{}:{p_inspection:'rejected-checkpoint-inspection'})});
+    reads++;
+    if(mode==='strict')return {data:null,error:{message:'strict reader denied rejected state'}};
+    return {data:clone(position),error:null};
+   },from(table){
+    assert.ok(table in tables);const filters=[],sort=[];
+    const q={select(){return q;},eq(k,v){filters.push([k,v]);return q;},in(k,v){filters.push([k,clone(v)]);return q;},
+     order(k){sort.push(k);return q;},limit(){return q;},async returns(){
+      if(table==='benchmark_lifecycle_proposals'||table==='benchmark_lifecycle_decisions'){
+       assert.ok(filters.some(([k,v])=>k==='owner_id'&&v===ownerId));
+       assert.ok(filters.some(([k,v])=>k===(table==='benchmark_lifecycle_proposals'?'id':'proposal_id')&&Array.isArray(v)&&v.includes(f.fresh.developer_proposal_id)));
+      }
+      const result=clone(tables[table]);if(table==='benchmark_lifecycle_decisions'&&mode==='drift'&&++historyReads===2)result[0].decision='rejected';
+      return {data:result,error:null};
+     }};return q;
+   }};
+   class GitHub{
+    request=async command=>{assert.ok(command.startsWith('GET /repos/mfackrell/katie/actions/'));return {data:await i.github(command.slice(4),true)};};
+    git={listMatchingRefs:async()=>({data:await i.listWipRefs()}),getCommit:async({commit_sha})=>({data:await i.readCommit(commit_sha)})};
+    issues={get:async n=>({data:await i.readIssue(n.issue_number)})};
+   }
+   const service=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
+    '@/lib/agents/store':{readTask:async()=>i.task},'@/lib/projects/store':{getDevelopmentProjectContext:async()=>i.context}})('@/lib/agents/development');
+   const args=[ownerId,taskId,jobId,packageId];
+   if(mode==='strict'){await assert.rejects(service.authenticatedRetainedNativePackageCapacity(...args),/inspection unavailable/);assert.equal(reads,1);continue;}
+   if(mode!=='valid'){await assert.rejects(service.authenticatedRejectedRetainedNativePackageInspection(...args));continue;}
+   const before=clone(position),result=await service.authenticatedRejectedRetainedNativePackageInspection(...args);
+   assert.equal(result.evidence.kind,'inspected-retained-rejected-checkpoint');
+   assert.equal(result.conservativeNativeTokens,conservative);assert.equal(result.checkpoint.latestFailure.kind,'authenticated-rejected-checkpoint');
+   assert.equal(reads,2);assert.deepEqual(clone(position),before);
+  }
+ }finally{
+  if(previousKey===undefined)delete process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;else process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY=previousKey;
+  if(previousToken===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=previousToken;
+ }
+});
+
+test('rejected retained successor authenticates owner lineage and rejected diagnostics through the actual dispatcher and native host',async()=>{
+ const f=await rejectedNestedFixture(),input=f.rejectedInput,saved=input.snapshot.snapshot,parent=clone(saved.approval);
+ const p=await inspectRejectedRetained(input),evidence=clone({kind:'authenticated-retained-wip-capacity',version:1,retainedWip:p.retainedWip,
+  retainedDiagnosticsDigest:p.retainedDiagnosticsDigest,latestFailure:p.latestFailure,lineage:p.lineage,capacitySourceStateHash:'9'.repeat(64)});
+ const release='e'.repeat(40),id=randomUUID(),offerId='f'.repeat(64),snapshotHash='8'.repeat(64);
+ const stamp=new Date().toISOString(),deadline=new Date(Date.parse(stamp)+86400000).toISOString();
+ const fresh={...parent,id,consumed_at:null,deadline,previous_developer_approval_id:parent.id,developer_proposal_id:offerId,
+  developer_authority:{...parent.developer_authority,releaseSha:release,snapshotHash,retainedCapacityEvidence:evidence,
+   retainedCapacityAmendment:{version:'authenticated-retained-wip-capacity-v1',proposalId:offerId,packageId:input.packageId,capacitySourceStateHash:evidence.capacitySourceStateHash}}};
+ const offer={id:offerId,owner_id:fresh.owner_id,task_id:fresh.task_id,project_id:fresh.project_id,snapshot_hash:snapshotHash,checkpoint:clone(evidence),
+  proposal:{proposed:{windowStartsAt:'authenticated_commit',durationSeconds:86400,expiresAt:null}}};
+ const decision={proposal_id:offerId,owner_id:fresh.owner_id,decision:'approved',developer_approval_id:id};
+ const window={id,project_id:fresh.project_id,owner_id:fresh.owner_id,release_sha:release,prior_cutoff:parent.deadline,cutoff:deadline,authorized_at:stamp};
+ input.executionWindow=window;input.historicalApprovals.push(fresh);input.historicalOffers.push(offer);input.historicalDecisions.push(decision);
+ Object.assign(saved.project,{status:'running',active_mission_id:saved.mission.id,deadline});
+ Object.assign(saved.mission,{status:'running',deadline});saved.assignment.status='waiting_external';
+ input.task.status='dispatching';Object.assign(input.task.external,{developerApprovalId:id,lifecycleProposalId:offerId});
+ delete input.task.external.developerDispatchSince;delete input.task.external.developerReleaseSha;
+ saved.task=clone(input.task);saved.approval=fresh;input.snapshot.approvalId=id;
+ const before=clone(input.snapshot);
+ assert.deepEqual(clone(await authenticateSuccessor(input,offer,decision,release)),evidence);
+ assert.deepEqual(clone(input.snapshot),before);
+ const proof={authorityKind:'ordinary-developer',approvalId:id,releaseSha:release,taskId:fresh.task_id,projectId:fresh.project_id,accountId:fresh.account_id,scopeHash:input.context.scopeHash};
+ const readOne=async(table,column,value)=>{
+  const data=table==='benchmark_native_spending_approvals'?input.historicalApprovals:
+   table==='benchmark_lifecycle_proposals'?input.historicalOffers:table==='benchmark_lifecycle_decisions'?input.historicalDecisions:
+   table==='project_execution_windows'?[window]:table==='mission_calls'?input.missionCalls:[];
+  const row=data.find(x=>x[column]===value);assert.ok(row,table+' '+column);return clone(row);
+ };
+ Object.assign(input.task.external,{developerReleaseSha:release,developerDispatchSince:stamp});
+ const host={task:input.task,repository:'mfackrell/katie',github:input.github,approval:fresh,project:saved.project,context:input.context,
+  refs:f.state.refs.map(r=>({ref:r.ref,checkpointSha:r.object.sha})),proof,snapshot:input.snapshot,readOne};
+ const recovered=await loadRetainedOrdinaryRecoveryDiagnostics(host);
+ assert.deepEqual(recovered.record,f.record);assert.notEqual(recovered.run.id,Number(evidence.latestFailure.runId));assert.equal(fresh.consumed_at,null);
+ f.rejectedState.logs+='\nchanged receipt';
+ await assert.rejects(loadRetainedOrdinaryRecoveryDiagnostics(host),/latest rejected request log changed/);
 });

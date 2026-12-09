@@ -1,7 +1,8 @@
 // External transport adapters only. All planning/authorization/dispatch functions
 // execute their production implementation against a disposable PostgreSQL DB.
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,existsSync} from 'node:fs';
+import {readRecoveryArtifact} from './native-recovery-artifacts.mjs';
 import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {syntheticPreviewOrigin} from './lifecycle-preview-transport.mjs';
@@ -31,12 +32,12 @@ export function zipJSON(name,value){
 }
 export function githubTransport({fixture,release,trace,issue}){
  const git=(...args)=>execFileSync('git',['--git-dir',fixture.remote,...args],{encoding:'utf8'}).trim();
- const verifiedFiles=()=>git('diff','--name-status','--no-renames',fixture.baseline,fixture.completion.reviewedHeadSha).split('\n').filter(Boolean).map(line=>{
+ const verifiedFiles=(base=fixture.baseline,head=fixture.completion.reviewedHeadSha)=>git('diff','--name-status','--no-renames',base,head).split('\n').filter(Boolean).map(line=>{
   const [code,filename]=line.split('\t');
   assert.ok(['A','M','D'].includes(code)&&filename,'Unsupported synthetic source diff kind');
-  const [added,deleted]=git('diff','--numstat','--no-renames',fixture.baseline,fixture.completion.reviewedHeadSha,'--',filename).split('\t');
+  const [added,deleted]=git('diff','--numstat','--no-renames',base,head,'--',filename).split('\t');
   assert.match(added,/^\d+$/);assert.match(deleted,/^\d+$/);
-  return {filename,status:{A:'added',M:'modified',D:'removed'}[code],additions:Number(added),deletions:Number(deleted),patch:git('diff','--no-ext-diff','--no-renames',fixture.baseline,fixture.completion.reviewedHeadSha,'--',filename)};
+  return {filename,status:{A:'added',M:'modified',D:'removed'}[code],additions:Number(added),deletions:Number(deleted),patch:git('diff','--no-ext-diff','--no-renames',base,head,'--',filename)};
  });
 
  const workflow=()=>JSON.parse(readFileSync(fixture.root+'/workflow.json','utf8'));
@@ -45,9 +46,14 @@ export function githubTransport({fixture,release,trace,issue}){
  const bound=args=>{assert.equal(args.owner,'mfackrell');assert.equal(args.repo,'katie');};
  return class GitHub{
   users={getAuthenticated:async()=>({data:{login:'mfackrell',type:'User'}})};
-  request=async path=>{assert.ok(path.startsWith('GET /repos/mfackrell/katie/actions/'));return {data:path.endsWith('/zip')?binary(Number(path.match(/artifacts\/(\d+)/)[1])):path.includes('/artifacts?')?artifacts():workflow()};};
-  repos={listDeployments:async args=>{bound(args);assert.equal(args.sha,fixture.completion.reviewedHeadSha);return {data:[{id:132,sha:args.sha,creator:{login:'vercel[bot]'},production_environment:false,environment:'Preview'}]};},listDeploymentStatuses:async args=>{bound(args);assert.equal(args.deployment_id,132);return {data:[{id:133,state:'success',creator:{login:'vercel[bot]'},environment:'Preview',environment_url:syntheticPreviewOrigin}]};},compareCommitsWithBasehead:async args=>{bound(args);assert.equal(args.basehead,fixture.baseline+'...'+fixture.completion.reviewedHeadSha);return {data:{files:verifiedFiles()}};},get:async args=>{bound(args);return {data:{full_name:'mfackrell/katie',owner:{login:'mfackrell',type:'User'},default_branch:'main',permissions:{push:true}}};},getCommit:async()=>({data:{sha:release}}),getContent:async({path,ref})=>{assert.equal(ref,release);return {data:{type:'file',content:readFileSync(resolve(path)).toString('base64')}};}};
-  git={listMatchingRefs:async({ref})=>({data:git('for-each-ref','--format=%(refname) %(objectname)','refs/'+ref).split('\n').filter(Boolean).map(line=>{const[ref,sha]=line.split(' ');return {ref,object:{sha}};})}),getCommit:async({commit_sha})=>({data:{tree:{sha:git('show','-s','--format=%T',commit_sha)},parents:git('show','-s','--format=%P',commit_sha).split(' ').map(sha=>({sha})),message:git('show','-s','--format=%B',commit_sha)}})};
+  request=async path=>{assert.ok(path.startsWith('GET /repos/mfackrell/katie/actions/'));if(existsSync(fixture.root+'/retained-runs')&&!path.endsWith('/artifacts/2/zip'))return {data:readRecoveryArtifact(fixture.root,path.slice(4),path.endsWith('/zip')||path.endsWith('/logs'))};return {data:path.endsWith('/zip')?binary(Number(path.match(/artifacts\/(\d+)/)[1])):path.includes('/artifacts?')?artifacts():workflow()};};
+  repos={listDeployments:async args=>{bound(args);assert.equal(args.sha,fixture.completion.reviewedHeadSha);return {data:[{id:132,sha:args.sha,creator:{login:'vercel[bot]'},production_environment:false,environment:'Preview'}]};},listDeploymentStatuses:async args=>{bound(args);assert.equal(args.deployment_id,132);return {data:[{id:133,state:'success',creator:{login:'vercel[bot]'},environment:'Preview',environment_url:syntheticPreviewOrigin}]};},compareCommitsWithBasehead:async args=>{bound(args);assert.equal(args.basehead,fixture.baseline+'...'+fixture.completion.reviewedHeadSha);const base=fixture.baseline,head=fixture.completion.reviewedHeadSha;
+    const mergeBase=git('merge-base',base,head);
+    const [behind,ahead]=git('rev-list','--left-right','--count',base+'...'+head).split(/\s+/).map(Number);
+    assert.ok(Number.isSafeInteger(behind)&&behind>=0&&Number.isSafeInteger(ahead)&&ahead>=0);
+    const status=ahead&&behind?'diverged':ahead?'ahead':behind?'behind':'identical';
+    return {data:{files:verifiedFiles(mergeBase,head),status,merge_base_commit:{sha:mergeBase},ahead_by:ahead,behind_by:behind}};},get:async args=>{bound(args);return {data:{full_name:'mfackrell/katie',owner:{login:'mfackrell',type:'User'},default_branch:'main',permissions:{push:true}}};},getCommit:async()=>({data:{sha:release}}),getContent:async({path,ref})=>{assert.equal(ref,release);return {data:{type:'file',content:readFileSync(resolve(path)).toString('base64')}};}};
+  git={listMatchingRefs:async({ref})=>({data:git('for-each-ref','--format=%(refname) %(objectname)','refs/'+ref).split('\n').filter(Boolean).map(line=>{const[ref,sha]=line.split(' ');return {ref,object:{sha}};})}),getCommit:async({commit_sha})=>({data:{sha:git('rev-parse',commit_sha),tree:{sha:git('show','-s','--format=%T',commit_sha)},parents:git('show','-s','--format=%P',commit_sha).split(' ').map(sha=>({sha})),message:git('show','-s','--format=%B',commit_sha)}})};
   pulls={get:async args=>{bound(args);assert.equal(args.pull_number,829);assert.ok(fixture.completion);return {data:{number:829,html_url:'https://github.com/mfackrell/katie/pull/829',state:'open',draft:true,merged:false,changed_files:verifiedFiles().length,head:{sha:fixture.completion.reviewedHeadSha,ref:'agent/synthetic-task2c',repo:{full_name:'mfackrell/katie'}},base:{sha:fixture.baseline,repo:{full_name:'mfackrell/katie'}}}};}};
   actions={listJobsForWorkflowRun:async args=>{bound(args);assert.equal(args.run_id,workflow().id);assert.equal(fixture.completion.completed,true);return {data:{jobs:[{id:829,name:'build',conclusion:'success',html_url:'https://github.com/mfackrell/katie/actions/runs/132'}]}};},downloadJobLogsForWorkflowRun:async args=>{bound(args);assert.equal(args.job_id,829);return {data:fixture.verifierLog};},getWorkflow:async args=>{bound(args);assert.equal(args.workflow_id,'autonomous-development.yml');return {data:{state:'active',path:'.github/workflows/autonomous-development.yml'}};},listWorkflowRuns:async args=>{bound(args);assert.equal(args.workflow_id,'autonomous-development.yml');return {data:{workflow_runs:[workflow()]}};},getWorkflowRun:async({run_id})=>{assert.equal(run_id,workflow().id);return {data:workflow()};},listWorkflowRunArtifacts:async()=>({data:{artifacts:[...artifacts().artifacts,{id:2,name:'agent-completion',expired:false,size_in_bytes:10000}]}}),downloadArtifact:async({artifact_id})=>({data:binary(artifact_id)}),createWorkflowDispatch:async args=>{assert.equal(args.workflow_id,'autonomous-development.yml');assert.equal(args.ref,'main');trace.push({boundary:'workflow_dispatch',args,body:issue.body});}};
   issues={create:async args=>{bound(args);assert.ok(args.body.includes('katie-managed-task:')||args.body.includes('katie-task:'));issue.body=args.body;trace.push({boundary:'issue_created',task:fixture.context.projectId});return {data:issue};},get:async()=>({data:issue}),update:async({body})=>{issue.body=body;trace.push({boundary:'issue_handoff_updated'});return {data:issue};}};

@@ -1,7 +1,7 @@
 // Task 2C: one synthetic assignment, real host/route/SQL/dispatcher/recovery.
 // The only substituted boundaries are external identity, GitHub and provider transport.
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,mkdirSync,cpSync,rmSync,existsSync,statfsSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync,cpSync,rmSync,existsSync,statfsSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
@@ -14,21 +14,29 @@ import {integratedOwnerBrowser} from './lifecycle-owner-integrated-browser.mjs';
 import {postgresClient,githubTransport} from './lifecycle-qualification-adapters.mjs';
 import {createLifecycleCheckpoint,qualifyLifecycleContinuation,archive} from './qualify-lifecycle-continuation.mjs';
 import {projectMarker} from '../../scripts/project-context.mjs';
-import {VISUAL_PROFILES} from '../../scripts/project-visual-check.mjs';
+import {VISUAL_PROFILES,readVisualEvidence} from '../../scripts/project-visual-check.mjs';
 import {encodeNativeHandoff} from '../../scripts/benchmark/native-dispatch-contract.mjs';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import config from '../../config/benchmark-715-production-qualification.json' with {type:'json'};
 const hash=v=>createHash('sha256').update(typeof v==='string'?v:JSON.stringify(v)).digest('hex');
 const quote=v=>"'"+v.replaceAll("'","'\"'\"'")+"'";
-export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{adequate=false}={}){
+export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{adequate=false,retained=null}={}){
+ // The retained scenario starts with an isolated, production-schema historical
+ // fixture. No runtime decision, dispatcher, host or delivery RPC is substituted.
+ const rejected=retained!==null;
+ if(rejected){assert.equal(ids.authorityKind,'ordinary-developer');assert.equal(adequate,false);
+  assert.ok(retained.fixture&&retained.issue&&retained.signing&&retained.managerJobId&&retained.packageId);
+  assert.equal(retained.fixture.context.allowedPaths[0],'app/pilot/page.tsx');
+  assert.equal(typeof retained.restoredPage,'string');assert.ok(retained.restoredPage.length);
+ }
  const ordinary=ids.authorityKind==='ordinary-developer';
  if(!ordinary){
  await db.query('reset role');await db.query(readFileSync('supabase/migrations/20261101123639_lifecycle_owner_authorization.sql','utf8'));await db.query('alter table actors add column if not exists actor_kind text');
  for(const name of ['20261022093000_separate_project_resource_estimates.sql','20261028193000_standalone_provider_attempt_ledger.sql','20261101160000_ordinary_developer_authority.sql'])await db.query(readFileSync('supabase/migrations/'+name,'utf8'));
  await db.query('set role service_role');
  }
- const fixture=await createLifecycleCheckpoint(db,ids,{initial:true});
- const {root,remote,context,baseline,one}=fixture,trace=[],report={version:1,mode:adequate?'adequate':'shortage',syntheticOnly:true,paidInference:0,ids,baseline,contract:context.contract,contractHash:context.contractHash,scenarios:[],trace};
+ const fixture=rejected?retained.fixture:await createLifecycleCheckpoint(db,ids,{initial:true});
+ const {root,remote,context,baseline,one}=fixture,trace=[],report={version:1,mode:rejected?'rejected-retained':adequate?'adequate':'shortage',syntheticOnly:true,paidInference:0,ids,baseline,contract:context.contract,contractHash:context.contractHash,scenarios:[],trace};
  const ledger=async()=>(await db.query(`select jsonb_build_object('calls',(select jsonb_agg(to_jsonb(c) order by id) from benchmark_budget_calls c where account_id=$1),'exposures',(select jsonb_agg(to_jsonb(e) order by call_id) from benchmark_dollar_exposures e where account_id=$1),'account',(select to_jsonb(a) from benchmark_budget_accounts a where id=$1)) value`,[ids.account])).rows[0].value;
  const prior=await ledger();report.initialLedgerHash=hash(prior);
  const authorityHistory=async()=>(await db.query(`select jsonb_build_object('proposals',(select jsonb_agg(to_jsonb(p) order by id) from benchmark_lifecycle_proposals p where task_id=$1),'decisions',(select jsonb_agg(to_jsonb(d) order by proposal_id) from benchmark_lifecycle_decisions d join benchmark_lifecycle_proposals p on p.id=d.proposal_id where p.task_id=$1)) value`,[ids.task])).rows[0].value;
@@ -39,27 +47,28 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
  const observations=ordinary?[]:['repair','final_review'].flatMap((stage,k)=>[0,1,2].map(i=>{const calls=rows.slice(k*6+i*2,k*6+i*2+2);return {id:'controlled-history-'+stage+i,stage,source:'verified_phase_receipts',cohort:scope,binding:{projectId:ids.project,scopeHash:scope},completed:true,calls:2,inputTokens:calls.reduce((n,c)=>n+c.provider_usage.input_tokens,0),outputTokens:calls.reduce((n,c)=>n+c.provider_usage.output_tokens,0),seconds:5,operationIds:calls.map(c=>c.id)};}));
  const oldTask=await one('agent_tasks','id',ids.task),oldRun=oldTask.external.receipt?.run_id;
  if(!ordinary)writeFileSync(join(root,'artifact.zip'),archive({taskId:ids.task,runId:String(oldRun),completed:false,phases:[],capacityObservations:observations,snapshots:[{label:'final',head:baseline,status:[]}]}));
- let recovering=false,phaseCounts=new Map(),providerCalls=0;
+ let recovering=rejected,phaseCounts=new Map(),providerCalls=0;
  const provider=async(body,path)=>{
   if(path.endsWith('/input_tokens'))return {type:'application/json',body:JSON.stringify({object:'response.input_tokens',input_tokens:3})};
   const input=JSON.stringify(body.input),phase=input.includes('prior findings remain')?'final-review':input.includes('Fix only the independent reviewer')?'repair':input.includes('fresh independent reviewer')?'review':input.includes('Complete the approved engineering work')?'implementation':null;assert.ok(phase,'Unknown real SDK phase');
-  if(recovering)assert.ok(['repair','final-review'].includes(phase),'Completed engineering replayed');else assert.ok((adequate?['implementation','review','final-review']:['implementation','review']).includes(phase),'Paid repair started before owner approval');
+  if(rejected)assert.ok(['implementation','review','repair','final-review'].includes(phase));else if(recovering)assert.ok(['repair','final-review'].includes(phase),'Completed engineering replayed');else assert.ok((adequate?['implementation','review','final-review']:['implementation','review']).includes(phase),'Paid repair started before owner approval');
   const n=(phaseCounts.get(phase)??0)+1;phaseCounts.set(phase,n);providerCalls++;
-  if(ordinary&&context.allowedPaths.includes('app/pilot/page.tsx')&&phase==='implementation'&&n===2)assert.match(input,/DELEGATED_SIBLINGS_PROTECTED/,'The real sandbox must reject both legacy writes before continuing');const total=adequate||recovering?2:phase==='implementation'?5:6;assert.ok(n<=total);
-  const source='export default function Page(){return <div id="state">'+(adequate||recovering?'Recovered':'Broken')+'</div>}\n';
+  if(!rejected&&ordinary&&context.allowedPaths.includes('app/pilot/page.tsx')&&phase==='implementation'&&n===2)assert.match(input,/DELEGATED_SIBLINGS_PROTECTED/,'The real sandbox must reject both legacy writes before continuing');const total=adequate||recovering||rejected?2:phase==='implementation'?5:6;assert.ok(n<=total);
+  const source='export default function Page(){return <div id="state">'+(adequate||recovering&&!rejected||rejected&&phase!=='implementation'?'Recovered':'Broken')+'</div>}\n';
   const exactScope=ordinary&&context.allowedPaths.includes('app/pilot/page.tsx');
-  const legacyProbe=exactScope?`const a=require('node:assert/strict');const request=f.readFileSync('/trusted/AGENT_REQUEST.md','utf8');a.ok(request.startsWith('AUTHORITATIVE WORKER WRITE SCOPE'));a.ok(request.includes(${JSON.stringify(JSON.stringify(context.allowedPaths))}));for(const p of ['app/pilot/legacy.ts','app/pilot/legacy.spec.ts']){const before=f.readFileSync(p,'utf8');a.throws(()=>f.writeFileSync(p,'UNAUTHORIZED'),/EROFS|EACCES|EBUSY|EPERM/);a.equal(f.readFileSync(p,'utf8'),before)};f.writeFileSync('app/pilot/engine.ts','export const engine = true;\\n');console.log('DELEGATED_SIBLINGS_PROTECTED');`:'';
-  const cmd=phase==='implementation'&&n===1?'node -e '+quote(`const f=require('node:fs');f.mkdirSync('app/pilot',{recursive:true});f.writeFileSync('app/pilot/page.tsx',${JSON.stringify(source)});${legacyProbe}`):phase==='repair'?'node -e '+quote(`const f=require('node:fs'),a=require('node:assert/strict');a.match(f.readFileSync('app/pilot/page.tsx','utf8'),/Broken/);f.writeFileSync('app/pilot/page.tsx',${JSON.stringify(source)});`):'node -e '+quote(`require('node:assert/strict').match(require('node:fs').readFileSync('app/pilot/page.tsx','utf8'),/${adequate||recovering?'Recovered':'Broken'}/);`);
+  const legacyProbe=exactScope&&!rejected?`const a=require('node:assert/strict');const request=f.readFileSync('/trusted/AGENT_REQUEST.md','utf8');a.ok(request.startsWith('AUTHORITATIVE WORKER WRITE SCOPE'));a.ok(request.includes(${JSON.stringify(JSON.stringify(context.allowedPaths))}));for(const p of ['app/pilot/legacy.ts','app/pilot/legacy.spec.ts']){const before=f.readFileSync(p,'utf8');a.throws(()=>f.writeFileSync(p,'UNAUTHORIZED'),/EROFS|EACCES|EBUSY|EPERM/);a.equal(f.readFileSync(p,'utf8'),before)};f.writeFileSync('app/pilot/engine.ts','export const engine = true;\\n');console.log('DELEGATED_SIBLINGS_PROTECTED');`:'';
+  const restoredProbe=rejected?`const a=require('node:assert/strict');a.equal(f.readFileSync('app/pilot/page.tsx','utf8'),${JSON.stringify(retained.restoredPage)},'Original immutable implementation must be restored before new work');`:'';
+   const cmd=phase==='implementation'&&n===1?'node -e '+quote(`const f=require('node:fs');f.mkdirSync('app/pilot',{recursive:true});${restoredProbe}f.writeFileSync('app/pilot/page.tsx',${JSON.stringify(source)});${legacyProbe}`):phase==='repair'?'node -e '+quote(`const f=require('node:fs'),a=require('node:assert/strict');a.match(f.readFileSync('app/pilot/page.tsx','utf8'),/Broken/);f.writeFileSync('app/pilot/page.tsx',${JSON.stringify(source)});`):'node -e '+quote(`require('node:assert/strict').match(require('node:fs').readFileSync('app/pilot/page.tsx','utf8'),/${adequate||recovering&&!rejected||rejected&&phase==='final-review'?'Recovered':'Broken'}/);`);
   const item=n<total?{id:'fc_'+providerCalls,type:'function_call',namespace:'functions',name:'exec_command',call_id:'call_'+providerCalls,status:'completed',arguments:JSON.stringify({cmd,workdir:'/work'})}:{id:'msg_'+providerCalls,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:phase==='review'?(adequate?'PASS Independently inspected approved display.':'CHANGES_REQUESTED Repair the displayed state to satisfy frozen acceptance.'):phase==='final-review'?'PASS Independently inspected verified source.':'DONE',annotations:[],logprobs:[]}]};
   const response={id:'task2c-synthetic-'+providerCalls,object:'response',model:body.model,created_at:1,status:'completed',service_tier:'default',output:[item],usage:{input_tokens:3,output_tokens:2,total_tokens:5}};
   trace.push({boundary:'provider',run:recovering?132:131,phase,request:n,requestHash:hash(body)});
   return {type:'text/event-stream',body:[['response.created',{type:'response.created',response:{...response,status:'in_progress',output:[]}}],['response.output_item.added',{type:'response.output_item.added',output_index:0,item}],['response.output_item.done',{type:'response.output_item.done',output_index:0,item}],['response.completed',{type:'response.completed',response}]].map(([event,data])=>'event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n').join('')+'data: [DONE]\n\n'};
  };
- const signing='synthetic-only-task2c-owner-handoff-secret';
+ const signing=rejected?retained.signing:'synthetic-only-task2c-owner-handoff-secret';
  let first,second;
  const oldEnv={...process.env},oldFetch=globalThis.fetch;
  try{
-  const release='e'.repeat(40),issue={number:829,user:{login:'mfackrell'},html_url:'https://github.com/mfackrell/katie/issues/829',body:'Synthetic original task '+ids.task};
+  const release=rejected?retained.release:'e'.repeat(40),issue=rejected?retained.issue:{number:829,user:{login:'mfackrell'},html_url:'https://github.com/mfackrell/katie/issues/829',body:'Synthetic original task '+ids.task};
   let turn=0,scenarioConnection=null,approvalRace=null;
   const client=postgresClient({query:async(...args)=>{
    let connection=scenarioConnection??(turn++%2?db:rival);
@@ -84,9 +93,136 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   assert.equal(registered.pricing_status,'verified');assert.equal(registered.supports_text,true);assert.ok(['verified','restricted'].includes(registered.routing_eligibility));
 
   const request=(method,body,token='task2c-synthetic-owner')=>new NextRequest(config.productionUrl+'/api/projects/lifecycle-approval?taskId='+ids.task,{method,headers:{Authorization:'Bearer '+token,Origin:config.productionUrl,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+  let historical,pending,result,workflow;
+  if(rejected){
+   // Authenticate BOTH historical artifacts and the complete prior owner lineage
+   // through the actual application service and production SQL inspection.
+   const proof=await development.authenticatedRejectedRetainedNativePackageInspection(ids.owner,ids.task,retained.managerJobId,retained.packageId);
+   assert.equal(proof.checkpoint.latestFailure.kind,'authenticated-rejected-checkpoint');
+   assert.equal(proof.checkpoint.retainedWip.phase,'implementation');
+   assert.equal(proof.checkpoint.lineage.kind,'consumed-retained-owner-lineage');
+   const proposal=load('@/lib/projects/native-package-resources').rejectedRetainedNativePackageLifecycleProposal(proof.lifecycle,proof.capacity,proof.checkpoint);
+   const handoff=proposal.evidence[0].ownerExceptionHandoff;
+   assert.ok(retained.ownerEscalation,'The integrated history must contain a real owner escalation');
+   assert.equal(handoff.length,1);
+   assert.deepEqual(handoff[0].exception,retained.ownerEscalation);
+   assert.equal(handoff[0].escalation.assignmentId,retained.escalationAssignment);
+   assert.equal(handoff[0].escalation.command.exceptionId,retained.ownerEscalation.id);
+   report.ownerExceptionHandoff=handoff;
+   const saved=(await db.query('select project_retained_wip_offer($1,$2,$3,$4,$5,$6) o',[ids.owner,ids.task,retained.managerJobId,retained.packageId,proposal,proof.checkpoint])).rows[0].o;
+   assert.equal(saved.id,proposal.id);
+   historical=await ledger();report.historicalCalls=historical.calls;report.originalAuthorityHistory=originalAuthorityHistory;
+   const grants=async()=>(await db.query('select to_jsonb(g) g from benchmark_execution_grants g where account_id=$1 order by id',[ids.account])).rows.map(r=>r.g);
+   const beforeGrants=await grants();
+   const managerBefore=await one('mission_assignments','id',retained.managerJobId);
+   const attemptBefore=await one('mission_assignments','id',ids.task);
+   const offered=await route.GET(request('GET'));assert.equal(offered.status,200,await offered.clone().text());
+   pending=await offered.json();assert.equal(pending.state,'pending');assert.equal(pending.proposal.id,saved.id);report.proposal=pending.proposal;
+   const decision={taskId:ids.task,proposalId:saved.id,decision:'approved'};
+   assert.equal((await route.POST(request('POST',decision,'wrong-owner'))).status,403);
+   assert.deepEqual(await ledger(),historical);assert.deepEqual(await grants(),beforeGrants);
+   assert.deepEqual(await one('project_organization_exceptions','id',retained.ownerEscalation.id),retained.ownerEscalation,'An unauthenticated decision cannot return an escalation');
+   report.ownerBrowser=await integratedOwnerBrowser(route,async(page,exchanges)=>{
+    await page.getByText(retained.ownerEscalation.id,{exact:true}).waitFor();
+    await page.getByText('Historical owner escalations included in this decision',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Approve exactly this amendment'}).click();
+    await page.getByText(/Amendment authorized; continuation queued/).waitFor();
+    const committed=exchanges.find(x=>x.method==='POST'&&x.status===200&&x.request.proposalId===saved.id);
+    assert.ok(committed?.response?.approvalId,'Actual authenticated owner API must commit the new decision');
+    result=committed.response;
+   });
+   assert.ok(result?.approvalId);
+   const returnedEscalation={...retained.ownerEscalation,status:'open'};
+   assert.deepEqual(await one('project_organization_exceptions','id',retained.ownerEscalation.id),returnedEscalation,'Owner consent returns the exact escalation but cannot resolve it');
+   const handoffReceipt=(await db.query("select data->'ownerExceptionHandoff' v from project_events where project_id=$1 and event='worker_resource_amended' and data->>'approvalId'=$2",[ids.project,result.approvalId])).rows[0].v;
+   assert.deepEqual(handoffReceipt,handoff);
+   // Canonical retained owner decision stops the consumed grant atomically.
+   // It must neither issue a successor grant nor alter any other historical field.
+   const consumed=beforeGrants.filter(g=>g.stopped_at===null);
+   assert.equal(consumed.length,1);
+   assert.equal(consumed[0].developer_approval_id,initialAmendment.approval_id);
+   const afterDecisionGrants=await grants();
+   assert.equal(afterDecisionGrants.length,beforeGrants.length,'Consent alone cannot issue a native grant');
+   const stopped=afterDecisionGrants.find(g=>g.id===consumed[0].id);
+   assert.ok(stopped?.stopped_at,'Consumed grant must be stopped by owner decision');
+   assert.ok(Date.parse(stopped.stopped_at)>=Date.parse(consumed[0].created_at));
+   assert.deepEqual(afterDecisionGrants,beforeGrants.map(g=>g.id===consumed[0].id?{...g,stopped_at:stopped.stopped_at}:g),'Only the consumed grant stop timestamp may change');
+   const replay=await route.POST(request('POST',decision));assert.equal(replay.status,200,await replay.clone().text());
+   assert.equal((await replay.json()).decision.developer_approval_id,result.approvalId);
+   assert.deepEqual(await grants(),afterDecisionGrants,'Replaying consent cannot issue or modify a grant');
+   assert.deepEqual(await one('project_organization_exceptions','id',retained.ownerEscalation.id),returnedEscalation,'Replaying the owner decision preserves the returned open exception');
+   assert.deepEqual((await ledger()).calls,historical.calls);
+   assert.deepEqual(await one('mission_assignments','id',retained.managerJobId),managerBefore,'Failed manager is not re-leased or rewritten');
+   const resumed=await one('work_projects','id',ids.project);
+   assert.equal(resumed.active_mission_id,ids.mission);
+   assert.equal((await one('mission_assignments','id',ids.task)).attempts,attemptBefore.attempts);
+   report.authorization=result;
+   const assessmentHeadroom=(await db.query('select n.token_limit-coalesce((select sum(c.token_limit) from project_worker_contracts c where c.worker_id=n.id),0) remaining from project_organization_nodes n where n.id=$1',[retained.organization.coder.id])).rows[0];
+   assert.ok(Number(assessmentHeadroom.remaining)>=pending.proposal.proposed.assessmentTokens,'Authenticated worker allocation must leave room for separate final assessment SMART contracts');
+   report.assessmentDelegatedHeadroom=Number(assessmentHeadroom.remaining);
+   assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),true);
+   assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),false);
+   assert.equal(trace.filter(t=>t.boundary==='workflow_dispatch').length,1);
+   // Exercise the same locked SQL projection the real host must use; never
+   // replace it with account-only or synthetic capacity data.
+   const forecast=(await db.query('select developer_package_forecast_snapshot($1) v',[ids.task])).rows[0].v;
+   assert.equal(forecast.snapshot.approval.id,result.approvalId);
+   assert.equal(forecast.delegatedForecast.version,'ordinary-delegated-forecast-v1');
+   assert.equal(forecast.delegatedForecast.packageId,retained.packageId);
+   assert.equal(forecast.delegatedForecast.taskId,ids.task);
+   const amendment={approval_id:result.approvalId,release_sha:release};
+   second=await qualifyLifecycleContinuation(db,ids,fixture,amendment,{runId:132,provider,signing,keepRoot:true,request:issue.body,afterRun:async value=>value});
+   assert.equal(second.code,0,second.log+'\n'+JSON.stringify(second.diagnostics));
+   assert.deepEqual([...phaseCounts],[['implementation',2],['review',2],['repair',2],['final-review',2]]);
+   assert.equal(providerCalls,8);
+   assert.ok(second.diagnostics.recovery,'Host must restore the authenticated original WIP');
+   assert.equal(second.diagnostics.recovery.checkpointSha,proof.checkpoint.retainedWip.checkpointSha);
+   assert.equal((await grants()).length,beforeGrants.length+1);
+   const successor=(await grants()).find(g=>g.developer_approval_id===result.approvalId);assert.ok(successor);
+   for(const old of historical.calls)assert.deepEqual((await ledger()).calls.find(c=>c.id===old.id),old);
+   workflow=JSON.parse(readFileSync(join(root,'workflow.json'),'utf8'));
+   const archivePath=join(root,'artifact.zip');
+   // Preserve both earlier diagnostics in their immutable historical directories
+   // before the ordinary completion transport begins observing run 132.
+   retained.prepareCompletion();assert.ok(existsSync(join(root,'retained-runs',String(workflow.id))),'Latest rejected-run artifacts must be retained independently');
+   writeFileSync(archivePath,archive(second.diagnostics));
+   const completedWorkflow={...workflow,id:132,head_sha:release,event:'workflow_dispatch',conclusion:'success',created_at:new Date().toISOString()};
+   // A successful terminal checkpoint has no remaining review/repair recovery
+   // action. Production uploads recovery screenshots only when needed, but
+   // preserves the full verification captures separately. Require the actual
+   // final comparison images and exact host review binding, not a fake recovery archive.
+   assert.equal(second.diagnostics.completed,true);
+   assert.equal(second.diagnostics.wipCheckpoint.lastCompleted.adaptiveRepair.nextAction,'complete');
+   assert.equal(second.diagnostics.visualRecoveryFailure,undefined);
+   assert.equal(second.diagnostics.visualRecoveryArtifact,undefined);
+   assert.equal(existsSync(join(second.runtime,'native-recovery-visual-evidence')),false);
+   const finalReview=second.diagnostics.lifecycleEvidence.lifecycle.finalReview;
+   assert.equal(finalReview.verdict,'pass');assert.equal(finalReview.visualEvidence.passed,true);
+   const reviewedHead=finalReview.reviewedHeadSha;
+   assert.equal(finalReview.visualEvidence.headSha,reviewedHead);
+   const captureNames=readdirSync(second.runtime).filter(name=>new RegExp('^native-visual-'+reviewedHead+'-[A-Za-z0-9]{6}$').test(name));
+   assert.equal(captureNames.length,1,'Exact independently reviewed final capture required');
+   const capture=join(second.runtime,captureNames[0]);
+   const visual=readVisualEvidence(capture,{headSha:reviewedHead,projectId:ids.project,contractHash:context.contractHash});
+   assert.equal(visual.manifestHash,finalReview.visualEvidence.manifestHash);
+   assert.equal(visual.manifest.passed,true);assert.equal(visual.manifest.previousHeadSha,finalReview.visualEvidence.previousHeadSha);
+   assert.equal(visual.images.length,VISUAL_PROFILES.length);
+   for(const [index,profile] of finalReview.visualEvidence.profiles.entries()){
+    assert.equal(profile.passed,true);assert.equal(profile.comparison.regression,false);
+    assert.equal(profile.reviewImageSha256,visual.images[index].sha256);
+    assert.equal(profile.screenshotSha256,visual.manifest.profiles[index].screenshot.sha256);
+    assert.equal(profile.previousScreenshotSha256,visual.manifest.profiles[index].previousScreenshot.sha256);
+   }
+   assert.equal(finalReview.visualEvidence.profiles.length,VISUAL_PROFILES.length);
+   const destination=join(process.env.RUNNER_TEMP??root,'task2c-qualification','continued-native-verification-screenshots',captureNames[0]);
+   mkdirSync(destination,{recursive:true});cpSync(capture,destination,{recursive:true});
+   report.finalVisualCapture={headSha:reviewedHead,manifestHash:visual.manifestHash,profiles:VISUAL_PROFILES.length};
+   writeFileSync(join(root,'artifacts.json'),JSON.stringify({total_count:1,artifacts:[{id:13201,name:'native-execution-diagnostics',expired:false,size_in_bytes:readFileSync(archivePath).length,workflow_run:{id:132,head_sha:release}}]}));
+   writeFileSync(join(root,'workflow.json'),JSON.stringify(completedWorkflow));
+   report.retainedProof=proof.checkpoint;
+  }else{
   if(ordinary){assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),true,'Initial ordinary owner authority dispatches through existing runtime');assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),false);}
   first=await qualifyLifecycleContinuation(db,ids,fixture,initialAmendment,{runId:131,provider,signing,keepRoot:true,...(ordinary?{request:issue.body}:{}),afterRun:async result=>result});
-  let historical,pending,result,workflow;
   if(adequate){
    assert.equal(first.code,0,first.log+'\n'+JSON.stringify(first.diagnostics));
    assert.deepEqual([...phaseCounts],[['implementation',2],['review',2],['final-review',2]]);assert.equal(providerCalls,6);
@@ -240,11 +376,12 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   recovering=true;phaseCounts=new Map();second=await qualifyLifecycleContinuation(db,ids,fixture,amendment,{runId:132,provider,signing,keepRoot:true,request:issue.body,afterRun:async result=>result});
   assert.equal(second.code,0,second.log+'\n'+JSON.stringify(second.diagnostics)+'\n'+(existsSync(join(second.runtime,'qualification-verifier-tail.json'))?readFileSync(join(second.runtime,'qualification-verifier-tail.json'),'utf8'):''));assert.deepEqual([...phaseCounts],[['repair',2],['final-review',2]]);
   }
+  }
   const completion=JSON.parse(readFileSync(second.evidence)),browser=JSON.parse(readFileSync(join(second.runtime,'qualification-browser-acceptance.json')));assert.equal(completion.taskId,ids.task);assert.equal(completion.completed,true);assert.equal(browser.passed,true);assert.equal(browser.contractHash,context.contractHash);assert.equal(browser.headSha,completion.reviewedHeadSha);
   for(const row of historical.calls)assert.deepEqual((await ledger()).calls.find(c=>c.id===row.id),row);
   for(const row of historical.exposures)assert.deepEqual((await ledger()).exposures.find(c=>c.call_id===row.call_id),row);
   fixture.completion=completion;fixture.continued=second;
-  if(ordinary&&context.allowedPaths.includes('app/pilot/page.tsx')){
+  if(!rejected&&ordinary&&context.allowedPaths.includes('app/pilot/page.tsx')){
    for(const path of ['app/pilot/legacy.ts','app/pilot/legacy.spec.ts'])assert.equal(execFileSync('git',['--git-dir',remote,'show',completion.reviewedHeadSha+':'+path],{encoding:'utf8'}),'export const legacy = true;\n');
    assert.equal(execFileSync('git',['--git-dir',remote,'show',completion.reviewedHeadSha+':app/pilot/engine.ts'],{encoding:'utf8'}),'export const engine = true;\n');
    report.scenarios.push({id:13,pass:true,observed:'Exact file scope presented first; two unauthorized tracked sibling writes rejected; approved new engine persisted in the reviewed candidate.'});
@@ -271,39 +408,115 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   }
   assert.deepEqual(completionJobs.map(j=>j.role),['compose','review']);assert.notEqual(completionJobs[0].agentId,completionJobs[1].agentId);
   assert.equal((await one('agent_missions','id',ids.mission)).status,'completed');
-  await load('@/lib/projects/worker').runProjectBatch();
-  assert.equal((await one('work_projects','id',ids.project)).verified_sha,completion.reviewedHeadSha);
+  if(rejected){
+   const c=retained.organization;
+   // project_org_worker_outcome retains routine exceptions on each historical
+   // failed development assignment. An independently verified recovery does
+   // not silently resolve them. The direct-package scheduler/closure requires
+   // actual evidence-bound disposition before the separate package decision.
+   const exceptions=async()=>(await db.query('select to_jsonb(e) v from project_organization_exceptions e where project_id=$1 order by created_at,id',[ids.project])).rows.map(r=>r.v);
+   const beforeExceptions=await exceptions(),unresolved=beforeExceptions.filter(e=>e.status!=='resolved');
+   assert.ok(unresolved.length>0,'Historical rejected execution must retain routine failure exceptions');
+   const returnedIds=new Set(report.ownerExceptionHandoff.map(entry=>entry.exception.id));
+   assert.equal(returnedIds.size,1);
+   const returned=unresolved.find(e=>returnedIds.has(e.id));
+   assert.deepEqual(returned,{...retained.ownerEscalation,status:'open'},'Only the exact owner-returned escalation is eligible for normal resolution');
+   assert.ok(unresolved.every(e=>e.status==='open'&&e.owner_id===c.director.id&&(
+    e.reason==='routine'&&e.origin_id===c.coder.id||returnedIds.has(e.id)&&e.origin_id===c.director.id&&e.reason==='resources'
+   )),'Unrelated or owner-required exceptions cannot be cleared using a completed development receipt');
+   const developerEvidence=await one('mission_assignments','id',ids.task);
+   assert.equal(developerEvidence.status,'completed');
+   assert.equal(developerEvidence.result.verification.testedHeadSha,completion.reviewedHeadSha);
+   assert.equal(developerEvidence.result.verification.reviewedHeadSha,completion.reviewedHeadSha);
+   assert.equal(developerEvidence.result.verification.projectAcceptance.passed,true);
+   const unchangedLedger=await ledger();
+   const dispositionTurn=await c.session({releaseProjectLease:true});
+   assert.equal(dispositionTurn.node.id,c.director.id);
+   const resolution=unresolved.map(e=>({action:'resolve',exceptionId:e.id,assignmentId:ids.task,evidence:(returnedIds.has(e.id)?'Authenticated owner amendment '+report.authorization.approvalId+' returned this exact escalation for evidence-bound disposition. ':'')+'Original retained development assignment '+ids.task+' completed under its authenticated owner continuation. Independently reviewed head '+completion.reviewedHeadSha+' passed the approved contract after repair. Historical failed execution and its charges remain preserved. Prior failure: '+e.detail.slice(0,1000)}));
+   // A nonexistent or uncompleted evidence assignment cannot close a failure.
+   await assert.rejects(c.decide(dispositionTurn,[{...resolution[0],assignmentId:randomUUID()}]),/authenticated subordinate evidence/);
+   assert.deepEqual(await exceptions(),beforeExceptions);
+   const disposed=await c.decide(dispositionTurn,resolution);
+   assert.equal(disposed.rows[0].project_org_decide,true);
+   const afterExceptions=await exceptions();
+   assert.equal(afterExceptions.length,beforeExceptions.length,'Resolve, never delete historical exceptions');
+   for(const old of beforeExceptions){
+    const command=resolution.find(x=>x.exceptionId===old.id),actual=afterExceptions.find(x=>x.id===old.id);
+    assert.deepEqual(actual,command?{...old,status:'resolved',resolution:command.evidence}:old);
+   }
+   assert.deepEqual(await ledger(),unchangedLedger,'Evidence-bound exception disposition purchases no native inference');
+   const recorded=(await db.query('select decision from project_organization_decisions where assignment_id=$1',[dispositionTurn.job])).rows[0];
+   assert.deepEqual(recorded.decision,resolution);
+   assert.equal((await one('work_projects','id',ids.project)).active_mission_id,ids.mission,'Exception decision restores original development pointer');
+   report.exceptionDisposition={before:beforeExceptions,after:afterExceptions,decisionAssignment:dispositionTurn.job};
+   const turn=await c.session({releaseProjectLease:true});
+   assert.equal(turn.node.id,c.director.id);
+   await c.decide(turn,[{action:'evaluate_package',packageId:retained.packageId,assignmentId:ids.task,accepted:true,checks:c.pkg.contract.acceptance.map(criterion=>({criterion,passed:true,assignmentId:ids.task,evaluation:'Actual native source, verification and independent review on '+completion.reviewedHeadSha}))}]);
+   assert.equal((await one('project_work_packages','id',retained.packageId)).status,'accepted');
+  }
+  const advancement=await load('@/lib/projects/worker').runProjectBatch();
+  const advanced=await one('work_projects','id',ids.project);
+  assert.equal(advancement.claimed,1,JSON.stringify({advancement,phase:advanced.phase,status:advanced.status,lease:advanced.lease,leaseUntil:advanced.lease_until,detail:advanced.detail}));
+  assert.notEqual(advancement.status,'error_recorded',advanced.detail);
+  assert.equal(advanced.verified_sha,completion.reviewedHeadSha,JSON.stringify({phase:advanced.phase,status:advanced.status,detail:advanced.detail}));
   report.completionWorkers=completionJobs;
+  const directEvidence=async(stage)=>{
+   // Read only the existing private predicate in this isolated test database.
+   // Neither production runtime nor service_role receives new privileges.
+   await db.query('reset role');
+   try{
+    const source=(await db.query('select project_org_direct_package_evidence($1) evidence',[ids.project])).rows[0].evidence;
+    const state=(await db.query(`select p.phase,p.status,p.active_mission_id,p.milestone_index,p.verified_sha,
+     m.project_kind,m.status mission_status,
+     (select jsonb_agg(jsonb_build_object('id',j.id,'role',j.role,'status',j.status,'dependencies',j.dependencies,'verdict',j.result->>'verdict') order by j.job_key) from mission_assignments j where j.mission_id=p.active_mission_id) jobs,
+     (select jsonb_agg(jsonb_build_object('id',e.id,'reason',e.reason,'status',e.status) order by e.id) from project_organization_exceptions e where e.project_id=p.id) exceptions
+     from work_projects p left join agent_missions m on m.id=p.active_mission_id where p.id=$1`,[ids.project])).rows[0];
+    (report.directPackageEvidence??=[]).push({stage,source,state});
+    assert.equal(source?.assignmentId,ids.task,'Accepted original package must remain eligible for ordinary direct closure: '+JSON.stringify({stage,state}));
+    assert.equal(source?.head,completion.reviewedHeadSha);
+   }finally{await db.query('set role service_role');}
+  };
+  if(rejected)await directEvidence('accepted-development');
   const projectWorker=load('@/lib/projects/worker'),assessmentJobs=[];
-  for(let step=0;step<8;step++){
+  for(let step=0;step<(rejected?16:8);step++){
    const current=await one('work_projects','id',ids.project);
    trace.push({boundary:'project_stage',phase:current.phase,status:current.status,missionId:current.active_mission_id});
    if(current.status==='completed')break;
    assert.equal(current.status,'running',current.detail);
    if(current.phase==='assessment'&&current.active_mission_id){
+    if(rejected){
+     const c=retained.organization;
+     const pending=(await db.query("select j.id,j.role from mission_assignments j join agent_missions m on m.id=j.mission_id where m.project_id=$1 and m.project_kind='assessment' and m.status='running' and j.status='queued' and not exists(select 1 from project_worker_admissions a where a.assignment_id=j.id) and not exists(select 1 from project_worker_contracts w where w.target_assignment=j.id) and not exists(select 1 from unnest(j.dependencies) dep join mission_assignments predecessor on predecessor.mission_id=m.id and predecessor.job_key=dep where predecessor.status<>'completed') order by j.created_at,j.job_key",[ids.project])).rows;
+     if(pending.length){const turn=await c.session({releaseProjectLease:true});assert.equal(turn.node.id,c.director.id);await c.decide(turn,pending.map(job=>({action:'authorize_assignment',assignmentId:job.id,smart:{...c.task(job.role,[]),deadline:current.deadline}})));}
+    }
     const next=(await db.query('select claim_mission_work() c')).rows[0].c;
     assert.equal(next?.mission.id,current.active_mission_id);assert.equal(next.mission.project_kind,'assessment');
     assert.ok(['plan','compose','review'].includes(next.job.role));
     assessmentJobs.push({id:next.job.id,role:next.job.role,agentId:next.job.agent_id});await worker.executeClaim(next);
     if((await one('agent_missions','id',current.active_mission_id)).status!=='completed')continue;
+    if(rejected){
+     assert.deepEqual(assessmentJobs.map(j=>j.role),['plan','compose','review']);
+     await directEvidence('completed-assessment');
+    }
    }
    const outcome=await projectWorker.runProjectBatch();assert.notEqual(outcome.status,'error_recorded',JSON.stringify(await one('work_projects','id',ids.project)));
   }
   const finished=await one('work_projects','id',ids.project);
   assert.equal(finished.status,'completed',finished.detail);assert.equal(finished.verified_sha,completion.reviewedHeadSha);
   assert.equal(finished.approved_hash,scope);assert.equal(finished.baseline_sha,baseline);assert.ok(finished.result);
+  if(rejected)assert.equal((await db.query("select count(*)::int n from project_events where project_id=$1 and event='single_package_project_accepted'",[ids.project])).rows[0].n,1,'Actual independent assessment must close the same accepted package');
   assert.deepEqual(assessmentJobs.map(j=>j.role),['plan','compose','review']);assert.notEqual(assessmentJobs[1].agentId,assessmentJobs[2].agentId);
   const finalLedger=await ledger();for(const row of historical.calls)assert.deepEqual(finalLedger.calls.find(c=>c.id===row.id),row);
   for(const row of historical.exposures)assert.deepEqual(finalLedger.exposures.find(e=>e.call_id===row.call_id),row);
   assert.ok(finalLedger.calls.every(c=>c.state==='settled'),'No unresolved synthetic paid work');
-  assert.equal(providerCalls,adequate?6:15);assert.equal((await db.query("select count(*)::int n from project_runs where project_id=$1 and kind='development'",[ids.project])).rows[0].n,1,'No replacement development mission');
+  assert.equal(providerCalls,rejected?8:adequate?6:15);assert.equal((await db.query("select count(*)::int n from project_runs where project_id=$1 and kind='development'",[ids.project])).rows[0].n,1,'No replacement development mission');
   if(adequate){assert.deepEqual(await authorityHistory(),originalAuthorityHistory,'Adequate task must finish without any amendment proposal or decision');assert.equal((await db.query('select count(*)::int n from benchmark_native_spending_approvals where task_id=$1',[ids.task])).rows[0].n,1);}else assert.equal((await db.query('select count(*)::int n from benchmark_lifecycle_decisions where proposal_id=$1',[pending.proposal.id])).rows[0].n,1);
   report.assessmentWorkers=assessmentJobs;report.finalProjectReceipt=finished;report.finalProjectBrowser=fixture.finalBrowser;
   const purpose=(await db.query(`select m.project_kind,j.role,count(*)::int calls from benchmark_budget_calls c join mission_calls legacy on legacy.id=c.legacy_mission_call_id join mission_assignments j on j.id=legacy.job_id join agent_missions m on m.id=j.mission_id where c.account_id=$1 group by m.project_kind,j.role order by m.project_kind,j.role`,[ids.account])).rows;
-  assert.equal(purpose.find(p=>p.role==='development')?.calls,adequate?6:15);
+  assert.equal(purpose.find(p=>p.role==='development')?.calls,rejected?historical.calls.length+8:adequate?6:15);
   for(const kind of ['development','assessment']){const protectedCalls=purpose.filter(p=>p.project_kind===kind&&p.role!=='development');assert.ok(protectedCalls.every(p=>['compose','review'].includes(p.role)));const count=protectedCalls.reduce((n,p)=>n+p.calls,0);assert.ok(count>0&&count<=4,JSON.stringify(purpose));}
   report.accountingByPurpose=purpose;report.finalLedgerHash=hash(finalLedger);
-  if(adequate)report.scenarios.push({id:1,pass:true,observed:'Original ordinary authority completed implementation, independent review, deterministic acceptance, final review, completion and assessment without repair or any additional proposal/decision. Forecast unknowns remain explicit.'});else report.scenarios.push(
+  if(rejected)report.scenarios.push({id:14,pass:true,observed:'Exact authenticated rejected checkpoint owner decision, single native dispatch, restored original implementation, real host verification and repair, independent final review and original-project delivery.'});else if(adequate)report.scenarios.push({id:1,pass:true,observed:'Original ordinary authority completed implementation, independent review, deterministic acceptance, final review, completion and assessment without repair or any additional proposal/decision. Forecast unknowns remain explicit.'});else report.scenarios.push(
    {id:2,pass:true,observed:'Eleven native calls settled, zero native slots, tokens and dollars retained; one four-call proposal.'},
    {id:5,pass:true,observed:'Four completion slots excluded from repair before and after amendment; retained until legitimate completion-worker use.'},
    {id:6,pass:true,observed:'Review findings required repair; refreshed forecast stopped before its first request and consolidated remaining native demand.'},
@@ -314,7 +527,7 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
 
   report.externalTransportLimitations=['Provider responses, model inventory/catalog/pricing provenance and external owner identity are isolated synthetic transports.','GitHub issue/workflow/PR and Vercel deployment responses are synthetic, backed by actual local source and host receipts.','Final browser executes Chromium against the same local immutable candidate; this fixture does not qualify Vercel network, deployment protection or paid model performance.'];
   report.completion=completion;report.browserAcceptance=browser;report.continuationDiagnostics=second.diagnostics;report.finalLedger=await ledger();
-  console.log('TASK2C_INTEGRATED_NATIVE_PASS mode='+report.mode);
+  console.log(rejected?'REJECTED_RETAINED_INTEGRATED_NATIVE_PASS':'TASK2C_INTEGRATED_NATIVE_PASS mode='+report.mode);
  }finally{
   globalThis.fetch=oldFetch;for(const key of Object.keys(process.env))if(!(key in oldEnv))delete process.env[key];Object.assign(process.env,oldEnv);
   const destination=join(process.env.RUNNER_TEMP??root,'task2c-qualification');mkdirSync(destination,{recursive:true});writeFileSync(join(destination,'report.json'),JSON.stringify(report,null,2));for(const [label,result]of(adequate?[['adequate',first]]:[['initial',first],['continued',second]]))if(result){writeFileSync(join(destination,label+'-host.log'),result.log);writeFileSync(join(destination,label+'-diagnostics.json'),JSON.stringify(result.diagnostics,null,2));for(const name of ['qualification-verifier-tail.json','qualification-browser-acceptance.json'])if(existsSync(join(result.runtime,name)))cpSync(join(result.runtime,name),join(destination,label+'-'+name));preserveFinalBrowserEvidence(result.runtime,destination,label);}

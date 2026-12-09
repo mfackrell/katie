@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createNativeWipCheckpointer} from '../scripts/benchmark/native-wip-checkpoint.mjs';
-import {recoveryCompletedEvidence,prepareRecovery,recoveryRefs,validateRecoveryRecords,loadRecoveryDiagnostics,readRecoveryArtifact} from '../scripts/benchmark/native-wip-recovery.mjs';
+import {recoveryCompletedEvidence,prepareRecovery,recoveryRefs,validateRecoveryRecords,loadRecoveryDiagnostics,loadRejectedRetainedCheckpointDiagnostics,readRecoveryArtifact} from '../scripts/benchmark/native-wip-recovery.mjs';
 import {executeNativeDevelopmentLifecycle} from '../scripts/benchmark/native-development-lifecycle.mjs';
 import {createNativeHttpBridge} from '../scripts/benchmark/native-http-bridge.mjs';
 import {projectMarker,contractHash} from '../scripts/project-context.mjs';
@@ -327,4 +327,43 @@ test('abrupt termination cannot recover source that never reached the immutable 
  const f=fixture(t);f.file('app/pilot/a.mjs','later change never durably checkpointed');f.fresh();await f.validate();f.prepare().restore();
  assert.equal(readFileSync(join(f.workspace,'app/pilot/a.mjs'),'utf8'),'unfinished repair a');
  assert.notEqual(readFileSync(join(f.workspace,'app/pilot/a.mjs'),'utf8'),'later change never durably checkpointed');
+});
+
+
+test('rejected dirty retained implementation is distinct read-only evidence, never a clean baseline or restorable checkpoint',async t=>{
+ const f=fixture(t,{phase:'implementation'}),history=JSON.stringify(f.rows);
+ // Reproduces the observed failed implementation shape: a previous immutable
+ // boundary, two authorized paths, two unauthorized tracked siblings,
+ // and a terminal checkpoint denial with no new WIP or review.
+ const wip={...f.record,version:2,authorityKind:'ordinary-developer',runId:'122',
+  approvedScope:{...f.record.approvedScope,allowedPaths:['app/pilot/page.mjs','app/pilot/engine.mjs']}};
+ const d={version:'bounded-execution-v1',taskId:f.task.id,runId:'123',completed:false,
+  wipFailure:'NATIVE_WIP_CHECKPOINT_DENIED',failure:'NATIVE_WIP_CHECKPOINT_DENIED',
+  recovery:{verification:'unverified',phase:'implementation',checkpointSha:wip.checkpointSha,completedCheckpointSha:f.baseline},
+  lifecycleEvidence:null,phases:[{phase:'implementation',terminalEvent:'turn.failed',outcome:{code:1,signal:null}}],
+  snapshots:[{label:'final',head:f.baseline,status:[' M app/pilot/page.mjs',' M app/pilot/legacy.mjs',' M tests/legacy.mjs','?? app/pilot/engine.mjs']}]};
+ const github=async(path,binary)=>binary?archive(d):f.github(path,binary);
+ const inspect=()=>loadRejectedRetainedCheckpointDiagnostics({task:f.task,repository:'mfackrell/katie',github,retainedWip:wip});
+ const evidence=await inspect();
+ assert.equal(evidence.kind,'rejected-retained-checkpoint-diagnostic');
+ assert.equal(evidence.retainedCheckpointSha,wip.checkpointSha);
+ assert.equal(evidence.artifactId,f.artifact.id);
+ assert.match(evidence.artifactSha256,/^[a-f0-9]{64}$/);
+ assert.match(evidence.diagnosticsDigest,/^[a-f0-9]{64}$/);
+ assert.deepEqual(evidence.unauthorized,[{status:' M',path:'app/pilot/legacy.mjs'},{status:' M',path:'tests/legacy.mjs'}]);
+ assert.equal(evidence.record,undefined);
+ await assert.rejects(loadRecoveryDiagnostics({task:f.task,repository:'mfackrell/katie',github,emptyBaselineSha:f.baseline}),/unfinished same-task WIP/);
+ const original=structuredClone(d);
+ for(const change of [
+  x=>x.runId='124',x=>x.recovery.checkpointSha='a'.repeat(40),
+  x=>x.wipCheckpoint=wip,x=>x.wipFailureDetail={code:'NATIVE_WIP_METADATA_LIMIT'},
+  x=>x.wipFailure='GATEWAY_ADMISSION_DENIED',x=>x.phases.push({phase:'review'}),
+  x=>x.snapshots[0].head='b'.repeat(40),x=>x.snapshots[0].status=[' M app/pilot/page.mjs'],
+  x=>x.snapshots[0].status.push('?? ../escape'),x=>x.snapshots[0].status.push(' M app/pilot/page.mjs'),
+  x=>x.snapshots[0].status.push('R  old -> new'),x=>x.snapshots.push(x.snapshots[0])
+ ]){
+  Object.assign(d,structuredClone(original));delete d.wipCheckpoint;delete d.wipFailureDetail;
+  change(d);await assert.rejects(inspect(),/NATIVE_WIP_RECOVERY_DENIED/);
+ }
+ assert.equal(JSON.stringify(f.rows),history);
 });
