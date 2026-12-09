@@ -146,11 +146,22 @@ export async function qualifyRejectedRetainedHistory(db,rival){
   await blockHistory(103);
   const preceding=await native.authenticateRetainedNativeCapacity({...await proofInput(),intent:'ordinary-retained-wip-capacity-correction'});
   const evidence={kind:preceding.kind,version:preceding.version,retainedWip:preceding.retainedWip,retainedDiagnosticsDigest:preceding.retainedDiagnosticsDigest,latestFailure:preceding.latestFailure,capacitySourceStateHash:digest({fixture:task,prior:'clean-capacity'})};
-  const priorPlan={implementation:2,initialReview:2,repair:2,finalReview:2,flexibleCalls:1,maxReservation:8192,plannedCalls:8,plannedTokens:65536,availableCalls:9,availableTokens:150000-9*8192,contingencyTokens:150000-17*8192};
-  // The initial denied request is deliberately outside the nine-call plan:
-  // the authenticated plan uses the maximum *settled* or latest clean request.
-  assert.equal(Math.max(...(await calls()).map(x=>x.reserved_tokens),preceding.latestFailure.admission.reservationTokens),priorPlan.maxReservation);
-  const priorLimits={...historicalLimits,cumulativeTokens:270000,developmentTokens:210000,developmentCalls:22,ceilingMicrousd:'3780000'};
+  // The previous synthetic consent must model the production bounded plan,
+  // not merely the eight requests used by the deterministic provider fixture.
+  // Native preflight requires 5/3/2/3 calls before the first new request.
+  const priorPlan={implementation:5,initialReview:3,repair:2,finalReview:3,flexibleCalls:3,maxReservation:8192,plannedCalls:13,plannedTokens:13*8192,availableCalls:16,availableTokens:16*8192,contingencyTokens:3*8192};
+  const previousCalls=await calls();
+  assert.equal(previousCalls.length,9);
+  const previousReserved=previousCalls.reduce((n,x)=>n+x.reserved_tokens,0);
+  // The first denied request is outside this plan: use the authenticated
+  // latest clean denial and actual settled reservation inventory.
+  assert.equal(Math.max(...previousCalls.map(x=>x.reserved_tokens)),priorPlan.maxReservation);
+  assert.equal(preceding.latestFailure.admission.reservationTokens,priorPlan.maxReservation);
+  const priorDevelopmentTokens=previousReserved+priorPlan.availableTokens+historicalLimits.completionTokens;
+  const priorCumulativeTokens=priorDevelopmentTokens+historicalLimits.assessmentTokens;
+  const priorLimits={...historicalLimits,cumulativeTokens:priorCumulativeTokens,developmentTokens:priorDevelopmentTokens,developmentCalls:previousCalls.length+priorPlan.availableCalls+historicalLimits.completionCalls,ceilingMicrousd:String(priorCumulativeTokens*14)};
+  assert.equal(priorLimits.developmentTokens-historicalLimits.completionTokens-previousReserved,priorPlan.availableTokens);
+  assert.equal(priorLimits.developmentCalls-historicalLimits.completionCalls-previousCalls.length,priorPlan.availableCalls);
   const current=await seedApproval(renewed,retainedWip,'d'.repeat(40),priorLimits,{offerCheckpoint:evidence,retainedEvidence:evidence,plan:priorPlan});
   const rejected=await startGrant(current,'d'.repeat(40),104);
   // Reproduce the actual denied checkpoint against an out-of-scope tracked file.
