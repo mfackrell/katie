@@ -391,13 +391,16 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   assert.deepEqual(completionJobs.map(j=>j.role),['compose','review']);assert.notEqual(completionJobs[0].agentId,completionJobs[1].agentId);
   assert.equal((await one('agent_missions','id',ids.mission)).status,'completed');
   if(rejected){
-   const c=retained.organization,turn=await c.session();
+   const c=retained.organization,turn=await c.session({releaseProjectLease:true});
    assert.equal(turn.node.id,c.director.id);
    await c.decide(turn,[{action:'evaluate_package',packageId:retained.packageId,assignmentId:ids.task,accepted:true,checks:c.pkg.contract.acceptance.map(criterion=>({criterion,passed:true,assignmentId:ids.task,evaluation:'Actual native source, verification and independent review on '+completion.reviewedHeadSha}))}]);
    assert.equal((await one('project_work_packages','id',retained.packageId)).status,'accepted');
   }
-  await load('@/lib/projects/worker').runProjectBatch();
-  assert.equal((await one('work_projects','id',ids.project)).verified_sha,completion.reviewedHeadSha);
+  const advancement=await load('@/lib/projects/worker').runProjectBatch();
+  const advanced=await one('work_projects','id',ids.project);
+  assert.equal(advancement.claimed,1,JSON.stringify({advancement,phase:advanced.phase,status:advanced.status,lease:advanced.lease,leaseUntil:advanced.lease_until,detail:advanced.detail}));
+  assert.notEqual(advancement.status,'error_recorded',advanced.detail);
+  assert.equal(advanced.verified_sha,completion.reviewedHeadSha,JSON.stringify({phase:advanced.phase,status:advanced.status,detail:advanced.detail}));
   report.completionWorkers=completionJobs;
   const projectWorker=load('@/lib/projects/worker'),assessmentJobs=[];
   for(let step=0;step<(rejected?16:8);step++){
@@ -409,7 +412,7 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
     if(rejected){
      const c=retained.organization;
      const pending=(await db.query("select j.id,j.role from mission_assignments j join agent_missions m on m.id=j.mission_id where m.project_id=$1 and m.project_kind='assessment' and m.status='running' and j.status='queued' and not exists(select 1 from project_worker_admissions a where a.assignment_id=j.id) and not exists(select 1 from project_worker_contracts w where w.target_assignment=j.id) and not exists(select 1 from unnest(j.dependencies) dep join mission_assignments predecessor on predecessor.mission_id=m.id and predecessor.job_key=dep where predecessor.status<>'completed') order by j.created_at,j.job_key",[ids.project])).rows;
-     if(pending.length){const turn=await c.session();assert.equal(turn.node.id,c.director.id);await c.decide(turn,pending.map(job=>({action:'authorize_assignment',assignmentId:job.id,smart:{...c.task(job.role,[]),deadline:current.deadline}})));}
+     if(pending.length){const turn=await c.session({releaseProjectLease:true});assert.equal(turn.node.id,c.director.id);await c.decide(turn,pending.map(job=>({action:'authorize_assignment',assignmentId:job.id,smart:{...c.task(job.role,[]),deadline:current.deadline}})));}
     }
     const next=(await db.query('select claim_mission_work() c')).rows[0].c;
     assert.equal(next?.mission.id,current.active_mission_id);assert.equal(next.mission.project_kind,'assessment');

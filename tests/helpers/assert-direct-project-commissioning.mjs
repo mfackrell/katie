@@ -57,8 +57,17 @@ export async function assertDirectProjectCommissioning(db,rival,options={}){
   await db.query('set role service_role');return lease;
  };
  const schedule=async()=> (await db.query('select project_org_schedule($1,$2) s',[project,await leaseProject()])).rows[0].s;
- const session=async()=>{
-  const scheduled=await schedule();assert.ok(scheduled?.missionId,JSON.stringify(scheduled));
+ const session=async({releaseProjectLease=false}={})=>{
+  const projectLease=await leaseProject();
+  const scheduled=(await db.query('select project_org_schedule($1,$2) s',[project,projectLease])).rows[0].s;assert.ok(scheduled?.missionId,JSON.stringify(scheduled));
+  // The real coordinator completes its scheduling turn with finish(wait).
+  // The historical setup used a private lease; when handing back to the
+  // real coordinator, release it through the same fenced lifecycle RPC.
+  if(releaseProjectLease){
+   assert.equal((await db.query("select finish_work_project($1,$2,'wait',$3) ok",[project,projectLease,{detail:scheduled.detail??'Delegated organization management is progressing.'}])).rows[0].ok,true);
+   const after=(await db.query('select lease,lease_until,active_mission_id from work_projects where id=$1',[project])).rows[0];
+   assert.equal(after.lease,null);assert.equal(after.lease_until,null);assert.equal(after.active_mission_id,scheduled.missionId);
+  }
   const lease=randomUUID();await db.query('reset role');
   const job=(await db.query("update mission_assignments set status='running',lease=$2,lease_until=now()+interval '5 minutes' where mission_id=$1 returning id",[scheduled.missionId,lease])).rows[0].id;
   await db.query('set role service_role');return {job,lease,node:(await nodes()).find(n=>n.id===scheduled.nodeId)};
