@@ -85,21 +85,25 @@ test('retained owner decision uses exact failed manager binding and reauthentica
  assert.equal((await route.POST(request('rejected'))).status,409);
 });
 
-test('commissioned retained run creates only the reconciled offer through authenticated polling',async t=>{
- const owner='11111111-1111-4111-8111-111111111111',task='1801a8de-17d4-4707-a0d8-de22cc98cd0c',project='5af9f23a-4746-475b-a7f4-87f19fb9e20a',mission='476b0361-25b1-4ae4-9176-19dffaf5bbee',job='31b84740-d49b-449a-866c-7c1ec19135f3',packageId='a5a5b658-8170-4a20-a56e-92f8c37c6b9e';
- const checkpoint={kind:'authenticated-retained-wip-capacity'};
+for(const [runId,kind,mission,job] of [
+ ['47674797391','authenticated-clean-baseline','476b0361-25b1-4ae4-9176-19dffaf5bbee','31b84740-d49b-449a-866c-7c1ec19135f3'],
+ ['47856811505','authenticated-rejected-checkpoint','b40ee140-3c8b-4a29-8e0c-2b67036b11c6','c3c0c121-b2d3-4895-96c0-ff25a5303175']
+])test('commissioned retained run '+runId+' creates only the reconciled offer through authenticated polling',async t=>{
+ const owner='11111111-1111-4111-8111-111111111111',task='1801a8de-17d4-4707-a0d8-de22cc98cd0c',project='5af9f23a-4746-475b-a7f4-87f19fb9e20a',packageId='a5a5b658-8170-4a20-a56e-92f8c37c6b9e';
+ const checkpoint={kind:'authenticated-retained-wip-capacity',latestFailure:{kind,runId}};
  const offer={id:'a'.repeat(64),owner_id:owner,task_id:task,project_id:project,snapshot_hash:'b'.repeat(64),checkpoint,expires_at:new Date(Date.now()+3600000).toISOString(),proposal:{version:'lifecycle-owner-proposal-v1',evidence:[{packageId}]}};
  const oldEnv={...process.env},oldFetch=globalThis.fetch;Object.assign(process.env,{VERCEL_ENV:'production',NEXT_PUBLIC_SUPABASE_URL:config.productionDatabaseUrl,NEXT_PUBLIC_SUPABASE_ANON_KEY:'synthetic-public-key',KATIE_OWNER_AUTH_USER_ID:owner});
  let valid=false;globalThis.fetch=async()=>Response.json({id:valid?owner:'other',is_anonymous:false});
  t.after(()=>{globalThis.fetch=oldFetch;for(const key of Object.keys(process.env))if(!(key in oldEnv))delete process.env[key];Object.assign(process.env,oldEnv);});
  let saved=null,preparations=0,fail=true,decision=null;
- const db={from(table){const answer=()=>({error:null,data:table==='benchmark_native_spending_approvals'?[{id:'authority'}]:table==='benchmark_lifecycle_proposals'?(saved?[saved]:[]):table==='agent_tasks'?{status:'blocked',external:{receipt:{outcome:'BLOCKED',run_id:47674797391}}}:table==='work_projects'?{active_mission_id:mission}:table==='mission_assignments'?{id:job}:table==='benchmark_lifecycle_decisions'?decision:null});
+ const db={from(table){const answer=()=>({error:null,data:table==='benchmark_native_spending_approvals'?[{id:'authority'}]:table==='benchmark_lifecycle_proposals'?(saved?[saved]:[]):table==='agent_tasks'?{status:'blocked',external:{receipt:{outcome:'BLOCKED',run_id:Number(runId)}}}:table==='work_projects'?{active_mission_id:mission}:table==='mission_assignments'?{id:job}:table==='benchmark_lifecycle_decisions'?decision:null});
  const chain={select:()=>chain,eq:()=>chain,order:()=>chain,limit:()=>chain,returns:async()=>answer(),maybeSingle:async()=>answer()};return chain;},
  rpc:async()=>assert.fail('Retained polling must not invoke generic snapshot or decision')};
  const route=modules({'@/config/benchmark-715-production-qualification.json':config,'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/agents/development':{
  prepareLifecycleOwnerProposal:()=>assert.fail('Retained polling cannot create generic offer'),
  prepareRetainedNativeOwnerProposal:async(...args)=>{assert.deepEqual(args,[owner,task]);preparations++;if(fail)throw Error('Changed reconciled position');saved=offer;return {offer};},
- authenticatedRetainedNativePackageCapacity:async(...args)=>{assert.deepEqual(args,[owner,task,job,packageId]);return {lifecycle:{ownerId:owner,snapshotHash:offer.snapshot_hash},checkpoint};}}})('@/app/api/projects/lifecycle-approval/route');
+ authenticatedRetainedNativePackageCapacity:async(...args)=>{assert.equal(kind,'authenticated-clean-baseline');assert.deepEqual(args,[owner,task,job,packageId]);return {lifecycle:{ownerId:owner,snapshotHash:offer.snapshot_hash},checkpoint};},
+ authenticatedRejectedRetainedNativePackageInspection:async(...args)=>{assert.equal(kind,'authenticated-rejected-checkpoint');assert.deepEqual(args,[owner,task,job,packageId]);return {lifecycle:{ownerId:owner,snapshotHash:offer.snapshot_hash},checkpoint};}}})('@/app/api/projects/lifecycle-approval/route');
  const poll=()=>new NextRequest(config.productionUrl+'/api/projects/lifecycle-approval?taskId='+task+'&refresh=true',{headers:{Authorization:'Bearer synthetic-session'}});
  assert.equal((await route.GET(poll())).status,401);assert.equal(preparations,0);
  valid=true;assert.equal((await route.GET(poll())).status,409);assert.equal(saved,null);assert.equal(preparations,1);

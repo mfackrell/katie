@@ -115,7 +115,7 @@ export function githubRecoveryReader(repository){
 
 // The saved service-owned receipt selects a completed, trusted workflow run.
 // Unsigned Git tags alone are never an authenticity anchor.
-export async function loadRecoveryDiagnostics({task,repository,github,emptyBaselineSha=null}){
+async function loadTrustedRecoveryDiagnostic({task,repository,github}){
  const receipt=task.external?.receipt,runId=String(receipt?.run_id??'');
  if(!/^[1-9][0-9]*$/.test(runId)||receipt.repository!==repository||receipt.outcome!=='BLOCKED'||
     !Number.isSafeInteger(receipt.issue_number)||receipt.issue_number!==Number(task.external.issueNumber))fail('failed same-task run receipt required');
@@ -128,8 +128,14 @@ export async function loadRecoveryDiagnostics({task,repository,github,emptyBasel
  const matches=list.artifacts.filter(a=>a.name==='native-execution-diagnostics');
  if(matches.length!==1||matches[0].expired||!Number.isSafeInteger(matches[0].id)||matches[0].size_in_bytes>8*1024*1024||
     String(matches[0].workflow_run?.id)!==runId||matches[0].workflow_run?.head_sha!==run.head_sha)fail('missing, expired or ambiguous trusted diagnostics');
- const diagnostics=readRecoveryArtifact(await github(`/repos/${repository}/actions/artifacts/${matches[0].id}/zip`,true));
+ const archive=await github(`/repos/${repository}/actions/artifacts/${matches[0].id}/zip`,true);
+ const diagnostics=readRecoveryArtifact(archive);
  if(diagnostics.taskId!==task.id||String(diagnostics.runId)!==runId||diagnostics.completed!==false)fail('diagnostics do not identify unfinished same-task WIP');
+ return {run,runId,diagnostics,artifactId:matches[0].id,artifactSha256:createHash('sha256').update(archive).digest('hex')};
+}
+
+export async function loadRecoveryDiagnostics({task,repository,github,emptyBaselineSha=null}){
+ const {run,runId,diagnostics}=await loadTrustedRecoveryDiagnostic({task,repository,github});
  if(!diagnostics.wipCheckpoint){
   // A failed attempt can legitimately have produced no work. Only authenticated
   // evidence of a clean original baseline establishes that; missing refs alone
@@ -151,6 +157,51 @@ export async function loadRecoveryDiagnostics({task,repository,github,emptyBasel
 }
 
 
+// Evidence inspection only. A rejected dirty snapshot is neither a recoverable
+// checkpoint nor a clean-baseline admission denial. Do not restore its bytes,
+// waive its scope rejection, or issue authority based on this inspection.
+// The caller must supply the separately authenticated earlier retained WIP.
+export async function loadRejectedRetainedCheckpointDiagnostics({task,repository,github,retainedWip}){
+ const {run,runId,diagnostics,artifactId,artifactSha256}=await loadTrustedRecoveryDiagnostic({task,repository,github});
+ const wip=retainedWip,scope=wip?.approvedScope;
+ const recovery=diagnostics.recovery,phases=diagnostics.phases;
+ const final=diagnostics.snapshots?.filter(s=>s.label==='final')??[];
+ const paths=scope?.allowedPaths;
+ if(wip?.version!==2||wip.kind!=='native-unverified-wip'||wip.verification!=='unverified'||
+    wip.phase!=='implementation'||wip.authorityKind!=='ordinary-developer'||wip.taskId!==task.id||
+    !sha(wip.checkpointSha)||!sha(wip.completedCheckpointSha)||wip.checkpointSha===wip.completedCheckpointSha||
+    String(wip.runId)===runId||typeof wip.approvedScopeHash!=='string'||scope?.hash!==wip.approvedScopeHash||
+    !Array.isArray(paths)||!paths.length||paths.some(p=>typeof p!=='string'||!p)||
+    diagnostics.version!=='bounded-execution-v1'||diagnostics.wipCheckpoint||
+    diagnostics.wipFailure!=='NATIVE_WIP_CHECKPOINT_DENIED'||diagnostics.failure!=='NATIVE_WIP_CHECKPOINT_DENIED'||
+    diagnostics.wipFailureDetail||diagnostics.lifecycleEvidence||diagnostics.verification?.length||
+    recovery?.verification!=='unverified'||recovery.phase!=='implementation'||
+    recovery.checkpointSha!==wip.checkpointSha||recovery.completedCheckpointSha!==wip.completedCheckpointSha||
+    !Array.isArray(phases)||phases.length!==1||phases[0].phase!=='implementation'||
+    phases[0].terminalEvent!=='turn.failed'||phases[0].outcome?.code!==1||
+    final.length!==1||final[0].unavailable||final[0].head!==wip.completedCheckpointSha||
+    !Array.isArray(final[0].status)||!final[0].status.length||final[0].status.length>200)
+  fail('exact rejected retained implementation diagnostic required');
+ // The historic host recorded porcelain status, not file contents. Accept
+ // only the observed, unambiguous modified/untracked form; reject rename,
+ // quoted, escaped and ambiguous paths rather than inferring a source tree.
+ const inventory=final[0].status.map(line=>{
+  if(typeof line!=='string'||! /^( M |\?\? )[A-Za-z0-9_.\-/]+$/.test(line))
+   fail('ambiguous rejected checkpoint inventory');
+  const path=line.slice(3);
+  if(path.startsWith('/')||path.split('/').some(p=>!p||p==='.'||p==='..'))
+   fail('invalid rejected checkpoint path');
+  return {status:line.slice(0,2),path};
+ });
+ if(new Set(inventory.map(p=>p.path)).size!==inventory.length)fail('duplicate rejected checkpoint path');
+ const unauthorized=inventory.filter(({path})=>!paths.some(p=>path===p||p.endsWith('/')&&path.startsWith(p)));
+ if(!unauthorized.length)fail('rejected checkpoint scope violation not established');
+ return {kind:'rejected-retained-checkpoint-diagnostic',runId,runAttempt:run.run_attempt,
+  releaseSha:run.head_sha,artifactId,artifactSha256,diagnosticsDigest:retainedDigest(diagnostics),
+  retainedCheckpointSha:wip.checkpointSha,baselineSha:wip.completedCheckpointSha,
+  inventory,unauthorized};
+}
+
 // An owner-approved retained-capacity successor has TWO authenticated sources:
 // the earlier immutable WIP and the latest unchanged-source paid failure.
 // Never substitute the newer failed receipt for the earlier WIP artifact.
@@ -166,7 +217,7 @@ export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,g
  const decision=await readOne('benchmark_lifecycle_decisions','proposal_id',offer.id);
  if(marker?.version!=='authenticated-retained-wip-capacity-v1'||evidence?.kind!=='authenticated-retained-wip-capacity'||evidence.version!==1||
     !wip||!latest||wip.version!==2||wip.kind!=='native-unverified-wip'||wip.phase!=='implementation'||wip.verification!=='unverified'||
-    latest.kind!=='authenticated-clean-baseline'||latest.version!==1||
+    !['authenticated-clean-baseline','authenticated-rejected-checkpoint'].includes(latest.kind)||latest.version!==1||
     proof.authorityKind!=='ordinary-developer'||proof.approvalId!==approval.id||proof.releaseSha!==authority.releaseSha||
     proof.taskId!==task.id||proof.projectId!==project.id||proof.accountId!==approval.account_id||
     approval.consumed_at||approval.revoked_at||!parent.consumed_at||parent.revoked_at||parent.id!==latest.approvalId||
@@ -231,10 +282,23 @@ export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,g
   if(binary)latestArchive=createHash('sha256').update(value).digest('hex');
   return value;
  };
+ if(latest.kind==='authenticated-rejected-checkpoint'){
+  const actual=await loadRejectedRetainedCheckpointDiagnostics({task,repository,github:latestReader,retainedWip:wip});
+  if(retainedDigest(actual)!==retainedDigest(latest.diagnostic)||latestRun?.head_sha!==latest.releaseSha||
+   latestRun.run_attempt!==latest.runAttempt||latestArchive!==latest.diagnostic.artifactSha256||
+   latest.history?.code!=='NATIVE_WIP_CHECKPOINT_DENIED'||latest.history.runId!==latest.runId||
+   !Number.isSafeInteger(latest.history.jobId)||latest.history.jobId<1||
+   evidence.lineage?.kind!=='consumed-retained-owner-lineage'||evidence.lineage.approvalId!==parent.id||
+   evidence.lineage.retainedCheckpointSha!==wip.checkpointSha)
+   fail('latest rejected retained diagnostic changed');
+  const logs=await github('/repos/'+repository+'/actions/jobs/'+latest.history.jobId+'/logs',true);
+  if(createHash('sha256').update(logs).digest('hex')!==latest.history.logDigest)fail('latest rejected request log changed');
+ }else{
  const newer=await loadRecoveryDiagnostics({task,repository,github:latestReader,emptyBaselineSha:latest.baselineSha});
  if(newer.record!==null||latestRun?.head_sha!==latest.releaseSha||latestRun.run_attempt!==latest.runAttempt||
     latestArchive!==latest.artifactSha256||retainedDigest(newer.diagnostics)!==latest.diagnosticsDigest)
   fail('latest unchanged-source retained diagnostic changed');
+ }
  const earlierTask={...task,external:{...task.external,receipt:{...task.external.receipt,run_id:Number(wip.runId)}}};
  const earlier=await loadRecoveryDiagnostics({task:earlierTask,repository,github});
  const {scopeHash:projectedScope,releaseSha:projectedRelease,...original}=wip;

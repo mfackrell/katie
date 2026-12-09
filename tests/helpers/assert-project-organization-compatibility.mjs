@@ -137,7 +137,8 @@ export async function assertProjectOrganizationCompatibility(db,rival){
  if(process.env.KATIE_TEST_DIRECT_PROJECT_COMMISSIONING==='1'){
   await db.query('reset role');
   await db.query(readFileSync('supabase/migrations/20261128195400_bind_project_owner_approval_terms.sql','utf8'));
-  if(process.env.KATIE_TEST_DIRECT_PROJECT_COMPLETION==='1')await (await import('./assert-direct-project-completion.mjs')).assertDirectProjectCompletion(db,rival);
+  if(process.env.KATIE_TEST_REJECTED_RETAINED==='1')await (await import('./qualify-rejected-retained-history.mjs')).qualifyRejectedRetainedHistory(db,rival);
+  else if(process.env.KATIE_TEST_DIRECT_PROJECT_COMPLETION==='1')await (await import('./assert-direct-project-completion.mjs')).assertDirectProjectCompletion(db,rival);
   else await (await import('./assert-direct-project-commissioning.mjs')).assertDirectProjectCommissioning(db,rival);
  }
  console.log('PROJECT_ORGANIZATION_COMBINED_SCHEMA_PASS: historical snapshots preserved; canonical native admission and settlement retained');

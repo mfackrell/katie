@@ -2,7 +2,7 @@ import type {LifecycleSnapshot,LifecycleOffer,LifecycleDecision} from '@/lib/pro
 import {NextRequest,NextResponse} from 'next/server';
 import {z} from 'zod';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
-import {authenticatedRetainedNativePackageCapacity,authenticatedLifecycleCheckpoint,prepareLifecycleOwnerProposal,prepareRetainedNativeOwnerProposal,qualifiedDevelopmentAmendmentRelease,qualifiedOrdinaryDevelopmentRelease} from '@/lib/agents/development';
+import {authenticatedRetainedNativePackageCapacity,authenticatedRejectedRetainedNativePackageInspection,authenticatedLifecycleCheckpoint,prepareLifecycleOwnerProposal,prepareRetainedNativeOwnerProposal,qualifiedDevelopmentAmendmentRelease,qualifiedOrdinaryDevelopmentRelease} from '@/lib/agents/development';
 import {digest} from '@/lib/projects/contract';
 import config from '@/config/benchmark-715-production-qualification.json';
 export const runtime='nodejs';
@@ -28,7 +28,8 @@ async function retainedOfferBinding(db:ReturnType<typeof getSupabaseAdminClient>
  return {packageId,jobId:job.data.id};
 }
 async function recheckRetainedOffer(principal:string,offer:LifecycleOffer,binding:{packageId:string;jobId:string}){
- const evidence=await authenticatedRetainedNativePackageCapacity(principal,offer.task_id,binding.jobId,binding.packageId);
+ const rejected=(offer.checkpoint?.latestFailure as {kind?:unknown}|undefined)?.kind==='authenticated-rejected-checkpoint';
+ const evidence=await (rejected?authenticatedRejectedRetainedNativePackageInspection:authenticatedRetainedNativePackageCapacity)(principal,offer.task_id,binding.jobId,binding.packageId);
  if(evidence.lifecycle.ownerId!==principal||evidence.lifecycle.snapshotHash!==offer.snapshot_hash||digest(evidence.checkpoint)!==digest(offer.checkpoint))
   throw Error('Retained checkpoint or delegated capacity changed');
  return evidence.checkpoint;
@@ -62,15 +63,17 @@ export async function GET(request:NextRequest){
   // Only the exact commissioned retained run can enter the separate proof
   // and offer path. Existing retained offers (including decisions) are
   // never replaced by generic owner polling or refreshed into a new grant.
+  const runId=String(task.data?.external?.receipt?.run_id);
   const retainedRun=taskId==='1801a8de-17d4-4707-a0d8-de22cc98cd0c'&&
    task.data?.status==='blocked'&&task.data.external?.receipt?.outcome==='BLOCKED'&&
-   String(task.data.external.receipt.run_id)==='47674797391';
-  if(retainedRun&&retainedOffer(result.data?.[0])&&Date.parse(result.data![0].expires_at)<=Date.now()){
+   ['47674797391','47856811505'].includes(runId);
+  const sameRetainedRun=retainedOffer(result.data?.[0])&&(result.data?.[0]?.checkpoint.latestFailure as {runId?:unknown}|undefined)?.runId===runId;
+  if(retainedRun&&sameRetainedRun&&Date.parse(result.data![0].expires_at)<=Date.now()){
    const prior=await db.from('benchmark_lifecycle_decisions').select('decision').eq('proposal_id',result.data![0].id).maybeSingle<{decision:string}>();
    if(prior.error)throw Error('Retained decision unavailable');
    if(!prior.data){const prepared=await prepareRetainedNativeOwnerProposal(principal,taskId);result={data:[prepared.offer],error:null};}
   }
-  if(retainedRun&&!retainedOffer(result.data?.[0])){
+  if(retainedRun&&!sameRetainedRun){
    const prepared=await prepareRetainedNativeOwnerProposal(principal,taskId);
    result={data:[prepared.offer],error:null};
   }else if(!retainedOffer(result.data?.[0])&&((task.data?.status==='blocked'&&((result.data?.[0]?.proposal as {version?:string}|undefined)?.version!=='ordinary-native-authorization-v1'||task.data.external?.receipt?.outcome==='BLOCKED'))||

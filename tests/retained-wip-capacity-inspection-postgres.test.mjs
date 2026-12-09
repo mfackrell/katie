@@ -126,6 +126,77 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
   await negative("update benchmark_budget_calls set state='unresolved' where account_id=$1",[id.account]);
   await negative("insert into benchmark_native_spending_approvals(id,previous_developer_approval_id) values($1,$2)",[randomUUID(),id.approval]);
   for(const role of ['anon','authenticated']){await db.query('set role '+role);await assert.rejects(()=>db.query('select project_retained_wip_capacity_inspect($1,$2,$3,$4)',[id.owner,id.task,id.managerJob,id.package]),{code:'42501'});await db.query('reset role');}
+  // A genuinely consumed successor may store the original WIP in an envelope.
+  // Do not treat arbitrary nested JSON as an authenticated checkpoint.
+  await db.query(readFileSync('supabase/migrations/20261208011500_retained_wip_nested_source.sql','utf8'));
+  assert.deepEqual(await snapshot(),before);
+  assert.deepEqual((await inspect()).source,proof.source);
+  const strictReaders=async()=>(await db.query("select oid::regprocedure::text name,pg_get_functiondef(oid) body from pg_proc where oid in ('project_org_retained_wip_capacity_source(uuid,uuid)'::regprocedure,'project_org_retained_wip_capacity_position(uuid,uuid,uuid)'::regprocedure,'developer_retained_wip_binding(uuid,uuid,uuid,uuid)'::regprocedure,'developer_retained_wip_snapshot(uuid,uuid,uuid,uuid)'::regprocedure,'project_retained_wip_capacity_inspect(uuid,uuid,uuid,uuid)'::regprocedure) order by name")).rows;
+  const strictBefore=await strictReaders();
+  await db.query(readFileSync('supabase/migrations/20261208130000_retained_wip_rejected_inspection.sql','utf8'));
+  assert.deepEqual(await strictReaders(),strictBefore);
+  assert.deepEqual(await snapshot(),before);
+  const rejectedArgs=[id.owner,id.task,id.managerJob,id.package,'rejected-checkpoint-inspection'];
+  const rejectedQuery='select project_retained_wip_capacity_inspect($1,$2,$3,$4,$5) r';
+  await db.query('set role service_role');
+  await assert.rejects(()=>db.query(rejectedQuery,rejectedArgs),/binding denied/);
+  await db.query('reset role');
+  const nestedSourceHash='9'.repeat(64);
+  const nestedSourceOffer={kind:'authenticated-retained-wip-capacity',version:1,retainedWip:checkpoint,capacitySourceStateHash:nestedSourceHash};
+  const nestedSourceAuthority={...authority,retainedCapacityEvidence:nestedSourceOffer,
+   retainedCapacityAmendment:{version:'authenticated-retained-wip-capacity-v1',packageId:id.package,proposalId:'offer',capacitySourceStateHash:nestedSourceHash}};
+  await db.query('begin');
+  try{
+   await db.query("update benchmark_lifecycle_proposals set checkpoint=$1 where id='offer'",[nestedSourceOffer]);
+   await db.query('update benchmark_native_spending_approvals set developer_authority=$2 where id=$1',[id.approval,nestedSourceAuthority]);
+   const nestedBefore=await snapshot();
+   assert.deepEqual((await inspect()).source,proof.source);
+   assert.deepEqual(await snapshot(),nestedBefore);
+   const source=async()=>(await one('select project_org_retained_wip_capacity_source($1,$2) r',[id.managerJob,id.package])).r;
+   for(const invalid of [
+    {...nestedSourceOffer,version:2},
+    {...nestedSourceOffer,retainedWip:{...checkpoint,grantId:randomUUID()}},
+    {...nestedSourceOffer,capacitySourceStateHash:'0'.repeat(64)}
+   ]){
+    await db.query("update benchmark_lifecycle_proposals set checkpoint=$1 where id='offer'",[invalid]);
+    assert.equal(await source(),null);
+   }
+   await db.query("update benchmark_lifecycle_proposals set checkpoint=$1 where id='offer'",[nestedSourceOffer]);
+   for(const invalid of [
+    {...nestedSourceAuthority,retainedCapacityAmendment:{...nestedSourceAuthority.retainedCapacityAmendment,packageId:randomUUID()}},
+    {...nestedSourceAuthority,retainedCapacityAmendment:{...nestedSourceAuthority.retainedCapacityAmendment,proposalId:'stale-offer'}},
+    {...nestedSourceAuthority,retainedCapacityEvidence:null}
+   ]){
+    await db.query('update benchmark_native_spending_approvals set developer_authority=$2 where id=$1',[id.approval,invalid]);
+    assert.equal(await source(),null);
+   }
+   await db.query('update benchmark_native_spending_approvals set developer_authority=$2 where id=$1',[id.approval,nestedSourceAuthority]);
+   assert.deepEqual(await source(),proof.source);
+   // The new envelope handling must not silently reclassify a rejected WIP.
+   await db.query('update agent_missions set detail=$2 where id=$1',[id.manager,'NATIVE_WIP_RECOVERY_DENIED: diagnostics do not identify unfinished same-task WIP']);
+   assert.equal(await source(),null);
+   const rejectedDetail='NATIVE_WIP_RECOVERY_DENIED: diagnostics do not identify unfinished same-task WIP';
+   await db.query("update mission_assignments set result=jsonb_set(result,'{detail}',to_jsonb($2::text)) where id=$1",[id.managerJob,rejectedDetail]);
+   const rejectedBefore=await snapshot();
+   await db.query('set role service_role');
+   const rejectedProof=(await one(rejectedQuery,rejectedArgs)).r;
+   assert.deepEqual(rejectedProof.source,{...proof.source,inspectionKind:'rejected-checkpoint-inspection'});
+   assert.equal(rejectedProof.lifecycle.approvalId,id.approval);
+   assert.equal(rejectedProof.capacity.approvalId,id.approval);
+   assert.deepEqual((await one(rejectedQuery,rejectedArgs)).r,rejectedProof);
+   const denied=async(action,pattern)=>{await db.query('savepoint rejected_denial');try{await assert.rejects(action,pattern);}finally{await db.query('rollback to savepoint rejected_denial');await db.query('release savepoint rejected_denial');}};
+   await denied(()=>db.query('select project_retained_wip_capacity_inspect($1,$2,$3,$4)',rejectedArgs.slice(0,4)),/binding denied/);
+   await denied(()=>db.query(rejectedQuery,[...rejectedArgs.slice(0,4),'clean-capacity']),/binding denied/);
+   await denied(()=>db.query(rejectedQuery,[randomUUID(),...rejectedArgs.slice(1)]),/binding denied/);
+   await denied(()=>db.query('select project_org_retained_wip_capacity_source($1,$2,$3)',[id.managerJob,id.package,rejectedArgs[4]]),{code:'42501'});
+   await db.query('reset role');
+   await db.query('set role authenticated');
+   await denied(()=>db.query(rejectedQuery,rejectedArgs),{code:'42501'});
+   await db.query('reset role');
+   assert.equal(await source(),null);
+   assert.deepEqual(await snapshot(),rejectedBefore);
+  }finally{await db.query('rollback');}
+  assert.deepEqual(await snapshot(),before);
   // Independent SQL validation of the complete proposed resource position.
   // Deliberately no offer, decision, grant or dispatch is created in this test.
   await db.query(readFileSync('supabase/migrations/20261207032000_retained_wip_proposal_validation.sql','utf8'));
@@ -354,6 +425,7 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    Object.assign(renewedProposal.proposed,{windowStartsAt:'authenticated_commit',expiresAt:null,durationSeconds:86400});
    renewedProposal.expiresAt=Date.now()+900000;
    await db.query("update benchmark_lifecycle_proposals set expires_at=now()-interval '1 second' where id=$1",[decisionOffer.id]);
+   await db.query('savepoint before_clean_renewal');
    const renewedOffer=(await one('select project_retained_wip_store_offer($1,$2,$3) r',[renewedState,renewedProposal,dual])).r;
    const wrong=structuredClone(renewedProposal);wrong.proposed.durationSeconds=172800;
    await db.query('savepoint wrong_window');
@@ -368,6 +440,145 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
    assert.equal((await one('select count(*)::int n from project_work_package_attempts')).n,1);
    assert.equal((await one('select token_allowance from work_projects where id=$1',[id.project])).token_allowance,'1894000');
    assert.equal((await one('select count(*)::int n from project_execution_windows')).n,2);
+   await db.query('rollback to savepoint before_clean_renewal');
+   // Exact rejected-successor transaction, using actual predecessor guards.
+   // The disposable fixture supplies the authenticated GitHub/ledger evidence;
+   // the real SQL owner decision must atomically restore the original mission,
+   // expand only the displayed token limits and retain every original row.
+   const workerId=randomUUID();
+   await db.query(`
+    alter table project_organization_nodes add column parent_id uuid,add column token_limit bigint,
+     add column scope_paths jsonb,add column objective text,add column area text,add column management_contract jsonb,add column depth int;
+    alter table project_organization_nodes alter column tools drop default;
+    alter table project_organization_nodes alter column tools type text[] using ARRAY[]::text[];
+    alter table project_organization_contract_changes alter column prior_tools type text[] using ARRAY[]::text[],
+     alter column tools type text[] using ARRAY[]::text[],add column decision_id uuid;
+    alter table project_organization_decisions add column node_id uuid,add column decision jsonb,add column created_at timestamptz default now();
+    create table project_organization_exceptions(id uuid primary key,project_id uuid,origin_id uuid,owner_id uuid,
+     reason text,detail text,status text,resolution text,created_at timestamptz);
+    alter table project_work_packages add column worker_id uuid;
+    alter table project_worker_contracts add column worker_id uuid;
+    alter table mission_calls add column id uuid,add column lease uuid;
+    create table project_hierarchy_recovery_receipts(authorization_id uuid,project_id uuid,cutoff timestamptz,
+     transaction_id bigint,owner_id uuid,release_sha text,decision_id uuid,prior_cutoff timestamptz);
+   `);
+   await db.query("update project_organization_nodes set kind='project_director',token_limit=1894000 where id=$1",[id.principal]);
+   await db.query("insert into project_organization_nodes(id,project_id,agent_id,kind,status,deadline,acceptance,parent_id,token_limit,tools) values($1,$2,$3,'worker','active',$4,'{}',$5,665720,ARRAY[]::text[])",[workerId,id.project,randomUUID(),expired,id.principal]);
+   await db.query("update project_work_packages set worker_id=$1,token_limit=510000,contract=jsonb_set(contract,'{tokens}','510000') where id=$2",[workerId,id.package]);
+   await db.query("update project_worker_contracts set worker_id=$1,token_limit=450000,contract=jsonb_set(contract,'{tokens}','450000') where id=$2",[workerId,contractId]);
+   const newPackageHash=await hash((await one('select contract from project_work_packages where id=$1',[id.package])).contract);
+   await db.query("update project_work_packages set contract_hash=$1 where id=$2",[newPackageHash,id.package]);
+   const newContractHash=await hash((await one('select contract from project_worker_contracts where id=$1',[contractId])).contract);
+   const priorLimits={...oldLimits,cumulativeTokens:570000,developmentTokens:510000,developmentCalls:28,ceilingMicrousd:7980000};
+   const originalWip={...retained,approvedScope:{allowedPaths:['app/approved/page.tsx']}};
+   await db.query("update benchmark_native_spending_approvals set max_tokens=570000,developer_authority=$1 where id=$2",[{...authority,checkpoint:originalWip,limits:priorLimits},id.approval]);
+   const guardSource="CREATE OR REPLACE FUNCTION public.project_org_change_allowed(p_node uuid, p_project uuid, p_parent uuid, p_old_deadline timestamp with time zone, p_deadline timestamp with time zone, p_old_tools text[], p_tools text[])\n RETURNS boolean\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO 'public', 'pg_temp'\nAS $function$\n select exists(\n  select 1 from project_organization_contract_changes c\n  left join project_execution_windows w on w.id=c.window_id and w.project_id=c.project_id\n  left join project_organization_decisions d on d.id=c.decision_id and d.project_id=c.project_id and d.node_id=p_parent\n  left join project_hierarchy_recovery_receipts r on r.authorization_id=c.window_id and r.project_id=c.project_id\n  where c.node_id=p_node and c.project_id=p_project and c.transaction_id=txid_current()\n    and c.prior_deadline=p_old_deadline and c.deadline=p_deadline\n    and c.prior_tools=p_old_tools and c.tools=p_tools\n    and (\n      (w.id is not null and w.cutoff=p_deadline and w.prior_cutoff=p_old_deadline and p_tools=p_old_tools)\n      or (w.id is not null and r.authorization_id=w.id and r.cutoff=p_deadline\n          and r.transaction_id=txid_current() and r.owner_id=w.owner_id and r.release_sha=w.release_sha\n          and r.decision_id=w.decision_id and r.prior_cutoff=w.prior_cutoff\n          and p_tools=p_old_tools)\n      or d.id is not null\n    )\n );\n$function$\n;\nCREATE OR REPLACE FUNCTION public.project_org_identity_guard()\n RETURNS trigger\n LANGUAGE plpgsql\n SET search_path TO 'public'\nAS $function$\nbegin\n if tg_op='DELETE' or (new.project_id,new.kind,new.scope_paths,new.objective,new.acceptance,new.area,new.management_contract)\n is distinct from (old.project_id,old.kind,old.scope_paths,old.objective,old.acceptance,old.area,old.management_contract)\n then raise exception 'Organizational identity and delegated authority are immutable'; end if;\n if (new.parent_id,new.agent_id,new.depth) is distinct from (old.parent_id,old.agent_id,old.depth) and current_user in ('service_role','anon','authenticated') then raise exception 'Reporting and leadership changes require a management decision';end if;\n if new.parent_id is distinct from old.parent_id and (not exists(select 1 from project_organization_nodes where id=new.parent_id and project_id=new.project_id and kind<>'worker') or exists(with recursive chain(id,parent_id) as(select id,parent_id from project_organization_nodes where id=new.parent_id union all select x.id,x.parent_id from project_organization_nodes x join chain c on x.id=c.parent_id) select 1 from chain where id=new.id)) then raise exception 'Circular or invalid reporting relationship';end if;\n if (new.deadline,new.tools) is distinct from (old.deadline,old.tools)\n and not project_org_change_allowed(old.id,old.project_id,old.parent_id,old.deadline,new.deadline,old.tools,new.tools)\n then raise exception 'Delegation amendment requires exact authenticated authorization';end if;\n if new.token_limit is distinct from old.token_limit and not (current_user not in ('service_role','anon','authenticated') and exists(select 1 from project_events e where e.project_id=old.project_id and e.event='research_resource_authorization' and e.data->>'transactionId'=txid_current()::text and exists(select 1 from jsonb_array_elements(e.data->'nodeChanges') x where x->'prior'=to_jsonb(old) and x->'next'=to_jsonb(new)))) and (current_user in ('service_role','anon','authenticated') or not exists(\n  select 1 from public.project_events e join public.project_organization_decisions d on d.id::text=e.data->>'decisionId'\n   and d.project_id=e.project_id and d.node_id=old.parent_id\n  where e.project_id=old.project_id and e.event='worker_allocation_rebalanced'\n   and e.data->>'nodeId'=old.id::text and e.data->>'parentId'=old.parent_id::text\n   and e.data->>'transactionId'=txid_current()::text\n   and e.data->'priorGrant'=to_jsonb(old) and e.data->'grant'=to_jsonb(new)\n   and e.data->>'assignmentId'=d.assignment_id::text))\n then raise exception 'Token allocation amendment requires its exact authenticated immutable receipt';end if;\n return new;\nend $function$\n";
+   await db.query(guardSource);
+   await db.query("create trigger fixture_org_identity before update or delete on project_organization_nodes for each row execute function project_org_identity_guard()");
+   await db.query(readFileSync('supabase/migrations/20261208143000_retained_owner_reentry.sql','utf8').replace(/^BEGIN;\s*/,'').replace(/COMMIT;\s*$/,''));
+   await db.query('savepoint unauthorized_node');
+   await assert.rejects(()=>db.query("update project_organization_nodes set token_limit=token_limit+1 where id=$1",[workerId]),/Token allocation amendment/);
+   await db.query('rollback to savepoint unauthorized_node');
+   // Historical facts imported only in the isolated test database. The
+   // actual existing owner transaction must bind the exact completed
+   // escalation, preserve its row, and return it OPEN, never resolved.
+   const escalationMission=randomUUID(),escalationJob=randomUUID(),escalationId=randomUUID(),exceptionId=randomUUID();
+   const historicalAt=new Date(expired.getTime()-120000);
+   await db.query("insert into agent_missions(id,project_id,project_kind,status,deadline,project_evidence,calls,routing_calls,actual_tokens,reserved_tokens) values($1,$2,'management','completed',$3,'{}',0,0,0,0)",[escalationMission,id.project,expired]);
+   await db.query("insert into mission_assignments(id,mission_id,agent_id,role,job_key,status,attempts) values($1,$2,$3,'work','plan','completed',1)",[escalationJob,escalationMission,id.agent]);
+   await db.query("insert into project_organization_exceptions values($1,$2,$3,$3,'resources','Historical exhausted worker allocation','owner_required',null,$4)",[exceptionId,id.project,id.principal,historicalAt]);
+   await db.query("insert into project_organization_decisions(assignment_id,id,project_id,node_id,decision,created_at) values($1,$2,$3,$4,$5,$6)",[escalationJob,escalationId,id.project,id.principal,JSON.stringify([{action:'escalate',exceptionId}]),new Date(historicalAt.getTime()+1000)]);
+   const handoff=(await one('select project_retained_wip_owner_exception_handoff($1,$2) v',[id.project,id.principal])).v;
+   assert.equal(handoff.length,1);
+   assert.equal(handoff[0].exception.id,exceptionId);assert.equal(handoff[0].escalation.decisionId,escalationId);
+   assert.equal(handoff[0].exception.status,'owner_required');
+   for(const role of ['anon','authenticated','service_role']){
+    await db.query('savepoint private_exception_handoff');await db.query('set local role '+role);
+    await assert.rejects(db.query('select project_retained_wip_owner_exception_handoff($1,$2)',[id.project,id.principal]),{code:'42501'});
+    await db.query('rollback to savepoint private_exception_handoff');
+   }
+   await db.query('savepoint unrelated_escalation');
+   await db.query("update project_organization_exceptions set reason='security' where id=$1",[exceptionId]);
+   await assert.rejects(db.query('select project_retained_wip_owner_exception_handoff($1,$2)',[id.project,id.principal]),/separate exact authority/);
+   await db.query('rollback to savepoint unrelated_escalation');
+   const rejectedState=structuredClone(renewedState);
+   rejectedState.source.inspectionKind='rejected-checkpoint-inspection';
+   const priorPlan=structuredClone(plan);
+   Object.assign(rejectedState.capacity,{current:{developmentTokens:450000,packageTokens:510000,nativeCalls:24},
+    usage:{nativeTokens:140238,smartTokens:193274,calls:12,packageTokens:193274},
+    remaining:{projectTokens:382628,parentTokens:422849,workerTokens:337059},commitments:{otherWorkerUnspentTokens:52333},
+    rejectedReentry:{priorPlan,projectTokens:1894000,rootId:id.principal,rootTokens:1894000,workerId,workerTokens:665720,otherWorkerContractTokens:187720,otherChildTokens:0,otherPackageTokens:0,ownerExceptionHandoff:handoff},
+    developmentContractHash:newContractHash,packageContractHash:newPackageHash});
+   rejectedState.lifecycle.snapshot.approval.developer_authority.checkpoint=originalWip;
+   Object.assign(rejectedState.lifecycle.position,{cumulativeTokens:570000,developmentTokens:510000,developmentCalls:28,developmentConsumedCalls:12,accountEncumberedTokens:140238,committedMicrousd:'348371',ceilingMicrousd:'7980000'});
+   const latestReserved=[14740,15340,14858,17273],latestActual=[11000,11200,11500,11750],requests=[];
+   for(let k=0;k<4;k++){
+    const callId=randomUUID(),missionCallId=randomUUID();
+    rejectedState.lifecycle.snapshot.calls.push({id:callId,legacy_mission_call_id:missionCallId,reserved_tokens:latestReserved[k],actual_tokens:latestActual[k],state:'settled'});
+    await db.query('insert into mission_calls(job_id,id,lease) values($1,$2,$3)',[id.task,missionCallId,id.grant]);
+    requests.push({callId,requestHash:String(k+1).repeat(64),reservationTokens:latestReserved[k],actualTokens:latestActual[k],inputTokens:latestReserved[k]-5120,opaqueTokens:0,outputTokens:4096,protocolTokens:1024});
+   }
+   const rejectedFailure={...failure,kind:'authenticated-rejected-checkpoint',version:1,settledTokens:140238,
+    diagnostic:{kind:'rejected-retained-checkpoint-diagnostic',runId:failure.runId,releaseSha:release,baselineSha:baseline,retainedCheckpointSha:originalWip.checkpointSha,artifactSha256:'a'.repeat(64),diagnosticsDigest:'b'.repeat(64),unauthorized:[{status:' M',path:'app/approved/legacy.ts'}]},
+    history:{code:'NATIVE_WIP_CHECKPOINT_DENIED',runId:failure.runId,jobId:103,logDigest:'c'.repeat(64),maxObservedReservation:17273,requests},
+    settledCallIds:requests.map(r=>r.callId).sort()};
+   delete rejectedFailure.admission;
+   const rejectedDual={...dual,retainedWip:originalWip,latestFailure:rejectedFailure,lineage:{kind:'consumed-retained-owner-lineage',approvalId:id.approval,retainedCheckpointSha:originalWip.checkpointSha,lineageDigest:'d'.repeat(64)}};
+   const nextWindow=(await one('select project_retained_wip_window_proof($1) proof',[rejectedState.source])).proof;
+   rejectedState.capacity.window=nextWindow;
+   const rejectedProposal=structuredClone(renewedProposal);
+   rejectedProposal.current=structuredClone(rejectedState.lifecycle.position);
+   Object.assign(rejectedProposal.proposed,{cumulativeTokens:632211,developmentTokens:572211,developmentCalls:32,ceilingMicrousd:'8850954'});
+   Object.assign(rejectedProposal.additions,{tokens:62211,developmentTokens:62211,nativeCalls:4});
+   rejectedProposal.conservativeIncrementalMicrousd='8502583';rejectedProposal.expiresAt=Date.now()+900000;
+   const ev=rejectedProposal.evidence[0];
+   Object.assign(ev,{checkpoint:rejectedDual,plan:priorPlan,window:nextWindow,currentDelegated:rejectedState.capacity.current,ownerExceptionHandoff:handoff,
+    parentAmendment:{projectTokens:{current:1894000,proposed:1950309},root:{id:id.principal,current:1894000,proposed:1950309},worker:{id:workerId,current:665720,proposed:759931}}});
+   Object.assign(ev.resources,{previousContractHash:newContractHash,previousPackageHash:newPackageHash,developmentTokens:512211,packageTokens:572211,developmentCalls:28});
+   const deniedProposal=structuredClone(rejectedProposal);deniedProposal.evidence[0].parentAmendment.projectTokens.proposed++;
+   await db.query('savepoint rejected_parent');
+   await assert.rejects(()=>db.query('select project_retained_wip_validate_proposal($1,$2,$3)',[rejectedState,deniedProposal,rejectedDual]),/minimum parent adjustment/);
+   await db.query('rollback to savepoint rejected_parent');
+   const noAssessmentDelegation=structuredClone(rejectedProposal);noAssessmentDelegation.evidence[0].parentAmendment.worker.proposed=699931;
+   await db.query('savepoint rejected_assessment_delegation');
+   await assert.rejects(()=>db.query('select project_retained_wip_validate_proposal($1,$2,$3)',[rejectedState,noAssessmentDelegation,rejectedDual]),/minimum parent adjustment/);
+   await db.query('rollback to savepoint rejected_assessment_delegation');
+   const omittedHandoff=structuredClone(rejectedProposal);delete omittedHandoff.evidence[0].ownerExceptionHandoff;
+   await db.query('savepoint omitted_handoff');
+   await assert.rejects(db.query('select project_retained_wip_validate_proposal($1,$2,$3)',[rejectedState,omittedHandoff,rejectedDual]),/minimum parent adjustment/);
+   await db.query('rollback to savepoint omitted_handoff');
+   const beforeRejectedOffer=await snapshot();
+   const reentryOffer=(await one('select project_retained_wip_store_offer($1,$2,$3) r',[rejectedState,rejectedProposal,rejectedDual])).r;
+   const afterRejectedOffer=await snapshot();
+   for(const name of tables.filter(n=>n!=='benchmark_lifecycle_proposals'))assert.deepEqual(afterRejectedOffer[name],beforeRejectedOffer[name],name);
+   const decideReentry=choice=>one('select project_retained_wip_commit_decision($1,o,$2,$3,$4,$5,$6) r from benchmark_lifecycle_proposals o where o.id=$7',[rejectedState,id.owner,id.task,choice,release,rejectedDual,reentryOffer.id]).then(x=>x.r);
+   const exceptionBefore=(await one('select to_jsonb(e) v from project_organization_exceptions e where id=$1',[exceptionId])).v;
+   assert.deepEqual(exceptionBefore,handoff[0].exception);
+   await db.query('savepoint rejected_handoff');
+   assert.equal((await decideReentry('rejected')).state,'rejected');
+   assert.deepEqual((await one('select to_jsonb(e) v from project_organization_exceptions e where id=$1',[exceptionId])).v,exceptionBefore);
+   await db.query('rollback to savepoint rejected_handoff');
+   await db.query('savepoint stale_handoff');
+   await db.query("update project_organization_exceptions set detail=detail||' changed' where id=$1",[exceptionId]);
+   await assert.rejects(decideReentry('approved'),/Historical owner escalation changed/);
+   await db.query('rollback to savepoint stale_handoff');
+   const reentry=await decideReentry('approved');
+   assert.deepEqual((await one('select to_jsonb(e) v from project_organization_exceptions e where id=$1',[exceptionId])).v,{...exceptionBefore,status:'open'});
+   const immutableHandoff=(await one("select data->'ownerExceptionHandoff' v from project_events where project_id=$1 and event='worker_resource_amended' and data->>'approvalId'=$2",[id.project,reentry.approvalId])).v;
+   assert.deepEqual(immutableHandoff,handoff,'The original escalation and owner_required row remain in the existing immutable amendment receipt');
+   assert.equal(reentry.state,'approved');
+   assert.equal((await one('select token_allowance from work_projects where id=$1',[id.project])).token_allowance,'1950309');
+   assert.equal((await one('select token_limit from project_organization_nodes where id=$1',[workerId])).token_limit,'759931');
+   assert.equal((await one('select token_limit from project_organization_nodes where id=$1',[id.principal])).token_limit,'1950309');
+   assert.equal((await one('select active_mission_id from work_projects where id=$1',[id.project])).active_mission_id,id.mission);
+   assert.equal((await one('select count(*)::int n from project_work_package_attempts')).n,1);
+   assert.equal((await one('select count(*)::int n from benchmark_execution_grants')).n,beforeRejectedOffer.benchmark_execution_grants.length);
+   assert.equal((await one('select consumed_at from benchmark_native_spending_approvals where id=$1',[reentry.approvalId])).consumed_at,null);
+   const afterRejectedDecision=await snapshot();
+   for(const name of ['project_work_package_attempts','mission_calls','benchmark_budget_calls','benchmark_budget_accounts','project_organization_decisions'])
+    assert.deepEqual(afterRejectedDecision[name],beforeRejectedOffer[name],name);
+   console.log('REJECTED_RETAINED_OWNER_TRANSACTION_PASS: original task, authentic decision, exact resource and time changes, real immutable node guards, no grant or charge.');
+
   }finally{await db.query('rollback');}
   assert.deepEqual(await snapshot(),beforeDecision);
   const committed=await decide();
