@@ -78,3 +78,24 @@ test('retained owner continuation fixture exposes both immutable runs and exact 
  save(root,132,301,latest);
  assert.throws(()=>readRecoveryArtifact(root,prefix+'artifacts/301/zip',true),/ambiguous/);
 });
+
+test('qualification compare transport derives package ancestry and complete delta from real Git',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'resource-compare-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const remote=join(root,'.git');
+ const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8'}).trim();
+ git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
+ writeFileSync(join(root,'base.txt'),'base\n');git('add','.');git('commit','-qm','baseline');
+ const baseline=git('rev-parse','HEAD');
+ writeFileSync(join(root,'implementation.txt'),'candidate\n');git('add','.');git('commit','-qm','candidate');
+ const reviewedHeadSha=git('rev-parse','HEAD');
+ const fixture={root,remote,baseline,completion:{reviewedHeadSha}};
+ const Github=githubTransport({fixture,release:'a'.repeat(40),trace:[],issue:{}}),github=new Github();
+ const compare=async()=> (await github.repos.compareCommitsWithBasehead({owner:'mfackrell',repo:'katie',basehead:fixture.baseline+'...'+fixture.completion.reviewedHeadSha})).data;
+ const ahead=await compare();assert.equal(ahead.status,'ahead');assert.equal(ahead.merge_base_commit.sha,baseline);
+ assert.equal(ahead.ahead_by,1);assert.equal(ahead.behind_by,0);assert.deepEqual(ahead.files.map(f=>[f.filename,f.status]),[['implementation.txt','added']]);
+ git('checkout','-q','--detach',baseline);
+ writeFileSync(join(root,'unrelated.txt'),'divergent\n');git('add','.');git('commit','-qm','divergent');
+ fixture.baseline=git('rev-parse','HEAD');
+ const divergent=await compare();assert.equal(divergent.status,'diverged');assert.equal(divergent.merge_base_commit.sha,baseline);
+ assert.equal(divergent.ahead_by,1);assert.equal(divergent.behind_by,1);assert.deepEqual(divergent.files.map(f=>f.filename),['implementation.txt']);
+});
