@@ -181,6 +181,16 @@ export async function qualifyRejectedRetainedHistory(db,rival){
   // Install the exact production functions needed by the current retained
   // decision. The first floor patch is the deployed read-only capacity body;
   // unrelated historical management retries are not part of this fixture.
+  // The frozen ordinary fixture predates the December 1 commitment
+  // accounting helper required by the real retained capacity inspection.
+  // Install its exact deployed definition and ACL, not a stub or a new
+  // capacity formula. The unrelated SMART amendment body is not replaced.
+  const commitments=migration('20261201153000_worker_commitment_accounting.sql');
+  const commitmentStart=commitments.indexOf('CREATE OR REPLACE FUNCTION public.project_worker_unspent_commitments(');
+  const commitmentEnd=commitments.indexOf('CREATE OR REPLACE FUNCTION public.project_smart_contract(',commitmentStart);
+  assert.ok(commitmentStart>=0&&commitmentEnd>commitmentStart,'Missing canonical worker commitment accounting');
+  await db.query(commitments.slice(commitmentStart,commitmentEnd));
+  assert.ok((await one("select to_regprocedure('public.project_worker_unspent_commitments(uuid,uuid,bigint)') v")).v);
   await db.query(migration('20261204003000_package_native_resource_amendment.sql'));
   const floor=migration('20261204013500_retained_native_resource_floor.sql');
   const floorStart=floor.indexOf('DO $patch$'),floorEnd=floor.indexOf('END $patch$;',floorStart)+'END $patch$;'.length;
