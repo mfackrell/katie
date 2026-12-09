@@ -106,7 +106,7 @@ const contractWrites = (calls: RpcCall[]) => calls.filter(call => call.name === 
 test('fresh work binds single-round routing before execution without changing original inputs or attempt ordinals', async () => {
   await fixture(null, async store => {
     const response = await executeStandaloneWorkflow(request(), original, async req => {
-      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v2');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v3');
       assert.deepEqual(await req.json(), original);
       assert.equal(req.headers.get('x-request-id'), requestId);
       assert.equal(currentStandaloneWorkflow()?.workflow.request_hash, digest(original));
@@ -117,7 +117,7 @@ test('fresh work binds single-round routing before execution without changing or
     assert.deepEqual(store.value?.request_body, original);
     assert.equal(store.value?.request_hash, digest(original));
     assert.deepEqual(contractWrites(store.calls).map(call => call.args), [{ p_owner: owner, p_request: requestId,
-      p_lease: 'lease-1', p_key: marker, p_value: 'single-round-four-judge-v2' }]);
+      p_lease: 'lease-1', p_key: marker, p_value: 'single-round-four-judge-v3' }]);
     assert.equal(store.calls[0].name, 'standalone_load_workflow');
     assert.equal(store.calls[1].name, 'standalone_claim_workflow');
   });
@@ -128,7 +128,7 @@ test('new single-round work keeps its saved contract and exact original body acr
     let runs = 0;
     const execute = async (req: NextRequest) => {
       assert.deepEqual(await req.json(), original);
-      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v2');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v3');
       assert.equal(nextStandaloneAttempt()?.attemptKey, 'chat:0', 'resume starts the same activity ordinal');
       runs++;
       return new Response(runs === 1 ? '{"type":"accounting_pause","code":"standalone_runpod_in_progress"}\n'
@@ -162,7 +162,7 @@ for (const resumed of [true, false]) test(`pre-change ${resumed ? 'explicit resu
   });
 });
 
-for (const contract of ['two-stage-v1', 'consolidated-four-judge-v1', 'single-round-four-judge-v2'] as const)
+for (const contract of ['two-stage-v1', 'consolidated-four-judge-v1', 'single-round-four-judge-v2', 'single-round-four-judge-v3'] as const)
   for (const resumed of [true, false]) test(`saved ${contract} survives ${resumed ? 'explicit resume' : 'expired-lease reclaim'} without reinterpreting retained work`, async () => {
     const retained = { [marker]: contract, 'initial-context': { memo: 'frozen' },
       'routing-execution-decision:v1': { provider: 'grok', modelId: 'grok-4.3', source: 'retained-fixture' } };
@@ -220,7 +220,7 @@ test('untrusted request fields cannot pick the server-owned contract or alter a 
   await fixture(null, async store => {
     await executeStandaloneWorkflow(request(forged), forged, async req => {
       assert.deepEqual(await req.json(), forged, 'ordinary payload contents are preserved, not rewritten');
-      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v2'); return new Response('new');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v3'); return new Response('new');
     });
     assert.equal(store.value?.request_hash, digest(forged));
   });
@@ -259,10 +259,10 @@ test('duplicate fenced requests cannot initialize a second contract or execute t
 });
 
 test('direct scoped routing without an actual saved workflow defaults to the new contract', () => {
-  assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v2');
+  assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v3');
   runWithStandaloneAccounting({ userId: owner, actorId, chatId, requestId, resumed: true }, () => {
     assert.equal(currentStandaloneWorkflow(), undefined);
-    assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v2');
+    assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v3');
   });
 });
 
@@ -333,7 +333,7 @@ async function routedFixture(savedContract: StandaloneRoutingDecisionContract | 
         assert.equal(decision.authority, 'llm');
         return new Response('routed');
       });
-      assert.equal(store.value?.checkpoints[marker], savedContract ?? 'single-round-four-judge-v2');
+      assert.equal(store.value?.checkpoints[marker], savedContract ?? 'single-round-four-judge-v3');
     });
     return calls;
   } finally { observed.mock.restore(); rank.mock.restore(); }
@@ -355,7 +355,7 @@ test('pre-change saved responses use the original classifier plus selection-only
   }
 });
 
-for (const contract of [null, 'consolidated-four-judge-v1', 'single-round-four-judge-v2'] as const)
+for (const contract of [null, 'consolidated-four-judge-v1', 'single-round-four-judge-v2', 'single-round-four-judge-v3'] as const)
 test(`${contract ? 'saved ' + contract : 'fresh single-round work'} uses four joint judgments without allocating the old classifier key`, async () => {
   const calls = await routedFixture(contract);
   assert.equal(calls.length, 4);
@@ -368,4 +368,19 @@ test(`${contract ? 'saved ' + contract : 'fresh single-round work'} uses four jo
     assert.equal(call.params.user.includes('quality_qualified'), contract !== 'consolidated-four-judge-v1',
       'only the new contract requests explicitly qualified recovery alternatives');
   }
+});
+
+// Offline replay of demonstrated failure shapes, not a claim of new model votes.
+import { routingJudgmentFactValidator } from '../lib/router/routing-judgment-facts';
+import type { RoutingCapabilityMatrix } from '../lib/router/capability-matrix';
+test('cost-led conversational vote requires relevant measured quality on both candidates',()=>{
+  const matrix=(known:boolean)=>({version:'routing-capability-matrix-v2',providers:['openai','anthropic'],columns:['provider_index','model','facts_index','prices','ratings'],facts:[[]],ratingColumns:[['conversational_intelligence'],['reasoning_depth']],rows:[[0,'fixture-a',0,[1,1],[[known?3:'-',9],0]],[1,'fixture-b',0,[2,2],[[known?8:'-',9],0]]]}) as unknown as RoutingCapabilityMatrix;
+  const vote={selected:{provider:'openai',model:'fixture-a'},selection_justification:'Low complexity and low cost make this adequate.',quality_qualification:{selected_fit:'Text support is available.',evidence_basis:'Reasoning depth is known.',cost_after_qualification:'Selected is cheaper.'},alternatives:[{provider:'anthropic',model:'fixture-b',quality_qualified:true}]};
+  assert.equal(routingJudgmentFactValidator(matrix(false)).conversationTradeoffSupported(vote),false);
+  assert.equal(routingJudgmentFactValidator(matrix(true)).conversationTradeoffSupported(vote),false);
+  const uncertain={...vote,selection_justification:'Provisional quality-first fit.',quality_qualification:{...vote.quality_qualification,cost_after_qualification:'Cost not used; quality unverified.'}};
+  assert.equal(routingJudgmentFactValidator(matrix(false)).conversationTradeoffSupported(uncertain),true);
+  const evidence={...vote,quality_qualification:{...vote.quality_qualification,selected_fit:'Compare conversational intelligence on the specific task.',evidence_basis:'Conversational intelligence measured in the same task scope.'}};
+  assert.equal(routingJudgmentFactValidator(matrix(true)).conversationTradeoffSupported(evidence),true);
+  assert.equal(routingJudgmentFactValidator(matrix(false)).conversationTradeoffSupported(evidence),false);
 });

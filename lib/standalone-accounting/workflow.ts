@@ -12,7 +12,7 @@ type Workflow = {owner_id:string;actor_id:string;chat_id:string;request_id:strin
 const workflowScope = new AsyncLocalStorage<{workflow:Workflow;resumed:boolean}>();
 export const currentStandaloneWorkflow = () => workflowScope.getStore();
 export const STANDALONE_ROUTING_CONTRACT_CHECKPOINT = 'routing-decision-contract:v1';
-export type StandaloneRoutingDecisionContract = 'two-stage-v1' | 'consolidated-four-judge-v1' | 'single-round-four-judge-v2';
+export type StandaloneRoutingDecisionContract = 'two-stage-v1' | 'consolidated-four-judge-v1' | 'single-round-four-judge-v2' | 'single-round-four-judge-v3';
 
 /** Preserve each saved request's classifier/judge and recovery contract, along
  * with its attempt keys, instead of reinterpreting or retransmitting paid work
@@ -21,9 +21,9 @@ export type StandaloneRoutingDecisionContract = 'two-stage-v1' | 'consolidated-f
 export function standaloneRoutingDecisionContract(): StandaloneRoutingDecisionContract {
   const scope = workflowScope.getStore();
   // Direct server/unit-test routing without a persisted workflow is new work.
-  if (!scope) return 'single-round-four-judge-v2';
+  if (!scope) return 'single-round-four-judge-v3';
   const value = scope.workflow.checkpoints?.[STANDALONE_ROUTING_CONTRACT_CHECKPOINT];
-  if (value === 'two-stage-v1' || value === 'consolidated-four-judge-v1' || value === 'single-round-four-judge-v2') return value;
+  if (value === 'two-stage-v1' || value === 'consolidated-four-judge-v1' || value === 'single-round-four-judge-v2' || value === 'single-round-four-judge-v3') return value;
   throw new StandaloneAccountingError('routing_contract_unavailable',
     'The saved routing decision contract is missing or unsupported.');
 }
@@ -129,7 +129,7 @@ async function executeScopedStandaloneWorkflow(
   try {
     return await workflowScope.run({workflow,resumed},()=>runWithStandaloneAccounting({userId:ownerId,actorId,chatId,requestId,resumed,signal:request.signal,activity:'chat',reason:'Original standalone user request'},async()=>{
       await cachedWorkflowValue<StandaloneRoutingDecisionContract>(STANDALONE_ROUTING_CONTRACT_CHECKPOINT,
-        async()=>priorWorkflow ? 'two-stage-v1' : 'single-round-four-judge-v2');
+        async()=>priorWorkflow ? 'two-stage-v1' : 'single-round-four-judge-v3');
       // Validate even a pre-existing marker before any application/provider
       // work. An unknown version must never silently choose a paid pipeline.
       standaloneRoutingDecisionContract();

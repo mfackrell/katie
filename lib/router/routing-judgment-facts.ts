@@ -256,5 +256,31 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix) {
   };
   return Object.assign(validate, {
     hasPrice: (provider: string, model: string) => Boolean(models.get(`${provider}:${model}`)?.tariffs.length),
+    // This gate tests the evidence for a stated cost tradeoff; it neither
+    // selects a model nor treats one numerical grade as global competence.
+    // Unknown conversation quality cannot justify a cheaper-model tie-break.
+    conversationTradeoffSupported: (judgment: unknown) => {
+      const parsed=object(judgment),selected=object(parsed.selected),qualification=object(parsed.quality_qualification);
+      const selectedFacts=models.get(`${string(selected.provider)}:${string(selected.model)}`);
+      if(!selectedFacts)return false;
+      const rationale=[parsed.selection_justification,qualification.selected_fit,qualification.cost_after_qualification].map(string).join("\n");
+      const priceAdvantage= /\b(?:cheaper|cheapest|lowest[- ]cost|lower[- ]cost|low[- ]cost|lower (?:price|pricing|tariff)|cost[- ]effective|minimal cost|least expensive|more economical|cost savings|cost efficiency)\b/i;
+      const assertsCost=clauses(rationale).some(clause=>priceAdvantage.test(clause)&&
+        !/\b(?:not used|not considered|not established|unknown|unverified|cannot|no basis|not a reason|irrespective of cost|does not establish|not evidence|alone|not sufficient)\b/i.test(clause));
+      if(!assertsCost)return true;
+      const material=["conversational_intelligence","emotional_intelligence","contextual_continuity","instruction_following","creativity_humor"];
+      // The judge must identify the shared, actually measured conversational
+      // dimension used in its comparison. A high reasoning score or a text
+      // capability flag is not a quality measurement for this task.
+      const basis=string(qualification.evidence_basis)+" "+string(qualification.selected_fit);
+      const named=dimensions.filter(([dimension,words])=>material.includes(dimension)&&new RegExp(`\\b(?:${words})\\b`,"i").test(normalize(basis))).map(([dimension])=>dimension);
+      if(!named.length||!named.every(d=>selectedFacts.ratings.has(d)))return false;
+      const alternatives=Array.isArray(parsed.alternatives)?parsed.alternatives.map(object):[];
+      const qualified=alternatives.filter(row=>row.quality_qualified===true);
+      return qualified.length>0&&qualified.every(row=>{
+        const other=models.get(`${string(row.provider)}:${string(row.model)}`);
+        return Boolean(other&&named.every(d=>other.ratings.has(d)));
+      });
+    },
   });
 }

@@ -32,7 +32,7 @@ type Polarity = CurrentTurnFeedbackProvenanceV1["source"]["polarity"];
 type Dimension = CurrentTurnFeedbackProvenanceV1["source"]["dimension"];
 
 /** Conservative, explicit assessment only; silence/continuation is never praise. */
-export function classifyCurrentTurnFeedback(message: string): {
+export function classifyCurrentTurnFeedback(message: string, qualityAware = true): {
   polarity: Polarity; dimension: Dimension; correctionExcerpt: string | null;
 } {
   const text = message.trim();
@@ -51,11 +51,18 @@ export function classifyCurrentTurnFeedback(message: string): {
   const affirmed=text.replace(negatedPraise,"[negated assessment]").replace(negatedCriticism,"[negated assessment]");
   const unwantedQuestions=/^why\b[\s\S]{0,32}\bdo you keep asking me\b[\s\S]{0,200}\b(?:we(?:'re| are) supposed to|i (?:asked|wanted|requested))\b/i.test(text);
   const directKatieRebuke=/^(?:please\s+)?stop being (?:so\s+)?stupid[,\s]+katie[.!?]*$/i.test(text);
-  const negative=deniesPraise||unwantedQuestions||directKatieRebuke||new RegExp(`${referent}[\\s\\S]{0,110}\\b(?:${negativeWords})\\b|\\b(?:not what i (?:asked|wanted|requested)|did(?:n't| not) (?:answer|understand|follow)|stop repeating)\\b`,"i").test(affirmed);
+  // Explicitly addressed correction of a repeated topic is feedback, even
+  // without an adjective like "wrong". A bare instruction to drop something
+  // is NOT necessarily criticism; preserve third-party reports as unscored.
+  const rejectedRepetition=qualityAware&&(
+    /^\s*(?:would|could|will) you (?:please\s+)?drop\b[\s\S]{0,120}(?:[.!?]{2,}|\b(?:already|again|i told you)\b)/i.test(text) ||
+    /^\s*(?:you are[^\n.?!]{0,70}[.?!]\s*)?i said\s+you\s+(?:drop|stop)\b/i.test(text) ||
+    /^\s*why (?:are|do) you (?:still |keep )?(?:bringing|bring) (?:it|that|this|the subject) up\b/i.test(text));
+  const negative=deniesPraise||unwantedQuestions||directKatieRebuke||rejectedRepetition||new RegExp(`${referent}[\\s\\S]{0,110}\\b(?:${negativeWords})\\b|\\b(?:not what i (?:asked|wanted|requested)|did(?:n't| not) (?:answer|understand|follow)|stop repeating)\\b`,"i").test(affirmed);
   const positive=new RegExp(`${referent}[\\s\\S]{0,90}\\b(?:${positiveWords})\\b|\\b(?:exactly what i (?:asked|wanted)|well done|good job)\\b`,"i").test(affirmed);
   const polarity: Polarity = positive && negative ? "ambiguous" : negative ? "negative" : positive ? "positive" : deniesCriticism ? "ambiguous" : "none";
   const dimension: Dimension = polarity === "none" ? "unspecified" :
-    /\b(?:repeat|repetitive|same thing|continuity|keep asking)\b/i.test(text) ? "continuity" :
+    rejectedRepetition || /\b(?:repeat|repetitive|same thing|continuity|keep asking)\b/i.test(text) ? "continuity" :
     /\b(?:initiative|objective|missed|not what i|understand|follow)\b/i.test(text) ? "objective_fidelity" :
     /\b(?:incorrect|wrong|inaccurate|fact)\b/i.test(text) ? "accuracy" : "user_satisfaction";
   return {polarity,dimension,correctionExcerpt:polarity === "none" ? null : text.slice(0,600)};
@@ -78,12 +85,12 @@ const explicitTopicSwitch = /^(?:\s*)(?:new topic\s*:|change of subject\s*:|swit
  * late/resumed requests cannot accidentally attribute feedback to newer turns.
  */
 export async function deriveCurrentTurnFeedbackProvenance(input: {
-  message: string; userMessageId?: string | null;
+  message: string; userMessageId?: string | null; qualityAware?: boolean;
 }): Promise<CurrentTurnFeedbackProvenanceV1 | null> {
   const scope=getAccountingScope();
   if (scope?.kind !== "standalone") return null;
   const {userId,actorId,chatId,requestId}=scope.context;
-  const classified=classifyCurrentTurnFeedback(input.message);
+  const classified=classifyCurrentTurnFeedback(input.message,input.qualityAware===true);
   const source:CurrentTurnFeedbackProvenanceV1["source"]={
     requestId,userMessageId:input.userMessageId ?? null,
     textExcerpt:input.message.slice(0,600),

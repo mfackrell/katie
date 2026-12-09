@@ -742,7 +742,8 @@ export async function chooseProvider(
   const routingStartedAt = performance.now();
   const neutral = getAccountingScope()?.kind === "standalone";
   const decisionContract = neutral ? standaloneRoutingDecisionContract() : null;
-  const singleRoundDecision = decisionContract === "single-round-four-judge-v2";
+  const qualityAwareConversation = decisionContract === "single-round-four-judge-v3";
+  const singleRoundDecision = qualityAwareConversation || decisionContract === "single-round-four-judge-v2";
   const consolidatedDecision = singleRoundDecision || decisionContract === "consolidated-four-judge-v1";
   let judgesStartedAt: number | null = null;
   let rankedCandidates: Array<{ provider: LlmProvider; modelId: string; score: number }> = [];
@@ -909,7 +910,7 @@ export async function chooseProvider(
   // Read from the authenticated request, never from the NEXT model's identity.
   // Best Answer receives only this optional context field; its selection is untouched.
   const currentTurnFeedback = neutral && options?.routingRequestId
-    ? await deriveCurrentTurnFeedbackProvenance({message:prompt})
+    ? await deriveCurrentTurnFeedbackProvenance({message:prompt,qualityAware:qualityAwareConversation})
     : null;
   const actorRoutingProfile = neutral ? undefined : options?.actorRoutingProfile;
 
@@ -1302,9 +1303,10 @@ export async function chooseProvider(
     const llmRouting: LlmRoutingResult = await chooseRoutingWithLLM({
       consolidatedDecision,
       singleRoundDecision,
+      qualityAwareConversation,
       lockedUnderstanding: upstreamResolvedIntent,
       requestEvidence,
-      currentTurnFeedback: options?.routing_mode === "best_answer" ? undefined : currentTurnFeedback,
+      currentTurnFeedback: options?.routing_mode === "best_answer" && !qualityAwareConversation ? undefined : currentTurnFeedback,
       routing_mode: options?.routing_mode,
       understanding: consolidatedDecision ? undefined : requestClassification ?? resolvedIntent,
       prompt,

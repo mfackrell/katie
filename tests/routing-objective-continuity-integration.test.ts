@@ -79,6 +79,8 @@ function evaluate(expression:string,environment:Record<string,unknown>):any {
 const continuityNode=uniqueNode(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='sourceBoundObjectiveContinuityGuidance','sourceBoundObjectiveContinuityGuidance');
 const sourceBoundObjectiveContinuityGuidance=evaluate(
   continuityNode.getText(routeAst).replace('function sourceBoundObjectiveContinuityGuidance','function'),{});
+const acceptedNode=uniqueNode(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='acceptedRoutingObjectiveGuidance','acceptedRoutingObjectiveGuidance');
+const acceptedRoutingObjectiveGuidance=evaluate(acceptedNode.getText(routeAst).replace('function acceptedRoutingObjectiveGuidance','function'),{});
 const build=uniqueNode(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='buildGenerationParams','buildGenerationParams');
 const buildGenerationParams=evaluate(build.getText(routeAst).replace('function buildGenerationParams','function'),{
   workflowTimestamp:()=> '2026-11-18T23:00:00.000Z'
@@ -89,6 +91,8 @@ function prepared(f:Case, mode=f.mode??'best-answer', overrides:{
   responsePurpose?:'conversation'|'deliverable';
   /** A-owned, v1 source-attributed routing-result field, supplied only in this C-consumer fixture. */
   currentTurnFeedback?:unknown;
+  qualityRoutingHandoff?:boolean;
+  decisionEvidence?:Record<string,unknown>;
 }={}) {
   const history=f.history.map(turn=>({
     id:turn.id,role:turn.role,content:turn.text,chatId:turn.chat_id??f.current.chat_id??'chat-fixture',
@@ -118,10 +122,10 @@ function prepared(f:Case, mode=f.mode??'best-answer', overrides:{
     saveProviderSystemAudit:async()=>{throw Error('No provider audit writes permitted in offline test');},
     routingMode:mode==='best-answer'?'best_answer':'best_value',
     currentTurnFeedback:overrides.currentTurnFeedback,
-    sourceBoundObjectiveContinuityGuidance,
+    sourceBoundObjectiveContinuityGuidance,acceptedRoutingObjectiveGuidance,qualityRoutingHandoff:overrides.qualityRoutingHandoff,
   };
   const candidate=evaluate(routeExpression('prepareCandidateRequest'),environment);
-  const generated=candidate('offline-fixture-model',context,{intent:'assistant-reflection'});
+  const generated=candidate('offline-fixture-model',context,{intent:'assistant-reflection',decisionEvidence:overrides.decisionEvidence});
   return generated as {persona:string;user:string;history:Array<{role:string;content:string}>;routingMode?:string};
 }
 
@@ -638,4 +642,20 @@ test('C-14 saved completed request never triggers browser auto-resume',async()=>
   }
   // No provider dispatch/cost accounting is exercised by this browser-only seam;
   // retain B's independent durable receipt and replay acceptance as a separate gate.
+});
+
+test('accepted objective and constraints reach answering-model parameters for new contract only',()=>{
+  const f=scenario('C-03');
+  const decisionEvidence={decision_stage:'consolidated',objective_evidence:[f.current.text],
+    primary_objective:'Acknowledge the latest correction and proceed naturally.',
+    context_influence:'The prior subject is superseded.',response_constraints:'Do not repeat the rejected subject or offer a menu.',
+    quality_requirements:'Natural conversational participation and instruction fidelity.'};
+  const opts={qualityRoutingHandoff:true,decisionEvidence};
+  const actual=prepared(f,'best-value',opts);
+  assert.ok(actual.persona.includes('CURRENT TURN ROUTING OBJECTIVE'));
+  assert.ok(actual.persona.includes(decisionEvidence.response_constraints));
+  assert.ok(actual.persona.includes(decisionEvidence.primary_objective));
+  assert.equal(actual.user,f.current.text);
+  assert.ok(!prepared(f,'best-value',{...opts,qualityRoutingHandoff:false}).persona.includes('CURRENT TURN ROUTING OBJECTIVE'));
+  assert.ok(!prepared(f,'best-value',{...opts,decisionEvidence:{...decisionEvidence,objective_evidence:['not a current user quote']}}).persona.includes('CURRENT TURN ROUTING OBJECTIVE'));
 });
