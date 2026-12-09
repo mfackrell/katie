@@ -195,6 +195,9 @@ export async function qualifyRejectedRetainedHistory(db,rival){
   const floor=migration('20261204013500_retained_native_resource_floor.sql');
   const floorStart=floor.indexOf('DO $patch$'),floorEnd=floor.indexOf('END $patch$;',floorStart)+'END $patch$;'.length;
   assert.ok(floorStart>=0&&floorEnd>floorStart);await db.query(floor.slice(floorStart,floorEnd));
+  // Native host preflight uses the canonical locked delegated projection, not
+  // the ordinary account-only snapshot. Install its deployed definition/ACL.
+  await db.query(migration('20261206175600_delegated_native_forecast.sql'));
   for(const filename of ['20261207014500_retained_wip_capacity_inspection.sql','20261207032000_retained_wip_proposal_validation.sql','20261207051500_retained_wip_offer.sql','20261207070000_retained_wip_owner_decision.sql','20261208011500_retained_wip_nested_source.sql','20261208130000_retained_wip_rejected_inspection.sql'])await db.query(migration(filename));
   // Use the exact previous token guard patches, not a permissive test guard.
   for(const filename of ['20261202160500_worker_allocation_rebalance.sql','20261202170000_research_owner_resource_renewal.sql']){

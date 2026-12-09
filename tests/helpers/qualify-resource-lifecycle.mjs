@@ -145,6 +145,13 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),true);
    assert.equal(await development.dispatchOwnerRenewedNativeDevelopment(),false);
    assert.equal(trace.filter(t=>t.boundary==='workflow_dispatch').length,1);
+   // Exercise the same locked SQL projection the real host must use; never
+   // replace it with account-only or synthetic capacity data.
+   const forecast=(await db.query('select developer_package_forecast_snapshot($1) v',[ids.task])).rows[0].v;
+   assert.equal(forecast.snapshot.approval.id,result.approvalId);
+   assert.equal(forecast.delegatedForecast.version,'ordinary-delegated-forecast-v1');
+   assert.equal(forecast.delegatedForecast.packageId,retained.packageId);
+   assert.equal(forecast.delegatedForecast.taskId,ids.task);
    const amendment={approval_id:result.approvalId,release_sha:release};
    second=await qualifyLifecycleContinuation(db,ids,fixture,amendment,{runId:132,provider,signing,keepRoot:true,request:issue.body,afterRun:async value=>value});
    assert.equal(second.code,0,second.log+'\n'+JSON.stringify(second.diagnostics));
