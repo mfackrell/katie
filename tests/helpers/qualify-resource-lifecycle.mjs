@@ -394,7 +394,41 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   assert.deepEqual(completionJobs.map(j=>j.role),['compose','review']);assert.notEqual(completionJobs[0].agentId,completionJobs[1].agentId);
   assert.equal((await one('agent_missions','id',ids.mission)).status,'completed');
   if(rejected){
-   const c=retained.organization,turn=await c.session({releaseProjectLease:true});
+   const c=retained.organization;
+   // project_org_worker_outcome retains routine exceptions on each historical
+   // failed development assignment. An independently verified recovery does
+   // not silently resolve them. The direct-package scheduler/closure requires
+   // actual evidence-bound disposition before the separate package decision.
+   const exceptions=async()=>(await db.query('select to_jsonb(e) v from project_organization_exceptions e where project_id=$1 order by created_at,id',[ids.project])).rows.map(r=>r.v);
+   const beforeExceptions=await exceptions(),unresolved=beforeExceptions.filter(e=>e.status!=='resolved');
+   assert.ok(unresolved.length>0,'Historical rejected execution must retain routine failure exceptions');
+   assert.ok(unresolved.every(e=>e.status==='open'&&e.reason==='routine'&&e.owner_id===c.director.id&&e.origin_id===c.coder.id),'Unrelated or owner-required exceptions cannot be cleared using a completed development receipt');
+   const developerEvidence=await one('mission_assignments','id',ids.task);
+   assert.equal(developerEvidence.status,'completed');
+   assert.equal(developerEvidence.result.verification.testedHeadSha,completion.reviewedHeadSha);
+   assert.equal(developerEvidence.result.verification.reviewedHeadSha,completion.reviewedHeadSha);
+   assert.equal(developerEvidence.result.verification.projectAcceptance.passed,true);
+   const unchangedLedger=await ledger();
+   const dispositionTurn=await c.session({releaseProjectLease:true});
+   assert.equal(dispositionTurn.node.id,c.director.id);
+   const resolution=unresolved.map(e=>({action:'resolve',exceptionId:e.id,assignmentId:ids.task,evidence:'Original retained development assignment '+ids.task+' completed under its authenticated owner continuation. Independently reviewed head '+completion.reviewedHeadSha+' passed the approved contract after repair. Historical failed execution and its charges remain preserved. Prior failure: '+e.detail.slice(0,1000)}));
+   // A nonexistent or uncompleted evidence assignment cannot close a failure.
+   await assert.rejects(c.decide(dispositionTurn,[{...resolution[0],assignmentId:randomUUID()}]),/authenticated subordinate evidence/);
+   assert.deepEqual(await exceptions(),beforeExceptions);
+   const disposed=await c.decide(dispositionTurn,resolution);
+   assert.equal(disposed.rows[0].project_org_decide,true);
+   const afterExceptions=await exceptions();
+   assert.equal(afterExceptions.length,beforeExceptions.length,'Resolve, never delete historical exceptions');
+   for(const old of beforeExceptions){
+    const command=resolution.find(x=>x.exceptionId===old.id),actual=afterExceptions.find(x=>x.id===old.id);
+    assert.deepEqual(actual,command?{...old,status:'resolved',resolution:command.evidence}:old);
+   }
+   assert.deepEqual(await ledger(),unchangedLedger,'Evidence-bound exception disposition purchases no native inference');
+   const recorded=(await db.query('select decision from project_organization_decisions where assignment_id=$1',[dispositionTurn.job])).rows[0];
+   assert.deepEqual(recorded.decision,resolution);
+   assert.equal((await one('work_projects','id',ids.project)).active_mission_id,ids.mission,'Exception decision restores original development pointer');
+   report.exceptionDisposition={before:beforeExceptions,after:afterExceptions,decisionAssignment:dispositionTurn.job};
+   const turn=await c.session({releaseProjectLease:true});
    assert.equal(turn.node.id,c.director.id);
    await c.decide(turn,[{action:'evaluate_package',packageId:retained.packageId,assignmentId:ids.task,accepted:true,checks:c.pkg.contract.acceptance.map(criterion=>({criterion,passed:true,assignmentId:ids.task,evaluation:'Actual native source, verification and independent review on '+completion.reviewedHeadSha}))}]);
    assert.equal((await one('project_work_packages','id',retained.packageId)).status,'accepted');
