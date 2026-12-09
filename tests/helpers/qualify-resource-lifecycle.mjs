@@ -122,9 +122,20 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
     result=committed.response;
    });
    assert.ok(result?.approvalId);
+   // Canonical retained owner decision stops the consumed grant atomically.
+   // It must neither issue a successor grant nor alter any other historical field.
+   const consumed=beforeGrants.filter(g=>g.stopped_at===null);
+   assert.equal(consumed.length,1);
+   assert.equal(consumed[0].developer_approval_id,initialAmendment.approval_id);
+   const afterDecisionGrants=await grants();
+   assert.equal(afterDecisionGrants.length,beforeGrants.length,'Consent alone cannot issue a native grant');
+   const stopped=afterDecisionGrants.find(g=>g.id===consumed[0].id);
+   assert.ok(stopped?.stopped_at,'Consumed grant must be stopped by owner decision');
+   assert.ok(Date.parse(stopped.stopped_at)>=Date.parse(consumed[0].created_at));
+   assert.deepEqual(afterDecisionGrants,beforeGrants.map(g=>g.id===consumed[0].id?{...g,stopped_at:stopped.stopped_at}:g),'Only the consumed grant stop timestamp may change');
    const replay=await route.POST(request('POST',decision));assert.equal(replay.status,200,await replay.clone().text());
    assert.equal((await replay.json()).decision.developer_approval_id,result.approvalId);
-   assert.deepEqual(await grants(),beforeGrants,'Consent alone cannot issue a native grant');
+   assert.deepEqual(await grants(),afterDecisionGrants,'Replaying consent cannot issue or modify a grant');
    assert.deepEqual((await ledger()).calls,historical.calls);
    assert.deepEqual(await one('mission_assignments','id',retained.managerJobId),managerBefore,'Failed manager is not re-leased or rewritten');
    const resumed=await one('work_projects','id',ids.project);
