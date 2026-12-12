@@ -742,7 +742,8 @@ export async function chooseProvider(
   const routingStartedAt = performance.now();
   const neutral = getAccountingScope()?.kind === "standalone";
   const decisionContract = neutral ? standaloneRoutingDecisionContract() : null;
-  const qualityAwareConversation = decisionContract === "single-round-four-judge-v3";
+  const reliableQualityRouting = decisionContract === "single-round-four-judge-v5";
+  const qualityAwareConversation = reliableQualityRouting || decisionContract === "single-round-four-judge-v3";
   const singleRoundDecision = qualityAwareConversation || decisionContract === "single-round-four-judge-v2";
   const consolidatedDecision = singleRoundDecision || decisionContract === "consolidated-four-judge-v1";
   let judgesStartedAt: number | null = null;
@@ -751,6 +752,7 @@ export async function chooseProvider(
   let deterministicFallbackUsed = false;
   let fallbackReason: string | null = null;
   let llmSelectionJustification: string | null = null;
+  let recoveryJudgeUsed=false;
   let llmSelectionComparisons: NonNullable<SelectionExplainer["top_candidates"]> = [];
   let llmCandidatesUsed: Array<ReturnType<typeof buildCandidateMetadata>> = [];
   let qualifiedAlternatives: NonNullable<RoutingDecision["qualifiedAlternatives"]> = [];
@@ -1304,6 +1306,7 @@ export async function chooseProvider(
       consolidatedDecision,
       singleRoundDecision,
       qualityAwareConversation,
+      reliableQualityRouting,
       lockedUnderstanding: upstreamResolvedIntent,
       requestEvidence,
       currentTurnFeedback: options?.routing_mode === "best_answer" && !qualityAwareConversation ? undefined : currentTurnFeedback,
@@ -1330,6 +1333,7 @@ export async function chooseProvider(
       timeoutMs: options?.decisionTimeoutMs,
       registryLookup
     });
+    if(llmRouting.accepted) recoveryJudgeUsed=llmRouting.recoveryJudgeUsed===true;
     console.info(`[LLM Router] requestId=${traceRequestId} output_accepted=${llmRouting.accepted}`);
 
     if (singleRoundDecision && !llmRouting.accepted) {
@@ -1492,7 +1496,7 @@ export async function chooseProvider(
   }
   if (consolidatedDecision) console.info("[RoutingPipeline]", {
     requestId: traceRequestId, stage: singleRoundDecision ? "single-round" : "consolidated", separateClassifierCalls: 0,
-    ...(singleRoundDecision ? {decisionRounds: 1, qualifiedAlternatives: qualifiedAlternatives.length} : {}),
+    ...(singleRoundDecision ? {decisionRounds: recoveryJudgeUsed?2:1, qualifiedAlternatives: qualifiedAlternatives.length} : {}),
     preparationMs: Math.round(((judgesStartedAt ?? performance.now()) - routingStartedAt) * 1000) / 1000,
     decisionMs: judgesStartedAt === null ? 0 : Math.round((performance.now() - judgesStartedAt) * 1000) / 1000,
     totalMs: Math.round((performance.now() - routingStartedAt) * 1000) / 1000,
