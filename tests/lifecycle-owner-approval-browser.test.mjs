@@ -8,7 +8,7 @@ import bundledChromium from '@sparticuz/chromium';
 test('owner sees one exact proposal; only committed decisions change status',{timeout:90000},async()=>{
  const browser=await chromium.launch({executablePath:process.env.KATIE_TEST_CHROMIUM||await bundledChromium.executablePath(),args:bundledChromium.args,headless:true});
  try{
-  const page=await browser.newPage(),posts=[],errors=[];page.on('pageerror',e=>errors.push(e.message));let state='pending',fail=false,release;
+  const page=await browser.newPage(),posts=[],errors=[];page.on('pageerror',e=>errors.push(e.message));let state='pending',fail=false,release,holdDiscovery;let slowGets=0;
   const position={cumulativeTokens:625000,developmentTokens:448279,developmentCalls:32,completionCalls:4,completionTokens:60000,assessmentTokens:60000,assessmentCalls:null,accountEncumberedTokens:474895,developmentConsumedCalls:28,committedMicrousd:'5657365',outstandingMicrousd:'123450',ceilingMicrousd:'10000000',expiresAt:Date.now()+3600000};
   let proposal={id:'c'.repeat(64),binding:{taskId:'11111111-1111-4111-8111-111111111111',projectId:'22222222-2222-4222-8222-222222222222',scopeHash:'f'.repeat(64)},checkpointSha:'a'.repeat(40),scope:'unchanged scope',acceptance:'frozen requirements',currentPhase:'repair',completed:['implementation','initial_review'],remaining:['repair','verification','final_review','do_completion','assessment'],shortages:['nativeCalls'],uncertainties:['token_estimate_unknown'],evidence:[],current:position,proposed:{...position,developmentCalls:34},additions:{tokens:0,nativeCalls:2},estimatedIncrementalMicrousd:null,conservativeIncrementalMicrousd:null,knownEstimatedIncrementalMicrousd:'66000',unestimatedCostStages:['assessment','browser_delivery'],expiresAt:Date.now()+3600000};
   const code=ts.transpileModule(readFileSync('components/lifecycle-owner-approval.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
@@ -22,6 +22,7 @@ test('owner sees one exact proposal; only committed decisions change status',{ti
     if(fail)return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({state:'stale',error:'Task changed. Refresh before deciding again.'})});
     state=posts.at(-1).decision;
    }
+   if(req.method()==='GET'&&holdDiscovery){slowGets++;await holdDiscovery;}
    if(state==='unavailable')return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({state:'evidence_required',error:'Approval evidence unavailable; no proposal.'})});
    return route.fulfill({contentType:'application/json',body:JSON.stringify({state,proposal})});
   });
@@ -59,6 +60,25 @@ test('owner sees one exact proposal; only committed decisions change status',{ti
   assert.equal(await page.getByRole('dialog').count(),0);assert.equal(await initial.count(),0);
   const decisionsBeforeRefresh=posts.length;state='pending';await statusRegion.getByRole('button',{name:'Refresh proposal and status'}).click();
   await page.getByRole('dialog').waitFor();await initial.waitFor();assert.equal(posts.length,decisionsBeforeRefresh);assert.deepEqual(errors,[]);
+  // A real retained owner read crossed both the 15s poll and 20s request
+  // deadline. Advance the browser clock while its response is still in flight.
+  let answer;
+  holdDiscovery=new Promise(resolve=>{answer=resolve;});
+  await page.clock.install();
+  const started=page.waitForRequest(req=>req.url().includes('/api/projects/lifecycle-approval'));
+  await page.reload();await started;
+  await page.clock.runFor(31000);
+  const requestCount=await page.evaluate(()=>performance.getEntriesByType('resource').filter(e=>e.name.includes('/api/projects/lifecycle-approval')).length);
+  answer();
+  await initial.waitFor({timeout:5000});
+  assert.equal(slowGets,1,'a timer must not overlap an authentication or evidence read');
+  assert.equal(requestCount,0,'the active evidence read should not time out after 20 seconds');
+  await page.clock.runFor(30000);
+  assert.equal(slowGets,1,'a displayed pending proposal should not trigger a fresh inspection every tick');
+  const refetch=page.waitForRequest(req=>req.url().includes('refresh=true'),{timeout:5000});
+  await page.getByRole('button',{name:'Refresh proposal and status'}).click();
+  await refetch;
+  assert.equal(posts.length,decisionsBeforeRefresh);
  }finally{await browser.close();}
 });
 
