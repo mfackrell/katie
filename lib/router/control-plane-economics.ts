@@ -49,7 +49,8 @@ export async function rankControlPlaneByActualCost(
   // Developer Orchestrator retains its existing selection and accounting.
   const scope = getAccountingScope();
   if (scope?.kind !== 'standalone') return candidates;
-  const fixedRoutingJudge = activity?.startsWith('control_plane_routing-rerank_judge_') === true;
+  const fixedRoutingJudge = activity?.startsWith('control_plane_routing-rerank_judge_') === true ||
+    activity === 'control_plane_routing-rerank_recovery';
   if (activity && !snapshot) {
     const ledger = createStandaloneLedger();
     // A prior provider may have become unhealthy before a durable resume.
