@@ -603,6 +603,7 @@ ${getKatieReasoningExplainerStatement()}` }
       const completion = await this.client.chat.completions.create({
         model: selectedModel,
         messages,
+        ...(params.routingJudge && selectedModel === "grok-4.3" ? { reasoning_effort: "none" as const } : {}),
         ...(params.boundedFrameObservations ? { max_tokens: 6000 } :
           plannedOutput ? { max_tokens: plannedOutput } : {}),
       }, { maxRetries: 0, timeout: 180_000, signal: params.signal });

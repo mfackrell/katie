@@ -80,10 +80,12 @@ function claudeWireRequestBody(params: {
   cacheablePrefix?: string;
   messages: ClaudeMessage[];
   stream: boolean;
+  routingJudge?: boolean;
 }) {
   return {
     model: params.model,
     max_tokens: CLAUDE_MAX_OUTPUT_TOKENS,
+    ...(params.routingJudge && params.model === "claude-haiku-5-5" ? { thinking: { type: "disabled" } } : {}),
     system: claudeCachedSystem(params.system, params.cacheablePrefix),
     messages: params.messages,
     ...(params.stream ? { stream: true } : {}),
@@ -267,6 +269,7 @@ export class ClaudeProvider implements LlmProvider {
     system: string;
     messages: ClaudeMessage[];
     stream: boolean;
+  routingJudge?: boolean;
   }): Promise<Response> {
     const response = await createAccountingFetch("anthropic")("https://api.anthropic.com/v1/messages", {
       method: "POST",
@@ -296,6 +299,7 @@ export class ClaudeProvider implements LlmProvider {
     cacheablePrefix?: string;
     system: string;
     messages: ClaudeMessage[];
+    routingJudge?: boolean;
   }): Promise<ClaudePassResult> {
     const response = await this.postMessage({ ...params, stream: false });
     const body = (await response.json()) as ClaudeMessageResponse;
@@ -320,6 +324,7 @@ export class ClaudeProvider implements LlmProvider {
       cacheablePrefix?: string;
       system: string;
       messages: ClaudeMessage[];
+      routingJudge?: boolean;
     },
     handlers: ProviderStreamHandlers
   ): Promise<ClaudePassResult> {
@@ -470,7 +475,7 @@ export class ClaudeProvider implements LlmProvider {
       endpoint: "/v1/messages", systemMessages: [system],
       ...(params.providerPayloadCaptureTrace ? { requestDiagnostic: {
         scope: "initial-provider-call" as const,
-        wireRequest: claudeWireRequestBody({ model: selectedModel, system, cacheablePrefix, messages, stream: false }),
+        wireRequest: claudeWireRequestBody({ model: selectedModel, system, cacheablePrefix, messages, stream: false, routingJudge: params.routingJudge }),
         source: params.providerPayloadCaptureTrace,
       } } : {}),
     });
@@ -489,6 +494,7 @@ export class ClaudeProvider implements LlmProvider {
       const pass = await this.generatePass({
         signal: params.signal,
         model: selectedModel,
+        routingJudge: params.routingJudge,
         cacheablePrefix,
         system,
         messages: continuationPass
@@ -567,7 +573,7 @@ export class ClaudeProvider implements LlmProvider {
       endpoint: "/v1/messages", systemMessages: [system],
       ...(params.providerPayloadCaptureTrace ? { requestDiagnostic: {
         scope: "initial-provider-call" as const,
-        wireRequest: claudeWireRequestBody({ model: selectedModel, system, cacheablePrefix, messages, stream: true }),
+        wireRequest: claudeWireRequestBody({ model: selectedModel, system, cacheablePrefix, messages, stream: true, routingJudge: params.routingJudge }),
         source: params.providerPayloadCaptureTrace,
       } } : {}),
     });
@@ -587,6 +593,7 @@ export class ClaudeProvider implements LlmProvider {
         {
           signal: params.signal,
           model: selectedModel,
+          routingJudge: params.routingJudge,
           cacheablePrefix,
           system,
           messages: continuationPass
