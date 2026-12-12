@@ -112,7 +112,8 @@ test("required qualification appears in PRIMARY prompt schema and parser agrees"
   assert.match(source, /\.\.\.\(bestValueRequiresQualification \? \{ quality_qualification: \{/);
   assert.match(source, /MANDATORY COMPLETE RESPONSE SHAPE/);
   assert.match(source, /JSON\.stringify\(neutralResponseShape\)/);
-  assert.match(source, /if \(bestValueRequiresQualification \|\| \(args\.consolidatedDecision && parsed\.quality_qualification\)\) \{/);
+  assert.match(source, /if \(bestValueRequiresQualification \|\| reliableConversation \|\| \(args\.consolidatedDecision && parsed\.quality_qualification\)\) \{/);
+  assert.match(source, /const reliableConversation = args\.reliableQualityRouting && understanding\?\.responsePurpose === "conversation";/);
   assert.match(source, /singleAttempt: true/);
   assert.match(source, /Promise\.allSettled\(judges\.map\(/);
 });
