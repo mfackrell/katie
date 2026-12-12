@@ -122,7 +122,7 @@ test('named column ordering and confidence overrides govern numeric rating valid
 const parsedPublic = (text: string) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as Record<string, unknown>;
 type CapturedCase = typeof captured.cases[number];
 async function replay(t: TestContext, fixture: CapturedCase, options: {
-  saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number;
+  saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; recoveryText?: string;
 } = {}) {
   const matrix = fixture.matrix as unknown as RoutingCapabilityMatrix;
   t.mock.method(matrixModule, 'buildRoutingCapabilityMatrix', () => matrix);
@@ -132,7 +132,7 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
     if (saved) onSaved?.(saved);
     return candidates;
   });
-  const calls: Array<{ provider: string; input: string; activity?: string; routingJudge?: true }> = [];
+  const calls: Array<{ provider: string; model: string; input: string; activity?: string; routingJudge?: true }> = [];
   const logged: Array<{ label: string; data: Record<string, unknown> }> = [];
   t.mock.method(console, 'info', (label: string, data: Record<string, unknown>) => { logged.push({ label, data }); });
   t.mock.method(console, 'warn', () => {});
@@ -143,13 +143,17 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
       name, listModels: async () => [original.model],
       generate: async (params: ChatGenerateParams) => {
         const scope = getAccountingScope();
-        calls.push({ provider: name, input: params.user, routingJudge: params.routingJudge,
+        calls.push({ provider: name, model: params.modelId, input: params.user, routingJudge: params.routingJudge,
           activity: scope?.kind === 'standalone' ? scope.context.activity : undefined });
-        return { text: original.publicText ?? '', model: original.model, provider: name };
+        return { text: params.modelId === 'gpt-5.4-mini' && options.recoveryText !== undefined ? options.recoveryText : original.publicText ?? '', model: params.modelId, provider: name };
       },
     };
     return { provider, modelId: original.model };
   });
+  if (options.recoveryText !== undefined) {
+    const openai = providers.find(p => p.provider.name === 'openai')!;
+    providers.push({provider:openai.provider,modelId:'gpt-5.4-mini'});
+  }
   const candidates: CandidateMetadata[] = matrix.rows.map(row => {
     const facts = matrix.facts[Number(row[2])], modalities = String(facts?.[0] ?? '');
     return { providerName: matrix.providers[Number(row[0])] as ProviderName, modelId: String(row[1]),
@@ -171,7 +175,7 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
   const result = await runWithStandaloneAccounting({ userId: 'fixture-owner', actorId: 'fixture-actor',
     chatId: 'fixture-chat', requestId: fixture.requestId }, () => chooseRoutingWithLLM({
     prompt: fixture.prompt, intent: 'general-text', routing_mode: fixture.routingMode as 'best_value',
-    consolidatedDecision: true, singleRoundDecision: true, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
+    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
     ...(options.requestEvidence ? {requestEvidence: options.requestEvidence} : {}),
     modalityFlags: { has_images: false, has_video_input: false }, hardRouteContext: { hard_rule_applied: false, rule: '' },
     preferenceProfile: { prioritize_best_model_for_task: true, quality_over_cost_for: [], prefer_efficient_for: [],
@@ -179,14 +183,14 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
   }));
   const expectedCalls = options.expectedCalls ?? 4;
   assert.equal(calls.length, expectedCalls, 'only original decisions with valid saved inputs may reach their provider');
-  assert.equal(new Set(calls.map(call => call.provider)).size, expectedCalls);
+  assert.equal(new Set(calls.map(call => `${call.provider}:${call.model}`)).size, expectedCalls);
   assert.equal(new Set(calls.map(call => call.activity)).size, expectedCalls);
   for (const call of calls) {
     assert.equal(call.routingJudge, true);
     const sent = JSON.parse(call.input.slice(call.input.lastIndexOf('\n\n') + 2));
     assert.deepEqual(sent.candidate_matrix, matrix, 'validation uses the exact matrix supplied to every judge');
   }
-  return { result, logged };
+  return { result, logged, calls };
 }
 
 for (const fixture of captured.cases.filter(fixture => fixture.label !== 'Dec4-reasoning-resource-schedule')) test(`${fixture.label}: exact captured false facts supply no vote or recovery candidate`, async t => {
@@ -425,4 +429,25 @@ test("new conversation qualification binds exact measured cells without inventin
   unknown.quality_qualification.rating_evidence=[...known.quality_qualification.rating_evidence,{provider:"openai",model:"fixture-alpha",column:0,value:8},{provider:"openai",model:"fixture-alpha",column:1,value:8}];
   assert.ok(validateConversationQualification(matrix,unknown,eligible,"best_value").ok);
   assert.equal(validateConversationQualification(matrix,unknown,eligible,"best_answer").reason,"invalid_cost_qualification_state");
+});
+
+// Synthetic recovery output is separate from the immutable captured judgments.
+// No provider network or paid request is allowed by replay().
+test('new durable routing uses one distinct eligible judge when all original returned decisions fail', async t => {
+  const fixture = structuredClone(captured.cases.find(f=>f.label==='Dec4-reasoning-resource-schedule')!);
+  const recoveryText = fixture.judgments.find(j=>j.provider==='anthropic')!.publicText!;
+  for (const judge of fixture.judgments) judge.publicText = '{}';
+  const {result,calls,logged} = await replay(t,fixture,{reliable:true,recoveryText,expectedCalls:5});
+  assert.equal(result.accepted,true);
+  assert.equal(calls.filter(c=>c.activity==='control_plane_routing-rerank_recovery').length,1);
+  assert.equal(calls[4].model,'gpt-5.4-mini');
+  assert.equal(logged.find(row=>row.label==='[RoutingJudges] decision')?.data.recoveryJudgeUsed,true);
+  if(result.accepted) assert.equal(result.selected.modelId,'claude-sonnet-5-5');
+});
+test('recovery rejection fails closed with no arbitrary default or additional retransmission', async t => {
+  const fixture = structuredClone(captured.cases.find(f=>f.label==='Dec4-reasoning-resource-schedule')!);
+  for (const judge of fixture.judgments) judge.publicText = '{}';
+  const {result,calls} = await replay(t,fixture,{reliable:true,recoveryText:'{}',expectedCalls:5});
+  assert.equal(result.accepted,false);
+  assert.equal(calls.filter(c=>c.activity==='control_plane_routing-rerank_recovery').length,1);
 });
