@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import captured from './fixtures/routing-matrix-captured-judgments-dec3.json';
-import { mentionsExactRoutingModel, routingJudgmentFactValidator, originalRoutingJudgeEvidence } from '@/lib/router/routing-judgment-facts';
+import { mentionsExactRoutingModel, routingJudgmentFactValidator, originalRoutingJudgeEvidence, conversationRatingRows, validateConversationQualification } from '@/lib/router/routing-judgment-facts';
 import * as matrixModule from '@/lib/router/capability-matrix';
 import type { RoutingCapabilityMatrix } from '@/lib/router/capability-matrix';
 import * as economics from '@/lib/router/control-plane-economics';
@@ -399,4 +399,30 @@ test('consolidated admission trusts the exact supplied tariff row rather than a 
   if (!result.accepted) return;
   assert.deepEqual(result.selected, { providerName: 'google', modelId: model });
   assert.equal(logged.find(entry => entry.label === '[RoutingJudges] decision')!.data.validJudges, 4);
+});
+
+test("new conversation qualification binds exact measured cells without inventing equivalence",()=>{
+  const matrix=syntheticMatrix();
+  matrix.ratingColumns=[["conversational_intelligence","Scoped review","Nine actual replies","low"],["contextual_continuity","Scoped review","Nine actual replies","low"]];
+  matrix.rows=[[0,"fixture-alpha",0,[200,1250],[["-","-"],0]],[1,"fixture-beta",0,[2000,10000],[[9,8],0]]];
+  const eligible=new Set(["openai:fixture-alpha","anthropic:fixture-beta"]);
+  assert.deepEqual(conversationRatingRows(matrix).flatMap(r=>r.ratings.map(c=>c.value)),[9,8]);
+  const known={selected:{provider:"anthropic",model:"fixture-beta"},selection_justification:"Strong evidence for continuity.",alternatives:[{provider:"openai",model:"fixture-alpha",quality_qualified:false,why_not_selected:"Conversational outcomes unknown.",qualification_reason:"No measured comparable quality."}],quality_qualification:{selected_fit:"Relevant reviewed conversation evidence.",evidence_basis:"Reviewed replies.",comparative_uncertainty:"Unverified on this exact turn.",cost_after_qualification:"not_used",material_dimensions:["conversational_intelligence","contextual_continuity"],rating_evidence:[{provider:"anthropic",model:"fixture-beta",column:0,value:9},{provider:"anthropic",model:"fixture-beta",column:1,value:8}]}};
+  const accepted=validateConversationQualification(matrix,known,eligible,"best_value");assert.ok(accepted.ok);assert.equal(accepted.references.length,2);
+  const invented=structuredClone(known);invented.quality_qualification.rating_evidence[1].value=10;
+  assert.equal(validateConversationQualification(matrix,invented,eligible,"best_value").reason,"unsupported_or_duplicate_rating_reference");
+  const ignored=structuredClone(known);ignored.quality_qualification.rating_evidence=[];
+  assert.equal(validateConversationQualification(matrix,ignored,eligible,"best_value").reason,"selected_measured_evidence_omitted");
+  const cost=structuredClone(known);cost.selection_justification="Lowest cost among qualified options.";
+  assert.equal(validateConversationQualification(matrix,cost,eligible,"best_value").reason,"price_claim_outside_qualified_cost_field");
+  const unknown={...known,selected:{provider:"openai",model:"fixture-alpha"},alternatives:[{provider:"anthropic",model:"fixture-beta",quality_qualified:true,why_not_selected:"Observed results may not match this exact request.",qualification_reason:"Relevant measured quality."}],quality_qualification:{...known.quality_qualification,rating_evidence:[]}};
+  assert.equal(validateConversationQualification(matrix,unknown,eligible,"best_value").reason,"measured_comparator_omitted");
+  unknown.quality_qualification.rating_evidence=known.quality_qualification.rating_evidence;
+  assert.ok(validateConversationQualification(matrix,unknown,eligible,"best_value").ok,"uncertainty is not a model exclusion");
+  unknown.quality_qualification.cost_after_qualification="compared";
+  assert.equal(validateConversationQualification(matrix,unknown,eligible,"best_value").reason,"unmeasured_material_cost_tradeoff");
+  matrix.rows[0][4]=[[8,8],0];
+  unknown.quality_qualification.rating_evidence=[...known.quality_qualification.rating_evidence,{provider:"openai",model:"fixture-alpha",column:0,value:8},{provider:"openai",model:"fixture-alpha",column:1,value:8}];
+  assert.ok(validateConversationQualification(matrix,unknown,eligible,"best_value").ok);
+  assert.equal(validateConversationQualification(matrix,unknown,eligible,"best_answer").reason,"invalid_cost_qualification_state");
 });
