@@ -601,6 +601,7 @@ for (const streaming of [false, true]) test(`Claude routing judge output exhaust
   }
   assert.equal(paidBodies.length, 1, 'neither output continuation nor durable resume transmits a second judge call');
   assert.equal(paidBodies[0].max_tokens, 16384, 'existing output allowance is preserved');
+  assert.deepEqual(paidBodies[0].thinking, {type:'disabled'}, 'Haiku judge thinking is disabled at the paid boundary');
   assert.equal(fake.attempts.length, 1);
   assert.equal(fake.attempts[0].state, 'settled');
   assert.equal(fake.attempts[0].usage?.outputTokens, 16384, 'original billed usage survives rejection');

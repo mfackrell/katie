@@ -197,7 +197,11 @@ test('same model with incompatible understandings does not acquire false agreeme
   const { result, calls } = await route({ message, output: call =>
     call.provider === 'openai' ? judgment(message, split, 'code-generation') :
     call.provider === 'anthropic' ? judgment(message, split, 'rewrite') :
-    judgment(message, coherent, 'social-emotional', { response_purpose: 'conversation' }),
+    {
+      ...judgment(message, coherent, 'social-emotional', { response_purpose: 'conversation' }),
+      quality_qualification: {...qualification, cost_after_qualification:'not_used',
+        material_dimensions:['conversational_intelligence','contextual_continuity'],rating_evidence:[]},
+    },
   });
   assertFourCalls(calls);
   assert.deepEqual({ provider: result.provider.name, model: result.modelId }, coherent,

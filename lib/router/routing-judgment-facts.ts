@@ -284,3 +284,78 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix) {
     },
   });
 }
+
+
+// Explicit, source-bound conversational evidence for the new durable routing
+// contract. This is a projection of the original matrix, not another lookup.
+const conversationDimensions = new Set(["conversational_intelligence","emotional_intelligence","contextual_continuity","instruction_following","creativity_humor"]);
+export type ConversationRatingReference = {provider:string;model:string;column:number;value:number};
+export function conversationRatingRows(matrix:RoutingCapabilityMatrix) {
+  const pi=matrix.columns.indexOf("provider_index"),mi=matrix.columns.indexOf("model"),ri=matrix.columns.indexOf("ratings");
+  return matrix.rows.flatMap(row=>{
+    const provider=matrix.providers[Number(row[pi])],model=string(row[mi]);
+    const vector=Array.isArray(row[ri])&&Array.isArray((row[ri] as unknown[])[0])?(row[ri] as unknown[][])[0]:[];
+    const ratings=(matrix.ratingColumns??[]).flatMap((column,index)=>{
+      const cell=vector[index],value=Array.isArray(cell)?cell[0]:cell;
+      return typeof column[0]==="string"&&conversationDimensions.has(column[0])&&Number.isInteger(value)&&Number(value)>=1&&Number(value)<=10
+        ? [{column:index,dimension:column[0],value:Number(value),metric:column[1],scope:column[2],confidence:Array.isArray(cell)?cell[1]:column[3]}]:[];
+    });
+    return provider&&model&&ratings.length?[{provider,model,ratings}]:[];
+  });
+}
+export function validateConversationQualification(matrix:RoutingCapabilityMatrix,judgment:unknown,eligible:ReadonlySet<string>,routingMode:string):{
+  ok:boolean;reason:string;references:ConversationRatingReference[];
+} {
+  const fail=(reason:string)=>({ok:false,reason,references:[]});
+  const parsed=object(judgment),selected=object(parsed.selected),q=object(parsed.quality_qualification);
+  const key=(v:RecordValue)=>string(v.provider)+":"+string(v.model);
+  const selectedKey=key(selected);
+  if(!eligible.has(selectedKey))return fail("selected_ineligible");
+  const material=Array.isArray(q.material_dimensions)?q.material_dimensions:[];
+  if(!material.length||material.some(d=>typeof d!=="string"||!conversationDimensions.has(d))||new Set(material).size!==material.length)
+    return fail("missing_material_conversation_dimensions");
+  const alternatives=(Array.isArray(parsed.alternatives)?parsed.alternatives:[]).map(object).filter(a=>eligible.has(key(a))&&key(a)!==selectedKey);
+  const allowed=new Set([selectedKey,...alternatives.map(key)]);
+  const rows=conversationRatingRows(matrix).filter(r=>eligible.has(key(r))&&r.ratings.some(c=>material.includes(c.dimension)));
+  const refs:ConversationRatingReference[]=[];
+  const raw=Array.isArray(q.rating_evidence)?q.rating_evidence:null;
+  if(!raw||raw.length>30)return fail("missing_structured_rating_evidence");
+  const seen=new Set<string>();
+  for(const entry of raw){
+    const e=object(entry),k=key(e),row=rows.find(r=>key(r)===k);
+    const cell=row?.ratings.find(c=>c.column===e.column&&c.value===e.value&&material.includes(c.dimension));
+    const id=k+":"+String(e.column);
+    if(!allowed.has(k)||!cell||seen.has(id))return fail("unsupported_or_duplicate_rating_reference");
+    seen.add(id);refs.push({provider:row!.provider,model:row!.model,column:cell.column,value:cell.value});
+  }
+  const selectedHasRatings=rows.some(r=>key(r)===selectedKey);
+  if(selectedHasRatings&&!refs.some(r=>key(r)===selectedKey))return fail("selected_measured_evidence_omitted");
+  if(!selectedHasRatings&&rows.length&&!refs.some(r=>key(r)!==selectedKey))return fail("measured_comparator_omitted");
+  if(!selectedHasRatings&&!/unknown|uncertain|unverified|unmeasured|limited evidence/i.test(string(q.comparative_uncertainty)))
+    return fail("unmeasured_selected_quality_not_disclosed");
+
+  // Cost decisions are structured, not inferred from persuasive prose.
+  const priceWords=/\b(?:costs?|pricing|prices?|tariffs?|cheaper|cheapest|cheapness|costlier|costliest|expensive|economical|cost[- ]effective|resource usage|overhead|affordable)\b/i;
+  const prose=[parsed.selection_justification,q.selected_fit,q.evidence_basis,...alternatives.flatMap(a=>[a.why_not_selected,a.qualification_reason])].map(string);
+  if(prose.some(v=>priceWords.test(v)))return fail("price_claim_outside_qualified_cost_field");
+  if(q.cost_after_qualification==="not_used")return {ok:true,reason:"quality_first_without_cost",references:refs};
+  if(q.cost_after_qualification!=="compared"||routingMode!=="best_value")return fail("invalid_cost_qualification_state");
+  const qualified=alternatives.filter(a=>a.quality_qualified===true);
+  if(!qualified.length)return fail("no_quality_qualified_cost_comparator");
+  const complete=(k:string)=>material.every(d=>{
+    const row=rows.find(r=>key(r)===k);
+    return row?.ratings.some(c=>c.dimension===d&&seen.has(k+":"+c.column));
+  });
+  if(!complete(selectedKey)||qualified.some(a=>!complete(key(a))))return fail("unmeasured_material_cost_tradeoff");
+  const pci=matrix.columns.indexOf("prices"),pi=matrix.columns.indexOf("provider_index"),mi=matrix.columns.indexOf("model");
+  const tariffs=(k:string)=>{
+    const row=matrix.rows.find(r=>matrix.providers[Number(r[pi])]+":"+String(r[mi])===k);
+    const p=row?.[pci];if(!Array.isArray(p))return [];
+    const pair=(i:unknown,o:unknown)=>{const a=amount(i),b=amount(o);return a!==null&&b!==null?[[a,b] as const]:[];};
+    return [...pair(p[0],p[1]),...(Array.isArray(p[8])?p[8].flatMap(t=>Array.isArray(t)?pair(t[1],t[2]):[]):[])];
+  };
+  const own=tariffs(selectedKey);
+  if(!own.length||qualified.some(a=>{const other=tariffs(key(a));return !other.length||!own.every(x=>other.every(y=>x[0]<=y[0]&&x[1]<=y[1]));}))
+    return fail("unsupported_tariff_comparison");
+  return {ok:true,reason:"measured_quality_before_cost",references:refs};
+}

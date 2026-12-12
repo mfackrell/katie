@@ -603,6 +603,10 @@ ${getKatieReasoningExplainerStatement()}` }
       const completion = await this.client.chat.completions.create({
         model: selectedModel,
         messages,
+        // xAI Grok 4.3 accepts "none"; the pinned OpenAI 4.x SDK type predates it.
+        ...(params.routingJudge && selectedModel === "grok-4.3" ? {
+          reasoning_effort: "none" as unknown as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming["reasoning_effort"],
+        } : {}),
         ...(params.boundedFrameObservations ? { max_tokens: 6000 } :
           plannedOutput ? { max_tokens: plannedOutput } : {}),
       }, { maxRetries: 0, timeout: 180_000, signal: params.signal });
