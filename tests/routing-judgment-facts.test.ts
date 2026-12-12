@@ -143,6 +143,7 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
       name, listModels: async () => [original.model],
       generate: async (params: ChatGenerateParams) => {
         const scope = getAccountingScope();
+        assert.ok(params.modelId, 'every captured judge must have an exact model ID');
         calls.push({ provider: name, model: params.modelId, input: params.user, routingJudge: params.routingJudge,
           activity: scope?.kind === 'standalone' ? scope.context.activity : undefined });
         return { text: params.modelId === 'gpt-5.4-mini' && options.recoveryText !== undefined ? options.recoveryText : original.publicText ?? '', model: params.modelId, provider: name };
@@ -419,7 +420,7 @@ test("new conversation qualification binds exact measured cells without inventin
   assert.equal(validateConversationQualification(matrix,ignored,eligible,"best_value").reason,"selected_measured_evidence_omitted");
   const cost=structuredClone(known);cost.selection_justification="Lowest cost among qualified options.";
   assert.equal(validateConversationQualification(matrix,cost,eligible,"best_value").reason,"price_claim_outside_qualified_cost_field");
-  const unknown={...known,selected:{provider:"openai",model:"fixture-alpha"},alternatives:[{provider:"anthropic",model:"fixture-beta",quality_qualified:true,why_not_selected:"Observed results may not match this exact request.",qualification_reason:"Relevant measured quality."}],quality_qualification:{...known.quality_qualification,rating_evidence:[]}};
+  const unknown={...known,selected:{provider:"openai",model:"fixture-alpha"},alternatives:[{provider:"anthropic",model:"fixture-beta",quality_qualified:true,why_not_selected:"Observed results may not match this exact request.",qualification_reason:"Relevant measured quality."}],quality_qualification:{...known.quality_qualification,rating_evidence:[] as typeof known.quality_qualification.rating_evidence}};
   assert.equal(validateConversationQualification(matrix,unknown,eligible,"best_value").reason,"measured_comparator_omitted");
   unknown.quality_qualification.rating_evidence=known.quality_qualification.rating_evidence;
   assert.ok(validateConversationQualification(matrix,unknown,eligible,"best_value").ok,"uncertainty is not a model exclusion");

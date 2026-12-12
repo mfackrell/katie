@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {digest} from '@/lib/projects/contract';
-import {loadRecoveryDiagnostics,loadRejectedRetainedCheckpointDiagnostics} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {loadRetainedImplementationEvidence,loadRecoveryDiagnostics,loadRejectedRetainedCheckpointDiagnostics} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {readDeveloperHandoff} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
 import {unpackDevelopmentRequest} from '../../scripts/request-envelope.mjs';
 
@@ -68,6 +68,8 @@ export function parseNativeCapacityDenial(logs:string,settledCalls:Row[],inspect
 // capacity failure. The caller must independently authenticate the source
 // grant, workflow attempt, artifact, original retained WIP and receipts.
 export function parseNativeRejectedCheckpointHistory(logs:string,settledCalls:Row[]){
+ // Match the GitHub text response even if this reader returned binary UTF-8.
+ logs=logs.replace(/^\uFEFF/,'');
  const {counts,terminal,ordered}=nativeRequestHistory(logs,settledCalls);
  if(terminal?.text!=='NATIVE_WIP_CHECKPOINT_DENIED'||!ordered.length||counts.length!==ordered.length||
   new Set(ordered.map(call=>text(call.id))).size!==ordered.length||
@@ -387,13 +389,9 @@ async function authenticateRetainedWipSource(input:RetainedNativeCapacityInput,c
  const commit=row(await input.readCommit(text(record.checkpointSha)));
  if(commit.sha!==record.checkpointSha||row(commit.tree).sha!==record.sourceTreeSha)deny('retained WIP tree differs');
  const historicalTask={...task,external:{...external,receipt:{...row(external.receipt),run_id:Number(runId)}}};
- const earlierRunPath=`/repos/${text(current.repository)}/actions/runs/${runId}`;
- let earlierRun:Row|undefined;
- const earlier=await loadRecoveryDiagnostics({task:historicalTask,repository:text(current.repository),github:async(path:string,binary?:boolean)=>{
-  const value=await input.github(path,binary);
-  if(path===earlierRunPath&&!binary)earlierRun=structuredClone(row(value));
-  return value;
- }});
+ const earlier=await loadRetainedImplementationEvidence({task:historicalTask,repository:text(current.repository),
+  github:input.github,consumedApproval:consumedLineage?current:null});
+ const earlierRun=earlier.run;
  const earlierRecord=row(earlier.record);
  // scopeHash is projected into the approval by the existing lifecycle offer.
  const {scopeHash:projectedScope,releaseSha:projectedRelease,...immutableRecord}=record;
@@ -419,7 +417,7 @@ async function authenticateRetainedWipSource(input:RetainedNativeCapacityInput,c
  if(earlierStart>earlierFinish||stamp(oldGrant.created_at)<earlierStart||stamp(oldGrant.created_at)>earlierFinish||
   stamp(wipApproval.consumed_at)<earlierStart||stamp(wipApproval.consumed_at)>earlierFinish)
   deny('retained historical grant does not belong to earlier run');
- return {record,refs,retainedDiagnosticsDigest:digest(earlier.diagnostics)};
+ return {record,refs,retainedDiagnosticsDigest:earlier.retainedDiagnosticsDigest};
 }
 
 export async function authenticateRetainedNativeCapacity(input:RetainedNativeCapacityInput){
