@@ -35,6 +35,15 @@ test('owner sees one exact proposal; only committed decisions change status',{ti
   state='pending';fail=true;await page.reload();await approve.click();try{await page.getByRole('button',{name:'Recording decision…'}).waitFor({timeout:5000});}catch{assert.fail(JSON.stringify({errors,posts,body:await page.locator('body').innerText()}));}while(!release)await new Promise(r=>setTimeout(r,5));release();release=undefined;await page.getByRole('alert').waitFor();assert.equal(await page.getByText('Amendment authorized; continuation queued',{exact:true}).count(),0);
   fail=false;await page.getByRole('button',{name:'Reject amendment',exact:true}).click();try{await page.getByRole('button',{name:'Recording decision…'}).waitFor({timeout:5000});}catch{assert.fail(JSON.stringify({errors,posts,body:await page.locator('body').innerText()}));}while(!release)await new Promise(r=>setTimeout(r,5));release();release=undefined;await page.getByText('Owner rejected; saved work remains recoverable',{exact:true}).waitFor();assert.equal(posts.at(-1).decision,'rejected');
   for(const value of ['expired','stale','resumed','continuation_failed']){state=value;await page.reload();if(value==='resumed')await page.getByRole('region',{name:'Development resource approval'}).waitFor();else await page.getByRole('dialog').waitFor();assert.equal(await approve.count(),0);}
+  const beforeReentry=posts.length;
+  const parentAmendment={projectTokens:{current:1894000,proposed:1950309},root:{current:1894000,proposed:1950309},worker:{current:665720,proposed:759931}};
+  proposal={...proposal,current:{...position,committedMicrousd:'348371',outstandingMicrousd:'0'},proposed:{...position,ceilingMicrousd:'8850954'},
+   conservativeIncrementalMicrousd:'8502583',evidence:[{parentAmendment,currentDelegated:{developmentTokens:450000,packageTokens:510000},
+    resources:{developmentTokens:512211,packageTokens:572211}}]};
+  state='pending';await page.reload();await approve.waitFor();
+  const exact=await page.getByRole('dialog').innerText();
+  for(const part of ['$8.850954','$0.348371','Maximum additional native spending is $8.502583','759,931','512,211'])assert.ok(exact.includes(part),part);
+  assert.equal(posts.length,beforeReentry);
   proposal={version:'ordinary-native-authorization-v1',id:'d'.repeat(64),binding:proposal.binding,model:'gpt-5.3-codex',scope:{frozen:true},current:{nativeAuthorityEstablished:false,projectTokens:300000,projectEncumberedTokens:5000},proposed:{cumulativeTokens:180000,developmentTokens:120000,developmentCalls:12,completionTokens:60000,completionCalls:4,assessmentTokens:60000,assessmentCalls:4,ceilingMicrousd:'5040000',perCallMicrousd:'3360000',durationSeconds:3600},expiresAt:Date.now()+3600000};
   if(process.env.KATIE_ORDINARY_PROPOSAL_FILE)proposal=JSON.parse(readFileSync(process.env.KATIE_ORDINARY_PROPOSAL_FILE,'utf8'));
   state='pending';await page.reload();const initial=page.getByRole('button',{name:'Approve exactly this authority'});await initial.waitFor();

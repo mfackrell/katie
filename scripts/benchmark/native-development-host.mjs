@@ -240,9 +240,9 @@ if(!providerExecution&&(priorRefs.length||(task.external?.receipt?.outcome==='BL
  // Authenticated diagnostics may carry measured history even when the accepted
  // predecessor stopped at the clean baseline and has no source to restore.
  // Capacity adapters still validate every observation against settled receipts.
- priorCapacityObservations=Array.isArray(priorDiagnostics.capacityObservations)?priorDiagnostics.capacityObservations.slice(-64):[];
- priorLifecycleEvidence=priorDiagnostics.lifecycleEvidence??null;
- priorRepairIterations=Array.isArray(priorDiagnostics.repairIterations)?priorDiagnostics.repairIterations.slice(-64):[];
+ priorCapacityObservations=Array.isArray(priorDiagnostics?.capacityObservations)?priorDiagnostics.capacityObservations.slice(-64):[];
+ priorLifecycleEvidence=priorDiagnostics?.lifecycleEvidence??null;
+ priorRepairIterations=Array.isArray(priorDiagnostics?.repairIterations)?priorDiagnostics.repairIterations.slice(-64):[];
  if(approval.developer_authority?.task4aVerifierRecovery)validateTask4aVerifierCheckpoint(record,priorDiagnostics);
  if(record){
  priorVisualRecovery={record,run:workflowRun,repository:process.env.GITHUB_REPOSITORY,github:historicalReader};

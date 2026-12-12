@@ -582,6 +582,23 @@ test('integrated rejected inspection fails closed for mismatched history, signed
  ]){const f=await rejectedNestedFixture();mutate(f);await assert.rejects(inspectRejectedRetained(f.rejectedInput));}
 });
 
+test('a missing historical ZIP cannot be replaced by an arbitrary consumed approval, incomplete list or transport error',async()=>{
+ for(const mode of ['missing','partial','transport','expired']){
+  const {rejectedInput:input}=await rejectedNestedFixture();
+  const github=input.github;
+  input.github=async(path,binary)=>{
+   if(!path.endsWith('/47247852476/artifacts?per_page=100'))return github(path,binary);
+   if(mode==='transport')throw Error('GitHub transport unavailable');
+   if(mode==='expired'){
+    const list=clone(await github(path,binary));list.artifacts[0].expired=true;return list;
+   }
+   return {total_count:mode==='missing'?0:1,artifacts:[]};
+  };
+  await assert.rejects(inspectRejectedRetained(input),mode==='transport'?/GitHub transport unavailable/:
+   mode==='expired'?/missing, expired or ambiguous/:/lacks exact consumed owner evidence/);
+ }
+});
+
 test('server rejected inspection uses only explicit read-only RPC and bound historical offers/decisions',async()=>{
  const previousKey=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY,previousToken=process.env.GITHUB_TOKEN;
  try{
@@ -671,6 +688,13 @@ test('rejected retained successor authenticates owner lineage and rejected diagn
   refs:f.state.refs.map(r=>({ref:r.ref,checkpointSha:r.object.sha})),proof,snapshot:input.snapshot,readOne};
  const recovered=await loadRetainedOrdinaryRecoveryDiagnostics(host);
  assert.deepEqual(recovered.record,f.record);assert.notEqual(recovered.run.id,Number(evidence.latestFailure.runId));assert.equal(fresh.consumed_at,null);
+ // The owner API sees GitHub's decoded text, the trusted host uses gh's raw bytes.
+ const original=f.rejectedState.logs;
+ f.rejectedState.logs='\uFEFF'+original;
+ assert.deepEqual((await loadRetainedOrdinaryRecoveryDiagnostics(host)).record,f.record);
+ f.rejectedState.logs='\uFEFF\uFEFF'+original;
+ await assert.rejects(loadRetainedOrdinaryRecoveryDiagnostics(host),/latest rejected request log changed/);
+ f.rejectedState.logs=original;
  f.rejectedState.logs+='\nchanged receipt';
  await assert.rejects(loadRetainedOrdinaryRecoveryDiagnostics(host),/latest rejected request log changed/);
 });
