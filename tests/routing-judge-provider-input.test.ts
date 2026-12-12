@@ -106,14 +106,18 @@ function splitSystem(prepared: FrozenPreparedRequest) {
 }
 
 for (const entry of adapters) {
-  test(`${entry.label}: routing judge retains the complete decision input and removes answering instructions only`, async t => {
+  test(`${entry.label}: routing judge retains the complete decision input and applies only the authorized thinking change`, async t => {
     const { prepare } = harness(t, entry);
     const prior = await prepare(judgeInput);
     const optimized = await prepare({ ...judgeInput, routingJudge: true });
     const before = splitSystem(prior), after = splitSystem(optimized);
     assert.deepEqual(after.system, [decisionPersona]);
-    assert.deepEqual(after.payload, before.payload,
-      'current message, complete context, matrix, model, output limits and thinking settings are unchanged');
+    // The only authorized wire changes are the two exact judge thinking settings.
+    const expected = { ...before.payload,
+      ...(entry.model === 'claude-haiku-5-5' ? { thinking: { type: 'disabled' } } : {}),
+      ...(entry.model === 'grok-4.3' ? { reasoning_effort: 'none' } : {}) };
+    assert.deepEqual(after.payload, expected,
+      'current message, complete context, matrix, model, output limits and all other settings are unchanged');
     assert.ok(JSON.stringify(after.payload).includes(JSON.stringify(decisionPrompt).slice(1, -1)), 'full context survives serialization');
     assert.ok(prior.serializedBody.length - optimized.serializedBody.length > 2_000, 'remove the demonstrated adapter boilerplate');
     assert.notEqual(optimized.hash, prior.hash, 'the accounting hash identifies the new exact payload');
