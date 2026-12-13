@@ -511,11 +511,27 @@ test('reviewed_rating is a scoped cell-based basis, never a substitute for a mis
   const parsed=parsedPublic(original.publicText!);
   const q=parsed.quality_qualification as Record<string,unknown>;
   q.evidence_basis_kind='reviewed_rating';
+  q.evidence_basis='Selected model rubric cells, without verified outcomes on comparable tasks.';
   for (const j of fixture.judgments) j.publicText='{}';
   original.publicText=JSON.stringify(parsed);
   const {result,logged}=await replay(t,fixture,{reliable:true,sourceGrounded:true,expectedCalls:4});
   assert.ok(result.accepted);
   assert.equal(logged.find(r=>r.label==='[RoutingJudges] decision')?.data.groundedRatingCount,2);
+});
+
+test('measured ratings cannot substitute for verified task outcomes under a different label', async t => {
+  const {fixture}=incidentFixture();
+  const original=fixture.judgments.find(j=>j.provider==='anthropic')!;
+  const parsed=parsedPublic(original.publicText!);
+  const q=parsed.quality_qualification as Record<string,unknown>;
+  q.evidence_basis_kind='reviewed_rating';
+  q.evidence_basis='The chosen model achieved verified successful outcomes on comparable tasks.';
+  for (const j of fixture.judgments) j.publicText='{}';
+  original.publicText=JSON.stringify(parsed);
+  const {result,logged}=await replay(t,fixture,{reliable:true,sourceGrounded:true,expectedCalls:4});
+  assert.equal(result.accepted,false);
+  assert.ok(logged.some(row=>row.label==='[RoutingJudges] rejected_decision_contract' &&
+    row.data.reason==='outcome_claim_requires_verified_outcome'));
 });
 
 test('reviewed_rating cannot launder a fabricated cell', async t => {
@@ -543,6 +559,9 @@ test('coordinated absence does not hide affirmative or numeric unsupported claim
   assert.deepEqual(corrected(actualRecovery),[]);
   const alt=(haiku.alternatives as Array<Record<string,unknown>>)[0];
   for(const statement of [
+    'Compared with claude-sonnet-5-5, this model is less suitable, and has lower conversational intelligence ratings.',
+    'Unlike claude-sonnet-5-5, it lacks any relevant sample, and its contextual continuity score is 8.',
+    'No measured contextual continuity score 8.',
     'No conversational intelligence ratings, contextual continuity score 6.',
     'Lacks measured conversational intelligence, contextual continuity, and emotional intelligence scores; instruction_following score 7.',
     'No conversational intelligence ratings, but contextual continuity rating 6.',

@@ -2842,6 +2842,17 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
         );
         const explicitUserFeedbackClaim = explicitUserFeedbackClauses.length > 0;
         if (explicitUserFeedbackClaim && kind !== "attributed_feedback") return rejectVote("feedback_claim_requires_attributed_feedback");
+        // A rubric score cannot establish that a comparable task succeeded.
+        // Require the same provenance regardless of the judge's chosen label.
+        if (args.sourceGroundedConversation && reliableConversation && kind !== "verified_outcome" &&
+            selectedRationale.some(text => {
+              for (const match of text.matchAll(/\b(?:verified|proven|confirmed)\s+(?:(?:successful|positive|passing|comparable|task|prior|past)\s+){0,3}(?:outcomes?|success(?:es)?|results?)\b/gi)) {
+                if (/\b(?:no|not|without|lacks?|lacking|missing|absence of|no evidence of|cannot establish|does not establish)\s+(?:(?:any|actual|independently|directly|comparable)\s+)*$/i.test(text.slice(0, match.index))) continue;
+                if (/^\s+(?:(?:are|is|remain|remains)\s+)?(?:unknown|missing|absent|unavailable|unverified|not (?:provided|supplied|established|available))\b/i.test(text.slice(match.index! + match[0].length))) continue;
+                return true;
+              }
+              return false;
+            })) return rejectVote("outcome_claim_requires_verified_outcome");
         // Even with an otherwise valid own-model citation, a separate source
         // ID belonging only to another candidate cannot support the winner's
         // user-reaction narrative or selection justification.
@@ -2969,7 +2980,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
           return rejectVote(issues.map(issue=>[issue.code,issue.model,issue.dimension].filter(Boolean).join(":")).join(", "));
         }
       }
-      rejectedJudgeReasons.delete(sourceLabel);
+      if (args.sourceGroundedConversation) rejectedJudgeReasons.delete(sourceLabel);
       return { selectedProvider, selectedModel, selectionJustification, selectionComparisons, qualifiedAlternatives,
         ...(understanding ? {understanding, groundedFeedback, groundedFeedbackEvents, groundedRatings} : {}) };
   };
