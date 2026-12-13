@@ -1,3 +1,4 @@
+import incidentDec13 from './fixtures/routing-validation-dec13.json';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import captured from './fixtures/routing-matrix-captured-judgments-dec3.json';
@@ -122,7 +123,7 @@ test('named column ordering and confidence overrides govern numeric rating valid
 const parsedPublic = (text: string) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as Record<string, unknown>;
 type CapturedCase = typeof captured.cases[number];
 async function replay(t: TestContext, fixture: CapturedCase, options: {
-  saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; recoveryText?: string;
+  saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
 } = {}) {
   const matrix = fixture.matrix as unknown as RoutingCapabilityMatrix;
   t.mock.method(matrixModule, 'buildRoutingCapabilityMatrix', () => matrix);
@@ -135,7 +136,7 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
   const calls: Array<{ provider: string; model: string; input: string; activity?: string; routingJudge?: true }> = [];
   const logged: Array<{ label: string; data: Record<string, unknown> }> = [];
   t.mock.method(console, 'info', (label: string, data: Record<string, unknown>) => { logged.push({ label, data }); });
-  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'warn', (label: string, data: Record<string, unknown>) => { logged.push({label,data}); });
   t.mock.method(globalThis, 'fetch', async () => { throw Error('Captured replay must not reach a network or paid provider.'); });
   const providers = fixture.judgments.map(original => {
     const name = original.provider as ProviderName;
@@ -146,14 +147,14 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
         assert.ok(params.modelId, 'every captured judge must have an exact model ID');
         calls.push({ provider: name, model: params.modelId, input: params.user, routingJudge: params.routingJudge,
           activity: scope?.kind === 'standalone' ? scope.context.activity : undefined });
-        return { text: params.modelId === 'gpt-5.4-mini' && options.recoveryText !== undefined ? options.recoveryText : original.publicText ?? '', model: params.modelId, provider: name };
+        return { text: params.modelId === (options.recoveryModel ?? 'gpt-5.4-mini') && options.recoveryText !== undefined ? options.recoveryText : original.publicText ?? '', model: params.modelId, provider: name };
       },
     };
     return { provider, modelId: original.model };
   });
   if (options.recoveryText !== undefined) {
-    const openai = providers.find(p => p.provider.name === 'openai')!;
-    providers.push({provider:openai.provider,modelId:'gpt-5.4-mini'});
+    const alternativeProvider = providers.find(p => p.provider.name === (options.recoveryProvider ?? 'openai'))!;
+    providers.push({provider:alternativeProvider.provider,modelId:options.recoveryModel ?? 'gpt-5.4-mini'});
   }
   const candidates: CandidateMetadata[] = matrix.rows.map(row => {
     const facts = matrix.facts[Number(row[2])], modalities = String(facts?.[0] ?? '');
@@ -176,7 +177,7 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
   const result = await runWithStandaloneAccounting({ userId: 'fixture-owner', actorId: 'fixture-actor',
     chatId: 'fixture-chat', requestId: fixture.requestId }, () => chooseRoutingWithLLM({
     prompt: fixture.prompt, intent: 'general-text', routing_mode: fixture.routingMode as 'best_value',
-    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
+    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
     ...(options.requestEvidence ? {requestEvidence: options.requestEvidence} : {}),
     modalityFlags: { has_images: false, has_video_input: false }, hardRouteContext: { hard_rule_applied: false, rule: '' },
     preferenceProfile: { prioritize_best_model_for_task: true, quality_over_cost_for: [], prefer_efficient_for: [],
@@ -451,4 +452,122 @@ test('recovery rejection fails closed with no arbitrary default or additional re
   const {result,calls} = await replay(t,fixture,{reliable:true,recoveryText:'{}',expectedCalls:5});
   assert.equal(result.accepted,false);
   assert.equal(calls.filter(c=>c.activity==='control_plane_routing-rerank_recovery').length,1);
+});
+
+
+// Dec13 minimized regression from actual five retrieved judgments. The full
+// 119-row source matrix is not embedded; actual compared rating values and
+// rejection-bearing clauses are preserved. All transmissions are mocked.
+const incidentFixture = () => {
+  const raw = structuredClone(incidentDec13);
+  const recovery = raw.judgments.pop()!;
+  return {fixture: raw as unknown as CapturedCase, recovery};
+};
+
+test('Dec13 minimized incident reproduces all five original v5 rejections', async t => {
+  const {fixture,recovery} = incidentFixture();
+  const {result,calls,logged} = await replay(t,fixture,{reliable:true,
+    recoveryText:recovery.publicText,recoveryModel:recovery.model,recoveryProvider:'google',expectedCalls:5});
+  assert.equal(result.accepted,false);
+  assert.equal(calls.filter(c=>c.activity==='control_plane_routing-rerank_recovery').length,1);
+  assert.equal(logged.find(r=>r.label==='[RoutingJudges] decision')?.data.validJudges,0);
+});
+
+test('Dec13 grounded Haiku choice survives coordinated absence; false evidence stays rejected', async t => {
+  const {fixture,recovery}=incidentFixture();
+  const {result,logged,calls}=await replay(t,fixture,{reliable:true,sourceGrounded:true,
+    recoveryText:recovery.publicText,recoveryModel:recovery.model,recoveryProvider:'google',expectedCalls:4});
+  assert.ok(result.accepted);
+  assert.deepEqual(result.selected,{providerName:'anthropic',modelId:'claude-sonnet-5-5'});
+  assert.equal(result.decisionProviderName,'anthropic');
+  const decision=logged.find(r=>r.label==='[RoutingJudges] decision')?.data;
+  assert.equal(decision?.validJudges,1);
+  assert.equal(decision?.groundedRatingCount,2);
+  assert.equal(calls.filter(c=>c.activity==='control_plane_routing-rerank_recovery').length,0);
+  const rejected=logged.filter(r=>r.label==='[RoutingJudges] rejected_decision_contract');
+  assert.ok(rejected.some(r=>r.data.reason==='missing_attributed_feedback_source_id'));
+  assert.ok(rejected.some(r=>r.data.reason==='missing_verified_comparable_outcome_id'));
+  assert.ok(rejected.some(r=>String(r.data.reason).includes('missing_rating:openai:gpt-5.4-nano')));
+});
+
+test('Dec13 recovery gets actual rejection guidance and can admit the captured grounded choice', async t => {
+  const {fixture,recovery}=incidentFixture();
+  fixture.judgments.find(j=>j.provider==='anthropic')!.publicText='{}';
+  const {result,calls,logged}=await replay(t,fixture,{reliable:true,sourceGrounded:true,
+    recoveryText:recovery.publicText,recoveryModel:recovery.model,recoveryProvider:'google',expectedCalls:5});
+  assert.ok(result.accepted);
+  assert.deepEqual(result.selected,{providerName:'anthropic',modelId:'claude-sonnet-5-5'});
+  const rec=calls.find(c=>c.activity==='control_plane_routing-rerank_recovery')!;
+  assert.ok(rec);
+  assert.match(rec.input,/VALIDATION FEEDBACK:/);
+  assert.match(rec.input,/missing_attributed_feedback_source_id/);
+  assert.match(rec.input,/missing_verified_comparable_outcome_id/);
+  assert.equal(logged.find(r=>r.label==='[RoutingJudges] decision')?.data.groundedRatingCount,3);
+});
+
+test('reviewed_rating is a scoped cell-based basis, never a substitute for a missing event', async t => {
+  const {fixture}=incidentFixture();
+  const original=fixture.judgments.find(j=>j.provider==='anthropic')!;
+  const parsed=parsedPublic(original.publicText!);
+  const q=parsed.quality_qualification as Record<string,unknown>;
+  q.evidence_basis_kind='reviewed_rating';
+  q.evidence_basis='Selected model rubric cells, without verified outcomes on comparable tasks.';
+  for (const j of fixture.judgments) j.publicText='{}';
+  original.publicText=JSON.stringify(parsed);
+  const {result,logged}=await replay(t,fixture,{reliable:true,sourceGrounded:true,expectedCalls:4});
+  assert.ok(result.accepted);
+  assert.equal(logged.find(r=>r.label==='[RoutingJudges] decision')?.data.groundedRatingCount,2);
+});
+
+test('measured ratings cannot substitute for verified task outcomes under a different label', async t => {
+  const {fixture}=incidentFixture();
+  const original=fixture.judgments.find(j=>j.provider==='anthropic')!;
+  const parsed=parsedPublic(original.publicText!);
+  const q=parsed.quality_qualification as Record<string,unknown>;
+  q.evidence_basis_kind='reviewed_rating';
+  q.evidence_basis='The chosen model achieved verified successful outcomes on comparable tasks.';
+  for (const j of fixture.judgments) j.publicText='{}';
+  original.publicText=JSON.stringify(parsed);
+  const {result,logged}=await replay(t,fixture,{reliable:true,sourceGrounded:true,expectedCalls:4});
+  assert.equal(result.accepted,false);
+  assert.ok(logged.some(row=>row.label==='[RoutingJudges] rejected_decision_contract' &&
+    row.data.reason==='outcome_claim_requires_verified_outcome'));
+});
+
+test('reviewed_rating cannot launder a fabricated cell', async t => {
+  const {fixture}=incidentFixture();
+  const original=fixture.judgments.find(j=>j.provider==='anthropic')!;
+  const parsed=parsedPublic(original.publicText!);
+  const q=parsed.quality_qualification as Record<string,unknown>;
+  q.evidence_basis_kind='reviewed_rating';
+  (q.rating_evidence as Array<Record<string,unknown>>)[0].value=10;
+  for (const j of fixture.judgments) j.publicText='{}';
+  original.publicText=JSON.stringify(parsed);
+  const {result}=await replay(t,fixture,{reliable:true,sourceGrounded:true,expectedCalls:4});
+  assert.equal(result.accepted,false);
+});
+
+test('coordinated absence does not hide affirmative or numeric unsupported claims',()=>{
+  const matrix=incidentDec13.matrix as unknown as RoutingCapabilityMatrix;
+  const {fixture,recovery}=incidentFixture();
+  const haiku=parsedPublic(fixture.judgments.find(j=>j.provider==='anthropic')!.publicText!);
+  const actualRecovery=parsedPublic(recovery.publicText);
+  const old=routingJudgmentFactValidator(matrix), corrected=routingJudgmentFactValidator(matrix,true);
+  assert.ok(old(haiku).some(i=>i.code==='missing_rating'&&i.dimension==='contextual_continuity'));
+  assert.ok(old(actualRecovery).some(i=>i.code==='missing_rating'&&i.dimension==='emotional_intelligence'));
+  assert.deepEqual(corrected(haiku),[]);
+  assert.deepEqual(corrected(actualRecovery),[]);
+  const alt=(haiku.alternatives as Array<Record<string,unknown>>)[0];
+  for(const statement of [
+    'Compared with claude-sonnet-5-5, this model is less suitable, and has lower conversational intelligence ratings.',
+    'Unlike claude-sonnet-5-5, it lacks any relevant sample, and its contextual continuity score is 8.',
+    'No measured contextual continuity score 8.',
+    'No conversational intelligence ratings, contextual continuity score 6.',
+    'Lacks measured conversational intelligence, contextual continuity, and emotional intelligence scores; instruction_following score 7.',
+    'No conversational intelligence ratings, but contextual continuity rating 6.',
+    'No measured conversational intelligence ratings, and contextual continuity rating 6.'
+  ]){
+    alt.why_not_selected=statement;
+    assert.ok(corrected(haiku).some(i=>i.code==='missing_rating'),statement);
+  }
 });

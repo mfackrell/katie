@@ -742,7 +742,8 @@ export async function chooseProvider(
   const routingStartedAt = performance.now();
   const neutral = getAccountingScope()?.kind === "standalone";
   const decisionContract = neutral ? standaloneRoutingDecisionContract() : null;
-  const reliableQualityRouting = decisionContract === "single-round-four-judge-v5";
+  const sourceGroundedConversation = decisionContract === "single-round-four-judge-v6";
+  const reliableQualityRouting = sourceGroundedConversation || decisionContract === "single-round-four-judge-v5";
   const qualityAwareConversation = reliableQualityRouting || decisionContract === "single-round-four-judge-v3";
   const singleRoundDecision = qualityAwareConversation || decisionContract === "single-round-four-judge-v2";
   const consolidatedDecision = singleRoundDecision || decisionContract === "consolidated-four-judge-v1";
@@ -1307,6 +1308,7 @@ export async function chooseProvider(
       singleRoundDecision,
       qualityAwareConversation,
       reliableQualityRouting,
+      sourceGroundedConversation,
       lockedUnderstanding: upstreamResolvedIntent,
       requestEvidence,
       currentTurnFeedback: options?.routing_mode === "best_answer" && !qualityAwareConversation ? undefined : currentTurnFeedback,
