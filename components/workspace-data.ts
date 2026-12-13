@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-export function useResource<T>(url: string) {
+export function useResource<T>(url: string, pollMs: number | ((payload: T) => number) = 15_000) {
   const [data, setData] = useState<T | null>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true),
@@ -11,6 +11,7 @@ export function useResource<T>(url: string) {
   useEffect(() => {
     let active = true,
       busy = false;
+    let nextPoll = 0;
     const controller = new AbortController();
     if (lastUrl.current !== url) {
       lastUrl.current = url;
@@ -20,7 +21,8 @@ export function useResource<T>(url: string) {
       setChecked(null);
     }
     const load = async () => {
-      if (busy) return;
+      if (!active || busy) return;
+      const started = Date.now();
       busy = true;
       try {
         const response = await fetch(url, {
@@ -31,6 +33,7 @@ export function useResource<T>(url: string) {
           throw Error("Status unavailable. Retry the connection.");
         const payload = (await response.json()) as T;
         if (active) {
+          nextPoll = started + (typeof pollMs === "function" ? pollMs(payload) : pollMs);
           setData(payload);
           setError("");
           setChecked(new Date().toISOString());
@@ -47,7 +50,10 @@ export function useResource<T>(url: string) {
       if (!document.hidden) void load();
     };
     void load();
-    const timer = setInterval(focus, 15000);
+    // Focus, manual reload and a URL change always bypass the passive cadence.
+    const timer = setInterval(() => {
+      if (Date.now() >= nextPoll) focus();
+    }, 15000);
     window.addEventListener("focus", focus);
     return () => {
       active = false;
@@ -55,6 +61,6 @@ export function useResource<T>(url: string) {
       clearInterval(timer);
       window.removeEventListener("focus", focus);
     };
-  }, [url, revision]);
+  }, [url, revision, pollMs]);
   return { data, error, loading, checked, refresh };
 }

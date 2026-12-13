@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { PendingMissionApprovals } from "@/components/pending-mission-approvals";
 import Link from "next/link";
@@ -14,8 +14,13 @@ const phaseLabels: Record<string, string> = {
 function summary(item: WorkItem) {
   return item.status === "running" && isActive(item) ? phaseLabels[item.phase] ?? workLabel(item) : workLabel(item);
 }
+type WorkInventory = { items: WorkItem[]; warnings: string[] };
 export function ConversationWork({ chatId }: { chatId: string }) {
-  const resource = useResource<{ items: WorkItem[]; warnings: string[] }>("/api/work");
+  const pollMs = useCallback((data: WorkInventory) =>
+    data.warnings?.length || data.items.some(item => item.chatId === chatId &&
+      (isActive(item) || needsYou(item) || item.deliveryState === "pending")) ? 15_000 : 60_000,
+  [chatId]);
+  const resource = useResource<WorkInventory>("/api/work", pollMs);
   const [approvalTarget, setApprovalTarget] = useState<HTMLElement | null>(null);
   useEffect(() => { setApprovalTarget(document.getElementById("katie-mission-approvals")); }, [chatId]);
   const scoped = (resource.data?.items ?? []).filter(item => item.chatId === chatId);

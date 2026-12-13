@@ -140,14 +140,9 @@ const priorDimensions = String.raw`(?:(?:${dimensionWords})\s*(?:,\s*(?:(?:and|o
 const coordinatedAbsentRatingPrefix = new RegExp(absencePrefix + priorDimensions, 'i');
 // "Lacks measured ratings on X and Y" puts the metric before the list.
 const absentMetricBeforeList = new RegExp(
-  absencePrefix + String.raw`${metric}\s+(?:(?:for|on|in|of)\s+)?` + priorDimensions, 'i');
+  absencePrefix + String.raw`(?:reviewed\s+)?${metric}\s+(?:(?:for|on|in|of)\s+)?` + priorDimensions, 'i');
 const coordinatedAbsentRatingSuffix = new RegExp(
   String.raw`^\s*(?:(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)(?:${dimensionWords})\s*)*(?:${metric}|evidence)\b`, 'i');
-
-function absentRatingList(before: string, after: string, preciseAbsence: boolean): boolean {
-  return (coordinatedAbsentRatingPrefix.test(before) && coordinatedAbsentRatingSuffix.test(after))
-    || (preciseAbsence && absentMetricBeforeList.test(before) && !afterMetric.test(after));
-}
 
 // Preserve the original model/price attribution boundary except at an Oxford
 // comma inside a single, explicitly negated list of rating dimensions.
@@ -229,8 +224,13 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
           const numeric = after.match(/^\s*(?:(?:rating|score|proxy)\s*)?(?:(?:is|of|equals|:)\s*)?\(?\s*(\d+(?:\.\d+)?)(?:\s*\/\s*10)?(?=[\s,;)\.]|$)/i);
           const precedingNumeric = before.match(/\b(\d+(?:\.\d+)?)\s*\/\s*10\s+(?:(?:for|in|on)\s+)?$/i);
           if (!beforeMetric.test(before) && !afterMetric.test(after) && !numeric && !precedingNumeric) continue;
-          if ((!explicitAbsenceLists || (!numeric && !precedingNumeric)) &&
-              (deniedRating(clause, start, end) || (explicitAbsenceLists && absentRatingList(before, after, preciseAbsence)))) continue;
+          if (preciseAbsence && explicitAbsenceLists && absentMetricBeforeList.test(before)) {
+            // A second assertion or explicit score is not part of the denial.
+            if (!numeric && !precedingNumeric && !afterMetric.test(after) &&
+                !/^\s*(?:=|:|is\b|was\b|has\b|are\b|scored\b|\d)/i.test(after)) continue;
+          } else if ((!explicitAbsenceLists || (!numeric && !precedingNumeric)) &&
+              (deniedRating(clause, start, end) || (explicitAbsenceLists &&
+               coordinatedAbsentRatingPrefix.test(before) && coordinatedAbsentRatingSuffix.test(after)))) continue;
           const subject = refs.filter(ref => ref.end <= start).at(-1)?.model ?? field.subject;
           const values = subject.ratings.get(dimension) ?? [];
           if (!values.length) issues.push({ code: 'missing_rating', model: subject.key, dimension });

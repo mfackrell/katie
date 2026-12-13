@@ -667,3 +667,20 @@ test('v7 rejects array labels that coerce to a provenance kind and bypass event 
   assert.equal(logged.filter(r => r.label === '[RoutingJudges] rejected_decision_contract' &&
     r.data.reason === 'unsupported_evidence_basis').length, 4);
 });
+
+test('metric-first absence is scoped to its dimension and cannot excuse an unsupported assertion',()=>{
+  const matrix=syntheticMatrix(), check=routingJudgmentFactValidator(matrix,true,true);
+  const absent='Lacks measured ratings on conversational intelligence and continuity for this actor.';
+  assert.equal(issues(matrix,judgment(absent))[0]?.code,'missing_rating');
+  assert.deepEqual(check(judgment(absent)),[]);
+  assert.deepEqual(check(judgment('No verified scores for conversational intelligence and contextual continuity.')),[]);
+  for(const claim of [
+    'Measured ratings on conversational intelligence are excellent.',
+    'Lacks measured ratings on conversational intelligence 9.',
+    'No measured scores for conversational intelligence = 8.',
+    'No measured ratings on conversational intelligence; emotional intelligence score 9.',
+    'Lacks measured ratings on conversational intelligence but has contextual continuity ratings.',
+    'No measured ratings on conversational intelligence and a high score for contextual continuity.',
+    'Lacks some samples. Ratings on conversational intelligence are superior.',
+  ]) assert.equal(check(judgment(claim))[0]?.code,'missing_rating',claim);
+});
