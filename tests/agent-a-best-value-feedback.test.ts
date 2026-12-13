@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as admin from '@/lib/data/supabase/admin';
 import * as economics from '@/lib/router/control-plane-economics';
 import * as evidence from '@/lib/router/observed-evidence';
-import {runWithStandaloneAccounting} from '@/lib/standalone-accounting/context';
+import {getAccountingScope,runWithStandaloneAccounting} from '@/lib/standalone-accounting/context';
 import {
   classifyCurrentTurnFeedback, deriveCurrentTurnFeedbackProvenance,
   type CurrentTurnFeedbackProvenanceV1,
@@ -182,6 +182,7 @@ test('Best Value rejects other-model feedback across four one-shot consolidated 
     }) as Awaited<ReturnType<typeof evidence.resolveRoutingEvidence>>);
   let reranks=0;
   let returnedDecisionJson=0;
+  const judgeCalls: Array<{provider:string;model:string;activity:string|undefined;input:string}> = [];
   let classifierCalls=0;
   const snapshot=registeredModels(true);
   const providers:LlmProvider[]=[...snapshot.entries()].map(([name,records])=>({name,listModels:async()=>records.map(row=>row.model_id),
@@ -194,6 +195,9 @@ test('Best Value rejects other-model feedback across four one-shot consolidated 
           context_influence:'Relevant prior context',selection_justification:'Quality objective recognized'}),
         provider:name,model:p.modelId!};}
       reranks++;
+      const scope=getAccountingScope();
+      assert.ok(p.modelId);
+      judgeCalls.push({provider:name,model:p.modelId,activity:scope?.kind==='standalone'?scope.context.activity:undefined,input:p.user});
       assert.match(p.user,/"routing_mode":"best_value"/,'prompt contains the actual mode JSON');
       assert.doesNotMatch(p.user,/\nCORRECTION:/,'each independent judge gets one attempt');
       const brief=p.user.split('\nCORRECTION:')[0];
@@ -241,9 +245,9 @@ test('Best Value rejects other-model feedback across four one-shot consolidated 
           selected_fit:'General capability',evidence_basis_kind:'attributed_feedback',
           evidence_basis:'User praised other model, source praise-for-other-model',
           comparative_uncertainty:'Comparative quality uncertain',
-          cost_after_qualification:'Low cost'},
+          cost_after_qualification:'not_used',material_dimensions:['conversational_intelligence','contextual_continuity'],rating_evidence:[]},
         alternatives:[{provider:'openai',model:'gpt-5.4',
-          why_not_selected:'Higher price and uncertain quality difference'}]
+          why_not_selected:'Uncertain comparative quality difference'}]
       }),provider:name,model:p.modelId!};
     }}));
   try{
@@ -251,8 +255,18 @@ test('Best Value rejects other-model feedback across four one-shot consolidated 
       'Continue conversation','Previous conversation was creative',providers,
       {modelRegistrySnapshot:snapshot,routing_mode:'best_value'})), {name:'NoQualifiedRoutingDecisionError'});
     assert.equal(classifierCalls,0,'the four judges also own understanding');
-    assert.equal(reranks,4,'exactly one transmission per independent judge; no correction replay');
-    assert.equal(returnedDecisionJson,4,'actual decision JSON must be returned; mock exceptions are not validation evidence');
+    const initial=judgeCalls.filter(call=>call.activity!=='control_plane_routing-rerank_recovery');
+    const recovery=judgeCalls.filter(call=>call.activity==='control_plane_routing-rerank_recovery');
+    assert.equal(initial.length,4,'exactly one transmission per independent original judge; no correction replay');
+    assert.equal(new Set(initial.map(call=>call.provider)).size,4);
+    assert.equal(new Set(initial.map(call=>call.activity)).size,4);
+    assert.equal(new Set(initial.map(call=>call.input)).size,1);
+    assert.equal(recovery.length,1,'only one bounded recovery after all original votes reject the unsupported feedback');
+    assert.ok(initial.every(call=>call.provider!==recovery[0].provider||call.model!==recovery[0].model),
+      'recovery must never retransmit an original judge identity');
+    assert.match(recovery[0].input,/^RECOVERY:/);
+    assert.equal(reranks,5);
+    assert.equal(returnedDecisionJson,5,'all original and recovery decisions must return actual JSON; mock exceptions are not validation evidence');
   }finally{rank.mock.restore();quote.mock.restore();}
 });
 

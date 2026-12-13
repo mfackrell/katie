@@ -74,6 +74,41 @@ test('an unavailable original fixed judge never advances to a replacement attemp
   assert.equal(preparations, 0); assert.equal(bindings, 0);
 });
 
+test('an unavailable saved recovery judge never advances to a second recovery attempt on resume', async t => {
+  let saved: LedgerAttempt;
+  const reads: string[] = [];
+  let preparations = 0, bindings = 0;
+  const activity = 'control_plane_routing-rerank_recovery';
+  t.mock.method(ledgerModule, 'createStandaloneLedger', () => ({lookupAttempt: async (_owner: string, _request: string, key: string) => {
+    reads.push(key); return saved;
+  }}) as ReturnType<typeof ledgerModule.createStandaloneLedger>);
+  const provider: LlmProvider = {name: 'openai', listModels: async () => ['gpt-4.1-mini'],
+    generate: async () => {preparations++; throw new Error('No replacement judge may be prepared or sent');}};
+  const original = {provider: 'anthropic', model: 'removed-original-judge', prepared_hash: 'original-immutable-hash'};
+  const cases = [
+    {...original, state: 'uncertain', actual_microusd: null},
+    {...original, state: 'paused', actual_microusd: null},
+    {...original, state: 'settled', actual_microusd: '1'},
+    {...original, state: 'settled', actual_microusd: '0', usage: {nonbillableRejected: true},
+      evidence: {kind: 'provider_rejection', rejectionReason: 'insufficient_prepaid_balance', httpStatus: 400},
+      response_checkpoint: {status: 400}},
+  ];
+  for (const value of cases) {
+    saved = value as unknown as LedgerAttempt;
+    const originalRecord = JSON.stringify(saved);
+    await runWithStandaloneAccounting({...owner, resumed: true}, async () => {
+      const ranked = await rankControlPlaneByActualCost([{provider, modelId: 'gpt-4.1-mini'}], params,
+        undefined, activity, () => {bindings++;});
+      assert.deepEqual(ranked, [], 'other original judges may proceed; this lane cannot be replaced');
+      const scope = getAccountingScope();
+      assert.equal(scope?.kind === 'standalone' ? scope.counter.get(activity) ?? 0 : -1, 0);
+    });
+    assert.equal(JSON.stringify(saved), originalRecord, 'the original outcome and accounting record remain intact');
+  }
+  assert.deepEqual(reads, cases.map(() => `${activity}:0`));
+  assert.equal(preparations, 0); assert.equal(bindings, 0);
+});
+
 test('routine helper compares qualified serialized requests before choosing expensive curated-first model', async () => {
   const originalFetch = globalThis.fetch;
   let transmissions=0;

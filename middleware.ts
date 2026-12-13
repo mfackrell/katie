@@ -10,14 +10,48 @@ const guestPaths=[
 function guestAllowed(path:string):boolean{
   return guestPaths.some(prefix=>path===prefix||prefix.endsWith('/')&&path.startsWith(prefix));
 }
+// Vercel may start another tick while a previous worker is still waiting on
+// PostgREST. Check only scheduled GETs, before they fan out or claim any work.
+// An anonymous HEAD is a transport check, never a grant of access. The actual
+// route still authenticates and checks its own authorities on every invocation.
+const scheduledPaths=new Set([
+  "/api/internal/runpod-results/reconcile",
+  "/api/internal/runpod-results/grok-fallback",
+  "/api/internal/video-handoffs/reconcile",
+  "/api/internal/missions/run",
+  "/api/internal/reaction-replies/reconcile",
+  "/api/internal/model-registry/refresh",
+  "/api/internal/standalone-pricing/refresh",
+  "/api/internal/runpod-still/reconcile",
+  "/api/internal/itm-stage2-recovery"
+]);
+async function scheduledDatabaseUnavailable():Promise<boolean>{
+  const url=process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key=process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if(!url||!key)return true;
+  try{
+    const res=await fetch(url.replace(/\/$/,'')+'/rest/v1/model_registry?limit=0',{
+      method:'HEAD',headers:{apikey:key},cache:'no-store',redirect:'error',
+      signal:AbortSignal.timeout(2500)
+    });
+    // A public role can legitimately be denied access to the table.
+    return res.status===408||res.status===429||res.status>=500;
+  }catch{return true;}
+}
 export async function middleware(request:NextRequest){
   const path=request.nextUrl.pathname;
+  const cronSecret=process.env.CRON_SECRET;
+  if(request.method==='GET'&&scheduledPaths.has(path)&&process.env.VERCEL_ENV==='production'&&
+    cronSecret&&request.headers.get('authorization')==='Bearer '+cronSecret&&
+    await scheduledDatabaseUnavailable()){
+    return NextResponse.json({error:'Scheduled work deferred while the database is unavailable.'},
+      {status:503,headers:noStore});
+  }
   if(path==='/api/session'||path.startsWith('/api/internal/')||
     path.startsWith('/api/health/'))return NextResponse.next();
   // Canonical mission79 alias proof is a *read-only* server-to-server GET.
   // The normal Supabase session gate remains mandatory for all other calls,
   // including owner authorization. Never grant access on a query alone.
-  const cronSecret=process.env.CRON_SECRET;
   if(path==='/api/version'&&request.method==='GET'&&
     process.env.VERCEL_ENV==='production'&&
     typeof cronSecret==='string'&&cronSecret.length>=16&&

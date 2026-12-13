@@ -271,7 +271,11 @@ export function estimatePreparedRequest(request:FrozenPreparedRequest,snapshot:P
         if(!["enabled","disabled","adaptive","between_tools"].includes(String(thinking.type)))issues.push("Unknown Claude thinking type");
         if(thinking.type==="enabled"&&(!positiveInt(thinking.budget_tokens)||thinking.budget_tokens<1024||thinking.budget_tokens>=outputAllowance))issues.push("Claude thinking budget must be finite and below max_tokens");
         if(thinking.type!=="enabled"&&thinking.budget_tokens!==undefined)issues.push("Unexpected Claude thinking budget");
-        if(request.model.endsWith("5-5")&&["enabled","disabled"].includes(String(thinking.type)))issues.push("Unsupported thinking mode for this Claude model");
+        // Haiku 5.5 accepts explicit disabled thinking at high effort or below.
+        // Retain every existing reservation and unsupported-mode check.
+        const haikuThinkingOff=request.model==="claude-haiku-5-5"&&thinking.type==="disabled"&&
+          Object.keys(thinking).length===1&&!["xhigh","max"].includes(String(obj(body.output_config).effort));
+        if(request.model.endsWith("5-5")&&["enabled","disabled"].includes(String(thinking.type))&&!haikuThinkingOff)issues.push("Unsupported thinking mode for this Claude model");
         if(thinking.type==="between_tools"&&(request.model!=="claude-sonnet-5-5"||Object.keys(thinking).length!==1||["xhigh","max"].includes(String(obj(body.output_config).effort))))issues.push("between_tools requires Sonnet 5.5 at high effort or below");
         if(thinking.display!==undefined&&!["summarized","omitted"].includes(String(thinking.display)))issues.push("Unknown Claude thinking display");
         countJson(body.thinking);
