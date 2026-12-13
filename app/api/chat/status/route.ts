@@ -20,9 +20,10 @@ export async function GET(request: NextRequest) {
   }
 
   let authorizedOwnerId:string;
+  let chat: Awaited<ReturnType<typeof getChatById>>;
   try{
     const principal=await authenticateStandalonePrincipal(request);
-    const chat=await getChatById(chatId);
+    chat=await getChatById(chatId);
     if(!chat)return NextResponse.json({error:"Conversation not found."},{status:404});
     authorizedOwnerId=principal.id;
     if(principal.isAnonymous || principal.id!==process.env.KATIE_OWNER_AUTH_USER_ID)
@@ -30,8 +31,8 @@ export async function GET(request: NextRequest) {
   }catch{return NextResponse.json({error:"Conversation access denied."},{status:403});}
   const savedWorkflow=async(actorId:string)=>{
     const {data,error}=await getSupabaseAdminClient().rpc<{
-      status:string;error:string|null;updated_at:string;actor_id:string;chat_id:string;owner_id:string
-    }|null>('standalone_load_workflow',{p_owner:authorizedOwnerId,p_request:requestId});
+      status:string;expired_unresolved?:boolean;error:string|null;updated_at:string;actor_id:string;chat_id:string;owner_id:string
+    }|null>('standalone_workflow_summary',{p_owner:authorizedOwnerId,p_request:requestId});
     if(error)throw new Error('Saved request status unavailable.');
     // Owner/request alone is not permission to disclose another chat's state.
     if(data&&(data.chat_id!==chatId||data.actor_id!==actorId||data.owner_id!==authorizedOwnerId))
@@ -39,7 +40,6 @@ export async function GET(request: NextRequest) {
     return data;
   };
   const record = await getChatRequest(requestId);
-  const chat = await getChatById(chatId);
   if (!record || record.chatId !== chatId || chat?.actorId !== record.actorId) {
     // Image observation happens BEFORE chat_requests is claimed. A saved
     // RunPod job can legitimately be running for several minutes here.
@@ -77,13 +77,24 @@ export async function GET(request: NextRequest) {
       agentConfigSchema.parse(data.snapshot);
     }
   } catch { return NextResponse.json({ error: "Task status unavailable" }, { status: 503 }); }
+  // All recovery decisions in this poll must see one owner-bound snapshot.
+  // A read failure never establishes completion or authorizes a transmission.
+  let saved:Awaited<ReturnType<typeof savedWorkflow>>|null=null;
+  if (!isManagedChat) {
+    try { saved=await savedWorkflow(record.actorId); }
+    catch { return NextResponse.json({error:'Saved request status unavailable.'},{status:503,headers:{'Cache-Control':'no-store'}}); }
+  }
+  if (record.status==='processing' && !record.assistantMessageId && saved?.expired_unresolved) {
+    return NextResponse.json({requestId,chatId,status:'paused',workflowStatus:saved.status,
+      assistantMessageId:null,updatedAt:saved.updated_at,
+      error:'The request stopped before a provider receipt was saved. The charge is unresolved. Check Status / Usage before continuing. Do not resend this request.'},
+      {headers:{'Cache-Control':'no-store'}});
+  }
   // A timed-out, already-billed routing helper may finish just after the
   // workflow pauses. Report ONLY verified owner/chat-bound, settled original
   // checkpoints as ready for exact saved-request replay; no new provider call
   // is made by this read-only status endpoint.
   if (!isManagedChat && (record.status === "failed" || record.status === "processing")) {
-    let saved:Awaited<ReturnType<typeof savedWorkflow>>|null=null;
-    try { saved=await savedWorkflow(record.actorId); } catch { /* Fail closed. */ }
     if (isPausedRoutingTimeout(saved)) {
       let routingRecoveryReady=false;
       try {
@@ -107,8 +118,6 @@ export async function GET(request: NextRequest) {
   // The workflow is authoritative for recovery; never poll it as live work.
   // This is status-only: no provider retry, spending approval or state update.
   if (record.status === "processing") {
-    let saved:Awaited<ReturnType<typeof savedWorkflow>>|null=null;
-    try{saved=await savedWorkflow(record.actorId);}catch{/* Existing chat receipt remains authoritative when status lookup is unavailable. */}
     if (saved) {
       const recovery = classifyPausedChatWorkflow(record.status, saved);
       if (recovery) {
@@ -123,14 +132,7 @@ export async function GET(request: NextRequest) {
   // Status polling is read-only. Expose the authorized durable workflow state
   // so a client that lost its NDJSON stream can distinguish an answer saved
   // from an entire request that has finished memory/accounting settlement.
-  let workflowStatus: string | null = null;
-  if (!isManagedChat) {
-    try {
-      workflowStatus = (await savedWorkflow(record.actorId))?.status ?? null;
-    } catch {
-      // Do not fabricate a completed settlement when the ledger is unavailable.
-    }
-  }
+  const workflowStatus=saved?.status??null;
   return NextResponse.json(
     {
       requestId: record.requestId,

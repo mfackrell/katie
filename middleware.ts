@@ -72,9 +72,14 @@ export async function middleware(request:NextRequest){
       headers:{Authorization:'Bearer '+token,apikey:key},
       signal:AbortSignal.timeout(5000),cache:'no-store',redirect:'error'
     });
-    if(!response.ok){await response.body?.cancel();throw Error('invalid auth');}
+    if(!response.ok){
+      await response.body?.cancel();
+      if(response.status===401||response.status===403)
+        return NextResponse.json({error:'Katie session expired. Reload to renew it.'},{status:401,headers:noStore});
+      throw Error('Session verification unavailable');
+    }
     principal=await response.json();
-  }catch{return NextResponse.json({error:'Katie session expired. Reload to renew it.'},{status:401,headers:noStore});}
+  }catch{return NextResponse.json({error:'Session verification unavailable. Access is paused.'},{status:503,headers:noStore});}
   if(typeof principal.id!=='string')return NextResponse.json({error:'Session invalid.'},{status:401,headers:noStore});
   if(principal.is_anonymous===true){
     if(!guestAllowed(path))return NextResponse.json({error:'Owner access required for this feature.'},{status:403,headers:noStore});

@@ -62,12 +62,12 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
    // Limit repeated expensive history reads while the owner reviews the
    // proposal. Explicit refresh and server-side decision checks stay live.
    nextPoll.current=response.ok&&data.state==='pending'&&data.proposal
-    ?Math.min(data.proposal.expiresAt,Date.now()+60000):0;
+    ?data.proposal.expiresAt:response.ok?0:Date.now()+60000;
    setResult(data);setError(response.ok?'':data.error??'Approval status unavailable');
    if(explicit)setSubmissionError('');
   }catch(error){
    if(version!==epoch.current||submitting.current)return;
-   nextPoll.current=0;
+   nextPoll.current=Date.now()+60000;
    setResult(previous=>!previous||previous.state==='pending'?{state:'evidence_required'}:previous);
    throw error;
   }finally{clearTimeout(timeout);if(reading.current===current)reading.current=null;}

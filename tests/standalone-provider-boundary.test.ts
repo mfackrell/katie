@@ -113,6 +113,7 @@ function fakeLedger(paused = false, pricing: PricingSnapshot = PRICING_SNAPSHOT)
     async loadPricing() { return {snapshot:pricing,retrievedAt:new Date().toISOString()}; },
     async publishPricing() { return true; },
     async registerPricing() { events.push('pricing'); return true; },
+    async cancellationStatus(owner: string, request: string, id: string) { return attempts.find(a=>a.id===id && a.owner_id===owner && a.request_id===request) ?? null; },
     async lookupAttempt(_owner: string, _request: string, key: string) { return attempts.find(item => item.attempt_key === key) ?? null; },
     async admit(input: AdmitAttemptInput) {
       events.push('admit');
@@ -1496,4 +1497,26 @@ test('diagnostics distinguish owner abort request from transport abort observati
   assert.equal(events.find(e=>e.phase==='cancellation_requested')?.cancellationReason,'parent_signal');
   assert.equal(events.some(e=>e.phase==='cancellation_acknowledged'),true);
   assert.equal(events.at(-1)?.observed?.cancellationAcknowledged,true);
+});
+
+test('a stalled identifier write does not delay draining the real response or repeat a provider charge',async t=>{
+ const fake=fakeLedger();let sends=0;
+ let release!:()=>void;
+ const identifiersBlocked=new Promise<void>(resolve=>{release=resolve;});
+ t.mock.method(fake.service,'recordProviderIdentifiers',async()=>{await identifiersBlocked;return fake.attempts[0];});
+ const send=createAccountingFetch('openai',async()=>{
+   sends++;
+   const response=receipt();
+   const original=response.text.bind(response);
+   t.mock.method(response,'text',async()=>{release();return original();});
+   return response;
+ },fake.factory);
+ const go=()=>runWithStandaloneAccounting(context,()=>send('https://api.openai.com/v1/chat/completions',request));
+ let stalled=false;const timer=setTimeout(()=>{stalled=true;release();},3000);
+ try{
+   const result=await go();assert.equal(result.status,200);
+   assert.equal(stalled,false);
+   assert.equal(fake.attempts[0].state,'settled');
+   assert.equal((await go()).status,200);assert.equal(sends,1);
+ }finally{clearTimeout(timer);}
 });

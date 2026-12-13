@@ -145,7 +145,8 @@ test("native maintenance loader reads bound workflow, receipt and completed requ
   globalThis.__KATIE_SUPABASE_ADMIN_CLIENT__ = {
     rpc: async (name: string,args: Record<string,unknown>) => {
       calls.push(name); assert.equal(args.p_owner,scope.userId); assert.equal(args.p_request,update.request_id);
-      return {data:name === "standalone_load_workflow" ? records.workflow : records.attempt,error:null};
+      if(name==="standalone_workflow_summary")assert.equal(args.p_delivery,true);
+      return {data:name === "standalone_workflow_summary" ? records.workflow : records.attempt,error:null};
     },
     from: (table: string) => {
       assert.equal(table,"chat_requests");
@@ -156,7 +157,7 @@ test("native maintenance loader reads bound workflow, receipt and completed requ
   try {
     const metadata = await reader.refresh("openai",update.model_id,{},now);
     assert.equal(runWithStandaloneAccounting(scope,()=>reader.read("openai",update.model_id,metadata,now))?.ratings.factual_accuracy?.value,6);
-    assert.deepEqual(calls.sort(),["standalone_load_workflow","standalone_lookup_attempt"]);
+    assert.deepEqual(calls.sort(),["standalone_lookup_attempt","standalone_workflow_summary"]);
   } finally {globalThis.__KATIE_SUPABASE_ADMIN_CLIENT__=prior;}
 });
 
