@@ -56,10 +56,11 @@ export default function ChatWorkspace({
     return () => window.removeEventListener("katie:open-model-controls",open);
   },[conversationId]);
   const [deleted, setDeleted] = useState(false);
-  const actors = useResource<{ actors: Actor[] }>("/api/actors"),
-    chats = useResource<{ chats: ChatThread[] }>("/api/chats"),
+  // These are navigation inventories, not the live answer or approval state.
+  const actors = useResource<{ actors: Actor[] }>("/api/actors", 60_000),
+    chats = useResource<{ chats: ChatThread[] }>("/api/chats", 60_000),
     repos = useResource<{ repos: Array<{ id: string; full_name: string }> }>(
-      "/api/admin/repos",
+      "/api/admin/repos", 60_000,
     );
   const saved = useSavedState(`chat:${conversationId}`),
     [repoId, setRepoId] = useState(""),

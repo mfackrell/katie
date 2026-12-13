@@ -154,3 +154,31 @@ test('a stalled guest SDK cannot outlive its transport deadline or rotate a cook
  assert.equal(res.status,503);
  assert.equal(res.headers.has('set-cookie'),false);
 });
+
+test('idle workspace polling backs off, focus refreshes and active work returns to the normal cadence',async t=>{
+ const ts=(await import('typescript')).default;
+ const source=readFileSync('components/workspace-data.ts','utf8');
+ const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const react={useCallback:f=>f,useEffect:f=>{cleanup=f()},useRef:current=>({current}),useState:v=>[v,()=>{}]};
+ let now=0, cleanup, tick, focus;
+ const pending=[], doc={hidden:false};
+ const win={addEventListener:(name,fn)=>{assert.equal(name,'focus');focus=fn},removeEventListener:()=>{focus=null}};
+ const resource=new Function('exports','require','window','document','fetch','setInterval','clearInterval','Date',code+';return useResource;');
+ const useResource=resource({},()=>react,win,doc,()=>new Promise(resolve=>pending.push(resolve)),
+   (fn,ms)=>{tick=fn;assert.equal(ms,15000);return 1},()=>{tick=null},class extends Date{static now(){return now}});
+ const deliver=async active=>{
+   assert.equal(pending.length,1);
+   pending.shift()({ok:true,json:async()=>({active})});
+   await new Promise(resolve=>setImmediate(resolve));
+ };
+ useResource('/api/work',data=>data.active?15000:60000);
+ focus();tick();await deliver(false);
+ for(now=15000;now<60000;now+=15000)tick();
+ assert.equal(pending.length,0);
+ tick();await deliver(false);
+ now=61000;focus();await deliver(true);
+ now=90000;tick();await deliver(true);
+ doc.hidden=true;now=105000;tick();focus();assert.equal(pending.length,0);
+ doc.hidden=false;focus();await deliver(false);
+ cleanup();assert.equal(tick,null);assert.equal(focus,null);
+});
