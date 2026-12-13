@@ -1,0 +1,296 @@
+{
+  "label": "Dec13-10:24-CT-minimized-rejection-regression",
+  "requestId": "73183c62-1be8-4faa-ae52-677f09bc4ed9",
+  "prompt": "tomorrow",
+  "routingMode": "best_value",
+  "fixtureScope": "Actual five retrieved judgments' rejection-bearing rationale, exact relevant rating values and column positions, and exact model IDs. Unrelated personal context, observation text, and full frozen 119-row matrix omitted. Text-only eligibility for fixture transport is mocked. Not a fresh LLM response.",
+  "matrix": {
+    "version": "routing-capability-matrix-v2",
+    "providers": [
+      "openai",
+      "google",
+      "grok",
+      "anthropic"
+    ],
+    "columns": [
+      "provider_index",
+      "model",
+      "facts_index",
+      "prices",
+      "ratings",
+      "observed_index"
+    ],
+    "facts": [
+      [
+        "10000",
+        0
+      ]
+    ],
+    "ratingColumns": [
+      [
+        "conversational_intelligence",
+        "Retrospective independent conversation rubric",
+        "Owner-scoped retrospective review, n=9; low confidence, not a controlled benchmark.",
+        "low"
+      ],
+      [
+        "emotional_intelligence",
+        "Retrospective independent conversation rubric",
+        "Owner-scoped retrospective review, n=6; low confidence, not a controlled benchmark.",
+        "low"
+      ],
+      [
+        "contextual_continuity",
+        "Retrospective independent conversation rubric",
+        "Owner-scoped retrospective review, n=9; low confidence, not a controlled benchmark.",
+        "low"
+      ],
+      [
+        "reasoning_depth",
+        "gpqa-diamond-v1.0.6",
+        "Narrow reasoning proxy.",
+        "medium"
+      ],
+      [
+        "factual_accuracy",
+        "simpleqa-verified-20260827",
+        "Narrow factual proxy.",
+        "medium"
+      ],
+      [
+        "creativity_humor",
+        "Retrospective independent conversation rubric",
+        "Owner-scoped retrospective review, n=8; low confidence, not a controlled benchmark.",
+        "low"
+      ],
+      [
+        "coding_debugging",
+        "mirrorcode-ml-private-2l",
+        "Narrow coding proxy.",
+        "medium"
+      ],
+      [
+        "mathematical_analysis",
+        "frontiermath-tiers-1-3-v2",
+        "Narrow math proxy.",
+        "medium"
+      ],
+      [
+        "instruction_following",
+        "Retrospective independent conversation rubric",
+        "Owner-scoped retrospective review, n=9; low confidence, not a controlled benchmark.",
+        "low"
+      ]
+    ],
+    "rows": [
+      [
+        0,
+        "gpt-5.4-nano",
+        0,
+        [
+          200,
+          1250,
+          20
+        ],
+        "-"
+      ],
+      [
+        0,
+        "gpt-5.4-nano-2026-03-17",
+        0,
+        [
+          200,
+          1250,
+          20
+        ],
+        [
+          [
+            "-",
+            "-",
+            "-",
+            6,
+            2,
+            "-",
+            "-",
+            1,
+            "-"
+          ],
+          7
+        ]
+      ],
+      [
+        1,
+        "gemini-4-neon",
+        0,
+        [
+          3000,
+          15000,
+          150
+        ],
+        [
+          [
+            "-",
+            "-",
+            "-",
+            10,
+            8,
+            "-",
+            7,
+            9,
+            "-"
+          ],
+          2
+        ]
+      ],
+      [
+        2,
+        "grok-4.7",
+        0,
+        [
+          2000,
+          6000,
+          500,
+          "-",
+          "-",
+          "-",
+          "-",
+          "-",
+          [
+            [
+              200000,
+              4000,
+              12000,
+              1000,
+              true
+            ]
+          ]
+        ],
+        [
+          [
+            "-",
+            "-",
+            "-",
+            9,
+            6,
+            "-",
+            6,
+            6,
+            "-"
+          ],
+          2
+        ]
+      ],
+      [
+        3,
+        "claude-sonnet-5-5",
+        0,
+        [
+          2000,
+          10000,
+          100,
+          2500
+        ],
+        [
+          [
+            9,
+            9,
+            8,
+            10,
+            5,
+            8,
+            10,
+            9,
+            9
+          ],
+          19
+        ]
+      ],
+      [
+        3,
+        "claude-haiku-5-5",
+        0,
+        [
+          100,
+          500,
+          10,
+          125,
+          "-",
+          "-",
+          "-",
+          "-",
+          [
+            [
+              100000,
+              500,
+              2500,
+              50,
+              false,
+              625
+            ]
+          ]
+        ],
+        [
+          [
+            "-",
+            "-",
+            "-",
+            9,
+            3,
+            "-",
+            8,
+            8,
+            "-"
+          ],
+          0
+        ]
+      ],
+      [
+        0,
+        "gpt-4.1-mini",
+        0
+      ],
+      [
+        1,
+        "gemini-2.5-flash",
+        0
+      ],
+      [
+        2,
+        "grok-4.3",
+        0
+      ],
+      [
+        1,
+        "gemini-3.8-flash",
+        0
+      ]
+    ]
+  },
+  "judgments": [
+    {
+      "provider": "openai",
+      "model": "gpt-4.1-mini",
+      "publicText": "{\"understanding\":{\"intent\":\"general-text\",\"complexity\":\"low\",\"response_purpose\":\"conversation\",\"provider_refusal_risk\":\"low\",\"primary_objective\":\"engage in casual dialogue\",\"objective_evidence\":[\"tomorrow\"],\"context_influence\":\"Prior turn asked if legs were getting put back to work today.\",\"quality_requirements\":\"Relevant conversational intelligence and continuity.\",\"response_constraints\":\"none\",\"required_capabilities\":[\"text\"]},\"selected\":{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\"},\"selection_justification\":\"best conversational intelligence, emotional intelligence, contextual continuity, and instruction following for casual, low-complexity dialogue with relevant continuity and modest risk\",\"alternatives\":[{\"provider\":\"openai\",\"model\":\"gpt-5.4-nano\",\"why_not_selected\":\"lower conversational intelligence and contextual continuity ratings compared to Claude Sonnet 5-5, less suited for nuanced conversational engagement\",\"quality_qualified\":false,\"qualification_reason\":\"does not meet conversational quality requirements as well as selected\"},{\"provider\":\"grok\",\"model\":\"grok-4.7\",\"why_not_selected\":\"less well measured on conversational and emotional intelligence for casual dialogue, no clear advantage in this context\",\"quality_qualified\":false,\"qualification_reason\":\"no full quality qualification for social-emotional conversational tasks\"},{\"provider\":\"google\",\"model\":\"gemini-4-neon\",\"why_not_selected\":\"unmeasured or unknown ratings on key conversational dimensions here, insufficient evidence for social-emotional and contextual continuity tasks\",\"quality_qualified\":false,\"qualification_reason\":\"insufficient measured conversational quality for best value\"}],\"quality_qualification\":{\"required_quality\":\"Relevant conversational intelligence and continuity.\",\"selected_fit\":\"high scores in conversational intelligence, emotional intelligence, contextual continuity, and instruction following support effective casual conversation in context\",\"evidence_basis_kind\":\"documented_capability\",\"evidence_basis\":\"measured ratings from retrospective independent conversation rubric on relevant conversational dimensions\",\"comparative_uncertainty\":\"unknown comparative outcomes on this turn\",\"cost_after_qualification\":\"not_used\",\"material_dimensions\":[\"conversational_intelligence\",\"emotional_intelligence\",\"contextual_continuity\",\"instruction_following\"],\"rating_evidence\":[{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":0,\"value\":9},{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":1,\"value\":9},{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":2,\"value\":8},{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":8,\"value\":9}]}}"
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "publicText": "{\"understanding\":{\"intent\":\"social-emotional\",\"complexity\":\"low\",\"response_purpose\":\"conversation\",\"provider_refusal_risk\":\"low\",\"primary_objective\":\"Continue the casual morning check-in by responding naturally to the single word 'tomorrow' in the active conversational context\",\"objective_evidence\":[\"tomorrow\"],\"context_influence\":\"Prior turn asked if legs were getting put back to work today.\",\"quality_requirements\":\"Relevant conversational intelligence and continuity.\",\"response_constraints\":\"none\",\"required_capabilities\":[\"text\"]},\"selected\":{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\"},\"selection_justification\":\"Conversational-intelligence, contextual-continuity, instruction-following and creativity/humor are all measured for this exact model (low-confidence owner-only retrospective rubric), and it produced the immediately preceding turns in this thread. The task is a single-word casual reply that depends on reading the prior legs-rest/training exchange, which this model is measured on. Material uncertainty: the ratings are low-confidence, selection-biased and not generalizable, so the choice rests on task-relevant continuity evidence rather than proven quality.\",\"alternatives\":[{\"provider\":\"openai\",\"model\":\"gpt-5.4-nano-2026-03-17\",\"why_not_selected\":\"Produced earlier turns in this thread, but has no conversational-intelligence, contextual-continuity or humor ratings in the supplied matrix, so its fit for this continuity-dependent reply is unproven.\",\"quality_qualified\":false,\"qualification_reason\":\"No measured ratings on the material dimensions (conversational_intelligence, contextual_continuity, creativity_humor, instruction_following); cannot show it meets the same quality requirements.\"}],\"quality_qualification\":{\"required_quality\":\"Relevant conversational intelligence and continuity.\",\"selected_fit\":\"Measured on conversational_intelligence (9), contextual_continuity (8), creativity_humor (8) and instruction_following (9) for this exact model, all low-confidence owner-only retrospective ratings; it is also the model that authored the immediately preceding turn in this thread, supporting continuity.\",\"evidence_basis_kind\":\"reasoned_inference\",\"evidence_basis\":\"Own supplied conversation ratings for claude-sonnet-5-5 on the material dimensions, scope-limited to the current owner and selection-biased; comparative outcomes against the alternative are unknown and unverified.\",\"comparative_uncertainty\":\"unknown comparative outcomes on this turn\",\"cost_after_qualification\":\"not_used\",\"material_dimensions\":[\"conversational_intelligence\",\"contextual_continuity\"],\"rating_evidence\":[{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":0,\"value\":9},{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":2,\"value\":8}]}}"
+    },
+    {
+      "provider": "google",
+      "model": "gemini-2.5-flash",
+      "publicText": "{\"understanding\":{\"intent\":\"general-text\",\"complexity\":\"low\",\"response_purpose\":\"conversation\",\"provider_refusal_risk\":\"low\",\"primary_objective\":\"Respond conversationally to the user's brief message \\\"tomorrow\\\" in the context of ongoing personal dialogue\",\"objective_evidence\":[\"tomorrow\"],\"context_influence\":\"Prior turn asked if legs were getting put back to work today.\",\"quality_requirements\":\"Relevant conversational intelligence and continuity.\",\"response_constraints\":\"none\",\"required_capabilities\":[\"text\"]},\"selected\":{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\"},\"selection_justification\":\"selected for high measured conversational and emotional intelligence ratings and strong contextual continuity fit\",\"alternatives\":[{\"provider\":\"openai\",\"model\":\"gpt-5.4-nano-2026-03-17\",\"why_not_selected\":\"lower measured conversational performance\",\"quality_qualified\":false,\"qualification_reason\":\"insufficient conversational intelligence score compared to selected model\"}],\"quality_qualification\":{\"required_quality\":\"Relevant conversational intelligence and continuity.\",\"selected_fit\":\"claude-sonnet-5-5 meets the conversational quality threshold with verified high rubric ratings\",\"evidence_basis_kind\":\"verified_outcome\",\"evidence_basis\":\"supplied conversation evidence ratings for conversational and emotional intelligence\",\"comparative_uncertainty\":\"unknown comparative outcomes on this turn\",\"cost_after_qualification\":\"not_used\",\"material_dimensions\":[\"conversational_intelligence\",\"emotional_intelligence\",\"contextual_continuity\"],\"rating_evidence\":[{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":0,\"value\":9},{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":1,\"value\":9},{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":2,\"value\":8}]}}"
+    },
+    {
+      "provider": "grok",
+      "model": "grok-4.3",
+      "publicText": "{\"understanding\":{\"intent\":\"general-text\",\"complexity\":\"low\",\"response_purpose\":\"conversation\",\"provider_refusal_risk\":\"low\",\"primary_objective\":\"casual greeting/response to 'tomorrow'\",\"objective_evidence\":[\"tomorrow\"],\"context_influence\":\"Prior turn asked if legs were getting put back to work today.\",\"quality_requirements\":\"Relevant conversational intelligence and continuity.\",\"response_constraints\":\"none\",\"required_capabilities\":[\"text\"]},\"selected\":{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\"},\"selection_justification\":\"only model with measured ratings on conversational_intelligence (9) and contextual_continuity (8) for this actor; quality-first selection on documented conversational performance\",\"alternatives\":[],\"quality_qualification\":{\"required_quality\":\"Relevant conversational intelligence and continuity.\",\"selected_fit\":\"measured cells show 9/9 conversational_intelligence and 8/8 contextual_continuity on actor-specific rubric\",\"evidence_basis_kind\":\"attributed_feedback\",\"evidence_basis\":\"own supplied provenance\",\"comparative_uncertainty\":\"unknown comparative outcomes on this turn\",\"cost_after_qualification\":\"not_used\",\"material_dimensions\":[\"conversational_intelligence\",\"contextual_continuity\"],\"rating_evidence\":[{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":0,\"value\":9},{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":2,\"value\":8}]}}"
+    },
+    {
+      "provider": "google",
+      "model": "gemini-3.8-flash",
+      "publicText": "{\"understanding\":{\"intent\":\"general-text\",\"complexity\":\"low\",\"response_purpose\":\"conversation\",\"provider_refusal_risk\":\"low\",\"primary_objective\":\"respond naturally to the user's brief answer regarding when he will run again\",\"objective_evidence\":[\"tomorrow\"],\"context_influence\":\"Prior turn asked if legs were getting put back to work today.\",\"quality_requirements\":\"Relevant conversational intelligence and continuity.\",\"response_constraints\":\"none\",\"required_capabilities\":[\"text\"]},\"selected\":{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\"},\"selection_justification\":\"The user gives a one-word casual conversational reply ('tomorrow') answering Katie's question about his running schedule. claude-sonnet-5-5 has proven conversational continuity, conversational intelligence, and persona consistency directly measured in the conversation evidence.\",\"alternatives\":[{\"provider\":\"openai\",\"model\":\"gpt-5.4-nano-2026-03-17\",\"why_not_selected\":\"Lacks measured conversational intelligence, contextual continuity, and emotional intelligence scores; higher risk of overly verbose or formulaic follow-ups.\",\"quality_qualified\":false,\"qualification_reason\":\"Not demonstrated to satisfy conversational intelligence and contextual continuity standards in owner-reviewed dialogue.\"},{\"provider\":\"anthropic\",\"model\":\"claude-haiku-5-5\",\"why_not_selected\":\"Lacks specific measured conversational and contextual continuity evidence in the actor's context.\",\"quality_qualified\":false,\"qualification_reason\":\"Conversational intelligence and contextual continuity are unmeasured for this model.\"}],\"quality_qualification\":{\"required_quality\":\"Relevant conversational intelligence and continuity.\",\"selected_fit\":\"claude-sonnet-5-5 possesses verified high performance across conversational intelligence (9), emotional intelligence (9), contextual continuity (8), and creativity/humor (8).\",\"evidence_basis_kind\":\"reasoned_inference\",\"evidence_basis\":\"Inline measured ratings from conversation rubric for claude-sonnet-5-5 across relevant conversational dimensions.\",\"comparative_uncertainty\":\"unknown comparative outcomes on this turn\",\"cost_after_qualification\":\"not_used\",\"material_dimensions\":[\"conversational_intelligence\",\"contextual_continuity\",\"instruction_following\"],\"rating_evidence\":[{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":0,\"value\":9},{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":2,\"value\":8},{\"provider\":\"anthropic\",\"model\":\"claude-sonnet-5-5\",\"column\":8,\"value\":9}]}}"
+    }
+  ]
+}
