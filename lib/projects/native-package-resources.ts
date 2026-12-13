@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {LifecycleSnapshot,LifecycleProposal} from './lifecycle-owner-types';
 import {canonical} from './contract';
+import {PUBLISHED_EVIDENCE_RECHECK_MS} from '../models/published-evidence-window';
 
 type Row=Record<string,unknown>;
 export type RetainedCapacityWindow={kind:'retained-wip-window-v1';priorWindowId:string;priorDecisionId:string;priorReleaseSha:string;priorCutoff:string;priorCutoffMs:number;financialEventId:string;minimumSeconds:number;durationSeconds:86400;stateHash:string};
@@ -61,6 +62,20 @@ export function nativePackageLifecycleProposal(snapshot:LifecycleSnapshot,capaci
  nativePackageRepairCommand(capacity,checkpoint,[{action:'repair_package',packageId:capacity.packageId,resources}]);
  return nativePackageLifecycleBody(snapshot,capacity,checkpoint,resources,now,retainedWindow);
 }
+// Even a same-rate verification changes the signed snapshot. A retained
+// offer cannot be superseded while open. End review at the next evidence
+// boundary, leaving execution authority and all locked checks untouched.
+function retainedReviewExpiry(snapshot:LifecycleSnapshot,now:number){
+ const normal=now+3600000;
+ const pricing=snapshot.snapshot.pricing as Row|undefined;
+ if(pricing?.status!=='verified'||!integer(pricing.verifiedAt))return normal;
+ const due=pricing.verifiedAt+PUBLISHED_EVIDENCE_RECHECK_MS;
+ if(now<due)return Math.min(normal,due);
+ // The five-minute registry job can still be in flight. Bound that single
+ // interval without generating five-minute offers during a provider outage.
+ const firstPass=due+5*60*1000;
+ return now<firstPass?firstPass:normal;
+}
 function nativePackageLifecycleBody(snapshot:LifecycleSnapshot,capacity:NativePackageCapacity,checkpoint:Row,resources:NativePackageRepairResources,now:number,retainedWindow?:RetainedCapacityWindow):Omit<LifecycleProposal,'checkpointSha'>&{checkpointSha:null}{
  const current=snapshot.position;
  const completionTokens=Math.max(current.completionTokens,capacity.reserves.completionTokens),assessmentTokens=Math.max(current.assessmentTokens,capacity.reserves.assessmentTokens);
@@ -82,7 +97,7 @@ function nativePackageLifecycleBody(snapshot:LifecycleSnapshot,capacity:NativePa
   estimatedIncrementalMicrousd:null,conservativeIncrementalMicrousd:null,shortages:['nativeTokens','executionAuthority'],
   uncertainties:['The measured denied request is a lower bound, not a completion estimate.',resources.reason],
   evidence:[{source:'authenticated-native-package-capacity',packageId:capacity.packageId,sourceStateHash:capacity.sourceStateHash,resources,checkpoint}],guaranteedCompletion:false as const,
-  expiresAt:retainedWindow?now+3600000:Math.min(now+3600000,current.expiresAt)};
+  expiresAt:retainedWindow?retainedReviewExpiry(snapshot,now):Math.min(now+3600000,current.expiresAt)};
  return {...proposal,id:createHash('sha256').update(canonical(proposal)).digest('hex')};
 }
 

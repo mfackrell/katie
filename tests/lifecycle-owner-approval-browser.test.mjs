@@ -34,6 +34,9 @@ test('owner sees one exact proposal; only committed decisions change status',{ti
   assert.deepEqual(posts,[{taskId:proposal.binding.taskId,proposalId:proposal.id,decision:'approved'}]);while(!release)await new Promise(r=>setTimeout(r,5));release();release=undefined;
   await page.getByText('Amendment authorized; continuation queued',{exact:true}).waitFor();await page.reload();await page.getByText('Amendment authorized; continuation queued',{exact:true}).waitFor();assert.equal(posts.length,1);
   state='pending';fail=true;await page.reload();await approve.click();try{await page.getByRole('button',{name:'Recording decision…'}).waitFor({timeout:5000});}catch{assert.fail(JSON.stringify({errors,posts,body:await page.locator('body').innerText()}));}while(!release)await new Promise(r=>setTimeout(r,5));release();release=undefined;await page.getByRole('alert').waitFor();assert.equal(await page.getByText('Amendment authorized; continuation queued',{exact:true}).count(),0);
+  assert.equal(await approve.count(),0,'a stale decision must become non-actionable');
+  await page.getByRole('button',{name:'Refresh proposal and status'}).click();
+  await approve.waitFor();
   fail=false;await page.getByRole('button',{name:'Reject amendment',exact:true}).click();try{await page.getByRole('button',{name:'Recording decision…'}).waitFor({timeout:5000});}catch{assert.fail(JSON.stringify({errors,posts,body:await page.locator('body').innerText()}));}while(!release)await new Promise(r=>setTimeout(r,5));release();release=undefined;await page.getByText('Owner rejected; saved work remains recoverable',{exact:true}).waitFor();assert.equal(posts.at(-1).decision,'rejected');
   for(const value of ['expired','stale','resumed','continuation_failed']){state=value;await page.reload();if(value==='resumed')await page.getByRole('region',{name:'Development resource approval'}).waitFor();else await page.getByRole('dialog').waitFor();assert.equal(await approve.count(),0);}
   const beforeReentry=posts.length;
@@ -75,9 +78,18 @@ test('owner sees one exact proposal; only committed decisions change status',{ti
   assert.equal(requestCount,0,'the active evidence read should not time out after 20 seconds');
   await page.clock.runFor(30000);
   assert.equal(slowGets,1,'a displayed pending proposal should not trigger a fresh inspection every tick');
+  state='stale';proposal={...proposal,expiresAt:await page.evaluate(()=>Date.now()+90000)};
   const refetch=page.waitForRequest(req=>req.url().includes('refresh=true'),{timeout:5000});
   await page.getByRole('button',{name:'Refresh proposal and status'}).click();
   await refetch;
+  await page.getByText(/Proposal stale/).waitFor();
+  assert.equal(await initial.count(),0);
+  await page.clock.runFor(60000);
+  assert.equal(slowGets,2,'a stale offer must not reauthenticate the same evidence every tick');
+  state='pending';proposal={...proposal,id:'e'.repeat(64),expiresAt:proposal.expiresAt+3600000};
+  await page.clock.runFor(46000);
+  await initial.waitFor({timeout:5000});
+  assert.equal(slowGets,3,'check once when a fresh offer becomes possible');
   assert.equal(posts.length,decisionsBeforeRefresh);
  }finally{await browser.close();}
 });

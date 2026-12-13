@@ -78,7 +78,10 @@ test('retained owner decision uses exact failed manager binding and reauthentica
  const poll=()=>new NextRequest(config.productionUrl+'/api/projects/lifecycle-approval?taskId='+task,{headers:{Authorization:'Bearer synthetic-session'}});
  assert.equal((await (await route.GET(poll())).json()).state,'pending');
  stale=true;assert.equal((await (await route.GET(poll())).json()).state,'stale');assert.equal((await route.POST(request())).status,409);stale=false;
- managerAvailable=false;assert.notEqual((await route.POST(request())).status,200);managerAvailable=true;
+ managerAvailable=false;
+ const outage=await route.GET(poll());assert.equal(outage.status,409);
+ assert.equal((await outage.json()).state,'evidence_required');
+ assert.notEqual((await route.POST(request())).status,200);managerAvailable=true;
  assert.equal((await route.POST(request())).status,409);assert.equal(calls,0);qualified=true;
  assert.equal((await route.POST(request())).status,200);assert.equal(calls,1);
  const priorReads=reads;assert.equal((await route.POST(request())).status,200);assert.equal(calls,1);assert.equal(reads,priorReads);

@@ -27,11 +27,12 @@ async function retainedOfferBinding(db:ReturnType<typeof getSupabaseAdminClient>
  if(job.error||!job.data?.id)throw Error('Exact failed manager assignment unavailable');
  return {packageId,jobId:job.data.id};
 }
+class RetainedEvidenceChanged extends Error {}
 async function recheckRetainedOffer(principal:string,offer:LifecycleOffer,binding:{packageId:string;jobId:string}){
  const rejected=(offer.checkpoint?.latestFailure as {kind?:unknown}|undefined)?.kind==='authenticated-rejected-checkpoint';
  const evidence=await (rejected?authenticatedRejectedRetainedNativePackageInspection:authenticatedRetainedNativePackageCapacity)(principal,offer.task_id,binding.jobId,binding.packageId);
  if(evidence.lifecycle.ownerId!==principal||evidence.lifecycle.snapshotHash!==offer.snapshot_hash||digest(evidence.checkpoint)!==digest(offer.checkpoint))
-  throw Error('Retained checkpoint or delegated capacity changed');
+  throw new RetainedEvidenceChanged('Retained checkpoint or delegated capacity changed');
  return evidence.checkpoint;
 }
 export async function GET(request:NextRequest){
@@ -101,7 +102,16 @@ export async function GET(request:NextRequest){
    return reply({state,taskId,proposal:offer.proposal,decision:decision.data});
   }
   let state=Date.parse(offer.expires_at)<=Date.now()?'expired':'pending';
-  if(state==='pending'){if(retainedOffer(offer)){try{await recheckRetainedOffer(principal,offer,await retainedOfferBinding(db,offer));}catch{state='stale';}}else{const current=await db.rpc<LifecycleSnapshot>('benchmark_lifecycle_snapshot',{p_task:taskId});if(current.error||current.data?.snapshotHash!==offer.snapshot_hash)state='stale';}}
+  if(state==='pending'){
+   if(retainedOffer(offer)){
+    try{await recheckRetainedOffer(principal,offer,await retainedOfferBinding(db,offer));}
+    catch(error){if(!(error instanceof RetainedEvidenceChanged))throw error;state='stale';}
+   }else{
+    const current=await db.rpc<LifecycleSnapshot>('benchmark_lifecycle_snapshot',{p_task:taskId});
+    if(current.error||!current.data)throw Error('Current authority unavailable');
+    if(current.data.snapshotHash!==offer.snapshot_hash)state='stale';
+   }
+  }
   return reply({state,taskId,proposal:offer.proposal});
  }catch{return reply({error:'Resource approval evidence is unavailable. Saved work and spending authority are unchanged.',state:'evidence_required'},409);}
 }
@@ -127,7 +137,11 @@ export async function POST(request:NextRequest){
    const binding=await retainedOfferBinding(db,saved.data);
    let checkpoint:Record<string,unknown>|null=null;
    if(decision==='approved'){
-    try{checkpoint=await recheckRetainedOffer(principal,saved.data,binding);}catch{return reply({error:'Retained checkpoint, settled accounting or delegated authority changed.',state:'stale'},409);}
+    try{checkpoint=await recheckRetainedOffer(principal,saved.data,binding);}
+    catch(error){
+     if(!(error instanceof RetainedEvidenceChanged))throw error;
+     return reply({error:'Pricing, checkpoint, accounting or authority evidence changed. Review a fresh proposal.',state:'stale'},409);
+    }
    }
    const release=decision==='approved'?await qualifiedOrdinaryDevelopmentRelease():null;
    if(decision==='approved'&&!release)return reply({error:'The deployed amendment runtime is not qualified.'},409);

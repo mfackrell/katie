@@ -10,7 +10,7 @@ const dollars=(v:string|null|undefined)=>{if(v==null||!/^\d+(?:\.\d+)?$/.test(v)
 const exactDollars=(v:string|null|undefined)=>v&&/^\d+$/.test(v)?'$'+(BigInt(v)/1000000n).toString()+'.'+v.padStart(6,'0').slice(-6):'Unknown';
 const number=(v:number|null|undefined)=>v==null||!Number.isFinite(v)?'Unknown':v.toLocaleString();
 const date=(v:number|null)=>v==null?'At authenticated approval':new Date(v).toLocaleString();
-const statuses:Record<string,string>={pending:'Awaiting owner approval',approved:'Amendment authorized; continuation queued',rejected:'Owner rejected; saved work remains recoverable',expired:'Proposal expired; refresh to review current requirements',stale:'Proposal stale; task or accounting changed',resumed:'Same-task continuation resumed',continuation_failed:'Continuation needs engineering recovery; approved history and saved work retained',evidence_required:'More reliable evidence is required',admission_denied:'Existing admission controls deny continuation',not_required:'No additional resource authority required'};
+const statuses:Record<string,string>={pending:'Awaiting owner approval',approved:'Amendment authorized; continuation queued',rejected:'Owner rejected; saved work remains recoverable',expired:'Proposal expired; refresh to review current requirements',stale:'Proposal stale. Katie will check for a fresh proposal when this one expires.',resumed:'Same-task continuation resumed',continuation_failed:'Continuation needs engineering recovery; approved history and saved work retained',evidence_required:'More reliable evidence is required',admission_denied:'Existing admission controls deny continuation',not_required:'No additional resource authority required'};
 
 // A native modal enters the browser top layer, independent of chat stacking/overflow.
 const modalCss=`
@@ -61,7 +61,7 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
    if(version!==epoch.current||submitting.current)return;
    // Limit repeated expensive history reads while the owner reviews the
    // proposal. Explicit refresh and server-side decision checks stay live.
-   nextPoll.current=response.ok&&data.state==='pending'&&data.proposal
+   nextPoll.current=response.ok&&(data.state==='pending'||data.state==='stale')&&data.proposal
     ?data.proposal.expiresAt:response.ok?0:Date.now()+60000;
    setResult(data);setError(response.ok?'':data.error??'Approval status unavailable');
    if(explicit)setSubmissionError('');
@@ -87,7 +87,14 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
   try{
    const token=await ownerSessionBearer();if(!token)throw Error('Sign in as the owner before deciding.');
    const response=await fetch('/api/projects/lifecycle-approval',{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({taskId:proposal.binding.taskId,proposalId:proposal.id,decision}),signal:AbortSignal.timeout(60000)});
-   const data=await response.json();if(!response.ok)throw Error(data.error??'Decision not committed. Refresh before retrying.');
+   const data=await response.json();
+   if(!response.ok){
+    if(response.status===409&&(data.state==='stale'||data.state==='expired')){
+     setResult({...result,state:data.state});
+     if(data.state==='stale')nextPoll.current=proposal.expiresAt;
+    }
+    throw Error(data.error??'Decision not committed. Refresh before retrying.');
+   }
    setResult({...result,state:data.state});submitting.current=false;
    if(decision==='approved'&&data.state==='approved')setDismissedKey(proposal.id);
    onCommitted?.();
@@ -100,6 +107,8 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
  // Status discovery errors without a verified proposal must not make the conversation inert.
  const actionable=Boolean(p&&result&&['pending','expired','stale','evidence_required','admission_denied','continuation_failed'].includes(result.state));
  const offerKey=p?.id??'approval-status';
+ // A failed submission belongs only to the specific offer it referenced.
+ useEffect(()=>{setSubmissionError('')},[offerKey]);
  const modalOpen=actionable&&dismissedKey!==offerKey;
  useEffect(()=>{
   const node=dialog.current;
