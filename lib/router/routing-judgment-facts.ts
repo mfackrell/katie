@@ -140,6 +140,12 @@ const coordinatedAbsentRatingPrefix = new RegExp(
 const coordinatedAbsentRatingSuffix = new RegExp(
   String.raw`^\s*(?:(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)(?:${dimensionWords})\s*)*(?:${metric}|evidence)\b`, 'i');
 
+// "Lacks measured ratings on X" places the metric before the dimension.
+// Only the adjacent, explicitly denied metric is in scope. A separate score,
+// number, model name or affirmative predicate must still be checked.
+const absentMetricBeforeDimension = new RegExp(
+  String.raw`\b(?:no|without|lacks?|lacking|missing)\s+(?:(?:measured|supplied|reviewed|documented|verified|comparable)\s+){0,3}${metric}\s+(?:for|on|in|of)\s+(?:(?:${dimensionWords})\s*(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+))*$`, 'i');
+
 // Preserve the original model/price attribution boundary except at an Oxford
 // comma inside a single, explicitly negated list of rating dimensions.
 function absenceAwareClauses(text: string) {
@@ -220,7 +226,10 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
           const numeric = after.match(/^\s*(?:(?:rating|score|proxy)\s*)?(?:(?:is|of|equals|:)\s*)?\(?\s*(\d+(?:\.\d+)?)(?:\s*\/\s*10)?(?=[\s,;)\.]|$)/i);
           const precedingNumeric = before.match(/\b(\d+(?:\.\d+)?)\s*\/\s*10\s+(?:(?:for|in|on)\s+)?$/i);
           if (!beforeMetric.test(before) && !afterMetric.test(after) && !numeric && !precedingNumeric) continue;
-          if ((!explicitAbsenceLists || (!numeric && !precedingNumeric)) &&
+          if (explicitAbsenceLists && absentMetricBeforeDimension.test(before)) {
+            if (!numeric && !precedingNumeric && !afterMetric.test(after) &&
+                !/^\s*(?:=|:|is\b|was\b|has\b|are\b|scored\b|\d)/i.test(after)) continue;
+          } else if ((!explicitAbsenceLists || (!numeric && !precedingNumeric)) &&
               (deniedRating(clause, start, end) || (explicitAbsenceLists &&
                coordinatedAbsentRatingPrefix.test(before) && coordinatedAbsentRatingSuffix.test(after)))) continue;
           const subject = refs.filter(ref => ref.end <= start).at(-1)?.model ?? field.subject;
