@@ -138,3 +138,16 @@ for (const entry of adapters) {
     assert.equal(network.mock.callCount(), 0, 'missing trusted accounting identity must prevent every paid transmission');
   });
 }
+
+import {routingRecoverySchema} from '@/lib/router/routing-recovery';
+test('structured recovery formats only the independent Google judge, preserving limits and reasoning',async t=>{
+  const {prepare}=harness(t,{...adapters.find(a=>a.label==='google')!,model:'gemini-3.8-flash'});
+  const ordinary=await prepare({...judgeInput,routingJudge:true});
+  const recovery=await prepare({...judgeInput,routingJudge:true,routingRecoverySchema});
+  const config=ordinary.payload.generationConfig as Record<string,unknown>;
+  assert.deepEqual(recovery.payload,{...ordinary.payload,generationConfig:{
+    ...config,responseMimeType:'application/json',responseJsonSchema:routingRecoverySchema
+  }});
+  assert.notEqual(ordinary.hash,recovery.hash);
+  assert.equal((await prepare({...answerInput,routingRecoverySchema})).hash,(await prepare(answerInput)).hash);
+});

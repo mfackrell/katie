@@ -1,3 +1,4 @@
+import {ProviderResponseError} from '@/lib/providers/response-errors';
 import incidentDec13 from './fixtures/routing-validation-dec13.json';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -123,7 +124,7 @@ test('named column ordering and confidence overrides govern numeric rating valid
 const parsedPublic = (text: string) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as Record<string, unknown>;
 type CapturedCase = typeof captured.cases[number];
 async function replay(t: TestContext, fixture: CapturedCase, options: {
-  saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; typed?: boolean; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
+  recoveryFailure?: Error; saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; typed?: boolean; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
 } = {}) {
   const matrix = fixture.matrix as unknown as RoutingCapabilityMatrix;
   t.mock.method(matrixModule, 'buildRoutingCapabilityMatrix', () => matrix);
@@ -147,6 +148,7 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
         assert.ok(params.modelId, 'every captured judge must have an exact model ID');
         calls.push({ provider: name, model: params.modelId, input: params.user, routingJudge: params.routingJudge,
           activity: scope?.kind === 'standalone' ? scope.context.activity : undefined });
+        if(options.recoveryFailure && params.modelId === options.recoveryModel)throw options.recoveryFailure;
         return { text: params.modelId === (options.recoveryModel ?? 'gpt-5.4-mini') && options.recoveryText !== undefined ? options.recoveryText : original.publicText ?? '', model: params.modelId, provider: name };
       },
     };
@@ -652,6 +654,7 @@ test('v7 admits the recovered missing-measurement statement after four invalid d
     recoveryText:JSON.stringify(vote), recoveryModel:recovery.model, recoveryProvider:'google',expectedCalls:5});
   assert.ok(result.accepted);
   assert.match(calls[4].input, /Keep evidence_basis a string/);
+  assert.match(calls[4].input, /For deliverables do not use reviewed_rating/);
 });
 
 test('v7 rejects array labels that coerce to a provenance kind and bypass event checks', async t => {
@@ -683,4 +686,53 @@ test('metric-first absence is scoped to its dimension and cannot excuse an unsup
     'No measured ratings on conversational intelligence and a high score for contextual continuity.',
     'Lacks some samples. Ratings on conversational intelligence are superior.',
   ]) assert.equal(check(judgment(claim))[0]?.code,'missing_rating',claim);
+});
+
+test('compact recovery cites exact measured cells while preserving the full decision input',async t=>{
+  const {fixture,recovery}=incidentFixture();
+  for(const lane of fixture.judgments) lane.publicText='{}';
+  const valid=parsedPublic(recovery.publicText);
+  const q=valid.quality_qualification as Record<string,unknown>;
+  q.rating_evidence=['anthropic:claude-sonnet-5-5@0=9','anthropic:claude-sonnet-5-5@2=8','anthropic:claude-sonnet-5-5@8=9'];
+  const {result,logged,calls}=await replay(t,fixture,{reliable:true,sourceGrounded:true,typed:true,expectedCalls:5,
+    recoveryText:JSON.stringify(valid),recoveryModel:recovery.model,recoveryProvider:'google'});
+  assert.equal(result.accepted,true);
+  assert.equal(logged.find(r=>r.label==='[RoutingJudges] decision')?.data.groundedRatingCount,3);
+  const request=calls.at(-1)!;
+  const payload=(s:string)=>JSON.parse(s.slice(s.lastIndexOf('\n\n')+2));
+  assert.deepEqual(payload(request.input),payload(calls[0].input));
+  assert.match(request.input,/VALIDATION FEEDBACK:/);
+  assert.ok(request.input.length<calls[0].input.length);
+  assert.match(request.input,/anthropic:claude-sonnet-5-5@8=9/);
+});
+
+test('a missing comparator, altered cell or duplicate citation stays invalid',()=>{
+  const {fixture,recovery}=incidentFixture();
+  const matrix=fixture.matrix as unknown as RoutingCapabilityMatrix;
+  const eligible=new Set(matrix.rows.map(row=>matrix.providers[Number(row[0])]+':'+row[1]));
+  const parsed=parsedPublic(recovery.publicText);
+  const q=parsed.quality_qualification as Record<string,unknown>;
+  const ref='anthropic:claude-sonnet-5-5@0=9';
+  for(const citations of [[],[ref.replace('9','8')],[ref.replace('anthropic','openai')],[ref,ref],[ref,{provider:'anthropic',model:'claude-sonnet-5-5',column:0,value:9}]]){
+    q.rating_evidence=citations;
+    assert.equal(validateConversationQualification(matrix,parsed,eligible,'best_value',true).ok,false);
+  }
+  q.rating_evidence=[ref];
+  assert.equal(validateConversationQualification(matrix,parsed,eligible,'best_value').ok,false);
+  assert.equal(validateConversationQualification(matrix,parsed,eligible,'best_value',true).ok,true);
+  const alternative=(parsed.alternatives as Array<Record<string,unknown>>)[0];
+  const selected=parsed.selected;
+  parsed.selected={provider:alternative.provider,model:alternative.model};
+  parsed.alternatives=[selected];q.rating_evidence=[];
+  assert.equal(validateConversationQualification(matrix,parsed,eligible,'best_value',true).reason,'measured_comparator_omitted');
+});
+
+test('a terminal recovery output limit identifies model selection without asking the user to shorten the question',async t=>{
+  const {fixture,recovery}=incidentFixture();
+  for(const lane of fixture.judgments) lane.publicText='{}';
+  await assert.rejects(replay(t,fixture,{reliable:true,sourceGrounded:true,typed:true,expectedCalls:5,recoveryText:'{}',
+    recoveryModel:recovery.model,recoveryProvider:'google',
+    recoveryFailure:new ProviderResponseError('Please narrow the request.',false,'OUTPUT_LIMIT')}),
+    (e:unknown)=>e instanceof ProviderResponseError && e.code==='OUTPUT_LIMIT' && !e.retryable &&
+      /recovery judge/.test(e.message) && !/narrow/.test(e.message));
 });

@@ -208,6 +208,8 @@ export class GoogleProvider implements LlmProvider {
           abortSignal: params.signal,
           systemInstruction,
           ...(plannedOutput ? { maxOutputTokens: plannedOutput } : {}),
+          ...(params.routingJudge && params.routingRecoverySchema && !isImageTask
+            ? {responseMimeType: "application/json", responseJsonSchema: params.routingRecoverySchema} : {}),
           responseModalities: isImageTask ? ["TEXT", "IMAGE"] : ["TEXT"],
           ...(isImageTask ? { imageConfig: { imageSize: "1K" as const } } : {}),
           ...(thinkingLevelInput
