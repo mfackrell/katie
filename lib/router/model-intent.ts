@@ -2510,6 +2510,8 @@ export async function chooseRoutingWithLLM(args: {
   /** New workflow contract only; historical receipt replay keeps its prompt. */
   qualityAwareConversation?: boolean;
   reliableQualityRouting?: boolean;
+  /** v6: explicit scoped-rating provenance and precise rejection guidance. */
+  sourceGroundedConversation?: boolean;
   lockedUnderstanding?: InferredRequestClassification | null;
   timeoutMs?: number;
   routing_mode?: RoutingMode;
@@ -2699,6 +2701,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
 
   const observedUnderstandings: InferredRequestClassification[] = [];
   const returnedJudgeKeys = new Set<string>();
+  const rejectedJudgeReasons = new Map<string, string>();
   const originalInputs = new WeakMap<LedgerAttempt, NonNullable<ReturnType<typeof originalRoutingJudgeEvidence>>>();
   const bindOriginalJudgeInput = (attempt: LedgerAttempt, sourceLabel: string) => {
     const scope = getAccountingScope();
@@ -2731,6 +2734,14 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
   };
   const parseRoutingJudgeResponse = (raw: string, sourceLabel = "unknown:unknown", savedAttempt?: LedgerAttempt) => {
       if(args.reliableQualityRouting) returnedJudgeKeys.add(sourceLabel);
+      const rejectVote = (reason: string): null => {
+        if(args.sourceGroundedConversation) {
+          rejectedJudgeReasons.set(sourceLabel, reason);
+          console.warn("[RoutingJudges] rejected_decision_contract", {judge:sourceLabel,reason});
+        }
+        return null;
+      };
+      if(args.sourceGroundedConversation) rejectedJudgeReasons.set(sourceLabel,"invalid_decision_contract");
       const trimmed = raw.trim();
       if (!trimmed) {
         return null;
@@ -2738,7 +2749,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
       const original = args.consolidatedDecision && savedAttempt ? originalInputs.get(savedAttempt) : undefined;
       if (args.consolidatedDecision && savedAttempt && !original) return null;
       const suppliedCandidates = original ? original.candidates : args.requestEvidence?.candidates;
-      const validateMatrixFacts = original ? routingJudgmentFactValidator(original.matrix) : currentMatrixFacts;
+      const validateMatrixFacts = original ? routingJudgmentFactValidator(original.matrix, args.sourceGroundedConversation === true) : currentMatrixFacts;
       const hasSuppliedPrice = (provider: ProviderName, model: string) => args.consolidatedDecision && validateMatrixFacts
         ? validateMatrixFacts.hasPrice(provider, model) : Boolean(getModelPrice(provider, model));
       const parsed = JSON.parse(extractJsonObject(trimmed) ?? trimmed) as Record<string, unknown>;
@@ -2771,7 +2782,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
       const selectedModel = typeof selectedObject?.model === "string" ? selectedObject.model.trim() : "";
       const selectedProvider = isProviderName(selectedProviderRaw) ? selectedProviderRaw : null;
       if (!selectedProvider || !selectedModel || !voteCandidateKeys.has(`${selectedProvider}:${selectedModel}`)) {
-        return null;
+        return rejectVote("selected_ineligible");
       }
       const selectionJustification = typeof parsed.selection_justification === "string"
         ? parsed.selection_justification.trim().slice(0, 500) : "";
@@ -2785,9 +2796,10 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
           ? parsed.quality_qualification as Record<string, unknown> : null;
         const requiredFields = ["required_quality","selected_fit","evidence_basis","comparative_uncertainty","cost_after_qualification"];
         if (!qualification || requiredFields.some(key =>
-          typeof qualification[key] !== "string" || !(qualification[key] as string).trim())) return null;
+          typeof qualification[key] !== "string" || !(qualification[key] as string).trim())) return rejectVote("incomplete_quality_qualification");
         const kind = qualification.evidence_basis_kind;
-        if (!["attributed_feedback","verified_outcome","documented_capability","reasoned_inference"].includes(String(kind))) return null;
+        const scopedRatingBasis = args.sourceGroundedConversation && reliableConversation && kind === "reviewed_rating";
+        if (!scopedRatingBasis && !["attributed_feedback","verified_outcome","documented_capability","reasoned_inference"].includes(String(kind))) return rejectVote("unsupported_evidence_basis");
         // A model must qualify on ITS OWN sourced evidence, never any other
         // candidate's feedback. The model's citations must identify an actual
         // direct event and cannot infer praise from user silence or engagement.
@@ -2829,7 +2841,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
             })
         );
         const explicitUserFeedbackClaim = explicitUserFeedbackClauses.length > 0;
-        if (explicitUserFeedbackClaim && kind !== "attributed_feedback") return null;
+        if (explicitUserFeedbackClaim && kind !== "attributed_feedback") return rejectVote("feedback_claim_requires_attributed_feedback");
         // Even with an otherwise valid own-model citation, a separate source
         // ID belonging only to another candidate cannot support the winner's
         // user-reaction narrative or selection justification.
@@ -2847,7 +2859,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
         if (kind === "attributed_feedback") {
           const citedEvents = (selectedEvidence?.feedback?.evidence ?? []).filter(event =>
             Boolean(event.source_id) && evidenceDescription.includes(event.source_id));
-          if (!citedEvents.length) return null;
+          if (!citedEvents.length) return rejectVote("missing_attributed_feedback_source_id");
           groundedFeedbackEvents = [...new Map(citedEvents.map(event =>
             [event.source_id, {source_id: event.source_id, outcome: event.outcome}])).values()];
           groundedFeedback = Math.max(-2, Math.min(2,
@@ -2874,9 +2886,9 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
         if (kind === "verified_outcome" && !selectedEvidence?.observations.some(observation =>
           !(args.consolidatedDecision && observation.comparability === "unassessed") &&
           observation.passes > 0 && observation.provenance.some(id =>
-            Boolean(id) && evidenceDescription.includes(id)))) return null;
-        if (kind === "reasoned_inference" &&
-          !/unknown|uncertain|unverified|unmeasured|limited evidence/i.test(String(qualification.comparative_uncertainty))) return null;
+            Boolean(id) && evidenceDescription.includes(id)))) return rejectVote("missing_verified_comparable_outcome_id");
+        if ((kind === "reasoned_inference" || scopedRatingBasis) &&
+          !/unknown|uncertain|unverified|unmeasured|limited evidence/i.test(String(qualification.comparative_uncertainty))) return rejectVote("missing_comparative_uncertainty");
       }
       const selectionComparisons: Array<{ providerName: ProviderName; modelId: string; whyNotSelected: string }> = [];
       const qualifiedAlternatives: Array<RoutingChoice & {qualification: string}> = [];
@@ -2916,7 +2928,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
       }
       // A successful LLM-primary comparison must contrast the winner with at least
       // one actual eligible alternative whenever a choice exists.
-      if (neutral && voteCandidateKeys.size > 1 && selectionComparisons.length === 0) return null;
+      if (neutral && voteCandidateKeys.size > 1 && selectionComparisons.length === 0) return rejectVote("missing_eligible_comparison");
       if (args.consolidatedDecision) {
         const qualification = parsed.quality_qualification as Record<string, unknown> | undefined;
         const costClaims = [selectionJustification, String(qualification?.selected_fit ?? ""),
@@ -2940,8 +2952,11 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
           const matrix=original?.matrix??candidateMatrix;
           if(!matrix)return null;
           const assessment=validateConversationQualification(matrix,parsed,voteCandidateKeys,args.routing_mode??"best_value");
-          if(!assessment.ok){console.warn("[RoutingJudges] rejected_conversation_qualification",{judge:sourceLabel,reason:assessment.reason});return null;}
+          if(!assessment.ok){console.warn("[RoutingJudges] rejected_conversation_qualification",{judge:sourceLabel,reason:assessment.reason});return rejectVote(assessment.reason);}
           groundedRatings=assessment.references;
+          if(args.sourceGroundedConversation && (parsed.quality_qualification as Record<string,unknown>)?.evidence_basis_kind==="reviewed_rating" &&
+              !groundedRatings.some(ref=>ref.provider===selectedProvider&&ref.model===selectedModel))
+            return rejectVote("reviewed_rating_requires_selected_cell");
         }
         if(!reliableConversation && args.qualityAwareConversation && bestValueRequiresQualification && understanding?.responsePurpose==="conversation" &&
           !validateMatrixFacts.conversationTradeoffSupported(parsed)){
@@ -2951,9 +2966,10 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
         const issues = validateMatrixFacts(parsed);
         if (issues.length) {
           console.warn("[RoutingJudges] rejected_matrix_facts", { judge: sourceLabel, issues });
-          return null;
+          return rejectVote(issues.map(issue=>[issue.code,issue.model,issue.dimension].filter(Boolean).join(":")).join(", "));
         }
       }
+      rejectedJudgeReasons.delete(sourceLabel);
       return { selectedProvider, selectedModel, selectionJustification, selectionComparisons, qualifiedAlternatives,
         ...(understanding ? {understanding, groundedFeedback, groundedFeedbackEvents, groundedRatings} : {}) };
   };
@@ -2993,7 +3009,12 @@ MATRIX: Read each model's own inline prices and named ratingColumns using the sh
       ...(args.reliableQualityRouting ? {material_dimensions:["conversational_intelligence","contextual_continuity"],rating_evidence:[]} : {}),
     }} : {}),
   };
-  const reliabilityInstructions = args.reliableQualityRouting ? `
+  const reliabilityInstructions = args.sourceGroundedConversation ? `
+CONVERSATION CONTRACT (authoritative for dialogue): intent=general-text for ordinary dialogue or social-emotional for emotional dialogue; conversation is only a response_purpose. Interpret short replies in their actual preceding exchange. Keep the current objective and binding constraints. Choose relevant material_dimensions from conversational_intelligence, emotional_intelligence, contextual_continuity, instruction_following, creativity_humor. conversation_evidence contains exact model cells, column indices, scope and confidence.
+BASIS: If selection uses historical rubric ratings, set evidence_basis_kind="reviewed_rating" and copy actual selected-model cells as {provider,model,column,value} in rating_evidence. Describe their limited scope and say outcomes for this turn are unknown. This is NOT attributed_feedback or verified_outcome. A reviewed score does not prove satisfaction or future correctness. attributed_feedback requires an actual selected-model event source_id in evidence_basis and the actual polarity; verified_outcome requires an actual comparable passing outcome provenance ID. Never choose either label merely because ratings exist. If unmeasured, use reasoned_inference with explicit uncertainty; when measured alternatives exist, include at least one and cite its actual cells. documented_capability means factual documented capability, not a claim of prior success.
+COMPARISONS: Include 1-3 distinct eligible alternative rows even if NONE are proven to meet quality; use quality_qualified:false for unproven quality, and say "No measured evidence is supplied for the material conversational dimensions" if those cells are absent. Missing does not mean lower. Never claim lower scores for an unmeasured model. Cite exact measured cells rather than inventing comparisons or writing numeric scores in prose. Use scoped performance evidence, including negative observations, to assess fit. Do not infer success from previous delivery, silence or model identity.
+COST: Set cost_after_qualification exactly "not_used" unless in Best Value all material dimensions are measured for the selected and all genuinely qualified cost comparators, with actual no-higher input AND output tariffs across tiers. Only then set "compared" and cite all those cells. In all other rationale fields discuss quality only, not price or resource usage. Unknown quality is not equivalence. Keep required quality intact; do not select by model family or a default. Do not copy schema placeholders; return the full JSON object and exact evidence references.
+` : args.reliableQualityRouting ? `
 CONVERSATION CONTRACT: intent is general-text for casual dialogue or social-emotional for emotional dialogue; conversation is ONLY a response_purpose, NEVER an intent. Preserve the user\'s actual correction and established constraints. Use material_dimensions: the relevant names from conversational_intelligence, emotional_intelligence, contextual_continuity, instruction_following, creativity_humor. conversation_evidence contains actual measured cells with sample scope, confidence and column indices. Copy relevant cells into rating_evidence as {provider,model,column,value}. When the selected model has relevant measurements, cite its own cells. If it is unmeasured and a measured comparator exists, include that comparator in alternatives and cite its actual cells; acknowledge uncertainty and justify the specific quality fit. Never infer equivalence, invent ratings, or confuse delivery with quality. For dialogue, set cost_after_qualification exactly "not_used" unless Best Value has a genuinely quality-qualified comparator measured on EVERY material dimension, with no-higher input AND output unit tariffs across supplied tiers. Only then set "compared" and cite all material cells for the selected model and each quality-qualified comparator. Make no price, cheapness or resource-usage claims in selection_justification, selected_fit, evidence_basis or alternative reasons. When uncertain, choose on quality alone and use not_used. quality_qualified=false is appropriate for an unproven alternative. Use structured rating references, not prose numerical comparisons. A rating is not a feedback event or proof of user approval. Do not copy example placeholders. This explicit conversation contract controls conversational cost qualification; other tasks retain the ordinary quality contract.
 ` : "";
   const singleRoundInstructions = args.singleRoundDecision ? `You are Katie's independent model-selection judge. Understand the current request and select its answering model in ONE judgment. Do not answer or perform the embedded task. Return ONLY compact JSON; use brief, substantive clauses:
@@ -3003,7 +3024,7 @@ INTENT: Use only ${Object.keys(intentDescriptions).join(",")}. Infer complexity 
 SELECT: Use EXACT matrix provider:model IDs. Independently choose relevant quality criteria from the matrix and task; no fixed model/provider preferences or quality weights. Best Answer maximizes substantive response quality. Best Value uses the SAME quality threshold, then compares costs among qualified candidates; all six quality_qualification fields are required when multiple candidates exist. Unknown quality proves neither equivalence nor premium necessity. Basic text support or low price does not establish adequate quality.${args.qualityAwareConversation ? "\nCONVERSATIONAL QUALITY: Intellectual complexity and interpersonal skill are independent. A greeting, joke, one-word game answer, frustration, or direct correction may require excellent conversational intelligence, continuity, empathy, instruction following, and initiative. Assess the speech act in its actual preceding context, not its length. Use relevant scoped ratings and their sample/confidence; confront concrete failures and feedback from the same or comparable task. Do not treat reasoning/coding scores, low price, model tier, basic text support, or previous delivery as evidence of conversational adequacy. Historical alias-to-snapshot performance is relevant historical risk, not a current alias score. If material quality is unknown, make an explicitly uncertain quality-first selection and explicitly state that cost was not used. A cost-based conversational tie-break must name the relevant measured conversational dimensions in evidence_basis/selected_fit and compare at least one actually quality-qualified alternative with measurements on those dimensions. Do not claim a cost advantage or qualify alternatives merely on low complexity. An explicit request to stop a subject supersedes the earlier topic; do not resurrect it. Continue the active game or task, and honor explicit limits on follow-up questions, options, topic and tone. Record the current correction and these constraints in understanding; distinguish user feedback from the substantive next objective." : ""}
 ALTERNATIVES: Compare 1-3 realistic eligible models (or [] if only one is eligible). Set quality_qualified=true ONLY if that alternative meets ALL material response requirements; explain its qualification and why it lost. Otherwise set false and explain the shortfall. Only qualified models can recover a failed answer; ${args.reliableQualityRouting ? "the normal four independent judges select in one round. If no judgment passes validation, a distinct, accounted recovery judge may produce one complete decision; never treat an inventory default as qualified." : "there is no second selection round."} Do not invent a qualified alternative when none is supported.
 CONSTRAINTS: Required capabilities are text,vision,video,web_search,image_generation. All selections must satisfy them. Attached images require vision; video requires Google's video transport. Native web/news requires a reviewed-price Grok web model and primary web-search/news-summary; secondary search runs only for supplied URL review. Respect all hard eligibility, safety, authorization and spending limits. Separate limitations from the user's objective; do not promise impermissible fulfillment.
-EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, scope and provenance. Dictionary indices are not money or scores. Missing ratings/prices are unknown, never average/cheap. Configuration-specific benchmarks are not capability ceilings or general conversational measurements. Keep inferred comparisons explicitly uncertain. Prior model use, continued conversation, silence and delivered text are NOT verified success. evidence_basis_kind is attributed_feedback,verified_outcome,documented_capability or reasoned_inference. Feedback/outcome claims need that model's actual supplied event ID and outcome; never borrow another model's evidence. For potentially_comparable feedback additionally provide quality_qualification.feedback_comparability:[{source_id,task_similarity}] grounded in the actual source task_excerpt and requirements; absent task context cannot prove similarity. Delivery-only or comparability=unassessed observations are not verified correctness. reasoned_inference must state unknown/uncertain/unverified comparative outcomes. Compare cost only after quality qualification using BOTH models' own tariffs when known; total token/cache/tool/retry cost remains unknown. Missing tariffs prohibit cheaper/costlier claims. Do not invent scores, measured advantages, evidence or successful outcomes.
+EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, scope and provenance. Dictionary indices are not money or scores. Missing ratings/prices are unknown, never average/cheap. Configuration-specific benchmarks are not capability ceilings or general conversational measurements. Keep inferred comparisons explicitly uncertain. Prior model use, continued conversation, silence and delivered text are NOT verified success. evidence_basis_kind is attributed_feedback,verified_outcome,documented_capability or reasoned_inference${args.sourceGroundedConversation ? "; reviewed_rating is also available only for conversation with validated selected-model rating cells" : ""}. Feedback/outcome claims need that model's actual supplied event ID and outcome; never borrow another model's evidence. For potentially_comparable feedback additionally provide quality_qualification.feedback_comparability:[{source_id,task_similarity}] grounded in the actual source task_excerpt and requirements; absent task context cannot prove similarity. Delivery-only or comparability=unassessed observations are not verified correctness. reasoned_inference must state unknown/uncertain/unverified comparative outcomes. Compare cost only after quality qualification using BOTH models' own tariffs when known; total token/cache/tool/retry cost remains unknown. Missing tariffs prohibit cheaper/costlier claims. Do not invent scores, measured advantages, evidence or successful outcomes.
 ` : "";
   const decisionInput = args.consolidatedDecision ? {
     prompt: args.prompt,
@@ -3038,7 +3059,7 @@ EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, s
   };
   const candidateMatrix = neutral
     ? buildRoutingCapabilityMatrix(args.candidates, args.registryLookup, args.requestEvidence) : undefined;
-  const currentMatrixFacts = candidateMatrix ? routingJudgmentFactValidator(candidateMatrix) : undefined;
+  const currentMatrixFacts = candidateMatrix ? routingJudgmentFactValidator(candidateMatrix, args.sourceGroundedConversation === true) : undefined;
   // Consolidated decisions have one complete instruction set. Keep the legacy
   // prefix unchanged for already-persisted resumes and non-standalone routing.
   const judgeBrief = `${args.singleRoundDecision ? singleRoundInstructions : args.consolidatedDecision ? consolidatedInstructions : `${systemPrompt}${bestValueQualityContract}${neutral ? "\nCandidate input uses candidate_matrix: one shared column definition, exact eligible provider:model IDs, factual capabilities, inline prices and sparse evidence-based 1–10 ratings. Read each model's own price and rating vectors; indices are references, not scores or money. Never borrow values from another model or alias. Only named ratingColumns have measured scores; all other dimensions, including conversational abilities unless explicitly listed, are UNMEASURED. Missing prices are unknown, never evidence of cheapness. Do not invent scores, measured advantages or verified task success. Distinguish uncertain inference from supplied evidence in your rationale. Choose which dimensions matter for this request; no fixed weights. Missing ratings mean unknown, never average. Scores are configuration-specific historical measurements, NOT model capability ceilings; lower-effort or different-tool results do not establish inferiority under the current task/settings. A benchmark proxy is not general conversational quality. Numerical registry ratings do not by themselves supply the event IDs required for attributed_feedback or verified_outcome; they can inform reasoned_inference with uncertainty. Read confidence, measurement scope, actual contextual feedback and uncertainty before comparing candidates. All original hard constraints and quality-first Best Answer/Best Value rules still apply." : ""}`}\n\n${JSON.stringify({
@@ -3121,7 +3142,9 @@ EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, s
     if(recoveryPool.length){
       recoveryJudgeUsed=true;
       const recovered=await executeControlPlaneJsonTask({taskName:"routing-rerank",decisionProviders:recoveryPool,
-        userPrompt:"RECOVERY: No original judgment passed. Produce a fresh complete decision. Use only exact eligible IDs, actual measured cells, valid intent and explicit uncertainty. Do not assume any prior vote was valid. Apply every ordinary quality and authorization rule.\n\n"+judgeBrief,
+        userPrompt:"RECOVERY: No original judgment passed. Produce a fresh complete decision. Use only exact eligible IDs, actual measured cells, valid intent and explicit uncertainty. Do not assume any prior vote was valid. Apply every ordinary quality and authorization rule.\n\n"+
+          (args.sourceGroundedConversation ? "VALIDATION FEEDBACK: "+JSON.stringify([...rejectedJudgeReasons.entries()].sort(([a],[b])=>a.localeCompare(b)))+
+            "\nCorrect the listed defects. For conversational judgments based on reviewed ratings, use reviewed_rating, not attributed feedback or verified outcomes. Cite selected model cells and explicit uncertainty. Include an eligible alternative even if unqualified; describe missing ratings as unknown, never as lower scores. Keep cost_after_qualification not_used for conversation unless every required comparison is supported.\n\n" : "")+judgeBrief,
         activityOverride:"routing-rerank_recovery",singleAttempt:true,validateSavedInput:bindOriginalJudgeInput,
         timeoutMs:args.timeoutMs??35_000,parse:parseRoutingJudgeResponse});
       if(recovered)validJudgments.push({...recovered,lane:judges.length});
