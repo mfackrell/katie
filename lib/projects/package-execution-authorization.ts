@@ -58,7 +58,7 @@ export function matchesPackageTerms(value:unknown):boolean{
  const v=value as Record<string,unknown>,expected=Object.entries(PACKAGE_TERMS);
  return Object.keys(v).length===expected.length&&expected.every(([k,x])=>v[k]===x);
 }
-export async function packageExecutionOffer(projectId:string,hours?:48|72):Promise<PackageExecutionOffer>{
+export async function packageExecutionOffer(projectId:string,hours?:48|72,scope:'all'|'assessment'='all'):Promise<PackageExecutionOffer>{
  if(hours!==undefined&&hours!==48&&hours!==72)throw Error('Select the explicit 48-hour or 72-hour window');
  const sha=process.env.VERCEL_GIT_COMMIT_SHA;
  if(projectId!==ORIGINAL_TTT_PROJECT||process.env.VERCEL_ENV!=='production'||!sha||!/^[a-f0-9]{40}$/.test(sha))throw Error('Current original production release required');
@@ -71,7 +71,11 @@ export async function packageExecutionOffer(projectId:string,hours?:48|72):Promi
  }
  if(visualOffer)o=visualOffer;
  else{try{o=await rpc<PackageExecutionOffer>('project_org_package_checkpoint_offer',args);}
- catch{try{o=await rpc<PackageExecutionOffer>('project_org_package_execution_offer',args);}
+ catch(error){
+  // The checkpoint RPC includes the accepted-assessment offer. None of the
+  // five earlier development stages can produce either assessment action.
+  if(scope==='assessment')throw error;
+  try{o=await rpc<PackageExecutionOffer>('project_org_package_execution_offer',args);}
  catch{try{o=await rpc<PackageExecutionOffer>('project_org_package_release_offer',args);}catch{try{o=await rpc<PackageExecutionOffer>('project_org_package_corrective_offer',args);}catch{try{o=await rpc<PackageExecutionOffer>('project_org_package_completion_offer',args);}catch{o=await rpc<PackageExecutionOffer>('project_org_package_invalid_retry_offer',args);}}}}}}
  if(!o||o.stage!=='authorize'||o.projectId!==projectId||o.packageId!==ORIGINAL_PACKAGE||o.releaseSha!==sha||o.deploymentId!==process.env.VERCEL_DEPLOYMENT_ID||o.scopeHash!==ORIGINAL_TTT_SCOPE
  ||!Number.isSafeInteger(o.releaseGeneration)||o.releaseGeneration<1||!Number.isFinite(Date.parse(o.cutoff))||Date.now()>=Date.parse(o.cutoff)-300000

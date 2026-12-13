@@ -136,6 +136,22 @@ test('retained WIP inspection is read-only, exact-source-bound and not a manager
   await db.query(readFileSync('supabase/migrations/20261208130000_retained_wip_rejected_inspection.sql','utf8'));
   assert.deepEqual(await strictReaders(),strictBefore);
   assert.deepEqual(await snapshot(),before);
+  // Only the source readers may constrain planning. Preserve both SQL proofs,
+  // privilege boundaries, locks and the caller's planner configuration.
+  const sources=async()=> (await db.query(`
+   select oid::regprocedure::text as signature,proowner,proacl,prosecdef,prosrc,proconfig
+   from pg_proc where oid in ('public.project_org_retained_wip_capacity_source(uuid,uuid)'::regprocedure,
+    'public.project_org_retained_wip_capacity_source(uuid,uuid,text)'::regprocedure)
+   order by 1`)).rows;
+  const priorSources=await sources(),priorProof=await inspect(),priorLimit=await one('show join_collapse_limit');
+  assert.equal(priorSources.length,2);
+  const bounded=readFileSync('supabase/migrations/20261213220436_retained_inspection_planning.sql','utf8');
+  await db.query(bounded);
+  await db.query(bounded);
+  assert.deepEqual(await sources(),priorSources.map(row=>({...row,proconfig:[...row.proconfig,'join_collapse_limit=1']})));
+  assert.deepEqual(await inspect(),priorProof);
+  assert.deepEqual(await one('show join_collapse_limit'),priorLimit);
+  assert.deepEqual(await snapshot(),before);
   const rejectedArgs=[id.owner,id.task,id.managerJob,id.package,'rejected-checkpoint-inspection'];
   const rejectedQuery='select project_retained_wip_capacity_inspect($1,$2,$3,$4,$5) r';
   await db.query('set role service_role');
