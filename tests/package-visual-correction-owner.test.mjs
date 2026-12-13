@@ -15,12 +15,14 @@ test('original visual correction owner API and real control preserve signed-chil
  Object.assign(process.env,env);Date.now=()=>clock;
  t.after(()=>{Date.now=oldNow;for(const k in old)if(old[k]===undefined)delete process.env[k];else process.env[k]=old[k];});
  let writes=0,reads=0,lastPayload,canonical=true,badOffer=false,signedHours=null;
+ const queried=[];
  let lib;
  const offerFor=hours=>({stage:'authorize',projectId,packageId,priorAuthorizationId:owner,releaseSha:sha,releaseGeneration:generation,deploymentId:deployment,scopeHash:'4849dff2cfce136b3a1f3db675ee3cc8e6e84315aa3cc3700ca529dcd84fe6c6',cutoff:hours===48?'2026-12-04T20:40:54.313368+00:00':'2026-12-05T20:40:54.313368+00:00',stateHash:(hours===48?'a':'b').repeat(64),contractFingerprint:'c'.repeat(64),managerId:owner,coderId:writer,writerId:writer,reviewerId:reviewer,paths:[],developmentPaths:['app/milestone-3-tic-tac-toe/'],terms:lib.PACKAGE_TERMS,visualCorrection:{priorCutoff:'2026-11-29T14:00:00.000Z',checkpointAuthorizationId:owner,settlementId:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',candidateSha:'7b0a415189ffd849bbaa645ce1bea499693bee94',usedMissions:116,usedAttempts:4,paidInferences:25,nativeInferences:15,renewalHours:hours,waitForProjectId:child,terms:{...lib.visualCorrectionTerms(hours),...(badOffer?{additionalPaidInferences:17}:{})}}});
  const mock=modules({
   '@/lib/projects/owner-authorization':{verifiedProjectOwnerSession:async request=>request.headers.get('authorization')==='Bearer synthetic-owner'&&(request.method==='GET'||request.headers.get('origin')===new URL(request.url).origin)},
   '@/lib/projects/mission79-active-release':{verifyMission79ActiveProductionSha:async()=>canonical},
   '@/lib/missions/store':{rpc:async(name,args)=>{
+   if(name.endsWith('_offer'))queried.push(name);
    if(name==='project_org_package_visual_correction_offer'){reads++;assert.ok([48,72].includes(args.p_hours));return signedHours===args.p_hours?offerFor(args.p_hours):null;}
    if(name.endsWith('_offer'))throw Error('Known visual failure excludes obsolete assessment-only and historical offers');
    if(name==='project_org_retest_release_epoch')return{generation,active:true,deploymentId:deployment};
@@ -33,6 +35,13 @@ test('original visual correction owner API and real control preserve signed-chil
  const post=(value,authenticated=true)=>route.POST(new Request('http://localhost/api/projects/organization',{method:'POST',headers:{Origin:'http://localhost','Content-Type':'application/json',...(authenticated?{Authorization:'Bearer synthetic-owner'}:{})},body:JSON.stringify(value)}));
  assert.equal((await get(48,false)).status,403);assert.equal(reads,0);assert.equal((await get(49)).status,400);assert.equal(reads,0);
  assert.equal((await get()).status,409,'Before child approval, known visual failure cannot fall back to obsolete assessment-only terms');
+ assert.ok(queried.includes('project_org_package_invalid_retry_offer'),'Full discovery still reaches older stages');
+ queried.length=0;
+ await assert.rejects(lib.packageExecutionOffer(projectId,undefined,'assessment'),/Known visual failure/);
+ assert.deepEqual(queried,['project_org_package_visual_correction_offer','project_org_package_visual_correction_offer','project_org_package_checkpoint_offer']);
+ signedHours=72;
+ assert.equal((await lib.packageExecutionOffer(projectId,undefined,'assessment')).visualCorrection.renewalHours,72);
+ signedHours=null;
  for(const hours of[48,72]){signedHours=hours;const res=await get(),o=(await res.json()).packageExecutionRecovery;assert.equal(res.status,200);assert.equal(o.visualCorrection.terms.renewalHours,hours);assert.equal(o.cutoff,offerFor(hours).cutoff);assert.equal((await get(hours===48?72:48)).status,409,'An explicit original window cannot diverge from the signed child window');}
  await assert.rejects(lib.packageExecutionOffer(projectId,49),/48-hour or 72-hour/);
  const valid=payload(72);assert.equal((await post(valid,false)).status,403);

@@ -80,7 +80,7 @@ async function directorRecoveryFor(p: Project | null, request: NextRequest, prov
     if (!/^[a-f0-9]{40}$/.test(releaseSha ?? '')) return null;
     if(p.id===ORIGINAL_TTT_PROJECT&&p.phase==='assessment'&&p.status==='failed'&&process.env.VERCEL_ENV==='production'){
         try{
-            const offer=await packageExecutionOffer(p.id);
+            const offer=await packageExecutionOffer(p.id,undefined,'assessment');
             const recovery=offer.visualCorrection??offer.acceptedAssessment;
             if(recovery)return {projectId:p.id,releaseSha:releaseSha!,cutoff:offer.cutoff,priorCutoff:recovery.priorCutoff,receipt:null,packageExecutionRecovery:offer};
         }catch{ /* No current qualified accepted-assessment owner offer. */ }
@@ -241,7 +241,7 @@ async function acceptedAssessmentRecoveryForChat(actorId:string,chatId:string,re
     const original=await getSupabaseAdminClient().from('work_projects').select('actor_id,chat_id,status,phase').eq('id',ORIGINAL_TTT_PROJECT).maybeSingle<{actor_id:string;chat_id:string;status:string;phase:string}>();
     if(original.error||original.data?.actor_id!==actorId||original.data?.chat_id!==chatId||original.data?.status!=='failed'||original.data?.phase!=='assessment')return null;
     try{
-        const offer=await packageExecutionOffer(ORIGINAL_TTT_PROJECT);
+        const offer=await packageExecutionOffer(ORIGINAL_TTT_PROJECT,undefined,'assessment');
         const recovery=offer.visualCorrection??offer.acceptedAssessment;
         return recovery?{projectId:ORIGINAL_TTT_PROJECT,releaseSha:offer.releaseSha,cutoff:offer.cutoff,priorCutoff:recovery.priorCutoff,receipt:null,packageExecutionRecovery:offer}:null;
     }catch{return null;}

@@ -263,6 +263,7 @@ export async function qualifyRejectedRetainedHistory(db,rival){
    assert.ok(begin>=0&&body>begin&&end>body);await db.query(sql.slice(begin,end));
   }
   await db.query(migration('20261208143000_retained_owner_reentry.sql'));
+  await db.query(migration('20261213220436_retained_inspection_planning.sql'));
   // The ordinary full-schema predecessor predates Mission104 and the
    // single-package assessed-closure migration. Install the exact canonical
    // predecessor DDL and functions for this ordinary route, not substitute
