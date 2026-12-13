@@ -135,14 +135,16 @@ function deniedRating(clause: string, start: number, end: number): boolean {
 
 // Scope explicit absence to a contiguous list of named dimensions. A separate
 // numeric or affirmative assertion is still independently checked.
-const absencePrefix = String.raw`\b(?:no|without|lacks?|lacking|missing)\s+(?:(?:specific|relevant|comparable|measured|verified|documented|supplied|available|scoped)\s+){0,4}`;
-const priorDimensions = String.raw`(?:(?:${dimensionWords})\s*(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+))*$`;
-const coordinatedAbsentRatingPrefix = new RegExp(absencePrefix + priorDimensions, 'i');
-// "Lacks measured ratings on X and Y" puts the metric before the list.
-const absentMetricBeforeList = new RegExp(
-  absencePrefix + String.raw`(?:reviewed\s+)?${metric}\s+(?:(?:for|on|in|of)\s+)?` + priorDimensions, 'i');
+const coordinatedAbsentRatingPrefix = new RegExp(
+  String.raw`\b(?:no|without|lacks?|lacking|missing)\s+(?:(?:specific|relevant|comparable|measured|verified|documented|supplied|available|scoped)\s+){0,4}(?:(?:${dimensionWords})\s*(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+))*$`, 'i');
 const coordinatedAbsentRatingSuffix = new RegExp(
   String.raw`^\s*(?:(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)(?:${dimensionWords})\s*)*(?:${metric}|evidence)\b`, 'i');
+
+// "Lacks measured ratings on X" places the metric before the dimension.
+// Only the adjacent, explicitly denied metric is in scope. A separate score,
+// number, model name or affirmative predicate must still be checked.
+const absentMetricBeforeDimension = new RegExp(
+  String.raw`\b(?:no|without|lacks?|lacking|missing)\s+(?:(?:measured|supplied|reviewed|documented|verified|comparable)\s+){0,3}${metric}\s+(?:for|on|in|of)\s+(?:(?:${dimensionWords})\s*(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+))*$`, 'i');
 
 // Preserve the original model/price attribution boundary except at an Oxford
 // comma inside a single, explicitly negated list of rating dimensions.
@@ -156,7 +158,7 @@ function absenceAwareClauses(text: string) {
 /** A bounded check of explicit matrix facts, not a quality evaluator. It cannot
  * establish task fit from prose and never chooses or scores an answering model.
  * Build once from the exact matrix serialized for these four original judges. */
-export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, explicitAbsenceLists = false, preciseAbsence = false) {
+export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, explicitAbsenceLists = false) {
   const models = new Map<string, ModelFacts>();
   const providerColumn = matrix.columns.indexOf('provider_index');
   const modelColumn = matrix.columns.indexOf('model');
@@ -224,8 +226,7 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
           const numeric = after.match(/^\s*(?:(?:rating|score|proxy)\s*)?(?:(?:is|of|equals|:)\s*)?\(?\s*(\d+(?:\.\d+)?)(?:\s*\/\s*10)?(?=[\s,;)\.]|$)/i);
           const precedingNumeric = before.match(/\b(\d+(?:\.\d+)?)\s*\/\s*10\s+(?:(?:for|in|on)\s+)?$/i);
           if (!beforeMetric.test(before) && !afterMetric.test(after) && !numeric && !precedingNumeric) continue;
-          if (preciseAbsence && explicitAbsenceLists && absentMetricBeforeList.test(before)) {
-            // A second assertion or explicit score is not part of the denial.
+          if (explicitAbsenceLists && absentMetricBeforeDimension.test(before)) {
             if (!numeric && !precedingNumeric && !afterMetric.test(after) &&
                 !/^\s*(?:=|:|is\b|was\b|has\b|are\b|scored\b|\d)/i.test(after)) continue;
           } else if ((!explicitAbsenceLists || (!numeric && !precedingNumeric)) &&

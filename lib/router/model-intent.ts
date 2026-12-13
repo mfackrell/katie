@@ -2763,7 +2763,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
       const original = args.consolidatedDecision && savedAttempt ? originalInputs.get(savedAttempt) : undefined;
       if (args.consolidatedDecision && savedAttempt && !original) return null;
       const suppliedCandidates = original ? original.candidates : args.requestEvidence?.candidates;
-      const validateMatrixFacts = original ? routingJudgmentFactValidator(original.matrix, args.sourceGroundedConversation === true, args.sourceGroundedConversation === true) : currentMatrixFacts;
+      const validateMatrixFacts = original ? routingJudgmentFactValidator(original.matrix, args.sourceGroundedConversation === true) : currentMatrixFacts;
       const hasSuppliedPrice = (provider: ProviderName, model: string) => args.consolidatedDecision && validateMatrixFacts
         ? validateMatrixFacts.hasPrice(provider, model) : Boolean(getModelPrice(provider, model));
       const parsed = JSON.parse(extractJsonObject(trimmed) ?? trimmed) as Record<string, unknown>;
@@ -3103,7 +3103,7 @@ EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, s
   };
   const candidateMatrix = neutral
     ? buildRoutingCapabilityMatrix(args.candidates, args.registryLookup, args.requestEvidence) : undefined;
-  const currentMatrixFacts = candidateMatrix ? routingJudgmentFactValidator(candidateMatrix, args.sourceGroundedConversation === true, args.sourceGroundedConversation === true) : undefined;
+  const currentMatrixFacts = candidateMatrix ? routingJudgmentFactValidator(candidateMatrix, args.sourceGroundedConversation === true) : undefined;
   // Consolidated decisions have one complete instruction set. Keep the legacy
   // prefix unchanged for already-persisted resumes and non-standalone routing.
   const conversationEvidence = args.reliableQualityRouting && candidateMatrix

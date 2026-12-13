@@ -551,14 +551,14 @@ test('reviewed_rating cannot launder a fabricated cell', async t => {
 
 test('Dec13 recovery distinguishes absent ratings before a list from unsupported scores', () => {
   const matrix = incidentDec13.matrix as unknown as RoutingCapabilityMatrix;
-  const v6 = routingJudgmentFactValidator(matrix, true), validate = routingJudgmentFactValidator(matrix, true, true);
+  const legacy = routingJudgmentFactValidator(matrix), validate = routingJudgmentFactValidator(matrix, true);
   const vote = (why_not_selected: string) => ({
     selected: {provider: 'anthropic', model: 'claude-sonnet-5-5'},
     alternatives: [{provider: 'openai', model: 'gpt-5.4-nano-2026-03-17', why_not_selected}],
   });
   const observed = 'Lacks measured ratings on conversational intelligence and continuity for this actor.';
-  assert.ok(v6(vote(observed)).some(issue => issue.code === 'missing_rating'));
-  for (const text of [observed, 'No measured scores for conversational intelligence and contextual continuity.',
+  assert.ok(legacy(vote(observed)).some(issue => issue.code === 'missing_rating'));
+  for (const text of [observed, 'Lacks reviewed measured ratings on conversational intelligence.', 'No measured scores for conversational intelligence and contextual continuity.',
     'Lacks measured ratings on conversational intelligence, contextual continuity, and empathy.']) {
     assert.deepEqual(validate(vote(text)), [], text);
   }
@@ -672,7 +672,7 @@ test('v7 rejects array labels that coerce to a provenance kind and bypass event 
 });
 
 test('metric-first absence is scoped to its dimension and cannot excuse an unsupported assertion',()=>{
-  const matrix=syntheticMatrix(), check=routingJudgmentFactValidator(matrix,true,true);
+  const matrix=syntheticMatrix(), check=routingJudgmentFactValidator(matrix,true);
   const absent='Lacks measured ratings on conversational intelligence and continuity for this actor.';
   assert.equal(issues(matrix,judgment(absent))[0]?.code,'missing_rating');
   assert.deepEqual(check(judgment(absent)),[]);
