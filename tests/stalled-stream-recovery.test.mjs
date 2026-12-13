@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {modules} from './helpers/load-project-modules.mjs';
 
 const ui=readFileSync('components/chat-panel.tsx','utf8');
 const status=readFileSync('app/api/chat/status/route.ts','utf8');
@@ -53,9 +54,55 @@ test('status endpoint exposes actual owner-scoped settlement, never guessed comp
   assert.match(status,/authenticateStandalonePrincipal\(request\)/);
   assert.match(status,/authorizeStandaloneCaller\(request,chat\.actorId,chatId\)/);
   assert.match(status,/data\.chat_id!==chatId\|\|data\.actor_id!==actorId\|\|data\.owner_id!==authorizedOwnerId/);
-  assert.match(status,/workflowStatus = \(await savedWorkflow\(record\.actorId\)\)\?\.status \?\? null/);
+  assert.match(status,/saved=await savedWorkflow\(record\.actorId\)/);
+  assert.match(status,/const workflowStatus=saved\?\.status\?\?null/);
   assert.match(status,/workflowStatus,/);
   assert.doesNotMatch(status,/workflowStatus:\s*["']completed["']/);
+});
+test('each status poll uses one authorized snapshot even when a saved answer precedes settlement',async()=>{
+  const identity={owner_id:'verified',actor_id:'actor',chat_id:'chat'};
+  const request={nextUrl:new URL('https://example.test/api/chat/status?chatId=chat&requestId=original')};
+  const calls=[];
+  let summary,recordStatus='completed';
+  const {GET}=modules({
+    '@/lib/data/persistence-store':{getChatById:async()=>({actorId:'actor'})},
+    '@/lib/standalone-accounting/auth':{
+      authenticateStandalonePrincipal:async()=>({id:'guest',isAnonymous:true}),
+      authorizeStandaloneCaller:async(req,actor,chat)=>{
+        assert.equal(req,request);assert.equal(actor,'actor');assert.equal(chat,'chat');return 'verified';
+      }
+    },
+    '@/lib/agents/store':{managedActor:async()=>null},
+    '@/lib/agents/policy':{},'@/lib/standalone-accounting/ledger':{},
+    '@/lib/chat/request-idempotency':{getChatRequest:async id=>({
+      requestId:id,chatId:'chat',actorId:'actor',status:recordStatus,assistantMessageId:recordStatus==='completed'?'answer':null
+    })},
+    '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({rpc:async(name,args)=>{
+      calls.push([name,args]);return summary;
+    }})}
+  })('@/app/api/chat/status/route');
+  const poll=async(result,expected=200)=>{
+    summary=result;
+    const n=calls.length;
+    const response=await GET(request);
+    assert.equal(response.status,expected);
+    assert.deepEqual(calls.slice(n),[['standalone_workflow_summary',{p_owner:'verified',p_request:'original'}]]);
+    return response.json();
+  };
+  for(const state of ['running','completed']){
+    const saved=await poll({data:{...identity,status:state}});
+    assert.equal(saved.assistantMessageId,'answer');assert.equal(saved.workflowStatus,state);
+  }
+  assert.equal((await poll({data:null})).workflowStatus,null);
+  for(const key of Object.keys(identity)){
+    const denied=await poll({data:{...identity,status:'completed',[key]:'foreign'}},503);
+    assert.equal(denied.assistantMessageId,undefined);assert.equal(denied.workflowStatus,undefined);
+  }
+  await poll({error:{message:'timeout'}},503);
+  recordStatus='processing';
+  const stopped=await poll({data:{...identity,status:'running',expired_unresolved:true}});
+  assert.equal(stopped.status,'paused');assert.match(stopped.error,/Do not resend/);
+  assert.equal((await poll({data:{...identity,status:'running'}})).status,'processing');
 });
 test('saved answer is rendered normally while post-answer work remains visible',()=>{
   assert.match(ui,/\{loading && !answerDisplayed && \(/);
