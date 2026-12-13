@@ -994,37 +994,6 @@ export function ChatPanel({
   },[input,draftReady,draft.state,saveDraft,draft.error]);
   const [loading, setLoading] = useState(false);
   const [answerDisplayed, setAnswerDisplayed] = useState(false);
-  // A saved answer may appear while the streaming connection is still open.
-  // Release the composer once the *server* confirms terminal completion;
-  // no page refresh, duplicate request, or accounting-guess is needed.
-  useEffect(() => {
-    if (!loading || !answerDisplayed || !chatId) return;
-    let cancelled = false;
-    let busy = false;
-    const check = async () => {
-      if (cancelled || busy || composerChatRef.current !== chatId) return;
-      const pending = readPendingChatRequest(chatId);
-      if (!pending?.requestId) return;
-      busy = true;
-      try {
-        const bearer = await ownerSessionBearer();
-        const completed = await isSavedChatRequestComplete(chatId, pending.requestId, bearer);
-        if (cancelled || composerChatRef.current !== chatId || !completed) return;
-        // Never clear a newer request whose ID changed during the probe.
-        if (readPendingChatRequest(chatId)?.requestId !== pending.requestId) return;
-        clearPendingChatRequest(chatId);
-        setStatusMessage("Answer saved. Ready for your next message.");
-        // The completed stream no longer needs to hold the composer busy.
-        // Its existing finally handler releases the loading state.
-        abortControllerRef.current?.abort();
-      } finally {
-        busy = false;
-      }
-    };
-    const timer = window.setInterval(() => { void check(); }, 2_000);
-    void check();
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [chatId, loading, answerDisplayed]);
   const accountingResumeInFlight = useRef(false);
   const [accountingResumeFailure, setAccountingResumeFailure] = useState("");
   useEffect(() => {
@@ -2026,6 +1995,7 @@ export function ChatPanel({
     let requestStage = "preparing attachments";
     let answerCommitted = false;
     let recoveredAndSettled = false;
+    let displayedAssistantId: string | null = null;
     let lastStreamProgressAt = Date.now();
     let recoveryWatchdogClosed = false;
     let recoveryWatchdogBusy = false;
@@ -2152,15 +2122,19 @@ export function ChatPanel({
       ownerBearerForRecovery = ownerBearer;
       // The browser may lose an NDJSON stream while the server continues to
       // generate and durably persist an answer. Recovery checks the SAME
-      // request ID, not a new model generation, only when stream progress
+      // request ID when an answer is displayed or stream progress
       // stalls. The workflow ledger must be complete before closing the
       // original stream; memory/accounting are never skipped.
       lastStreamProgressAt = Date.now();
+      // One probe owns completion for both stalled and already displayed
+      // answers. A second component effect used to abort a settled stream
+      // without telling its reader, turning success into a transport error.
       recoveryWatchdogTimer = window.setInterval(() => {
         if (recoveryWatchdogClosed || recoveryWatchdogBusy ||
             abortControllerRef.current !== abortController ||
             composerChatRef.current !== chatId ||
-            Date.now() - lastStreamProgressAt < 12_000) return;
+            abortController.signal.aborted ||
+            (!answerCommitted && Date.now() - lastStreamProgressAt < 12_000)) return;
         recoveryWatchdogBusy = true;
         void (async () => {
           try {
@@ -2172,19 +2146,26 @@ export function ChatPanel({
             );
             if (!statusResponse.ok) return;
             const savedStatus = await statusResponse.json() as {
-              status?: string; assistantMessageId?: string | null; workflowStatus?: string | null;
+              requestId?: string; chatId?: string; status?: string;
+              assistantMessageId?: string | null; workflowStatus?: string | null;
             };
-            if (!savedStatus.assistantMessageId ||
+            if (savedStatus.requestId !== clientRequestId || savedStatus.chatId !== chatId ||
+                !savedStatus.assistantMessageId ||
                 (savedStatus.status !== "processing" && savedStatus.status !== "completed")) return;
-            const messagesResponse = await fetch(`/api/messages?chatId=${encodeURIComponent(chatId)}`,
-              {headers,cache:"no-store"});
-            if (!messagesResponse.ok) return;
-            const saved = await messagesResponse.json() as {messages?: Message[]};
-            if (!saved.messages?.some(row =>
-                row.role === "assistant" && row.id === savedStatus.assistantMessageId)) return;
-            if (recoveryWatchdogClosed || abortControllerRef.current !== abortController ||
-                composerChatRef.current !== chatId) return;
+            const stillCurrent = () => !recoveryWatchdogClosed && !abortController.signal.aborted &&
+              abortControllerRef.current === abortController && composerChatRef.current === chatId &&
+              readPendingChatRequest(chatId)?.requestId === clientRequestId;
+            if (!stillCurrent()) return;
             if (!answerCommitted) {
+              const messagesResponse = await fetch(`/api/messages?chatId=${encodeURIComponent(chatId)}`,
+                {headers,cache:"no-store"});
+              if (!messagesResponse.ok) return;
+              const saved = await messagesResponse.json() as {messages?: Message[]};
+              if (!saved.messages?.some(row =>
+                  row.role === "assistant" && row.id === savedStatus.assistantMessageId)) return;
+              // Stream content or a new send can arrive during the history read.
+              if (!stillCurrent() || answerCommitted) return;
+              displayedAssistantId = savedStatus.assistantMessageId;
               answerCommitted = true;
               setMessages(saved.messages);
               setMessagesByChatId(cache => ({...cache,[chatId]:saved.messages!}));
@@ -2192,11 +2173,11 @@ export function ChatPanel({
               setAnswerDisplayed(true);
               setStatusMessage("Saved reply restored; finishing request accounting.");
             }
+            if (displayedAssistantId !== savedStatus.assistantMessageId) return;
             // Only a confirmed terminal workflow lets us close the abandoned
             // transport. A saved chat response alone is NOT settled accounting.
             if (savedStatus.status === "completed" && savedStatus.workflowStatus === "completed") {
               recoveredAndSettled = true;
-              clearPendingChatRequest(chatId);
               abortController.abort();
             } else if (savedStatus.workflowStatus === "paused" ||
                        savedStatus.workflowStatus === "failed") {
@@ -2395,6 +2376,7 @@ export function ChatPanel({
       // recovery/accounting remains active until the stream actually ends.
       const commitSavedAnswer = () => {
         if (answerCommitted || !savedAssistantMessageId || !sawPersistedContent) return;
+        displayedAssistantId = savedAssistantMessageId;
         answerCommitted = true;
         setAnswerDisplayed(true);
         const assistantMessage: Message = {
@@ -2722,8 +2704,8 @@ export function ChatPanel({
     } catch (error: unknown) {
       abortControllerRef.current = null;
       if (recoveredAndSettled && answerCommitted) {
-        clearPendingChatRequest(chatId);
-        setStatusMessage("Saved reply restored; request complete.");
+        if (readPendingChatRequest(chatId)?.requestId === clientRequestId) clearPendingChatRequest(chatId);
+        setStatusMessage("Answer saved. Ready for your next message.");
         return;
       }
       if (error instanceof PausedChatError) {
