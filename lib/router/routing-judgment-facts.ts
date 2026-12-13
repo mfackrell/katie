@@ -135,10 +135,19 @@ function deniedRating(clause: string, start: number, end: number): boolean {
 
 // Scope explicit absence to a contiguous list of named dimensions. A separate
 // numeric or affirmative assertion is still independently checked.
-const coordinatedAbsentRatingPrefix = new RegExp(
-  String.raw`\b(?:no|without|lacks?|lacking|missing)\s+(?:(?:specific|relevant|comparable|measured|verified|documented|supplied|available|scoped)\s+){0,4}(?:(?:${dimensionWords})\s*(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+))*$`, 'i');
+const absencePrefix = String.raw`\b(?:no|without|lacks?|lacking|missing)\s+(?:(?:specific|relevant|comparable|measured|verified|documented|supplied|available|scoped)\s+){0,4}`;
+const priorDimensions = String.raw`(?:(?:${dimensionWords})\s*(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+))*$`;
+const coordinatedAbsentRatingPrefix = new RegExp(absencePrefix + priorDimensions, 'i');
+// "Lacks measured ratings on X and Y" puts the metric before the list.
+const absentMetricBeforeList = new RegExp(
+  absencePrefix + String.raw`${metric}\s+(?:(?:for|on|in|of)\s+)?` + priorDimensions, 'i');
 const coordinatedAbsentRatingSuffix = new RegExp(
   String.raw`^\s*(?:(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)(?:${dimensionWords})\s*)*(?:${metric}|evidence)\b`, 'i');
+
+function absentRatingList(before: string, after: string, preciseAbsence: boolean): boolean {
+  return (coordinatedAbsentRatingPrefix.test(before) && coordinatedAbsentRatingSuffix.test(after))
+    || (preciseAbsence && absentMetricBeforeList.test(before) && !afterMetric.test(after));
+}
 
 // Preserve the original model/price attribution boundary except at an Oxford
 // comma inside a single, explicitly negated list of rating dimensions.
@@ -152,7 +161,7 @@ function absenceAwareClauses(text: string) {
 /** A bounded check of explicit matrix facts, not a quality evaluator. It cannot
  * establish task fit from prose and never chooses or scores an answering model.
  * Build once from the exact matrix serialized for these four original judges. */
-export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, explicitAbsenceLists = false) {
+export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, explicitAbsenceLists = false, preciseAbsence = false) {
   const models = new Map<string, ModelFacts>();
   const providerColumn = matrix.columns.indexOf('provider_index');
   const modelColumn = matrix.columns.indexOf('model');
@@ -221,8 +230,7 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
           const precedingNumeric = before.match(/\b(\d+(?:\.\d+)?)\s*\/\s*10\s+(?:(?:for|in|on)\s+)?$/i);
           if (!beforeMetric.test(before) && !afterMetric.test(after) && !numeric && !precedingNumeric) continue;
           if ((!explicitAbsenceLists || (!numeric && !precedingNumeric)) &&
-              (deniedRating(clause, start, end) || (explicitAbsenceLists &&
-               coordinatedAbsentRatingPrefix.test(before) && coordinatedAbsentRatingSuffix.test(after)))) continue;
+              (deniedRating(clause, start, end) || (explicitAbsenceLists && absentRatingList(before, after, preciseAbsence)))) continue;
           const subject = refs.filter(ref => ref.end <= start).at(-1)?.model ?? field.subject;
           const values = subject.ratings.get(dimension) ?? [];
           if (!values.length) issues.push({ code: 'missing_rating', model: subject.key, dimension });
@@ -321,7 +329,20 @@ export function conversationRatingRows(matrix:RoutingCapabilityMatrix) {
     return provider&&model&&ratings.length?[{provider,model,ratings}]:[];
   });
 }
-export function validateConversationQualification(matrix:RoutingCapabilityMatrix,judgment:unknown,eligible:ReadonlySet<string>,routingMode:string):{
+// Accept a typed basis only when it exactly repeats the references checked
+// below. Never stringify arbitrary objects into provenance or infer an event.
+export function isRepeatedRatingBasis(q: RecordValue): boolean {
+  const basis = q.evidence_basis, refs = q.rating_evidence;
+  if (q.evidence_basis_kind !== 'reviewed_rating' || !Array.isArray(basis) || !Array.isArray(refs) ||
+      !refs.length || refs.length > 30 || refs.length !== basis.length) return false;
+  const keys = ['provider', 'model', 'column', 'value'];
+  return basis.every((item, i) => {
+    const cell = object(item), ref = object(refs[i]);
+    return Object.keys(cell).length === keys.length && Object.keys(ref).length === keys.length &&
+      keys.every(key => Object.hasOwn(cell, key) && cell[key] === ref[key]);
+  });
+}
+export function validateConversationQualification(matrix:RoutingCapabilityMatrix,judgment:unknown,eligible:ReadonlySet<string>,routingMode:string,typedEvidence=false):{
   ok:boolean;reason:string;references:ConversationRatingReference[];
 } {
   const fail=(reason:string)=>({ok:false,reason,references:[]});
@@ -334,17 +355,30 @@ export function validateConversationQualification(matrix:RoutingCapabilityMatrix
     return fail("missing_material_conversation_dimensions");
   const alternatives=(Array.isArray(parsed.alternatives)?parsed.alternatives:[]).map(object).filter(a=>eligible.has(key(a))&&key(a)!==selectedKey);
   const allowed=new Set([selectedKey,...alternatives.map(key)]);
-  const rows=conversationRatingRows(matrix).filter(r=>eligible.has(key(r))&&r.ratings.some(c=>material.includes(c.dimension)));
+  const rows = conversationRatingRows(matrix).filter(r => eligible.has(key(r)) && r.ratings.some(c => material.includes(c.dimension)));
   const refs:ConversationRatingReference[]=[];
   const raw=Array.isArray(q.rating_evidence)?q.rating_evidence:null;
   if(!raw||raw.length>30)return fail("missing_structured_rating_evidence");
   const seen=new Set<string>();
   for(const entry of raw){
     const e=object(entry),k=key(e),row=rows.find(r=>key(r)===k);
-    const cell=row?.ratings.find(c=>c.column===e.column&&c.value===e.value&&material.includes(c.dimension));
-    const id=k+":"+String(e.column);
-    if(!allowed.has(k)||!cell||seen.has(id))return fail("unsupported_or_duplicate_rating_reference");
-    seen.add(id);refs.push({provider:row!.provider,model:row!.model,column:cell.column,value:cell.value});
+    // Resolve an exact dimension name only if it denotes a single column.
+    // Match the value afterwards so a score cannot disambiguate a name.
+    const matches = row?.ratings.filter(c => c.column === e.column || (typedEvidence && c.dimension === e.column));
+    const cell = matches?.length === 1 ? matches[0] : undefined;
+    if (!allowed.has(k) || !row || !cell || cell.value !== e.value) return fail("unsupported_or_duplicate_rating_reference");
+    if (typedEvidence && Object.hasOwn(e, "dimension") && e.dimension !== cell.dimension)
+      return fail("unsupported_or_duplicate_rating_reference");
+    const id = k + ":" + cell.column;
+    if (seen.has(id)) return fail("unsupported_or_duplicate_rating_reference");
+    seen.add(id);
+    // Additional genuine context cannot qualify a model or a cost tradeoff.
+    // Verify each extra cell, then keep only the task's material references.
+    if (!material.includes(cell.dimension)) {
+      if (!typedEvidence || q.cost_after_qualification !== "not_used") return fail("unsupported_or_duplicate_rating_reference");
+      continue;
+    }
+    refs.push({provider:row.provider,model:row.model,column:cell.column,value:cell.value});
   }
   const selectedHasRatings=rows.some(r=>key(r)===selectedKey);
   if(selectedHasRatings&&!refs.some(r=>key(r)===selectedKey))return fail("selected_measured_evidence_omitted");
