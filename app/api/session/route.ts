@@ -8,6 +8,9 @@ import {
 
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
+// Auth, guest refresh and enrollment are bounded independently. Cap the
+// entire route too, including SDK delays outside the underlying fetch.
+export const maxDuration=35;
 const cookieOptions=(request:NextRequest,maxAge:number)=>({
   httpOnly:true,secure:process.env.NODE_ENV==='production'||request.nextUrl.protocol==='https:',
   sameSite:'strict' as const,path:'/',maxAge
@@ -55,8 +58,15 @@ export async function POST(request:NextRequest){
       auth:{autoRefreshToken:false,persistSession:false,detectSessionInUrl:false}
     });
     const refresh=resetToGuest?null:cookieRefreshToken(request);
-    const result=refresh?await client.auth.refreshSession({refresh_token:refresh})
-      :await client.auth.signInAnonymously();
+    // A fetch AbortSignal cannot interrupt sleeps inside the SDK. Enforce
+    // the same deadline around the whole exchange, including backoff.
+    const exchange=refresh?client.auth.refreshSession({refresh_token:refresh})
+      :client.auth.signInAnonymously();
+    const result=await Promise.race([exchange,new Promise<never>((_,reject)=>{
+      const expired=()=>reject(new SessionVerificationUnavailable('Guest authentication deadline exceeded.'));
+      if(authDeadline.aborted)expired();
+      else authDeadline.addEventListener('abort',expired,{once:true});
+    })]);
     if(result.error||!result.data.session||!result.data.user){
       return NextResponse.json({error:'Automatic guest sessions are unavailable. Enable anonymous sign-ins and abuse protection in Supabase Auth.'},{status:503,headers:noStore});
     }

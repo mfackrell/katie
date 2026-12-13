@@ -117,3 +117,40 @@ test('focus, visibility and the periodic session check share one verification an
  document.hidden=true;tick();await new Promise(resolve=>setImmediate(resolve));assert.equal(requests.length,2);
  cleanup();assert.equal(listeners.size,0);
 });
+
+test('Auth outages deny access as temporary errors, preserving the owner session for recovery',async t=>{
+ configure(t);
+ const middleware=middlewareForTest();
+ const old=process.env.KATIE_OWNER_AUTH_USER_ID;
+ process.env.KATIE_OWNER_AUTH_USER_ID='owner';
+ t.after(()=>{if(old===undefined)delete process.env.KATIE_OWNER_AUTH_USER_ID;else process.env.KATIE_OWNER_AUTH_USER_ID=old;});
+ let status=503, calls=0;
+ t.mock.method(globalThis,'fetch',async()=>{
+  calls++;
+  if(!status)throw Error('transport timeout');
+  return status===200?Response.json({id:'owner',is_anonymous:false}):new Response(null,{status});
+ });
+ for(const bad of ['incorrect-machine','a..b']){
+  assert.equal((await middleware(request('/api/version?mission79_verify=wrong','GET',bad))).status,401);
+ }
+ assert.equal((await middleware(request('/api/chats','GET',process.env.CRON_SECRET))).status,401);
+ assert.equal(calls,0);
+ for(const [code,expected] of [[0,503],[522,503],[429,503],[401,401],[403,401],[200,204]]){
+  status=code;assert.equal((await middleware(request('/api/chats','GET','header.payload.signature'))).status,expected);
+ }
+ assert.equal(calls,6);
+ assert.equal((await middleware(request('/api/chats','GET','opaque-owner-access'))).status,204);
+ assert.equal(calls,7);
+});
+
+test('a stalled guest SDK cannot outlive its transport deadline or rotate a cookie',async t=>{
+ configure(t);
+ const controller=new AbortController();
+ t.mock.method(AbortSignal,'timeout',()=>controller.signal);
+ const route=modules({'@supabase/supabase-js':{createClient:()=>({auth:{
+  async signInAnonymously(){controller.abort();return new Promise(()=>{});}
+ }})}})('@/app/api/session/route');
+ const res=await route.POST({nextUrl:new URL(origin+'/api/session'),headers:new Headers({origin})});
+ assert.equal(res.status,503);
+ assert.equal(res.headers.has('set-cookie'),false);
+});

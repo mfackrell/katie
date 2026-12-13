@@ -50,18 +50,30 @@ function modules(overrides = {}) {
 }
 function database(tables, failedTable) {
   const calls = [];
+  const selections = {};
   return {
     calls,
+    selections,
     rpc() {
       throw Error("Read view must never execute an RPC");
     },
     from(table) {
       const filters = [];
       let updates;
+      const project = row => {
+        const columns=selections[table];
+        if(!columns?.includes("->>"))return row;
+        return Object.fromEntries(columns.split(",").map(column=>{
+          const [key,source]=column.split(":");
+          if(!source)return [key,row[key]];
+          const [field,attribute]=source.split("->>");
+          return [key,row[field]?.[attribute]??null];
+        }));
+      };
       const result = () => ({
         data: (tables[table] ?? []).filter((row) =>
           filters.every(([key, value]) => row[key] === value),
-        ),
+        ).map(project),
         error: table === failedTable ? { message: "Unavailable" } : null,
       });
       const q = {
@@ -71,7 +83,8 @@ function database(tables, failedTable) {
           if (!output.error) output.data.forEach(row => Object.assign(row, value));
           return Promise.resolve(output);
         },
-        select() {
+        select(columns) {
+          selections[table]=columns;
           return q;
         },
         order() {
@@ -171,6 +184,11 @@ test("work inventory excludes foreign chat records, groups coding tasks, and dis
     body = await response.json();
   assert.equal(response.status, 200);
   assert.equal(body.items.length, 3);
+  assert.equal(body.items.find(i=>i.key==="project:p").title,"Website");
+  assert.equal(body.items.find(i=>i.key==="task:job").specialist,"Developer");
+  assert.equal(db.selections.mission_assignments,"id,mission_id,role,job_key,status,review_verdict:result->>verdict");
+  assert.doesNotMatch(db.selections.agent_tasks,/(^|,)(snapshot|external)(,|$)/);
+  assert.doesNotMatch(db.selections.work_projects,/(^|,)spec(,|$)/);
   assert.equal(
     body.items.some((i) => i.title === "Private foreign work"),
     false,

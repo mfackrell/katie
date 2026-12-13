@@ -307,7 +307,7 @@ export function verifyCapabilityOutcome(update: ReviewedCapabilityOutcome, recor
 async function loadSourceRecords(update: ReviewedCapabilityOutcome): Promise<SourceRecords> {
   const client = getSupabaseAdminClient();
   const [workflow, attempt, request] = await Promise.all([
-    client.rpc("standalone_load_workflow", {p_owner:update.owner_id,p_request:update.request_id}),
+    client.rpc("standalone_workflow_summary", {p_owner:update.owner_id,p_request:update.request_id,p_delivery:true}),
     client.rpc("standalone_lookup_attempt", {p_owner:update.owner_id,p_request:update.request_id,p_key:update.response_attempt_key}),
     client.from("chat_requests").select("request_id,actor_id,chat_id,status,assistant_model,assistant_content,assistant_message_id,completed_at,review_audit")
       .eq("request_id",update.request_id).eq("actor_id",update.actor_id).eq("chat_id",update.chat_id).maybeSingle<JsonRecord>(),

@@ -105,9 +105,20 @@ export async function reconcileExecutiveFinance(){
  const db=getSupabaseAdminClient();
  const {data:running,error}=await db.from('executive_delegations').select('id,actor_id,chat_id,mission_id,status,request_key,objective').in('status',['proposed','accepted','running','submitted','verified','cancelled']).order('updated_at',{ascending:false}).limit(100);
  if(error)throw Error('Executive reconciliation inventory unavailable');
+ // Use the durable success receipt to skip verified, already-delivered
+ // delegations. A missing receipt, legacy ID or failed batch read still takes
+ // the original verification/recovery path. Never skip a live transition.
+ const delivered=new Set<string>();
+ const finished=((running??[]) as Array<{id:string;status:string}>)
+   .filter(d=>d.status==='verified').map(d=>delegationReplyId(d.id,true));
+ if(finished.length){
+  const receipts=await db.from('messages').select('id').in('id',finished).returns<{id:string}>();
+  if(!receipts.error)for(const m of receipts.data??[])delivered.add(m.id);
+ }
  let verified=0,blocked=0;
  for(const d of (running??[]) as Array<{id:string;actor_id:string;chat_id:string;mission_id:string|null;status:string;request_key:string;objective:string}>){
   if(!(d.request_key.startsWith('exec-finance-')||d.request_key.startsWith('exec-dev-')||d.request_key.startsWith('exec-specialist-task-'))||!d.mission_id)continue;
+  if(d.status==='verified'&&delivered.has(delegationReplyId(d.id,true)))continue;
   const {data:mission,error:missionError}=await db.from('agent_missions').select('status,result,detail').eq('id',d.mission_id).maybeSingle();
   const missionRow=mission as {status:string;result:string|null;detail:string|null}|null;
   if(missionError||!missionRow)continue;

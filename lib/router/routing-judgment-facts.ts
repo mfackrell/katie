@@ -133,10 +133,26 @@ function deniedRating(clause: string, start: number, end: number): boolean {
     || new RegExp(`^\\s*(?:${metric}\\s*)?(?:(?:is|are|remain|remains)\\s+)?(?:unknown|unmeasured|missing|unavailable|not (?:supplied|measured|established))\\b`, 'i').test(after);
 }
 
+// Scope explicit absence to a contiguous list of named dimensions. A separate
+// numeric or affirmative assertion is still independently checked.
+const coordinatedAbsentRatingPrefix = new RegExp(
+  String.raw`\b(?:no|without|lacks?|lacking|missing)\s+(?:(?:specific|relevant|comparable|measured|verified|documented|supplied|available|scoped)\s+){0,4}(?:(?:${dimensionWords})\s*(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+))*$`, 'i');
+const coordinatedAbsentRatingSuffix = new RegExp(
+  String.raw`^\s*(?:(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)(?:${dimensionWords})\s*)*(?:${metric}|evidence)\b`, 'i');
+
+// Preserve the original model/price attribution boundary except at an Oxford
+// comma inside a single, explicitly negated list of rating dimensions.
+function absenceAwareClauses(text: string) {
+  const normalized = normalize(text);
+  return clauses(text.replace(/,\s*and\s+/gi, (separator, index: number) =>
+    coordinatedAbsentRatingPrefix.test(normalized.slice(0, index + separator.length)) &&
+    coordinatedAbsentRatingSuffix.test(normalized.slice(index))
+      ? ' and ' : separator));
+}
 /** A bounded check of explicit matrix facts, not a quality evaluator. It cannot
  * establish task fit from prose and never chooses or scores an answering model.
  * Build once from the exact matrix serialized for these four original judges. */
-export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix) {
+export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, explicitAbsenceLists = false) {
   const models = new Map<string, ModelFacts>();
   const providerColumn = matrix.columns.indexOf('provider_index');
   const modelColumn = matrix.columns.indexOf('model');
@@ -194,7 +210,7 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix) {
       }),
     ];
 
-    for (const field of fields) for (const raw of clauses(field.text)) {
+    for (const field of fields) for (const raw of (explicitAbsenceLists ? absenceAwareClauses : clauses)(field.text)) {
       const clause = normalize(raw);
       const refs = references(raw);
       for (const [dimension, words] of dimensions) {
@@ -204,7 +220,9 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix) {
           const numeric = after.match(/^\s*(?:(?:rating|score|proxy)\s*)?(?:(?:is|of|equals|:)\s*)?\(?\s*(\d+(?:\.\d+)?)(?:\s*\/\s*10)?(?=[\s,;)\.]|$)/i);
           const precedingNumeric = before.match(/\b(\d+(?:\.\d+)?)\s*\/\s*10\s+(?:(?:for|in|on)\s+)?$/i);
           if (!beforeMetric.test(before) && !afterMetric.test(after) && !numeric && !precedingNumeric) continue;
-          if (deniedRating(clause, start, end)) continue;
+          if ((!explicitAbsenceLists || (!numeric && !precedingNumeric)) &&
+              (deniedRating(clause, start, end) || (explicitAbsenceLists &&
+               coordinatedAbsentRatingPrefix.test(before) && coordinatedAbsentRatingSuffix.test(after)))) continue;
           const subject = refs.filter(ref => ref.end <= start).at(-1)?.model ?? field.subject;
           const values = subject.ratings.get(dimension) ?? [];
           if (!values.length) issues.push({ code: 'missing_rating', model: subject.key, dimension });

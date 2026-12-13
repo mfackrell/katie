@@ -252,3 +252,31 @@ test("repeated same-column predicates are conjunctive while other filters remain
   assert.equal(outbound?.searchParams.get("chat_id"), "eq.chat-1");
   assert.equal(outbound?.searchParams.get("role"), "eq.user");
 });
+
+test('one stalled response stops cascading calls, then a single probe resumes concurrent reads without replaying a write',async t=>{
+  const client=loadClient(t);
+  let now=1000, probes=0, mutations=0, reads=0;
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'fetch',async(_url:string,init:RequestInit)=>{
+    if(init.method==='HEAD'){probes++;return new Response(null,{status:200});}
+    if(init.method==='POST'){
+      mutations++;
+      return new Response(new ReadableStream({start(controller){
+        init.signal?.addEventListener('abort',()=>controller.error(new Error('body timed out')));
+      }}));
+    }
+    reads++;return Response.json([{ok:true}]);
+  });
+  t.mock.timers.enable({apis:['setTimeout']});
+  const pending=client.rpc('write_once',{});
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(20001);
+  assert.match((await pending).error?.message??'',/body timed out/);
+  const read=()=>client.from('messages').select('id').returns<{ok:boolean}>();
+  assert.match((await read()).error?.message??'',/transport unavailable/);
+  assert.equal(reads,0);
+  now+=4100;
+  const batch=await Promise.all(Array.from({length:8},read));
+  assert.ok(batch.every(r=>r.data[0].ok));
+  assert.deepEqual({probes,mutations,reads},{probes:1,mutations:1,reads:8});
+});

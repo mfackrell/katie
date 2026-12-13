@@ -14,7 +14,7 @@ type ProjectRow = {
   detail: string | null;
   updated_at: string;
   result: string | null;
-  spec: { name?: string } | null;
+  project_name: string | null;
   objective?: string;
 };
 type MissionRow = {
@@ -34,9 +34,8 @@ type TaskRow = {
   status: string;
   details: string | null;
   initial_input: string;
-  snapshot: { name?: string };
+  specialist_name: string | null;
   updated_at: string;
-  external?: Record<string, unknown>;
 };
 type DelegationRow = {
   id: string;
@@ -53,7 +52,7 @@ type JobRow = {
   role: string;
   job_key: string;
   status: string;
-  result: { verdict?: string } | null;
+  review_verdict: string | null;
 };
 function projectReplyId(id: string) {
   const h = createHash("md5")
@@ -74,11 +73,13 @@ export async function GET() {
     const chats = await listChats(),
       owned = new Map(chats.map((c) => [c.id, c.actorId]));
     const db = getSupabaseAdminClient();
+    // The inventory needs links, names and verdicts. Do not serialize full
+    // snapshots, assignment artifacts or external payloads on every UI poll.
     const queries = [
       db
         .from("work_projects")
         .select(
-          "id,actor_id,chat_id,status,phase,detail,updated_at,spec,result,objective",
+          "id,actor_id,chat_id,status,phase,detail,updated_at,project_name:spec->>name,result,objective",
         )
         .order("updated_at", { ascending: false })
         .limit(500),
@@ -92,7 +93,7 @@ export async function GET() {
       db
         .from("agent_tasks")
         .select(
-          "id,actor_id,chat_id,status,details,initial_input,snapshot,updated_at,external",
+          "id,actor_id,chat_id,status,details,initial_input,specialist_name:snapshot->>name,updated_at",
         )
         .order("updated_at", { ascending: false })
         .limit(500),
@@ -105,7 +106,7 @@ export async function GET() {
         .limit(500),
       db
         .from("mission_assignments")
-        .select("id,mission_id,role,job_key,status,result")
+        .select("id,mission_id,role,job_key,status,review_verdict:result->>verdict")
         .order("created_at", { ascending: false })
         .limit(5000),
     ];
@@ -163,7 +164,7 @@ export async function GET() {
         key: workKey("project", p.id),
         source: "project",
         id: p.id,
-        title: p.spec?.name ?? p.objective ?? "Development project",
+        title: p.project_name ?? p.objective ?? "Development project",
         status: p.status,
         phase: p.phase,
         detail: p.detail,
@@ -171,7 +172,7 @@ export async function GET() {
         chatId: p.chat_id,
         specialist: "Development",
         parentKey: null,
-        isTest: testCandidate(p.spec?.name ?? ""),
+        isTest: testCandidate(p.project_name ?? ""),
         result: p.result,
         reviewState: "See project acceptance in conversation",
         deliveryState:
@@ -191,7 +192,7 @@ export async function GET() {
       const final =
         reviews.find((j) => j.job_key === "review_again") ??
         reviews.find((j) => j.job_key === "review");
-      return final?.result?.verdict ?? "Not established";
+      return final?.review_verdict ?? "Not established";
     };
     for (const m of missions) {
       const d = visibleDelegations.find((d) => d.mission_id === m.id);
@@ -244,7 +245,7 @@ export async function GET() {
         detail: t.details,
         updatedAt: t.updated_at,
         chatId: t.chat_id,
-        specialist: t.snapshot?.name ?? "Saved specialist",
+        specialist: t.specialist_name ?? "Saved specialist",
         parentKey: parent?.key ?? null,
         isTest: testCandidate(t.initial_input),
         result: null,

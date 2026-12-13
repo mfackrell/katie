@@ -64,7 +64,12 @@ export async function middleware(request:NextRequest){
   if(!url||!key)return NextResponse.json({error:'Session verification unavailable.'},{status:503,headers:noStore});
   const bearer=request.headers.get('authorization');
   const token=bearer?.startsWith('Bearer ')?bearer.slice(7):request.cookies.get(SESSION_ACCESS_COOKIE)?.value;
-  if(!token||!(/^[A-Za-z0-9._~-]+$/.test(token))||token.length>8192)
+  // Never forward a scheduler secret to Auth. A failed machine probe may
+  // still present an owner JWT, which requires normal session verification.
+  // For ordinary requests Auth remains authoritative for opaque sessions too.
+  const machineProbe=path==='/api/version'&&request.nextUrl.searchParams.has('mission79_verify')&&bearer?.startsWith('Bearer ');
+  if(!token||token===cronSecret||token.length>8192||!/^[A-Za-z0-9._~-]+$/.test(token)||
+    (machineProbe&&!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)))
     return NextResponse.json({error:'Katie session required.'},{status:401,headers:noStore});
   let principal:{id?:unknown;is_anonymous?:unknown};
   try{
@@ -72,9 +77,14 @@ export async function middleware(request:NextRequest){
       headers:{Authorization:'Bearer '+token,apikey:key},
       signal:AbortSignal.timeout(5000),cache:'no-store',redirect:'error'
     });
-    if(!response.ok){await response.body?.cancel();throw Error('invalid auth');}
+    if(!response.ok){
+      await response.body?.cancel();
+      if(response.status===401||response.status===403)
+        return NextResponse.json({error:'Katie session expired. Reload to renew it.'},{status:401,headers:noStore});
+      throw Error('Session verification unavailable');
+    }
     principal=await response.json();
-  }catch{return NextResponse.json({error:'Katie session expired. Reload to renew it.'},{status:401,headers:noStore});}
+  }catch{return NextResponse.json({error:'Session verification unavailable. Access is paused.'},{status:503,headers:noStore});}
   if(typeof principal.id!=='string')return NextResponse.json({error:'Session invalid.'},{status:401,headers:noStore});
   if(principal.is_anonymous===true){
     if(!guestAllowed(path))return NextResponse.json({error:'Owner access required for this feature.'},{status:403,headers:noStore});

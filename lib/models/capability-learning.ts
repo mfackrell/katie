@@ -192,7 +192,7 @@ export function verifyMaintainedFailure(records:LearningSourceRecords,scope:Capa
 
 async function mapBounded<T,U>(values:T[],fn:(value:T)=>Promise<U>):Promise<U[]> {
   const result:U[]=new Array(values.length);let index=0;
-  await Promise.all(Array.from({length:Math.min(6,values.length)},async()=>{while(index<values.length){const current=index++;result[current]=await fn(values[current]);}}));
+  await Promise.all(Array.from({length:Math.min(2,values.length)},async()=>{while(index<values.length){const current=index++;result[current]=await fn(values[current]);}}));
   return result;
 }
 /** Existing owner-scoped, read-only ledger RPCs are used. No table grants,
@@ -227,7 +227,7 @@ async function loadRecentResponses(scope:CapabilityLearningScope,config:Capabili
     if(!nonempty(attempt.request_id)||!nonempty(attempt.chat_id)||attempt.owner_id!==scope.owner_id||attempt.actor_id!==scope.actor_id) return undefined;
     if(!scopeCache.has(attempt.chat_id)) scopeCache.set(attempt.chat_id,rpc("standalone_authorize_scope",{p_owner:scope.owner_id,p_actor:scope.actor_id,p_chat:attempt.chat_id}));
     if(await scopeCache.get(attempt.chat_id)!==true) return undefined;
-    if(!workflowCache.has(attempt.request_id)) workflowCache.set(attempt.request_id,rpc("standalone_load_workflow",{p_owner:scope.owner_id,p_request:attempt.request_id}));
+    if(!workflowCache.has(attempt.request_id)) workflowCache.set(attempt.request_id,rpc("standalone_workflow_summary",{p_owner:scope.owner_id,p_request:attempt.request_id,p_delivery:true}));
     const [workflow,requestResult]=await Promise.all([workflowCache.get(attempt.request_id)!,
       client.from("chat_requests").select("request_id,actor_id,chat_id,status,assistant_model,assistant_content,assistant_message_id,created_at,completed_at,review_audit")
         .eq("actor_id",scope.actor_id).eq("chat_id",attempt.chat_id).eq("request_id",attempt.request_id).maybeSingle<RecordValue>()]);

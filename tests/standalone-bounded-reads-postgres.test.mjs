@@ -21,6 +21,7 @@ test('bounded usage scales with the day and active work, preserves accounting an
   const admin=await connect();
   await admin.query(readFileSync(new URL('./sql/standalone-accounting-schema.sql',import.meta.url),'utf8'));
   for(const file of ['20261028193000_standalone_provider_attempt_ledger.sql','20261029153000_standalone_deleted_scope_history.sql','20261029170000_standalone_pricing_and_enrollment.sql','20261029190000_standalone_actor_authority.sql','20261029200000_standalone_uncertain_exposure_continuation.sql','20261029210000_standalone_qwen_infrastructure.sql','20261029224959_standalone_uncertainty_owner_limits.sql','20261029232424_standalone_bounded_usage_reads.sql'])await admin.query(readFileSync(new URL('../supabase/migrations/'+file,import.meta.url),'utf8'));
+  await admin.query(readFileSync(new URL('../supabase/migrations/20261213165418_bounded_production_reads.sql',import.meta.url),'utf8'));
   const one=await connect('service_role');
   const owner=randomUUID(),actor=randomUUID(),chat=randomUUID();
   await admin.query("insert into actors values($1,'standard','standard')",[actor]);
@@ -40,7 +41,30 @@ test('bounded usage scales with the day and active work, preserves accounting an
   await seed('uncertain','uncertain',300,null,today);
   await seed('infra','estimated',20000,null,today,'runpod');
   await seed('paused','paused',400,null,today);
-  await seed('dispatched','dispatched',500,null,today);
+  const dispatchId=await seed('dispatched','dispatched',500,null,today);
+  await admin.query(`insert into standalone_workflows(owner_id,actor_id,chat_id,request_id,request_hash,request_body,status,lease_expires_at,checkpoints)
+   values($1,$2,$3,'test-request',repeat('a',64),jsonb_build_object('message',repeat('m',1000),'private','do not return'),'running',now()-interval '1 minute',
+   jsonb_build_object('routing-delivery-audit:v1',jsonb_build_object('provider','openai'),'context',repeat('x',2200000)))`,[owner,actor,chat]);
+  const query={p_owner:owner,p_request:'test-request'};
+  const status=await rpc(one,'workflow_summary',query);
+  assert.equal(status.expired_unresolved,true);assert.equal(status.chat_id,chat);
+  assert.equal(status.checkpoints,undefined);assert.equal(status.request_body,undefined);
+  const evidence=await rpc(one,'workflow_summary',{...query,p_delivery:true});
+  assert.deepEqual(evidence.checkpoints,{'routing-delivery-audit:v1':{provider:'openai'}});
+  assert.deepEqual(evidence.request_body,{message:'m'.repeat(160)});
+  assert.ok(JSON.stringify(evidence).length<1000);
+  assert.equal(await rpc(one,'workflow_summary',{...query,p_owner:randomUUID()}),null);
+  const cancellation={...query,p_attempt:dispatchId};
+  assert.deepEqual(await rpc(one,'cancellation_status',cancellation),{id:dispatchId,cancelled_by_owner_at:null});
+  assert.equal(await rpc(one,'cancellation_status',{...cancellation,p_request:'other'}),null);
+  assert.equal(await rpc(one,'cancellation_status',{...cancellation,p_owner:randomUUID()}),null);
+  for(const role of ['anon','authenticated']){
+   const other=await connect(role);
+   await assert.rejects(rpc(other,'workflow_summary',query),/permission denied/);
+   await assert.rejects(rpc(other,'cancellation_status',cancellation),/permission denied/);
+  }
+  await admin.query("update standalone_workflows set lease_expires_at=now()+interval '1 minute'");
+  assert.equal((await rpc(one,'workflow_summary',query)).expired_unresolved,false);
   await seed('cancelled','cancelled',0,null,today);
   await seed('earlier','uncertain',700,null,new Date(+new Date(clock.lo)-1).toISOString());
   // A realistic historical ledger, with many more events than attempts.

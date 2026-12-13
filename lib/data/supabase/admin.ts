@@ -10,7 +10,36 @@ type Sort = { field: string; ascending: boolean };
 const REQUEST_TIMEOUT_MS = 20000;
 const READ_RETRIES = 1;
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-async function boundedRequest(url: string, init: RequestInit, operation: string, retryRead = false): Promise<Response> {
+// One origin per service client. A hard timeout used to incur a fresh 20 s
+// wait on every subsequent lookup, failure write and background-loop iteration.
+// Stop that chain. Only a read-only, single-flight probe can reopen the circuit.
+// Never retry an ambiguous write. No request credentials or bodies are cached.
+const outages = new Map<string,{retryAt:number;probe?:Promise<boolean>}>();
+async function checkOrigin(origin:string, init:RequestInit) {
+  const outage=outages.get(origin);
+  if(!outage)return;
+  if(Date.now()>=outage.retryAt){
+    if(!outage.probe)outage.probe=(async()=>{
+      try{
+        const response=await fetch(origin+'/rest/v1/model_registry?select=provider_name&limit=0',{
+          method:'HEAD',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(2000),
+          headers:{apikey:new Headers(init.headers).get('apikey')??'',Authorization:new Headers(init.headers).get('Authorization')??''}
+        });
+        return response.ok;
+      }catch{return false;}
+    })();
+    const ready=await outage.probe;
+    if(outages.get(origin)===outage){
+      if(ready)outages.delete(origin);
+      else outages.set(origin,{retryAt:Date.now()+4000});
+    }
+    if(ready&&!outages.has(origin))return;
+  }
+  throw Error('Supabase transport unavailable after origin timeout. Request was not sent.');
+}
+async function boundedRequest(url: string, init: RequestInit, operation: string, retryRead = false) {
+  const origin=new URL(url).origin;
+  await checkOrigin(origin,init);
   const method = init.method ?? 'GET';
   for (let attempt = 0; ; attempt++) {
     const started = performance.now();
@@ -25,10 +54,17 @@ async function boundedRequest(url: string, init: RequestInit, operation: string,
         failure = 'transient_http';
         await response.body?.cancel().catch(() => undefined);
       } else {
-        return response;
+        // The transport deadline includes body consumption.
+        const body = await response.text();
+        if([521,522,523,524].includes(status))outages.set(origin,{retryAt:Date.now()+4000});
+        return {ok:response.ok,status:response.status,statusText:response.statusText,text:async()=>body};
       }
     } catch (error) {
       failure = controller.signal.aborted ? 'timeout' : 'transport';
+      if (controller.signal.aborted) {
+        outages.set(origin,{retryAt:Date.now()+4000});
+        throw error;
+      }
       if (!retryRead || attempt >= READ_RETRIES) throw error;
     } finally {
       clearTimeout(timer);

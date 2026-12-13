@@ -549,12 +549,13 @@ export function createAccountingFetch(provider: AccountingProvider, transport: t
     transmissionSignal.addEventListener('abort', onTransmissionAbort, {once: true});
     const activeKey = `${context.userId}:${attempt.id}`;
     activeTransmissions.set(activeKey, controller);
+    const dispatchedId = attempt.id;
     let pollingCancellation = false;
     const cancellationPoll = setInterval(() => {
       if (pollingCancellation) return;
       pollingCancellation = true;
-      void ledger.lookupAttempt(context.userId, context.requestId, attemptKey).then(current => {
-        if (!current || current.cancelled_by_owner_at) controller.abort();
+      void ledger.cancellationStatus(context.userId, context.requestId, dispatchedId).then(current => {
+        if (!current || current.id !== dispatchedId || current.cancelled_by_owner_at) controller.abort();
       }).catch(() => controller.abort()).finally(() => { pollingCancellation = false; });
     }, 2_000);
     cancellationPoll.unref();
@@ -564,10 +565,16 @@ export function createAccountingFetch(provider: AccountingProvider, transport: t
       recordProviderTrace('dispatch_initiated');
       const response = await transport(url, { ...init, method, headers, body: prepared.serializedBody, signal: transmissionSignal, redirect: 'manual' });
       recordProviderTrace('response_headers_received', {httpStatus: response.status});
-      try { await ledger.recordProviderIdentifiers(context.userId,attempt.id,response.headers.get('request-id')??response.headers.get('x-request-id')??response.headers.get('x-goog-request-id'),null); }
-      catch(error) { reportingFailure('provider identifier',error,attempt.id); }
+      // Drain the already-paid response immediately. A stalled identifier write
+      // must not hold the stream open until its cancellation check times out.
+      const identifiers = (async () => {
+        try { await ledger.recordProviderIdentifiers(context.userId,dispatchedId,response.headers.get('request-id')??response.headers.get('x-request-id')??response.headers.get('x-goog-request-id'),null); }
+        catch(error) { reportingFailure('provider identifier',error,dispatchedId); }
+      })();
       const body = await readProviderResponseText(response);
       transportOrBodyPending = false;
+      clearInterval(cancellationPoll);
+      await identifiers;
       if (!response.ok) recordProviderTrace('provider_http_rejection', {
         httpStatus: response.status,
         errorCode: safeHttpErrorCode(body),
