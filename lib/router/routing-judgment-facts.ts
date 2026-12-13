@@ -317,6 +317,11 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
 // contract. This is a projection of the original matrix, not another lookup.
 const conversationDimensions = new Set(["conversational_intelligence","emotional_intelligence","contextual_continuity","instruction_following","creativity_humor"]);
 export type ConversationRatingReference = {provider:string;model:string;column:number;value:number};
+// A citation encodes exactly one cell, including its model, column and value.
+// Resolve it by exact match in the bound matrix. Never fill in missing evidence.
+export function ratingCitation(provider:string,model:string,column:number,value:number) {
+  return `${provider}:${model}@${column}=${value}`;
+}
 export function conversationRatingRows(matrix:RoutingCapabilityMatrix) {
   const pi=matrix.columns.indexOf("provider_index"),mi=matrix.columns.indexOf("model"),ri=matrix.columns.indexOf("ratings");
   return matrix.rows.flatMap(row=>{
@@ -330,7 +335,7 @@ export function conversationRatingRows(matrix:RoutingCapabilityMatrix) {
     return provider&&model&&ratings.length?[{provider,model,ratings}]:[];
   });
 }
-export function validateConversationQualification(matrix:RoutingCapabilityMatrix,judgment:unknown,eligible:ReadonlySet<string>,routingMode:string):{
+export function validateConversationQualification(matrix:RoutingCapabilityMatrix,judgment:unknown,eligible:ReadonlySet<string>,routingMode:string,compactCitations=false):{
   ok:boolean;reason:string;references:ConversationRatingReference[];
 } {
   const fail=(reason:string)=>({ok:false,reason,references:[]});
@@ -348,8 +353,15 @@ export function validateConversationQualification(matrix:RoutingCapabilityMatrix
   const raw=Array.isArray(q.rating_evidence)?q.rating_evidence:null;
   if(!raw||raw.length>30)return fail("missing_structured_rating_evidence");
   const seen=new Set<string>();
+  const cells=new Map<string,RecordValue>();
+  if(compactCitations) for(const {provider,model,ratings} of rows) for(const {column,value} of ratings){
+    const ref=ratingCitation(provider,model,column,value);
+    if(cells.has(ref))return fail("ambiguous_rating_reference");
+    cells.set(ref,{provider,model,column,value});
+  }
   for(const entry of raw){
-    const e=object(entry),k=key(e),row=rows.find(r=>key(r)===k);
+    const e=typeof entry==="string" ? object(cells.get(entry)) : object(entry);
+    const k=key(e),row=rows.find(r=>key(r)===k);
     const cell=row?.ratings.find(c=>c.column===e.column&&c.value===e.value&&material.includes(c.dimension));
     const id=k+":"+String(e.column);
     if(!allowed.has(k)||!cell||seen.has(id))return fail("unsupported_or_duplicate_rating_reference");

@@ -138,6 +138,8 @@ export interface ChatGenerateParams {
   boundedFrameObservations?: true;
   /** Server-only one-shot routing judge; use its decision instructions without answering persona boilerplate. */
   routingJudge?: true;
+  /** Server-only structured response constraint for the independent recovery judgment. */
+  routingRecoverySchema?: Record<string, unknown>;
   /** Server-restored historical evidence; never accepted directly from the browser request. */
   previousWebsiteEvidence?: WebsiteEvidence;
   name: string;
