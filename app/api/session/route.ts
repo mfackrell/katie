@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getSupabaseAdminClient } from '@/lib/data/supabase/admin';
 import {
-  authenticateStandalonePrincipal, cookieRefreshToken, SESSION_ACCESS_COOKIE,
+  authenticateStandalonePrincipal, SessionVerificationUnavailable, cookieRefreshToken, SESSION_ACCESS_COOKIE,
   SESSION_REFRESH_COOKIE
 } from '@/lib/standalone-accounting/auth';
 
@@ -39,9 +39,19 @@ export async function POST(request:NextRequest){
       try{
         const existing=await authenticateStandalonePrincipal(request);
         return NextResponse.json({ready:true,guest:existing.isAnonymous},{headers:noStore});
-      }catch{/* Expired or missing access token; try the rotating refresh token. */}
+      }catch(error){
+        if(error instanceof SessionVerificationUnavailable)throw error;
+        // Missing or expired credentials can use the normal recovery path.
+      }
     }
+    // Bound the whole guest Auth transport, including any SDK retries. A
+    // delayed dependency previously occupied the function for five minutes.
+    const authDeadline=AbortSignal.timeout(8000);
     const client=createClient(url,key,{
+      global:{fetch:(input,init)=>fetch(input,{...init,
+        signal:init?.signal?AbortSignal.any([init.signal,authDeadline]):authDeadline,
+        redirect:'error'
+      })},
       auth:{autoRefreshToken:false,persistSession:false,detectSessionInUrl:false}
     });
     const refresh=resetToGuest?null:cookieRefreshToken(request);

@@ -17,26 +17,31 @@ function VerifiedWorkspaceSession({children}:{children:React.ReactNode}){
   const [message,setMessage]=useState('');
   useEffect(()=>{
     let active=true;
+    let pending:AbortController|null=null;
     async function bootstrap(resetToGuest=false){
+      if(pending)return;
+      const current=new AbortController();
+      pending=current;
       try{
         const token=resetToGuest?null:await ownerSessionBearer();
-        const response=await fetch('/api/session',{method:'POST',credentials:'same-origin',
+        if(!active||pending!==current)return;
+        const response=await fetch('/api/session',{method:'POST',credentials:'same-origin',signal:current.signal,
           headers:{...(token?{Authorization:'Bearer '+token}:{}),...(resetToGuest?{'x-katie-guest-reset':'1'}:{})}});
         if(!response.ok){
           const body=await response.json().catch(()=>({}));
           throw Error(body.error??'Automatic session could not be established.');
         }
-        if(active){setState('ready');setMessage('');}
+        if(active&&pending===current){setState('ready');setMessage('');}
       }catch(error){
-        if(active){setState('error');setMessage(error instanceof Error?error.message:'Katie session unavailable.');}
-      }
+        if(active&&pending===current){setState('error');setMessage(error instanceof Error?error.message:'Katie session unavailable.');}
+      }finally{if(pending===current)pending=null;}
     }
     void bootstrap();
     const onChanged=(event:Event)=>{
       const resetToGuest=(event as CustomEvent<{guestReset?:boolean}>).detail?.guestReset===true;
-      if(active){setState('loading');void bootstrap(resetToGuest);}
+      if(active){pending?.abort();pending=null;setState('loading');void bootstrap(resetToGuest);}
     };
-    const refresh=()=>{if(active)void bootstrap();};
+    const refresh=()=>{if(active&&!document.hidden)void bootstrap();};
     // Proactively rotate the short-lived HttpOnly access cookie so ordinary
     // long conversations do not suddenly fail after thirty minutes.
     const interval=window.setInterval(refresh,2*60*1000);
@@ -45,7 +50,7 @@ function VerifiedWorkspaceSession({children}:{children:React.ReactNode}){
     window.addEventListener('focus',refresh);
     window.addEventListener('katie-owner-session-changed',onChanged);
     return ()=>{
-      active=false;window.clearInterval(interval);
+      active=false;pending?.abort();window.clearInterval(interval);
       document.removeEventListener('visibilitychange',onVisible);
       window.removeEventListener('focus',refresh);
       window.removeEventListener('katie-owner-session-changed',onChanged);

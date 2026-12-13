@@ -40,24 +40,53 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
  const [submissionError,setSubmissionError]=useState(''),[dismissedKey,setDismissedKey]=useState('');
  const dialog=useRef<HTMLDialogElement>(null);
  const epoch=useRef(0),submitting=useRef(false);
- const cancelPending=useCallback(()=>{epoch.current++},[]);
+ // Authenticating retained evidence can span multiple 15s ticks. Never
+ // supersede an in-flight read on a timer or let it overwrite a decision.
+ const reading=useRef<AbortController|null>(null),nextPoll=useRef(0);
+ const cancelPending=useCallback(()=>{
+  epoch.current++;reading.current?.abort();reading.current=null;nextPoll.current=0;
+ },[]);
  const refresh=useCallback(async(explicit=false)=>{
-  const version=++epoch.current,token=await ownerSessionBearer();
-  if(!token){if(version===epoch.current)setResult(null);return;}
-  const query=new URLSearchParams();if(explicit)query.set('refresh','true');if(chatId)query.set('chatId',chatId);
-  const response=await fetch('/api/projects/lifecycle-approval?'+query,{headers:{Authorization:`Bearer ${token}`},cache:'no-store',signal:AbortSignal.timeout(20000)});
-  const data:Result=await response.json();
-  if(version!==epoch.current||submitting.current)return;
-  setResult(data);setError(response.ok?'':data.error??'Approval status unavailable');
-  if(explicit)setSubmissionError('');
+  if(submitting.current||reading.current)return;
+  const current=new AbortController(),version=++epoch.current;
+  reading.current=current;
+  const timeout=setTimeout(()=>current.abort(),60000);
+  try{
+   const token=await ownerSessionBearer();
+   if(version!==epoch.current||submitting.current)return;
+   if(!token){setResult(null);return;}
+   const query=new URLSearchParams();if(explicit)query.set('refresh','true');if(chatId)query.set('chatId',chatId);
+   const response=await fetch('/api/projects/lifecycle-approval?'+query,{headers:{Authorization:`Bearer ${token}`},cache:'no-store',signal:current.signal});
+   const data:Result=await response.json();
+   if(version!==epoch.current||submitting.current)return;
+   // Limit repeated expensive history reads while the owner reviews the
+   // proposal. Explicit refresh and server-side decision checks stay live.
+   nextPoll.current=response.ok&&data.state==='pending'&&data.proposal
+    ?Math.min(data.proposal.expiresAt,Date.now()+60000):0;
+   setResult(data);setError(response.ok?'':data.error??'Approval status unavailable');
+   if(explicit)setSubmissionError('');
+  }catch(error){
+   if(version!==epoch.current||submitting.current)return;
+   nextPoll.current=0;
+   setResult(previous=>!previous||previous.state==='pending'?{state:'evidence_required'}:previous);
+   throw error;
+  }finally{clearTimeout(timeout);if(reading.current===current)reading.current=null;}
  },[chatId]);
- useEffect(()=>{let active=true;const check=()=>{if(active&&!document.hidden&&!submitting.current)void refresh().catch(()=>{if(active)setError('Could not refresh approval status.')})};check();const timer=setInterval(check,15000);return()=>{active=false;cancelPending();clearInterval(timer)}},[refresh,cancelPending]);
+ useEffect(()=>{
+  let active=true;
+  const check=()=>{
+   if(active&&!document.hidden&&Date.now()>=nextPoll.current)
+    void refresh().catch(()=>{if(active)setError('Could not refresh approval status.')});
+  };
+  check();const timer=setInterval(check,15000);
+  return()=>{active=false;cancelPending();clearInterval(timer)};
+ },[refresh,cancelPending]);
  async function decide(decision:'approved'|'rejected'){
   const proposal=result?.proposal;if(!proposal||result?.state!=='pending'||submitting.current)return;
-  submitting.current=true;epoch.current++;setBusy(true);setError('');setSubmissionError('');
+  submitting.current=true;cancelPending();setBusy(true);setError('');setSubmissionError('');
   try{
    const token=await ownerSessionBearer();if(!token)throw Error('Sign in as the owner before deciding.');
-   const response=await fetch('/api/projects/lifecycle-approval',{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({taskId:proposal.binding.taskId,proposalId:proposal.id,decision}),signal:AbortSignal.timeout(25000)});
+   const response=await fetch('/api/projects/lifecycle-approval',{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({taskId:proposal.binding.taskId,proposalId:proposal.id,decision}),signal:AbortSignal.timeout(60000)});
    const data=await response.json();if(!response.ok)throw Error(data.error??'Decision not committed. Refresh before retrying.');
    setResult({...result,state:data.state});submitting.current=false;
    if(decision==='approved'&&data.state==='approved')setDismissedKey(proposal.id);

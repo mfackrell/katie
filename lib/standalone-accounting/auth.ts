@@ -7,6 +7,8 @@ export class StandaloneAuthorizationError extends Error {
   readonly code = 'standalone_authorization_denied';
   readonly status = 403;
 }
+// A transient Auth outage must never be interpreted as an expired cookie.
+export class SessionVerificationUnavailable extends StandaloneAuthorizationError {}
 export interface VerifiedStandalonePrincipal { id: string; isAnonymous: boolean }
 
 function cookieValue(headers: Pick<Request,'headers'>, name:string):string|null {
@@ -39,8 +41,13 @@ export async function authenticateStandalonePrincipal(request:Pick<Request,'head
       headers:{Authorization:authorization,apikey:key},
       signal:AbortSignal.timeout(5000),cache:'no-store',redirect:'error'
     });
-  } catch {throw denied();}
-  if(!response.ok){await response.body?.cancel();throw denied();}
+  } catch {throw new SessionVerificationUnavailable('Session verification unavailable.');}
+  if(!response.ok){
+    await response.body?.cancel();
+    if(response.status===408||response.status===429||response.status>=500)
+      throw new SessionVerificationUnavailable('Session verification unavailable.');
+    throw denied();
+  }
   const user=await response.json() as {id?:unknown;is_anonymous?:unknown};
   if(typeof user.id!=='string'||!/^[0-9a-f-]{36}$/i.test(user.id))throw denied();
   return {id:user.id,isAnonymous:user.is_anonymous===true};
