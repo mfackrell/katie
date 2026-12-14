@@ -5,7 +5,7 @@ import {encodeDeveloperHandoff,readDeveloperHandoff,classifyDeveloperDispatchAut
 import type {LifecycleSnapshot,LifecycleOffer} from '@/lib/projects/lifecycle-owner-types';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
-import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {lifecycleProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
 import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
 import {getDevelopmentProjectContext,acceptanceBinding,projectRpc,type Context} from '@/lib/projects/store';
@@ -1087,6 +1087,51 @@ export async function qualifiedOrdinaryDevelopmentRelease(){
  const {data}=await client.repos.getContent({...binding,path:'scripts/benchmark/native-development-host.mjs',ref:release});
  return !Array.isArray(data)&&data.type==='file'&&Buffer.from(data.content,'base64').toString('utf8').includes('readOrdinaryNativeAuthority')?release:null;
 }
+// A failed transport consumed the signed issue header but never a grant.
+// Verify that exact header, its terminal GitHub run, the operator handoff,
+// and the original owner, WIP and accounting proof before resuming.
+async function verifyRetainedTransport(task:AgentTask,context:Context,proof:DeveloperDispatchPayload,body:string,key:string){
+ const db=getSupabaseAdminClient(),client=github(),repository='mfackrell/katie';
+ const prior=readDeveloperHandoff(body,key,0);
+ const {data:transport,error}=await db.rpc<{source:string;target:string;claimed:boolean}>('developer_pregrant_evidence',
+  {p_approval:proof.approvalId,p_target:proof.releaseSha});
+ if(error||!transport||transport.claimed!==false||transport.source!==prior.releaseSha||transport.target!==proof.releaseSha||
+   prior.authorityKind!=='ordinary-developer'||proof.authorityKind!==prior.authorityKind||
+   prior.approvalId!==proof.approvalId||prior.taskId!==task.id||prior.projectId!==context.projectId||
+   prior.accountId!==proof.accountId||prior.scopeHash!==context.scopeHash||prior.contractHash!==context.contractHash||
+   prior.baselineSha!==context.baselineSha)throw Error('Original pregrant handoff differs');
+ const owner='mfackrell',repo='katie';
+ const [snapshot,inventory,tags]=await Promise.all([
+  db.rpc<LifecycleSnapshot>('benchmark_lifecycle_snapshot',{p_task:task.id}),
+  client.actions.listWorkflowRuns({owner,repo,workflow_id:'autonomous-development.yml',event:'workflow_dispatch',
+   created:'>=2026-12-14T14:47:47Z',per_page:100}),
+  client.git.listMatchingRefs({owner,repo,ref:'tags/katie-wip/'+task.id+'/'})
+ ]);
+ const live=snapshot.data;
+ if(snapshot.error||!live||live.approvalId!==proof.approvalId||live.revoked||live.frozen||
+   inventory.data.total_count!==1||inventory.data.workflow_runs.length!==1||inventory.data.workflow_runs[0].id!==task.external.pregrantTransportRun||
+   tags.data.length!==1||tags.data[0].object.type!=='commit')throw Error('Ambiguous pregrant execution history');
+ const refs=tags.data.map(t=>({ref:t.ref,checkpointSha:t.object.sha}));
+ const {record}=await loadRetainedOrdinaryRecoveryDiagnostics({
+  task,context,proof,repository,transport,refs,snapshot:live,approval:live.snapshot.approval,project:live.snapshot.project,
+  github:async(path:string,binary=false)=>{
+   if(!path.startsWith('/repos/'+repository+'/actions/'))throw Error('Unexpected pregrant evidence endpoint');
+   const r=await client.request('GET '+path);
+   return binary?(typeof r.data==='string'?Buffer.from(r.data):Buffer.from(r.data as ArrayBuffer)):r.data;
+  },
+  readOne:async(table:string,column:string,id:string)=>{
+   const r=await db.from(table).select('*').eq(column,id).maybeSingle<Record<string,unknown>>();
+   if(r.error||!r.data)throw Error('Pregrant history unavailable');
+   return r.data;
+  }
+ });
+ const {checkpointSha,ref,...metadata}=record;
+ const commit=await client.git.getCommit({owner,repo,commit_sha:checkpointSha});
+ if(commit.data.sha!==checkpointSha||refs[0].ref!==ref||commit.data.tree.sha!==record.sourceTreeSha||
+    commit.data.parents.length!==1||commit.data.parents[0]?.sha!==record.completedCheckpointSha||digest(JSON.parse(commit.data.message))!==digest(metadata))
+  throw Error('Pregrant WIP metadata differs');
+}
+
 async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=false,capacityExecution=false,finalExecution=false,verifierExecution=false){
  if(process.env.KATIE_NATIVE_BENCHMARK_DISPATCH!=='enabled'||process.env.VERCEL_ENV!=='production')return false;
  const db=getSupabaseAdminClient(),key=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;
@@ -1111,6 +1156,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
   if(!a.developer_authority||Date.parse(a.deadline)<=Date.now())continue;
   let task:AgentTask,c:Awaited<ReturnType<typeof getDevelopmentProjectContext>>;
   let retainedEvidence:Awaited<ReturnType<typeof authenticatedRetainedDispatch>>|undefined;
+  let pregrantTransport=false;
   // The original post-paid owner consent deliberately leaves project/mission
   // BLOCKED until task4a_postpaid_claim validates all three immutable receipts.
   // Ordinary dispatch's scope loader requires RUNNING, making that claim
@@ -1158,8 +1204,14 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
       });
       if(error||ready!==true)continue;
     }else if(a.developer_authority.retainedCapacityAmendment?.version==='authenticated-retained-wip-capacity-v1'){
-      retainedEvidence=await authenticatedRetainedDispatch(task.id,a.id,release);
-      if(digest(retainedEvidence.retainedWip)!==digest(a.developer_authority.checkpoint))continue;
+      if(task.status!=='dispatching')continue;
+      if(task.external.pregrantTransportRun!==undefined){
+       if(task.external.developerReleaseSha!==release||task.external.developerApprovalId!==a.id)continue;
+       pregrantTransport=true;
+      }else{
+       retainedEvidence=await authenticatedRetainedDispatch(task.id,a.id,release);
+       if(digest(retainedEvidence.retainedWip)!==digest(a.developer_authority.checkpoint))continue;
+      }
     }else if(a.developer_authority.packageResourceAmendment?.version==='ordinary-package-native-capacity-v1'&&
       (a.developer_authority.checkpoint as {kind?:unknown}|undefined)?.kind==='authenticated-clean-baseline'){
       // The package marker remains immutable history when a later owner
@@ -1210,7 +1262,9 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
    const priorBody=unpackDevelopmentRequest(existing.data.body??'');
    if(existing.data.user?.login.toLowerCase()!==binding.owner.toLowerCase()||
      !priorBody.startsWith(marker(task)+'\n'))continue;
-   if(retainedEvidence){
+   if(pregrantTransport){
+     await verifyRetainedTransport(task,c,proof,priorBody,key);
+   }else if(retainedEvidence){
      // The immutable owner decision covers one successor from the actual
      // retained WIP, with the latest failed-run handoff still on this issue.
      const previous=readDeveloperHandoff(priorBody,key,0),failure=retainedEvidence.latestFailure;
@@ -1387,7 +1441,9 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
 
    }
   }else if(task.external.attempted||task.external.issueNumber)continue;
-  const claim=capacityClaimedDispatch
+  const claim=pregrantTransport
+   ?await db.rpc<boolean>('developer_claim_pregrant_transport',{p_approval:a.id,p_target:release})
+   :capacityClaimedDispatch
    ?await db.rpc(verifierExecution?'task4a_verifier_execution_claim':finalExecution?'task4a_final_execution_claim':'task4a_capacity_execution_claim',{p_release:release})
    :replacementClaimedDispatch
    ?await db.rpc('task4a_replacement_claim',{p_release:release})

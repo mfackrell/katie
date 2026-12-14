@@ -232,8 +232,16 @@ if(!providerExecution&&(priorRefs.length||(task.external?.receipt?.outcome==='BL
  const rawHistoricalReader=githubRecoveryReader(process.env.GITHUB_REPOSITORY);
  const historicalReader=approval.developer_authority?.task4aVerifierRecovery?await task4aVerifierReader(rawHistoricalReader):rawHistoricalReader;
  const retainedCapacity=approval.developer_authority?.retainedCapacityAmendment?.version==='authenticated-retained-wip-capacity-v1';
+ let transport;
+ if(retainedCapacity&&task.external?.pregrantTransportRun!==undefined){
+  const receipt=await db.rpc('developer_pregrant_evidence',{p_approval:approval.id,p_target:proof.releaseSha});
+  if(receipt.error||!receipt.data?.claimed||process.env.GITHUB_REF!=='refs/heads/main'||
+     process.env.GITHUB_EVENT_NAME!=='workflow_dispatch'||process.env.GITHUB_RUN_ATTEMPT!=='1')
+   denied('pregrant transport was not claimed for this release');
+  transport=receipt.data;
+ }
  const {record,diagnostics:priorDiagnostics,run:workflowRun}=retainedCapacity
-  ?await loadRetainedOrdinaryRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:historicalReader,approval,project,context:wipContext,refs:priorRefs,proof,snapshot:ordinaryAuthority,readOne})
+  ?await loadRetainedOrdinaryRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:historicalReader,approval,project,context:wipContext,refs:priorRefs,proof,snapshot:ordinaryAuthority,readOne,transport})
   :linkedEvidence
    ?await loadTask4aLinkedDiagnostics({task,evidence:linkedEvidence,github:historicalReader})
    :await loadRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:historicalReader,emptyBaselineSha:!priorRefs.length&&wipContext.baseSha===wipContext.baselineSha?wipContext.baselineSha:null});
