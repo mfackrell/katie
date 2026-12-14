@@ -1140,7 +1140,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
  const now=new Date().toISOString();
  // Traverse read-only pages so stale approvals cannot hide another task's authority.
  for(let offset=0;;offset+=8){
- const rows=await db.from('benchmark_native_spending_approvals').select('*').is('trial_id',null).is('consumed_at',null).is('revoked_at',null).or('deadline.gt.'+now).order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+7).returns<{id:string;task_id:string;project_id:string;account_id:string;model:string;deadline:string;previous_developer_approval_id:string|null;developer_authority:{checkpoint?:unknown;binding:unknown;retainedCapacityAmendment?:{version?:string};packageResourceAmendment?:{version?:string;capacitySourceStateHash?:string};task4aContinuationId?:string;task4aRecovery?:{version?:string};task4aOwnerRenewal?:{version?:string;previousApprovalId?:string;previousContinuationId?:string;originalClaimId?:string;consentDigest?:string;productionReleaseSha?:string};task4aPostpaid?:{version?:string;ownerDigest?:string;priorApprovalId?:string;priorGrantId?:string;genericConflictApprovalId?:string}}}>();
+ const rows=await db.from('benchmark_native_spending_approvals').select('*').is('trial_id',null).is('consumed_at',null).is('revoked_at',null).or('deadline.gt.'+now).order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+7).returns<{id:string;task_id:string;project_id:string;account_id:string;model:string;deadline:string;previous_developer_approval_id:string|null;developer_authority:{checkpoint?:unknown;binding:unknown;parentCapacityProposal?:string;retainedCapacityAmendment?:{version?:string};packageResourceAmendment?:{version?:string;capacitySourceStateHash?:string};task4aContinuationId?:string;task4aRecovery?:{version?:string};task4aOwnerRenewal?:{version?:string;previousApprovalId?:string;previousContinuationId?:string;originalClaimId?:string;consentDigest?:string;productionReleaseSha?:string};task4aPostpaid?:{version?:string;ownerDigest?:string;priorApprovalId?:string;priorGrantId?:string;genericConflictApprovalId?:string}}}>();
  if(rows.error)throw Error('Ordinary authority inspection unavailable');
  if(!rows.data?.length)return false;
  release??=await qualifiedOrdinaryDevelopmentRelease();if(!release)return false;
@@ -1264,6 +1264,19 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
      !priorBody.startsWith(marker(task)+'\n'))continue;
    if(pregrantTransport){
      await verifyRetainedTransport(task,c,proof,priorBody,key);
+   }else if(a.developer_authority?.parentCapacityProposal){
+     // A successful WIP save replaces the older rejected-checkpoint
+     // transport. Authenticate the issue from the last consumed grant.
+     const previous=readDeveloperHandoff(priorBody,key,0);
+     const saved=a.developer_authority.checkpoint as {kind?:string;approvalId?:string;releaseSha?:string;runId?:string}|undefined;
+     if(authority.authorityKind!=='ordinary-developer'||previous.authorityKind!=='ordinary-developer'||
+       saved?.kind!=='native-unverified-wip'||saved.runId!=='49347552887'||
+       task.external.lifecycleProposalId!==a.developer_authority.parentCapacityProposal||
+       task.external.developerApprovalId!==a.id||task.external.pregrantTransportRun!==undefined||
+       previous.taskId!==task.id||previous.projectId!==c.projectId||previous.accountId!==a.account_id||
+       previous.approvalId!==a.previous_developer_approval_id||previous.approvalId!==saved.approvalId||
+       previous.scopeHash!==c.scopeHash||previous.contractHash!==c.contractHash||
+       previous.baselineSha!==c.baselineSha||previous.releaseSha!==saved.releaseSha)continue;
    }else if(retainedEvidence){
      // The immutable owner decision covers one successor from the actual
      // retained WIP, with the latest failed-run handoff still on this issue.
