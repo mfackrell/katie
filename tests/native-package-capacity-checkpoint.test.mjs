@@ -412,6 +412,32 @@ test('retained ordinary one-shot dispatcher rejects changed predecessor before t
  assert.equal(await runInNewContext(code,context),false);assert.deepEqual(events,['claim'],'Uncertain external acceptance does not permit another dispatch');
 });
 
+test('retained pregrant transport verifies before its sole claim and cannot repeat uncertain delivery',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const src=readFileSync('lib/agents/development.ts','utf8'),fn=src.indexOf('async function dispatchOrdinaryNativeDevelopment');
+ const start=src.indexOf('  const issue=Number(task.external.issueNumber);',fn),end=src.indexOf('\n if(rows.data.length<8)',start);
+ assert.ok(start>0&&end>start);
+ const code=ts.transpileModule('(async()=>{for(const a of [approval]){'+src.slice(start,end)+'return false;})()',
+  {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const events=[],task={id:'task',external:{issueNumber:1238,pregrantTransportRun:123}};
+ let verified=false,claimed=false;
+ const context={task,c:{},proof:{},release:'b'.repeat(40),key:'test-only',body:'new signed body',
+  approval:{id:'approval',previous_developer_approval_id:'parent',developer_authority:{retainedCapacityAmendment:{version:'authenticated-retained-wip-capacity-v1'}}},
+  binding:{owner:'mfackrell',repo:'katie'},marker:()=> 'task-marker',unpackDevelopmentRequest:x=>x,
+  verifyRetainedTransport:async()=>{events.push('verify');if(!verified)throw Error('changed');},
+  readTask:async()=>task,save:async()=>events.push('save'),
+  db:{rpc:async(name,args)=>{assert.equal(name,'developer_claim_pregrant_transport');assert.equal(args.p_approval,'approval');
+   assert.equal(args.p_target,'b'.repeat(40));events.push('claim');const accept=!claimed;claimed=true;return {data:accept,error:null};}},
+  client:{issues:{get:async()=>({data:{user:{login:'mfackrell'},body:'task-marker\nprior signed request'}}),update:async()=>events.push('issue-update')},
+   actions:{createWorkflowDispatch:async()=>{events.push('dispatch');throw Error('uncertain GitHub acceptance');}}}};
+ await assert.rejects(runInNewContext(code,context),/changed/);assert.deepEqual(events,['verify']);
+ events.length=0;verified=true;
+ await assert.rejects(runInNewContext(code,context),/uncertain GitHub acceptance/);
+ assert.deepEqual(events,['verify','claim','issue-update','dispatch']);
+ events.length=0;
+ assert.equal(await runInNewContext(code,context),false);assert.deepEqual(events,['verify','claim']);
+});
+
 
 test('renewed retained successor requires the exact authenticated time receipt at dispatch and native host',async()=>{
  const f=await retainedSuccessorFixture(),saved=f.input.snapshot.snapshot,prior=f.approval.deadline;

@@ -367,3 +367,46 @@ test('rejected dirty retained implementation is distinct read-only evidence, nev
  }
  assert.equal(JSON.stringify(f.rows),history);
 });
+
+test('GitHub CLI keeps formatted job logs byte-exact in a pipe, including on older runners',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'native-gh-log-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ writeFileSync(join(dir,'gh'),[
+  '#!/bin/sh',
+  'echo "$*" >> "$TRACE"',
+  'if [ "$CASE" = old ] && [ "$3" != "" ]; then echo "unknown flag: --allow-escape-sequences" >&2; exit 1; fi',
+  'if [ "$CASE" = error ]; then printf "\\033[31mprivate failure"; exit 1; fi',
+  'case "$2" in',
+  ' */logs) if [ "$3" != --allow-escape-sequences ] && [ "$CASE" != old ]; then exit 1; fi; printf "\\357\\273\\277\\033[31mabc\\033[0m\\r\\n";;',
+  ' */zip) [ -z "$3" ] || exit 1; printf "PK";;',
+  ' *) [ -z "$3" ] || exit 1; printf "{}";;',
+  'esac'
+ ].join('\n'),{mode:0o700});
+ const root='/repos/mfackrell/katie/actions/',trace=join(dir,'trace');
+ const run=mode=>execFileSync(process.execPath,['--input-type=module','-e',[
+  "import {githubRecoveryReader} from './scripts/benchmark/native-wip-recovery.mjs';",
+  "import assert from 'node:assert/strict';",
+  "const read=githubRecoveryReader('mfackrell/katie');",
+  "const path="+JSON.stringify(root)+";",
+  "if(process.env.CASE==='error'){assert.throws(()=>read(path+'jobs/123/logs',true),e=>!e.message.includes('private')&&!e.stdout&&e.message.includes('DENIED'));}",
+  "else{assert.deepEqual(read(path+'runs/123'),{});assert.equal(read(path+'artifacts/123/zip',true).toString(),'PK');",
+  "assert.equal(read(path+'jobs/123/logs',true).toString('hex'),'efbbbf1b5b33316d6162631b5b306d0d0a');}",
+ ].join('\n')],{env:{...process.env,PATH:dir+':'+process.env.PATH,TRACE:trace,CASE:mode},stdio:'pipe'});
+ for(const mode of ['current','old','error']){
+  writeFileSync(trace,'');
+  assert.equal(run(mode).length,0);
+  const lines=readFileSync(trace,'utf8').trim().split('\n');
+  assert.equal(lines.filter(l=>l.includes('--allow-escape-sequences')).length,1);
+  assert.equal(lines.filter(l=>l.includes('/logs')).length,mode==='old'?2:1);
+  assert.ok(lines.includes('api '+root+'jobs/123/logs --allow-escape-sequences'));
+ }
+});
+
+test('an untrusted transport cannot supply substitute evidence for missing GitHub diagnostics',async t=>{
+ const f=fixture(t,{phase:'implementation'});
+ const github=async(path,binary)=>path.includes('/artifacts?')?{total_count:0,artifacts:[]}:f.github(path,binary);
+ for(const retainedArchive of [undefined,{id:16076411669,runId:'123',bytes:'Zm9yZ2Vk',expiresAt:'2000-01-01'}]){
+  await assert.rejects(loadRejectedRetainedCheckpointDiagnostics({task:f.task,repository:'mfackrell/katie',
+   github,retainedWip:f.record,retainedArchive}),/NATIVE_WIP_RECOVERY_DENIED/);
+ }
+});

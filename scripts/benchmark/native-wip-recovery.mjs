@@ -108,7 +108,19 @@ export function githubRecoveryReader(repository){
  if(repository!=='mfackrell/katie')fail('repository mismatch');
  return (path,binary=false)=>{
   if(!path.startsWith(`/repos/${repository}/actions/`))fail('invalid evidence endpoint');
-  const bytes=execFileSync('gh',['api',path],{timeout:30000,maxBuffer:8*1024*1024,stdio:['ignore','pipe','pipe']});
+  // Job logs contain runner ANSI formatting. Keep the original bytes in a
+  // private pipe for hashing. Never send raw logs (including failures) to a TTY.
+  const rawLog=binary&&/^\/repos\/mfackrell\/katie\/actions\/jobs\/[1-9]\d*\/logs$/.test(path);
+  const options={timeout:30000,maxBuffer:8*1024*1024,stdio:['ignore','pipe','pipe']};
+  let bytes;
+  try{bytes=execFileSync('gh',['api',path,...(rawLog?['--allow-escape-sequences']:[])],options);}
+  catch(error){
+   if(!rawLog||error.status!==1||error.stdout?.length||
+      !/^unknown flag: --allow-escape-sequences\s/m.test(error.stderr?.toString()??''))
+    fail('GitHub evidence read failed');
+   try{bytes=execFileSync('gh',['api',path],options);}
+   catch{fail('private GitHub job log read failed');}
+  }
   return binary?bytes:JSON.parse(bytes.toString('utf8'));
  };
 }
@@ -130,13 +142,26 @@ async function recoveryInventory({task,repository,github}){
 }
 async function loadTrustedRecoveryDiagnostic(input,inventory){
  const {task,repository,github}=input;
- const {run,runId,matches}=inventory??await recoveryInventory(input);
- if(matches.length!==1||matches[0].expired||!Number.isSafeInteger(matches[0].id)||matches[0].size_in_bytes>8*1024*1024||
-    String(matches[0].workflow_run?.id)!==runId||matches[0].workflow_run?.head_sha!==run.head_sha)fail('missing, expired or ambiguous trusted diagnostics');
- const archive=await github(`/repos/${repository}/actions/artifacts/${matches[0].id}/zip`,true);
+ const {run,runId,matches,list}=inventory??await recoveryInventory(input);
+ const retained=input.retainedArchive;
+ if(retained&&(retained.runId!=='47856811505'||retained.id!==16076411669||
+    retained.release!=='bc0057cd468d05b22423e50d3312c63d03cc8791'||retained.attempt!==1||
+    retained.expiresAt!=='2026-12-14T15:42:22Z'||typeof retained.bytes!=='string'||retained.bytes.length>4600||
+    retained.sha256!=='96e1e5a26bc25f58c83d0ad1acc368bf3b2c4aab947573e0905fc75868198666'))
+   fail('unexpected retained archive identity');
+ const archived=retained&&Date.now()>=Date.parse(retained.expiresAt)&&
+  retained.runId===runId&&retained.release===run.head_sha&&retained.attempt===run.run_attempt&&
+  list.total_count===list.artifacts.length&&(!matches.length||matches.length===1&&matches[0].expired===true);
+ if(matches.length>1||(!matches.length&&!archived)||matches.some(a=>!Number.isSafeInteger(a.id)||
+    a.size_in_bytes>8*1024*1024||(!archived&&a.expired)||String(a.workflow_run?.id)!==runId||
+    a.workflow_run?.head_sha!==run.head_sha||retained&&a.id!==retained.id))fail('missing, expired or ambiguous trusted diagnostics');
+ const artifactId=archived?retained.id:matches[0].id;
+ const archive=archived?Buffer.from(retained.bytes,'base64'):await github(`/repos/${repository}/actions/artifacts/${artifactId}/zip`,true);
+ const artifactSha256=createHash('sha256').update(archive).digest('hex');
+ if(retained&&(!Number.isSafeInteger(artifactId)||retained.sha256!==artifactSha256))fail('retained archive digest mismatch');
  const diagnostics=readRecoveryArtifact(archive);
  if(diagnostics.taskId!==task.id||String(diagnostics.runId)!==runId||diagnostics.completed!==false)fail('diagnostics do not identify unfinished same-task WIP');
- return {run,runId,diagnostics,artifactId:matches[0].id,artifactSha256:createHash('sha256').update(archive).digest('hex')};
+ return {run,runId,diagnostics,artifactId,artifactSha256};
 }
 
 export async function loadRecoveryDiagnostics({task,repository,github,emptyBaselineSha=null}){
@@ -168,8 +193,8 @@ function validateDiagnostic({run,runId,diagnostics},emptyBaselineSha){
 // checkpoint nor a clean-baseline admission denial. Do not restore its bytes,
 // waive its scope rejection, or issue authority based on this inspection.
 // The caller must supply the separately authenticated earlier retained WIP.
-export async function loadRejectedRetainedCheckpointDiagnostics({task,repository,github,retainedWip}){
- const {run,runId,diagnostics,artifactId,artifactSha256}=await loadTrustedRecoveryDiagnostic({task,repository,github});
+export async function loadRejectedRetainedCheckpointDiagnostics({task,repository,github,retainedWip,retainedArchive}){
+ const {run,runId,diagnostics,artifactId,artifactSha256}=await loadTrustedRecoveryDiagnostic({task,repository,github,retainedArchive});
  const wip=retainedWip,scope=wip?.approvedScope;
  const recovery=diagnostics.recovery,phases=diagnostics.phases;
  const final=diagnostics.snapshots?.filter(s=>s.label==='final')??[];
@@ -269,16 +294,56 @@ export async function loadRetainedImplementationEvidence(input){
  return {record,run,diagnostics:null,retainedDiagnosticsDigest:proof.retainedDiagnosticsDigest};
 }
 
-export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,github,approval,project,context,refs,proof,snapshot,readOne}){
+// Only a database-operator release handoff can link an unconsumed claim to
+// a repaired runner. Recheck the actual terminal run and the full log on
+// both sides of dispatch. A missing receipt or uncertain run never qualifies.
+export async function verifyPregrantTransport({transport,task,approval,proof,github,repository}){
+ const source=approval.developer_authority?.releaseSha;
+ const failure=transport?.failedReceipt;
+ if(repository!=='mfackrell/katie'||!transport||transport.approvalId!==approval.id||
+    transport.taskId!==task.id||transport.projectId!==approval.project_id||
+    transport.source!==source||!sha(source)||!sha(transport.target)||transport.target===source||
+    transport.target!==proof.releaseSha||transport.target!==task.external.developerReleaseSha||
+    task.external.pregrantTransportRun!==49313328182||failure?.run_id!==49313328182||
+    failure.outcome!=='BLOCKED'||failure.pr_url!==null||failure.repository!==repository||
+    failure.issue_number!==task.external.issueNumber||failure.issue_number!==1238||
+    approval.consumed_at||approval.revoked_at||!transport.archive)
+  fail('pregrant transport binding changed');
+ const root='/repos/'+repository+'/actions/';
+ const run=await github(root+'runs/'+failure.run_id);
+ if(run.id!==failure.run_id||run.run_attempt!==1||run.status!=='completed'||run.conclusion!=='failure'||
+    run.event!=='workflow_dispatch'||run.path!=='.github/workflows/autonomous-development.yml'||
+    run.head_branch!=='main'||run.head_sha!==source||run.repository?.full_name!==repository||run.head_repository?.full_name!==repository)
+  fail('pregrant workflow changed');
+ const jobs=await github(root+'runs/'+run.id+'/jobs?filter=all&per_page=100');
+ const builds=jobs.jobs?.filter(j=>j.name==='build'),job=builds?.[0];
+ if(!Array.isArray(jobs.jobs)||jobs.total_count!==jobs.jobs.length||jobs.total_count>100||builds.length!==1||
+    job.id!==151736489631||job.run_id!==run.id||job.head_sha!==source||job.run_attempt!==1||
+    job.status!=='completed'||job.conclusion!=='failure'||
+    !job.steps?.some(s=>s.name==='Run approved native Developer through trusted gateway'&&s.conclusion==='failure')||
+    !job.steps?.some(s=>s.name==='Create draft pull request'&&s.conclusion==='skipped'))
+  fail('pregrant build evidence changed');
+ const log=await github(root+'jobs/'+job.id+'/logs',true);
+ if(jobLogDigest(log)!=='e25bee755dfaf96673a9c4fb5f7488450c42db89292fdc0aad837b8d8a42c7c9'||
+    !log.includes('the response contains terminal escape sequences; pass --allow-escape-sequences')||
+    !log.includes('Error: Command failed: gh api /repos/mfackrell/katie/actions/jobs/146759901474/logs'))
+  fail('pregrant log evidence changed');
+ return transport.archive;
+}
+
+export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,github,approval,project,context,refs,proof,snapshot,readOne,transport}){
  const authority=approval.developer_authority,marker=authority?.retainedCapacityAmendment,evidence=authority?.retainedCapacityEvidence;
  const saved=snapshot?.snapshot,wip=evidence?.retainedWip,latest=evidence?.latestFailure;
  const parent=await readOne('benchmark_native_spending_approvals','id',approval.previous_developer_approval_id);
  const offer=await readOne('benchmark_lifecycle_proposals','id',approval.developer_proposal_id);
  const decision=await readOne('benchmark_lifecycle_decisions','proposal_id',offer.id);
+ const retainedArchive=task.external?.pregrantTransportRun!==undefined
+  ?await verifyPregrantTransport({transport,task,approval,proof,github,repository}):null;
+ const authorizedRelease=retainedArchive?transport.source:proof.releaseSha;
  if(marker?.version!=='authenticated-retained-wip-capacity-v1'||evidence?.kind!=='authenticated-retained-wip-capacity'||evidence.version!==1||
     !wip||!latest||wip.version!==2||wip.kind!=='native-unverified-wip'||wip.phase!=='implementation'||wip.verification!=='unverified'||
     !['authenticated-clean-baseline','authenticated-rejected-checkpoint'].includes(latest.kind)||latest.version!==1||
-    proof.authorityKind!=='ordinary-developer'||proof.approvalId!==approval.id||proof.releaseSha!==authority.releaseSha||
+    proof.authorityKind!=='ordinary-developer'||proof.approvalId!==approval.id||authorizedRelease!==authority.releaseSha||
     proof.taskId!==task.id||proof.projectId!==project.id||proof.accountId!==approval.account_id||
     approval.consumed_at||approval.revoked_at||!parent.consumed_at||parent.revoked_at||parent.id!==latest.approvalId||
     parent.task_id!==task.id||parent.project_id!==project.id||parent.owner_id!==approval.owner_id||
@@ -306,7 +371,7 @@ export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,g
  if(approval.deadline!==parent.deadline){
   const window=await readOne('project_execution_windows','id',approval.id),proposed=offer.proposal?.proposed,stamp=Date.parse;
   if(!window||proposed?.windowStartsAt!=='authenticated_commit'||proposed.durationSeconds!==86400||proposed.expiresAt!==null||
-   window.id!==approval.id||window.project_id!==approval.project_id||window.owner_id!==approval.owner_id||window.release_sha!==proof.releaseSha||
+   window.id!==approval.id||window.project_id!==approval.project_id||window.owner_id!==approval.owner_id||window.release_sha!==authorizedRelease||
    stamp(window.prior_cutoff)!==stamp(parent.deadline)||stamp(window.cutoff)!==stamp(approval.deadline)||
    stamp(window.cutoff)-stamp(window.authorized_at)!==86400000||stamp(project.deadline)!==stamp(approval.deadline)||stamp(saved.mission?.deadline)!==stamp(approval.deadline))
    fail('retained owner execution-window receipt differs');
@@ -343,7 +408,8 @@ export async function loadRetainedOrdinaryRecoveryDiagnostics({task,repository,g
   return value;
  };
  if(latest.kind==='authenticated-rejected-checkpoint'){
-  const actual=await loadRejectedRetainedCheckpointDiagnostics({task,repository,github:latestReader,retainedWip:wip});
+  const actual=await loadRejectedRetainedCheckpointDiagnostics({task,repository,github:latestReader,retainedWip:wip,retainedArchive});
+  if(retainedArchive&&!latestArchive)latestArchive=actual.artifactSha256;
   if(retainedDigest(actual)!==retainedDigest(latest.diagnostic)||latestRun?.head_sha!==latest.releaseSha||
    latestRun.run_attempt!==latest.runAttempt||latestArchive!==latest.diagnostic.artifactSha256||
    latest.history?.code!=='NATIVE_WIP_CHECKPOINT_DENIED'||latest.history.runId!==latest.runId||
