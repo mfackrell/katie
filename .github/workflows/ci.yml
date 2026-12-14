@@ -2,72 +2,112 @@ name: ci
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  merge_group:
   push:
     branches:
       - main
 
+# Never share a cancellation group with a deployment, merge group or main push.
+concurrency:
+  group: qualification-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: anon-placeholder
+  SUPABASE_SERVICE_ROLE_KEY: service-role-placeholder
+
 jobs:
-  gate:
+  plan:
     runs-on: ubuntu-24.04
-    # The complete 474-file offline inventory, native PostgreSQL fixtures,
-    # build, smoke and office/browser acceptance exceeded 35 minutes twice.
-    # Keep the full gate mandatory and give its unchanged checks a bounded
-    # execution window; individual test processes retain strict deadlines.
-    timeout-minutes: 90
-    env:
-      NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: anon-placeholder
-      SUPABASE_SERVICE_ROLE_KEY: service-role-placeholder
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: read
+    outputs:
+      id: ${{ steps.plan.outputs.id }}
+      full: ${{ steps.plan.outputs.full }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      reuse: ${{ steps.plan.outputs.reuse }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Use signed Ubuntu archive mirror
-        run: |
-          # The previously preferred kernel.org mirror stalled both hosted jobs.
-          # Use official Ubuntu archives; retain the runner's signed APT sources.
-          test -f /etc/apt/sources.list.d/ubuntu.sources
-          test -f /usr/share/keyrings/ubuntu-archive-keyring.gpg
-          grep -Fq 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' /etc/apt/sources.list.d/ubuntu.sources
-          if test -f /etc/apt/apt-mirrors.txt; then
-            printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
-          # Fail promptly on network trouble rather than exhausting the job timer.
-          printf 'Acquire::Retries "2";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' | sudo tee /etc/apt/apt.conf.d/90-katie-ci-apt >/dev/null
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          node-version: 22
-          cache: npm
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/ci-environment
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+        run: node scripts/ci/qualify.mjs plan
 
-      - name: Install dependencies
-        run: npm ci
+  regression:
+    needs: plan
+    if: needs.plan.outputs.reuse == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: regression (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/ci-environment
+      - name: Execute isolated partition
+        run: node scripts/ci/qualify.mjs shard "$SHARD"
+        env:
+          PLAN_ID: ${{ needs.plan.outputs.id }}
+          SHARD: ${{ matrix.shard }}
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: test-report-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/report-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Install filesystem isolation
-        run: |
-          command -v bwrap >/dev/null || (sudo apt-get update && sudo apt-get install -y bubblewrap)
-          # This disposable job VM must permit the verifier's user namespaces.
-          # Network/filesystem isolation remains mandatory; no unsandboxed fallback.
-          if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+      - name: Preserve partition diagnostics
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: diagnostics-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: |
+            test-artifacts/documents/
+            test-artifacts/standalone-rail/
+            test-artifacts/presentation/
+          if-no-files-found: ignore
+          retention-days: 3
 
-      - name: Install PostgreSQL 16 for isolated integration tests
-        run: |
-          if ! test -x /usr/lib/postgresql/16/bin/initdb; then
-            sudo apt-get update
-            sudo apt-get install -y postgresql-16
-          fi
-          test -x /usr/lib/postgresql/16/bin/initdb
-
-      - name: Install available PostgreSQL fixture server
-        run: |
-          if ! find /usr/lib/postgresql -path '*/bin/initdb' -type f 2>/dev/null | grep -q .; then
-            sudo apt-get update
-            sudo apt-get install -y postgresql
-          fi
-          PG_INITDB="$(find /usr/lib/postgresql -path '*/bin/initdb' -type f | sort -V | tail -n 1)"
-          test -x "$PG_INITDB"
-          echo "KATIE_TEST_PG_BIN=$(dirname "$PG_INITDB")" >> "$GITHUB_ENV"
+  acceptance:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/ci-environment
+      - name: Generate the actual Word acceptance fixture on this host
+        if: needs.plan.outputs.full == 'true'
+        env:
+          PLAN_ID: ${{ needs.plan.outputs.id }}
+        run: node scripts/ci/qualify.mjs shard 4
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: needs.plan.outputs.full == 'true' && needs.plan.outputs.reuse == ''
+        with:
+          name: test-report-${{ github.run_attempt }}-4
+          path: ${{ runner.temp }}/report-4.json
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Verify same-task owner renewal in isolated PostgreSQL and Chromium
         run: node --test tests/benchmark-renewal-postgres.test.mjs tests/benchmark-development-renewal-browser.test.mjs
@@ -86,40 +126,48 @@ jobs:
           KATIE_TEST_LIFECYCLE_AUTHORIZATION: '1'
         run: node --test tests/benchmark-renewal-postgres.test.mjs
 
-      - name: Run strict CI gate (typecheck + all offline tests + build + smoke)
-        run: npm run ci:gate
+      - name: Typecheck and check URLs
+        run: npm run typecheck && npm run check:url
+
+      - name: Build and smoke
+        if: needs.plan.outputs.full == 'true'
+        run: npm run build && npm run smoke
 
       - name: Verify generated Word document in a standard office application
+        if: needs.plan.outputs.full == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y libreoffice-writer poppler-utils fonts-liberation
           node scripts/document-word-acceptance.mjs
 
       - name: Upload document acceptance artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && needs.plan.outputs.full == 'true'
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: document-production-acceptance
           path: test-artifacts/documents/
           if-no-files-found: error
 
       - name: Workspace navigation and continuity in Chromium
+        if: needs.plan.outputs.full == 'true'
         env:
           KATIE_UI_START_SERVER: "1"
           KATIE_UI_SERVER_MODE: start
         run: node scripts/workspace-ui-acceptance.mjs
 
       - name: Real Chromium Signal Sprint acceptance
+        if: needs.plan.outputs.full == 'true'
         env:
           SIGNAL_SPRINT_BROWSER_ACCEPTANCE: "1"
         run: node --test tests/game-development/signal-sprint.test.mjs
 
       - name: Presentation renderer browser acceptance
+        if: needs.plan.outputs.full == 'true'
         run: node scripts/presentation-browser-acceptance.mjs
 
       - name: Upload browser acceptance screenshots and diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && needs.plan.outputs.full == 'true'
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: standalone-status-rail-screenshots
           path: |
@@ -136,9 +184,9 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: service-role-placeholder
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: npm
@@ -152,10 +200,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: npm
@@ -169,13 +217,15 @@ jobs:
 
 
   native-verifier-environment:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     name: Native verifier PostgreSQL and historical visual rejection
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
       - name: Use signed Ubuntu archive mirror
@@ -190,7 +240,7 @@ jobs:
           fi
           # Fail promptly on network trouble rather than exhausting the job timer.
           printf 'Acquire::Retries "2";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' | sudo tee /etc/apt/apt.conf.d/90-katie-ci-apt >/dev/null
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
       - run: npm ci --ignore-scripts
@@ -231,7 +281,7 @@ jobs:
           node "$GITHUB_WORKSPACE/tests/helpers/qualify-task4a-visual-rejection.mjs" --request "$RUNNER_TEMP/task4a-request.md" --report "$RUNNER_TEMP/task4a-acceptance.json" --log "$RUNNER_TEMP/task4a-verification.log" --exit "$result"
       - name: Preserve nonbillable verification evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: task4a-native-verifier-evidence
           path: |
@@ -243,3 +293,48 @@ jobs:
             ${{ runner.temp }}/project-test-diagnostics-*/standalone-rail/*.png
           if-no-files-found: warn
           retention-days: 30
+
+  gate:
+    # A draft result must never satisfy the required ready-to-merge check.
+    name: ${{ github.event.pull_request.draft && 'draft-feedback' || 'gate' }}
+    if: always()
+    needs: [plan, regression, acceptance, review-completion, video-fallback, native-verifier-environment]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: read
+    steps:
+      - name: Reject failed, missing or cancelled prerequisites
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          node -e 'const jobs=Object.values(JSON.parse(process.env.NEEDS)); if (jobs.length!==6 || jobs.some(j=>!["success","skipped"].includes(j.result))) process.exit(1)'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/ci-environment
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        if: needs.plan.outputs.reuse == ''
+        with:
+          pattern: test-report-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/reports
+          merge-multiple: true
+      - name: Reconcile test inventory
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+          PLAN_ID: ${{ needs.plan.outputs.id }}
+          REUSE: ${{ needs.plan.outputs.reuse }}
+          JOBS: ${{ toJSON(needs) }}
+        run: node scripts/ci/qualify.mjs verify
+      - name: Publish qualification evidence
+        if: steps.verify.outputs.proof != ''
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: qualification-v1-${{ steps.verify.outputs.proof }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qualification.json
+          if-no-files-found: error
+          retention-days: 3

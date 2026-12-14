@@ -18,6 +18,7 @@
     "db:migrate": "node scripts/run-migrations.mjs",
     "smoke": "node scripts/smoke-runtime.mjs",
     "ci:gate": "npm run typecheck && npm test && npm run check:url && npm run build && npm run smoke",
+    "test:changed": "node scripts/ci/qualify.mjs local",
     "test:website": "node scripts/run-tests.mjs website",
     "postbuild": "node scripts/video-upload-production-smoke.mjs",
     "test:video-fallback": "node scripts/run-tests.mjs video-fallback",

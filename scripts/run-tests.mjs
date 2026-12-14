@@ -111,27 +111,49 @@ function runVitest(files, reportPath) {
     throw new Error("Vitest did not execute every selected file and test successfully");
   }
   console.log(`Vitest: ${files.length} files, ${report.numPassedTests} passed, 0 failed/skipped/todo.`);
+  return report.testResults.map(test => ({
+    file: relative(root, test.name),
+    counts: { tests: test.assertionResults.length, passed: test.assertionResults.length,
+      failed: 0, skipped: 0, cancelled: 0, todo: 0 },
+  }));
+}
+
+export function inventory() {
+  return [...discover(join(root, "tests")), ...discover(join(root, "packages"))];
+}
+
+export function runFiles(files) {
+  const available = new Set(inventory());
+  if (!files.length || new Set(files).size !== files.length || files.some(file => !available.has(file))) {
+    throw new Error("Missing, duplicate or unrecognized test file");
+  }
+  return run("selection", files);
 }
 
 function main() {
   const suite = process.argv[2] ?? "all";
   if (!["all", "vitest", ...Object.keys(focused)].includes(suite)) throw new Error(`Unknown suite: ${suite}`);
-  const inventory = [...discover(join(root, "tests")), ...discover(join(root, "packages"))];
+  run(suite, inventory());
+}
+
+function run(suite, files) {
+  const results = [];
   const vitestFiles = [];
   const nodeFiles = [];
-  for (const file of inventory) {
+  for (const file of files) {
     const source = readFileSync(file, "utf8");
     if (/from\s+["']vitest["']/.test(source)) vitestFiles.push(file);
     else if (/from\s+["']node:test["']/.test(source)) nodeFiles.push(file);
     else throw new Error(`Unclassified test file: ${file}`);
   }
-  const selected = suite === "all" ? nodeFiles : suite === "vitest" ? [] : focused[suite].map(name => {
+  const selected = suite === "all" || suite === "selection" ? nodeFiles : suite === "vitest" ? [] : focused[suite].map(name => {
     const matches = nodeFiles.filter(file => file.endsWith(`/${name}.test.ts`) || file.endsWith(`/${name}.test.mjs`));
     if (matches.length !== 1) throw new Error(`Missing or ambiguous test: ${name}`);
     return matches[0];
   });
   const output = suite === "website" || suite === "review" ? ".website-test-dist" : ".test-dist";
-  if (selected.some(file => file.endsWith(".ts"))) {
+  // Some PostgreSQL harnesses import the emitted application via createRequire.
+  if (selected.some(file => file.endsWith(".ts") || /\/(routing-preferences|standalone-accounting)-postgres\.test\.mjs$/.test(file))) {
     rmSync(output, { recursive: true, force: true });
     const config = output === ".test-dist" ? "tsconfig.tests.json" : "tsconfig.website-tests.json";
     const compiled = execute(["node_modules/typescript/bin/tsc", "-p", config], { stdio: "inherit" });
@@ -153,15 +175,17 @@ function main() {
       if (!existsSync(executable)) { console.error(`Missing emitted test: ${executable}`); failures += 1; continue; }
       try {
         const counts = runNodeFile(executable, join(reports, `${index}.json`));
+        results.push({ file, counts });
         for (const key of Object.keys(total)) total[key] += counts[key];
       } catch (error) { console.error(error); failures += 1; }
     }
-    if (suite === "all" || suite === "vitest") {
-      try { runVitest(vitestFiles, join(reports, "vitest.json")); }
+    if (suite === "all" || suite === "vitest" || (suite === "selection" && vitestFiles.length)) {
+      try { results.push(...runVitest(vitestFiles, join(reports, "vitest.json"))); }
       catch (error) { console.error(error); failures += 1; }
     }
     console.log(`\nNode totals for successful files: ${JSON.stringify(total)}; ${failures} failed files/suites.`);
-    if (failures) process.exitCode = 1;
+    if (failures) throw new Error(`Test execution failed in ${failures} files/suites`);
+    return results;
   } finally { rmSync(reports, { recursive: true, force: true }); }
 }
 
