@@ -1,4 +1,5 @@
 import { isNonConversationalModel } from "./non-conversational";
+import { PUBLISHED_EVIDENCE_RECHECK_MS } from "./published-evidence-window";
 import { getSupabaseAdminClient } from "@/lib/data/supabase/admin";
 import type { LlmProvider } from "@/lib/providers/types";
 import { fetchOfficialModelEvidence, officialModelSpec, readDocumentedRuntimeEvidence, refreshDocumentedRuntimeEvidence,
@@ -534,7 +535,7 @@ export async function refreshModelRegistry(providers: LlmProvider[], options?: {
           const matchingSource = prior?.source_metadata?.capability_verification_source === spec.documentUrl &&
             prior?.source_metadata?.pricing_verification_source === spec.documentUrl;
           return !matchingSource || !Number.isFinite(previous) ||
-            Date.now() - previous >= 20 * 60 * 60 * 1000;
+            Date.now() - previous >= PUBLISHED_EVIDENCE_RECHECK_MS;
         });
         await Promise.all(candidates.map(async (modelId) => {
           const normalized = normalizeModelId(modelId);

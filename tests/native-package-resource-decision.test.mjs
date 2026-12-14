@@ -213,6 +213,17 @@ test('rejected retained proposal restores the prior complete lifecycle allocatio
  assert.equal(proposal.proposed.assessmentTokens,snapshot.position.assessmentTokens);assert.equal(proposal.proposed.assessmentCalls,snapshot.position.assessmentCalls);
  assert.match(proposal.uncertainties.join(' '),/delegated worker headroom/);
  assert.deepEqual(plain(entry.plan),plain(prior));assert.deepEqual(plain(input),before);
+ // An unchanged tariff can get a new verification timestamp during review.
+ // Only the review deadline and digest may move. Execution starts on approval.
+ const withPricing=verifiedAt=>api.rejectedRetainedNativePackageLifecycleProposal(
+  {...snapshot,snapshot:{...snapshot.snapshot,pricing:{status:'verified',verifiedAt}}},capacity,checkpoint,now);
+ const near=withPricing(now-20*3600000+390000);
+ assert.equal(near.expiresAt,now+390000);
+ assert.notEqual(near.id,proposal.id);
+ assert.deepEqual({...plain(near),expiresAt:proposal.expiresAt,id:proposal.id},plain(proposal));
+ assert.equal(withPricing(now).expiresAt,now+3600000);
+ assert.equal(withPricing(now-20*3600000).expiresAt,now+300000);
+ assert.equal(withPricing(now-20*3600000-300000).expiresAt,now+3600000);
  capacity.rejectedReentry.otherChildTokens=1950309;assert.throws(()=>api.rejectedRetainedNativePackageLifecycleProposal(...input),/parent or protected allocation/);capacity.rejectedReentry.otherChildTokens=731541;
  capacity.usage.packageTokens++;assert.throws(()=>api.rejectedRetainedNativePackageLifecycleProposal(...input),/Settled retained usage differs/);capacity.usage.packageTokens--;
  capacity.rejectedReentry.priorPlan.availableTokens--;assert.throws(()=>api.rejectedRetainedNativePackageLifecycleProposal(...input),/Previous completion plan/);
