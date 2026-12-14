@@ -1,0 +1,56 @@
+name: Katie offline environment
+description: Install locked dependencies and prepare the disposable PostgreSQL and browser host.
+runs:
+  using: composite
+  steps:
+    - name: Use signed Ubuntu archive mirror
+      shell: bash
+      run: |
+        # The previously preferred kernel.org mirror stalled both hosted jobs.
+        # Use official Ubuntu archives; retain the runner's signed APT sources.
+        test -f /etc/apt/sources.list.d/ubuntu.sources
+        test -f /usr/share/keyrings/ubuntu-archive-keyring.gpg
+        grep -Fq 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' /etc/apt/sources.list.d/ubuntu.sources
+        if test -f /etc/apt/apt-mirrors.txt; then
+          printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+        fi
+        # Fail promptly on network trouble rather than exhausting the job timer.
+        printf 'Acquire::Retries "2";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' | sudo tee /etc/apt/apt.conf.d/90-katie-ci-apt >/dev/null
+
+    - name: Setup Node
+      uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      with:
+        node-version: 22
+        cache: npm
+
+    - name: Install dependencies
+      shell: bash
+      run: npm ci
+
+    - name: Install filesystem isolation
+      shell: bash
+      run: |
+        command -v bwrap >/dev/null || (sudo apt-get update && sudo apt-get install -y bubblewrap)
+        # This disposable job VM must permit the verifier's user namespaces.
+        # Network/filesystem isolation remains mandatory; no unsandboxed fallback.
+        if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+
+    - name: Install PostgreSQL 16 for isolated integration tests
+      shell: bash
+      run: |
+        if ! test -x /usr/lib/postgresql/16/bin/initdb; then
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+        fi
+        test -x /usr/lib/postgresql/16/bin/initdb
+
+    - name: Install available PostgreSQL fixture server
+      shell: bash
+      run: |
+        if ! find /usr/lib/postgresql -path '*/bin/initdb' -type f 2>/dev/null | grep -q .; then
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+        fi
+        PG_INITDB="$(find /usr/lib/postgresql -path '*/bin/initdb' -type f | sort -V | tail -n 1)"
+        test -x "$PG_INITDB"
+        echo "KATIE_TEST_PG_BIN=$(dirname "$PG_INITDB")" >> "$GITHUB_ENV"

@@ -61,3 +61,37 @@ smoke check does not deploy the application.
 
 See [Work Package 1 results](work-package-1-testing-baseline.md) for the baseline
 failures, contract evidence, corrections and exact verification results.
+
+## Progressive qualification
+
+Use `npm run test:changed` in an active checkout. It includes untracked files and
+staged and unstaged changes. For committed work, pass a full base SHA with
+`npm run test:changed -- "$(git merge-base origin/main HEAD)"`. Use a draft PR
+for incremental work. The selector follows reverse TypeScript dependencies,
+aliases, source-reading tests and uncertain loaders. Drafts add critical controls,
+type checking, URLs, authorization fixtures, review and video regressions.
+Unclassified, sensitive, deleted or ambiguous changes expand to full coverage.
+A draft publishes only `draft-feedback`. Marking it ready, updating a ready PR
+or entering a merge group requires the complete gate. Only PR runs superseded
+on the same PR are cancelled. Main CI and migration jobs are independent.
+
+Full CI runs four balanced offline partitions on fresh Ubuntu VMs. Each has
+its own PostgreSQL data, port namespace, browser, checkout and temporary files.
+Files on a VM run sequentially with the usual individual deadlines. The
+acceptance VM owns the document-production test because LibreOffice consumes
+its output. Update the scheduling weights with `node scripts/ci/measure.mjs
+job-*.log > scripts/ci/timings.json` using timestamped successful test job logs.
+Weights never select tests. The gate rediscovers the inventory and checks the
+revision, run, attempt, assigned files and every completion count. To retry
+a failed run, rerun all its jobs together. Combining attempts is rejected.
+
+On main, only a successful same-repository merge with both parents, source tree,
+lockfile, installed packages, runner image, runtime, PostgreSQL, isolation tools,
+test configuration and partition inventory matching the reconciled PR evidence
+can reuse offline results. A missing or unverifiable receipt starts fresh tests.
+Production still performs native, authorization, document, browser, build and
+smoke checks. The verifier rechecks evidence before success. Unexpected changes
+during that check fail closed. The separate production migration remains serialized.
+
+Require the GitHub Actions `gate` check on an up-to-date pull request to main.
+A failed draft, an obsolete run and a successful partial run are never release evidence.
