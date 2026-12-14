@@ -1,0 +1,68 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import ts from 'typescript';
+
+const source=readFileSync('lib/agents/development.ts','utf8');
+const start=source.indexOf('  const issue=Number(task.external.issueNumber);',source.indexOf('async function dispatchOrdinaryNativeDevelopment'));
+const end=source.indexOf('\n if(rows.data.length<8)',start);
+assert.ok(start>0&&end>start);
+const dispatch=ts.transpileModule('(async()=>{for(const a of [approval]){'+source.slice(start,end)+'return false;})()',
+ {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+function setup(){
+ const events=[],release='b'.repeat(40),c={projectId:'project',scopeHash:'scope',baselineSha:'base',contractHash:'contract'};
+ const previous={...c,authorityKind:'ordinary-developer',taskId:'task',approvalId:'parent',accountId:'account',releaseSha:'a'.repeat(40)};
+ const task={id:'task',external:{issueNumber:1238,lifecycleProposalId:'proposal',developerApprovalId:'child'}};
+ const checkpoint={kind:'native-unverified-wip',runId:'49347552887',approvalId:previous.approvalId,releaseSha:previous.releaseSha};
+ let claimed=false;
+ const context={task,release,c,key:'test-only',retainedEvidence:undefined,authority:{authorityKind:'ordinary-developer'},
+  postpaid:false,body:'new signed body',binding:{owner:'mfackrell',repo:'katie'},
+  approval:{id:'child',account_id:'account',previous_developer_approval_id:'parent',
+    developer_authority:{parentCapacityProposal:'proposal',checkpoint}},
+  marker:()=> 'task-marker',unpackDevelopmentRequest:x=>x,readDeveloperHandoff:()=>previous,
+  readTask:async()=>task,save:async()=>events.push('save'),
+  db:{rpc:async(name,args)=>{assert.equal(name,'developer_claim_dispatch');assert.equal(args.p_approval,'child');
+   assert.equal(args.p_release,release);events.push('claim');const accepted=!claimed;claimed=true;return {data:accepted,error:null};}},
+  client:{issues:{get:async()=>({data:{user:{login:'mfackrell'},body:'task-marker\nprior signed request'}}),update:async()=>events.push('update')},
+   actions:{createWorkflowDispatch:async()=>events.push('dispatch')}}};
+ return {context,previous,checkpoint,events,task,run:()=>runInNewContext(dispatch,context)};
+}
+test('parent capacity continuation binds the prior signed issue and refuses stale transport or identity',async()=>{
+ for(const key of ['authorityKind','projectId','taskId','scopeHash','contractHash','accountId','baselineSha','approvalId','releaseSha']){
+  const f=setup();f.previous[key]='changed';assert.equal(await f.run(),false,key);assert.deepEqual(f.events,[]);
+ }
+ for(const key of ['kind','runId','approvalId','releaseSha']){
+  const f=setup();f.checkpoint[key]='changed';assert.equal(await f.run(),false,key);assert.deepEqual(f.events,[]);
+ }
+ for(const key of ['developerApprovalId','lifecycleProposalId','pregrantTransportRun']){
+  const f=setup();f.task.external[key]='changed';assert.equal(await f.run(),false,key);assert.deepEqual(f.events,[]);
+ }
+});
+test('parent amendment uses the ordinary single dispatch claim, including on uncertain acceptance',async()=>{
+ for(const uncertain of [false,true]){
+  const f=setup();
+  if(uncertain){
+   f.context.client.actions.createWorkflowDispatch=async()=>{f.events.push('dispatch');throw Error('uncertain');};
+   await assert.rejects(f.run(),/uncertain/);
+  }else assert.equal(await f.run(),true);
+  assert.equal(await f.run(),false);
+  assert.deepEqual(f.events,['claim','update','dispatch',...(uncertain?[]:['save']),'claim']);
+ }
+});
+test('review displays shared capacity separately from unchanged developer limits',()=>{
+ const ui=readFileSync('components/lifecycle-owner-approval.tsx','utf8');
+ const render=ui.slice(ui.indexOf(' const reentry='),ui.lastIndexOf('}'));
+ const js=ts.transpileModule('(()=>{'+render+'})()',{fileName:'approval.tsx',
+  compilerOptions:{jsx:ts.JsxEmit.React,jsxFactory:'render',jsxFragmentFactory:'fragment',target:ts.ScriptTarget.ES2022}}).outputText;
+ const p={binding:{},current:{},proposed:{},remaining:[],completed:[],shortages:['executionAuthority'],uncertainties:[],
+  additions:{nativeCalls:0,tokens:0},evidence:[{kind:'native-parent-capacity-v1',
+   parentAmendment:{projectTokens:{current:1950309,proposed:2115558},root:{current:1950309,proposed:2115558},worker:{current:759931,proposed:759931}},
+   currentDelegated:{},resources:{},nativePreflight:{remainingTokens:153688,requiredCalls:13,requiredTokens:275574},restoredNativeRemaining:318937}]};
+ const ctx={p,result:{state:'pending'},statuses:{},number:String,dollars:String,exactDollars:String,date:String,modal:x=>x,
+  render:(tag,props,...children)=>tag==='pre'?'':children.flat(Infinity).join(''),fragment:'fragment'};
+ const html=runInNewContext(js,ctx);
+ for(const v of ['165249','153688','275574','318937','1950309','2115558','Dollar limits'])assert.ok(html.includes(v),v);
+ assert.doesNotMatch(html,/0 additional cumulative tokens/);
+ p.evidence=[];assert.match(runInNewContext(js,ctx),/0 additional cumulative tokens/);
+});
