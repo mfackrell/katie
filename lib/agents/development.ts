@@ -1156,7 +1156,6 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
   if(!a.developer_authority||Date.parse(a.deadline)<=Date.now())continue;
   let task:AgentTask,c:Awaited<ReturnType<typeof getDevelopmentProjectContext>>;
   let retainedEvidence:Awaited<ReturnType<typeof authenticatedRetainedDispatch>>|undefined;
-  let pregrantTransport=false;
   // The original post-paid owner consent deliberately leaves project/mission
   // BLOCKED until task4a_postpaid_claim validates all three immutable receipts.
   // Ordinary dispatch's scope loader requires RUNNING, making that claim
@@ -1207,7 +1206,6 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
       if(task.status!=='dispatching')continue;
       if(task.external.pregrantTransportRun!==undefined){
        if(task.external.developerReleaseSha!==release||task.external.developerApprovalId!==a.id)continue;
-       pregrantTransport=true;
       }else{
        retainedEvidence=await authenticatedRetainedDispatch(task.id,a.id,release);
        if(digest(retainedEvidence.retainedWip)!==digest(a.developer_authority.checkpoint))continue;
@@ -1255,6 +1253,8 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
   const source=c.originalUserOutcome&&c.approvedMilestone?c.originalUserOutcome+'\n'+JSON.stringify(c.approvedMilestone)+'\n':'';
   const body=packDevelopmentRequest(marker(task)+'\n\n'+header+'\n'+projectHeader+'\n'+source+task.input+'\n\nSaved agent responsibilities:\n'+task.snapshot.instructions+'\nDefinition version: '+task.definition_version,marker(task));
   const issue=Number(task.external.issueNumber);
+  const pregrantTransport=task.external.pregrantTransportRun!==undefined&&
+    a.developer_authority?.retainedCapacityAmendment?.version==='authenticated-retained-wip-capacity-v1';
   let recoveredClaimedDispatch=false,postpaidClaimedDispatch=false,replacementClaimedDispatch=false,capacityClaimedDispatch=false;
   if(a.previous_developer_approval_id){
    if(!Number.isSafeInteger(issue)||issue<1)continue;
