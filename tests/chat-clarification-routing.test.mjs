@@ -829,6 +829,7 @@ test('v10 keeps unbound writing corrections out of saved-project resolution with
   assert.equal((await run(unbound, correction, 'v13')).resolutions, 0);
   assert.equal((await run(unbound, correction, 'v14')).resolutions, 0);
   assert.equal((await run(unbound, correction, 'v15')).resolutions, 0);
+  assert.equal((await run(unbound, correction, 'v16')).resolutions, 0);
   assert.equal((await run(active, correction)).resolutions, 1);
   assert.equal((await run({...unbound, projectClarification:'Which saved project?'}, correction)).resolutions, 1);
   for (const explicit of ['Resume the project from last week.', 'Continue this project.', 'Return to that project.', 'Review the saved project.'])
