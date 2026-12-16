@@ -2535,6 +2535,8 @@ export async function chooseRoutingWithLLM(args: {
   comparisonRequired?: boolean;
   /** v10: distinguish dialogue ratings from deliverable evidence for all judges. */
   purposeScopedEvidence?: boolean;
+  /** v11: attribute reviewed dimensions to the model whose cells are cited. */
+  scopedComparisons?: boolean;
   lockedUnderstanding?: InferredRequestClassification | null;
   timeoutMs?: number;
   routing_mode?: RoutingMode;
@@ -2772,7 +2774,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
       const original = args.consolidatedDecision && savedAttempt ? originalInputs.get(savedAttempt) : undefined;
       if (args.consolidatedDecision && savedAttempt && !original) return null;
       const suppliedCandidates = original ? original.candidates : args.requestEvidence?.candidates;
-      const validateMatrixFacts = original ? routingJudgmentFactValidator(original.matrix, args.sourceGroundedConversation === true, args.purposeScopedEvidence === true) : currentMatrixFacts;
+      const validateMatrixFacts = original ? routingJudgmentFactValidator(original.matrix, args.sourceGroundedConversation === true, args.purposeScopedEvidence === true, args.scopedComparisons === true) : currentMatrixFacts;
       const hasSuppliedPrice = (provider: ProviderName, model: string) => args.consolidatedDecision && validateMatrixFacts
         ? validateMatrixFacts.hasPrice(provider, model) : Boolean(getModelPrice(provider, model));
       const parsed = JSON.parse(extractJsonObject(trimmed) ?? trimmed) as Record<string, unknown>;
@@ -3141,7 +3143,7 @@ EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, s
   };
   const candidateMatrix = neutral
     ? buildRoutingCapabilityMatrix(args.candidates, args.registryLookup, args.requestEvidence) : undefined;
-  const currentMatrixFacts = candidateMatrix ? routingJudgmentFactValidator(candidateMatrix, args.sourceGroundedConversation === true, args.purposeScopedEvidence === true) : undefined;
+  const currentMatrixFacts = candidateMatrix ? routingJudgmentFactValidator(candidateMatrix, args.sourceGroundedConversation === true, args.purposeScopedEvidence === true, args.scopedComparisons === true) : undefined;
   // Consolidated decisions have one complete instruction set. Keep the legacy
   // prefix unchanged for already-persisted resumes and non-standalone routing.
   const conversationEvidence = args.reliableQualityRouting && candidateMatrix
@@ -3159,7 +3161,14 @@ EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, s
     // conversation-only citation on a drafting or calculation request.
     ...(args.purposeScopedEvidence ? {response_purpose_rules: {
       deliverable: {material_dimensions: [], rating_evidence: [],
-        evidence_basis_kind: "Use reasoned_inference with uncertainty unless you have applicable documented_capability, attributed_feedback or verified_outcome. Dialogue ratings cannot support deliverables."},
+        ...(args.scopedComparisons ? {
+          allowed_evidence_basis_kinds: ["reasoned_inference", "documented_capability", "attributed_feedback", "verified_outcome"],
+          rule: "For writing, rewriting, math and analysis ignore conversation_evidence entirely. When evidence is indirect select reasoned_inference, explain the required skill and state uncertainty. Never use reviewed_rating or quote dialogue scores for a deliverable.",
+        } : {evidence_basis_kind: "Use reasoned_inference with uncertainty unless you have applicable documented_capability, attributed_feedback or verified_outcome. Dialogue ratings cannot support deliverables."})},
+      ...(args.scopedComparisons ? {unmeasured_comparison: {
+        quality_qualified: false, qualification_reason: "No measured evidence is supplied for the material conversational dimensions",
+        why_not_selected: "Name the task requirement for which the alternative has insufficient evidence. Do not rank missing scores.",
+      }} : {}),
       conversation: "Fill material_dimensions. Copy exact relevant refs into rating_evidence. Only use reviewed_rating for a selected model with its OWN cited cells. Without those, explain uncertainty and cite a measured comparator if available. Unmeasured means unknown.",
       selection_justification: "Explain task quality only. No price or affordability language anywhere except cost_after_qualification. Check both models independently. Never claim a missing measurement ranks lower.",
     }} : {}),

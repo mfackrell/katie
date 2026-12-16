@@ -146,6 +146,18 @@ const coordinatedAbsentRatingSuffix = new RegExp(
 const absentMetricBeforeDimension = new RegExp(
   String.raw`\b(?:no|without|lacks?|lacking|missing)\s+(?:(?:measured|supplied|reviewed|documented|verified|comparable)\s+){0,3}${metric}\s+(?:for|on|in|of)\s+(?:(?:${dimensionWords})\s*(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+))*$`, 'i');
 
+// In an unqualified comparison, a denial of reviewed evidence is
+// distinct from a ranking. Limit scope to the adjacent list, and require
+// an exact selected-model citation before admitting a comparative clause.
+const reviewSeparator = String.raw`(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)`;
+const reviewedList = String.raw`(?:(?:${dimensionWords})${reviewSeparator}){0,4}`;
+const deniedReview = String.raw`\blacks?\s+(?:(?:the|any|explicit|independently|independent|reviewed|documented|verified|specific|direct)\s+){1,4}`;
+const reviewFirst = new RegExp(deniedReview + String.raw`(?:high\s+)?(?:review\s+)?${metric}\s+(?:for|on|in|of)\s+` + reviewedList + '$', 'i');
+const reviewLast = new RegExp(deniedReview + reviewedList + '$', 'i');
+const listEnd = String.raw`(?:${reviewSeparator}(?:${dimensionWords})){0,4}`;
+const selectedContrast = new RegExp('^' + listEnd + String.raw`\s+(?:that|which) the selected model (?:demonstrates|has|shows)\s*$`, 'i');
+const absentTail = new RegExp('^' + listEnd + String.raw`\s+${metric}(?:\s+for\s+[a-z ,]{1,120})?\s*$`, 'i');
+
 // Preserve the original model/price attribution boundary except at an Oxford
 // comma inside a single, explicitly negated list of rating dimensions.
 function absenceAwareClauses(text: string) {
@@ -159,7 +171,7 @@ function absenceAwareClauses(text: string) {
  * establish task fit from prose and never chooses or scores an answering model.
  * Build once from the exact matrix serialized for these four original judges. */
 export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, explicitAbsenceLists = false,
-  directRatingAbsence = false) {
+  directRatingAbsence = false, scopedComparisons = false) {
   const models = new Map<string, ModelFacts>();
   const providerColumn = matrix.columns.indexOf('provider_index');
   const modelColumn = matrix.columns.indexOf('model');
@@ -204,7 +216,7 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
     const alternatives = Array.isArray(parsed.alternatives) ? parsed.alternatives.map(object) : [];
     const otherFacts = alternatives.map(row => models.get(`${string(row.provider)}:${string(row.model)}`)).filter((row): row is ModelFacts => !!row);
     const qualification = object(parsed.quality_qualification);
-    const fields: Array<{ text: string; subject: ModelFacts; comparison?: ModelFacts }> = [
+    const fields: Array<{ text: string; subject: ModelFacts; comparison?: ModelFacts; unmeasured?: boolean }> = [
       ...[parsed.selection_justification, qualification.selected_fit, qualification.evidence_basis,
         qualification.comparative_uncertainty, qualification.cost_after_qualification]
         .filter((value): value is string => typeof value === 'string')
@@ -213,7 +225,9 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
         const subject = models.get(`${string(row.provider)}:${string(row.model)}`);
         return subject ? [row.why_not_selected, row.qualification_reason]
           .filter((value): value is string => typeof value === 'string')
-          .map(text => ({ text, subject, comparison: selectedFacts })) : [];
+          .map(text => ({ text, subject, comparison: selectedFacts,
+            unmeasured: scopedComparisons && row.quality_qualified === false &&
+              /^no measured evidence is supplied for the material conversational dimensions\b/i.test(string(row.qualification_reason)) })) : [];
       }),
     ];
 
@@ -227,6 +241,23 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
           const numeric = after.match(/^\s*(?:(?:rating|score|proxy)\s*)?(?:(?:is|of|equals|:)\s*)?\(?\s*(\d+(?:\.\d+)?)(?:\s*\/\s*10)?(?=[\s,;)\.]|$)/i);
           const precedingNumeric = before.match(/\b(\d+(?:\.\d+)?)\s*\/\s*10\s+(?:(?:for|in|on)\s+)?$/i);
           if (!beforeMetric.test(before) && !afterMetric.test(after) && !numeric && !precedingNumeric) continue;
+          if (field.unmeasured && explicitAbsenceLists && !numeric && !precedingNumeric &&
+              conversationDimensions.has(dimension) && !field.subject.ratings.has(dimension) &&
+              !/(?:\b(?:not|never|hardly|neither|rarely|scarcely)|n['’]t)\b(?:\s+\w+){0,4}\s+lacks?\b/i.test(before) &&
+              !refs.some(ref => ref.model !== field.subject)) {
+            if (reviewLast.test(before) && absentTail.test(after) &&
+                !/\b(?:is|are|was|has|shows?|and is|therefore|thus|so|proves?|proving|ranks?|ranking|lower|higher|better|worse|weaker|stronger|inferior(?:ity)?|superior(?:ity)?|outperform\w*|underperform\w*)\b/i.test(after)) continue;
+            if (reviewFirst.test(before) && selectedContrast.test(after)) {
+              const citations = qualification.rating_evidence;
+              // For this exception only, a "high" claim must cite the upper
+              // third of the 1–10 scale. This never scores or ranks a candidate.
+              const claimsHigh = /\bhigh\s+(?:review\s+)?(?:ratings?|scores?|proxies|proxy)\b/i.test(before);
+              if (Array.isArray(citations) && conversationRatingRows(matrix).some(row =>
+                row.provider === selected.provider && row.model === selected.model &&
+                row.ratings.some(cell => cell.dimension === dimension && (!claimsHigh || cell.value >= 8) &&
+                  citations.includes(ratingCitation(row.provider,row.model,cell.column,cell.value))))) continue;
+            }
+          }
           // v10: "lacks direct X ratings evidence" denies a measurement for
           // just this dimension. Never exempt a score or the rest of the clause.
           if (directRatingAbsence && explicitAbsenceLists && !numeric && !precedingNumeric &&

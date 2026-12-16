@@ -124,7 +124,7 @@ test('named column ordering and confidence overrides govern numeric rating valid
 const parsedPublic = (text: string) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as Record<string, unknown>;
 type CapturedCase = typeof captured.cases[number];
 async function replay(t: TestContext, fixture: CapturedCase, options: {
-  recoveryFailure?: Error; saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; typed?: boolean; v8?: boolean; v9?: boolean; v10?: boolean; context?: string; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
+  recoveryFailure?: Error; saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; typed?: boolean; v8?: boolean; v9?: boolean; v10?: boolean; v11?: boolean; context?: string; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
 } = {}) {
   const matrix = fixture.matrix as unknown as RoutingCapabilityMatrix;
   t.mock.method(matrixModule, 'buildRoutingCapabilityMatrix', () => matrix);
@@ -183,7 +183,7 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
   const result = await runWithStandaloneAccounting({ userId: 'fixture-owner', actorId: 'fixture-actor',
     chatId: 'fixture-chat', requestId: fixture.requestId }, () => chooseRoutingWithLLM({
     prompt: fixture.prompt, conversationContext: options.context, intent: 'general-text', routing_mode: fixture.routingMode as 'best_value',
-    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, typedConversationEvidence: options.typed, groundedJudgeBrief: options.v8, comparisonRequired: options.v9, purposeScopedEvidence: options.v10, qualityAwareConversation: options.typed, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
+    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, typedConversationEvidence: options.typed, groundedJudgeBrief: options.v8, comparisonRequired: options.v9, purposeScopedEvidence: options.v10, scopedComparisons: options.v11, qualityAwareConversation: options.typed, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
     ...(options.requestEvidence ? {requestEvidence: options.requestEvidence} : {}),
     modalityFlags: { has_images: false, has_video_input: false }, hardRouteContext: { hard_rule_applied: false, rule: '' },
     preferenceProfile: { prioritize_best_model_for_task: true, quality_over_cost_for: [], prefer_efficient_for: [],
@@ -711,6 +711,44 @@ test('v10 scopes direct evidence absence to one dimension without changing saved
   ]) assert.equal(check(judgment(claim))[0]?.code, 'missing_rating', claim);
 });
 
+test('v11 checks both sides of a denial about independently reviewed ratings', () => {
+  const matrix = syntheticMatrix();
+  matrix.ratingColumns = [['conversational_intelligence','review','Synthetic conversation','high'],
+    ['emotional_intelligence','review','Synthetic conversation','high']];
+  matrix.rows[0][4] = [[9,9],0];
+  matrix.rows[1][4] = '-';
+  const legacy = routingJudgmentFactValidator(matrix,true,true);
+  const check = routingJudgmentFactValidator(matrix,true,true,true);
+  const refs = ['openai:fixture-alpha@0=9','openai:fixture-alpha@1=9'];
+  const make = (reason:string, ratings=refs, qualified=false) => {
+    const vote = judgment(reason);
+    vote.alternatives[0].quality_qualified = qualified;
+    vote.alternatives[0].qualification_reason = 'No measured evidence is supplied for the material conversational dimensions.';
+    return {...vote,quality_qualification:{...vote.quality_qualification,rating_evidence:ratings}};
+  };
+  const contrast = 'It lacks the explicit high review ratings on conversational and emotional intelligence that the selected model demonstrates.';
+  const absence = 'It lacks independently reviewed conversational intelligence and emotional intelligence ratings for short, context-sensitive conversational tasks in this context.';
+  for (const text of [contrast,absence]) {
+    assert.equal(legacy(make(text)).length,2);
+    assert.deepEqual(check(make(text)),[]);
+    assert.ok(check(make(text,refs,true)).length);
+    assert.ok(check(make(text.replace('lacks','has'))).length);
+    for (const denial of ['never lacks','never really lacks','does not actually lack',"doesn't lack"])
+      assert.ok(check(make(text.replace('lacks', denial))).length, denial);
+    assert.ok(check(make(text + ' Emotional intelligence score 9.')).length);
+    assert.ok(check(make(text.replace('ratings','ratings 9/10'))).length);
+  }
+  assert.equal(check(make(contrast,refs.slice(0,1)))[0]?.dimension,'emotional_intelligence');
+  assert.equal(check(make(contrast,['openai:fixture-alpha@0=8',refs[1]]))[0]?.dimension,'conversational_intelligence');
+  assert.ok(check(make(contrast.replace('the selected model','another model'))).length);
+  assert.ok(check(make(absence.replace('lacks','has lower'))).length);
+  for (const tail of ['and is therefore inferior', 'so it ranks lower', ', proving its inferiority'])
+    assert.ok(check(make(absence.slice(0,-1) + ' ' + tail)).length);
+  matrix.rows[0][4] = [[1,2],0];
+  const low = routingJudgmentFactValidator(matrix,true,true,true);
+  assert.equal(low(make(contrast,['openai:fixture-alpha@0=1','openai:fixture-alpha@1=2'])).length,2);
+});
+
 test('compact recovery cites exact measured cells while preserving the full decision input',async t=>{
   const {fixture,recovery}=incidentFixture();
   for(const lane of fixture.judgments) lane.publicText='{}';
@@ -890,7 +928,7 @@ function qualificationFixture(index: number) {
   return {fixture, matrix, expected: names[majority], context, intent, dimension};
 }
 
-for (const version of [8,9,10]) for (const [index, [prompt]] of qualificationCases.entries())
+for (const version of [8,9,10,11]) for (const [index, [prompt]] of qualificationCases.entries())
 test('v' + version + ' four eligible judgments — ' + prompt, async t => {
   const {fixture, expected, context, intent, dimension} = qualificationFixture(index);
   assert.equal(new Set(fixture.judgments.map(j => j.publicText)).size, 4);
@@ -898,7 +936,7 @@ test('v' + version + ' four eligible judgments — ' + prompt, async t => {
     const {alternatives, ...vote} = JSON.parse(lane.publicText!);
     lane.publicText = JSON.stringify({...vote, comparison: alternatives[0]});
   }
-  const {result, logged} = await replay(t, fixture, {...v8, v9: version >= 9, v10: version === 10, context});
+  const {result, logged} = await replay(t, fixture, {...v8, v9: version >= 9, v10: version >= 10, v11: version === 11, context});
   assert.equal(logged.find(e => e.label === '[RoutingJudges] completed')!.data.valid, 4);
   assert.ok(result.accepted);
   assert.equal(result.recoveryJudgeUsed, false);
@@ -936,7 +974,7 @@ test('v8 a stale rating invalidates the majority while the independently grounde
   assert.equal(result.selected.modelId, 'fixture-beta');
 });
 
-for (const v10 of [false,true]) test((v10 ? 'v10' : 'v9') + ' never manufactures a comparison or shields conflicting evidence during recovery', async t=>{
+for (const version of [9,10,11]) test('v' + version + ' never manufactures a comparison or shields conflicting evidence during recovery', async t=>{
   const {fixture,recovery}=incidentFixture();
   const {alternatives,...base}=JSON.parse(recovery.publicText);
   const comparison=alternatives[0];
@@ -947,14 +985,15 @@ for (const v10 of [false,true]) test((v10 ? 'v10' : 'v9') + ' never manufactures
     {...base,comparison:{...comparison,why_not_selected:'Lower conversational intelligence score 4.'}},
   ];
   fixture.judgments.forEach((lane,i)=>{lane.publicText=JSON.stringify(outputs[i]);});
-  const {result,logged,calls}=await replay(t,fixture,{...v8,v9:true,v10,expectedCalls:5,
+  const {result,logged,calls}=await replay(t,fixture,{...v8,v9:true,v10: version >= 10,v11: version === 11,expectedCalls:5,
     recoveryText:JSON.stringify({...base,comparison}),recoveryModel:recovery.model,recoveryProvider:'google'});
   assert.ok(result.accepted && result.recoveryJudgeUsed);
   assert.equal(logged.find(e=>e.label==='[RoutingJudges] completed')!.data.rejected,4);
   for(const reason of ['missing_eligible_comparison','ambiguous_comparison','price_claim_outside_qualified_cost_field','missing_rating'])
     assert.ok(calls[4].input.includes(reason),reason);
   for(const {input} of calls) {
-    assert.equal(input.includes('"response_purpose_rules"'), v10);
+    assert.equal(input.includes('"response_purpose_rules"'), version >= 10);
+    assert.equal(input.includes('"allowed_evidence_basis_kinds"'), version === 11);
     assert.match(input,/COMPARISON REQUIRED:/);
     assert.match(input,/For BOTH reviewed_rating and reasoned_inference/);
     assert.match(input,/"comparison":\{"provider"/);
