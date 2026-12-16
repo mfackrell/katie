@@ -109,6 +109,7 @@ test('final game workers see the exact registered state and model actions before
  const first=result.text.split('\n\n')[0];
  assert.ok(first.includes(JSON.stringify(initialState)));
  assert.ok(first.includes('"actions":["play","reset","setMode","noop"]'));
+ assert.match(first,/44 by 44 CSS pixels on mobile/);
  assert.match(first,/transition\(state, action\)/);
  assert.deepEqual(parseView(result.text).context.game,game);
  assert.ok(parseView(result.text).body.includes('Owner brief.'));

@@ -159,6 +159,12 @@ BEGIN
  EXECUTE replace(src,anchor,$new$ IF p_proposal#>>'{evidence,0,kind}'='delegated-review-capacity-v1' THEN RAISE EXCEPTION 'Server-calculated review terms required'; END IF;
  p_proposal:=public.developer_review_terms(s,p_checkpoint,p_proposal);
  v_fingerprint:=encode($new$);
+ src:=pg_get_functiondef('public.benchmark_lifecycle_offer(uuid,jsonb,jsonb)'::regprocedure);
+ anchor:=$old$'shortages',p_proposal->'shortages')),'UTF8'$old$;
+ IF array_length(string_to_array(src,anchor),1) IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Unexpected benchmark_lifecycle_offer definition'; END IF;
+ EXECUTE replace(src,anchor,$new$'shortages',p_proposal->'shortages')||
+  CASE WHEN p_proposal#>>'{evidence,0,kind}'='delegated-review-capacity-v1'
+   THEN jsonb_build_object('reviewEvidence',p_proposal#>'{evidence,0}') ELSE '{}'::jsonb END),'UTF8'$new$);
  src:=pg_get_functiondef('public.project_org_identity_guard()'::regprocedure);
  anchor:=$old$     OR (e.data->>'kind'='native-parent-capacity-v1'$old$;
  IF array_length(string_to_array(src,anchor),1) IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Unexpected project_org_identity_guard definition'; END IF;
