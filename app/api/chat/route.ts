@@ -1771,7 +1771,7 @@ async function executeChat(request: NextRequest) {
     // Old saved workflows and explicit/native capability routes retain their
     // original preparation and paid-response replay contract.
     const routingContract = getAccountingScope()?.kind === "standalone" ? standaloneRoutingDecisionContract() : null;
-    const qualityRoutingHandoff = routingContract === "single-round-four-judge-v3" || routingContract === "single-round-four-judge-v5" || routingContract === "single-round-four-judge-v6" || routingContract === "single-round-four-judge-v7" || routingContract === "single-round-four-judge-v8";
+    const qualityRoutingHandoff = routingContract === "single-round-four-judge-v3" || routingContract === "single-round-four-judge-v5" || routingContract === "single-round-four-judge-v6" || routingContract === "single-round-four-judge-v7" || routingContract === "single-round-four-judge-v8" || routingContract === "single-round-four-judge-v9";
     const singleRoundRouting = qualityRoutingHandoff || routingContract === "single-round-four-judge-v2";
     const concurrentSelection = singleRoundRouting && !(overrideProvider && overrideModel) &&
       !hasVideoInput && !attachments.some(requiresGoogleFileSource);
