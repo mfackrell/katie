@@ -386,7 +386,7 @@ test("maintenance rechecks bounded same-scope review receipts outside the activi
           return this;
         },
         limit(n:number){if(table==="model_registry")assert.equal(n,512);return this;},
-        eq(){return this;},gt(){return this;},order(){return this;},
+        eq(name:string,value:unknown){if(table==="model_registry")assert.deepEqual([name,value],["is_active",true]);return this;},gt(){return this;},order(){return this;},
         async returns(){
           if(table==="model_registry")return {data:[{provider_name:"openai",model_id:model,assessments:reviews}],error:registryError};
           assert.equal(table,"messages");

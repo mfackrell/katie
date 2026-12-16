@@ -210,7 +210,7 @@ async function loadRecentResponses(scope:CapabilityLearningScope,config:Capabili
   // Project just the private review descriptors, never the full model metadata.
   const registry=await client.from("model_registry")
     .select("provider_name,model_id,assessments:source_metadata->capability_reviewed_assessments")
-    .limit(512).returns<{provider_name:string;model_id:string;assessments:unknown}>();
+    .eq("is_active",true).limit(512).returns<{provider_name:string;model_id:string;assessments:unknown}>();
   if(registry.error) throw new Error("capability_learning_assessments_unavailable");
   const discovered=new Map<string,number>();
   for(const entry of registry.data??[]){
