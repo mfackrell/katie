@@ -1146,7 +1146,18 @@ async function executeChat(request: NextRequest) {
     // Stored projects are reference material, not a standing command to classify
     // every ordinary conversation as a project continuation. An explicit current
     // project reference or a fresh task source can still activate resolution.
-    const explicitSavedProjectReference = /\b(?:(?:resume|return to|back to|reopen|switch to|go back to)\b.{0,100}\b(?:project|app|application|game|website)\b|(?:saved|earlier)\s+(?:project|application)\b|(?:the|this|that)\s+project\b|continue\s+(?:(?:the|my|this|that)\s+)?(?:project|game|app|application|website)\b)/i.test(message);
+    const refersToSavedProject = () => {
+      const explicitSavedProjectReference = /\b(?:(?:resume|return to|back to|reopen|switch to|go back to)\b.{0,100}\b(?:project|app|application|game|website)\b|(?:saved|earlier)\s+(?:project|application)\b|continue\s+(?:(?:the|my|this|that)\s+)?(?:project|game|app|application|website)\b)/i.test(message);
+      if (explicitSavedProjectReference) return true;
+      if (!/\b(?:the|this|that)\s+project\b/i.test(message)) return false;
+      // A standalone revision can mention "the project" without referring
+      // to another chat. Keep active work, uploads and paid resume ordinals.
+      if (priorTaskProgress.projectContext || priorTaskProgress.projectClarification ||
+          newAttachments.length || requestImages?.length || boundDeveloperModification || currentAgentTask()) return true;
+      return getAccountingScope()?.kind !== "standalone" ||
+        standaloneRoutingDecisionContract() !== "single-round-four-judge-v10";
+    };
+    const explicitSavedProjectReference = refersToSavedProject();
     // Ordinary standalone uploads are conversation evidence, not project intake.
     // Only explicit project requests may classify an attached source as project work.
     const explicitUploadProjectIntent = startProjectIntent(message) || followupProjectIntent(message) || explicitSavedProjectReference;
@@ -1771,7 +1782,7 @@ async function executeChat(request: NextRequest) {
     // Old saved workflows and explicit/native capability routes retain their
     // original preparation and paid-response replay contract.
     const routingContract = getAccountingScope()?.kind === "standalone" ? standaloneRoutingDecisionContract() : null;
-    const qualityRoutingHandoff = routingContract === "single-round-four-judge-v3" || routingContract === "single-round-four-judge-v5" || routingContract === "single-round-four-judge-v6" || routingContract === "single-round-four-judge-v7" || routingContract === "single-round-four-judge-v8" || routingContract === "single-round-four-judge-v9";
+    const qualityRoutingHandoff = routingContract === "single-round-four-judge-v3" || routingContract === "single-round-four-judge-v5" || routingContract === "single-round-four-judge-v6" || routingContract === "single-round-four-judge-v7" || routingContract === "single-round-four-judge-v8" || routingContract === "single-round-four-judge-v9" || routingContract === "single-round-four-judge-v10";
     const singleRoundRouting = qualityRoutingHandoff || routingContract === "single-round-four-judge-v2";
     const concurrentSelection = singleRoundRouting && !(overrideProvider && overrideModel) &&
       !hasVideoInput && !attachments.some(requiresGoogleFileSource);

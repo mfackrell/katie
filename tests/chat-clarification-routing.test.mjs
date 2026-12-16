@@ -791,6 +791,45 @@ test('actual route resumes a named saved project after ambiguity and carries the
   assert.equal(result.objective.text, message);
 });
 
+test('v10 keeps unbound writing corrections out of saved-project resolution without changing explicit or legacy work', async () => {
+  const f = fixture();
+  const { emptyTaskProgress, applyUserToTaskProgress, mergeTaskProjects } = f.helpers;
+  const active = applyUserToTaskProgress(emptyTaskProgress(), {
+    messageId: 'saved-task', text: 'Prepare a cash forecast.',
+    projectTransition: { action: 'new', sourceQuote: 'Prepare a cash forecast.' },
+  });
+  const unbound = mergeTaskProjects(emptyTaskProgress(), active.projects.map(p => ({ ...p, sourceChatId: 'other-chat' })));
+  const history = [{ id: 'prompt', role: 'user', content: 'Write a short, friendly client update about a fictional one-day delay.' }];
+  const correction = 'Actually, two days. And the project is called Cedar. Keep the same tone.';
+  const run = async (state, message, version = 'v10') => {
+    let resolutions = 0, discoveries = 0;
+    const context = identityFixture(f, state, history, [], async () => { resolutions++; });
+    Object.assign(context, {
+      message, getAccountingScope: () => ({kind: 'standalone'}),
+      standaloneRoutingDecisionContract: () => 'single-round-four-judge-' + version,
+      isStillImageCreationRequest: () => false, retainNewImageObservations: async () => new Map(),
+      getAvailableProviders: () => { discoveries++; return []; },
+    });
+    const {result, reference} = await vm.runInNewContext(compile(`(async()=>{${contextResolutionBlock}return {result:pdfProgress, reference:explicitSavedProjectReference};})()`), context);
+    assert.equal(reference, Boolean(resolutions), 'later context and source recovery must use the same project gate');
+    assert.equal(discoveries, resolutions, 'no paid helper or provider discovery for an unbound revision');
+    return {result, resolutions};
+  };
+  assert.ok(unbound.projects.length);
+  for (const state of [unbound, emptyTaskProgress()]) {
+    const {result, resolutions} = await run(state, correction);
+    assert.equal(resolutions, 0);
+    assert.equal(result.projectContext, undefined);
+    assert.equal(result.projectClarification, undefined);
+    assert.deepEqual(plain(result.projects ?? []), plain(state.projects ?? []));
+  }
+  assert.equal((await run(unbound, correction, 'v9')).resolutions, 1);
+  assert.equal((await run(active, correction)).resolutions, 1);
+  assert.equal((await run({...unbound, projectClarification:'Which saved project?'}, correction)).resolutions, 1);
+  for (const explicit of ['Resume the project from last week.', 'Continue this project.', 'Return to that project.', 'Review the saved project.'])
+    assert.equal((await run(unbound, explicit)).resolutions, 1, explicit);
+});
+
 test('actual route preserves a no-active greeting without inventing a project or asking project selection', async () => {
   const f = fixture();
   const { progress, history } = await replayPosting(f);

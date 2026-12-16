@@ -2533,6 +2533,8 @@ export async function chooseRoutingWithLLM(args: {
   groundedJudgeBrief?: boolean;
   /** v9: separate a required comparison from optional recovery qualification. */
   comparisonRequired?: boolean;
+  /** v10: distinguish dialogue ratings from deliverable evidence for all judges. */
+  purposeScopedEvidence?: boolean;
   lockedUnderstanding?: InferredRequestClassification | null;
   timeoutMs?: number;
   routing_mode?: RoutingMode;
@@ -2770,7 +2772,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
       const original = args.consolidatedDecision && savedAttempt ? originalInputs.get(savedAttempt) : undefined;
       if (args.consolidatedDecision && savedAttempt && !original) return null;
       const suppliedCandidates = original ? original.candidates : args.requestEvidence?.candidates;
-      const validateMatrixFacts = original ? routingJudgmentFactValidator(original.matrix, args.sourceGroundedConversation === true) : currentMatrixFacts;
+      const validateMatrixFacts = original ? routingJudgmentFactValidator(original.matrix, args.sourceGroundedConversation === true, args.purposeScopedEvidence === true) : currentMatrixFacts;
       const hasSuppliedPrice = (provider: ProviderName, model: string) => args.consolidatedDecision && validateMatrixFacts
         ? validateMatrixFacts.hasPrice(provider, model) : Boolean(getModelPrice(provider, model));
       const parsed = JSON.parse(extractJsonObject(trimmed) ?? trimmed) as Record<string, unknown>;
@@ -3055,7 +3057,8 @@ MATRIX: Read each model's own inline prices and named ratingColumns using the sh
       response_constraints: "binding limits or none", required_capabilities: ["text"],
     },
     selected: {provider: "<exact provider>", model: "<exact model ID>"},
-    selection_justification: "task fit and material uncertainty",
+    selection_justification: args.purposeScopedEvidence
+      ? "<which specific requirement this candidate meets and how>" : "task fit and material uncertainty",
     alternatives: [{provider: "<exact provider>", model: "<exact model ID>",
       why_not_selected: "specific comparison", quality_qualified: args.reliableQualityRouting ? false : true,
       qualification_reason: "why it meets the SAME material quality requirements, or why it does not"}],
@@ -3063,7 +3066,9 @@ MATRIX: Read each model's own inline prices and named ratingColumns using the sh
       required_quality: args.typedConversationEvidence ? "specific task quality requirement" : "threshold before price", selected_fit: "why selected meets it",
       evidence_basis_kind: "reasoned_inference", evidence_basis: "own supplied provenance or uncertain inference",
       comparative_uncertainty: "unknown comparative outcomes", cost_after_qualification: args.reliableQualityRouting ? "not_used" : "own-row tariffs or unknown",
-      ...(args.typedConversationEvidence ? {
+      ...(args.purposeScopedEvidence ? {
+        material_dimensions: [], rating_evidence: [],
+      } : args.typedConversationEvidence ? {
         material_dimensions:["<relevant dimension name for conversation>"],
         rating_evidence:["<exact ref for a material dimension>"],
       } : args.sourceGroundedConversation ? {
@@ -3131,7 +3136,7 @@ EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, s
   };
   const candidateMatrix = neutral
     ? buildRoutingCapabilityMatrix(args.candidates, args.registryLookup, args.requestEvidence) : undefined;
-  const currentMatrixFacts = candidateMatrix ? routingJudgmentFactValidator(candidateMatrix, args.sourceGroundedConversation === true) : undefined;
+  const currentMatrixFacts = candidateMatrix ? routingJudgmentFactValidator(candidateMatrix, args.sourceGroundedConversation === true, args.purposeScopedEvidence === true) : undefined;
   // Consolidated decisions have one complete instruction set. Keep the legacy
   // prefix unchanged for already-persisted resumes and non-standalone routing.
   const conversationEvidence = args.reliableQualityRouting && candidateMatrix
@@ -3144,6 +3149,15 @@ EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, s
   const serializedDecision = JSON.stringify({
     ...(args.groundedJudgeBrief ? otherInputs : decisionInput),
     ...(neutral ? {candidate_matrix:candidateMatrix,...(conversationEvidence ? {conversation_evidence:conversationEvidence} : {})} : {candidates:candidateList}),
+    // One shared final check for all four judges and independent recovery.
+    // Put it after the matrix so the default example does not invite a
+    // conversation-only citation on a drafting or calculation request.
+    ...(args.purposeScopedEvidence ? {response_purpose_rules: {
+      deliverable: {material_dimensions: [], rating_evidence: [],
+        evidence_basis_kind: "Use reasoned_inference with uncertainty unless you have applicable documented_capability, attributed_feedback or verified_outcome. Dialogue ratings cannot support deliverables."},
+      conversation: "Fill material_dimensions. Copy exact relevant refs into rating_evidence. Only use reviewed_rating for a selected model with its OWN cited cells. Without those, explain uncertainty and cite a measured comparator if available. Unmeasured means unknown.",
+      selection_justification: "Explain task quality only. No price or affordability language anywhere except cost_after_qualification. Check both models independently. Never claim a missing measurement ranks lower.",
+    }} : {}),
     ...(args.groundedJudgeBrief ? {prompt: currentPrompt} : {}),
   });
   const judgeBrief = `${args.singleRoundDecision ? singleRoundInstructions : args.consolidatedDecision ? consolidatedInstructions : `${systemPrompt}${bestValueQualityContract}${neutral ? "\nCandidate input uses candidate_matrix: one shared column definition, exact eligible provider:model IDs, factual capabilities, inline prices and sparse evidence-based 1–10 ratings. Read each model's own price and rating vectors; indices are references, not scores or money. Never borrow values from another model or alias. Only named ratingColumns have measured scores; all other dimensions, including conversational abilities unless explicitly listed, are UNMEASURED. Missing prices are unknown, never evidence of cheapness. Do not invent scores, measured advantages or verified task success. Distinguish uncertain inference from supplied evidence in your rationale. Choose which dimensions matter for this request; no fixed weights. Missing ratings mean unknown, never average. Scores are configuration-specific historical measurements, NOT model capability ceilings; lower-effort or different-tool results do not establish inferiority under the current task/settings. A benchmark proxy is not general conversational quality. Numerical registry ratings do not by themselves supply the event IDs required for attributed_feedback or verified_outcome; they can inform reasoned_inference with uncertainty. Read confidence, measurement scope, actual contextual feedback and uncertainty before comparing candidates. All original hard constraints and quality-first Best Answer/Best Value rules still apply." : ""}`}\n\n${serializedDecision}`;
