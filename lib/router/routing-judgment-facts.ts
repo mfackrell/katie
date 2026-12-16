@@ -158,7 +158,8 @@ function absenceAwareClauses(text: string) {
 /** A bounded check of explicit matrix facts, not a quality evaluator. It cannot
  * establish task fit from prose and never chooses or scores an answering model.
  * Build once from the exact matrix serialized for these four original judges. */
-export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, explicitAbsenceLists = false) {
+export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, explicitAbsenceLists = false,
+  directRatingAbsence = false) {
   const models = new Map<string, ModelFacts>();
   const providerColumn = matrix.columns.indexOf('provider_index');
   const modelColumn = matrix.columns.indexOf('model');
@@ -226,6 +227,11 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
           const numeric = after.match(/^\s*(?:(?:rating|score|proxy)\s*)?(?:(?:is|of|equals|:)\s*)?\(?\s*(\d+(?:\.\d+)?)(?:\s*\/\s*10)?(?=[\s,;)\.]|$)/i);
           const precedingNumeric = before.match(/\b(\d+(?:\.\d+)?)\s*\/\s*10\s+(?:(?:for|in|on)\s+)?$/i);
           if (!beforeMetric.test(before) && !afterMetric.test(after) && !numeric && !precedingNumeric) continue;
+          // v10: "lacks direct X ratings evidence" denies a measurement for
+          // just this dimension. Never exempt a score or the rest of the clause.
+          if (directRatingAbsence && explicitAbsenceLists && !numeric && !precedingNumeric &&
+              /\blacks\s+direct\s+$/i.test(before) && !/\b(?:not|never|hardly)\s+lacks\s+direct\s+$/i.test(before) &&
+              /^\s+ratings?\s+evidence(?:\s+for\s+(?!\d)|\s*[,)](?!\s*\d)|\s*$)/i.test(after)) continue;
           if (explicitAbsenceLists && absentMetricBeforeDimension.test(before)) {
             if (!numeric && !precedingNumeric && !afterMetric.test(after) &&
                 !/^\s*(?:=|:|is\b|was\b|has\b|are\b|scored\b|\d)/i.test(after)) continue;
