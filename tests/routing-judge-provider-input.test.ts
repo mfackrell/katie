@@ -159,6 +159,13 @@ const schema = judgeSchema(['general-text', 'social-emotional'], ['text', 'visio
 const v8Judge: ChatGenerateParams = {
   ...judgeInput, routingJudge: true, routingJudgeV8: true, routingRecoverySchema: schema,
 };
+test('v8 Grok judge cannot silently substitute a different model without its reasoning setting', async t => {
+  const provider = new GrokProvider('fixture-not-a-real-key');
+  const network = t.mock.method(globalThis, 'fetch', async () => { throw Error('No network'); });
+  t.mock.method(provider, 'listModels', async () => ['other-model']);
+  await assert.rejects(provider.generate({...v8Judge, modelId: 'grok-4.3'}), /Configured routing judge is unavailable/);
+  assert.equal(network.mock.callCount(), 0);
+});
 const v8Cases = [
   {label: 'openai-chat', models: ['gpt-4.1-mini'], settings: {}},
   {label: 'openai-responses', models: ['gpt-5.2','gpt-5.4','gpt-5.4-mini','gpt-5.5','gpt-5.6-sol'],
