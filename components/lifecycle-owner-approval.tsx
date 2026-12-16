@@ -158,6 +158,7 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
  const reentry=p&&Array.isArray(p.evidence)?p.evidence.find((e:unknown)=>Boolean(e&&typeof e==='object'&&'parentAmendment' in e)) as {kind?:string;nativePreflight?:{remainingTokens:number;requiredTokens:number;requiredCalls:number};restoredNativeRemaining?:number;parentAmendment?:{projectTokens:{current:number;proposed:number};root:{current:number;proposed:number};worker:{current:number;proposed:number}};currentDelegated?:{developmentTokens:number;packageTokens:number};resources?:{developmentTokens:number;packageTokens:number};ownerExceptionHandoff?:Array<{exception:{id:string;reason:string;detail:string}}>}|undefined:undefined;
  const parent=reentry?.parentAmendment;
  const plan=reentry?.kind==='native-parent-capacity-v1'?reentry.nativePreflight:undefined;
+ const reviewPlan=reentry?.kind==='delegated-review-capacity-v1'?reentry.nativePreflight:undefined;
  const rows=p?[
   ...(parent&&reentry?.currentDelegated&&reentry.resources?[
    ['Parent project token ceiling',number(parent.projectTokens.current),number(parent.projectTokens.proposed)],
@@ -179,7 +180,12 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
   {p&&<>
    <p className="mt-3 break-all text-sm">Task: {p.binding.taskId}<br/>Project: {p.binding.projectId}<br/>Phase: {p.currentPhase}<br/>Checkpoint: {p.checkpointSha}</p>
    <p className="mt-2 text-sm">Completed: {p.completed.join(', ')||'None verified'}. Remaining: {p.remaining.join(', ')}.</p>
-   {plan&&parent?<section className="mt-3 text-sm">
+   {reviewPlan&&parent?<section className="mt-3 text-sm">
+    <p className="font-semibold">Continue from the saved work for independent review, repair and final verification.</p>
+    <p className="mt-2">The runner needs {number(reviewPlan.requiredCalls)} planned calls and {number(reviewPlan.requiredTokens)} tokens. Only {number(reviewPlan.remainingTokens)} development tokens are usable now.</p>
+    <p className="mt-2">Add {number(p.additions.nativeCalls)} calls and {number(p.additions.tokens)} tokens, including room for follow-up checks. This raises available development capacity to {number(reentry?.restoredNativeRemaining)} tokens. The rows below show the same increase across linked limits. Count it once.</p>
+    <p className="mt-2">The deadline, dollar limits and protected completion and assessment reserves stay the same. Each request is metered. Completion depends on the review findings.</p>
+   </section>:plan&&parent?<section className="mt-3 text-sm">
     <p className="font-semibold">Restore {number(parent.projectTokens.proposed-parent.projectTokens.current)} shared project tokens and authorize one continuation from the saved work.</p>
     <p className="mt-2">Four management decisions used this allocation. The project and director limits cover the same tokens. All previous usage stays on the ledger.</p>
     <p className="mt-2">The {number(plan.requiredCalls)} planned calls require {number(plan.requiredTokens)} tokens. Available development capacity would rise from {number(plan.remainingTokens)} to {number(reentry?.restoredNativeRemaining)} tokens.</p>

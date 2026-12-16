@@ -47,6 +47,13 @@ export function nativeWorkerRequestView(request,context){
  const {contract:anchor,...metadata}=context;
  const readable={...project(metadata),contract:anchor};
  const note='AUTHORITATIVE WORKER WRITE SCOPE (validated allowedPaths): '+JSON.stringify(context.allowedPaths)+'. Only these exact files, or descendants of entries ending in /, may be created, edited or deleted. Parent package paths, cumulativePaths, historical plans and existing sibling files are context only; they do not enlarge this assignment. Read them for compatibility but leave unauthorized files unchanged. WORKER REQUEST VIEW: The signed source is retained unchanged by the trusted host. All prose and unique project data below are preserved. Resolve each {$nativeRequestRef:"projectContext.contract"} and stepsRef to the complete projectContext.contract at the end of this request. References replace only canonically identical content; they do not remove requirements or grant authority. Exact allowedPaths, cumulativePaths, baseline and contract identifiers are preserved in projectContext.\n\n';
- const text=note+body+'\n\nPROJECT CONTEXT (validated source data):\n'+JSON.stringify({projectContext:readable})+'\n';
+ // Surface the actual engine API before long prose and browser scenarios.
+ // Do not infer an action vocabulary or replace any registered steps.
+ const model=context.game?.rules?.stateModel;
+ const gameNote=model&&context.gameFinal===true?
+  ' REGISTERED GAME MODEL: '+JSON.stringify({enginePath:context.game.enginePath,initialState:model.initialState,
+   actions:[...new Set(context.game.acceptance.scenarios.filter(s=>s.kind==='model').flatMap(s=>s.steps.map(t=>t.action.type)))]})+
+  '. The verifier imports transition(state, action) at enginePath. It supplies the exact registered state, independently of UI initialization. Every model step must return exactly expectedState, including all fields, string values and terminal turns. No extra enumerable fields. Check each action and prior-state immutability against every model scenario in projectContext.game.acceptance. Keep timers and AI scheduling out of the transition. Inspect the actual app global styles and ensure controls, empty squares and marks remain distinct in both color schemes on mobile and desktop.': '';
+ const text=(gameNote?note.trimEnd()+gameNote+'\n\n':note)+body+'\n\nPROJECT CONTEXT (validated source data):\n'+JSON.stringify({projectContext:readable})+'\n';
  return {text,metrics:{version:'ordinary-worker-request-view-v1',sourceSha256:sha(request),viewSha256:sha(text),sourceCharacters:request.length,viewCharacters:text.length,sourceBytes:Buffer.byteLength(request),viewBytes:Buffer.byteLength(text),contractReferences,browserStepReferences}};
 }
