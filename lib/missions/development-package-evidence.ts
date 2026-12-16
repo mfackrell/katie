@@ -4,6 +4,26 @@ import {browserContract,digest,gameSpecificationView,type ProjectPlan} from '@/l
 const PACKAGE_MARKER='\nDIRECTOR WORK PACKAGE (within approved milestone):\n';
 const row=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 
+// The durable SMART instruction stays byte-for-byte identical to SQL. Move
+// repeated findings only in the inference view, and only on an exact match.
+export function gameRevisionRequest(instruction:string,reviews:ReadonlyArray<{findings?:unknown}>){
+ const findings=reviews.length===1?reviews[0].findings:null;
+ return Array.isArray(findings)&&findings.length&&findings.every(x=>typeof x==='string')&&
+  instruction==='Resolve these substantive independent findings: '+findings.join('\n')
+  ?'Resolve every substantive independent finding in priorReviewFindings. Preserve the original requirements and evidence.'
+  :instruction;
+}
+
+// Keep the full findings array. An exact "id: evidence" string already
+// includes that check's evidence. Any distinct correction remains verbatim.
+export function gameFailedChecks(checks:unknown,findings:unknown){
+ if(!Array.isArray(checks))return [];
+ return checks.filter(c=>c.passed===false).map(({id,evidence})=>{
+  const index=Array.isArray(findings)&&typeof id==='string'&&typeof evidence==='string'?findings.indexOf(id+': '+evidence):-1;
+  return index<0?{id,evidence}:{id,evidenceRef:`findings[${index}] after id+": "`};
+ });
+}
+
 // Both the authenticated receipt and repository verification carry complete
 // browser and visual results. Reference only exact copies for the same head.
 function verifiedPackageRows(items:unknown,contractHash:string,verified:Set<number>){
@@ -53,7 +73,28 @@ function writerEvidence(input:Record<string,unknown>,limit:number,verified:Set<n
   }
   return {...item,result:{...result,verification:{...proof,changedFiles:files}}};
  });
- return remaining>0?input:{...input,evidence};
+ const result={...input,evidence};
+ if(remaining<=0)return result;
+ // A long revision can still exceed the writer limit. Share only the
+ // repeated field names of identically shaped model steps. The exact action,
+ // ordered state values, browser contract and every finding stay inline.
+ if(!verified.size||!Array.isArray(input.priorReviewFindings))return input;
+ const project=row(input.projectEvidence),game=row(project?.gameContract),acceptance=row(game?.acceptance);
+ if(!acceptance||!Array.isArray(acceptance.scenarios)||Object.hasOwn(acceptance,'modelStepColumns')||
+    Object.hasOwn(acceptance,'expectedStateColumns'))return input;
+ const models=acceptance.scenarios.filter(s=>s?.kind==='model');
+ const state=row(models[0]?.steps?.[0]?.expectedState);
+ if(!state)return input;
+ const keys=Object.keys(state);
+ for(const model of models){
+  if(!Array.isArray(model.steps)||!model.steps.every((s:Record<string,unknown>)=>row(s)&&row(s.expectedState)&&
+    JSON.stringify(Object.keys(s))==='["action","expectedState"]'&&
+    JSON.stringify(Object.keys(s.expectedState as object))===JSON.stringify(keys)))return input;
+ }
+ const scenarios=acceptance.scenarios.map(s=>s.kind!=='model'?s:{...s,steps:s.steps.map((step:{action:unknown;expectedState:object})=>[step.action,Object.values(step.expectedState)])});
+ const compact={...result,projectEvidence:{...project,gameContract:{...game,acceptance:{...acceptance,scenarios,
+   modelStepColumns:['action','expectedState'],expectedStateColumns:keys}}}};
+ return JSON.stringify(compact).length<=limit?compact:input;
 }
 
 // Native package objectives append PostgreSQL's jsonb text representation. Keep

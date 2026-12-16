@@ -546,7 +546,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   node.kind==='project_director'&&topology.length===3&&packages.length===1&&packages[0].manager_id===principalId;
  const selectedIds=deliveryEvidenceIds(selectManagementEvidenceIds(bindings,statuses,scope.decisionIds),statuses,directGame?previousMissionId:null);
  const [evidence,attempts]=await Promise.all([
-  managementRowsByIds<ManagementRow>(selectedIds,ids=>db.from('mission_assignments').select('id,job_key,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies,lease,lease_until,attempts').in('id',ids),'id'),
+  managementRowsByIds<ManagementRow>(selectedIds,ids=>db.from('mission_assignments').select('id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies,lease,lease_until,attempts').in('id',ids),'id'),
   managementRowsByIds<ManagementRow>(packages.map(p=>String(p.id)),ids=>db.from('project_work_package_attempts').select('*').in('package_id',ids),['package_id','attempt']),
  ]);
  const pendingIds=pendingWorkerMissionIds(principalId,project.phase,bindings,evidence,focused,statuses);
@@ -836,7 +836,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const delivery=directGame&&!deterministic&&!providerControlled&&!signedCommissioning&&!signedPackage&&!recovery&&
   !nativePackageCapacity&&!resourceStage.length&&!pendingStage.length
   ?deliveryDirectorStage({project:projectRecord.data as ManagementRow,principalId,previousMissionId,nodes:focused,packages,attempts,
-    jobs:evidence,missions:evidenceMissions,bindings,grants,workerContracts,exceptions,work},missionInputLimit(claim)):null;
+    // Reuse the status lookup only in this view. The canonical assignment
+    // projection must match the archived preflight byte for byte.
+    jobs:evidence.map(j=>({...j,job_key:statuses.find(s=>s.id===j.id&&s.mission_id===j.mission_id)?.job_key})),
+    missions:evidenceMissions,bindings,grants,workerContracts,exceptions,work},missionInputLimit(claim)):null;
  if(delivery?.phase==='revision'&&!await rpc<boolean>('project_delivery_revision_pending',{p_mission:previousMissionId}))
   throw new ManagementCommandRejection('Saved revision and independent review lack current delivery authorization','delivery_revision_authority');
  const response:Pick<ModelResult,'text'|'managementResponse'>=deterministic?{text:JSON.stringify(deterministic)}:

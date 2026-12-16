@@ -137,7 +137,13 @@ test('executeManagementClaim re-reads durable rows, never retries a failed call 
  for(const e of data.exceptions){e.id=randomUUID();e.project_id=data.project.id;e.origin_id='coder';}
  const db={from(table){
   let values=rows[table]??[],single=false;
-  const q={select(){return q;},order(){return q;},eq(k,v){values=values.filter(r=>r[k]===v);return q;},
+  const q={select(columns){
+    if(table==='mission_assignments'&&columns.includes('result')){
+     assert.ok(!columns.split(',').includes('job_key'));
+     values=values.map(({job_key,...rest})=>rest);
+    }
+    return q;
+   },order(){return q;},eq(k,v){values=values.filter(r=>r[k]===v);return q;},
    in(k,ids){values=values.filter(r=>ids.includes(r[k]));return q;},range(a,b){values=values.slice(a,b+1);return q;},
    single(){single=true;return q;},then(ok){return Promise.resolve({data:single?values[0]:values,error:null}).then(ok);}};
   return q;

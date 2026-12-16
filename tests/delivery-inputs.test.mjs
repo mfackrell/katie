@@ -11,7 +11,7 @@ const contractSource=source('lib/projects/contract.ts');
 const api=new Function('createHash','browserContract',stripTypeScriptTypes([
  contractSource.slice(contractSource.indexOf('function canonical'),contractSource.indexOf('function validateProjectPlan')),
  source('lib/missions/development-package-evidence.ts'),source('lib/projects/game-evidence.ts')
-].join('\n'))+';return {digest,encodeDevelopmentPackageEvidence,nativePackageJsonText,projectAssessmentEvidence,assessmentRequestEvidence,jsonbTextSize}')(createHash,{parse:value=>value});
+].join('\n'))+';return {digest,encodeDevelopmentPackageEvidence,nativePackageJsonText,projectAssessmentEvidence,assessmentRequestEvidence,jsonbTextSize,gameFailedChecks,gameRevisionRequest}')(createHash,{parse:value=>value});
 const {digest,encodeDevelopmentPackageEvidence:encode,nativePackageJsonText,projectAssessmentEvidence:assess,assessmentRequestEvidence:restore,jsonbTextSize}=api;
 const bytes=value=>JSON.stringify(value).length;
 const pad=(value,n)=>{const obj={...value,notes:''};obj.notes='x'.repeat(n-bytes(obj));return obj;};
@@ -20,7 +20,9 @@ function fixture(){
  const scenarios=[0,1,2].map(i=>({name:'check-'+i,steps:Array.from({length:30},(_,j)=>({action:'expectText',selector:'#row-'+j,value:'Expected '+i}))}));
  const contract={path:'/fixture',scenarios},contractHash=digest(contract);
  const rules=pad({game:{id:'fixture'}},6800);
- const game=pad({rules,acceptance:{scenarios:scenarios.map(s=>({id:s.name,steps:s.steps,kind:'browser'}))}},21000);
+ const model={kind:'model',id:'state',steps:Array.from({length:30},(_,i)=>({action:{type:'move',index:i},
+  expectedState:{activeParticipant:i%2,availablePositions:[i,i+1],currentRound:i,remainingMoves:30-i,finished:i===29,finalOutcome:null}}))};
+ const game=pad({rules,acceptance:{scenarios:[model,...scenarios.map(s=>({id:s.name,steps:s.steps,kind:'browser'}))]}},21000);
  const work=pad({milestone:{contract}},7300);
  const objective='x'.repeat(3250)+'\nDIRECTOR WORK PACKAGE (within approved milestone):\n'+nativePackageJsonText(work);
  const projectEvidence=pad({approvedScopeHash:scopeHash,approvedMilestone:{browserContractHash:contractHash},gameContract:game},25000);
@@ -91,4 +93,38 @@ test('assessment resolves the exact saved review only on overflow and preserves 
  const small=assess({...p,preview:null},[],{...run.outcome,verification:{...run.outcome.verification,visualReview:undefined}});
  assert.equal(await restore(small,projectId,async()=>assert.fail()),small);
  assert.throws(()=>assess({...p,preview:{extra:'!'.repeat(26000)}},[],run.outcome),/exceed/);
+});
+test('both game revisions carry every full correction once, including unique check evidence',async()=>{
+ const {data,p,run}=fixture();
+ const checks=['requirement:assigned-outcome','criterion:1','criterion:2','overall-objective','factual-support','prior-findings']
+  .map((id,i)=>({id,passed:false,evidence:String(i).repeat(590)+' END '+i}));
+ const findings=checks.map(c=>c.id+': '+c.evidence);
+ const failedChecks=api.gameFailedChecks(checks,findings);
+ const extra='distinct '.repeat(100)+'last correction';
+ assert.equal(api.gameFailedChecks([{id:'other',passed:false,evidence:extra}],findings)[0].evidence,extra);
+ const saved='Resolve these substantive independent findings: '+findings.join('\n');
+ const priorReviewFindings=[{key:'review',findings,failedChecks,checkCount:6}];
+ const common={assignment:api.gameRevisionRequest(saved,priorReviewFindings),priorReviewFindings};
+ assert.equal(api.gameRevisionRequest(saved+' extra',priorReviewFindings),saved+' extra');
+ assert.equal(api.gameRevisionRequest(saved,[]),saved);
+ assert.equal(api.gameRevisionRequest(saved,[...priorReviewFindings,...priorReviewFindings]),saved);
+ assert.match(readFileSync('lib/missions/worker.ts','utf8'),/instruction:'Resolve these substantive independent findings: '\+review\.findings\.join/);
+ assert.ok(readFileSync('supabase/migrations/20261216193000_delivery_revision_admission.sql','utf8').includes("j.instruction='Resolve these substantive independent findings: '"));
+ assert.ok(common.assignment.length<5000);
+ const candidate={key:'compose',instruction:'x'.repeat(359),result:{text:'x'.repeat(1200)}};
+ const development=encode({...data,...common,evidence:[...data.evidence,candidate]},'development',48000);
+ const assessment={...common,projectPhase:'assessment',projectEvidence:await restore(assess(p,[],run.outcome),projectId,async()=>[run]),
+  objective:'x'.repeat(5800),evidence:[candidate]};
+ for(const revision of [development,assessment]){
+  assert.ok(bytes(revision)<=48000,'revision characters: '+bytes(revision));
+  assert.deepEqual(revision.priorReviewFindings[0].findings,findings);
+  for(const [i,check] of checks.entries()){
+   assert.ok(failedChecks[i].evidenceRef.startsWith('findings['+i+']'));
+   assert.equal(JSON.stringify(revision).split(check.evidence).length,2);
+  }
+ }
+ const {scenarios,expectedStateColumns}=development.projectEvidence.gameContract.acceptance;
+ const original=data.projectEvidence.gameContract.acceptance.scenarios[0].steps;
+ const roundTrip=scenarios[0].steps.map(([action,state])=>({action,expectedState:Object.fromEntries(expectedStateColumns.map((key,index)=>[key,state[index]]))}));
+ assert.deepEqual(roundTrip,original);
 });
