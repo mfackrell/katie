@@ -97,3 +97,21 @@ test('exact worker authority precedes historical director package paths',()=>{
  assert.match(header,/Parent package paths, cumulativePaths, historical plans and existing sibling files are context only/);
  assert.ok(view.includes(JSON.stringify({paths:['app/example/']})));
 });
+
+test('final game workers see the exact registered state and model actions before prose without changing the contract',()=>{
+ const initialState={mode:'two_player',winner:'',status:"X's turn",board:Array(9).fill('')};
+ const game={enginePath:'lib/game/engine.ts',rules:{stateModel:{initialState}},acceptance:{scenarios:[
+  {kind:'model',steps:['play','play','reset','setMode','noop'].map(type=>({action:{type},expectedState:initialState}))}
+ ]}};
+ const ctx={...context,gameFinal:true,game};
+ const header='<!-- katie-project: '+Buffer.from(JSON.stringify(ctx)).toString('base64url')+' -->';
+ const result=nativeWorkerRequestView(native+'\n'+header+'\nOwner brief.',ctx);
+ const first=result.text.split('\n\n')[0];
+ assert.ok(first.includes(JSON.stringify(initialState)));
+ assert.ok(first.includes('"actions":["play","reset","setMode","noop"]'));
+ assert.match(first,/44 by 44 CSS pixels on mobile/);
+ assert.match(first,/transition\(state, action\)/);
+ assert.deepEqual(parseView(result.text).context.game,game);
+ assert.ok(parseView(result.text).body.includes('Owner brief.'));
+ assert.doesNotMatch(nativeWorkerRequestView(source(context),context).text,/REGISTERED GAME MODEL/);
+});

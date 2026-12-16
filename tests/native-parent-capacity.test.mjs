@@ -71,6 +71,14 @@ test('review displays shared capacity separately from unchanged developer limits
  assert.match(renewed,/Renew the existing project, mission and delegated work for 24 hours starting when you approve/);
  assert.doesNotMatch(renewed,/deadline stays the same/);
  assert.match(renewed,/Dollar limits, call limits and protected reserves stay the same/);
+ p.evidence[0].kind='delegated-review-capacity-v1';
+ p.evidence[0].restoredNativeRemaining=230790;
+ p.evidence[0].nativePreflight={remainingTokens:122424,requiredTokens:184632,requiredCalls:8};
+ p.additions={nativeCalls:7,tokens:108366};
+ const review=runInNewContext(js,ctx);
+ for(const v of ['122424','184632','230790','Add 7 calls and 108366 tokens','Count it once','independent review'])assert.ok(review.includes(v),v);
+ assert.doesNotMatch(review,/Four management decisions|call limits and protected reserves stay/);
+ p.additions={nativeCalls:0,tokens:0};
  p.evidence=[];assert.match(runInNewContext(js,ctx),/0 additional cumulative tokens/);
 });
 
