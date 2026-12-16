@@ -608,6 +608,10 @@ ${getKatieReasoningExplainerStatement()}` }
       const completion = await this.client.chat.completions.create({
         model: selectedModel,
         messages,
+        ...(params.routingJudge && params.routingJudgeV8 && params.routingJudgeChatSchema && selectedModel === "grok-4.3" ? {
+          response_format: {type: "json_schema" as const,
+            json_schema: {name: "routing_decision", strict: true, schema: params.routingJudgeChatSchema}},
+        } : {}),
         // xAI Grok 4.3 accepts "none"; the pinned OpenAI 4.x SDK type predates it.
         ...(params.routingJudge && selectedModel === "grok-4.3" ? {
           reasoning_effort: "none" as unknown as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming["reasoning_effort"],

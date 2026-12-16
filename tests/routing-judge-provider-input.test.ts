@@ -139,7 +139,7 @@ for (const entry of adapters) {
   });
 }
 
-import {judgeSchema, routingRecoverySchema} from '@/lib/router/routing-recovery';
+import {judgeSchema, routingRecoverySchema, strictJudgeChatSchema} from '@/lib/router/routing-recovery';
 test('only structured Gemini 3.8 recovery reduces thinking within the existing output cap',async t=>{
   const {prepare}=harness(t,{...adapters.find(a=>a.label==='google')!,model:'gemini-3.8-flash'});
   const ordinary=await prepare({...judgeInput,routingJudge:true});
@@ -196,5 +196,43 @@ for (const entry of v8Cases) for (const model of entry.models) {
     assert.deepEqual(prepared.payload, expected);
     assert.equal((await prepare({...answerInput, routingJudgeV8: true, routingRecoverySchema: schema})).hash,
       (await prepare(answerInput)).hash, 'only trusted judge requests can opt into v8');
+  });
+}
+
+const sharedV13 = judgeSchema(['general-text','social-emotional'], ['text','vision'], true, ['reasoned_inference']);
+const chatSchema = strictJudgeChatSchema(sharedV13);
+test('v13 closes all strict objects, constrains intent, and preserves the non-strict contract', () => {
+  let objects = 0;
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    const record = node as Record<string, unknown>;
+    if (record.type === 'object') {
+      objects++;
+      assert.equal(record.additionalProperties, false);
+      assert.deepEqual(record.required, Object.keys(record.properties as object));
+    }
+    for (const child of Object.values(node)) visit(child);
+  };
+  visit(chatSchema);
+  assert.equal(objects, 6); // root, understanding, selection, comparison, qualification and feedback
+  assert.equal(Object.hasOwn(sharedV13, 'additionalProperties'), false);
+  const properties = object((chatSchema as JsonObject).properties);
+  const understanding = object(object(properties.understanding).properties);
+  assert.deepEqual(object(understanding.intent).enum, ['general-text','social-emotional']);
+  assert.deepEqual(object(understanding.response_purpose).enum, ['conversation','deliverable']);
+  assert.ok(JSON.stringify(properties.comparison).includes('"type":"null"'));
+});
+for (const label of ['openai-chat', 'grok']) {
+  test('v13 ' + label + ' quotes the exact schema only for judge calls, preserving effort and output allowances', async t => {
+    const {prepare} = harness(t, adapters.find(a => a.label === label)!);
+    const old = await prepare({...v8Judge, routingRecoverySchema: sharedV13});
+    const prepared = await prepare({...v8Judge, routingRecoverySchema: sharedV13, routingJudgeChatSchema: chatSchema});
+    assert.equal(Object.hasOwn(old.payload, 'response_format'), false);
+    assert.deepEqual(prepared.payload, {...old.payload, response_format: {
+      type: 'json_schema', json_schema: {name:'routing_decision',strict:true,schema:chatSchema}
+    }});
+    assert.notEqual(prepared.hash, old.hash);
+    assert.equal((await prepare({...answerInput, routingJudgeV8:true, routingJudgeChatSchema:chatSchema})).hash,
+      (await prepare(answerInput)).hash);
   });
 }

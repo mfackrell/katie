@@ -344,6 +344,10 @@ export class OpenAiProvider implements LlmProvider {
       model: selectedModel,
       ...(plannedOutput ? { max_tokens: plannedOutput } : {}),
       ...openAiCacheSettings(selectedModel, params.promptCacheKey, "chat-completions"),
+      ...(params.routingJudge && params.routingJudgeV8 && params.routingJudgeChatSchema && selectedModel === "gpt-4.1-mini" ? {
+        response_format: {type: "json_schema" as const,
+          json_schema: {name: "routing_decision", strict: true, schema: params.routingJudgeChatSchema}},
+      } : {}),
       messages: toChatMessages(params)
     }, { signal: params.signal, maxRetries: 0 });
 
