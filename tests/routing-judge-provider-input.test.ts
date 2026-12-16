@@ -236,3 +236,24 @@ for (const label of ['openai-chat', 'grok']) {
       (await prepare(answerInput)).hash);
   });
 }
+
+test('v15 Haiku quotes the closed Messages schema and leaves thinking off without changing answer requests', async t => {
+  const {prepare} = harness(t, adapters.find(a => a.label === 'anthropic')!);
+  const common = judgeSchema(['general-text','social-emotional'], ['text'], true,
+    ['reasoned_inference','reviewed_rating'], true);
+  const routingJudgeMessageSchema = strictJudgeChatSchema(common, 'messages');
+  const routingJudgeChatSchema = strictJudgeChatSchema(common);
+  assert.ok(JSON.stringify(routingJudgeChatSchema).includes('"maxItems":30'));
+  assert.ok(!JSON.stringify(routingJudgeMessageSchema).includes('"maxItems"'));
+  assert.ok(JSON.stringify(routingJudgeMessageSchema).includes('"minItems":1'));
+  const previous = {...v8Judge, routingRecoverySchema:common, routingJudgeChatSchema};
+  const old = await prepare(previous);
+  assert.equal(Object.hasOwn(old.payload, 'output_config'),false);
+  const current = await prepare({...previous,routingJudgeMessageSchema});
+  assert.deepEqual(current.payload, {...old.payload,output_config:{format:{type:'json_schema',schema:routingJudgeMessageSchema}}});
+  assert.equal(current.payload.max_tokens,16384);
+  assert.deepEqual(current.payload.thinking,{type:'disabled'});
+  assert.notEqual(current.hash,old.hash);
+  assert.equal((await prepare({...answerInput,routingJudgeV8:true,routingJudgeMessageSchema})).hash,
+    (await prepare(answerInput)).hash);
+});

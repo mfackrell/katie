@@ -144,6 +144,8 @@ export interface ChatGenerateParams {
   routingRecoverySchema?: Record<string, unknown>;
   /** Server-generated v13 Chat Completions constraint. Never taken from the user. */
   routingJudgeChatSchema?: Record<string, unknown>;
+  /** Server-only v15 Claude Messages schema, generated from the same judge contract. */
+  routingJudgeMessageSchema?: Record<string, unknown>;
   /** Server-restored historical evidence; never accepted directly from the browser request. */
   previousWebsiteEvidence?: WebsiteEvidence;
   name: string;
