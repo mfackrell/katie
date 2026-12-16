@@ -1008,10 +1008,13 @@ export async function verifiedAmendmentSuccessorRun(projectId:string){
  return {id:run.id,head_sha:run.head_sha,started_at:build.started_at,finished_at:build.completed_at};
 }
 async function dispatchOwnerAmendmentSuccessor(db:ReturnType<typeof getSupabaseAdminClient>,key:string,release:string){
- if(await qualifiedAmendmentSuccessorRelease()!==release)return false;
  const {data:consents,error}=await db.from('benchmark_amendment_successor_consents').select('id,amendment_id,renewal_id,release_sha,deadline').eq('release_sha',release).limit(4).returns<{id:string;amendment_id:string;renewal_id:string;release_sha:string;deadline:string}>();
  if(error)throw Error('Successor consent status unavailable');
- for(const sc of consents??[]){
+ // A release check reads main and four source files over GitHub. Do it
+ // only for a live match, then recheck the deadline after the network calls.
+ const pending=consents?.filter(sc=>sc.release_sha===release&&Date.parse(sc.deadline)>Date.now());
+ if(!pending?.length||await qualifiedAmendmentSuccessorRelease()!==release)return false;
+ for(const sc of pending){
   if(Date.parse(sc.deadline)<=Date.now())continue;
   const {data:s}=await db.from('benchmark_development_paid_successors').select('id,failed_run,receipt').eq('renewal_id',sc.renewal_id).single<{id:string;failed_run:number;receipt:unknown}>();if(!s)continue;
   const {data:sent}=await db.from('benchmark_development_paid_successor_dispatches').select('successor_id').eq('successor_id',s.id).maybeSingle();if(sent)continue;
@@ -1039,7 +1042,7 @@ async function dispatchOwnerAmendmentSuccessor(db:ReturnType<typeof getSupabaseA
 async function dispatchOwnerResourceAmendment(db:ReturnType<typeof getSupabaseAdminClient>,key:string,release:string){
  const {data:rows,error}=await db.from('benchmark_development_resource_amendments').select('*').order('created_at',{ascending:false}).limit(4).returns<{id:string;renewal_id:string;approval_id:string;task_id:string;continuation_id:string;successor_id:string;failed_run:number;release_sha:string;receipt:unknown;lifecycle_proposal_id?:string;source_snapshot:{checkpoint?:{releaseSha:string};approval:{id:string};previousContinuation:{id:string};executedApproval?:{id:string};executedContinuation?:{id:string};successor:{release_sha:string}}}>();
  if(error)throw Error('Resource amendment inspection failed');
- if(!rows?.length||await qualifiedDevelopmentAmendmentRelease()!==release)return false;
+ if(!rows?.some(am=>am.release_sha===release)||await qualifiedDevelopmentAmendmentRelease()!==release)return false;
  for(const am of rows??[]){
   if(am.release_sha!==release)continue;
   const {data:sent}=await db.from('benchmark_development_amendment_dispatches').select('amendment_id').eq('amendment_id',am.id).maybeSingle();if(sent)continue;

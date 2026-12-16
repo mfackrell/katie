@@ -59,3 +59,33 @@ test('coordinator accepts preserved amended development arithmetic before assess
  assert.equal(validate({specificationTokens:0,developmentTokens:373279,assessmentTokens:60000,developmentRemainingTokens:294059,developmentSpentTokens:79220,additionalTokenCap:354059},{phase:'assessment'},true),true);
  assert.equal(validate({specificationTokens:0,developmentTokens:373279,assessmentTokens:60000,developmentRemainingTokens:294060,developmentSpentTokens:79220,additionalTokenCap:354059},{phase:'assessment'},true),false);
 });
+
+test('stale and empty queues avoid remote qualification, and a live row still needs the deployed release',async()=>{
+ const begin=source.indexOf('async function dispatchOwnerAmendmentSuccessor(');
+ assert.ok(begin>0 && start>begin);
+ const successor=stripTypeScriptTypes(source.slice(begin,start));
+ const future=new Date(Date.now()+3600000).toISOString();
+ for(const [name,fn] of [['dispatchOwnerAmendmentSuccessor',successor],['dispatchOwnerResourceAmendment',code]]){
+  let rows=[],checks=0;
+  const db={from(table){
+   assert.equal(table,name==='dispatchOwnerAmendmentSuccessor'?'benchmark_amendment_successor_consents':'benchmark_development_resource_amendments');
+   return {select(){return this},eq(){return this},order(){return this},limit(){return this},async returns(){return {data:rows}}};
+  }};
+  const verify=async()=>{checks++;return 'different-release'};
+  const dispatch=vm.runInNewContext(fn+';'+name,{Date,qualifiedAmendmentSuccessorRelease:verify,qualifiedDevelopmentAmendmentRelease:verify});
+  const run=()=>dispatch(db,'key','current');
+  assert.equal(await run(),false);
+  rows=[{release_sha:'old',deadline:future}];
+  assert.equal(await run(),false);
+  if(name==='dispatchOwnerAmendmentSuccessor'){
+   for(const deadline of ['invalid',new Date(0).toISOString()]){
+    rows=[{release_sha:'current',deadline}];
+    assert.equal(await run(),false);
+   }
+  }
+  assert.equal(checks,0);
+  rows.push({release_sha:'current',deadline:future});
+  assert.equal(await run(),false);
+  assert.equal(checks,1);
+ }
+});
