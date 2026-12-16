@@ -203,6 +203,27 @@ function isImageGenerationModel(modelLower: string): boolean {
   return modelLower.includes("image") || modelLower.includes("nano-banana");
 }
 
+// Versioned, single-turn judge requests only. The installed SDK predates
+// "none" and "minimal", so constrain the wire values here. GPT-4.1 Mini
+// uses Chat Completions and has no reasoning step or effort parameter.
+function judgeReasoning(params: ChatGenerateParams, model: string): Record<string, { effort: "none" | "minimal" | "low" }> {
+  if (!params.routingJudge || !params.routingJudgeV8) return {};
+  switch (model) {
+    case "gpt-5.2":
+    case "gpt-5.4":
+    case "gpt-5.4-mini":
+    case "gpt-5.5":
+    case "gpt-5.6-sol":
+      return { reasoning: { effort: "none" } };
+    case "gpt-5-mini":
+      return { reasoning: { effort: "minimal" } };
+    case "gpt-5.3-codex":
+      return { reasoning: { effort: "low" } };
+    default:
+      return {};
+  }
+}
+
 function classifyModel(modelId: string): ModelClassification {
   const modelLower = modelId.toLowerCase();
   const imageGenerationModel = isImageGenerationModel(modelLower);
@@ -340,6 +361,7 @@ export class OpenAiProvider implements LlmProvider {
     const plannedOutput = planBestAnswerOutputTokens(params, selectedModel);
     const response = await this.client.responses.create({
       model: selectedModel,
+      ...judgeReasoning(params, selectedModel),
       ...(plannedOutput ? { max_output_tokens: plannedOutput } : {}),
       ...openAiCacheSettings(selectedModel, params.promptCacheKey),
       input: toResponsesInput(params),

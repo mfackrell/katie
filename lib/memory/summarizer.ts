@@ -768,6 +768,71 @@ async function recoverOwnerApprovedCrossProviderStages(input:{
   return "deferred";
 }
 
+/** A removed endpoint may leave a fully supported summary behind. Its saved
+ * time is an exclusive high-water mark, never an index into the shorter chat.
+ * Only a previously committed, source-cited prefix is eligible for repair. */
+async function reconcileMissingCursor(
+  actorId: string, chatId: string, existing: IntermediateMemoryV2,
+  raw: Record<string, unknown>, all: Message[], conversational: Message[],
+): Promise<IntermediateUpdateResult> {
+  const cursor = existing.summarizedThroughMessageId;
+  const cutoff = Date.parse(existing.summarizedThroughCreatedAt ?? "");
+  if (!cursor || !Number.isFinite(cutoff) || !Number.isSafeInteger(existing.sourceMessageCount) ||
+      existing.sourceMessageCount % 2 !== 0 || all.some(m => m.id === cursor)) return "blocked";
+
+  // Reject ties at the missing boundary (including sub-millisecond ties),
+  // partial histories and pagination drift. Never pair across the boundary.
+  let lastTime = -Infinity;
+  const seen = new Set<string>();
+  for (const m of all) {
+    const time = Date.parse(m.createdAt ?? "");
+    if (m.chatId !== chatId || !Number.isFinite(time) || time < lastTime ||
+        time === cutoff || seen.has(m.id)) return "blocked";
+    lastTime = time;
+    seen.add(m.id);
+  }
+  const count = conversational.findIndex(m => Date.parse(m.createdAt!) > cutoff);
+  if (count <= 0 || count % 2 || count >= existing.sourceMessageCount) return "blocked";
+  const anchor = conversational[count - 1];
+  if (anchor.role !== "assistant" || !anchor.createdAt) return "blocked";
+  if (count > conversational.length - SHORT_TERM_MESSAGE_LIMIT) return "skipped";
+
+  // Do not invent, rewrite or resurrect an episode after deletion. Match
+  // every stored citation to the exact surviving speaker, id and timestamp.
+  const prefix = conversational.slice(0, count);
+  const sources = new Set(prefix.map(m =>
+    (m.role === "assistant" ? "KATIE" : "USER") + " (message " + m.id + ", " + m.createdAt + ")"));
+  const episodes = legacyEpisodes(existing.summary);
+  if (!existing.summary.startsWith(ITM_EPISODE_HEADER + "\n\n") || !episodes.length ||
+      !episodes.every(episode => {
+        const lines = episode.split("\n");
+        return lines.length === 2 && lines[1].startsWith("Sources: ") &&
+          lines[1].slice("Sources: ".length).split(" | ").every(citation => sources.has(citation));
+      })) return "blocked";
+
+  const admin = getSupabaseAdminClient();
+  const claim = await admin.from("intermediate_memory_batch_attempts")
+    .select("batch_end_message_id").eq("actor_id", actorId).eq("chat_id", chatId)
+    .eq("batch_end_message_id", cursor).eq("state", "completed").limit(1)
+    .returns<{batch_end_message_id: string}>();
+  if (claim.error || claim.data?.[0]?.batch_end_message_id !== cursor) return "blocked";
+
+  // Reconfirm the source snapshot before the normal cursor CAS. This repair
+  // cannot claim work, retransmit a paid batch, or overwrite an advanced cursor.
+  const [fresh, memory] = await Promise.all([getMessages(chatId), getIntermediateMemory(actorId, chatId)]);
+  if (JSON.stringify(memory) !== JSON.stringify(raw) || JSON.stringify(fresh) !== JSON.stringify(all))
+    return "deferred";
+  const result = await admin.rpc<boolean>("commit_intermediate_memory_checkpoint", {
+    p_actor_id: actorId, p_chat_id: chatId, p_expected_cursor: cursor,
+    p_content: { ...raw, summarizedThroughMessageId: anchor.id,
+      summarizedThroughCreatedAt: anchor.createdAt, sourceMessageCount: count },
+  });
+  if (result.error) return "blocked";
+  if (result.data !== true) return "deferred";
+  console.info("[Summarizer] Verified surviving memory prefix", { chatId, sourceMessageCount: count });
+  return "committed";
+}
+
 export async function maybeUpdateSummary(chatId: string): Promise<IntermediateUpdateResult> {
   const providers=configuredProviders();
   if (!providers.length) return "skipped";
@@ -783,8 +848,23 @@ export async function maybeUpdateSummary(chatId: string): Promise<IntermediateUp
     ? conversationalMessages.slice(0, conversationalMessages.length - SHORT_TERM_MESSAGE_LIMIT) : [];
   const existing = parseV2(existingRaw);
 
+  const summary = existing?.summary ?? "";
+  let after = 0;
+  if (existing?.summarizedThroughMessageId) {
+    const found = conversationalMessages.findIndex(message => message.id === existing.summarizedThroughMessageId);
+    if (found < 0) {
+      const result = await reconcileMissingCursor(chat.actorId, chatId, existing, existingRaw, allMessages, conversationalMessages);
+      if (result === "blocked") console.error("[Summarizer] Could not prove surviving memory boundary", { chatId });
+      return result;
+    }
+    // A shortened conversation can move a valid cursor inside recent memory.
+    // Wait until it ages out without clearing or reprocessing its summary.
+    if (found >= olderMessages.length) return "skipped";
+    after = found + 1;
+  }
+
   if (olderMessages.length === 0) {
-    if (!existing || existing.summary || existing.sourceMessageCount !== 0) {
+    if (!existing && Object.keys(existingRaw).length === 0) {
       await setIntermediateMemory(chat.actorId, chatId, {
         version: 2, purpose: "Compressed context older than the 30 most recent completed exchanges.",
         summary: "", summarizedThroughMessageId: null,
@@ -794,19 +874,6 @@ export async function maybeUpdateSummary(chatId: string): Promise<IntermediateUp
     return "skipped";
   }
 
-  const summary = existing?.summary ?? "";
-  let after = 0;
-  if (existing?.summarizedThroughMessageId) {
-    const found = olderMessages.findIndex(message => message.id === existing.summarizedThroughMessageId);
-    if (found >= 0) after = found + 1;
-    else {
-      // A deleted cursor does not authorize silently resetting history or
-      // applying an old summary to a different range. Fail closed and keep
-      // the source messages available for an explicit recovery.
-      console.error("[Summarizer] Durable cursor absent from source; manual recovery required", { chatId });
-      return "blocked";
-    }
-  }
   const remaining = olderMessages.length - after;
   if (remaining < SUMMARY_BATCH_MESSAGES) {
     console.info("[Summarizer] Awaiting next 30-message batch", { chatId, pending: remaining });

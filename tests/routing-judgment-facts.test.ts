@@ -124,7 +124,7 @@ test('named column ordering and confidence overrides govern numeric rating valid
 const parsedPublic = (text: string) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as Record<string, unknown>;
 type CapturedCase = typeof captured.cases[number];
 async function replay(t: TestContext, fixture: CapturedCase, options: {
-  recoveryFailure?: Error; saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; typed?: boolean; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
+  recoveryFailure?: Error; saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; typed?: boolean; v8?: boolean; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
 } = {}) {
   const matrix = fixture.matrix as unknown as RoutingCapabilityMatrix;
   t.mock.method(matrixModule, 'buildRoutingCapabilityMatrix', () => matrix);
@@ -146,6 +146,10 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
       generate: async (params: ChatGenerateParams) => {
         const scope = getAccountingScope();
         assert.ok(params.modelId, 'every captured judge must have an exact model ID');
+        if (options.v8) {
+          assert.equal(params.routingJudgeV8, true);
+          assert.ok(params.routingRecoverySchema);
+        }
         calls.push({ provider: name, model: params.modelId, input: params.user, routingJudge: params.routingJudge,
           activity: scope?.kind === 'standalone' ? scope.context.activity : undefined });
         if(options.recoveryFailure && params.modelId === options.recoveryModel)throw options.recoveryFailure;
@@ -179,7 +183,7 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
   const result = await runWithStandaloneAccounting({ userId: 'fixture-owner', actorId: 'fixture-actor',
     chatId: 'fixture-chat', requestId: fixture.requestId }, () => chooseRoutingWithLLM({
     prompt: fixture.prompt, intent: 'general-text', routing_mode: fixture.routingMode as 'best_value',
-    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, typedConversationEvidence: options.typed, qualityAwareConversation: options.typed, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
+    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, typedConversationEvidence: options.typed, groundedJudgeBrief: options.v8, qualityAwareConversation: options.typed, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
     ...(options.requestEvidence ? {requestEvidence: options.requestEvidence} : {}),
     modalityFlags: { has_images: false, has_video_input: false }, hardRouteContext: { hard_rule_applied: false, rule: '' },
     preferenceProfile: { prioritize_best_model_for_task: true, quality_over_cost_for: [], prefer_efficient_for: [],
@@ -746,4 +750,53 @@ test('a terminal recovery output limit identifies model selection without asking
     recoveryFailure:new ProviderResponseError('Please narrow the request.',false,'OUTPUT_LIMIT')}),
     (e:unknown)=>e instanceof ProviderResponseError && e.code==='OUTPUT_LIMIT' && !e.retryable &&
       /recovery judge/.test(e.message) && !/narrow/.test(e.message));
+});
+
+// Minimize the Dec 16 failures onto the earlier public matrix. Neither chat
+// text nor private provider receipts are repository fixtures.
+const v8 = {reliable:true, sourceGrounded:true, typed:true, v8:true};
+test('v8 scopes negation to a single claim and rejects stale quotes and invented comparisons',async t=>{
+  const {fixture,recovery}=incidentFixture();
+  const denial='Uncertain inference from retrospective, selection-biased, low-confidence current-owner ratings; not a verified outcome for this specific turn.';
+  for (const [i,lane] of fixture.judgments.entries()) {
+    const vote=JSON.parse(recovery.publicText);
+    vote.quality_qualification.evidence_basis=denial;
+    if(i===1) vote.quality_qualification.evidence_basis+=' There is a verified comparable outcome.';
+    if(i===2) vote.understanding.objective_evidence=['yesterday'];
+    if(i===3) vote.alternatives[0].why_not_selected='Lower demonstrated ratings in conversational and emotional intelligence.';
+    lane.publicText=JSON.stringify(vote);
+  }
+  const {result,logged,calls}=await replay(t,fixture,v8);
+  assert.ok(result.accepted);
+  const summary=logged.find(e=>e.label==='[RoutingJudges] completed')!.data;
+  assert.equal(summary.valid,1);
+  assert.equal(summary.rejected,3);
+  assert.equal(summary.contractRejected,3);
+  assert.equal(summary.originalLaneErrors,0);
+  const reasons=logged.filter(r=>r.label==='[RoutingJudges] rejected_decision_contract').map(r=>String(r.data.reason));
+  assert.ok(reasons.includes('quote_outside_current_prompt'));
+  assert.ok(reasons.includes('outcome_claim_requires_verified_outcome'));
+  assert.ok(reasons.some(r=>r.includes('missing_rating')));
+  for(const {input} of calls){
+    assert.equal(Object.keys(JSON.parse(input.slice(input.lastIndexOf('\n\n')+2))).at(-1),'prompt');
+    assert.match(input,/Only prompt can supply objective_evidence/);
+    assert.match(input,/EXHAUSTIVE list/);
+    assert.match(input,/BOTH alternative explanations/);
+  }
+});
+
+test('v8 recovery keeps the full input, validation feedback and same citation rules',async t=>{
+  const {fixture,recovery}=incidentFixture();
+  for(const lane of fixture.judgments){
+    const vote=JSON.parse(recovery.publicText);
+    vote.alternatives[0].why_not_selected='It is a higher-cost tier.';
+    lane.publicText=JSON.stringify(vote);
+  }
+  const {result,logged,calls}=await replay(t,fixture,{...v8,expectedCalls:5,recoveryText:recovery.publicText,
+    recoveryModel:recovery.model,recoveryProvider:'google'});
+  assert.ok(result.accepted);
+  assert.match(calls[4].input,/VALIDATION FEEDBACK: .*price_claim_outside_qualified_cost_field/);
+  const data=(s:string)=>s.slice(s.lastIndexOf('\n\n')+2);
+  assert.equal(data(calls[4].input),data(calls[0].input));
+  assert.equal(logged.find(e=>e.label==='[RoutingJudges] completed')!.data.rejected,4);
 });

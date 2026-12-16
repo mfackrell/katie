@@ -31,6 +31,7 @@ function harness({
   priorExposure = { grok_sent:false, anthropic_sent:false, paused:false, in_flight:false },
   exposureInspectionError = false,
   transportClass = null, fetchOverride = null, legacyRaw = null,
+  completedCursor = null, nextSnapshot = null,
 } = {}) {
   let memory = copy(prior);
   const calls = [], events = [], logs = [], writes = [], claims = new Map(), constructors = [], receipts = new Map();
@@ -86,6 +87,20 @@ function harness({
     }
   }
   const admin = {
+    from(table) {
+      assert.equal(table, "intermediate_memory_batch_attempts");
+      const filters = {};
+      return {
+        select(columns) { assert.equal(columns, "batch_end_message_id"); return this; },
+        eq(column, value) { filters[column] = value; return this; },
+        limit(n) { assert.equal(n, 1); return this; },
+        async returns() {
+          assert.deepEqual(filters, { actor_id: "actor", chat_id: "chat",
+            batch_end_message_id: prior.summarizedThroughMessageId, state: "completed" });
+          return { data: completedCursor ? [{ batch_end_message_id: completedCursor }] : [], error: null };
+        },
+      };
+    },
     async rpc(name, args) {
       events.push({ name, args: copy(args) });
       if (name === "claim_itm_stage2_one_shot") return {data:false,error:null}; // No owner grant in ordinary ITM test fixtures.
@@ -130,6 +145,7 @@ function harness({
     async getChatById(id) { assert.equal(id, "chat"); return missingChat ? null : { actorId: "actor" }; },
     async getMessages(id) {
       assert.equal(id, "chat");
+      if (nextSnapshot && events.some(e => e.name === "complete-history-read")) return nextSnapshot;
       events.push({ name: "complete-history-read", count: history.length });
       return history;
     },
@@ -369,6 +385,77 @@ test("backlog moves through source order and retains factual episodes from both 
   assert.deepEqual(h.writes.map(w => w.p_content.summarizedThroughMessageId), ["m29", "m59"]);
   assert.match(h.memory().summary, /message m30/);
   assert.match(h.memory().summary, /message m0/);
+});
+
+function shortenedChat() {
+  const full = messageHistory(270).map(message => ({ ...message, chatId: "chat" }));
+  // Last exchange of batch four and all of batch five have disappeared.
+  const history = [...full.slice(0, 118), ...full.slice(150)];
+  const prior = {
+    version: 2, purpose: "Retain original metadata", sourceMessageCount: 150,
+    summary: "Rolling recent conversations\n\n\nAn episode retained from the surviving transcript.\nSources: " +
+      "USER (message m112, " + full[112].createdAt + ") | KATIE (message m113, " + full[113].createdAt + ")",
+    summarizedThroughMessageId: "m149", summarizedThroughCreatedAt: full[149].createdAt,
+  };
+  return { history, prior, completedCursor: "m149" };
+}
+
+test("deleted ITM endpoint reanchors only the proven prefix and resumes at the first untouched pair", async () => {
+  const fixture = shortenedChat();
+  const h = harness({ ...fixture, responses: n => n % 2
+    ? selected(n === 1 ? "m150" : "m180") : retained([0]) });
+  assert.equal(await h.run(), "committed");
+  assert.equal(h.calls.length, 0);
+  assert.deepEqual(h.memory(), { ...fixture.prior, sourceMessageCount: 118,
+    summarizedThroughMessageId: "m117", summarizedThroughCreatedAt: fixture.history[117].createdAt });
+  assert.equal(h.events.some(e => e.name.includes("claim") || e.name === "reset"), false);
+  assert.equal(await h.run(), "committed");
+  assert.equal(await h.run(), "committed");
+  assert.equal(await h.run(), "skipped");
+  assert.deepEqual(h.writes.map(w => [w.p_expected_cursor,w.p_content.summarizedThroughMessageId,
+    w.p_content.sourceMessageCount]), [["m149","m117",118],["m117","m179",148],["m179","m209",178]]);
+  assert.equal(h.calls.length, 4);
+  const ids = [h.calls[0], h.calls[2]].flatMap(call =>
+    [...call.input[1].content.matchAll(/\[(m\d+)\]/g)].map(m => m[1]));
+  assert.deepEqual(ids, fixture.history.slice(118,178).map(m => m.id));
+});
+
+test("uncertain cursor evidence and concurrent edits never authorize writes or provider work", async () => {
+  for (const change of [
+    x => { x.completedCursor = null; },
+    x => { x.prior.summarizedThroughCreatedAt = "invalid"; },
+    x => { x.history[118].createdAt = x.prior.summarizedThroughCreatedAt; },
+    x => { x.history[117].role = "user"; },
+    x => { x.history[30].chatId = "other"; },
+    x => { x.history[12].id = "m11"; },
+    x => { x.prior.summary = x.prior.summary.replace("m112", "m148"); },
+    x => { x.prior.summary = x.prior.summary.replace("USER", "KATIE"); },
+    x => { x.prior.sourceMessageCount = 118; },
+    x => { x.prior.summary = "Unsupported legacy memory"; },
+    x => { x.nextSnapshot = x.history.slice(2); },
+    x => { x.commitResult = false; },
+  ]) {
+    const fixture = shortenedChat();
+    change(fixture);
+    const h = harness(fixture);
+    assert.equal(await h.run(), fixture.nextSnapshot || fixture.commitResult === false ? "deferred" : "blocked");
+    assert.deepEqual(h.memory(), fixture.prior);
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.writes.length, 0);
+  }
+});
+
+test("a cursor moving into recent memory waits intact, even when there are no older messages", async () => {
+  for (const count of [60, 72]) {
+    const history = messageHistory(count);
+    const prior = { version: 2, summary: "Preserve the existing checkpoint.",
+      summarizedThroughMessageId: "m29", sourceMessageCount: 30 };
+    const h = harness({ history, prior });
+    assert.equal(await h.run(), "skipped");
+    assert.deepEqual(h.memory(), prior);
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.writes.length, 0);
+  }
 });
 
 test("paginated full-history API preserves a cursor beyond the old 1,000-message limit", async () => {
