@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import ts from 'typescript';
+import {lifecycleProposalFromSnapshot} from '../scripts/benchmark/lifecycle-owner-proposal.mjs';
 
 const source=readFileSync('lib/agents/development.ts','utf8');
 const start=source.indexOf('  const issue=Number(task.external.issueNumber);',source.indexOf('async function dispatchOrdinaryNativeDevelopment'));
@@ -64,5 +65,39 @@ test('review displays shared capacity separately from unchanged developer limits
  const html=runInNewContext(js,ctx);
  for(const v of ['165249','153688','275574','318937','1950309','2115558','Dollar limits'])assert.ok(html.includes(v),v);
  assert.doesNotMatch(html,/0 additional cumulative tokens/);
+ assert.match(html,/The deadline stays the same/);
+ p.proposed.durationSeconds=86400;
+ const renewed=runInNewContext(js,ctx);
+ assert.match(renewed,/Renew the existing project, mission and delegated work for 24 hours starting when you approve/);
+ assert.doesNotMatch(renewed,/deadline stays the same/);
+ assert.match(renewed,/Dollar limits, call limits and protected reserves stay the same/);
  p.evidence=[];assert.match(runInNewContext(js,ctx),/0 additional cumulative tokens/);
+});
+
+test('expired consumed capacity hold requests the original duration without a second native allowance',()=>{
+ const now=Date.UTC(2026,11,16);
+ const binding={taskId:'task',projectId:'project',baselineSha:'a'.repeat(40),scopeHash:'scope',contractHash:'contract'};
+ const record={...binding,originalBaselineSha:binding.baselineSha,approvedScopeHash:'scope',approvedScope:binding,
+  phase:'implementation',runId:'49347552887',approvalId:'consumed',grantId:'grant',checkpointSha:'b'.repeat(40)};
+ const position={expiresAt:now-1,assessmentCalls:4,ceilingMicrousd:'8850954',completionCalls:4,assessmentTokens:60000,
+  completionTokens:60000,cumulativeTokens:632211,developmentCalls:32,committedMicrousd:'348371',developmentTokens:572211,
+  outstandingMicrousd:'0',accountEncumberedTokens:140238,assessmentConsumedCalls:0,developmentConsumedCalls:12,developmentEncumberedTokens:140238};
+ const snapshot={binding,position,snapshotHash:'c'.repeat(64),scope:'original',acceptance:'original',authorityKind:'ordinary-developer',
+  originalWindowSeconds:86400,exposureMicrousd:'348371',approvalId:'consumed',grantRenewable:true,
+  snapshot:{calls:[],task:{id:'task',status:'blocked',external:{receipt:{outcome:'BLOCKED',run_id:record.runId}}},
+   approval:{id:'consumed',consumed_at:'2026-12-14T17:26:00Z'},grants:[{id:'grant',developer_approval_id:'consumed',mission_assignment_id:'task'}]}};
+ const {proposal,state}=lifecycleProposalFromSnapshot({snapshot,record,now});
+ assert.equal(state,'awaiting_owner_approval');
+ assert.equal(proposal.kind,'proposal_not_authorization');
+ assert.equal(proposal.renewal,undefined,'a used grant is never an unused renewal');
+ assert.equal(proposal.proposed.windowStartsAt,'authenticated_commit');
+ assert.equal(proposal.proposed.durationSeconds,86400);
+ assert.equal(proposal.proposed.expiresAt,null);
+ assert.equal(proposal.proposed.ceilingMicrousd,position.ceilingMicrousd);
+ assert.equal(proposal.checkpointSha,record.checkpointSha);
+ assert.ok(Object.values(proposal.additions).every(n=>n===0));
+ for(const key of ['frozen','revoked']){
+  assert.equal(lifecycleProposalFromSnapshot({snapshot:{...snapshot,[key]:true},record,now}).state,'admission_denied');
+ }
+ assert.throws(()=>lifecycleProposalFromSnapshot({snapshot,record:{...record,taskId:'another'},now}),/binding differs/);
 });
