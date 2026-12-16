@@ -78,6 +78,16 @@ test('review displays shared capacity separately from unchanged developer limits
  const review=runInNewContext(js,ctx);
  for(const v of ['122424','184632','230790','Add 7 calls and 108366 tokens','Count it once','independent review'])assert.ok(review.includes(v),v);
  assert.doesNotMatch(review,/Four management decisions|call limits and protected reserves stay/);
+ p.evidence[0].plan={version:'delivery-capacity-v2',nativeCalls:39,nativeTokens:1320000,initialReviewCalls:5,
+  repairRounds:2,repairCallsPerRound:11,visualCallsPerRound:6,visualProfiles:6,openExceptions:26,
+  directorTurns:9,directorTokens:540000,slotsRequired:10,missionSlots:10,organizationCeilingMicrousd:'300000000',
+  directorExposureAtCurrentRates:'97200000',packageProposedMicrousd:'25617018',maximumNativeMicrousd:'18480000',
+  composer:{current:18000,proposed:30000},reviewer:{current:22000,proposed:30000},assignmentTokens:30000,callsPerAssignment:2};
+ p.proposed.ceilingMicrousd='22498701';p.conservativeIncrementalMicrousd='21840000';p.additions.nativeCalls=34;
+ const full=runInNewContext(js,ctx);
+ for(const v of ['21840000','18480000','25617018','22498701','97200000','300000000','2 repair rounds','39 available',
+  '26 open exceptions','10 of 10','live verification','Count each charge once'])assert.ok(full.includes(v),v);
+ assert.doesNotMatch(full,/Maximum additional native spending|dollar limits and protected/);
  p.additions={nativeCalls:0,tokens:0};
  p.evidence=[];assert.match(runInNewContext(js,ctx),/0 additional cumulative tokens/);
 });
