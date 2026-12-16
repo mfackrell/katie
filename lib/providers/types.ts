@@ -142,6 +142,8 @@ export interface ChatGenerateParams {
   routingJudgeV8?: true;
   /** Server-only structured response constraint for v7 recovery and v8 judges. */
   routingRecoverySchema?: Record<string, unknown>;
+  /** Server-generated v13 Chat Completions constraint. Never taken from the user. */
+  routingJudgeChatSchema?: Record<string, unknown>;
   /** Server-restored historical evidence; never accepted directly from the browser request. */
   previousWebsiteEvidence?: WebsiteEvidence;
   name: string;
