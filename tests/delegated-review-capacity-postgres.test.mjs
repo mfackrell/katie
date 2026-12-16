@@ -91,6 +91,52 @@ test('delegated review uses settled peaks across linked limits and rejects stale
   assert.deepEqual((await row('select contract from project_work_packages')).contract,{tokens:680577,scope:'original'});
   assert.equal((await row('select token_allowance from work_projects')).token_allowance,'2223924');
   assert.equal((await row('select count(*) n from benchmark_execution_grants')).n,'1');
+  // The parked project must not receive an idle lease that changes its
+  // approval snapshot. Exercise the real predicate under service_role.
+  await db.query(`
+   alter table work_projects add status text default 'running',add phase text default 'development',add lease_until timestamptz,
+    add updated_at timestamptz default now(),add active_mission_id uuid,add approved_hash text default 'scope',
+    add approval_hash text default 'scope',add actor_id uuid,add chat_id uuid,add objective text default 'test',add clarifications text default '';
+   alter table project_organization_authority add objective_hash text default encode(sha256(convert_to('test','UTF8')),'hex');
+   alter table benchmark_native_spending_approvals add account_id uuid,add trial_id uuid,add mission_assignment_id uuid,
+    add revoked_at timestamptz,add consumed_at timestamptz default now(),add actor_id uuid,add chat_id uuid,add developer_authority jsonb;
+   alter table benchmark_execution_grants add account_id uuid,add deadline timestamptz;
+   create table agent_missions(id uuid,project_id uuid,project_kind text,status text);
+   create table mission_assignments(id uuid,mission_id uuid,role text,status text,lease uuid,lease_until timestamptz);
+   create table benchmark_budget_accounts(id uuid,arm text,developer_project_id uuid,developer_task_id uuid,owner_actor_id uuid,frozen_at timestamptz);
+   create table benchmark_budget_calls(account_id uuid,state text);
+   create table benchmark_lifecycle_proposals(id text,project_id uuid,task_id uuid,owner_id uuid,created_at timestamptz,expires_at timestamptz,proposal jsonb,checkpoint jsonb);
+   create table benchmark_lifecycle_decisions(proposal_id text);
+   create function claim_work_project() returns jsonb language plpgsql set search_path=public as $claim$
+   declare p work_projects;
+   begin
+    select * into p from work_projects where status='running' and (lease_until is null or lease_until<=now()) order by updated_at limit 1 for update skip locked;
+    return to_jsonb(p.id);
+   end $claim$;
+   grant select on all tables in schema public to service_role;
+   grant update on work_projects to service_role;
+  `);
+  const historical=readFileSync('supabase/migrations/20261204031500_pending_native_owner_proposal_wait.sql','utf8');
+  await db.query(historical.slice(historical.indexOf('CREATE FUNCTION'),historical.indexOf('FROM PUBLIC,anon,authenticated,service_role;')+'FROM PUBLIC,anon,authenticated,service_role;'.length));
+  await db.query(migration.slice(migration.indexOf('DO $park$'),migration.lastIndexOf('COMMIT;')));
+  const mission=randomUUID(),account=randomUUID(),chat=randomUUID(),actor=randomUUID();
+  const checkpointSha='b'.repeat(40);
+  await row('update work_projects set active_mission_id=$1,actor_id=$2,chat_id=$3',mission,actor,chat);
+  await row("insert into agent_missions values($1,$2,'development','blocked')",mission,project);
+  await row("insert into mission_assignments values($1,$2,'development','failed',null,null)",task,mission);
+  await row("insert into benchmark_budget_accounts values($1,'developer',$2,$3,$4,null)",account,project,task,actor);
+  await row("update agent_tasks set external=external||$1::jsonb",{developerApprovalId:approval});
+  await row("update benchmark_execution_grants set account_id=$1,deadline=$2",account,new Date(expiresAt));
+  await row('update benchmark_native_spending_approvals set id=$1,account_id=$2,mission_assignment_id=$3,actor_id=$4,chat_id=$5,developer_authority=$6,previous_developer_approval_id=null',
+   approval,account,task,actor,chat,{binding:s.binding,limits:p});
+  await row("insert into benchmark_lifecycle_proposals values('offer',$1,$2,$3,now(),now()+interval '1 hour',$4,$5)",project,task,owner,
+   {version:'lifecycle-owner-proposal-v1',kind:'proposal_not_authorization',binding:s.binding,current:p,checkpointSha},
+   {...cp,authorityKind:'ordinary-developer',verification:'unverified',approvedScopeHash:'scope',checkpointSha});
+  assert.equal((await row('select project_org_native_owner_proposal_pending($1) held',project)).held,true);
+  await db.query('set role service_role');
+  assert.equal((await row('select claim_work_project() id')).id,null);
+  await db.query("reset role;insert into benchmark_lifecycle_decisions values('offer');set role service_role;");
+  assert.equal((await row('select claim_work_project() id')).id,project);
  }finally{
   await db?.end().catch(()=>{});if(started)run('pg_ctl',['-D',data,'-m','immediate','-w','stop']);rmSync(root,{recursive:true,force:true});
  }

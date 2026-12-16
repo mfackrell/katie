@@ -195,4 +195,26 @@ BEGIN
  ELSIF o.proposal#>>'{evidence,0,kind}'='delegated-review-capacity-v1' THEN
   PERFORM public.developer_apply_review_terms(fresh,o.proposal#>'{evidence,0}');$new$);
 END $migration$;
+-- A lease changes the project row covered by the approval digest even when
+-- project_org_schedule can only return waiting. Use the same pending predicate
+-- before claim. Leave deadline processing, dispatch and final authority checks
+-- intact. The scheduler runs as service_role without EXECUTE on the private
+-- predicate, so embed its reviewed SQL under invoker rights. No new privileges.
+DO $park$
+DECLARE src text; pending text;
+ anchor text:=$old$select * into p from work_projects where status='running' and (lease_until is null or lease_until<=now()) order by updated_at limit 1 for update skip locked;$old$;
+BEGIN
+ SELECT prosrc INTO STRICT pending FROM pg_proc WHERE oid='public.project_org_native_owner_proposal_pending(uuid)'::regprocedure
+    AND prolang=(SELECT oid FROM pg_language WHERE lanname='sql') AND provolatile='s';
+ IF md5(pending)<>'0e6f852fdde705ebaf433a0edf166191' THEN RAISE EXCEPTION 'Review updated native pending predicate before changing claim'; END IF;
+ -- Avoid conflict with the local project row variable p.
+ pending:=replace(replace(trim(trailing ';' from btrim(pending,E' \n\t\r')),'p_project','candidate.id'),'FROM work_projects p','FROM work_projects waiting_project');
+ pending:=regexp_replace(pending,'\mp\.','waiting_project.','g');
+ src:=pg_get_functiondef('public.claim_work_project()'::regprocedure);
+ IF array_length(string_to_array(src,anchor),1) IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Unexpected work claim definition'; END IF;
+ EXECUTE replace(src,anchor,$before$select candidate.* into p from work_projects candidate
+  where candidate.status='running' and (candidate.lease_until is null or candidate.lease_until<=now())
+   and not ($before$||pending||$after$)
+  order by candidate.updated_at limit 1 for update of candidate skip locked;$after$);
+END $park$;
 COMMIT;
