@@ -1154,8 +1154,9 @@ async function executeChat(request: NextRequest) {
       // to another chat. Keep active work, uploads and paid resume ordinals.
       if (priorTaskProgress.projectContext || priorTaskProgress.projectClarification ||
           newAttachments.length || requestImages?.length || boundDeveloperModification || currentAgentTask()) return true;
-      return getAccountingScope()?.kind !== "standalone" ||
-        standaloneRoutingDecisionContract() !== "single-round-four-judge-v10";
+      if (getAccountingScope()?.kind !== "standalone") return true;
+      const contract = standaloneRoutingDecisionContract();
+      return contract !== "single-round-four-judge-v10" && contract !== "single-round-four-judge-v11";
     };
     const explicitSavedProjectReference = refersToSavedProject();
     // Ordinary standalone uploads are conversation evidence, not project intake.
@@ -1782,7 +1783,7 @@ async function executeChat(request: NextRequest) {
     // Old saved workflows and explicit/native capability routes retain their
     // original preparation and paid-response replay contract.
     const routingContract = getAccountingScope()?.kind === "standalone" ? standaloneRoutingDecisionContract() : null;
-    const qualityRoutingHandoff = routingContract === "single-round-four-judge-v3" || routingContract === "single-round-four-judge-v5" || routingContract === "single-round-four-judge-v6" || routingContract === "single-round-four-judge-v7" || routingContract === "single-round-four-judge-v8" || routingContract === "single-round-four-judge-v9" || routingContract === "single-round-four-judge-v10";
+    const qualityRoutingHandoff = routingContract === "single-round-four-judge-v3" || routingContract === "single-round-four-judge-v5" || routingContract === "single-round-four-judge-v6" || routingContract === "single-round-four-judge-v7" || routingContract === "single-round-four-judge-v8" || routingContract === "single-round-four-judge-v9" || routingContract === "single-round-four-judge-v10" || routingContract === "single-round-four-judge-v11";
     const singleRoundRouting = qualityRoutingHandoff || routingContract === "single-round-four-judge-v2";
     const concurrentSelection = singleRoundRouting && !(overrideProvider && overrideModel) &&
       !hasVideoInput && !attachments.some(requiresGoogleFileSource);
