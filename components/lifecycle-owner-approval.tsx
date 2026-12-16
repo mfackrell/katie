@@ -5,6 +5,15 @@ import {ownerSessionBearer} from '@/lib/tools/browser-owner-session';
 type Position={cumulativeTokens:number;developmentTokens:number;developmentCalls:number;completionCalls:number;completionTokens:number;assessmentTokens:number;assessmentCalls:number|null;expiresAt:number|null;ceilingMicrousd:string;accountEncumberedTokens?:number;developmentConsumedCalls?:number;developmentEncumberedTokens?:number;committedMicrousd?:string;outstandingMicrousd?:string;durationSeconds?:number|null};
 type Proposal={version?:'lifecycle-owner-proposal-v1';id:string;binding:{taskId:string;projectId:string;scopeHash:string};checkpointSha:string;renewal?:{kind:'expired-unused-ordinary-v1';cutoffMs:number;projectWindow?:{priorCutoff:string}};scope:unknown;acceptance:unknown;currentPhase:string;completed:string[];remaining:string[];shortages:string[];uncertainties:string[];evidence:unknown;current:Position;proposed:Position;additions:{tokens:number;nativeCalls:number;developmentTokens:number;completionCalls:number;assessmentTokens:number;assessmentCalls:number};estimatedIncrementalMicrousd:string|null;conservativeIncrementalMicrousd:string|null;knownEstimatedIncrementalMicrousd?:string|null;unestimatedCostStages?:string[];expiresAt:number};
 type InitialProposal={version:'ordinary-native-authorization-v1';id:string;binding:{taskId:string;projectId:string;scopeHash:string};current:{nativeAuthorityEstablished:false;executionExpiresAt?:number;projectTokens:number;projectEncumberedTokens:number};proposed:Position&{perCallMicrousd:string;durationSeconds:number};model:string;scope:unknown;expiresAt:number;monetarySemantics:string};
+type DeliveryPlan={
+ version:'delivery-capacity-v2';nativeCalls:number;nativeTokens:number;initialReviewCalls:number;
+ repairRounds:number;repairCallsPerRound:number;visualCallsPerRound:number;visualProfiles:number;
+ directorTurns:number;directorTokens:number;openExceptions:number;missionSlots:number;slotsRequired:number;
+ organizationCeilingMicrousd:string;organizationHeldMicrousd:string;directorExposureAtCurrentRates:string;
+ maximumNativeMicrousd:string;packageCurrentMicrousd:string;packageProposedMicrousd:string;packageHeldMicrousd:string;
+ composer:{current:number;proposed:number};reviewer:{current:number;proposed:number};
+ assignmentTokens:number;callsPerAssignment:number;
+};
 type Result={state:string;taskId?:string;proposal?:Proposal|InitialProposal;error?:string;reasons?:string[]};
 const dollars=(v:string|null|undefined)=>{if(v==null||!/^\d+(?:\.\d+)?$/.test(v))return 'Unknown';const cents=(BigInt(v.split('.')[0])+5000n)/10000n;return '$'+(cents/100n).toLocaleString('en-US')+'.'+(cents%100n).toString().padStart(2,'0');};
 const exactDollars=(v:string|null|undefined)=>v&&/^\d+$/.test(v)?'$'+(BigInt(v)/1000000n).toString()+'.'+v.padStart(6,'0').slice(-6):'Unknown';
@@ -155,11 +164,18 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
   <p className="mt-2">These are requested maximum limits, not estimated spending or guaranteed completion capacity. Expected incremental spending remains unknown. Protected resources cannot be used for ordinary repair. Proposal expires {date(p.expiresAt)}.</p>
   <details className="mt-3"><summary>Review exact authority and frozen scope</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(p,null,2)}</pre></details>
  </>);
- const reentry=p&&Array.isArray(p.evidence)?p.evidence.find((e:unknown)=>Boolean(e&&typeof e==='object'&&'parentAmendment' in e)) as {kind?:string;nativePreflight?:{remainingTokens:number;requiredTokens:number;requiredCalls:number};restoredNativeRemaining?:number;parentAmendment?:{projectTokens:{current:number;proposed:number};root:{current:number;proposed:number};worker:{current:number;proposed:number}};currentDelegated?:{developmentTokens:number;packageTokens:number};resources?:{developmentTokens:number;packageTokens:number};ownerExceptionHandoff?:Array<{exception:{id:string;reason:string;detail:string}}>}|undefined:undefined;
+ const reentry=p&&Array.isArray(p.evidence)?p.evidence.find((e:unknown)=>Boolean(e&&typeof e==='object'&&'parentAmendment' in e)) as {kind?:string;plan?:DeliveryPlan;nativePreflight?:{remainingTokens:number;requiredTokens:number;requiredCalls:number};restoredNativeRemaining?:number;parentAmendment?:{projectTokens:{current:number;proposed:number};root:{current:number;proposed:number};worker:{current:number;proposed:number}};currentDelegated?:{developmentTokens:number;packageTokens:number};resources?:{developmentTokens:number;packageTokens:number};ownerExceptionHandoff?:Array<{exception:{id:string;reason:string;detail:string}}>}|undefined:undefined;
  const parent=reentry?.parentAmendment;
  const plan=reentry?.kind==='native-parent-capacity-v1'?reentry.nativePreflight:undefined;
  const reviewPlan=reentry?.kind==='delegated-review-capacity-v1'?reentry.nativePreflight:undefined;
+ const delivery=reviewPlan&&reentry?.plan?.version==='delivery-capacity-v2'?reentry.plan:undefined;
  const rows=p?[
+  ...(delivery?[
+   ['Organization spending ceiling',exactDollars(delivery.organizationCeilingMicrousd),exactDollars(delivery.organizationCeilingMicrousd)],
+   ['Development package reservation ceiling',exactDollars(delivery.packageCurrentMicrousd),exactDollars(delivery.packageProposedMicrousd)],
+   ['Composition token limit',number(delivery.composer.current),number(delivery.composer.proposed)],
+   ['Independent review token limit',number(delivery.reviewer.current),number(delivery.reviewer.proposed)],
+  ]:[]),
   ...(parent&&reentry?.currentDelegated&&reentry.resources?[
    ['Parent project token ceiling',number(parent.projectTokens.current),number(parent.projectTokens.proposed)],
    ['Project director token allocation',number(parent.root.current),number(parent.root.proposed)],
@@ -172,7 +188,7 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
   ['Development call ceiling (includes completion)',number(p.current.developmentCalls),number(p.proposed.developmentCalls)],
   ['Protected completion calls / tokens',`${number(p.current.completionCalls)} / ${number(p.current.completionTokens)}`,`${number(p.proposed.completionCalls)} / ${number(p.proposed.completionTokens)}`],
   ['Protected assessment calls / tokens',`${number(p.current.assessmentCalls)} / ${number(p.current.assessmentTokens)}`,`${number(p.proposed.assessmentCalls)} / ${number(p.proposed.assessmentTokens)}`],
-  ['Cumulative dollar ceiling',parent?exactDollars(p.current.ceilingMicrousd):dollars(p.current.ceilingMicrousd),parent?exactDollars(p.proposed.ceilingMicrousd):dollars(p.proposed.ceilingMicrousd)],
+  [delivery?'Development and assessment spending ceiling':'Cumulative dollar ceiling',parent?exactDollars(p.current.ceilingMicrousd):dollars(p.current.ceilingMicrousd),parent?exactDollars(p.proposed.ceilingMicrousd):dollars(p.proposed.ceilingMicrousd)],
   ['Execution expiration',date(p.current.expiresAt),p.renewal?.projectWindow?`${number((p.proposed.durationSeconds??0)/3600)} hours from authenticated commit, renewing the existing project, mission and delegated package deadline (was ${date(p.renewal.cutoffMs)}); no increased resource ceilings`:p.renewal?`Up to ${number((p.proposed.durationSeconds??0)/3600)} hours from authenticated commit, no later than ${date(p.renewal.cutoffMs)} (existing project window)`:p.proposed.durationSeconds?`${number(p.proposed.durationSeconds/3600)} hours from authenticated commit; exact expiration recorded at commit`:date(p.proposed.expiresAt)],
  ]:[];
  return modal(<>
@@ -180,7 +196,17 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
   {p&&<>
    <p className="mt-3 break-all text-sm">Task: {p.binding.taskId}<br/>Project: {p.binding.projectId}<br/>Phase: {p.currentPhase}<br/>Checkpoint: {p.checkpointSha}</p>
    <p className="mt-2 text-sm">Completed: {p.completed.join(', ')||'None verified'}. Remaining: {p.remaining.join(', ')}.</p>
-   {reviewPlan&&parent?<section className="mt-3 text-sm">
+   {delivery&&parent?<section className="mt-3 text-sm">
+    <p className="font-semibold">Finish the original game from its saved review. The deadline and organization spending ceiling stay the same.</p>
+    <p className="mt-2">Allow up to {exactDollars(p.conservativeIncrementalMicrousd)} in further development and assessment spending, including up to {exactDollars(delivery.maximumNativeMicrousd)} for the coding runner. The package reserves {exactDollars(delivery.packageHeldMicrousd)} for past requests. Its ceiling overlaps the spending limit. Count each charge once.</p>
+    <p className="mt-2">The director can use {number(delivery.directorTurns)} more decisions and {number(delivery.directorTokens)} tokens, worth up to {exactDollars(delivery.directorExposureAtCurrentRates)} at current rates. The organization already accounts for {exactDollars(delivery.organizationHeldMicrousd)}. Its existing {exactDollars(delivery.organizationCeilingMicrousd)} limit covers all stages.</p>
+    <ul className="mt-2 list-disc space-y-1 pl-5">
+     <li>Add {number(p.additions.nativeCalls)} coding calls for {number(delivery.nativeCalls)} available and {number(delivery.nativeTokens)} tokens. Plan for {number(delivery.initialReviewCalls)} initial review calls and up to {number(delivery.repairRounds)} repair rounds, each with {number(delivery.repairCallsPerRound)} coding calls and {number(delivery.visualCallsPerRound)} independent checks across {number(delivery.visualProfiles)} browser profiles.</li>
+     <li>Protect separate budgets for development signoff and outcome assessment. Each includes composition, independent review, a revision and a recheck with up to {number(delivery.callsPerAssignment)} calls including routing and {number(delivery.assignmentTokens)} tokens per assignment.</li>
+     <li>Resolve {number(delivery.openExceptions)} open exceptions using completed work as evidence. The full plan uses {number(delivery.slotsRequired)} of {number(delivery.missionSlots)} remaining mission slots. Failed decisions or additional repairs can exhaust these limits.</li>
+     <li>Katie must pass acceptance on the exact preview. Production release still requires independent testing, release checks and live verification.</li>
+    </ul>
+   </section>:reviewPlan&&parent?<section className="mt-3 text-sm">
     <p className="font-semibold">Continue from the saved work for independent review, repair and final verification.</p>
     <p className="mt-2">The runner needs {number(reviewPlan.requiredCalls)} planned calls and {number(reviewPlan.requiredTokens)} tokens. Only {number(reviewPlan.remainingTokens)} development tokens are usable now.</p>
     <p className="mt-2">Add {number(p.additions.nativeCalls)} calls and {number(p.additions.tokens)} tokens, including room for follow-up checks. This raises available development capacity to {number(reentry?.restoredNativeRemaining)} tokens. The rows below show the same increase across linked limits. Count it once.</p>
@@ -196,7 +222,7 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
    <div className="mt-3 overflow-auto"><table className="w-full text-left text-sm"><thead><tr><th>Resource</th><th>Current authority</th><th>Proposed authority</th></tr></thead><tbody>{rows.map(([label,current,proposed])=><tr key={label}><th className="py-2 pr-3 font-normal">{label}</th><td className="pr-3">{current}</td><td>{proposed}</td></tr>)}</tbody></table></div>
    <p className="mt-2 text-sm">Remaining cumulative tokens: {number(p.current.cumulativeTokens-(p.current.accountEncumberedTokens??NaN))}. Remaining native calls outside completion: {number(p.current.developmentCalls-(p.current.developmentConsumedCalls??NaN)-p.current.completionCalls)}. Historical committed spending: {parent?exactDollars(p.current.committedMicrousd):dollars(p.current.committedMicrousd)}. Outstanding conservative exposure: {parent?exactDollars(p.current.outstandingMicrousd):dollars(p.current.outstandingMicrousd)}.</p>
    {p.conservativeIncrementalMicrousd===null&&p.knownEstimatedIncrementalMicrousd&&Boolean(p.unestimatedCostStages?.length)&&<p className="mt-2 text-sm">Known stages’ estimated spending: {dollars(p.knownEstimatedIncrementalMicrousd)}. Costs remain unestimated for: {p.unestimatedCostStages!.join(', ')}. This subtotal does not establish total completion funding; total completion cost remains unknown.</p>}
-   {parent?<p className="mt-2 text-sm">Maximum additional native spending is <strong>{exactDollars(p.conservativeIncrementalMicrousd)}</strong>. Actual spending depends on usage. The completion and assessment reserves remain protected.</p>:
+   {delivery?<p className="mt-2 text-sm">These are one-time limits. Actual spending depends on usage. Unused capacity creates no charge.</p>:parent?<p className="mt-2 text-sm">Maximum additional native spending is <strong>{exactDollars(p.conservativeIncrementalMicrousd)}</strong>. Actual spending depends on usage. The completion and assessment reserves remain protected.</p>:
    <p className="mt-2 text-sm">Estimated incremental API spending: {dollars(p.estimatedIncrementalMicrousd)}; conservative estimate: {dollars(p.conservativeIncrementalMicrousd)}. Expected spending is separate from the replacement cumulative dollar ceiling above. Estimates do not guarantee completion. Protected reserves remain unavailable for ordinary repair.</p>}
    {Boolean(reentry?.ownerExceptionHandoff?.length)&&<section className="mt-3 text-sm">
     <p className="font-semibold">Historical owner escalations included in this decision</p>

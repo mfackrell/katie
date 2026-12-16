@@ -4,6 +4,58 @@ import {browserContract,digest,gameSpecificationView,type ProjectPlan} from '@/l
 const PACKAGE_MARKER='\nDIRECTOR WORK PACKAGE (within approved milestone):\n';
 const row=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 
+// Both the authenticated receipt and repository verification carry complete
+// browser and visual results. Reference only exact copies for the same head.
+function verifiedPackageRows(items:unknown,contractHash:string,verified:Set<number>){
+ if(!Array.isArray(items))return items;
+ return items.map((item,index)=>{
+  const result=row(row(item)?.result),external=row(result?.external),receipt=row(external?.receipt),proof=row(result?.verification);
+  const head=proof?.observedHeadSha;
+  if(!result||!external||!receipt||!proof||receipt.outcome!=='READY'||proof.draft!==true||
+   typeof head!=='string'||!/^[a-f0-9]{40}$/.test(head)||proof.testedHeadSha!==head||proof.reviewedHeadSha!==head||
+   receipt.tested_head_sha!==head||receipt.reviewed_head_sha!==head||typeof proof.pullRequest!=='string'||
+   receipt.pr_url!==proof.pullRequest||external.prUrl!==proof.pullRequest)return item;
+  const copy={...receipt};
+  for(const key of ['projectAcceptance','visualReview']){
+   const value=row(proof[key]);
+   if(!value||!row(receipt[key])||value.passed!==true||value.headSha!==head||value.contractHash!==contractHash||
+    Object.hasOwn(receipt,key+'Ref')||digest(value)!==digest(receipt[key]))continue;
+   delete copy[key];
+   copy[key+'Ref']=`evidence[${index}].result.verification.${key}`;
+  }
+  if(receipt.projectAcceptance&&!copy.projectAcceptance&&!copy.visualReview&&
+    !Object.hasOwn(receipt,'visualReviewRef')&&!Object.hasOwn(receipt,'projectAcceptanceRef')&&
+    Boolean(proof.visualReview)===Boolean(receipt.visualReview))verified.add(index);
+  return {...item,result:{...result,external:{...external,receipt:copy}}};
+ });
+}
+
+// The development writer summarizes a verified PR. Only its optional source
+// excerpts may move to immutable file references. The original saved job and
+// independent review always retain the full patch strings, even on overflow.
+function writerEvidence(input:Record<string,unknown>,limit:number,verified:Set<number>){
+ let remaining=JSON.stringify(input).length-limit;
+ if(remaining<=0||input.projectPhase!=='development'||!Array.isArray(input.evidence))return input;
+ const evidence=input.evidence.map((item,index)=>{
+  const result=row(row(item)?.result),proof=row(result?.verification);
+  if(!verified.has(index)||!result||!proof||!Array.isArray(proof.changedFiles)||proof.changedFiles.length>100)return item;
+  const files=proof.changedFiles.slice();
+  const excerpts=files.flatMap((file,i)=>typeof file?.patch==='string'&&typeof file.path==='string'&&
+    !Object.hasOwn(file,'patchRef')?[{i,patch:file.patch as string}]:[]);
+  if(excerpts.reduce((bytes,x)=>bytes+Buffer.byteLength(x.patch),0)>12000)return item;
+  for(const {i,patch} of excerpts.sort((a,b)=>b.patch.length-a.patch.length)){
+   if(remaining<=0)break;
+   const replacement={...files[i],patchRef:{pullRequest:proof.pullRequest,headSha:proof.testedHeadSha,path:files[i].path,
+    sha256:createHash('sha256').update(patch).digest('hex'),bytes:Buffer.byteLength(patch)}};
+   delete replacement.patch;
+   const saved=JSON.stringify(files[i]).length-JSON.stringify(replacement).length;
+   if(saved>0){files[i]=replacement;remaining-=saved;}
+  }
+  return {...item,result:{...result,verification:{...proof,changedFiles:files}}};
+ });
+ return remaining>0?input:{...input,evidence};
+}
+
 // Native package objectives append PostgreSQL's jsonb text representation. Keep
 // its original key order and spacing so this transport can restore every byte.
 export function nativePackageJsonText(value:unknown):string{
@@ -15,7 +67,7 @@ export function nativePackageJsonText(value:unknown):string{
 /** Unpack the native JSON string once and reference only identical browser
  * steps. The complete model contract, current receipts and unique findings stay
  * intact. Saved objectives/evidence are never changed by this request view. */
-export function encodeDevelopmentPackageEvidence<T extends Record<string,unknown>>(input:T,phase:string|null|undefined):T|Record<string,unknown>{
+export function encodeDevelopmentPackageEvidence<T extends Record<string,unknown>>(input:T,phase:string|null|undefined,writerLimit?:number):T|Record<string,unknown>{
  if(phase!=='development'||typeof input.objective!=='string'||Object.hasOwn(input,'developmentEvidenceEncoding'))return input;
  const objective=input.objective,at=objective.lastIndexOf(PACKAGE_MARKER);
  const evidence=row(input.projectEvidence),game=row(evidence?.gameContract),milestone=row(evidence?.approvedMilestone);
@@ -45,10 +97,13 @@ export function encodeDevelopmentPackageEvidence<T extends Record<string,unknown
    ?{...scenario,stepsRef:`objective.workPackage.milestone.contract.scenarios[${contract.scenarios.findIndex(source=>source.name===scenario.id)}].steps`}
    :scenario;
  });
+ const verified=new Set<number>();
  const encoded={...input,
+  ...(Array.isArray(input.evidence)?{evidence:verifiedPackageRows(input.evidence,digest(contract),verified)}:{}),
   objective:{sourceText,workPackage,sourceSha256:createHash('sha256').update(objective).digest('hex')},
   projectEvidence:{...evidence,gameContract:{...projectedGame,acceptance:{...projectedGame.acceptance,scenarios}}},
   developmentEvidenceEncoding:'Lossless: objective = sourceText + JSON(workPackage) with shown key order and comma-space/colon-space separators; verify sourceSha256. Browser stepsRef resolves identical steps in objective.workPackage.milestone.contract.',
  };
- return JSON.stringify(encoded).length<JSON.stringify(input).length?encoded:input;
+ if(JSON.stringify(encoded).length>=JSON.stringify(input).length)return input;
+ return writerLimit===undefined?encoded:writerEvidence(encoded,writerLimit,verified);
 }
