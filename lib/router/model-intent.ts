@@ -2843,6 +2843,11 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
         // Coerced labels (e.g. a one-item array) must not skip the strict
         // feedback, outcome and uncertainty branches below.
         if (args.typedConversationEvidence && typeof kind !== "string") return rejectVote("unsupported_evidence_basis");
+        // Deliverables cannot derive authority from dialogue references,
+        // even when the judge labels its basis as inference.
+        if (args.purposeScopedEvidence && !reliableConversation && qualification.rating_evidence !== undefined &&
+            (!Array.isArray(qualification.rating_evidence) || qualification.rating_evidence.length))
+          return rejectVote("unexpected_deliverable_rating_evidence");
         const scopedRatingBasis = args.sourceGroundedConversation && reliableConversation && kind === "reviewed_rating";
         if (!scopedRatingBasis && !["attributed_feedback","verified_outcome","documented_capability","reasoned_inference"].includes(String(kind))) return rejectVote("unsupported_evidence_basis");
         // A model must qualify on ITS OWN sourced evidence, never any other
@@ -2889,7 +2894,7 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
         if (explicitUserFeedbackClaim && kind !== "attributed_feedback") return rejectVote("feedback_claim_requires_attributed_feedback");
         // A rubric score cannot establish that a comparable task succeeded.
         // Require the same provenance regardless of the judge's chosen label.
-        if (args.sourceGroundedConversation && reliableConversation && kind !== "verified_outcome" &&
+        if (args.sourceGroundedConversation && (reliableConversation || args.purposeScopedEvidence) && kind !== "verified_outcome" &&
             selectedRationale.some(text => {
               for (const match of text.matchAll(/\b(?:verified|proven|confirmed)\s+(?:(?:successful|positive|passing|comparable|task|prior|past)\s+){0,3}(?:outcomes?|success(?:es)?|results?)\b/gi)) {
                 // A denial with an article ("not a verified outcome") applies only

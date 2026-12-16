@@ -704,6 +704,7 @@ test('v10 scopes direct evidence absence to one dimension without changing saved
     'Never lacks direct conversational ratings evidence for this task.',
     'Lacks direct conversational rating 9.',
     'Lacks direct conversational ratings evidence of 9/10.',
+    'Lacks direct conversational ratings evidence, 9/10.',
     'Lacks direct conversational ratings evidence, emotional intelligence score 9.',
     'Lacks direct conversational ratings evidence but has superior conversational ratings.',
     denial + '. The conversational intelligence score is 8.',
@@ -905,6 +906,25 @@ test('v' + version + ' four eligible judgments — ' + prompt, async t => {
   assert.equal(result.understanding?.intent, intent);
   assert.equal(result.understanding?.responsePurpose, dimension ? 'conversation' : 'deliverable');
   assert.deepEqual(result.understanding?.decisionEvidence?.objective_evidence, [prompt]);
+});
+
+test('v10 blocks invented evidence on deliverables, including claims labeled as inference', async t => {
+  const {fixture} = qualificationFixture(9);
+  for (const [i, lane] of fixture.judgments.entries()) {
+    const {alternatives, ...vote} = JSON.parse(lane.publicText!);
+    const q = vote.quality_qualification;
+    if (i === 0) q.rating_evidence = ['madeup:model@0=8'];
+    if (i === 1) q.rating_evidence = 'invalid';
+    if (i === 2) q.evidence_basis = 'This model has verified outcomes.';
+    if (i === 3) q.evidence_basis = 'Inferred from task requirements, without a verified outcome.';
+    lane.publicText = JSON.stringify({...vote, comparison: alternatives[0]});
+  }
+  const {result, logged} = await replay(t, fixture, {...v8, v9:true, v10:true});
+  assert.ok(result.accepted);
+  const errors = logged.filter(e => e.label === '[RoutingJudges] rejected_decision_contract').map(e => e.data.reason);
+  assert.equal(errors.filter(x => x === 'unexpected_deliverable_rating_evidence').length, 2);
+  assert.ok(errors.includes('outcome_claim_requires_verified_outcome'));
+  assert.equal(logged.find(e => e.label === '[RoutingJudges] completed')!.data.valid, 1);
 });
 
 test('v8 a stale rating invalidates the majority while the independently grounded vote survives', async t => {
