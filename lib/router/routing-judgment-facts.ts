@@ -158,6 +158,22 @@ const listEnd = String.raw`(?:${reviewSeparator}(?:${dimensionWords})){0,4}`;
 const selectedContrast = new RegExp('^' + listEnd + String.raw`\s+(?:that|which) the selected model (?:demonstrates|has|shows)\s*$`, 'i');
 const absentTail = new RegExp('^' + listEnd + String.raw`\s+${metric}(?:\s+for\s+[a-z ,]{1,120})?\s*$`, 'i');
 
+// v12: recognize a missing rating by the shape of the noun phrase, without
+// enumerating domain adjectives. At most four modifiers and five dimensions.
+const descriptiveLead = new RegExp(String.raw`\black(?:s|ing)?\s+(?:[a-z]{2,24}\s+){1,4}` + reviewedList + '$', 'i');
+const purposeTail = new RegExp('^' + listEnd +
+  String.raw`\s+ratings?(?:\s+(?:for|(?:needed|required) for|to (?:verify|assess|evaluate|support))\s+[a-z ]{1,120})?\s*$`, 'i');
+const outcomeAssertion = /\b(?:verified|proven|successful|confirmed)\b.{0,40}\b(?:outcomes?|success(?:es)?|results?|responses?|performance|delivery)\b|\b(?:positive|negative)\s+(?:user\s+)?feedback\b/i;
+function descriptiveAbsence(raw: string, subject: ModelFacts): boolean {
+  if (raw.length > 400) return false;
+  // An exact model ID may contain digits. Nothing else in this exception may.
+  const text = normalize(raw.replace(modelPattern(subject.model, 'gi'), 'candidate'));
+  const denial = /\black(?:s|ing)?\b/i.exec(text);
+  if (!denial || /[\d=<>%]|n['’]t\b|\b(?:no|not|never|hardly|neither|rarely|scarcely|without|false|untrue|better|worse|lower|higher|weaker|stronger|superior\w*|inferior\w*|rank\w*|outperform\w*|underperform\w*)\b/i.test(text)) return false;
+  // Only a task description may follow the metric, never a second predicate.
+  return !/\b(?:is|are|was|were|has|have|shows?|proves?|proving|therefore|thus|so|than|despite|although|high|low|poor|strong|weak|score\w*|rated)\b/i.test(text.slice(denial.index));
+}
+
 // Preserve the original model/price attribution boundary except at an Oxford
 // comma inside a single, explicitly negated list of rating dimensions.
 function absenceAwareClauses(text: string) {
@@ -171,7 +187,7 @@ function absenceAwareClauses(text: string) {
  * establish task fit from prose and never chooses or scores an answering model.
  * Build once from the exact matrix serialized for these four original judges. */
 export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, explicitAbsenceLists = false,
-  directRatingAbsence = false, scopedComparisons = false) {
+  directRatingAbsence = false, scopedComparisons = false, availableEvidenceOnly = false) {
   const models = new Map<string, ModelFacts>();
   const providerColumn = matrix.columns.indexOf('provider_index');
   const modelColumn = matrix.columns.indexOf('model');
@@ -234,6 +250,8 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
     for (const field of fields) for (const raw of (explicitAbsenceLists ? absenceAwareClauses : clauses)(field.text)) {
       const clause = normalize(raw);
       const refs = references(raw);
+      const descriptive = availableEvidenceOnly && field.unmeasured && field.text.length <= 500 &&
+        !outcomeAssertion.test(field.text) && descriptiveAbsence(raw, field.subject);
       for (const [dimension, words] of dimensions) {
         for (const found of clause.matchAll(new RegExp(`\\b(?:${words})\\b`, 'gi'))) {
           const start = found.index!, end = start + found[0].length;
@@ -245,6 +263,7 @@ export function routingJudgmentFactValidator(matrix: RoutingCapabilityMatrix, ex
               conversationDimensions.has(dimension) && !field.subject.ratings.has(dimension) &&
               !/(?:\b(?:not|never|hardly|neither|rarely|scarcely)|n['’]t)\b(?:\s+\w+){0,4}\s+lacks?\b/i.test(before) &&
               !refs.some(ref => ref.model !== field.subject)) {
+            if (descriptive && descriptiveLead.test(before) && purposeTail.test(after)) continue;
             if (reviewLast.test(before) && absentTail.test(after) &&
                 !/\b(?:is|are|was|has|shows?|and is|therefore|thus|so|proves?|proving|ranks?|ranking|lower|higher|better|worse|weaker|stronger|inferior(?:ity)?|superior(?:ity)?|outperform\w*|underperform\w*)\b/i.test(after)) continue;
             if (reviewFirst.test(before) && selectedContrast.test(after)) {
