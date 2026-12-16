@@ -1,3 +1,5 @@
+import type { RoutingCapabilityMatrix } from "./capability-matrix";
+
 // Provider output constraints are formatting assistance only. The exact same
 // independent intent, evidence, eligibility and cost checks still decide a vote.
 const text = {type:"string"};
@@ -49,7 +51,32 @@ const dialogueAxes = [
 const basisKinds = [
   "reviewed_rating", "reasoned_inference", "documented_capability", "attributed_feedback", "verified_outcome",
 ];
-export function judgeSchema(intents: string[], capabilities: string[], comparisonRequired = false) {
+// Project the same source restrictions the validator uses. Observations
+// about delivery are not comparable outcomes, and ratings are not feedback.
+export function offeredJudgeBases(matrix: RoutingCapabilityMatrix, hasRatings: boolean) {
+  const observed = matrix.observed ?? [];
+  const hasFeedback = observed.some(row => {
+    const feedback = row.feedback as {events?: unknown[]; potentially_comparable?: unknown[]} | undefined;
+    return [feedback?.events, feedback?.potentially_comparable].some((events, index) => Array.isArray(events) &&
+      events.some((value: unknown) => {
+        if (!value || typeof value !== 'object') return false;
+        const event = value as Record<string, unknown>;
+        return typeof event.source_id === 'string' && event.source_id.trim() &&
+          typeof event.outcome === 'string' && ['positive','negative','ambiguous'].includes(event.outcome) &&
+          (!index || typeof event.source_intent === 'string' && typeof event.task_excerpt === 'string' && event.task_excerpt.trim());
+      }));
+  });
+  const hasOutcome = observed.some(row => Array.isArray(row.delivery) && row.delivery.some((value: unknown) => {
+    if (!value || typeof value !== 'object') return false;
+    const item = value as Record<string, unknown>;
+    return item.comparability !== 'unassessed' && typeof item.pass === 'number' && Number.isSafeInteger(item.pass) &&
+      item.pass > 0 && Array.isArray(item.ids) && item.ids.some((id:unknown) => typeof id === 'string' && id.trim());
+  }));
+  return basisKinds.filter(kind => kind === 'reviewed_rating' ? hasRatings :
+    kind === 'attributed_feedback' ? hasFeedback : kind === 'verified_outcome' ? hasOutcome : true);
+}
+
+export function judgeSchema(intents: string[], capabilities: string[], comparisonRequired = false, offered?: string[]) {
   const vocabulary = (values: string[]) => ({ ...text, enum: values });
   const base = fields({
     intent: vocabulary(intents), complexity: level,
@@ -59,7 +86,7 @@ export function judgeSchema(intents: string[], capabilities: string[], compariso
     required_capabilities: {...list(vocabulary(capabilities)), minItems: 1},
   });
   const quality = fields({
-    required_quality: text, selected_fit: text, evidence_basis_kind: vocabulary(basisKinds), evidence_basis: text,
+    required_quality: text, selected_fit: text, evidence_basis_kind: vocabulary(offered ?? basisKinds), evidence_basis: text,
     comparative_uncertainty: text, cost_after_qualification: text,
     material_dimensions: list(vocabulary(dialogueAxes)), rating_evidence: list(text),
   });
@@ -68,7 +95,7 @@ export function judgeSchema(intents: string[], capabilities: string[], compariso
       secondary_intents: list(vocabulary(intents)), secondary_objectives: list(text)}},
     selected: fields(target), selection_justification: text,
     ...(comparisonRequired ? {
-      comparison: {anyOf: [fields({...target,why_not_selected:text,quality_qualified:{type:"boolean"},qualification_reason:text}), {type:"null"}]},
+      comparison: {...(offered ? {description:"A different eligible model from selected. Cannot repeat its provider and model pair. Use null only for a singleton eligible set."} : {}),anyOf: [fields({...target,why_not_selected:text,quality_qualified:{type:"boolean"},qualification_reason:text}), {type:"null"}]},
     } : {
       alternatives: {...routingRecoverySchema.properties.alternatives as Record<string,unknown>, maxItems: 3},
     }),
@@ -77,7 +104,7 @@ export function judgeSchema(intents: string[], capabilities: string[], compariso
   });
 }
 
-export function groundedJudgeInstructions(intents: string[], shape: {alternatives: unknown[]}, feedback?: Map<string,string>, comparisonRequired = false) {
+export function groundedJudgeInstructions(intents: string[], shape: {alternatives: unknown[]}, feedback?: Map<string,string>, comparisonRequired = false, offered?: string[]) {
   const {alternatives, ...rest} = shape;
   const format = comparisonRequired ? {...rest, comparison: alternatives[0]} : shape;
   const opening = feedback
@@ -90,9 +117,10 @@ ${JSON.stringify(format)}
 CURRENT REQUEST: Read the final prompt field first. Only prompt can supply objective_evidence. For short prompts copy it verbatim, including punctuation, into the array. For longer requests copy a short exact current span. Never quote conversation_context as the current message. Use actual context to resolve a continuation, respect corrections, stopped topics, tone, and limits on options or questions. Honor locked_understanding. Preserve compound objectives via optional secondary_intents and secondary_objectives. No change of authorization.
 INTENT: ${intents.join(",")}. Dialogue, greetings and clarification use response_purpose=conversation with general-text or social-emotional as appropriate. Calculations, drafts, research, implementation and analysis use deliverable. Arithmetic and finance use general-text unless another intent applies. Infer complexity from the hardest requirement. Use text, vision, video, web_search or image_generation. Images require vision, video requires Google's video transport, native web/news requires reviewed-price Grok and web-search/news-summary intent. Secondary search only for supplied URL review. Honor no-search, safety, spending, authorization and modality constraints.
 SELECT: Inspect the full eligible matrix. Use exact provider and model IDs. Best Answer maximizes task quality. Best Value uses that same threshold before comparing qualified options. Consider task-specific capabilities, actual history including failures and attributed feedback, scoped reviews, sample size, confidence and configuration. A simple request can demand excellent interpersonal skill. No family assumptions, defaults or fixed weights. Prior delivery, silence and continuation do not prove success. Missing evidence is unknown.
-BASIS: evidence_basis_kind is one of ${basisKinds.join(",")}. Keep evidence_basis a string. Use reviewed_rating only for dialogue with selected-model references. ${comparisonRequired ? 'For BOTH reviewed_rating and reasoned_inference begin comparative_uncertainty with "Unknown comparative outcomes" and explain what remains uncertain.' : 'For inference use reasoned_inference and state "unknown comparative outcomes" in comparative_uncertainty.'} Documented capability requires actual documentation. attributed_feedback needs the selected model's exact event source_id and actual polarity. For potentially_comparable feedback include quality_qualification.feedback_comparability:[{source_id,task_similarity}] grounded in the source task_excerpt and shared material requirements. verified_outcome needs the selected model's exact passing comparable outcome ID. A rating proves neither satisfaction nor correctness.
+${offered ? `AVAILABLE SOURCES: evidence_basis_kind must be one of ${offered.join(", ")}. Use reasoned_inference when inferring a skill. Documented capability requires actual documentation. For BOTH reviewed_rating and reasoned_inference begin comparative_uncertainty with "Unknown comparative outcomes" and explain what remains uncertain. Keep evidence_basis a string.${offered.includes("attributed_feedback") ? " Direct feedback requires the selected model's exact event source_id and polarity. Potentially comparable events need feedback_comparability:[{source_id,task_similarity}] grounded in task_excerpt." : ""}${offered.includes("verified_outcome") ? " A verified outcome requires the selected model's own comparable passing outcome ID." : ""}
+Choose response_purpose FIRST. A draft or calculation is a deliverable, even in a friendly tone. Do not use ratings for deliverables. For a dialogue or recall question, material_dimensions MUST be nonempty. Copy relevant ref strings, including their model identities. Ratings are never user feedback. Do not copy placeholders.` : `BASIS: evidence_basis_kind is one of ${basisKinds.join(",")}. Keep evidence_basis a string. Use reviewed_rating only for dialogue with selected-model references. ${comparisonRequired ? 'For BOTH reviewed_rating and reasoned_inference begin comparative_uncertainty with "Unknown comparative outcomes" and explain what remains uncertain.' : 'For inference use reasoned_inference and state "unknown comparative outcomes" in comparative_uncertainty.'} Documented capability requires actual documentation. attributed_feedback needs the selected model's exact event source_id and actual polarity. For potentially_comparable feedback include quality_qualification.feedback_comparability:[{source_id,task_similarity}] grounded in the source task_excerpt and shared material requirements. verified_outcome needs the selected model's exact passing comparable outcome ID. A rating proves neither satisfaction nor correctness.`}
 RATING REFERENCES: For dialogue choose relevant material_dimensions from ${dialogueAxes.join(",")}. conversation_evidence is the EXHAUSTIVE list of measured dialogue cells. Only exact provider + model matches count. Cite relevant cells for the selected model and comparator by copying each matching ref once into rating_evidence. Include a measured model as winner or comparator if applicable. If the winner has no measurements explain the uncertain fit and cite the measured comparator if available. Keep all numbers and rating comparisons out of explanations. For deliverables use [] for both arrays and do not use reviewed_rating.
 ${comparisonRequired ? 'COMPARISON REQUIRED: Supply one comparison object. Pick a DIFFERENT eligible row from candidate_matrix even when ONLY the winner is measured. Eligibility depends on task capabilities, not measurements. A comparison does not grant recovery. Only if literally one candidate satisfies the hard capabilities may comparison be null.' : 'ALTERNATIVES: Return one distinct eligible alternative when available, otherwise [].'} For dialogue, first look up that alternative in conversation_evidence. Absent or no applicable cells means unknown. Never assign it a rating, relative rank, or a supposed shortfall. For unproven fit set quality_qualified=false and explain which task requirement is unverified. For missing measurements use "No measured evidence is supplied for the material conversational dimensions" in qualification_reason. Only mark true with specific evidence meeting every material requirement. Only qualified alternatives may recover a failed answer.
 COST: For dialogue use cost_after_qualification=not_used. Only use compared in Best Value if both genuinely qualified models have cited measurements on EVERY material dimension and the selected input AND output tariffs are no higher across all tiers. For deliverables compare actual own-row tariffs only after qualification. Unknown tariffs or eventual totals cannot prove savings. Keep every other field, including BOTH alternative explanations, strictly about task quality. Never mention prices, cost tiers, cheapness or overhead there, even as a denial.
-${comparisonRequired ? 'Check that selected and comparison each have a different exact eligible identity. If no measured peer exists, compare an unmeasured eligible peer with quality_qualified=false. Do not return an empty list. Check current quote, uncertainty and exact evidence references.' : 'Check the current quote, exact candidate IDs, evidence references and alternative before returning JSON.'}`;
+${offered ? 'Final check: compare two DIFFERENT candidate_matrix rows, even if only one is measured. An unmeasured comparison may be ineligible for recovery and still be mandatory. For unmeasured dialogue alternatives copy unmeasured_comparison exactly and include the comparator provider and model. Keep task quality reasoning in selected_fit. Verify the current quote and response_purpose_rules.' : comparisonRequired ? 'Check that selected and comparison each have a different exact eligible identity. If no measured peer exists, compare an unmeasured eligible peer with quality_qualified=false. Do not return an empty list. Check current quote, uncertainty and exact evidence references.' : 'Check the current quote, exact candidate IDs, evidence references and alternative before returning JSON.'}`;
 }
