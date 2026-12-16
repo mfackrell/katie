@@ -109,16 +109,28 @@ export async function reconcileExecutiveFinance(){
  // delegations. A missing receipt, legacy ID or failed batch read still takes
  // the original verification/recovery path. Never skip a live transition.
  const delivered=new Set<string>();
- const finished=((running??[]) as Array<{id:string;status:string}>)
-   .filter(d=>d.status==='verified').map(d=>delegationReplyId(d.id,true));
+ const terminal=((running??[]) as Array<{id:string;status:string;mission_id:string|null}>)
+   .filter(d=>d.status==='verified'||d.status==='cancelled');
+ const finished=terminal.map(d=>delegationReplyId(d.id,d.status==='verified'));
  if(finished.length){
   const receipts=await db.from('messages').select('id').in('id',finished).returns<{id:string}>();
   if(!receipts.error)for(const m of receipts.data??[])delivered.add(m.id);
+ }
+ // A delivered blocker alone is insufficient. A formerly blocked mission
+ // may now have a passing review and still need a separate success reply.
+ // Only skip a receipt with a matching, currently blocked mission. Missing
+ // rows and batch errors retain the original per-delegation recovery path.
+ const blockedMissions=new Set<string>();
+ const priorBlockers=terminal.flatMap(d=>d.status==='cancelled'&&d.mission_id&&delivered.has(delegationReplyId(d.id))?[d.mission_id]:[]);
+ if(priorBlockers.length){
+  const linked=await db.from('agent_missions').select('id,status').in('id',[...new Set(priorBlockers)]).returns<{id:string;status:string}>();
+  if(!linked.error)for(const m of linked.data??[])if(m.status==='blocked')blockedMissions.add(m.id);
  }
  let verified=0,blocked=0;
  for(const d of (running??[]) as Array<{id:string;actor_id:string;chat_id:string;mission_id:string|null;status:string;request_key:string;objective:string}>){
   if(!(d.request_key.startsWith('exec-finance-')||d.request_key.startsWith('exec-dev-')||d.request_key.startsWith('exec-specialist-task-'))||!d.mission_id)continue;
   if(d.status==='verified'&&delivered.has(delegationReplyId(d.id,true)))continue;
+  if(d.status==='cancelled'&&blockedMissions.has(d.mission_id)&&delivered.has(delegationReplyId(d.id)))continue;
   const {data:mission,error:missionError}=await db.from('agent_missions').select('status,result,detail').eq('id',d.mission_id).maybeSingle();
   const missionRow=mission as {status:string;result:string|null;detail:string|null}|null;
   if(missionError||!missionRow)continue;
