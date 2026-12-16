@@ -139,7 +139,7 @@ for (const entry of adapters) {
   });
 }
 
-import {routingRecoverySchema} from '@/lib/router/routing-recovery';
+import {judgeSchema, routingRecoverySchema} from '@/lib/router/routing-recovery';
 test('only structured Gemini 3.8 recovery reduces thinking within the existing output cap',async t=>{
   const {prepare}=harness(t,{...adapters.find(a=>a.label==='google')!,model:'gemini-3.8-flash'});
   const ordinary=await prepare({...judgeInput,routingJudge:true});
@@ -152,3 +152,49 @@ test('only structured Gemini 3.8 recovery reduces thinking within the existing o
   assert.notEqual(ordinary.hash,recovery.hash);
   assert.equal((await prepare({...answerInput,routingRecoverySchema})).hash,(await prepare(answerInput)).hash);
 });
+
+// Exercise the actual serialized, billable request for the default lanes and
+// the distinct alternatives that can be quoted for one independent recovery.
+const schema = judgeSchema(['general-text', 'social-emotional'], ['text', 'vision']);
+const v8Judge: ChatGenerateParams = {
+  ...judgeInput, routingJudge: true, routingJudgeV8: true, routingRecoverySchema: schema,
+};
+test('v8 Grok judge cannot silently substitute a different model without its reasoning setting', async t => {
+  const provider = new GrokProvider('fixture-not-a-real-key');
+  const network = t.mock.method(globalThis, 'fetch', async () => { throw Error('No network'); });
+  t.mock.method(provider, 'listModels', async () => ['other-model']);
+  await assert.rejects(provider.generate({...v8Judge, modelId: 'grok-4.3'}), /Configured routing judge is unavailable/);
+  assert.equal(network.mock.callCount(), 0);
+});
+const v8Cases = [
+  {label: 'openai-chat', models: ['gpt-4.1-mini'], settings: {}},
+  {label: 'openai-responses', models: ['gpt-5.2','gpt-5.4','gpt-5.4-mini','gpt-5.5','gpt-5.6-sol'],
+    settings: {reasoning: {effort: 'none'}}},
+  {label: 'openai-responses', models: ['gpt-5-mini'], settings: {reasoning: {effort: 'minimal'}}},
+  {label: 'openai-responses', models: ['gpt-5.3-codex'], settings: {reasoning: {effort: 'low'}}},
+  {label: 'anthropic', models: ['claude-haiku-5-5','claude-sonnet-5','claude-opus-5'],
+    settings: {thinking: {type: 'disabled'}}},
+  {label: 'anthropic', models: ['claude-haiku-4-5-20251001','claude-sonnet-4-6','claude-opus-4-7','claude-opus-4-8'],
+    settings: {}},
+  {label: 'grok', models: ['grok-4.3'], settings: {reasoning_effort: 'none'}},
+  {label: 'google', models: ['gemini-2.5-flash','gemini-3.5-flash'], level: 'MINIMAL'},
+  {label: 'google', models: ['gemini-3.8-flash','gemini-2.5-pro','gemini-3.1-pro-preview','gemini-pro-latest'], level: 'LOW'},
+];
+for (const entry of v8Cases) for (const model of entry.models) {
+  test(`v8 ${model}: lowest supported judge effort, exact schema and unchanged allowances`, async t => {
+    const {prepare} = harness(t, {...adapters.find(a => a.label === entry.label)!, model});
+    const baseline = await prepare({...judgeInput, routingJudge: true});
+    const prepared = await prepare(v8Judge);
+    const expected = entry.level ? {
+      ...baseline.payload,
+      generationConfig: {
+        ...object(baseline.payload.generationConfig),
+        thinkingConfig: {thinkingLevel: entry.level},
+        responseMimeType: 'application/json', responseJsonSchema: schema,
+      },
+    } : {...baseline.payload, ...entry.settings};
+    assert.deepEqual(prepared.payload, expected);
+    assert.equal((await prepare({...answerInput, routingJudgeV8: true, routingRecoverySchema: schema})).hash,
+      (await prepare(answerInput)).hash, 'only trusted judge requests can opt into v8');
+  });
+}

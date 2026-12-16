@@ -514,6 +514,11 @@ ${getKatieReasoningExplainerStatement()}` }]
       ? aliasedModel
       : this.defaultModel;
 
+    // A substitute would use a different model and lose the judge's "none"
+    // reasoning setting. Decline the lane before creating any paid request.
+    if (params.routingJudge && params.routingJudgeV8 && selectedModel !== requestedModel) {
+      throw new Error("Configured routing judge is unavailable.");
+    }
     if (params.boundedFrameObservations && selectedModel !== aliasedModel) throw new Error("Configured frame observation model is unavailable.");
     if (selectedModel !== requestedModel) {
       console.warn(

@@ -81,11 +81,16 @@ function claudeWireRequestBody(params: {
   messages: ClaudeMessage[];
   stream: boolean;
   routingJudge?: boolean;
+  routingJudgeV8?: boolean;
 }) {
+  // Sonnet 5 and Opus 5 also default to adaptive thinking. Older eligible
+  // models default to off. Preserve the exact pre-v8 request for resumes.
+  const disableThinking = params.routingJudge && (params.model === "claude-haiku-5-5" ||
+    (params.routingJudgeV8 && (params.model === "claude-sonnet-5" || params.model === "claude-opus-5")));
   return {
     model: params.model,
     max_tokens: CLAUDE_MAX_OUTPUT_TOKENS,
-    ...(params.routingJudge && params.model === "claude-haiku-5-5" ? { thinking: { type: "disabled" } } : {}),
+    ...(disableThinking ? { thinking: { type: "disabled" } } : {}),
     system: claudeCachedSystem(params.system, params.cacheablePrefix),
     messages: params.messages,
     ...(params.stream ? { stream: true } : {}),
@@ -269,7 +274,8 @@ export class ClaudeProvider implements LlmProvider {
     system: string;
     messages: ClaudeMessage[];
     stream: boolean;
-  routingJudge?: boolean;
+    routingJudge?: boolean;
+    routingJudgeV8?: boolean;
   }): Promise<Response> {
     const response = await createAccountingFetch("anthropic")("https://api.anthropic.com/v1/messages", {
       method: "POST",
@@ -300,6 +306,7 @@ export class ClaudeProvider implements LlmProvider {
     system: string;
     messages: ClaudeMessage[];
     routingJudge?: boolean;
+    routingJudgeV8?: boolean;
   }): Promise<ClaudePassResult> {
     const response = await this.postMessage({ ...params, stream: false });
     const body = (await response.json()) as ClaudeMessageResponse;
@@ -475,7 +482,8 @@ export class ClaudeProvider implements LlmProvider {
       endpoint: "/v1/messages", systemMessages: [system],
       ...(params.providerPayloadCaptureTrace ? { requestDiagnostic: {
         scope: "initial-provider-call" as const,
-        wireRequest: claudeWireRequestBody({ model: selectedModel, system, cacheablePrefix, messages, stream: false, routingJudge: params.routingJudge }),
+        wireRequest: claudeWireRequestBody({ model: selectedModel, system, cacheablePrefix, messages, stream: false,
+          routingJudge: params.routingJudge, routingJudgeV8: params.routingJudgeV8 }),
         source: params.providerPayloadCaptureTrace,
       } } : {}),
     });
@@ -495,6 +503,7 @@ export class ClaudeProvider implements LlmProvider {
         signal: params.signal,
         model: selectedModel,
         routingJudge: params.routingJudge,
+        routingJudgeV8: params.routingJudgeV8,
         cacheablePrefix,
         system,
         messages: continuationPass

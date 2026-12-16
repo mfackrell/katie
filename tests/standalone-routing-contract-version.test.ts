@@ -106,7 +106,7 @@ const contractWrites = (calls: RpcCall[]) => calls.filter(call => call.name === 
 test('fresh work binds single-round routing before execution without changing original inputs or attempt ordinals', async () => {
   await fixture(null, async store => {
     const response = await executeStandaloneWorkflow(request(), original, async req => {
-      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v7');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v8');
       assert.deepEqual(await req.json(), original);
       assert.equal(req.headers.get('x-request-id'), requestId);
       assert.equal(currentStandaloneWorkflow()?.workflow.request_hash, digest(original));
@@ -117,7 +117,7 @@ test('fresh work binds single-round routing before execution without changing or
     assert.deepEqual(store.value?.request_body, original);
     assert.equal(store.value?.request_hash, digest(original));
     assert.deepEqual(contractWrites(store.calls).map(call => call.args), [{ p_owner: owner, p_request: requestId,
-      p_lease: 'lease-1', p_key: marker, p_value: 'single-round-four-judge-v7' }]);
+      p_lease: 'lease-1', p_key: marker, p_value: 'single-round-four-judge-v8' }]);
     assert.equal(store.calls[0].name, 'standalone_load_workflow');
     assert.equal(store.calls[1].name, 'standalone_claim_workflow');
   });
@@ -128,7 +128,7 @@ test('new single-round work keeps its saved contract and exact original body acr
     let runs = 0;
     const execute = async (req: NextRequest) => {
       assert.deepEqual(await req.json(), original);
-      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v7');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v8');
       assert.equal(nextStandaloneAttempt()?.attemptKey, 'chat:0', 'resume starts the same activity ordinal');
       runs++;
       return new Response(runs === 1 ? '{"type":"accounting_pause","code":"standalone_runpod_in_progress"}\n'
@@ -162,7 +162,7 @@ for (const resumed of [true, false]) test(`pre-change ${resumed ? 'explicit resu
   });
 });
 
-for (const contract of ['two-stage-v1', 'consolidated-four-judge-v1', 'single-round-four-judge-v2', 'single-round-four-judge-v3', 'single-round-four-judge-v5', 'single-round-four-judge-v6', 'single-round-four-judge-v7'] as const)
+for (const contract of ['two-stage-v1', 'consolidated-four-judge-v1', 'single-round-four-judge-v2', 'single-round-four-judge-v3', 'single-round-four-judge-v5', 'single-round-four-judge-v6', 'single-round-four-judge-v7', 'single-round-four-judge-v8'] as const)
   for (const resumed of [true, false]) test(`saved ${contract} survives ${resumed ? 'explicit resume' : 'expired-lease reclaim'} without reinterpreting retained work`, async () => {
     const retained = { [marker]: contract, 'initial-context': { memo: 'frozen' },
       'routing-execution-decision:v1': { provider: 'grok', modelId: 'grok-4.3', source: 'retained-fixture' } };
@@ -220,7 +220,7 @@ test('untrusted request fields cannot pick the server-owned contract or alter a 
   await fixture(null, async store => {
     await executeStandaloneWorkflow(request(forged), forged, async req => {
       assert.deepEqual(await req.json(), forged, 'ordinary payload contents are preserved, not rewritten');
-      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v7'); return new Response('new');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v8'); return new Response('new');
     });
     assert.equal(store.value?.request_hash, digest(forged));
   });
@@ -259,10 +259,10 @@ test('duplicate fenced requests cannot initialize a second contract or execute t
 });
 
 test('direct scoped routing without an actual saved workflow defaults to the new contract', () => {
-  assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v7');
+  assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v8');
   runWithStandaloneAccounting({ userId: owner, actorId, chatId, requestId, resumed: true }, () => {
     assert.equal(currentStandaloneWorkflow(), undefined);
-    assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v7');
+    assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v8');
   });
 });
 
@@ -333,7 +333,7 @@ async function routedFixture(savedContract: StandaloneRoutingDecisionContract | 
         assert.equal(decision.authority, 'llm');
         return new Response('routed');
       });
-      assert.equal(store.value?.checkpoints[marker], savedContract ?? 'single-round-four-judge-v7');
+      assert.equal(store.value?.checkpoints[marker], savedContract ?? 'single-round-four-judge-v8');
     });
     return calls;
   } finally { observed.mock.restore(); rank.mock.restore(); }
@@ -355,7 +355,7 @@ test('pre-change saved responses use the original classifier plus selection-only
   }
 });
 
-for (const contract of [null, 'consolidated-four-judge-v1', 'single-round-four-judge-v2', 'single-round-four-judge-v3', 'single-round-four-judge-v5', 'single-round-four-judge-v6', 'single-round-four-judge-v7'] as const)
+for (const contract of [null, 'consolidated-four-judge-v1', 'single-round-four-judge-v2', 'single-round-four-judge-v3', 'single-round-four-judge-v5', 'single-round-four-judge-v6', 'single-round-four-judge-v7', 'single-round-four-judge-v8'] as const)
 test(`${contract ? 'saved ' + contract : 'fresh single-round work'} uses four joint judgments without allocating the old classifier key`, async () => {
   const calls = await routedFixture(contract);
   assert.equal(calls.length, 4);
@@ -365,7 +365,7 @@ test(`${contract ? 'saved ' + contract : 'fresh single-round work'} uses four jo
       ? /CONSOLIDATED DECISION:/ : /ONE judgment/);
     const input = JSON.parse(call.params.user.slice(call.params.user.lastIndexOf('\n\n') + 2));
     assert.equal(Object.hasOwn(input, 'intent'), false); assert.equal(Object.hasOwn(input, 'understanding'), false);
-    assert.equal(call.params.user.includes('RATING REFERENCES:'), !contract || contract === 'single-round-four-judge-v7',
+    assert.equal(call.params.user.includes('RATING REFERENCES:'), !contract || contract === 'single-round-four-judge-v7' || contract === 'single-round-four-judge-v8',
       'saved requests preserve the original judge instructions');
     assert.equal(call.params.user.includes('quality_qualified'), contract !== 'consolidated-four-judge-v1',
       'only the new contract requests explicitly qualified recovery alternatives');

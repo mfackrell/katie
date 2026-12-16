@@ -88,6 +88,27 @@ function toGoogleThinkingLevel(thinkingLevelInput: ThinkingLevelInput): GoogleTh
   }
 }
 
+// Google redirects 2.5 Flash to 3.5 Flash-Lite and 2.5 Pro to 3.8 Flash.
+// Keep the requested IDs for pricing/replay. Gemini 3 has no off switch,
+// and 3.8 rejects MINIMAL, so use each judge's lowest supported level.
+function judgeThinkingLevel(model: string): ThinkingLevelInput | undefined {
+  switch (model) {
+    case "gemini-2.5-flash":
+    case "gemini-3.5-flash":
+    case "gemini-3.5-flash-lite":
+      return "minimal";
+    case "gemini-3.8-flash":
+    case "gemini-2.5-pro":
+    case "gemini-3.1-pro":
+    case "gemini-3.1-pro-preview":
+    case "gemini-3.1-pro-latest":
+    case "gemini-pro-latest":
+      return "low";
+    default:
+      return undefined;
+  }
+}
+
 function buildGoogleFileParts(params: ChatGenerateParams): GoogleInputPart[] {
   if (!params.attachments?.length) {
     return [];
@@ -185,9 +206,10 @@ export class GoogleProvider implements LlmProvider {
     // Two structured recovery calls spent over 3900 of 4096 tokens on
     // thoughts, leaving an incomplete decision. Keep the same total cap.
     const structuredRecovery = params.routingJudge && params.routingRecoverySchema && selectedModel === "gemini-3.8-flash";
-    const thinkingLevelInput = structuredRecovery ? "low" : supportsThinking(selectedModel)
+    const judgeLevel = params.routingJudge && params.routingJudgeV8 ? judgeThinkingLevel(selectedModel) : undefined;
+    const thinkingLevelInput = judgeLevel ?? (structuredRecovery ? "low" : supportsThinking(selectedModel)
       ? parsedModel.thinkingLevelInput ?? "medium"
-      : undefined;
+      : undefined);
     const isImageTask = isImageGenerationModel(selectedModel);
     const plannedOutput = isImageTask ? undefined : planBestAnswerOutputTokens(params, selectedModel, "google");
     const attachmentContext = formatAttachmentContext(params.attachments, { userMessage: params.user });

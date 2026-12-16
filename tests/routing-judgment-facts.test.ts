@@ -124,7 +124,7 @@ test('named column ordering and confidence overrides govern numeric rating valid
 const parsedPublic = (text: string) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as Record<string, unknown>;
 type CapturedCase = typeof captured.cases[number];
 async function replay(t: TestContext, fixture: CapturedCase, options: {
-  recoveryFailure?: Error; saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; typed?: boolean; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
+  recoveryFailure?: Error; saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; typed?: boolean; v8?: boolean; context?: string; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
 } = {}) {
   const matrix = fixture.matrix as unknown as RoutingCapabilityMatrix;
   t.mock.method(matrixModule, 'buildRoutingCapabilityMatrix', () => matrix);
@@ -146,6 +146,10 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
       generate: async (params: ChatGenerateParams) => {
         const scope = getAccountingScope();
         assert.ok(params.modelId, 'every captured judge must have an exact model ID');
+        if (options.v8) {
+          assert.equal(params.routingJudgeV8, true);
+          assert.ok(params.routingRecoverySchema);
+        }
         calls.push({ provider: name, model: params.modelId, input: params.user, routingJudge: params.routingJudge,
           activity: scope?.kind === 'standalone' ? scope.context.activity : undefined });
         if(options.recoveryFailure && params.modelId === options.recoveryModel)throw options.recoveryFailure;
@@ -178,8 +182,8 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
     `${candidate.providerName}:${candidate.modelId}` !== options.disabledModel);
   const result = await runWithStandaloneAccounting({ userId: 'fixture-owner', actorId: 'fixture-actor',
     chatId: 'fixture-chat', requestId: fixture.requestId }, () => chooseRoutingWithLLM({
-    prompt: fixture.prompt, intent: 'general-text', routing_mode: fixture.routingMode as 'best_value',
-    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, typedConversationEvidence: options.typed, qualityAwareConversation: options.typed, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
+    prompt: fixture.prompt, conversationContext: options.context, intent: 'general-text', routing_mode: fixture.routingMode as 'best_value',
+    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, typedConversationEvidence: options.typed, groundedJudgeBrief: options.v8, qualityAwareConversation: options.typed, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
     ...(options.requestEvidence ? {requestEvidence: options.requestEvidence} : {}),
     modalityFlags: { has_images: false, has_video_input: false }, hardRouteContext: { hard_rule_applied: false, rule: '' },
     preferenceProfile: { prioritize_best_model_for_task: true, quality_over_cost_for: [], prefer_efficient_for: [],
@@ -746,4 +750,145 @@ test('a terminal recovery output limit identifies model selection without asking
     recoveryFailure:new ProviderResponseError('Please narrow the request.',false,'OUTPUT_LIMIT')}),
     (e:unknown)=>e instanceof ProviderResponseError && e.code==='OUTPUT_LIMIT' && !e.retryable &&
       /recovery judge/.test(e.message) && !/narrow/.test(e.message));
+});
+
+// Minimize the Dec 16 failures onto the earlier public matrix. Neither chat
+// text nor private provider receipts are repository fixtures.
+const v8 = {reliable:true, sourceGrounded:true, typed:true, v8:true};
+test('v8 scopes negation to a single claim and rejects stale quotes and invented comparisons',async t=>{
+  const {fixture,recovery}=incidentFixture();
+  const denial='Uncertain inference from retrospective, selection-biased, low-confidence current-owner ratings; not a verified outcome for this specific turn.';
+  for (const [i,lane] of fixture.judgments.entries()) {
+    const vote=JSON.parse(recovery.publicText);
+    vote.quality_qualification.evidence_basis=denial;
+    if(i===1) vote.quality_qualification.evidence_basis+=' There is a verified comparable outcome.';
+    if(i===2) vote.understanding.objective_evidence=['yesterday'];
+    if(i===3) vote.alternatives[0].why_not_selected='Lower demonstrated ratings in conversational and emotional intelligence.';
+    lane.publicText=JSON.stringify(vote);
+  }
+  const {result,logged,calls}=await replay(t,fixture,v8);
+  assert.ok(result.accepted);
+  const summary=logged.find(e=>e.label==='[RoutingJudges] completed')!.data;
+  assert.equal(summary.valid,1);
+  assert.equal(summary.rejected,3);
+  assert.equal(summary.contractRejected,3);
+  assert.equal(summary.originalLaneErrors,0);
+  const reasons=logged.filter(r=>r.label==='[RoutingJudges] rejected_decision_contract').map(r=>String(r.data.reason));
+  assert.ok(reasons.includes('quote_outside_current_prompt'));
+  assert.ok(reasons.includes('outcome_claim_requires_verified_outcome'));
+  assert.ok(reasons.some(r=>r.includes('missing_rating')));
+  for(const {input} of calls){
+    assert.equal(Object.keys(JSON.parse(input.slice(input.lastIndexOf('\n\n')+2))).at(-1),'prompt');
+    assert.match(input,/Only prompt can supply objective_evidence/);
+    assert.match(input,/EXHAUSTIVE list/);
+    assert.match(input,/BOTH alternative explanations/);
+  }
+});
+
+test('v8 recovery keeps the full input, validation feedback and same citation rules',async t=>{
+  const {fixture,recovery}=incidentFixture();
+  for(const lane of fixture.judgments){
+    const vote=JSON.parse(recovery.publicText);
+    vote.alternatives[0].why_not_selected='It is a higher-cost tier.';
+    lane.publicText=JSON.stringify(vote);
+  }
+  const {result,logged,calls}=await replay(t,fixture,{...v8,expectedCalls:5,recoveryText:recovery.publicText,
+    recoveryModel:recovery.model,recoveryProvider:'google'});
+  assert.ok(result.accepted);
+  assert.match(calls[4].input,/VALIDATION FEEDBACK: .*price_claim_outside_qualified_cost_field/);
+  const data=(s:string)=>s.slice(s.lastIndexOf('\n\n')+2);
+  assert.equal(data(calls[4].input),data(calls[0].input));
+  assert.equal(logged.find(e=>e.label==='[RoutingJudges] completed')!.data.rejected,4);
+});
+
+// Contract acceptance with simulated outputs, independent of model-generation rates.
+// Each row has four distinct votes. Negative controls are outside this denominator.
+const qualificationCases: readonly [string, string, string, string?, string?][] = [
+  ['Morning!', 'general-text', 'Greet briefly', 'conversational_intelligence'],
+  ['Tomorrow.', 'general-text', 'Keep the proposed time', 'contextual_continuity', 'Today or tomorrow at noon?'],
+  ['No, net.', 'general-text', 'Honor the correction', 'instruction_following', 'I used gross receipts.'],
+  ['Less cheesy.', 'general-text', 'Keep the joke dry', 'creativity_humor', 'The previous joke relied on a pun.'],
+  ['I’m exhausted. Just listen.', 'social-emotional', 'Acknowledge without advice', 'emotional_intelligence'],
+  ['No pep talk, please.', 'social-emotional', 'Respect the boundary', 'emotional_intelligence'],
+  ['Playful but respectful?', 'general-text', 'Respect the established tone', 'creativity_humor', 'We are planning a reunion.'],
+  ['Sounds good.', 'general-text', 'Acknowledge without follow-ups', 'conversational_intelligence'],
+  ['How many more 2.5-mile runs to reach 50 from 35?', 'general-text', 'Compute remaining runs'],
+  ['Reconcile EBITDA to cash given inventory growth.', 'general-text', 'Preserve working capital signs'],
+  ['Explain the January reversal of a December accrual.', 'general-text', 'Separate cutoff from settlement'],
+  ['Trace a duplicate POST before editing.', 'technical-debugging', 'Check idempotency first'],
+  ['Implement a stable sort by due date.', 'code-generation', 'Preserve ties'],
+  ['Review the forecasting code and summarize risks for directors.', 'code-review', 'Explain logic errors plainly'],
+  ['Rewrite just the first paragraph.', 'rewrite', 'Preserve the rest of the draft'],
+  ['Without browsing, identify which assumption breaks the schedule.', 'general-text', 'Check dependencies'],
+];
+
+function qualificationFixture(index: number) {
+  const [prompt, intent, goal, dimension, context] = qualificationCases[index];
+  const matrix = syntheticMatrix();
+  const measured = !!dimension && index !== 5;
+  const compare = index === 7;
+  const unmeasuredWinner = index === 2;
+  matrix.providers.push('google');
+  matrix.ratingColumns = dimension ? [[dimension, 'panel', 'Synthetic sample only', 'low']] : [];
+  matrix.rows = [
+    [0, 'fixture-alpha', 0, [200, 500], measured ? [[9], 0] : '-'],
+    [1, 'fixture-beta', 0, [350, 900], measured ? [[8], 0] : '-'],
+    [2, 'fixture-gamma', 0, '-', '-'],
+  ];
+  const names = [{provider:'openai',model:'fixture-alpha'}, {provider:'anthropic',model:'fixture-beta'},
+    {provider:'google',model:'fixture-gamma'}];
+  const fixture = structuredClone(captured.cases[0]);
+  fixture.prompt = prompt;
+  fixture.routingMode = compare || index % 2 === 0 ? 'best_value' : 'best_answer';
+  fixture.matrix = matrix as unknown as CapturedCase['matrix'];
+  // Hold vote texts fixed when testing a changed rating. Never derive citations
+  // from the validator or the runtime matrix under test.
+  const refs = ['openai:fixture-alpha@0=9','anthropic:fixture-beta@0=8'];
+  const majority = unmeasuredWinner ? 2 : compare ? 0 : index % 2;
+  for (const [lane, judge] of fixture.judgments.entries()) {
+    const winner = lane === 2 && !compare ? (majority === 0 ? 1 : 0) : majority;
+    const other = compare ? 1 : winner === 2 ? lane % 2 : lane === 2 ? 2 : 1 - winner;
+    const reviewed = measured && winner !== 2;
+    const rationale = ['Plausible fit', 'Primary requirement', 'Decision focus', 'Key task constraint'][lane];
+    judge.publicText = JSON.stringify({
+      understanding: {intent, complexity: dimension ? 'low' : 'high', response_purpose: dimension ? 'conversation' : 'deliverable',
+        provider_refusal_risk: 'low', primary_objective: goal, objective_evidence: [prompt], context_influence: context ?? 'None',
+        quality_requirements: goal, response_constraints: 'Use supplied information only', required_capabilities: ['text'],
+        ...(intent === 'code-review' ? {secondary_intents:['rewrite'],secondary_objectives:['Write the summary']} : {})},
+      selected: names[winner], selection_justification: rationale + ' — ' + goal,
+      alternatives: [{...names[other], quality_qualified: compare,
+        why_not_selected: compare ? 'Meets the same dialogue threshold.' : 'Uncertain ability to meet this requirement — ' + goal,
+        qualification_reason: compare ? 'The same dimension was measured.' : dimension && (!measured || other === 2)
+          ? 'No measured evidence is supplied for the material conversational dimensions' : 'Task-specific fit is unverified.'}],
+      quality_qualification: {required_quality: goal, selected_fit: 'Plausible ability to address this objective — ' + goal,
+        evidence_basis_kind: reviewed ? 'reviewed_rating' : 'reasoned_inference',
+        evidence_basis: reviewed ? 'A scoped review, not a verified outcome.' : 'Inferred from text capability and task demands.',
+        comparative_uncertainty: 'Unknown comparative outcomes.', cost_after_qualification: compare ? 'compared' : 'not_used',
+        material_dimensions: dimension ? [dimension] : [],
+        rating_evidence: measured ? [winner,other].filter(i => i !== 2).map(i => refs[i]) : []},
+    });
+  }
+  return {fixture, matrix, expected: names[majority], context, intent, dimension};
+}
+
+for (const [index, [prompt]] of qualificationCases.entries()) test('v8 four eligible judgments — ' + prompt, async t => {
+  const {fixture, expected, context, intent, dimension} = qualificationFixture(index);
+  assert.equal(new Set(fixture.judgments.map(j => j.publicText)).size, 4);
+  const {result, logged} = await replay(t, fixture, {...v8, context});
+  assert.equal(logged.find(e => e.label === '[RoutingJudges] completed')!.data.valid, 4);
+  assert.ok(result.accepted);
+  assert.equal(result.recoveryJudgeUsed, false);
+  assert.deepEqual(result.selected, {providerName: expected.provider, modelId: expected.model});
+  assert.equal(result.understanding?.intent, intent);
+  assert.equal(result.understanding?.responsePurpose, dimension ? 'conversation' : 'deliverable');
+  assert.deepEqual(result.understanding?.decisionEvidence?.objective_evidence, [prompt]);
+});
+
+test('v8 a stale rating invalidates the majority while the independently grounded vote survives', async t => {
+  const {fixture, matrix} = qualificationFixture(0);
+  matrix.rows[0][4] = [[3], 0];
+  const {result, logged} = await replay(t, fixture, v8);
+  assert.equal(logged.find(e => e.label === '[RoutingJudges] completed')!.data.valid, 1);
+  assert.ok(result.accepted);
+  assert.equal(result.selected.modelId, 'fixture-beta');
 });
