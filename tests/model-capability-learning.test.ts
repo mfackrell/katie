@@ -300,3 +300,138 @@ test("explicit repeated-topic correction is not a new task or third-party feedba
   assert.equal(classifyCurrentTurnFeedback("I said YOU drop it.",false).polarity,"none");
   assert.equal(classifyCurrentTurnFeedback("My colleague said I should drop the subject.").polarity,"none");
 });
+
+const fixtureId=(n:number)=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
+function savedReply(n:number){
+  const {records,model,answer}=fixture();
+  const {workflow,attempt,request,assistant,nextMessage,reaction}=records;
+  workflow.request_id=attempt.request_id=request.request_id=fixtureId(1000+n);
+  attempt.id=fixtureId(n);
+  attempt.provider_receipt_id="receipt-"+n;
+  attempt.response_checkpoint.body=JSON.stringify({id:attempt.provider_receipt_id,model,choices:[{message:{content:answer},finish_reason:"stop"}]});
+  request.assistant_message_id=assistant.id=reaction.message_id=fixtureId(2000+n);
+  nextMessage.id=fixtureId(3000+n);
+  nextMessage.content="Continue with the next topic.";
+  reaction.reaction="unknown";
+  const age=(200-n)*60000;
+  request.created_at=when(age+20000);request.completed_at=when(age);
+  attempt.dispatched_at=when(age+10000);attempt.settled_at=when(age+1000);
+  assistant.created_at=when(age+500);nextMessage.created_at=when(age-10000);
+  return records;
+}
+
+function reviewedReply(records:ReturnType<typeof savedReply>){
+  const row=verifyMaintainedResponse(records,scope,now)!;
+  return {...scope,version:"conversation-rubric-v1",request_id:row.request_id,attempt_id:row.attempt_id,
+    provider:row.provider,resolved_model_id:row.resolved_model_id,prepared_sha256:row.prepared_sha256,
+    checkpoint_sha256:row.checkpoint_sha256,response_sha256:row.response_sha256,reviewed_at:now,
+    scores:{contextual_continuity:1,emotional_intelligence:2}};
+}
+
+test("64 newer deliveries retain an exact review and an explicit owner grade without displacing recent measurements",async()=>{
+  const {model}=fixture(),maintainer=createCapabilityLearningMaintainer({...config,max_responses:64});
+  const reviewed=savedReply(1),graded=savedReply(2),descriptor=reviewedReply(reviewed);
+  graded.nextMessage.content="Emotional intelligence: 2/10";
+  const first=await maintainer.refresh(now,async()=>({records:[reviewed,graded],inspected:2}));
+  const old=maintainer.store("openai",model,{capability_reviewed_assessments:[descriptor]},first);
+  const later=when(-60000);
+  const recent=Array.from({length:64},(_,i)=>savedReply(3+i));
+  const next=await maintainer.refresh(later,async()=>({records:recent,inspected:recent.length}));
+  const read=(meta:Record<string,unknown>)=>runWithStandaloneAccounting(accounting,()=>maintainer.read("openai",model,meta,later))!;
+  const stored=maintainer.store("openai",model,old,next);
+  const retained=read(stored);
+  assert.equal(retained.sample_count,64);
+  assert.equal(retained.ratings.contextual_continuity?.value,6);
+  assert.equal(retained.ratings.emotional_intelligence?.value,2,"explicit owner grade wins over the review");
+  assert.equal(retained.ratings.contextual_continuity?.observed_at,reviewed.request.completed_at);
+  assert.deepEqual(retained.measurements.map(row=>row.request_id),recent.slice(-12).reverse().map(row=>row.request.request_id));
+  const again=maintainer.store("openai",model,stored,next);
+  assert.deepEqual(read(again),retained,"replaying the same maintenance batch is idempotent");
+  const invalidated=maintainer.store("openai",model,stored,{...next,inspected_attempt_ids:[...next.inspected_attempt_ids,reviewed.attempt.id]});
+  assert.equal(read(invalidated).ratings.contextual_continuity,undefined,"a failed recheck revokes the prior assessment");
+  for(const invalid of [[{...descriptor,checkpoint_sha256:"0".repeat(64)}],[descriptor,descriptor],
+    [{...descriptor,actor_id:"other-actor"}],[{...descriptor,reviewed_at:when(-3600000)}]]){
+    const crowded=maintainer.store("openai",model,{...old,capability_reviewed_assessments:invalid},next);
+    assert.equal(read({...crowded,capability_reviewed_assessments:[descriptor]}).ratings.contextual_continuity,undefined,
+      "an unmatched descriptor must not reserve a place in the bounded history");
+  }
+  const expiredAt=when(-30*86400000);
+  const expired=await maintainer.refresh(expiredAt,async()=>({records:[],inspected:0}));
+  const empty=maintainer.store("openai",model,stored,expired);
+  assert.equal(runWithStandaloneAccounting(accounting,()=>maintainer.read("openai",model,empty,expiredAt)),undefined);
+});
+
+test("maintenance rechecks bounded same-scope review receipts outside the activity window and rejects a substituted attempt",async()=>{
+  const {model}=fixture(),reply=savedReply(10),substitute=savedReply(90);
+  const approved=reviewedReply(reply),duplicate=reviewedReply(savedReply(4));
+  const reviews=[
+    {...reviewedReply(savedReply(1)),owner_id:"other-owner"},
+    {...reviewedReply(savedReply(2)),actor_id:"other-actor"},
+    {...reviewedReply(savedReply(3)),resolved_model_id:"other-model"},
+    duplicate,duplicate,
+    {...reviewedReply(savedReply(5)),reviewed_at:when(-60000)},
+    {...reviewedReply(savedReply(6)),reviewed_at:when(31*86400000)},
+    {...reviewedReply(savedReply(7)),response_sha256:"broken"},
+    reviewedReply(savedReply(8)), // already an explicit seed
+    approved,reviewedReply(savedReply(11)),{...reviewedReply(savedReply(12)),reviewed_at:when(60000)},
+  ];
+  const maintainer=createCapabilityLearningMaintainer({...config,scopes:[{...scope,reviewed_seed_attempt_ids:[fixtureId(8)]}]});
+  const inspected:string[]=[];
+  let authorized=true,registryError=false;
+  const db=mock.method(admin,"getSupabaseAdminClient",()=>({
+    from(table:string){
+      return {
+        select(columns:string){
+          if(table==="model_registry")assert.equal(columns,"provider_name,model_id,assessments:source_metadata->capability_reviewed_assessments");
+          return this;
+        },
+        limit(n:number){if(table==="model_registry")assert.equal(n,512);return this;},
+        eq(){return this;},gt(){return this;},order(){return this;},
+        async returns(){
+          if(table==="model_registry")return {data:[{provider_name:"openai",model_id:model,assessments:reviews}],error:registryError};
+          assert.equal(table,"messages");
+          return {data:[]};
+        },
+        async maybeSingle(){
+          if(table==="chat_requests")return {data:reply.request};
+          if(table==="messages")return {data:reply.assistant};
+          assert.equal(table,"message_reactions");
+          return {data:null};
+        },
+      };
+    },
+    async rpc(name:string,args:Record<string,string>){
+      assert.equal(args.p_owner,scope.owner_id);
+      switch(name){
+        case "standalone_recent_activity":
+          return {data:[20,21].map(n=>({id:fixtureId(n),actor_id:scope.actor_id,state:"settled",category:"chat",created_at:when(1000*n)}))};
+        case "standalone_attempt_details":
+          inspected.push(args.p_attempt);
+          return {data:{attempts:args.p_attempt===fixtureId(10)?[reply.attempt]:args.p_attempt===fixtureId(11)?[substitute.attempt]:[]}};
+        case "standalone_authorize_scope":
+          assert.equal(args.p_actor,scope.actor_id);assert.equal(args.p_chat,reply.workflow.chat_id);
+          return {data:authorized};
+        case "standalone_workflow_summary":
+          assert.equal(args.p_request,reply.workflow.request_id);
+          return {data:reply.workflow};
+        default:throw new Error("Unexpected evidence query "+name);
+      }
+    },
+  }) as unknown as ReturnType<typeof admin.getSupabaseAdminClient>);
+  try{
+    const batch=await maintainer.refresh(now);
+    assert.deepEqual(batch.failed_scopes,[]);
+    assert.deepEqual(inspected.sort(),[8,10,11,20].map(fixtureId),"one static seed, two scoped reviews and a recent slot");
+    assert.deepEqual(batch.observations.map(row=>row.attempt_id),[reply.attempt.id]);
+    const metadata=maintainer.store("openai",model,{capability_reviewed_assessments:reviews},batch);
+    assert.equal(runWithStandaloneAccounting(accounting,()=>maintainer.read("openai",model,metadata,now))?.ratings.contextual_continuity?.value,6);
+    authorized=false;
+    const denied=await maintainer.refresh(now);
+    assert.deepEqual(denied.failed_scopes,[]);assert.deepEqual(denied.observations,[]);
+    assert.equal(runWithStandaloneAccounting(accounting,()=>maintainer.read("openai",model,maintainer.store("openai",model,metadata,denied),now)),undefined);
+    registryError=true;
+    const failed=await maintainer.refresh(when(-60000));
+    assert.equal(failed.failed_scopes.length,1);
+    assert.deepEqual(maintainer.store("openai",model,metadata,failed).capability_learning,metadata.capability_learning);
+  }finally{db.mock.restore();}
+});

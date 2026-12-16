@@ -204,6 +204,31 @@ async function loadRecentResponses(scope:CapabilityLearningScope,config:Capabili
   // Reviewed historical seeds only backfill already identified exact receipts.
   // They receive the same scope/body/version verification as rolling discovery.
   const candidates:RecordValue[]=(scope.reviewed_seed_attempt_ids??[]).map(id=>({id}));
+  // A receipt can leave the rolling activity window while its independent
+  // assessment is still current. These IDs are discovery hints only. The
+  // original scope, receipt, saved text and descriptor checks remain mandatory.
+  // Project just the private review descriptors, never the full model metadata.
+  const registry=await client.from("model_registry")
+    .select("provider_name,model_id,assessments:source_metadata->capability_reviewed_assessments")
+    .limit(512).returns<{provider_name:string;model_id:string;assessments:unknown}>();
+  if(registry.error) throw new Error("capability_learning_assessments_unavailable");
+  const discovered=new Map<string,number>();
+  for(const entry of registry.data??[]){
+    if(!Array.isArray(entry.assessments)||entry.assessments.length>64)continue;
+    for(const value of entry.assessments){
+      const review=object(value),at=stamp(review.reviewed_at);
+      if(review.version!=="conversation-rubric-v1"||review.owner_id!==scope.owner_id||review.actor_id!==scope.actor_id||
+          review.provider!==entry.provider_name||review.resolved_model_id!==entry.model_id||
+          !nonempty(review.request_id)||!nonempty(review.attempt_id)||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(review.attempt_id)||
+          ![review.prepared_sha256,review.checkpoint_sha256,review.response_sha256].every(v=>typeof v==="string"&&/^[a-f0-9]{64}$/i.test(v))||
+          !Number.isFinite(at)||at>stamp(nowIso)||at<stamp(nowIso)-config.lookback_days*DAY)continue;
+      // Repeated descriptors confer no discovery priority.
+      discovered.set(review.attempt_id,discovered.has(review.attempt_id)?-1:at);
+    }
+  }
+  const room=Math.max(0,Math.min(24,Math.floor(config.max_responses/2),config.max_responses-candidates.length-1));
+  for(const [id] of [...discovered].filter(([id,at])=>at>=0&&!scope.reviewed_seed_attempt_ids?.includes(id))
+      .sort(([a,t],[b,u])=>u-t||a.localeCompare(b)).slice(0,room)) candidates.push({id});
   let inspected=0;
   // Exact categories which can produce the final saved text. Matching hashes
   // and saved identities, not a category name, establish final attribution.
@@ -224,7 +249,7 @@ async function loadRecentResponses(scope:CapabilityLearningScope,config:Capabili
   const records=await mapBounded(selected,async summary=>{
     const details=object(await rpc("standalone_attempt_details",{p_owner:scope.owner_id,p_attempt:summary.id}));
     const attempt=object(Array.isArray(details.attempts) ? details.attempts[0] : undefined);
-    if(!nonempty(attempt.request_id)||!nonempty(attempt.chat_id)||attempt.owner_id!==scope.owner_id||attempt.actor_id!==scope.actor_id) return undefined;
+    if(attempt.id!==summary.id||!nonempty(attempt.request_id)||!nonempty(attempt.chat_id)||attempt.owner_id!==scope.owner_id||attempt.actor_id!==scope.actor_id) return undefined;
     if(!scopeCache.has(attempt.chat_id)) scopeCache.set(attempt.chat_id,rpc("standalone_authorize_scope",{p_owner:scope.owner_id,p_actor:scope.actor_id,p_chat:attempt.chat_id}));
     if(await scopeCache.get(attempt.chat_id)!==true) return undefined;
     if(!workflowCache.has(attempt.request_id)) workflowCache.set(attempt.request_id,rpc("standalone_workflow_summary",{p_owner:scope.owner_id,p_request:attempt.request_id,p_delivery:true}));
@@ -254,7 +279,7 @@ async function loadRecentResponses(scope:CapabilityLearningScope,config:Capabili
 /** Only already verified, current, same-scope receipts may support a reviewed
  * conversational grade. Never infer a grade from feedback, delivery or model
  * family. No transcript, reviewer identity claim, or new synchronous I/O. */
-function reviewedConversationGrades(rows:MaintainedResponseObservation[],metadata:RecordValue,nowIso:string) {
+function matchingConversationReviews(rows:MaintainedResponseObservation[],metadata:RecordValue,nowIso:string) {
   const raw=metadata.capability_reviewed_assessments;
   const assessments=Array.isArray(raw)&&raw.length<=64 ? raw.map(object) : [];
   const matches=new Map<string,{row:MaintainedResponseObservation;review:ReviewedConversationAssessment}>();
@@ -272,6 +297,11 @@ function reviewedConversationGrades(rows:MaintainedResponseObservation[],metadat
     // Duplicate/conflicting assessments are not counted twice.
     if(found.length===1)matches.set(row.attempt_id,{row,review:found[0] as ReviewedConversationAssessment});
   }
+  return matches;
+}
+
+function reviewedConversationGrades(rows:MaintainedResponseObservation[],metadata:RecordValue,nowIso:string) {
+  const matches=matchingConversationReviews(rows,metadata,nowIso);
   const ratings:MaintainedModelEvidence['ratings']={},rating_sources:MaintainedModelEvidence['rating_sources']={};
   for(const dimension of conversationDimensions){
     const relevant=[...matches.values()].filter(({review})=>review.scores[dimension]!==undefined);
@@ -326,7 +356,21 @@ export function createCapabilityLearningMaintainer(config:CapabilityLearningConf
         (!batch.inspected_attempt_ids.includes(row.attempt_id)||batch.failed_scopes.includes(`${row.owner_id}:${row.actor_id}`))) : [];
       const current=batch.observations.filter(row=>row.provider===provider && row.resolved_model_id===modelId);
       const unique=new Map([...retained,...current].map(row=>[`${row.owner_id}:${row.actor_id}:${row.attempt_id}`,row]));
-      const observations=[...unique.values()].sort((a,b)=>stamp(b.observed_at)-stamp(a.observed_at)).slice(0,64);
+      const newest=(a:MaintainedResponseObservation,b:MaintainedResponseObservation)=>stamp(b.observed_at)-stamp(a.observed_at);
+      const rows=[...unique.values()].sort(newest);
+      if(rows.length>64){
+        // Preserve reviewed evidence of all polarities before ordinary delivery
+        // samples. Only exactly bound reviews and literal owner grades qualify.
+        const matched=matchingConversationReviews(rows,metadata,batch.checked_at);
+        const priority=(row:MaintainedResponseObservation)=>Number(matched.get(row.attempt_id)?.row===row||
+          row.feedback.some(event=>!!event.explicit_grade && event.source==="adjacent_user_feedback" &&
+            !!CAPABILITY_FEEDBACK_LABELS[event.explicit_grade.dimension]&&Number.isInteger(event.explicit_grade.value)&&
+            event.explicit_grade.value>=1&&event.explicit_grade.value<=10&&
+            event.excerpt.trim()===`${CAPABILITY_FEEDBACK_LABELS[event.explicit_grade.dimension]}: ${event.explicit_grade.value}/10`));
+        rows.sort((a,b)=>priority(b)-priority(a)||newest(a,b));
+      }
+      // Measurements and feedback consumers still see the newest samples first.
+      const observations=rows.slice(0,64).sort(newest);
       // A failed refresh never makes an old observation look newly checked.
       if(batch.failed_scopes.length===reviewed.scopes.length) return {...metadata,capability_learning_last_error_at:batch.checked_at};
       const body={version:VERSION,config_sha256:configHash,checked_at:batch.checked_at,observations};
