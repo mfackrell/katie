@@ -40,13 +40,13 @@ test('delegated review uses settled peaks across linked limits and rejects stale
    create function project_canonical(jsonb) returns text language sql as 'select $1::text';
   `);
   await db.query(migration.slice(0,migration.indexOf('DO $migration$'))+'COMMIT;');
-  const [task,project,approval,owner,grant,root,worker,pkg,contract]=Array.from({length:9},()=>randomUUID());
+  const [task,project,approval,owner,grant,director,worker,pkg,contract]=Array.from({length:9},()=>randomUUID());
   const expiresAt=Date.now()+3600000,release='a'.repeat(40),head='b'.repeat(40);
   const row=async(sql,...args)=>(await db.query(sql,args)).rows[0];
   await row('insert into work_projects values($1,1,2115558,$2,null)',project,new Date(expiresAt));
-  await row("insert into project_organization_nodes values($1,$2,null,'project_director',2115558),($3,$2,$1,'worker',759931)",root,project,worker);
+  await row("insert into project_organization_nodes values($1,$2,null,'project_director',2115558),($3,$2,$1,'worker',759931)",director,project,worker);
   await row("insert into project_worker_contracts values($1,$2,$3,'development',512211,$4)",contract,pkg,worker,{tokens:512211,scope:'original'});
-  await row('insert into project_work_packages values($1,$2,$3,$4,572211,$5,null)',pkg,project,worker,root,{tokens:572211,scope:'original'});
+  await row('insert into project_work_packages values($1,$2,$3,$4,572211,$5,null)',pkg,project,worker,director,{tokens:572211,scope:'original'});
   await row('insert into project_worker_admissions values($1,$2)',task,contract);
   await row("insert into agent_tasks values($1,'blocked',$2)",task,{receipt:{outcome:'BLOCKED',run_id:99},developerReleaseSha:release});
   await row('insert into benchmark_execution_grants values($1,$2,$3,null)',grant,task,approval);
