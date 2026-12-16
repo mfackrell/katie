@@ -158,12 +158,15 @@ export function decodeJudgePurpose(vote: Record<string, unknown>): boolean {
 
 // The two Chat Completions adapters require closed objects and every property
 // listed in required. Copy rather than mutating the Google or saved contracts.
-export function strictJudgeChatSchema(schema: Record<string, unknown>): Record<string, unknown> {
+export function strictJudgeChatSchema(schema: Record<string, unknown>, endpoint: "chat" | "messages" = "chat"): Record<string, unknown> {
   const walk = (node: unknown): unknown => {
     if (!node || typeof node !== "object") return node;
     if (Array.isArray(node)) return node.map(walk);
     const copy: Record<string, unknown> = Object.fromEntries(
       Object.entries(node).map(([key, value]) => [key, walk(value)]));
+    // Claude supports minItems of 0 or 1 but no maxItems. The independent
+    // qualification validator still enforces the 30-reference ceiling.
+    if (endpoint === "messages" && copy.type === "array") delete copy.maxItems;
     if (copy.type === "object" && copy.properties && typeof copy.properties === "object") {
       copy.additionalProperties = false;
       copy.required = Object.keys(copy.properties);

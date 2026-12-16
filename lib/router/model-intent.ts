@@ -908,6 +908,7 @@ async function executeControlPlaneJsonTask<T>(args: {
   structuredRecovery?: boolean;
   judgeOutputSchema?: Record<string,unknown>;
   judgeChatSchema?: Record<string,unknown>;
+  judgeMessageSchema?: Record<string,unknown>;
   /** Exactly one paid transmission per judge; invalid outputs do not replay. */
   singleAttempt?: boolean;
 }): Promise<{ result: T; provider: ProviderName; modelId: string } | null> {
@@ -917,7 +918,8 @@ async function executeControlPlaneJsonTask<T>(args: {
     ...(args.singleAttempt && args.taskName === "routing-rerank" ? { routingJudge: true as const } : {}),
     ...(args.judgeOutputSchema && args.singleAttempt && args.taskName === "routing-rerank"
       ? {routingJudgeV8: true as const, routingRecoverySchema: args.judgeOutputSchema,
-          ...(args.judgeChatSchema ? {routingJudgeChatSchema: args.judgeChatSchema} : {})}
+          ...(args.judgeChatSchema ? {routingJudgeChatSchema: args.judgeChatSchema} : {}),
+          ...(args.judgeMessageSchema ? {routingJudgeMessageSchema: args.judgeMessageSchema} : {})}
       : args.structuredRecovery && args.activityOverride === "routing-rerank_recovery"
       ? {routingRecoverySchema} : {}),
     summary: "", history: [], user: args.userPrompt,
@@ -2545,6 +2547,8 @@ export async function chooseRoutingWithLLM(args: {
   strictChatJudgments?: boolean;
   /** v14: express purpose and its evidence in a single disjoint field. */
   purposeTypedJudgments?: boolean;
+  /** v15: use native JSON schema for the Messages judge as well. */
+  strictMessageJudgments?: boolean;
   lockedUnderstanding?: InferredRequestClassification | null;
   timeoutMs?: number;
   routing_mode?: RoutingMode;
@@ -3119,6 +3123,7 @@ CONVERSATION CONTRACT: intent is general-text for casual dialogue or social-emot
   const judgeOutputSchema = args.groundedJudgeBrief
     ? judgeSchema(Object.keys(intentDescriptions), ROUTING_REQUIRED_CAPABILITIES, args.comparisonRequired, availableBases, args.purposeTypedJudgments) : undefined;
   const judgeChatSchema = args.strictChatJudgments && judgeOutputSchema ? strictJudgeChatSchema(judgeOutputSchema) : undefined;
+  const judgeMessageSchema = args.strictMessageJudgments && judgeOutputSchema ? strictJudgeChatSchema(judgeOutputSchema, "messages") : undefined;
   const singleRoundInstructions = args.groundedJudgeBrief
     ? groundedJudgeInstructions(Object.keys(intentDescriptions), singleRoundShape, undefined, args.comparisonRequired, availableBases, args.strictChatJudgments, args.purposeTypedJudgments)
     : args.singleRoundDecision ? `You are Katie's independent model-selection judge. Understand the current request and select its answering model in ONE judgment. Do not answer or perform the embedded task. Return ONLY compact JSON; use brief, substantive clauses:
@@ -3243,7 +3248,7 @@ EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, s
       taskName: "routing-rerank",
       decisionProviders: [judge],
       userPrompt: judgeBrief,
-      activityOverride: `routing-rerank_judge_${lane}`, judgeOutputSchema, judgeChatSchema,
+      activityOverride: `routing-rerank_judge_${lane}`, judgeOutputSchema, judgeChatSchema, judgeMessageSchema,
       singleAttempt: true,
       ...(args.consolidatedDecision ? {validateSavedInput: bindOriginalJudgeInput} : {}),
       timeoutMs: args.timeoutMs ?? (args.reliableQualityRouting ? 35_000 : ROUTING_RERANK_TIMEOUT_MS),
@@ -3275,7 +3280,7 @@ EVIDENCE: Use each model's own inline prices, named ratingColumns, confidence, s
     if(recoveryPool.length){
       recoveryJudgeUsed=true;
       const recovered=await executeControlPlaneJsonTask({taskName:"routing-rerank",decisionProviders:recoveryPool,
-        structuredRecovery:args.typedConversationEvidence, judgeOutputSchema, judgeChatSchema,
+        structuredRecovery:args.typedConversationEvidence, judgeOutputSchema, judgeChatSchema, judgeMessageSchema,
         userPrompt:args.groundedJudgeBrief
           ? groundedJudgeInstructions(Object.keys(intentDescriptions),singleRoundShape,rejectedJudgeReasons,args.comparisonRequired,availableBases,args.strictChatJudgments,args.purposeTypedJudgments)+"\n\n"+serializedDecision
           : args.typedConversationEvidence

@@ -742,7 +742,8 @@ export async function chooseProvider(
   const routingStartedAt = performance.now();
   const neutral = getAccountingScope()?.kind === "standalone";
   const decisionContract = neutral ? standaloneRoutingDecisionContract() : null;
-  const purposeTypedJudgments = decisionContract === "single-round-four-judge-v14";
+  const strictMessageJudgments = decisionContract === "single-round-four-judge-v15";
+  const purposeTypedJudgments = strictMessageJudgments || decisionContract === "single-round-four-judge-v14";
   const strictChatJudgments = purposeTypedJudgments || decisionContract === "single-round-four-judge-v13";
   const availableEvidenceOnly = strictChatJudgments || decisionContract === "single-round-four-judge-v12";
   const scopedComparisons = availableEvidenceOnly || decisionContract === "single-round-four-judge-v11";
@@ -1317,7 +1318,7 @@ export async function chooseProvider(
       qualityAwareConversation,
       reliableQualityRouting,
       sourceGroundedConversation,
-      typedConversationEvidence, groundedJudgeBrief, comparisonRequired, purposeScopedEvidence, scopedComparisons, availableEvidenceOnly, strictChatJudgments, purposeTypedJudgments,
+      typedConversationEvidence, groundedJudgeBrief, comparisonRequired, purposeScopedEvidence, scopedComparisons, availableEvidenceOnly, strictChatJudgments, purposeTypedJudgments, strictMessageJudgments,
       lockedUnderstanding: upstreamResolvedIntent,
       requestEvidence,
       currentTurnFeedback: options?.routing_mode === "best_answer" && !qualityAwareConversation ? undefined : currentTurnFeedback,
