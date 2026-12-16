@@ -15,12 +15,16 @@ function runtime({factory=false,fail=null,missionStatus='completed',initialStatu
  if(previousBlocker)messages.set((factory?'factory-':'delegation-')+request.id,{id:(factory?'factory-':'delegation-')+request.id,content:'Earlier blocked outcome'});
  const jobs=[{job_key:'review',role:'review',status:'completed',result:{verdict:'pass'}},
   ...['analyst','researcher'].map(agent_id=>({agent_id,role:'work',status:'completed',payload:{capability:'analysis'},result:{calculations:[{result:6}]}}))].map(job=>({...job,mission_id:'mission'}));
- const db={from(table){const filters=[];let cap=Infinity;const query={
+ const reads=[];
+ const db={from(table){reads.push(table);const filters=[];let cap=Infinity;const query={
   select(){return this;},eq(k,v){filters.push([k,[v]]);return this;},in(k,v){filters.push([k,v]);return this;},is(k,v){filters.push([k,[v]]);return this;},or(){filters.push(['linked',[true]]);return this;},order(){return this;},limit(n){cap=n;return this;},
   rows(){let rows=table==='messages'?[...messages.values()]:table==='agent_missions'?[{id:'mission',status:missionStatus,result:'Reviewed answer',detail:'Acceptance failed'}]:table==='mission_assignments'?jobs:table==='executive_provisioning_requests'?provisioning:[request];
    return rows.filter(row=>filters.every(([k,values])=>{const [column,key]=k.split('->>');const value=k==='linked'?Boolean(row.evidence?.acceptanceMissionId||row.evidence?.acceptanceEvidence?.[0]?.missionId):key?row[column]?.[key]??null:row[column];return values.includes(value);})).slice(0,cap);},
   async maybeSingle(){return {data:this.rows()[0]??null,error:null};},
-  async returns(){return {data:this.rows(),error:null};},
+  async returns(){
+   if(failure==='batch:'+table)return {data:null,error:Error('batch unavailable')};
+   return {data:this.rows(),error:null};
+  },
   then(resolve,reject){return Promise.resolve({data:this.rows().map(r=>structuredClone(r)),error:null}).then(resolve,reject);},
   async update(value){if(failure==='upgrade'&&table==='executive_orchestrators'){failure=null;return {error:Error('interrupted upgrade')};}
    updates.push(table);if(table==='executive_provisioning_requests')for(const row of this.rows())Object.assign(row,value);return {error:null};}
@@ -48,8 +52,26 @@ function runtime({factory=false,fail=null,missionStatus='completed',initialStatu
    return native(name);
   }
  });
- return {request,messages,actions,updates,historical,run:factory?exports.reconcileSpecialistFactory:exports.reconcileExecutiveFinance};
+ return {request,messages,actions,updates,historical,reads,run:factory?exports.reconcileSpecialistFactory:exports.reconcileExecutiveFinance};
 }
+test('skip a delivered cancellation only while its linked mission is still blocked',async()=>{
+ const setup={initialStatus:'cancelled',previousBlocker:true,missionStatus:'blocked'};
+ const old=runtime(setup);await old.run();
+ assert.deepEqual(old.reads,['executive_delegations','messages','agent_missions']);
+ assert.equal(old.messages.size,1);
+ assert.deepEqual(old.actions,[]);
+ for(const fail of ['batch:agent_missions','batch:messages']){
+  const retry=runtime({...setup,fail});await retry.run();
+  assert.ok(retry.reads.includes('mission_assignments'));
+  assert.equal(retry.messages.size,1);
+ }
+ const missing=runtime({...setup,previousBlocker:false});await missing.run();
+ assert.match(missing.messages.get('delegation-request').content,/could not complete/);
+ const recovered=runtime({...setup,missionStatus:'completed'});await recovered.run();await recovered.run();
+ assert.equal(recovered.messages.size,2);
+ assert.match(recovered.messages.get('delegation-request:completed').content,/passed independent review/);
+ assert.deepEqual(recovered.actions,[]);
+});
 test('submitted delegation recovers verification and delivers once without a new mission',async()=>{
  const x=runtime({fail:'verify'});await x.run();
  assert.equal(x.request.status,'submitted');assert.equal(x.messages.size,0);

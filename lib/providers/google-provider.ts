@@ -182,7 +182,10 @@ export class GoogleProvider implements LlmProvider {
       }
     ];
 
-    const thinkingLevelInput = supportsThinking(selectedModel)
+    // Two structured recovery calls spent over 3900 of 4096 tokens on
+    // thoughts, leaving an incomplete decision. Keep the same total cap.
+    const structuredRecovery = params.routingJudge && params.routingRecoverySchema && selectedModel === "gemini-3.8-flash";
+    const thinkingLevelInput = structuredRecovery ? "low" : supportsThinking(selectedModel)
       ? parsedModel.thinkingLevelInput ?? "medium"
       : undefined;
     const isImageTask = isImageGenerationModel(selectedModel);

@@ -179,7 +179,7 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
   const result = await runWithStandaloneAccounting({ userId: 'fixture-owner', actorId: 'fixture-actor',
     chatId: 'fixture-chat', requestId: fixture.requestId }, () => chooseRoutingWithLLM({
     prompt: fixture.prompt, intent: 'general-text', routing_mode: fixture.routingMode as 'best_value',
-    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, typedConversationEvidence: options.typed, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
+    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, typedConversationEvidence: options.typed, qualityAwareConversation: options.typed, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
     ...(options.requestEvidence ? {requestEvidence: options.requestEvidence} : {}),
     modalityFlags: { has_images: false, has_video_input: false }, hardRouteContext: { hard_rule_applied: false, rule: '' },
     preferenceProfile: { prioritize_best_model_for_task: true, quality_over_cost_for: [], prefer_efficient_for: [],
@@ -702,6 +702,17 @@ test('compact recovery cites exact measured cells while preserving the full deci
   const payload=(s:string)=>JSON.parse(s.slice(s.lastIndexOf('\n\n')+2));
   assert.deepEqual(payload(request.input),payload(calls[0].input));
   assert.match(request.input,/VALIDATION FEEDBACK:/);
+  for(const call of calls){
+    const instructions=call.input.slice(0,call.input.lastIndexOf('\n\n'));
+    assert.match(instructions,/cost_after_qualification=not_used/);
+    assert.doesNotMatch(instructions,/explicitly state that cost was not used|threshold before price/);
+  }
+  const matrix=fixture.matrix as unknown as RoutingCapabilityMatrix;
+  const eligible=new Set(matrix.rows.map(row=>matrix.providers[Number(row[0])]+':'+row[1]));
+  for(const statement of ['Task fit with cost not used.','Good fit without unnecessary overhead.','A cheaper alternative.']){
+    assert.equal(validateConversationQualification(matrix,{...valid,selection_justification:statement},eligible,'best_value',true).reason,
+      'price_claim_outside_qualified_cost_field');
+  }
   assert.ok(request.input.length<calls[0].input.length);
   assert.match(request.input,/anthropic:claude-sonnet-5-5@8=9/);
 });
