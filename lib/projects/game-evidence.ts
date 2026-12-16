@@ -1,5 +1,5 @@
-import type {ProjectPlan} from './contract';
-import type {Project} from './store';
+import {digest,type ProjectPlan} from './contract';
+import type {Project,Run} from './store';
 
 // Match jsonb::text separators, without charging pretty-print indentation.
 // JS UTF-16 length conservatively overcounts astral Unicode versus PostgreSQL.
@@ -18,6 +18,31 @@ export function jsonbTextSize(value:unknown):number{
  return count(normalized);
 }
 const size=jsonbTextSize;
+type ReviewRef={projectId:string;taskId:string;head:string;scopeHash:string;reviewSha256:string};
+
+// Only the independent review is already saved verbatim on this development
+// run. Resolve that exact version for every assessment writer and reviewer.
+export async function assessmentRequestEvidence(input:unknown,projectId:string|null|undefined,read:(id:string)=>Promise<Run[]>){
+ const evidence=input as Record<string,unknown>|null;
+ const ref=evidence?.visualReviewRef as ReviewRef|undefined;
+ if(!evidence||ref===undefined)return input;
+ const final=evidence.finalIntegratedEvidence as Record<string,unknown>|undefined;
+ const proof=final?.verification as Record<string,unknown>|undefined;
+ if(!ref||!projectId||ref.projectId!==projectId||ref.scopeHash!==evidence.approvedScopeHash||
+    !proof||Object.hasOwn(proof,'visualReview')||ref.taskId!==final?.taskId||ref.head!==final?.head||
+    ref.head!==proof.observedHeadSha||ref.head!==proof.testedHeadSha||ref.head!==proof.reviewedHeadSha)
+  throw Error('Final assessment review reference is not bound to this candidate');
+ const matches=(await read(projectId)).filter(r=>r.kind==='development'&&r.binding?.projectId===projectId&&
+  r.binding.scopeHash===ref.scopeHash&&r.binding.contractHash===digest(evidence.approvedFinalContract)&&
+  r.outcome?.taskId===ref.taskId&&r.outcome?.head===ref.head);
+ const saved=matches.length===1?matches[0].outcome?.verification as Record<string,unknown>|undefined:undefined;
+ const review=saved?.visualReview as Record<string,unknown>|undefined;
+ if(!review||review.projectId!==projectId||review.headSha!==ref.head||review.contractHash!==matches[0].binding?.contractHash||
+    digest(review)!==ref.reviewSha256)throw Error('Saved independent visual review is missing, ambiguous or changed');
+ const restored={...evidence,finalIntegratedEvidence:{...final,verification:{...proof,visualReview:review}}};
+ delete (restored as Record<string,unknown>).visualReviewRef;
+ return restored;
+}
 export function gameAssessmentCapacity(plan:ProjectPlan){
  if(!plan.game)return null;
  const checks=plan.finalContract.scenarios.map(s=>({name:s.name,passed:true,detail:'x'.repeat(100)}));
@@ -49,6 +74,14 @@ export function projectAssessmentEvidence(p:Project,history:Array<{phase:string;
     :'Bounded actual source excerpts; the complete independently reviewed diff and original receipts remain on the saved PR/task. Missing excerpts are not missing implementation.'}
  }:null;
  const result={milestones:history,approvedFinalContract:p.spec.finalContract,approvedScopeHash:p.approved_hash,finalIntegratedEvidence:proof,preview:p.preview,...(visualAcceptance?{visualAcceptance}:{}),...(p.spec.game?{gameRules:p.spec.game.rules}:{})};
+ const review=v?.visualReview as Record<string,unknown>|undefined;
+ if(size(result)>24000&&p.spec.game&&p.approved_hash&&p.verified_sha&&proof&&typeof proof.taskId==='string'&&
+    proof.head===p.verified_sha&&review?.projectId===p.id&&review.headSha===proof.head&&review.contractHash===digest(p.spec.finalContract)&&
+    review.passed===true&&Array.isArray(review.profiles)&&review.profiles.length===6){
+  const visualReviewRef:ReviewRef={projectId:p.id,scopeHash:p.approved_hash,taskId:proof.taskId,head:p.verified_sha,reviewSha256:digest(review)};
+  delete proof.verification.visualReview;
+  Object.assign(result,{visualReviewRef});
+ }
  if(size(result)>24000)throw Error('Saved project receipts exceed the pre-approved assessment envelope; preserve them for diagnosis rather than truncate rules or browser evidence');
  if(proof)for(const file of files){
   const compact={path:file.path,status:file.status,additions:file.additions,deletions:file.deletions,...(typeof file.patch==='string'?{patch:file.patch}:{patchUnavailable:true})};
