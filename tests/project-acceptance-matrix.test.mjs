@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {runScenarioMatrix,runScenarioMatrixReport,acceptanceBudget} from '../scripts/project-browser-engine.mjs';
 import {VISUAL_PROFILES,MATRIX_PROFILES} from '../scripts/project-visual-check.mjs';
-import {describeProfiles,profileSetLabel,groupFindings,foldFindings,boundedJoin} from '../scripts/project-perception.mjs';
+import {describeProfiles,profileSetLabel,groupFindings,foldFindings,boundedJoin,remedyFor} from '../scripts/project-perception.mjs';
 
 // Every fixture is synthetic: generic pages served by a local server.
 async function withApp(handler,run){
@@ -58,9 +58,13 @@ test('findings are grouped across profiles and folded into bounded, readable tex
   {code:'control-size',element:'#a',detail:small,profiles:['mobile-390-dark','mobile-390-dark-landscape'],source:'target',action:'click',selector:'#a'},
   {code:'control-size',element:'#b',detail:small,profiles:['mobile-390-dark','mobile-390-dark-landscape'],source:'audit'}
  ]);
- assert.deepEqual(foldFindings(groups,SAMPLE),['desktop-dark: #a: '+desk,'all mobile profiles: #a, #b: '+small]);
+ // A contract target is named by its approved selector; every segment ends with its remedy.
+ const size=' '+remedyFor('control-size');
+ assert.deepEqual(foldFindings(groups,SAMPLE),['desktop-dark: #a: '+desk+size,'all mobile profiles: #a, #b: '+small+size]);
+ assert.deepEqual(foldFindings([{...groups[2],source:'target',action:'click',selector:'[data-x="b"]'}],SAMPLE),['all mobile profiles: [data-x="b"]: '+small+size]);
  const many=Array.from({length:7},(_,i)=>({code:'x',element:'#e'+i,detail:'Same finding.',profiles:ids(SAMPLE)}));
  assert.deepEqual(foldFindings(many,SAMPLE),['all 3 profiles: #e0, #e1, #e2, #e3 (+3 more): Same finding.']);
+ assert.equal(remedyFor('x'),'');
  assert.equal(boundedJoin(['one','two','three'],100),'one; two; three');
  assert.equal(boundedJoin(['one','two','three'],13),'one (+2 more)');
  assert.equal(boundedJoin(['one','two','three','four'],18),'one; two (+2 more)');
@@ -71,10 +75,10 @@ test('findings are grouped across profiles and folded into bounded, readable tex
 
 test('time allowed scales with the contract and the profile list and never drops below the former fixed budgets',()=>{
  const contract=(scenarios,steps)=>({path:'/',scenarios:Array.from({length:scenarios},(_,i)=>({name:'Scenario '+i,steps:Array.from({length:steps},()=>({action:'expectVisible',selector:'#board'}))}))});
- assert.deepEqual(acceptanceBudget(contract(1,1)),{scenarios:1,steps:1,profiles:10,matrixMs:150_000,captureMs:75_000,controlMs:30_000,totalMs:225_000});
+ assert.deepEqual(acceptanceBudget(contract(1,1)),{scenarios:1,steps:1,profiles:10,matrixMs:150_000,captureMs:75_000,controlMs:30_000,totalMs:255_000});
  const sizes=[[1,1],[2,5],[3,10],[5,10],[10,8],[20,5]].map(([scenarios,steps])=>acceptanceBudget(contract(scenarios,steps)));
  for(let i=1;i<sizes.length;i++)assert.ok(sizes[i].matrixMs>=sizes[i-1].matrixMs,JSON.stringify(sizes));
- assert.ok(sizes.every(budget=>budget.matrixMs>=150_000&&budget.captureMs>=75_000&&budget.totalMs===budget.matrixMs+budget.captureMs));
+ assert.ok(sizes.every(budget=>budget.matrixMs>=150_000&&budget.captureMs>=75_000&&budget.totalMs===budget.controlMs+budget.matrixMs+budget.captureMs));
  // Each further step, scenario and profile adds its own allowance.
  const base=acceptanceBudget(contract(4,10)),step=acceptanceBudget(contract(4,11)),scenario=acceptanceBudget(contract(5,8));
  assert.ok(base.matrixMs>150_000);
@@ -112,7 +116,12 @@ test('an invisible board and its cells are rejected in portrait and in landscape
   const report=await runScenarioMatrixReport(move,origin);
   receipt(report.checks,move);
   assert.equal(report.checks[0].passed,false);
-  assert.equal(report.checks[0].detail,'Rendered visual acceptance failed: all 10 profiles: #board, button Cell 0: Contract target is not perceivable: no legible text, no boundary with a 3:1 step and no 3:1 paint against its rendered backdrop (strongest measured 1.1:1).; all 10 profiles: button Cell 0, button Cell 1, button Cell 2, button Cell 3 (+5 more): Empty interactive control has no visible fill, border, icon or text.');
+  // Each failing target is named by selector and profile set, with measured and required values and a remedy.
+  const detail=report.checks[0].detail,measured=/Contract target is not perceivable: no legible text, no boundary with a 3:1 step and no 3:1 paint against its rendered backdrop \(boundary drawn along \d+% of its weakest edge, 60% required; \d+ px painted at 3:1, \d+ px required, strongest measured 1\.\d:1\)\. Remedy: give the element a fill or border with at least 3:1 contrast/;
+  assert.match(detail,new RegExp('^Rendered visual acceptance failed: all 10 profiles: #board: '+measured.source));
+  assert.match(detail,new RegExp('; all 10 profiles: \\[data-cell="0"\\]: '+measured.source));
+  assert.match(detail,/; all 10 profiles: button Cell 0, button Cell 1, button Cell 2, button Cell 3 \(\+5 more\): Empty interactive control has no visible fill, border, icon or text\. Remedy: /);
+  assert.ok(detail.length<=1900);
   assert.deepEqual(report.profiles,ids(MATRIX_PROFILES));assert.deepEqual(report.failures,[]);assert.deepEqual(report.platformFindings,[]);
   const targets=report.issues.filter(issue=>issue.source==='target');
   assert.deepEqual(targets.map(issue=>[issue.code,issue.element,issue.action,issue.selector,issue.attribution,issue.scenarios]),[
@@ -121,7 +130,7 @@ test('an invisible board and its cells are rejected in portrait and in landscape
   for(const issue of targets)assert.deepEqual(issue.profiles,ids(MATRIX_PROFILES),'portrait, landscape and desktop alike');
   assert.equal(report.issues.filter(issue=>issue.source==='audit'&&issue.code==='undiscernible-control').length,9);
   assert.ok(report.budgetMs>=150_000&&report.seconds>0);
-  // Without pictures (what a deployed origin still runs) declared paint is taken at its word.
+  // Without pictures (perception:false, the deployed default) declared paint is taken at its word.
   const blind=await runScenarioMatrix(move,origin,{profiles:SAMPLE,perception:false});
   assert.deepEqual(blind,[{name:'Place a mark',passed:true,detail:'Approved rendered application assertions passed in all 3 mobile/desktop dark portrait/landscape profiles'}]);
  });
@@ -133,7 +142,7 @@ test('a defect that exists only on a phone held sideways fails the matrix and na
   const report=await runScenarioMatrixReport(move,origin);
   receipt(report.checks,move);
   assert.equal(report.checks[0].passed,false);
-  assert.match(report.checks[0].detail,/^Rendered visual acceptance failed: all landscape phone profiles: #board, button Cell 0: Contract target is not perceivable/);
+  assert.match(report.checks[0].detail,/^Rendered visual acceptance failed: all landscape phone profiles: #board: Contract target is not perceivable.*; all landscape phone profiles: \[data-cell="0"\]: Contract target is not perceivable/);
   assert.doesNotMatch(report.checks[0].detail,/desktop|all 10 profiles|all mobile profiles/);
   const landscape=ids(MATRIX_PROFILES.slice(6));
   assert.ok(report.issues.length>0&&report.issues.every(issue=>JSON.stringify(issue.profiles)===JSON.stringify(landscape)),JSON.stringify(report.issues.map(issue=>issue.profiles)));
@@ -153,7 +162,7 @@ test('functional failures name profile, step, action and selector, and keep the 
   const [first,second]=report.checks;
   assert.equal(first.passed,false);
   assert.match(first.detail,/^desktop-dark: step 2 expectVisible "\.twin": locator\.waitFor: Error: strict mode violation/);
-  assert.ok(first.detail.endsWith('; Rendered visual acceptance failed: all mobile profiles: #tiny: Control is 20×20px; 44px minimum for this viewport.; desktop-dark: #tiny: Control is 20×20px; 24px minimum for this viewport.'),first.detail);
+  assert.ok(first.detail.endsWith('; Rendered visual acceptance failed: all mobile profiles: #tiny: Control is 20×20px; 44px minimum for this viewport.'+' Remedy: enlarge the hit area (padding or minimum width and height) to at least the stated size.'+'; desktop-dark: #tiny: Control is 20×20px; 24px minimum for this viewport.'+' Remedy: enlarge the hit area (padding or minimum width and height) to at least the stated size.'),first.detail);
   assert.deepEqual(second,{name:'Board is shown',passed:true,detail:'Approved rendered application assertions passed in all 3 mobile/desktop dark portrait/landscape profiles'});
   assert.equal(report.failures.length,1);
   const {message,...failure}=report.failures[0];
@@ -171,7 +180,7 @@ test('long finding lists stay inside the receipt limit and say how much was left
   const report=await runScenarioMatrixReport(move,origin,{profiles:pick('mobile-390-dark')});
   receipt(report.checks,move);
   assert.equal(report.checks[0].passed,false);assert.ok(report.checks[0].detail.length<=1900);
-  assert.match(report.checks[0].detail,/^Rendered visual acceptance failed: mobile-390-dark: #link-0: Control is 10×12px; 44px minimum for this viewport\.; mobile-390-dark: #link-1: /);
+  assert.match(report.checks[0].detail,/^Rendered visual acceptance failed: mobile-390-dark: #link-0: Control is 10×12px; 44px minimum for this viewport\. Remedy: [^;]+\.; mobile-390-dark: #link-1: /);
   assert.match(report.checks[0].detail,/ \(\+\d+ more\)$/);
   assert.equal(report.issues.length,24,'the engine keeps its per-scenario finding cap');
  });

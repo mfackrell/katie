@@ -9,3 +9,6 @@ export function platformReference(audited:ReadonlyArray<{id:string;issues:readon
 export function formatPlatformFindings(findings:readonly PlatformFinding[]|undefined,options?:{limit?:number}):string;
 export function profileSetLabel(ids:readonly string[],profiles:readonly VisualProfile[]):string;
 export function describeProfiles(profiles:readonly VisualProfile[]):string;
+/** One remedy sentence per finding code ('' when the code has none). */
+export const REMEDIES:Readonly<Record<string,string>>;
+export function remedyFor(code:string):string;

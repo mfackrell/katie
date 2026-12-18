@@ -7,6 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {parseProjectContext} from '../../scripts/project-context.mjs';
 import {VISUAL_PROFILES,readVisualEvidence,visualHash} from '../../scripts/project-visual-check.mjs';
+import {remedyFor} from '../../scripts/project-perception.mjs';
 export const historicalTask4a=Object.freeze({headSha:'1d51f2fa7f95fec1cb8c777c0525402e05f34f8e',treeSha:'26869fb977fd29b4f96652b9de3d47e0f0e0ffeb',projectId:'6d1c29f1-b31e-47a5-aabb-cbcf1326f388',contractHash:'e8b08da72779ae0d7e864ed57c5ecc76b03d1fce6ddc9e14815e9c4c3dff332e'});
 export function qualifyTask4aVisualRejection({context,report,evidence,exitCode,headSha,treeSha,status,log}){
  const expected=historicalTask4a,manifest=evidence.manifest;
@@ -27,8 +28,14 @@ export function qualifyTask4aVisualRejection({context,report,evidence,exitCode,h
  // The scenario matrix also turns every phone sideways; the same single finding,
  // made in every mobile profile, is reported once for that profile set.
  assert.equal(new Set(failures.map(f=>f.detail)).size,1,'The known defect must measure the same in every mobile profile');
- const matrixDetail='Rendered visual acceptance failed: all mobile profiles: '+failures[0].element+': '+failures[0].detail;
- for(const [index,check]of report.checks.entries()){assert.equal(check.passed,false);assert.equal(check.detail,index===0?captureDetail:matrixDetail,'Unexpected browser or functional failure cannot qualify');}
+ // The matrix names an operated contract target by its approved selector.
+ const matrixDetail=name=>'Rendered visual acceptance failed: all mobile profiles: '+name+': '+failures[0].detail+' '+remedyFor(failures[0].code);
+ for(const [index,check]of report.checks.entries()){
+  assert.equal(check.passed,false);
+  const operated=context.contract.scenarios[index].steps.filter(step=>step.action==='click'||step.action==='fill').map(step=>step.selector);
+  const allowed=index===0?[captureDetail]:[failures[0].element,...operated].map(matrixDetail);
+  assert.ok(allowed.includes(check.detail),'Unexpected browser or functional failure cannot qualify: '+String(check.detail).slice(0,300));
+ }
  const totals=log.match(/Node totals for successful files: (\{[^\n]+\}); 0 failed files\/suites\./)?.[1];assert.ok(totals,'Historical technical suite must actually pass');const count=JSON.parse(totals);assert.ok(count.tests>0&&count.passed===count.tests);for(const key of ['failed','cancelled','skipped','todo'])assert.equal(count[key],0);
  assert.match(log,/Vitest: \d+ files, \d+ passed, 0 failed\/skipped\/todo\./);assert.match(log,/Smoke check passed with status 200 at http:\/\/127\.0\.0\.1:3100\/\./);assert.ok(log.trim().endsWith('Approved integrated browser acceptance failed'),'Unexpected verifier exit cannot qualify');
  return{version:1,qualification:'historical-candidate-visual-rejection',qualified:true,candidateAccepted:false,...expected,technicalChecks:'passed',visualAcceptance:'failed',manifestHash:evidence.manifestHash,failures};

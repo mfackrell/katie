@@ -427,7 +427,13 @@ export function judgeTarget(facts,metrics,{mobile=false}={}){
  if(facts.action==='expectText'&&!facts.expectsText)return issues;
  const perceivable=legible||metrics.boundary||Boolean(metrics.paint&&metrics.paint.pixels>=metrics.paint.minimum);
  if(painted&&!legible&&judgesText(facts))add('illegible-text',`Contract target text contrast ${metrics.text.contrast.toFixed(1)}:1 against its rendered backdrop is below ${minimum}:1.`);
- else if(!perceivable)add('imperceptible-target',`Contract target is not perceivable: no legible text, no boundary with a ${P.nonTextContrast}:1 step and no ${P.nonTextContrast}:1 paint against its rendered backdrop`+(metrics.paint?` (strongest measured ${metrics.paint.strongest.toFixed(1)}:1).`:'.'));
+ else if(!perceivable){
+  // Measured against required values, so the finding says how far off it is.
+  const weakest=metrics.edges?Math.min(metrics.edges.top,metrics.edges.right,metrics.edges.bottom,metrics.edges.left):0;
+  const measured=[`boundary drawn along ${Math.round(weakest*100)}% of its weakest edge, ${Math.round(P.edgeShare*100)}% required`];
+  if(metrics.paint)measured.push(`${metrics.paint.pixels} px painted at ${P.nonTextContrast}:1, ${metrics.paint.minimum} px required, strongest measured ${metrics.paint.strongest.toFixed(1)}:1`);
+  add('imperceptible-target',`Contract target is not perceivable: no legible text, no boundary with a ${P.nonTextContrast}:1 step and no ${P.nonTextContrast}:1 paint against its rendered backdrop (${measured.join('; ')}).`);
+ }
  else if(facts.action==='expectText'&&!painted)add('illegible-text','Contract target text is rendered but not painted where a person can see it.');
  return issues;
 }
@@ -500,7 +506,7 @@ export const regionDiscernible=metrics=>metrics.boundary||Boolean(metrics.paint&
 //
 // A finding is a platform finding only when the identical finding (same code,
 // same element descriptor, same detail text, same profile) was reproduced on a
-// control render of the unchanged baseline that contains no project content.
+// control render of the origin under verification that contains no project content.
 // Identical findings are counted: a second element that produces the very same
 // finding is not covered by a reference that saw it once. Findings on contract
 // targets never pass through here, and an inspection that could not be
@@ -560,7 +566,7 @@ export function platformReference(audited){
 export function formatPlatformFindings(findings,{limit=4000}={}){
  const list=validatePlatformFindings(findings);
  if(!list.length)return'';
- const lines=['Platform findings (reproduced on a control render of the unchanged baseline with no project content; outside the candidate\'s scope, not counted against it):'];
+ const lines=['Platform findings (reproduced on a control render of the same deployment that contains no project content; outside the candidate\'s scope, not counted against it):'];
  let omitted=0;
  for(const finding of list){
   const line=`- [${finding.code}] ${finding.element}: ${finding.detail} (${finding.profiles.join(', ')})`;
@@ -603,11 +609,32 @@ export function foldFindings(groups,profiles,{elements=4}={}){
  const folded=new Map();
  for(const group of groups){
   const label=profileSetLabel(group.profiles,profiles),key=JSON.stringify([label,group.code,group.detail]);
-  if(!folded.has(key))folded.set(key,{label,detail:group.detail,elements:[]});
-  const entry=folded.get(key);if(!entry.elements.includes(group.element))entry.elements.push(group.element);
+  if(!folded.has(key))folded.set(key,{label,code:group.code,detail:group.detail,elements:[]});
+  // A contract target is named by its approved selector.
+  const name=group.source==='target'&&group.selector?group.selector:group.element;
+  const entry=folded.get(key);if(!entry.elements.includes(name))entry.elements.push(name);
  }
- return[...folded.values()].map(entry=>`${entry.label}: ${entry.elements.slice(0,elements).join(', ')}${entry.elements.length>elements?` (+${entry.elements.length-elements} more)`:''}: ${entry.detail}`);
+ return[...folded.values()].map(entry=>`${entry.label}: ${entry.elements.slice(0,elements).join(', ')}${entry.elements.length>elements?` (+${entry.elements.length-elements} more)`:''}: ${entry.detail}${remedyFor(entry.code)?' '+remedyFor(entry.code):''}`);
 }
+// One sentence per finding code on how to resolve it. Every perceivability
+// code a contract target can receive has one.
+export const REMEDIES=Object.freeze({
+ 'imperceptible-target':`Remedy: give the element a fill or border with at least ${P.nonTextContrast}:1 contrast against what is rendered behind it, or legible text.`,
+ 'invisible-control':`Remedy: give the control a fill, border or legible label with at least ${P.nonTextContrast}:1 contrast against what is rendered behind it.`,
+ 'undiscernible-control':`Remedy: give the control a fill, border or legible label with at least ${P.nonTextContrast}:1 contrast against what is rendered behind it.`,
+ 'illegible-text':'Remedy: change the text or backdrop colour until the measured contrast reaches the stated minimum.',
+ 'text-contrast':'Remedy: change the text or backdrop colour until the measured contrast reaches the stated minimum.',
+ 'invisible-text':'Remedy: make the text opaque or remove it.',
+ 'control-size':'Remedy: enlarge the hit area (padding or minimum width and height) to at least the stated size.',
+ 'covered-control':'Remedy: move or restack the overlapping element so the control centre receives the pointer.',
+ 'unreachable-target':'Remedy: let the container scroll or size the layout so the whole element fits in this viewport.',
+ 'clipped-control':'Remedy: let the container scroll or size the layout so the whole control fits in this viewport.',
+ 'horizontal-overflow':'Remedy: constrain widths so the page fits the viewport without horizontal scrolling.',
+ 'unmeasurable-target':'Remedy: keep the element still while the page is idle and do not override colour or visibility with !important.',
+ 'unmeasurable-text':'Remedy: keep the text still while the page is idle and do not override colour or visibility with !important.',
+ 'unmeasurable-control':'Remedy: keep the control still while the page is idle and do not override colour or visibility with !important.'
+});
+export const remedyFor=code=>REMEDIES[code]??'';
 // A short, deterministic name for a set of profile ids within a profile list.
 export function profileSetLabel(ids,profiles){
  const chosen=profiles.map(p=>p.id).filter(id=>ids.includes(id));

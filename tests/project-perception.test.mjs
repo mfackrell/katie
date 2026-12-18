@@ -99,7 +99,7 @@ test('a contract target is perceivable by legible text, a visible boundary or mi
  assert.deepEqual(verdict(facts(),metrics({paint:{pixels:400,minimum:100,strongest:8.4}})),[]);
  assert.deepEqual(verdict(facts({textual:true,direct:true}),metrics({text:{pixels:200,contrast:12.6}})),[]);
  const nothing=judgeTarget(facts(),metrics({paint:{pixels:3,minimum:100,strongest:1.1}}));
- assert.deepEqual(nothing,[{code:'imperceptible-target',element:'#target',detail:'Contract target is not perceivable: no legible text, no boundary with a 3:1 step and no 3:1 paint against its rendered backdrop (strongest measured 1.1:1).'}]);
+ assert.deepEqual(nothing,[{code:'imperceptible-target',element:'#target',detail:'Contract target is not perceivable: no legible text, no boundary with a 3:1 step and no 3:1 paint against its rendered backdrop (boundary drawn along 0% of its weakest edge, 60% required; 3 px painted at 3:1, 100 px required, strongest measured 1.1:1).'}]);
  // Text is judged at 4.5:1, large-scale text at 3:1 (WCAG 1.4.3).
  const dim={text:{pixels:200,contrast:3.4}};
  assert.deepEqual(judgeTarget(facts({action:'expectText',expectsText:true,textual:true,direct:true}),metrics({boundary:true,...dim})),[{code:'illegible-text',element:'#target',detail:'Contract target text contrast 3.4:1 against its rendered backdrop is below 4.5:1.'}]);
