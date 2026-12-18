@@ -206,7 +206,7 @@ test('eligibility inspection still propagates authentication, unknown, malformed
 test('dispatcher authenticates the current WIP rather than inherited clean-baseline recovery history',async()=>{
  const source=readFileSync('lib/agents/development.ts','utf8');
  const start=source.indexOf("}else if(a.developer_authority.packageResourceAmendment?.version==='ordinary-package-native-capacity-v1'");
- const end=source.indexOf('  }catch{continue;} // Ineligible or unavailable evidence',start);
+ const end=source.indexOf('  }catch(error){await refuse(refusal,error);continue;} // Ineligible or unavailable evidence',start);
  assert.ok(start>=0&&end>start,'actual dispatch checkpoint selection must be present');
  const block=('if(false){}'+source.slice(start+1,end).trimEnd()).replace(/\n\s*}\s*$/,'');
  // Exercise the actual dispatch branches with the existing authenticators at
@@ -217,10 +217,11 @@ test('dispatcher authenticates the current WIP rather than inherited clean-basel
  const wip={kind:'native-unverified-wip',checkpointSha:'a'.repeat(40),verification:'unverified'};
  const clean={kind:'authenticated-clean-baseline',baselineSha:'b'.repeat(40)};
  let authenticatedWip=wip,authenticatedClean=clean;
- const check=new Function('authenticatedNativePackageCapacityCheckpoint','authenticatedLifecycleCheckpoint','digest','verifierRecovery','finalSuccessor','capacityRenewal','replacement',compiled+'\nreturn check;')(
+ const refusals=[];
+ const check=new Function('authenticatedNativePackageCapacityCheckpoint','authenticatedLifecycleCheckpoint','digest','verifierRecovery','finalSuccessor','capacityRenewal','replacement','refuse',compiled+'\nreturn check;')(
   async()=>{events.push('clean');return {checkpoint:authenticatedClean}},
   async()=>{events.push('wip');return {checkpoint:authenticatedWip}},
-  digest,false,false,false,false);
+  digest,false,false,false,false,async reason=>{refusals.push(reason);});
  const approval=checkpoint=>({id:'successor',developer_authority:{packageResourceAmendment:marker,checkpoint}});
  assert.equal(await check(approval(wip),{id:'saved-task'}),true);
  assert.deepEqual(events.splice(0),['wip']);
@@ -231,6 +232,7 @@ test('dispatcher authenticates the current WIP rather than inherited clean-basel
  assert.deepEqual(events.splice(0),['wip']);
  assert.equal(await check(approval({...clean,capacitySourceStateHash:'9'.repeat(64)}),{id:'saved-task'}),false,'Mismatched clean-baseline provenance must not dispatch');
  assert.deepEqual(events.splice(0),['clean']);
+ assert.deepEqual(refusals,['checkpoint_changed','checkpoint_changed'],'each denial is recorded with a typed reason');
 });
 
 
@@ -391,11 +393,11 @@ test('retained ordinary one-shot dispatcher rejects changed predecessor before t
  assert.ok(start>0&&end>start);
  const code=ts.transpileModule('(async()=>{for(const a of [approval]){'+src.slice(start,end)+'return false;})()',
   {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
- const f=await retainedSuccessorFixture(),events=[];let claimed=false,uncertain=false;
+ const f=await retainedSuccessorFixture(),events=[],refusals=[];let claimed=false,uncertain=false;
  const c=f.input.context,task=f.input.task,release=f.release;
  const previous={authorityKind:'ordinary-developer',taskId:task.id,projectId:c.projectId,approvalId:f.approval.id,
   accountId:f.approval.account_id,scopeHash:c.scopeHash,contractHash:c.contractHash,baselineSha:c.baselineSha,releaseSha:f.evidence.latestFailure.releaseSha};
- const context={task,release,c,key:'test-only',retainedEvidence:f.evidence,authority:{authorityKind:'ordinary-developer'},
+ const context={task,release,c,key:'test-only',retainedEvidence:f.evidence,authority:{authorityKind:'ordinary-developer'},refuse:async reason=>{refusals.push(reason);},
   postpaid:false,finalExecution:false,verifierExecution:false,capacityRenewal:false,replacement:false,body:'new signed body',
   approval:f.fresh,binding:{owner:'mfackrell',repo:'katie'},marker:()=> 'task-marker',unpackDevelopmentRequest:x=>x,readDeveloperHandoff:()=>previous,
   readTask:async()=>task,save:async()=>events.push('save'),
@@ -410,6 +412,7 @@ test('retained ordinary one-shot dispatcher rejects changed predecessor before t
  assert.deepEqual(events,['claim','issue-update','dispatch']);
  events.length=0;
  assert.equal(await runInNewContext(code,context),false);assert.deepEqual(events,['claim'],'Uncertain external acceptance does not permit another dispatch');
+ assert.deepEqual(refusals,['one_off_predecessor_or_consent_mismatch','dispatch_transport_failed','claim_refused'],'every refusal carries a typed reason');
 });
 
 test('retained pregrant transport verifies before its sole claim and cannot repeat uncertain delivery',async()=>{
@@ -419,9 +422,9 @@ test('retained pregrant transport verifies before its sole claim and cannot repe
  assert.ok(start>0&&end>start);
  const code=ts.transpileModule('(async()=>{for(const a of [approval]){'+src.slice(start,end)+'return false;})()',
   {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
- const events=[],task={id:'task',external:{issueNumber:1238,pregrantTransportRun:123}};
+ const events=[],refusals=[],task={id:'task',external:{issueNumber:1238,pregrantTransportRun:123}};
  let verified=false,claimed=false;
- const context={task,c:{},proof:{},release:'b'.repeat(40),key:'test-only',body:'new signed body',
+ const context={task,c:{},proof:{},release:'b'.repeat(40),key:'test-only',body:'new signed body',refuse:async reason=>{refusals.push(reason);},
   approval:{id:'approval',previous_developer_approval_id:'parent',developer_authority:{retainedCapacityAmendment:{version:'authenticated-retained-wip-capacity-v1'}}},
   binding:{owner:'mfackrell',repo:'katie'},marker:()=> 'task-marker',unpackDevelopmentRequest:x=>x,
   verifyRetainedTransport:async()=>{events.push('verify');if(!verified)throw Error('changed');},
@@ -436,6 +439,7 @@ test('retained pregrant transport verifies before its sole claim and cannot repe
  assert.deepEqual(events,['verify','claim','issue-update','dispatch']);
  events.length=0;
  assert.equal(await runInNewContext(code,context),false);assert.deepEqual(events,['verify','claim']);
+ assert.deepEqual(refusals,['dispatch_transport_failed','claim_refused']);
 });
 
 

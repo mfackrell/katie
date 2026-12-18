@@ -6,7 +6,7 @@ import { Octokit } from '@octokit/rest';
 import { getSupabaseAdminClient } from '@/lib/data/supabase/admin';
 import { readMission } from '@/lib/missions/store';
 import { readTask } from '@/lib/agents/store';
-import { developmentPreview, dispatchOwnerRenewedNativeDevelopment, recoverUnusedNativeStartup, projectAcceptanceSchema, reconcileDevelopment, retryImmutableProjectVerification, loadRetainedReviewSettlement, retainedDevelopmentEvidence } from '@/lib/agents/development';
+import { developmentPreview, dispatchOwnerRenewedNativeDevelopment, maintainDeliveryAuthorizations, recoverUnusedNativeStartup, projectAcceptanceSchema, reconcileDevelopment, retryImmutableProjectVerification, loadRetainedReviewSettlement, retainedDevelopmentEvidence } from '@/lib/agents/development';
 import { parseJSON } from '@/lib/missions/types';
 import { validateProjectPlan, digest, projectPlanSchema } from './contract';
 import {projectAssessmentEvidence} from './game-evidence';
@@ -614,6 +614,9 @@ export async function runProjectBatch() {
       reconcileBlockedResourceApprovals().catch(error=>{console.error('[Projects] Developer resource proposal failed',error instanceof Error?error.message:'Unknown failure');}),
       resumeAuthorizedDeveloperProjects().catch(error=>{console.error('[Projects] Authorized checkpoint continuation failed',error instanceof Error?error.message:'Unknown failure');})
     ]);
+    // Every blocked native development task is continued under its owner decision or has one live owner
+    // proposal. Deferred through then(): a failure, or a build without this upkeep, never stops the batch.
+    await Promise.resolve().then(maintainDeliveryAuthorizations).catch(error=>{console.error('[Projects] Delivery authorization upkeep failed',error instanceof Error?error.message:'Unknown failure');});
  })();try { const p = await projectRpc<Project | null>('claim_work_project'); if (!p)
     return { claimed: 0 }; try {
     await advance(p);

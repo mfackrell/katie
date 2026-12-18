@@ -16,8 +16,9 @@ function setup(){
  const previous={...c,authorityKind:'ordinary-developer',taskId:'task',approvalId:'parent',accountId:'account',releaseSha:'a'.repeat(40)};
  const task={id:'task',external:{issueNumber:1238,lifecycleProposalId:'proposal',developerApprovalId:'child'}};
  const checkpoint={kind:'native-unverified-wip',runId:'49347552887',approvalId:previous.approvalId,releaseSha:previous.releaseSha};
- let claimed=false;
+ let claimed=false;const refusals=[];
  const context={task,release,c,key:'test-only',retainedEvidence:undefined,authority:{authorityKind:'ordinary-developer'},
+  refuse:async reason=>{refusals.push(reason);},
   postpaid:false,body:'new signed body',binding:{owner:'mfackrell',repo:'katie'},
   approval:{id:'child',account_id:'account',previous_developer_approval_id:'parent',
     developer_authority:{parentCapacityProposal:'proposal',checkpoint}},
@@ -27,11 +28,12 @@ function setup(){
    assert.equal(args.p_release,release);events.push('claim');const accepted=!claimed;claimed=true;return {data:accepted,error:null};}},
   client:{issues:{get:async()=>({data:{user:{login:'mfackrell'},body:'task-marker\nprior signed request'}}),update:async()=>events.push('update')},
    actions:{createWorkflowDispatch:async()=>events.push('dispatch')}}};
- return {context,previous,checkpoint,events,task,run:()=>runInNewContext(dispatch,context)};
+ return {context,previous,checkpoint,events,refusals,task,run:()=>runInNewContext(dispatch,context)};
 }
 test('parent capacity continuation binds the prior signed issue and refuses stale transport or identity',async()=>{
  for(const key of ['authorityKind','projectId','taskId','scopeHash','contractHash','accountId','baselineSha','approvalId','releaseSha']){
   const f=setup();f.previous[key]='changed';assert.equal(await f.run(),false,key);assert.deepEqual(f.events,[]);
+  assert.deepEqual(f.refusals,['one_off_predecessor_or_consent_mismatch'],'a refusal is recorded with a typed reason, never skipped silently');
  }
  for(const key of ['kind','runId','approvalId','releaseSha']){
   const f=setup();f.checkpoint[key]='changed';assert.equal(await f.run(),false,key);assert.deepEqual(f.events,[]);
@@ -49,6 +51,8 @@ test('parent amendment uses the ordinary single dispatch claim, including on unc
   }else assert.equal(await f.run(),true);
   assert.equal(await f.run(),false);
   assert.deepEqual(f.events,['claim','update','dispatch',...(uncertain?[]:['save']),'claim']);
+  // The failed transport keeps its single claim and is recorded; the refused second claim is recorded too.
+  assert.deepEqual(f.refusals,[...(uncertain?['dispatch_transport_failed']:[]),'claim_refused']);
  }
 });
 test('review displays shared capacity separately from unchanged developer limits',()=>{

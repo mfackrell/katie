@@ -2,11 +2,13 @@ import {authenticateTask4aVerifierRelease} from '../../scripts/benchmark/task4a-
 import {task4aVerifierReader,validateTask4aVerifierCheckpoint} from '../../scripts/benchmark/task4a-verifier-recovery.mjs';
 import {authenticateTask4aFailedRun,loadTask4aLinkedDiagnostics} from '../../scripts/benchmark/task4a-failed-run-link.mjs';
 import {encodeDeveloperHandoff,readDeveloperHandoff,classifyDeveloperDispatchAuthority,type DeveloperDispatchPayload} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
-import type {LifecycleSnapshot,LifecycleOffer} from '@/lib/projects/lifecycle-owner-types';
+import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryContinued} from '@/lib/projects/lifecycle-owner-types';
+import deliveryPolicy from '@/config/delivery-policy.json';
+import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,recordLifecycleImpediment,recordDispatchRefusal} from '@/lib/projects/delivery-impediments';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
 import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics} from '../../scripts/benchmark/native-wip-recovery.mjs';
-import {lifecycleProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
+import {lifecycleProposalFromSnapshot,deliveryProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
 import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
 import {getDevelopmentProjectContext,acceptanceBinding,projectRpc,type Context} from '@/lib/projects/store';
 import {digest} from '@/lib/projects/contract';
@@ -458,13 +460,222 @@ export async function dispatchTask4aVerifierOnce(){return dispatchOrdinaryNative
 
 export async function dispatchTask4aFinalOnce(){return dispatchOrdinaryNativeDevelopment('d0e41ff5-149e-4319-9e65-dcc605fb75da',false,true,true);}
 
-export async function prepareLifecycleOwnerProposal(taskId:string){
- const evidence=await authenticatedLifecycleCheckpoint(taskId);
- const plan=lifecycleProposalFromSnapshot({snapshot:evidence.snapshot,record:evidence.record,observations:evidence.diagnostics.capacityObservations??[]});
- if(!plan.proposal)return {state:plan.state,reasons:plan.reasons??plan.assessment.uncertainties};
- const saved=await getSupabaseAdminClient().rpc<LifecycleOffer>('benchmark_lifecycle_offer',{p_task:taskId,p_proposal:plan.proposal,p_checkpoint:evidence.checkpoint});
- if(saved.error||!saved.data)throw Error('Proposal changed before it could be saved');
- return {state:'pending',offer:saved.data};
+// ---- General delivery authorization: one owner decision covers the whole remaining delivery. ----
+// The server builds the plan and attests evidence; every limit, amendment, window and continuation is
+// derived and enforced by the database. Nothing below can start work or spend without that authority.
+const SHA=/^[a-f0-9]{40}$/;
+const RUN_CLOCK_MARGIN_MS=60_000;
+type DispatchRefuse=(reason:string,detail?:unknown)=>Promise<unknown>;
+type DeliveryApproval={id:string;task_id:string;project_id:string;previous_developer_approval_id:string|null;developer_authority:{releaseSha?:string;deliveryAuthorization?:{kind?:string}}};
+
+// Size of the change already made against the approved baseline, as GitHub reports it (counts only).
+async function deliveryChangeSize(repositoryFullName:string,baseSha:string,headSha:string){
+ if(!SHA.test(baseSha)||!SHA.test(headSha))throw new LifecycleImpediment('change_size_unavailable',{cause:'commit_identity'});
+ if(baseSha===headSha)return {changedFiles:0,changedLines:0};
+ const [owner,repo]=repositoryFullName.split('/');
+ const compared=await github().repos.compareCommitsWithBasehead({owner,repo,basehead:baseSha+'...'+headSha,per_page:1});
+ const files=compared.data.files??[];
+ return {changedFiles:files.length,changedLines:files.reduce((total,file)=>total+file.additions+file.deletions,0)};
+}
+
+// The newer release must be the bound one or a strict descendant of it, by GitHub's own ancestry.
+async function releaseDescendsFrom(repositoryFullName:string,previous:string,next:string){
+ if(!SHA.test(previous)||!SHA.test(next))return false;
+ if(previous===next)return true;
+ const [owner,repo]=repositoryFullName.split('/');
+ const compared=await github().repos.compareCommitsWithBasehead({owner,repo,basehead:previous+'...'+next,per_page:1});
+ return compared.data.status==='ahead'&&compared.data.behind_by===0&&compared.data.merge_base_commit?.sha===previous;
+}
+
+// System continuation under the unchanged owner decision: the next run, or rebinding to a newer release.
+// The database decides and records both release commits; the server attests the checkpoint and the ancestry.
+async function continueDelivery(input:{taskId:string;repositoryFullName:string;leafApprovalId:string|null;boundReleaseSha:string|null;release?:string|null}):Promise<DeliveryContinued>{
+ const release=input.release??await qualifiedOrdinaryDevelopmentRelease();
+ if(!release)throw new LifecycleImpediment('release_unqualified');
+ if(!input.boundReleaseSha||!SHA.test(input.boundReleaseSha))throw new LifecycleImpediment('release_binding_unknown');
+ if(input.boundReleaseSha!==release){
+  const descends=await releaseDescendsFrom(input.repositoryFullName,input.boundReleaseSha,release).catch(error=>{throw impedimentOf(error,'release_ancestry_unavailable');});
+  if(!descends)throw new LifecycleImpediment('release_not_descendant',{previousReleaseSha:input.boundReleaseSha,releaseSha:release});
+ }
+ const evidence=await authenticatedLifecycleCheckpoint(input.taskId,input.leafApprovalId??undefined).catch(error=>{throw impedimentOf(error,'checkpoint_authentication_failed');});
+ const continued=await getSupabaseAdminClient().rpc<DeliveryContinued>('developer_lifecycle_continue',{p_task:input.taskId,p_release:release,p_checkpoint:evidence.checkpoint});
+ if(continued.error||!continued.data)throw continuationImpediment(databaseMessage(continued.error));
+ return continued.data;
+}
+
+// A claimed dispatch that produced no workflow run while its signed handoff was valid can never start one.
+// The task returns to a blocked, continuable stop; the database then decides whether the plan allows another run.
+async function recoverLostDispatch(approval:DeliveryApproval,task:AgentTask,refuse:DispatchRefuse){
+ const seen=(task as AgentTask&{updated_at?:unknown}).updated_at,since=Date.parse(String(task.external.developerDispatchSince??''));
+ if(task.status!=='dispatching'||!approval.previous_developer_approval_id||typeof seen!=='string'||!Number.isFinite(since))return false;
+ const binding=await repository(task);
+ const runs=await github().actions.listWorkflowRuns({owner:binding.owner,repo:binding.repo,workflow_id:'autonomous-development.yml',event:'workflow_dispatch',
+  created:'>='+new Date(since-RUN_CLOCK_MARGIN_MS).toISOString(),per_page:100});
+ // Any run since the claim may be this dispatch: uncertainty is never evidence that it was lost.
+ if(runs.data.total_count>0||runs.data.workflow_runs.length>0)return false;
+ const receipt=task.external.receipt as Record<string,unknown>|undefined;
+ if(!receipt||receipt.outcome!=='BLOCKED'){await refuse('lost_dispatch_unrecoverable',{cause:'receipt_missing'});return false;}
+ const stop={kind:'infrastructure',continuable:true,phase:'dispatch',detail:'No workflow run was created for the claimed dispatch.'};
+ const db=getSupabaseAdminClient();
+ // Only the exact row that was inspected: any concurrent transition leaves it untouched.
+ const blocked=await db.from('agent_tasks').eq('id',task.id).eq('status','dispatching').eq('updated_at',seen).updateReturning<{id:string}>({status:'blocked',
+  details:'The claimed dispatch started no workflow run. The task is stopped at its saved checkpoint and continues under the existing owner authorization where the plan allows another run.',
+  external:{...task.external,receipt:{...receipt,stop}},updated_at:new Date().toISOString()},'id');
+ if(blocked.error||blocked.data?.length!==1)return false;
+ const noted=await db.from('project_events').insert({project_id:approval.project_id,event:DISPATCH_LOST_EVENT,
+  data:{taskId:task.id,approvalId:approval.id,claimedAt:task.external.developerDispatchSince,releaseSha:task.external.developerReleaseSha??null,stop}});
+ if(noted.error)console.error('[Delivery] Lost dispatch not recorded',{approvalId:approval.id});
+ return true;
+}
+
+// Gate for an approval issued by a delivery authorization, before any dispatch evidence is gathered.
+// 'dispatch': proceed to the claim. 'continued': a newer approval now carries the authority. 'skip': nothing to do now.
+async function deliveryDispatchGate(approval:DeliveryApproval,task:AgentTask,release:string,refuse:DispatchRefuse):Promise<'dispatch'|'continued'|'skip'>{
+ const gate=await getSupabaseAdminClient().rpc<DeliveryCapacity>('developer_delivery_capacity',{p_task:approval.task_id});
+ if(gate.error||!gate.data){await refuse('capacity_unavailable',{message:databaseMessage(gate.error).slice(0,300)});return 'skip';}
+ // Superseded by a later approval of the same owner decision: history, not a refusal.
+ if(gate.data.approvalId!==approval.id)return 'skip';
+ const since=task.external.developerApprovalId===approval.id&&typeof task.external.developerDispatchSince==='string'?Date.parse(task.external.developerDispatchSince):NaN;
+ if(Number.isFinite(since)){
+  // Already claimed: in flight while its signed handoff can still start a run, lost when it stayed silent beyond that.
+  if(Date.now()-since>deliveryPolicy.upkeep.lostDispatchSeconds*1000)await recoverLostDispatch(approval,task,refuse);
+  return 'skip';
+ }
+ if(gate.data.guaranteed!==true){await refuse('capacity_not_guaranteed',{shortages:gate.data.shortages,retryable:gate.data.retryable===true});return 'skip';}
+ if(approval.developer_authority.releaseSha!==release){
+  // The qualified release moved since the authority was bound: rebind it under the same owner decision first.
+  try{
+   const moved=await continueDelivery({taskId:task.id,repositoryFullName:String(task.repository_full_name),leafApprovalId:approval.id,boundReleaseSha:approval.developer_authority.releaseSha??null,release});
+   return moved.state==='continued'?'continued':'skip';
+  }catch(error){
+   const impediment=impedimentOf(error,'release_rebind_failed');
+   await refuse('release_rebind_refused',{cause:impediment.reason,...(impediment.detail??{})});
+   return 'skip';
+  }
+ }
+ return 'dispatch';
+}
+
+/**
+ * Builds the delivery plan for the remaining work of a blocked native development task and offers it to the owner.
+ * Idempotent: the same state yields the same live proposal. A failure is persisted as the task's typed impediment
+ * (deduplicated) and rethrown as a LifecycleImpediment; nothing is ever granted here.
+ */
+export async function prepareLifecycleOwnerProposal(taskId:string):Promise<{state:'pending';offer:LifecycleOffer}|{state:string;reasons:string[]}>{
+ let snapshotHash:string|null=null,projectId:string|null=null,benchmarkArm=false;
+ try{
+  for(let attempt=0;;attempt++){
+   const evidence=await authenticatedLifecycleCheckpoint(taskId).catch(error=>{throw impedimentOf(error,'checkpoint_authentication_failed');});
+   snapshotHash=evidence.snapshot.snapshotHash;projectId=evidence.context.projectId;
+   const db=getSupabaseAdminClient();
+   if(evidence.snapshot.authorityKind!=='ordinary-developer'){
+    // Benchmark arm: its forecast-based proposal and bounded validity are unchanged.
+    benchmarkArm=true;
+    const plan=lifecycleProposalFromSnapshot({snapshot:evidence.snapshot,record:evidence.record,observations:evidence.diagnostics.capacityObservations??[]});
+    if(!plan.proposal)return {state:plan.state,reasons:plan.reasons??plan.assessment.uncertainties};
+    const saved=await db.rpc<LifecycleOffer>('benchmark_lifecycle_offer',{p_task:taskId,p_proposal:plan.proposal,p_checkpoint:evidence.checkpoint});
+    if(saved.error||!saved.data)throw Error('Proposal changed before it could be saved');
+    return {state:'pending',offer:saved.data};
+   }
+   const change=await deliveryChangeSize(String(evidence.task.repository_full_name),String(evidence.record.originalBaselineSha),String(evidence.record.checkpointSha))
+    .catch(error=>{throw impedimentOf(error,'change_size_unavailable');});
+   const built=deliveryProposalFromSnapshot({snapshot:evidence.snapshot,record:evidence.record,checkpoint:evidence.checkpoint,
+    observations:evidence.diagnostics.capacityObservations??[],change,policy:deliveryPolicy});
+   const saved=await db.rpc<LifecycleOffer>('benchmark_lifecycle_offer',{p_task:taskId,p_proposal:built.proposal,p_checkpoint:evidence.checkpoint});
+   if(!saved.error&&saved.data){
+    // Terms the owner already refused are never proposed again; a changed state yields new terms.
+    if(saved.data.decision==='rejected')throw new LifecycleImpediment('owner_rejected_these_terms',{proposalId:saved.data.id});
+    return {state:'pending',offer:saved.data};
+   }
+   const refused=offerImpediment(databaseMessage(saved.error));
+   // The state moved while the evidence was read: rebuild once from the new state.
+   if(refused.reason==='snapshot_changed_during_offer'&&attempt===0)continue;
+   throw refused;
+  }
+ }catch(error){
+  if(benchmarkArm)throw error;
+  const impediment=impedimentOf(error,'proposal_failed');
+  if(!projectId)projectId=await getDevelopmentProjectContext(taskId).then(context=>context?.projectId??null,()=>null);
+  await recordLifecycleImpediment({taskId,projectId,impediment,snapshotHash});
+  throw impediment;
+ }
+}
+
+/** What the upkeep owes a blocked task, read from the database's own view of its authority (pure). */
+export function deliveryUpkeepAction(live:LifecycleLive):'continue'|'propose'|'wait'|{impediment:string}{
+ const step=live.continuation;
+ if(step?.eligible===true)return 'continue';
+ // Exactly one live proposal already awaits the owner; a stale one can no longer be approved and is replaced.
+ if(live.state==='pending')return live.stale?'propose':'wait';
+ // Authorized and not yet granted: the dispatcher owns it.
+ if(live.state==='authorized'&&live.capacity?.consumed===false)return 'wait';
+ if(!step||step.ownerDecisionRequired===true)return 'propose';
+ if(step.reason==='calls_unsettled'||step.reason==='receipt_missing')return {impediment:step.reason};
+ if(step.reason==='authority_current')return live.capacity?.guaranteed===true||live.capacity?.retryable===true?'wait':'propose';
+ return 'wait';
+}
+
+/**
+ * Per-minute upkeep of delivery authorizations. Every blocked native development task of an active project is
+ * either continued under its existing owner decision (when the database calls its stop continuable) or has
+ * exactly one live owner proposal. Reads are cheap; at most `upkeep.maxActionsPerPass` tasks per pass are
+ * authenticated through GitHub. Failures are persisted as typed impediments and retried with a growing delay.
+ */
+export async function maintainDeliveryAuthorizations(){
+ const summary={inspected:0,acted:0};
+ if(process.env.KATIE_NATIVE_BENCHMARK_DISPATCH!=='enabled'||process.env.VERCEL_ENV!=='production')return summary;
+ const db=getSupabaseAdminClient(),limits=deliveryPolicy.upkeep;
+ const projects=await db.from('work_projects').select('id,active_mission_id').eq('phase','development').in('status',['blocked','running'])
+  .order('updated_at',{ascending:false}).limit(limits.maxCandidatesPerPass).returns<{id:string;active_mission_id:string|null}>();
+ if(projects.error)throw Error('Delivery upkeep cannot read active development projects');
+ const missions=(projects.data??[]).map(project=>project.active_mission_id).filter((id):id is string=>typeof id==='string');
+ if(!missions.length)return summary;
+ const jobs=await db.from('mission_assignments').select('id').in('mission_id',missions).eq('role','development').limit(limits.maxCandidatesPerPass).returns<{id:string}>();
+ if(jobs.error)throw Error('Delivery upkeep cannot read development assignments');
+ if(!jobs.data?.length)return summary;
+ const tasks=await db.from('agent_tasks').select('id,status,repository_full_name').in('id',jobs.data.map(job=>job.id)).eq('kind','development').eq('status','blocked')
+  .order('id',{ascending:true}).limit(limits.maxCandidatesPerPass).returns<{id:string;status:string;repository_full_name:string|null}>();
+ if(tasks.error)throw Error('Delivery upkeep cannot read blocked development tasks');
+ if(!tasks.data?.length)return summary;
+ // Only tasks that already hold Developer authority; the first authorization of a task is a separate owner flow.
+ const approvals=await db.from('benchmark_native_spending_approvals').select('id,owner_id,task_id,project_id').in('task_id',tasks.data.map(task=>task.id))
+  .is('trial_id',null).or('developer_authority.not.is.null').order('created_at',{ascending:false}).limit(1000).returns<{id:string;owner_id:string;task_id:string;project_id:string}>();
+ if(approvals.error)throw Error('Delivery upkeep cannot read Developer authority');
+ for(const task of tasks.data){
+  if(summary.acted>=limits.maxActionsPerPass)break;
+  const authority=approvals.data?.find(approval=>approval.task_id===task.id);
+  if(!authority)continue;
+  summary.inspected++;
+  let snapshotHash:string|null=null;
+  try{
+   const read=await db.rpc<LifecycleLive>('benchmark_lifecycle_live',{p_owner:authority.owner_id,p_task:task.id});
+   if(read.error||!read.data)throw new LifecycleImpediment('authority_state_unavailable',{message:databaseMessage(read.error).slice(0,300)});
+   const live=read.data;snapshotHash=live.snapshotHash;
+   let action=deliveryUpkeepAction(live);
+   if(action==='wait')continue;
+   // The same impediment on an unchanged state waits for its retry delay; any change of state is retried at once.
+   if(impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))continue;
+   if(typeof action==='object')throw new LifecycleImpediment(action.impediment);
+   summary.acted++;
+   if(action==='continue'){
+    try{
+     await continueDelivery({taskId:task.id,repositoryFullName:String(task.repository_full_name),leafApprovalId:null,boundReleaseSha:live.continuation?.previousReleaseSha??null});
+     continue;
+    }catch(error){
+     const refused=impedimentOf(error,'continuation_failed');
+     // Only a stop the database says needs the owner becomes a proposal; everything else waits and is retried.
+     if(refused.detail?.ownerDecisionRequired!==true)throw refused;
+     action='propose';
+    }
+   }
+   // prepareLifecycleOwnerProposal persists its own impediment.
+   await prepareLifecycleOwnerProposal(task.id).catch(error=>{if(!(error instanceof LifecycleImpediment))throw error;});
+  }catch(error){
+   const impediment=impedimentOf(error,'upkeep_failed');
+   await recordLifecycleImpediment({taskId:task.id,projectId:authority.project_id,impediment,snapshotHash});
+  }
+ }
+ return summary;
 }
 async function repository(task: AgentTask) {
   const { data, error } = await getSupabaseAdminClient().from("repo_sync_runs").select("repository_full_name").eq("id", task.repository_id).maybeSingle<{ repository_full_name: string }>();
@@ -1143,7 +1354,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
  const now=new Date().toISOString();
  // Traverse read-only pages so stale approvals cannot hide another task's authority.
  for(let offset=0;;offset+=8){
- const rows=await db.from('benchmark_native_spending_approvals').select('*').is('trial_id',null).is('consumed_at',null).is('revoked_at',null).or('deadline.gt.'+now).order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+7).returns<{id:string;task_id:string;project_id:string;account_id:string;model:string;deadline:string;previous_developer_approval_id:string|null;developer_authority:{checkpoint?:unknown;binding:unknown;parentCapacityProposal?:string;retainedCapacityAmendment?:{version?:string};packageResourceAmendment?:{version?:string;capacitySourceStateHash?:string};task4aContinuationId?:string;task4aRecovery?:{version?:string};task4aOwnerRenewal?:{version?:string;previousApprovalId?:string;previousContinuationId?:string;originalClaimId?:string;consentDigest?:string;productionReleaseSha?:string};task4aPostpaid?:{version?:string;ownerDigest?:string;priorApprovalId?:string;priorGrantId?:string;genericConflictApprovalId?:string}}}>();
+ const rows=await db.from('benchmark_native_spending_approvals').select('*').is('trial_id',null).is('consumed_at',null).is('revoked_at',null).or('deadline.gt.'+now).order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+7).returns<{id:string;task_id:string;project_id:string;account_id:string;model:string;deadline:string;previous_developer_approval_id:string|null;developer_authority:{checkpoint?:unknown;binding:unknown;releaseSha?:string;deliveryAuthorization?:{kind?:string};parentCapacityProposal?:string;retainedCapacityAmendment?:{version?:string};packageResourceAmendment?:{version?:string;capacitySourceStateHash?:string};task4aContinuationId?:string;task4aRecovery?:{version?:string};task4aOwnerRenewal?:{version?:string;previousApprovalId?:string;previousContinuationId?:string;originalClaimId?:string;consentDigest?:string;productionReleaseSha?:string};task4aPostpaid?:{version?:string;ownerDigest?:string;priorApprovalId?:string;priorGrantId?:string;genericConflictApprovalId?:string}}}>();
  if(rows.error)throw Error('Ordinary authority inspection unavailable');
  if(!rows.data?.length)return false;
  release??=await qualifiedOrdinaryDevelopmentRelease();if(!release)return false;
@@ -1157,6 +1368,9 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
   if(finalSuccessor!==finalExecution||capacityRenewal!==capacityExecution)continue;
   if(onlyTaskId&&a.task_id!==onlyTaskId)continue;
   if(!a.developer_authority||Date.parse(a.deadline)<=Date.now())continue;
+  // From here on every refusal is persisted once per approval as a typed reason (event and task detail).
+  const refuse=(reason:string,detail?:unknown)=>recordDispatchRefusal(a,reason,detail);
+  let refusal='task_or_project_binding_unavailable';
   let task:AgentTask,c:Awaited<ReturnType<typeof getDevelopmentProjectContext>>;
   let retainedEvidence:Awaited<ReturnType<typeof authenticatedRetainedDispatch>>|undefined;
   // The original post-paid owner consent deliberately leaves project/mission
@@ -1171,13 +1385,20 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
     a.developer_authority?.task4aPostpaid?.version==='postpaid-same-task-v1';
   try{
    task=await readTask(a.task_id);
+   if(a.developer_authority.deliveryAuthorization?.kind==='delivery-authorization-v1'){
+    // Approval of a delivery authorization: capacity, lost-dispatch and release checks precede all dispatch evidence.
+    const gate=await deliveryDispatchGate(a,task,release,refuse);
+    if(gate==='continued')return true;
+    if(gate!=='dispatch')continue;
+   }
    c=await getDevelopmentProjectContext(task.id,!task4aPostpaidPreclaim);
-   if(!c||c.projectId!==a.project_id)continue;
+   if(!c||c.projectId!==a.project_id){await refuse(refusal);continue;}
+   refusal='checkpoint_evidence_unavailable';
    if(task4aPostpaidPreclaim){
     // Never widen ordinary dispatch or use a stale/changed scope. This only
     // admits inspection before the immutable SQL one-shot claim, which still
     // enforces blocked/blocked/failed/blocked, owner digests and payment limits.
-    if(task.status!=='blocked')continue;
+    if(task.status!=='blocked'){await refuse('one_off_state_not_ready');continue;}
     const [{data:p,error:pe},{data:j,error:je}]=await Promise.all([
      db.from('work_projects').select('status,phase,approved_hash,approval_hash,active_mission_id')
        .eq('id',a.project_id).maybeSingle<{status:string;phase:string;approved_hash:string|null;approval_hash:string|null;active_mission_id:string|null}>(),
@@ -1186,11 +1407,11 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
     ]);
     if(pe||je||!p||!j||p.status!=='blocked'||p.phase!=='development'||
        p.approved_hash!==c.scopeHash||!p.approved_hash||p.approved_hash!==p.approval_hash||
-       p.active_mission_id!==j.mission_id||j.status!=='failed')continue;
+       p.active_mission_id!==j.mission_id||j.status!=='failed'){await refuse('one_off_state_not_ready');continue;}
     const {data:m,error:me}=await db.from('agent_missions')
       .select('status,project_id').eq('id',j.mission_id)
       .maybeSingle<{status:string;project_id:string}>();
-    if(me||!m||m.status!=='blocked'||m.project_id!==a.project_id)continue;
+    if(me||!m||m.status!=='blocked'||m.project_id!==a.project_id){await refuse('one_off_state_not_ready');continue;}
    }
    if(a.previous_developer_approval_id){
     // One pre-provider Task 4A gate failure has no WIP checkpoint to recover.
@@ -1204,14 +1425,14 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
       const {data:ready,error}=await db.rpc<boolean>('task4a_pregrant_redispatch_ready',{
         p_task:task.id,p_approval:a.id
       });
-      if(error||ready!==true)continue;
+      if(error||ready!==true){await refuse('one_off_state_not_ready');continue;}
     }else if(a.developer_authority.retainedCapacityAmendment?.version==='authenticated-retained-wip-capacity-v1'){
-      if(task.status!=='dispatching')continue;
+      if(task.status!=='dispatching'){await refuse('one_off_state_not_ready');continue;}
       if(task.external.pregrantTransportRun!==undefined){
-       if(task.external.developerReleaseSha!==release||task.external.developerApprovalId!==a.id)continue;
+       if(task.external.developerReleaseSha!==release||task.external.developerApprovalId!==a.id){await refuse('one_off_state_not_ready');continue;}
       }else{
        retainedEvidence=await authenticatedRetainedDispatch(task.id,a.id,release);
-       if(digest(retainedEvidence.retainedWip)!==digest(a.developer_authority.checkpoint))continue;
+       if(digest(retainedEvidence.retainedWip)!==digest(a.developer_authority.checkpoint)){await refuse('checkpoint_changed');continue;}
       }
     }else if(a.developer_authority.packageResourceAmendment?.version==='ordinary-package-native-capacity-v1'&&
       (a.developer_authority.checkpoint as {kind?:unknown}|undefined)?.kind==='authenticated-clean-baseline'){
@@ -1222,34 +1443,34 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
       if(!evidence)throw Error('Selected native package continuation became ineligible');
       const checkpoint=a.developer_authority.checkpoint as Record<string,unknown>|undefined;
       const {capacitySourceStateHash,...source}=checkpoint??{};
-      if(typeof capacitySourceStateHash!=='string'||!/^[a-f0-9]{64}$/.test(capacitySourceStateHash)||a.developer_authority.packageResourceAmendment.capacitySourceStateHash!==capacitySourceStateHash||digest(evidence.checkpoint)!==digest(source))continue;
+      if(typeof capacitySourceStateHash!=='string'||!/^[a-f0-9]{64}$/.test(capacitySourceStateHash)||a.developer_authority.packageResourceAmendment.capacitySourceStateHash!==capacitySourceStateHash||digest(evidence.checkpoint)!==digest(source)){await refuse('checkpoint_changed');continue;}
     }else{
       const evidence=verifierRecovery?await authenticatedTask4aVerifierCheckpoint(a.id):finalSuccessor?await authenticatedTask4aFinalCheckpoint(a.id):capacityRenewal?await authenticatedTask4aCapacityCheckpoint(a.id):replacement?await authenticatedTask4aReplacementCheckpoint():await authenticatedLifecycleCheckpoint(task.id,a.id);
       if(capacityRenewal){
-        if(digest(evidence.checkpoint)!==digest(a.developer_authority.checkpoint))continue;
+        if(digest(evidence.checkpoint)!==digest(a.developer_authority.checkpoint)){await refuse('checkpoint_changed');continue;}
       }else if(a.developer_authority?.task4aPostpaid?.version==='postpaid-same-task-v1'){
         if(evidence.record.checkpointSha!=='8e53ce01693303fc50daf5da1567e93e725f9b2d'||
-          digest(evidence.checkpoint)!==(a.developer_authority.checkpoint as {digest?:string}|undefined)?.digest)continue;
-      }else if(digest(evidence.checkpoint)!==digest(a.developer_authority.checkpoint))continue;
+          digest(evidence.checkpoint)!==(a.developer_authority.checkpoint as {digest?:string}|undefined)?.digest){await refuse('checkpoint_changed');continue;}
+      }else if(digest(evidence.checkpoint)!==digest(a.developer_authority.checkpoint)){await refuse('checkpoint_changed');continue;}
     }
    }
-  }catch{continue;} // Ineligible or unavailable evidence denies this row, not unrelated approvals.
+  }catch(error){await refuse(refusal,error);continue;} // Ineligible or unavailable evidence denies this row, not unrelated approvals.
   const client=github(),binding=await repository(task);
   const [user,repo,workflow]=await Promise.all([client.users.getAuthenticated(),client.repos.get(binding),client.actions.getWorkflow({...binding,workflow_id:'autonomous-development.yml'})]);
-  if(user.data.type!=='User'||repo.data.owner.type!=='User'||user.data.login.toLowerCase()!==repo.data.owner.login.toLowerCase()||binding.fullName!=='mfackrell/katie'||workflow.data.state!=='active'||workflow.data.path!=='.github/workflows/autonomous-development.yml')continue;
+  if(user.data.type!=='User'||repo.data.owner.type!=='User'||user.data.login.toLowerCase()!==repo.data.owner.login.toLowerCase()||binding.fullName!=='mfackrell/katie'||workflow.data.state!=='active'||workflow.data.path!=='.github/workflows/autonomous-development.yml'){await refuse('repository_identity_unverified');continue;}
   // The original Task 4A is never eligible for an ordinary grant, even
   // when an older owner decision mistakenly omitted its continuation binding.
   let authority:ReturnType<typeof classifyDeveloperDispatchAuthority>;
   try{authority=classifyDeveloperDispatchAuthority(c.projectId,a.developer_authority);}
-  catch{continue;}
+  catch(error){await refuse('authority_classification_refused',error);continue;}
   const postpaid=authority.authorityKind==='task4a-developer'&&a.developer_authority?.task4aPostpaid?.version==='postpaid-same-task-v1';
   if(authority.authorityKind==='task4a-developer'&&!postpaid){
     const verified=await db.rpc<boolean>('task4a_native_authority_ready',{
       p_project:c.projectId,p_task:task.id,p_authority:authority.task4aContinuationId
     });
-    if(verified.error||verified.data!==true)continue;
+    if(verified.error||verified.data!==true){await refuse('one_off_state_not_ready');continue;}
   }
-  const proof:DeveloperDispatchPayload={...authority,taskId:task.id,projectId:c.projectId,approvalId:a.id,accountId:a.account_id,scopeHash:c.scopeHash,contractHash:c.contractHash,baselineSha:c.baselineSha,releaseSha:release,expiresAt:Math.min(Date.now()+30*60000,Date.parse(a.deadline))};
+  const proof:DeveloperDispatchPayload={...authority,taskId:task.id,projectId:c.projectId,approvalId:a.id,accountId:a.account_id,scopeHash:c.scopeHash,contractHash:c.contractHash,baselineSha:c.baselineSha,releaseSha:release,expiresAt:Math.min(Date.now()+deliveryPolicy.upkeep.handoffValiditySeconds*1000,Date.parse(a.deadline))};
   const header=encodeDeveloperHandoff({...proof,productionRuntime:sealNativeProductionRuntime(process.env.SUPABASE_SERVICE_ROLE_KEY??'',proof,key)},key);
   const {version,projectId,baseSha,baselineSha,allowedPaths,cumulativePaths,contractHash,contract,game,gameFinal}=c;
   const projectHeader='<!-- katie-project: '+Buffer.from(JSON.stringify({version,projectId,baseSha,baselineSha,allowedPaths,...(cumulativePaths?{cumulativePaths}:{}),contractHash,contract,codingModel:a.model,reviewModel:a.model,...(game?{game,gameFinal}:{})})).toString('base64url')+' -->';
@@ -1260,11 +1481,11 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
     a.developer_authority?.retainedCapacityAmendment?.version==='authenticated-retained-wip-capacity-v1';
   let recoveredClaimedDispatch=false,postpaidClaimedDispatch=false,replacementClaimedDispatch=false,capacityClaimedDispatch=false;
   if(a.previous_developer_approval_id){
-   if(!Number.isSafeInteger(issue)||issue<1)continue;
+   if(!Number.isSafeInteger(issue)||issue<1){await refuse('predecessor_issue_unavailable');continue;}
    const existing=await client.issues.get({...binding,issue_number:issue});
    const priorBody=unpackDevelopmentRequest(existing.data.body??'');
    if(existing.data.user?.login.toLowerCase()!==binding.owner.toLowerCase()||
-     !priorBody.startsWith(marker(task)+'\n'))continue;
+     !priorBody.startsWith(marker(task)+'\n')){await refuse('predecessor_issue_unavailable');continue;}
    if(pregrantTransport){
      await verifyRetainedTransport(task,c,proof,priorBody,key);
    }else if(a.developer_authority?.parentCapacityProposal){
@@ -1279,7 +1500,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
        previous.taskId!==task.id||previous.projectId!==c.projectId||previous.accountId!==a.account_id||
        previous.approvalId!==a.previous_developer_approval_id||previous.approvalId!==saved.approvalId||
        previous.scopeHash!==c.scopeHash||previous.contractHash!==c.contractHash||
-       previous.baselineSha!==c.baselineSha||previous.releaseSha!==saved.releaseSha)continue;
+       previous.baselineSha!==c.baselineSha||previous.releaseSha!==saved.releaseSha){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
    }else if(retainedEvidence){
      // The immutable owner decision covers one successor from the actual
      // retained WIP, with the latest failed-run handoff still on this issue.
@@ -1288,15 +1509,15 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
        previous.taskId!==task.id||previous.projectId!==c.projectId||previous.approvalId!==a.previous_developer_approval_id||
        previous.approvalId!==failure.approvalId||previous.accountId!==a.account_id||
        previous.scopeHash!==c.scopeHash||previous.contractHash!==c.contractHash||previous.baselineSha!==c.baselineSha||
-       previous.releaseSha!==failure.releaseSha)continue;
+       previous.releaseSha!==failure.releaseSha){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
    }else if(postpaid&&capacityRenewal){
      const previous=readDeveloperHandoff(priorBody,key,0);
      if(previous.authorityKind!=='task4a-developer'||previous.taskId!==task.id||previous.projectId!==c.projectId||
         previous.approvalId!==a.previous_developer_approval_id||previous.accountId!==a.account_id||previous.scopeHash!==c.scopeHash||
         previous.contractHash!==c.contractHash||previous.baselineSha!==c.baselineSha||
-        previous.releaseSha!==(verifierExecution?'61184faf4628d6fd9172cde8f16428e01700468b':finalExecution?'c6320a8ec39c9a3749d2d3bc3b50f11e9368e5ed':'3c148a4ea9a2f8bee9d35b7e430eee0f66ff58a0'))continue;
+        previous.releaseSha!==(verifierExecution?'61184faf4628d6fd9172cde8f16428e01700468b':finalExecution?'c6320a8ec39c9a3749d2d3bc3b50f11e9368e5ed':'3c148a4ea9a2f8bee9d35b7e430eee0f66ff58a0')){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      const consent=await db.rpc<boolean>(verifierExecution?'task4a_verifier_execution_authorized':finalExecution?'task4a_final_execution_authorized':'task4a_capacity_execution_authorized',{p_release:release});
-     if(consent.error||consent.data!==true)continue;
+     if(consent.error||consent.data!==true){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      capacityClaimedDispatch=true;
    }else if(postpaid&&replacement){
      const evidence=await authenticatedTask4aReplacementCheckpoint();
@@ -1305,18 +1526,18 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
        previous.projectId!==c.projectId||previous.approvalId!==a.id||
        previous.accountId!==a.account_id||previous.scopeHash!==c.scopeHash||
        previous.contractHash!==c.contractHash||previous.baselineSha!==c.baselineSha||
-       previous.releaseSha!=='25363d8cd0906e7915c4e0aa6443142a95a76c20')continue;
+       previous.releaseSha!=='25363d8cd0906e7915c4e0aa6443142a95a76c20'){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      const ready=await db.rpc<boolean>('task4a_replacement_authorized',{
        p_release:release,p_evidence:evidence.evidence
      });
-     if(ready.error||ready.data!==true)continue;
+     if(ready.error||ready.data!==true){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      replacementClaimedDispatch=true;
    }else if(postpaid){
      const priorReceipt=task.external.receipt as {outcome?:string;run_id?:number;pr_url?:string|null}|undefined;
      if(issue!==969||priorReceipt?.outcome!=='BLOCKED'||priorReceipt.run_id!==42102615797||
-       priorReceipt.pr_url!==null)continue;
+       priorReceipt.pr_url!==null){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      let previous:ReturnType<typeof readDeveloperHandoff>;
-     try{previous=readDeveloperHandoff(priorBody,key,0);}catch{continue;}
+     try{previous=readDeveloperHandoff(priorBody,key,0);}catch{await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      if(previous.authorityKind!=='task4a-developer'||
        previous.taskId!==task.id||previous.projectId!==c.projectId||
        // The audited mistaken generic approval is the chain parent, but the
@@ -1325,13 +1546,13 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
          ?a.developer_authority.task4aPostpaid?.priorApprovalId:a.previous_developer_approval_id)||
        previous.accountId!==a.account_id||previous.scopeHash!==c.scopeHash||
        previous.contractHash!==c.contractHash||previous.baselineSha!==c.baselineSha||
-       previous.releaseSha!==task.external.developerReleaseSha)continue;
+       previous.releaseSha!==task.external.developerReleaseSha){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      const {data:offer,error:offerError}=await db.rpc<{
        ready:boolean;digest?:string;proposal?:{approvalId:string;
          authorityReceiptId:string;redispatchReceiptId:string}
      }>('task4a_postpaid_paid_proposal',{p_release:release});
      if(offerError||offer?.ready!==true||!offer.digest||
-       offer.proposal?.approvalId!==a.id)continue;
+       offer.proposal?.approvalId!==a.id){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      const {data:events,error:eventsError}=await db.from('project_events')
        .select('id,event,data,created_at').eq('project_id',c.projectId)
        .in('event',['task4a_postpaid_owner_authorized',
@@ -1340,7 +1561,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
          ownerId:string;consentDigest:string;newApprovalId?:string;
          redispatchReceiptId?:string;proposal?:unknown
        }}>();
-     if(eventsError||!events||events.length!==3)continue;
+     if(eventsError||!events||events.length!==3){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      const by=(event:string)=>events.find(e=>e.event===event);
      const authorityReceipt=by('task4a_postpaid_owner_authorized');
      const redispatchReceipt=by('task4a_postpaid_redispatch_authorized');
@@ -1354,13 +1575,13 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
        paidReceipt.data.ownerId!==authorityReceipt.data.ownerId||
        paidReceipt.data.redispatchReceiptId!==redispatchReceipt.id||
        paidReceipt.data.consentDigest!==offer.digest||
-       JSON.stringify(paidReceipt.data.proposal)!==JSON.stringify(offer.proposal))continue;
+       JSON.stringify(paidReceipt.data.proposal)!==JSON.stringify(offer.proposal)){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      const failedRun=await client.actions.getWorkflowRun({
        owner:binding.owner,repo:binding.repo,run_id:42102615797
      });
      if(failedRun.data.status!=='completed'||failedRun.data.conclusion!=='failure'||
        failedRun.data.path!=='.github/workflows/autonomous-development.yml'||
-       failedRun.data.head_branch!=='main')continue;
+       failedRun.data.head_branch!=='main'){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      // A cross-repository or truncated inventory can never permit another run.
      // Later genuine original-issue dispatches are a permanent single-claim stop.
      const runs=await client.actions.listWorkflowRunsForRepo({
@@ -1368,7 +1589,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
        created:'>='+authorityReceipt.created_at,per_page:100
      });
      if(runs.data.total_count>100||runs.data.workflow_runs.some(run=>
-       run.path==='.github/workflows/autonomous-development.yml'))continue;
+       run.path==='.github/workflows/autonomous-development.yml')){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      postpaidClaimedDispatch=true;
    }else if(authority.authorityKind==='task4a-developer'&&
       a.developer_authority?.task4aRecovery?.version==='preinference-invalid-handoff-v1'){
@@ -1378,12 +1599,12 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
      // approval. Never reset that claim or trust an unsigned retry.
      let priorProof:ReturnType<typeof readDeveloperHandoff>;
      try{priorProof=readDeveloperHandoff(priorBody,key,
-       Date.parse(String(task.external.dispatchStartedAt??'')));}catch{continue;}
+       Date.parse(String(task.external.dispatchStartedAt??'')));}catch{await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      const failure=task.external.receipt as {outcome?:string;run_id?:number;pr_url?:string|null}|undefined;
      if(issue!==969||failure?.outcome!=='BLOCKED'||failure?.run_id!==41673059705||
        failure?.pr_url!==null||priorProof.projectId!==c.projectId||
        priorProof.taskId!==task.id||priorProof.scopeHash!==c.scopeHash||
-       priorProof.contractHash!==c.contractHash||priorProof.baselineSha!==c.baselineSha)continue;
+       priorProof.contractHash!==c.contractHash||priorProof.baselineSha!==c.baselineSha){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
      if(priorProof.authorityKind==='task4a-developer'){
        // The exact prior signed handoff remains on issue #969 after the
        // original dispatch failed. Owner-governed authority succession MUST
@@ -1395,7 +1616,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
             priorProof.releaseSha!==task.external.developerReleaseSha||
             priorProof.accountId!==a.account_id||
             a.previous_developer_approval_id!==renewal.previousApprovalId||
-            renewal.originalClaimId!=='283dd2c4-5bac-4804-b8ed-3358c22896b0')continue;
+            renewal.originalClaimId!=='283dd2c4-5bac-4804-b8ed-3358c22896b0'){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
          const {data:ownerRecovery,error:ownerRecoveryError}=await db.from('project_events')
            .select('id,data').eq('project_id',c.projectId)
            .eq('event','task4a_blocked_dispatch_owner_recovered')
@@ -1406,18 +1627,18 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
             ownerRecovery.data.previousNativeApprovalId!==renewal.previousApprovalId||
             ownerRecovery.data.originalFailedClaimId!==renewal.originalClaimId||
             ownerRecovery.data.consentDigest!==renewal.consentDigest||
-            ownerRecovery.data.proposal.productionReleaseSha!==renewal.productionReleaseSha)continue;
+            ownerRecovery.data.proposal.productionReleaseSha!==renewal.productionReleaseSha){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
        }else if(priorProof.approvalId!==a.id||
                 priorProof.task4aContinuationId!==authority.task4aContinuationId||
                 priorProof.releaseSha!==task.external.developerReleaseSha||
-                priorProof.accountId!==a.account_id)continue;
+                priorProof.accountId!==a.account_id){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
        // Recovery-only consent cannot authorize the native workflow. Require
        // the independent exact paid consent, with a freshly qualified digest.
        const {data:offer,error:offerError}=await db.rpc<{
         ready:boolean;digest?:string;proposal?:{originalClaimId:string;approvalId:string;
          recoveryReceiptId:string;recoveryDigest:string}
        }>('task4a_paid_execution_proposal',{p_release:release});
-       if(offerError||offer?.ready!==true||!offer.digest||offer.proposal?.approvalId!==a.id)continue;
+       if(offerError||offer?.ready!==true||!offer.digest||offer.proposal?.approvalId!==a.id){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
        const [{data:recovery,error:recoveryError},{data:paid,error:paidError}]=await Promise.all([
         db.from('project_events').select('id,data').eq('project_id',c.projectId)
          .eq('event','task4a_failed_dispatch_owner_authorized')
@@ -1437,7 +1658,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
           paid.data.recoveryConsentDigest!==recovery.data.consentDigest||
           paid.data.originalClaimId!==offer.proposal.originalClaimId||
           paid.data.consentDigest!==offer.digest||
-          JSON.stringify(paid.data.proposal)!==JSON.stringify(offer.proposal))continue;
+          JSON.stringify(paid.data.proposal)!==JSON.stringify(offer.proposal)){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
        // GitHub acceptance is external to Postgres. A missing/partial run
        // inventory is uncertainty, NOT evidence permitting another dispatch.
        const runs=await client.actions.listWorkflowRunsForRepo({
@@ -1445,18 +1666,18 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
         created:'>=2026-11-05T13:43:41Z',per_page:100
        });
        if(runs.data.total_count>100||runs.data.workflow_runs.some(run=>
-          run.path==='.github/workflows/autonomous-development.yml'))continue;
+          run.path==='.github/workflows/autonomous-development.yml')){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
        recoveredClaimedDispatch=true;
      }else if(priorProof.authorityKind==='ordinary-developer'){
-       if(priorProof.approvalId!==a.previous_developer_approval_id)continue;
+       if(priorProof.approvalId!==a.previous_developer_approval_id){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
        const run=await client.actions.getWorkflowRun({...binding,run_id:41673059705});
        if(run.data.conclusion!=='failure'||run.data.status!=='completed'||
           run.data.head_sha!==task.external.developerReleaseSha||
-          run.data.event!=='issues')continue;
-     }else continue;
+          run.data.event!=='issues'){await refuse('one_off_predecessor_or_consent_mismatch');continue;}
+     }else{await refuse('one_off_predecessor_or_consent_mismatch');continue;}
 
    }
-  }else if(task.external.attempted||task.external.issueNumber)continue;
+  }else if(task.external.attempted||task.external.issueNumber){await refuse('first_dispatch_already_attempted');continue;}
   const claim=pregrantTransport
    ?await db.rpc<boolean>('developer_claim_pregrant_transport',{p_approval:a.id,p_target:release})
    :capacityClaimedDispatch
@@ -1468,12 +1689,14 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
    :recoveredClaimedDispatch
    ?await db.rpc('task4a_claim_failed_dispatch',{p_release:release})
    :await db.rpc('developer_claim_dispatch',{p_approval:a.id,p_release:release});
-  if(claim.error||claim.data!==true)continue;
+  if(claim.error||claim.data!==true){await refuse('claim_refused');continue;}
   const claimed=await readTask(task.id);
   // An uncertain external acceptance retains the single dispatch claim. Never retry creation automatically.
   if(a.previous_developer_approval_id){
-   await client.issues.update({...binding,issue_number:issue,body});
-   await client.actions.createWorkflowDispatch({owner:binding.owner,repo:binding.repo,workflow_id:'autonomous-development.yml',ref:'main',inputs:{issue_number:String(issue)}});
+   try{
+    await client.issues.update({...binding,issue_number:issue,body});
+    await client.actions.createWorkflowDispatch({owner:binding.owner,repo:binding.repo,workflow_id:'autonomous-development.yml',ref:'main',inputs:{issue_number:String(issue)}});
+   }catch(error){await refuse('dispatch_transport_failed',error);throw error;}
    if(capacityClaimedDispatch){
     const sent=await db.rpc<boolean>(verifierExecution?'task4a_verifier_execution_submitted':finalExecution?'task4a_final_execution_submitted':'task4a_capacity_execution_submitted',{p_release:release});
     if(sent.error||sent.data!==true)throw Error('Capacity successor dispatch accepted but audit failed; no retry permitted');
@@ -1490,7 +1713,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
     await save(claimed,'submitted','Owner-authorized original task continuation dispatched.',{...claimed.external,attempted:true,developerDispatchRunPending:true});
    }
   }else{
-   const created=await client.issues.create({...binding,title:'[agent] '+task.input.split('\n')[0].slice(0,180),body});
+   const created=await client.issues.create({...binding,title:'[agent] '+task.input.split('\n')[0].slice(0,180),body}).catch(async error=>{await refuse('dispatch_transport_failed',error);throw error;});
    await save(claimed,'submitted','Original owner-authorized Developer task dispatched.',{...claimed.external,attempted:true,issueNumber:created.data.number,issueUrl:created.data.html_url,repository:binding.fullName});
   }
   return true;

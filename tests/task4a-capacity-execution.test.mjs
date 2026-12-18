@@ -52,8 +52,8 @@ test('actual successor dispatcher claims before GitHub and never retries uncerta
  const task={id:'d0e41ff5-149e-4319-9e65-dcc605fb75da',external:{issueNumber:969}},release='e'.repeat(40);
  const c={projectId:'6d1c29f1-b31e-47a5-aabb-cbcf1326f388',scopeHash:'scope',contractHash:'contract',baselineSha:'baseline'};
  const proof={authorityKind:'task4a-developer',taskId:task.id,projectId:c.projectId,approvalId:'old-approval',accountId:'account',scopeHash:c.scopeHash,contractHash:c.contractHash,baselineSha:c.baselineSha,releaseSha:'3c148a4ea9a2f8bee9d35b7e430eee0f66ff58a0'};
- let authorized=false,claimed=false,uncertain=false;const events=[];
- const context={task,release,c,key:'test-key',retainedEvidence:undefined,postpaid:true,verifierExecution:false,finalExecution:false,verifierExecution:false,capacityRenewal:true,replacement:false,body:'new signed body',
+ let authorized=false,claimed=false,uncertain=false;const events=[],refusals=[];
+ const context={task,release,c,key:'test-key',refuse:async reason=>{refusals.push(reason);},retainedEvidence:undefined,postpaid:true,verifierExecution:false,finalExecution:false,verifierExecution:false,capacityRenewal:true,replacement:false,body:'new signed body',
   approval:{id:'new-approval',previous_developer_approval_id:'old-approval',account_id:'account'},
   binding:{owner:'mfackrell',repo:'katie'},marker:()=> 'task-marker',unpackDevelopmentRequest:x=>x,readDeveloperHandoff:()=>proof,
   readTask:async()=>task,
@@ -68,6 +68,7 @@ test('actual successor dispatcher claims before GitHub and never retries uncerta
  assert.deepEqual(events,['task4a_capacity_execution_authorized','task4a_capacity_execution_claim','issue-update','dispatch']);
  events.length=0;assert.equal(await vm.runInNewContext(code,context),false);
  assert.deepEqual(events,['task4a_capacity_execution_authorized','task4a_capacity_execution_claim']);
+ assert.deepEqual(refusals,['one_off_predecessor_or_consent_mismatch','dispatch_transport_failed','claim_refused'],'every refusal carries a typed reason');
 });
 
 test('actual native recovery selects latest paid checkpoint only after separate execution claim',async()=>{
