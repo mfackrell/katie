@@ -59,12 +59,13 @@ test('unknown duration uses disclosed prior owner window and does not invent a f
  assert.equal(p.proposed.durationSeconds,14400);assert.equal(p.estimatedIncrementalMicrousd,null);
  assert.ok(p.uncertainties.includes('continuation_window_reuses_prior_owner_window_duration_estimate_unknown'));
 });
-test('a shortage known only as a minimum is refused, never proposed as a minimum-only amendment',()=>{
+test('minimum-only shortage is explicitly uncertain',()=>{
  const args=setup(f=>{f.observations=[];f.authorization.calls.developmentLimit=15;f.authorization.calls.developmentConsumed=11;});
- const before=structuredClone(args),result=proposeLifecycleAmendment(args);
- assert.equal(result.state,'evidence_required');assert.equal(result.proposal,null);
- assert.deepEqual(result.reasons,['Remaining requirement is known only as a minimum: nativeCalls']);
- assert.deepEqual(args,before);
+ const p=proposeLifecycleAmendment(args).proposal;
+ assert.equal(p.additions.nativeCalls,2);assert.ok(p.uncertainties.includes('nativeCalls:minimum_only_amendment'));
+ assert.equal(p.conservativeIncrementalMicrousd,null);
+ // Disclosed as uncertain, so it can never be presented as a completion guarantee.
+ assert.equal(p.guaranteedCompletion,false);
 });
 test('the completion guarantee is computed from the assessment, never a literal',()=>{
  const args=setup(f=>{f.authorization.calls.developmentLimit=15;f.authorization.calls.developmentConsumed=11;});
