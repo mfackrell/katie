@@ -254,7 +254,7 @@ begin
    'scopeHash',a.developer_authority->'scopeHash','completionContract',a.developer_authority->'completionContract',
    'limits',limits,'checkpoint',o.checkpoint,'releaseSha',p_release,'snapshotHash',o.snapshot_hash,'delivery',plan,
    'deliveryAuthorization',jsonb_build_object('kind','delivery-authorization-v1','proposalId',o.id,'rootApprovalId',fresh_id,
-     'ordinal',1,'maxDispatches',(plan#>>'{native,maxDispatches}')::integer,'windowSeconds',(n->>'durationSeconds')::bigint,
+     'ordinal',1,'sequence',1,'maxDispatches',(plan#>>'{native,maxDispatches}')::integer,'windowSeconds',(n->>'durationSeconds')::bigint,
      'planDigest',encode(sha256(convert_to(project_canonical(plan),'UTF8')),'hex'),'transactionId',txid_current()::text))
   ||case when a.developer_authority ? 'originalTaskId' then jsonb_build_object('originalTaskId',a.developer_authority->'originalTaskId') else '{}'::jsonb end;
  insert into benchmark_native_spending_approvals(id,owner_id,actor_id,chat_id,trial_id,account_id,repository,model,protocol_digest,max_tokens,deadline,project_id,mission_assignment_id,task_id,developer_authority,previous_developer_approval_id,developer_proposal_id)

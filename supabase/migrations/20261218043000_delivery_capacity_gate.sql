@@ -47,7 +47,7 @@ begin
      select a.id,a.previous_developer_approval_id,0
      union all select x.id,x.previous_developer_approval_id,c.depth+1 from chain c
       join benchmark_native_spending_approvals x on x.id=c.parent where c.depth<256 and c.id<>root.id)
-    select 1 from chain where id=root.id and depth=ordinal-1)
+    select 1 from chain where id=root.id and depth=(lineage->>'sequence')::integer-1)
  then shortages:=shortages||jsonb_build_object('ledger','authority.decision','required',1,'available',0); end if;
  if a.revoked_at is not null then shortages:=shortages||jsonb_build_object('ledger','authority.revoked','required',0,'available',1); end if;
  if acct.id is null or acct.frozen_at is not null then shortages:=shortages||jsonb_build_object('ledger','account.frozen','required',0,'available',1); end if;

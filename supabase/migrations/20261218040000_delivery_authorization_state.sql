@@ -280,6 +280,7 @@ create or replace function public.developer_delivery_lineage(p_approval uuid)
    'rootApprovalId',a.developer_authority#>>'{deliveryAuthorization,rootApprovalId}',
    'rootProposalId',a.developer_authority#>>'{deliveryAuthorization,proposalId}',
    'ordinal',(a.developer_authority#>>'{deliveryAuthorization,ordinal}')::integer,
+   'sequence',(a.developer_authority#>>'{deliveryAuthorization,sequence}')::integer,
    'maxDispatches',(a.developer_authority#>>'{delivery,native,maxDispatches}')::integer,
    'windowSeconds',(a.developer_authority#>>'{delivery,window,seconds}')::bigint,
    'plan',a.developer_authority->'delivery') else null end
