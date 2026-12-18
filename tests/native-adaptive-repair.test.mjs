@@ -87,13 +87,15 @@ async function fixture({defects=[0,1,2],repair,denyRepair,reviewMismatch=false,v
 test('actual lifecycle completes three distinct legitimate repairs against immutable acceptance',async t=>{
  const f=await fixture();assert.ifError(f.error);assert.equal(f.result.repairIterations,3);
  assert.deepEqual(f.trace.map(x=>x.verification.passed),[false,false,true]);
- assert.deepEqual(f.reviews.map(x=>x.failures.length),[3,2,1,0]);
+ // Changed deliberately (this test and the next): candidates that fail deterministic verification are repaired without a paid review,
+ // so only the verified head is reviewed.
+ assert.deepEqual(f.reviews.map(x=>x.failures.length),[0]);
  assert.equal(new Set(f.checkpoints).size,4);assert.equal(new Set(f.trace.map(x=>x.sourceHash)).size,3);
- for(const cycle of f.trace){assert.equal(cycle.review.reviewedHeadSha,cycle.candidateHead);assert.equal(cycle.verification.head,cycle.candidateHead);}
+ for(const cycle of f.trace){if(cycle.review)assert.equal(cycle.review.reviewedHeadSha,cycle.candidateHead);assert.equal(cycle.verification.head,cycle.candidateHead);}
  assert.equal(f.result.finalReview.verdict,'pass');assert.equal(f.result.candidateHead,f.checkpoints.at(-1));
  assert.equal(f.phases.filter(p=>p==='implementation').length,1);
  if(process.env.KATIE_ADAPTIVE_TRACE_FILE)writeFileSync(process.env.KATIE_ADAPTIVE_TRACE_FILE,JSON.stringify({qualification:'nonbillable-real-source-three-repairs',baseline:'43345347f6ea2b55c42d36fda9356db8f102a32d',frozenAcceptance:acceptance,finalSource:f.source,checkpoints:f.checkpoints,reviews:f.reviews,verifications:f.verifications,trace:f.trace,paidInferenceCalls:0},null,2)+'\n');
- t.diagnostic(JSON.stringify({qualification:'nonbillable-real-source-three-repairs',trace:f.trace.map(x=>({iteration:x.iteration,candidateHead:x.candidateHead,sourceHash:x.sourceHash,verification:x.verification.passed,verdict:x.review.verdict}))}));
+ t.diagnostic(JSON.stringify({qualification:'nonbillable-real-source-three-repairs',trace:f.trace.map(x=>({iteration:x.iteration,candidateHead:x.candidateHead,sourceHash:x.sourceHash,verification:x.verification.passed,verdict:x.review?.verdict??null}))}));
 });
 test('first-pass candidate has no unnecessary repairs',async()=>{
  const f=await fixture({defects:[]});assert.ifError(f.error);assert.equal(f.repairs,0);assert.equal(f.verifications.length,1);assert.deepEqual(f.phases,['implementation','review','final-review']);
@@ -112,8 +114,8 @@ test('previously resolved source defect reopens and is corrected',async()=>{
   return lines;
  }});
  assert.ifError(f.error);assert.equal(f.repairs,4);
- assert.ok(!f.reviews[1].failures.some(x=>x.startsWith('total:')));
- assert.ok(f.reviews[2].failures.some(x=>x.startsWith('total:')));
+ assert.ok(!f.verifications[1].detail.includes('total:'));
+ assert.ok(f.verifications[2].detail.includes('total:'));
  assert.equal(f.result.finalReview.verdict,'pass');
 });
 test('unchanged candidate and unresolved findings stop ineffective repairs',async()=>{
@@ -174,7 +176,8 @@ test('capacity-paused repair resumes the same pending repair without a false no-
  const restored=structuredClone(saved),completedHead=head;
  const result=await executeNativeDevelopmentLifecycle({...options,recovery:{phase:'repair',completedCheckpointSha:completedHead,lastCompleted:restored,reviewFindings:'Correct failing check'}});
  assert.equal(result.finalReview.verdict,'pass');assert.equal(result.repairIterations,1);
- assert.deepEqual(phases,['implementation','review','repair','repair','final-review']);
+ // Changed deliberately: the failed candidate is repaired without a paid initial review.
+ assert.deepEqual(phases,['implementation','repair','repair','final-review']);
 });
 test('interrupted repaired candidate verification reruns tests before source re-review',async()=>{
  let saved={},head='a'.repeat(40),verificationCalls=0,interrupted=false;const events=[];
@@ -191,12 +194,14 @@ test('interrupted repaired candidate verification reruns tests before source re-
 });
 
 test('completed candidate-bound final review is reused after interruption without any paid phase',async()=>{
- const head='a'.repeat(40),events=[];
+ const head='a'.repeat(40),events=[],rechecked=[];
  const result=await executeNativeDevelopmentLifecycle({recovery:{phase:'final-review',completedCheckpointSha:head,lastCompleted:{
   verification:{head,passed:true},review:{phase:'final-review',reviewedHeadSha:head,verdict:'pass',findings:'All frozen assertions passed'},
   initialReview:{phase:'review',reviewedHeadSha:'b'.repeat(40),verdict:'changes_requested',findings:'Original retained defect'},
   repairPerformed:true,adaptiveRepair:{version:2,nextAction:'complete',candidateHead:head,iteration:3,seen:[],stagnant:0}
- }},runPhase:async p=>{events.push(p);throw Error('Completed phase replayed');},verifyCandidate:async()=>{throw Error('Completed verification replayed');}});
+ }},runPhase:async p=>{events.push(p);throw Error('Completed phase replayed');},verifyCandidate:async h=>{rechecked.push(h);return {head:h,passed:true};}});
+ // Changed deliberately: the resumed candidate is verified again (no model call); no paid phase is replayed.
+ assert.deepEqual(rechecked,[head]);
  assert.equal(result.candidateHead,head);assert.equal(result.repairIterations,3);assert.deepEqual(events,[]);
  assert.equal(result.review.findings,'Original retained defect');
 });
@@ -228,7 +233,7 @@ test('interrupted iteration bookkeeping reuses durable review without another mo
 });
 test('completed stagnation threshold survives repair-phase recovery',async()=>{
  const head='a'.repeat(40);let requests=0;
- await assert.rejects(executeNativeDevelopmentLifecycle({recovery:{phase:'repair',completedCheckpointSha:head,lastCompleted:{verification:{head,passed:false},review:{phase:'final-review',reviewedHeadSha:head,verdict:'changes_requested',findings:'same failure'},adaptiveRepair:{version:2,nextAction:'repair',candidateHead:head,iteration:3,stagnant:3,seen:[]}}},runPhase:()=>{requests++;}}),/NO_PROGRESS/);
+ await assert.rejects(executeNativeDevelopmentLifecycle({recovery:{phase:'repair',completedCheckpointSha:head,lastCompleted:{verification:{head,passed:false},review:{phase:'final-review',reviewedHeadSha:head,verdict:'changes_requested',findings:'same failure'},adaptiveRepair:{version:2,nextAction:'repair',candidateHead:head,iteration:3,stagnant:3,seen:[]}}},verifyCandidate:async()=>({head,passed:false,detail:'same failure'}),runPhase:()=>{requests++;}}),/NO_PROGRESS/);
  assert.equal(requests,0);
 });
 test('interruption at each durable transition resumes only pending engineering',async()=>{
@@ -240,7 +245,8 @@ test('interruption at each durable transition resumes only pending engineering',
   };
   let result;try{result=await executeNativeDevelopmentLifecycle(options);}catch(error){assert.match(error.message,/durable transition interruption/);}
   if(stopped){const action=saved.adaptiveRepair.nextAction;result=await executeNativeDevelopmentLifecycle({...options,onCompleted:()=>{},recovery:{phase:action==='repair'?'repair':action==='verification'?'review':'final-review',completedCheckpointSha:head,lastCompleted:saved,reviewFindings:saved.review?.findings}});}
-  assert.equal(result.finalReview.verdict,'pass');assert.equal(events.filter(p=>p==='implementation').length,1);assert.equal(events.filter(p=>p==='repair').length,1);assert.equal(events.filter(p=>p==='review').length,1);assert.equal(events.filter(p=>p==='final-review').length,1);
+  assert.equal(result.finalReview.verdict,'pass');assert.equal(events.filter(p=>p==='implementation').length,1);assert.equal(events.filter(p=>p==='repair').length,1);assert.equal(events.filter(p=>p==='review').length,0);// Changed deliberately: the candidate that failed verification gets no paid initial review.
+  assert.equal(events.filter(p=>p==='final-review').length,1);
  }
 });
 test('full authenticated long findings preserve repair instructions and stagnation across recovery',async()=>{
@@ -248,14 +254,16 @@ test('full authenticated long findings preserve repair instructions and stagnati
   const old='a'.repeat(40),head='b'.repeat(40),detail='deterministic context '.repeat(150)+'LAST FAILED ASSERTION',findings='review context '.repeat(180)+'ACTIONABLE TAIL';
   const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
   const full={verification:{head:old,passed:false,detail},review:{phase:'final-review',reviewedHeadSha:old,verdict:'changes_requested',findings}};
-  const last={repairPerformed:true,verification:{...full.verification,detail:detail.slice(0,1600),detailDigest:digest(detail)},review:{...full.review,findings:findings.slice(0,1600),findingsDigest:digest(findings)},adaptiveRepair:{version:2,nextAction:'repair',candidateHead:old,iteration:2,stagnant:2,seen:[],failureSignature:digest({findings,verification:detail}),pendingRepair:{iteration:3,before:{head:old,passed:false},source:old,priorFindings:['ACTIONABLE TAIL']}}};
+  const last={repairPerformed:true,verification:{...full.verification,detail:detail.slice(0,1600),detailDigest:digest(detail)},review:{...full.review,findings:findings.slice(0,1600),findingsDigest:digest(findings)},adaptiveRepair:{version:2,nextAction:'repair',candidateHead:old,iteration:2,stagnant:2,seen:[],failureSignature:digest({findings:'',verification:detail}),pendingRepair:{iteration:3,before:{head:old,passed:false},source:old,priorFindings:['ACTIONABLE TAIL']}}};
   const record={phase:'repair',lastCompleted:last};
   const recovered=recoveryCompletedEvidence(record,{lifecycleEvidence:full});
   assert.equal(recovered.review.findings,findings);assert.equal(recovered.verification.detail,detail);
   for(const bad of [undefined,{...full,review:{...full.review,findings:findings+' altered'}},{...full,review:{...full.review,reviewedHeadSha:head}}])assert.throws(()=>recoveryCompletedEvidence(record,{lifecycleEvidence:bad}),/RECOVERY_DENIED/);
-  let repairs=0,lastSaved;const events=[];
-  await assert.rejects(executeNativeDevelopmentLifecycle({recovery:{phase:'repair',completedCheckpointSha:old,lastCompleted:recovered,reviewFindings:'summary only'},candidateIdentity:h=>h,commitCandidate:()=>head,verifyCandidate:async()=>({passed:false,detail}),onCompleted:e=>{lastSaved=e;},runPhase:async(phase,instructions)=>{
-   events.push(phase);if(phase==='repair'){repairs++;assert.match(instructions,/ACTIONABLE TAIL/);assert.match(instructions,/LAST FAILED ASSERTION/);if(repairs===2)throw Error('next legitimate repair');return;}
+  let repairs=0,checks=0,lastSaved;const events=[];
+  await assert.rejects(executeNativeDevelopmentLifecycle({recovery:{phase:'repair',completedCheckpointSha:old,lastCompleted:recovered,reviewFindings:'summary only'},candidateIdentity:h=>h,commitCandidate:()=>head,verifyCandidate:async()=>({passed:false,detail:changedTail&&++checks>1?detail+' distinct tail':detail}),onCompleted:e=>{lastSaved=e;},runPhase:async(phase,instructions)=>{
+   // Changed deliberately: a candidate that failed deterministic verification gets no paid review, so the next
+   // repair is driven by the verifier result; stagnation is judged on that result.
+   events.push(phase);if(phase==='repair'){repairs++;assert.match(instructions,/LAST FAILED ASSERTION/);if(repairs===1)assert.match(instructions,/ACTIONABLE TAIL/);if(repairs===2)throw Error('next legitimate repair');return;}
    return {...full.review,reviewedHeadSha:head,findings:changedTail?findings+' distinct tail':findings};
   }}),changedTail?/next legitimate repair/:/NO_PROGRESS/);
   assert.equal(repairs,changedTail?2:1);assert.equal(lastSaved.adaptiveRepair.stagnant,changedTail?0:3);

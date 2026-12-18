@@ -80,8 +80,10 @@ test('native implementation sends a real rejection to management without autonom
   runPhase:async phase=>{phases.push(phase);return {verdict:'changes_requested',reviewedHeadSha:head,findings:'Incorrect board win handling'};},
   commitCandidate:async()=>head,verifyCandidate:async()=>({passed:false,detail:'diagonal case failed'}),
   onCompleted:evidence=>{terminal=evidence;}}),/NATIVE_MANAGEMENT_CORRECTION_REQUIRED/);
- assert.deepEqual(phases,['implementation','review']);
- assert.equal(terminal.review.verdict,'changes_requested');
+ // Changed deliberately: a candidate that failed deterministic verification gets no paid review.
+ assert.deepEqual(phases,['implementation']);
+ assert.equal(terminal.review,undefined);
+ assert.equal(terminal.verification.passed,false);
  assert.equal(terminal.stopReason,'management_correction_required');
 });
 
