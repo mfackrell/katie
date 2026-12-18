@@ -7,7 +7,7 @@ const host=readFileSync(new URL('../scripts/benchmark/native-development-host.mj
 const loop=host.slice(host.indexOf(' const safelyRunPhase='),host.indexOf(' stopTimer=setInterval'))+'\n safelyRunPhase("implementation");';
 async function runLoop({signal=null,code=1,gatewayFailure=null,pending=[],live=true,liveAtStart=true,ownerApprovedSuccessor=false,capacityShortfall=false}={}){
  let runs=0,reads=0,resets=0,authorityReads=0,preserved=0;
- const context={providerExecution:false,task4a:false,activeWipPhase:null,preserveWip:()=>{preserved++;},ordinary:false,pauseForCapacity:()=>{if(capacityShortfall)throw Error('NATIVE_OWNER_APPROVAL_REQUIRED');},forecastCapacity:async()=>{},latestCapacityForecast:{status:'indeterminate'},diagnostics:{capacityForecasts:[]},capacityCompletedStages:new Set(),capacityNotRequiredStages:new Set(),capacityPhase:null,capacityReceipts:[],capacityObservations:[],ownerApprovedSuccessor,snapshot:()=>{},saveDiagnostics:()=>{},nativeChildInterruptionRetryable,gatewayFailure,account:{id:'account'},proof:{trialId:'trial'},grantToken:'token',executionEpoch:1,tokenDigest:()=>'',trustedCheckpointSha:'head',console:{log:()=>{}},denied:message=>{throw Error(message)},git:()=>resets++,runPhase:async()=>{runs++;if(runs===1)throw Object.assign(Error('child failed'),{nativeChildOutcome:{signal,code}});},db:{from:()=>({select:()=>({eq:()=>({in:()=>({limit:async()=>{reads++;return {data:pending}}})})})}),rpc:async()=>({data:++authorityReads===1?liveAtStart:live})}};
+ const context={providerExecution:false,task4a:false,activeWipPhase:null,preserveWip:()=>{preserved++;},ordinary:false,pauseForCapacity:()=>{if(capacityShortfall)throw Error('NATIVE_OWNER_APPROVAL_REQUIRED');},forecastCapacity:async()=>{},latestCapacityForecast:{status:'indeterminate'},diagnostics:{capacityForecasts:[]},capacityCompletedStages:new Set(),capacityNotRequiredStages:new Set(),capacityPhase:null,capacityReceipts:[],capacityObservations:[],stopPhase:'implementation',phaseBudget:{begin:()=>null,end:()=>null},ownerApprovedSuccessor,snapshot:()=>{},saveDiagnostics:()=>{},nativeChildInterruptionRetryable,gatewayFailure,account:{id:'account'},proof:{trialId:'trial'},grantToken:'token',executionEpoch:1,tokenDigest:()=>'',trustedCheckpointSha:'head',console:{log:()=>{}},denied:message=>{throw Error(message)},git:()=>resets++,runPhase:async()=>{runs++;if(runs===1)throw Object.assign(Error('child failed'),{nativeChildOutcome:{signal,code}});},db:{from:()=>({select:()=>({eq:()=>({in:()=>({limit:async()=>{reads++;return {data:pending}}})})})}),rpc:async()=>({data:++authorityReads===1?liveAtStart:live})}};
  let error;try{await vm.runInNewContext(loop,context);}catch(e){error=e;}
  return {runs,reads,resets,preserved,error};
 }
@@ -57,11 +57,14 @@ test('owner-approved successor never retries even a settled live process interru
 });
 
 
-test('forecast capacity pause occurs before child dispatch or retry admission',async()=>{
+// Changed deliberately: the advisory forecast no longer pauses a run. The database gate before the
+// grant and the approved plan's bounds replace the mid-run capacity pause.
+test('an insufficient advisory forecast no longer pauses the run before dispatch',async()=>{
+ assert.equal(host.includes('pauseForCapacity'),false);
+ assert.equal(host.includes('NATIVE_OWNER_APPROVAL_REQUIRED'),false);
  const r=await runLoop({capacityShortfall:true,signal:'SIGKILL',code:null});
- assert.equal(r.runs,0);assert.equal(r.reads,0);assert.equal(r.resets,0);assert.equal(r.error?.message,'NATIVE_OWNER_APPROVAL_REQUIRED');
+ assert.equal(r.runs,2);assert.equal(r.error,undefined);
 });
-
 test('ordinary amended approval selects single-attempt interrupted-phase behavior',async()=>{
  const assignment=host.slice(host.indexOf('let ownerApprovedSuccessor='),host.indexOf('if(proof.paidSuccessorId){'));
  const successor=vm.runInNewContext(assignment+'ownerApprovedSuccessor',{ordinary:true,approval:{previous_developer_approval_id:'original'},continuation:null});

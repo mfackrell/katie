@@ -11,6 +11,7 @@ export function nativeGatewayFailureClass(error){
  const code=error?.message;
  if(['GATEWAY_EXECUTION_STOPPED','GATEWAY_TOKEN_INVALID'].includes(code))return 'authorization';
  if(['GATEWAY_ADMISSION_DENIED','GATEWAY_REQUEST_EXCEEDS_GRANT','GATEWAY_OUTPUT_LIMIT_DENIED'].includes(code))return 'admission';
+ if(code==='GATEWAY_PHASE_BUDGET_EXHAUSTED')return 'plan-exhausted';
  if(code==='GATEWAY_UNBOUNDED_INPUT_DENIED'||code==='BODY_TOO_LARGE'||error instanceof SyntaxError)return 'request-schema';
  if(code==='GATEWAY_UPSTREAM_UNCERTAIN')return 'upstream-uncertain';
  return 'gateway-failure';
@@ -23,7 +24,7 @@ export function nativeChildInterruptionRetryable(outcome,gatewayFailure){
 // The caller must supply a server-owned grant and DB client. This bridge
 // deliberately does not forward model requests unless all dependencies exist.
 export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
- providerNamespace,upperTokens,upstream,recordReceipt,clientToken,fullMission=false,developerProjectId=null,task4a=false,successorEnvelope=null,onFailure=()=>{},requireInputCount=false,beforeRequest=()=>{},providerExecutionForward,imageProvenance}){
+ providerNamespace,upperTokens,upstream,recordReceipt,clientToken,fullMission=false,developerProjectId=null,task4a=false,successorEnvelope=null,onFailure=()=>{},phaseBudget=null,requireInputCount=false,beforeRequest=()=>{},providerExecutionForward,imageProvenance}){
  if((!providerExecutionForward&&(!db||!grantToken||(!trialId&&!developerProjectId)||(trialId&&developerProjectId)||!upstream||!recordReceipt))||
     typeof clientToken!=='string'||clientToken.length<12)
   throw Error('NATIVE_GATEWAY_NOT_CONFIGURED');
@@ -54,7 +55,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    const result=providerExecutionForward?await providerExecutionForward(body,reasoningProvenance):await forwardAuthorizedModelRequest({
     db,grantToken,trialId,developerProjectId,task4a,executionEpoch,model:body.model,
     requestBody:body,upperTokens,successorEnvelope,upstream,providerNamespace,recordReceipt,reasoningProvenance,imageProvenance,
-    fullMission:typeof fullMission==='function'?fullMission():fullMission,requireInputCount
+    fullMission:typeof fullMission==='function'?fullMission():fullMission,requireInputCount,phaseBudget
    });
    if(!result||typeof result.body!=='string')throw Error('UPSTREAM_RESPONSE_INVALID');
    res.writeHead(200,{'content-type':result.contentType||'application/json',
