@@ -3561,7 +3561,8 @@ ${chunkWorkflowSummary}`;
                         onFinalTextDelta: suppressCalculationScaffolding || creativeTextNarrativeRequest || hasVideoInput
                           ? async () => {}
                           : async (delta) => enqueueDelta(delta),
-                        maxDelegations: researchOnlyCollaboration ? 1 : collaborationConfig.maxDelegations,
+                        // With review off, collaboration only runs for required research: one delegation.
+                        maxDelegations: reviewMode === "off" ? 1 : collaborationConfig.maxDelegations,
                         maxDepth: collaborationConfig.maxDepth,
                         maxContributionChars: collaborationConfig.maxContributionChars,
                         maxTotalContributionChars: collaborationConfig.maxTotalContributionChars,
