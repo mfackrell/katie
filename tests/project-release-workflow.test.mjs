@@ -15,7 +15,7 @@ import {
   readReleaseState, recordReleaseRefusal, releaseBranch, writeReleaseState,
 } from '../scripts/project-release-handoff.mjs';
 import {
-  assertReadyReceipt, finishStep, mergeStep, openStep, readZipJson, receiptStep, releasePullRequestText, releaseReceipt, requireDispatchable,
+  assertReadyReceipt, finishStep, mergeStep, openStep, readZipJson, receiptStep, releasePullRequestText, releaseReceipt, requireDispatchable, uniqueStep,
 } from '../scripts/project-release-github.mjs';
 
 const hex = n => randomBytes(n).toString('hex');
@@ -442,4 +442,28 @@ test('typed receipt: outcome or typed refusal, bound to the dispatch ticket', ()
     assert.equal(releaseReceipt(done.env).outcome, 'integrated');
     assert.equal(releaseReceipt(done.env).note.reason, 'workflow_error');
   } finally { done.done(); }
+});
+
+test('replay: a handoff acts only in the first attempt of the first run that carries its ticket, before any write', async () => {
+  for (const name of ['integrate', 'merge']) {
+    const list = steps(job(name));
+    const verify = list.findIndex(step => step.includes('project-release-handoff.mjs verify'));
+    const unique = list.findIndex(step => step.includes('project-release-github.mjs unique'));
+    const firstWrite = list.findIndex(step => /project-release-(?:integrate|github)\.mjs (?:build|push|open|merge|check|receipt)/.test(step));
+    assert.ok(verify >= 0 && unique === verify + 1 && unique < firstWrite, name + ': replay refused right after authentication');
+    assert.doesNotMatch(list[unique], /\$\{\{ inputs\./, name + ': no input interpolated into the step');
+  }
+  const w = world();
+  try {
+    writeReleaseState('handoff', w.handoff, w.env);
+    const title = ticket => 'project-release integrate ' + ticket;
+    const runs = list => scripted([[/^GET \/repos\/acme\/widgets\/actions\/workflows\/project-release\.yml\/runs\?/, () => ({data: {workflow_runs: list}})]]);
+    const self = {id: 777, display_title: title(w.handoff.nonce)};
+    assert.deepEqual(await uniqueStep(runs([self, {id: 700, display_title: title(hex(16))}]).api, w.env), {outcome: 'unique'});
+    await assert.rejects(uniqueStep(runs([self, {id: 700, display_title: title(w.handoff.nonce)}]).api, w.env), refusedAs('dispatch_replayed'));
+    await assert.rejects(uniqueStep(runs([{id: 700, display_title: title(w.handoff.nonce)}]).api, w.env), refusedAs('dispatch_unverifiable'));
+    await assert.rejects(uniqueStep(runs([self]).api, {...w.env, GITHUB_RUN_ATTEMPT: '2'}), refusedAs('dispatch_replayed'));
+    // A later run with the same ticket does not invalidate the first one.
+    assert.deepEqual(await uniqueStep(runs([{id: 900, display_title: title(w.handoff.nonce)}, self]).api, w.env), {outcome: 'unique'});
+  } finally { rmSync(w.env.PROJECT_RELEASE_STATE, {recursive: true, force: true}); }
 });

@@ -75,6 +75,10 @@ jobs:
           KATIE_NATIVE_HANDOFF_HMAC_KEY: ${{ secrets.KATIE_NATIVE_HANDOFF_HMAC_KEY }}
           PROJECT_RELEASE_HANDOFF: ${{ inputs.handoff }}
         run: node scripts/project-release-handoff.mjs verify
+      - name: Refuse a replayed handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/project-release-github.mjs unique
       - name: Verify the READY receipt of the development run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -145,6 +149,10 @@ jobs:
           KATIE_NATIVE_HANDOFF_HMAC_KEY: ${{ secrets.KATIE_NATIVE_HANDOFF_HMAC_KEY }}
           PROJECT_RELEASE_HANDOFF: ${{ inputs.handoff }}
         run: node scripts/project-release-handoff.mjs verify
+      - name: Refuse a replayed handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/project-release-github.mjs unique
       - name: Re-assert that the exact integration commit changes only the approved scope
         env:
           GH_TOKEN: ${{ github.token }}

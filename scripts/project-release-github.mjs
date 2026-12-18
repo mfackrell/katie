@@ -10,7 +10,8 @@ import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {inflateRawSync} from 'node:zlib';
 import {
-  RELEASE_MIGRATION_WORKFLOW, RELEASE_QUALIFICATION_WORKFLOW, RELEASE_RECEIPT_FILE, ReleaseRefusal, readReleaseState,
+  RELEASE_HANDOFF_MAX_VALIDITY_MS, RELEASE_MIGRATION_WORKFLOW, RELEASE_QUALIFICATION_WORKFLOW, RELEASE_RECEIPT_FILE, RELEASE_WORKFLOW,
+  ReleaseRefusal, readReleaseState,
   releaseBranch, releaseOutput, releaseStateDir, requireReleaseHandoff, runReleaseStep, writeReleaseState,
 } from './project-release-handoff.mjs';
 
@@ -209,6 +210,21 @@ export async function openStep(api, env = process.env, {sleep = wait, now = Date
     qualificationRunId: run?.id ?? null, superseded}, env);
 }
 
+// A signed handoff acts once: only in the first attempt of the first run that
+// carries its ticket. A re-run, or a later dispatch of the same (public) inputs
+// while the handoff is still valid, is refused before anything is written.
+export async function uniqueStep(api, env = process.env, {now = Date.now} = {}) {
+  const phase = env.PROJECT_RELEASE_PHASE, handoff = requireReleaseHandoff(phase, env), self = Number(env.GITHUB_RUN_ID);
+  if (env.GITHUB_RUN_ATTEMPT !== '1') throw new ReleaseRefusal('dispatch_replayed', 'A re-run of a release run is never accepted.');
+  if (!Number.isSafeInteger(self) || self < 1) throw new ReleaseRefusal('dispatch_unverifiable', 'The run identity is unavailable.');
+  const since = new Date(now() - 2 * RELEASE_HANDOFF_MAX_VALIDITY_MS).toISOString().slice(0, 19) + 'Z';
+  const runs = await runsOf(api, handoff.repository, RELEASE_WORKFLOW, 'event=workflow_dispatch&created=' + encodeURIComponent('>=' + since));
+  if (!runs.some(run => run.id === self)) throw new ReleaseRefusal('dispatch_unverifiable', 'This run is not listed among the release runs.');
+  const earlier = runs.filter(run => run.id < self && String(run.display_title ?? '').split(/\s+/).includes(handoff.nonce));
+  if (earlier.length) throw new ReleaseRefusal('dispatch_replayed', 'The ticket of this handoff was already used by run ' + earlier[0].id + '.');
+  return {outcome: 'unique'};
+}
+
 // Is `commit` the head of, or contained in, the default branch?
 async function contained(api, repo, commit, defaultBranch) {
   const {status, data} = await api('GET', '/repos/' + repo + '/compare/' + commit + '...' + encodeURIComponent(defaultBranch), undefined, {allow: [404]});
@@ -332,8 +348,8 @@ async function main() {
     console.log(JSON.stringify({outcome: receipt.outcome, reason: receipt.reason ?? null}));
     return 0;
   }
-  const steps = {receipt: receiptStep, open: openStep, merge: mergeStep};
-  if (!steps[command]) { console.error('Usage: project-release-github.mjs receipt|open|merge|finish'); return 2; }
+  const steps = {unique: uniqueStep, receipt: receiptStep, open: openStep, merge: mergeStep};
+  if (!steps[command]) { console.error('Usage: project-release-github.mjs unique|receipt|open|merge|finish'); return 2; }
   return runReleaseStep(command, async () => {
     const result = await steps[command](releaseApi());
     console.log(JSON.stringify({step: command, outcome: result?.outcome ?? 'ok'}));
