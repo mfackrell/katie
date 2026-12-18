@@ -14,7 +14,7 @@
 -- changes work_projects.status or the verified evidence of the project.
 begin;
 
-create table public.project_releases (
+create table if not exists public.project_releases (
   id uuid primary key default gen_random_uuid(),
   project_id uuid not null references public.work_projects(id),
   verified_sha text not null check (verified_sha ~ '^[a-f0-9]{40}$'),
@@ -58,6 +58,8 @@ create table public.project_releases (
   production_deployment_id bigint check (production_deployment_id > 0),
   production_status_id bigint check (production_status_id > 0),
   production_url text check (production_url ~ '^https://[a-z0-9.-]+/$' and length(production_url) <= 2000),
+  -- The commit the production runtime itself runs (it equals the default-branch head and contains the merge).
+  production_commit text check (production_commit ~ '^[a-f0-9]{40}$'),
   live_acceptance jsonb,
   acceptance_attempts integer not null default 0 check (acceptance_attempts between 0 and 20),
   -- Typed failure and typed impediment.
@@ -90,13 +92,13 @@ create table public.project_releases (
   updated_at timestamptz not null default now(),
   unique (project_id, verified_sha)
 );
-create index project_releases_due on public.project_releases (next_check_at) where closed_at is null;
+create index if not exists project_releases_due on public.project_releases (next_check_at) where closed_at is null;
 
 alter table public.project_releases enable row level security;
 revoke all on table public.project_releases from public, anon, authenticated, service_role;
 grant select on table public.project_releases to service_role;
 
-create function public.project_release_state_rank(p_state text) returns integer
+create or replace function public.project_release_state_rank(p_state text) returns integer
 language sql immutable set search_path = public, pg_temp as $$
   select case p_state
     when 'requested' then 1 when 'integrating' then 2 when 'qualifying' then 3
@@ -107,14 +109,14 @@ $$;
 
 -- The one branch name a release attempt may use. The trusted workflow and the
 -- server derive the same name from the same three values.
-create function public.project_release_branch(p_project uuid, p_sha text, p_attempt integer) returns text
+create or replace function public.project_release_branch(p_project uuid, p_sha text, p_attempt integer) returns text
 language sql immutable set search_path = public, pg_temp as $$
   select 'release/' || left(replace(p_project::text, '-', ''), 8) || '-' || left(p_sha, 12)
     || case when p_attempt > 1 then '-r' || p_attempt::text else '' end
 $$;
 
 -- Approved scope prefix grammar (the same rule the project plan validator applies).
-create function public.project_release_prefix_valid(p_prefix text) returns boolean
+create or replace function public.project_release_prefix_valid(p_prefix text) returns boolean
 language sql immutable set search_path = public, pg_temp as $$
   select p_prefix is not null and length(p_prefix) between 3 and 200
     and p_prefix ~ '^(app|apps|components|lib|public|tests|docs)/[][a-zA-Z0-9_./-]+/?$'
@@ -122,7 +124,7 @@ language sql immutable set search_path = public, pg_temp as $$
     and p_prefix !~ '[.]env|[.]github|(^|/)[.]git(/|$)|node_modules'
 $$;
 
-create function public.project_release_plan_covers(p_plan jsonb, p_target text) returns boolean
+create or replace function public.project_release_plan_covers(p_plan jsonb, p_target text) returns boolean
 language sql immutable set search_path = public, pg_temp as $$
   select coalesce(p_plan->>'kind' = 'delivery-plan-v1'
     and jsonb_typeof(p_plan->'stages') = 'array'
@@ -139,7 +141,7 @@ $$;
 -- legacy approval without a plan, a plan that targets a Preview, a decision that
 -- predates the current scope approval, or an authority revoked as a whole yield
 -- NULL. Nothing else in the system grants a production release.
-create function public.project_release_authorization(p_project uuid) returns uuid
+create or replace function public.project_release_authorization(p_project uuid) returns uuid
 language sql stable security definer set search_path = public, pg_temp as $$
   with governing as (
     select root.id, root.owner_id, root.developer_proposal_id,
@@ -186,13 +188,13 @@ language sql stable security definer set search_path = public, pg_temp as $$
         and ratified.approved_at > governing.decided_at)
 $$;
 
-create function public.project_release_authorized(p_project uuid) returns boolean
+create or replace function public.project_release_authorized(p_project uuid) returns boolean
 language sql stable security definer set search_path = public, pg_temp as $$
   select public.project_release_authorization(p_project) is not null
 $$;
 
 -- Declarative invariants of a release row, enforced for every writer.
-create function public.project_release_guard() returns trigger
+create or replace function public.project_release_guard() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 declare
   old_rank integer;
@@ -208,8 +210,8 @@ begin
         new.integration_branch, new.integration_sha, new.pr_number, new.qualification_run_id,
         new.qualification_conclusion, new.preview_deployment_id, new.preview_status_id, new.preview_url,
         new.preview_acceptance, new.merge_sha, new.migration_run_id, new.migration_conclusion,
-        new.production_deployment_id, new.production_status_id, new.production_url, new.live_acceptance,
-        new.failure_reason, new.failure_evidence, new.failed_from, new.impediment, new.issue_comment_id,
+        new.production_deployment_id, new.production_status_id, new.production_url, new.production_commit,
+        new.live_acceptance, new.failure_reason, new.failure_evidence, new.failed_from, new.impediment, new.issue_comment_id,
         new.issue_closed_at, new.published_at, new.closed_at, new.integrating_at, new.qualifying_at,
         new.preview_verified_at, new.merging_at, new.merged_at, new.awaiting_production_at,
         new.live_verifying_at, new.released_at, new.failed_at) <> 0
@@ -278,6 +280,7 @@ begin
     or (old.production_deployment_id is not null and new.production_deployment_id is distinct from old.production_deployment_id)
     or (old.production_status_id is not null and new.production_status_id is distinct from old.production_status_id)
     or (old.production_url is not null and new.production_url is distinct from old.production_url)
+    or (old.production_commit is not null and new.production_commit is distinct from old.production_commit)
     or (old.live_acceptance is not null and new.live_acceptance is distinct from old.live_acceptance)
     or (old.failure_reason is not null and new.failure_reason is distinct from old.failure_reason)
     or (old.failed_from is not null and new.failed_from is distinct from old.failed_from)
@@ -327,12 +330,12 @@ begin
     if new_rank >= 7 and new.awaiting_production_at is null then
       raise exception 'PROJECT_RELEASE_EVIDENCE_MISSING: production request';
     end if;
-    if new_rank >= 8 and num_nulls(new.production_deployment_id, new.production_status_id, new.production_url) > 0 then
+    if new_rank >= 8 and num_nulls(new.production_commit, new.production_url) > 0 then
       raise exception 'PROJECT_RELEASE_EVIDENCE_MISSING: production deployment';
     end if;
     if new_rank >= 9 and (new.live_acceptance is null
       or new.live_acceptance->>'passed' is distinct from 'true'
-      or new.live_acceptance->>'headSha' is distinct from new.merge_sha
+      or new.live_acceptance->>'headSha' is distinct from new.production_commit
       or new.live_acceptance->>'projectId' is distinct from new.project_id::text
       or new.live_acceptance->>'contractHash' is distinct from new.contract_hash)
     then raise exception 'PROJECT_RELEASE_EVIDENCE_MISSING: live acceptance';
@@ -343,7 +346,8 @@ begin
       or (new_rank < 4 and num_nonnulls(new.preview_deployment_id, new.preview_status_id, new.preview_url,
           new.preview_acceptance) > 0)
       or (new_rank < 5 and num_nonnulls(new.merge_sha, new.migration_run_id, new.migration_conclusion) > 0)
-      or (new_rank < 8 and num_nonnulls(new.production_deployment_id, new.production_status_id, new.production_url) > 0)
+      or (new_rank < 8 and num_nonnulls(new.production_deployment_id, new.production_status_id, new.production_url,
+          new.production_commit) > 0)
       or (new_rank < 9 and num_nonnulls(new.live_acceptance, new.issue_comment_id, new.issue_closed_at,
           new.published_at, new.closed_at) > 0)
     then raise exception 'PROJECT_RELEASE_EVIDENCE_PREMATURE';
@@ -362,11 +366,12 @@ begin
   return new;
 end $$;
 
+drop trigger if exists project_release_guard on public.project_releases;
 create trigger project_release_guard before insert or update or delete on public.project_releases
   for each row execute function public.project_release_guard();
 
 -- The event trail is append-only and written by the release functions only.
-create function public.project_release_event_guard() returns trigger
+create or replace function public.project_release_event_guard() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
   if tg_op <> 'INSERT' then
@@ -378,14 +383,16 @@ begin
   return new;
 end $$;
 
+drop trigger if exists project_release_event_insert on public.project_events;
 create trigger project_release_event_insert before insert on public.project_events
   for each row when (left(new.event, 16) = 'project_release_')
   execute function public.project_release_event_guard();
+drop trigger if exists project_release_event_immutable on public.project_events;
 create trigger project_release_event_immutable before update or delete on public.project_events
   for each row when (left(old.event, 16) = 'project_release_')
   execute function public.project_release_event_guard();
 
-create function public.project_release_event(p_release public.project_releases, p_event text, p_data jsonb) returns void
+create or replace function public.project_release_event(p_release public.project_releases, p_event text, p_data jsonb) returns void
 language sql security definer set search_path = public, pg_temp as $$
   insert into project_events(project_id, event, data)
   values (p_release.project_id, p_event, jsonb_build_object(
@@ -398,7 +405,7 @@ $$;
 -- Every binding is derived here from committed state; the caller supplies only
 -- the project id. A completed and authorized project whose evidence cannot be
 -- bound gets one typed project_release_unavailable event per reason.
-create function public.project_release_request(p_project uuid) returns jsonb
+create or replace function public.project_release_request(p_project uuid) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   p work_projects;
@@ -496,7 +503,7 @@ end $$;
 
 -- One call per scheduler tick: open at most one newly eligible release, then
 -- lease at most one release that is due. Returns the leased row or NULL.
-create function public.project_release_claim(p_lease_seconds integer) returns jsonb
+create or replace function public.project_release_claim(p_lease_seconds integer) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   candidate uuid;
@@ -530,7 +537,7 @@ begin
 end $$;
 
 -- Shared entry of every leased mutation: global state lock, row lock, live lease.
-create function public.project_release_locked(p_id uuid, p_lease uuid) returns public.project_releases
+create or replace function public.project_release_locked(p_id uuid, p_lease uuid) returns public.project_releases
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   r project_releases;
@@ -547,7 +554,7 @@ end $$;
 -- The project a release belongs to must still be the completed project with the
 -- same verified head. Anything else refuses the step (the caller records a typed
 -- failure); it never alters the project.
-create function public.project_release_project(p_release public.project_releases, p_require_authority boolean)
+create or replace function public.project_release_project(p_release public.project_releases, p_require_authority boolean)
 returns public.work_projects
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -565,7 +572,7 @@ begin
   return p;
 end $$;
 
-create function public.project_release_number(p_evidence jsonb, p_key text) returns bigint
+create or replace function public.project_release_number(p_evidence jsonb, p_key text) returns bigint
 language sql immutable set search_path = public, pg_temp as $$
   select case when jsonb_typeof(p_evidence->p_key) = 'number' and (p_evidence->>p_key) ~ '^[1-9][0-9]{0,17}$'
     then (p_evidence->>p_key)::bigint else null end
@@ -575,7 +582,7 @@ $$;
 -- project, the evidence of the step it leaves and well-formed evidence of the
 -- step it enters. Re-entering the state already reached with the same evidence
 -- returns the row unchanged.
-create function public.project_release_transition(p_id uuid, p_lease uuid, p_to text, p_evidence jsonb, p_text text)
+create or replace function public.project_release_transition(p_id uuid, p_lease uuid, p_to text, p_evidence jsonb, p_text text)
 returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -595,8 +602,8 @@ begin
       or (p_to = 'qualifying' and (e->>'integrationSha' is distinct from r.integration_sha or e->>'baseSha' is distinct from r.base_sha))
       or (p_to = 'preview_verified' and project_release_number(e, 'statusId') is distinct from r.preview_status_id)
       or (p_to = 'merged' and e->>'mergeSha' is distinct from r.merge_sha)
-      or (p_to = 'live_verifying' and project_release_number(e, 'statusId') is distinct from r.production_status_id)
-      or (p_to = 'released' and e#>>'{acceptance,headSha}' is distinct from r.merge_sha)
+      or (p_to = 'live_verifying' and e->>'runtimeCommit' is distinct from r.production_commit)
+      or (p_to = 'released' and e#>>'{acceptance,headSha}' is distinct from r.production_commit)
     then raise exception 'PROJECT_RELEASE_EVIDENCE_CONFLICT';
     end if;
     return to_jsonb(r);
@@ -686,30 +693,33 @@ begin
     perform project_release_event(r, 'project_release_awaiting_production', jsonb_build_object(
       'request', 'production_deployment', 'environment', 'production', 'commitSha', r.merge_sha,
       'ref', r.default_branch, 'prNumber', r.pr_number, 'migrationRunId', r.migration_run_id,
-      'statement', 'production deployment of ' || r.merge_sha || ' required'));
+      'statement', 'production deployment of ' || r.merge_sha || ' required',
+      'window', 'Until production runs this commit, production differs from the default-branch head: owner approvals and native dispatch pause.'));
     note := 'Release: production deployment of ' || r.merge_sha || ' required (' || r.repository
-      || '). The release continues by itself once that deployment exists.';
+      || '). Until production runs it, owner approvals and native dispatch pause. The release continues by itself once production runs it.';
   elsif p_to = 'live_verifying' then
-    if project_release_number(e, 'deploymentId') is null or project_release_number(e, 'statusId') is null
-      or coalesce(e->>'url', '') !~ '^https://[a-z0-9.-]+/$' or e->>'commitSha' is distinct from r.merge_sha then
+    -- Proof of production is the runtime itself: the server that records this runs
+    -- as production at a commit that is the default-branch head and is (or
+    -- contains) the merge. A build status or deployment record alone never counts.
+    if coalesce(e->>'url', '') !~ '^https://[a-z0-9.-]+/$' or e->>'commitSha' is distinct from r.merge_sha
+      or e->>'environment' is distinct from 'production'
+      or coalesce(e->>'runtimeCommit', '') !~ '^[a-f0-9]{40}$' or e->>'defaultHead' is distinct from e->>'runtimeCommit'
+      or not coalesce(e->>'runtimeCommit' = r.merge_sha or e->>'containsMerge' = 'true', false) then
       raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
     end if;
     update project_releases set state = 'live_verifying', state_since = now(), live_verifying_at = now(),
-      production_deployment_id = project_release_number(e, 'deploymentId'),
-      production_status_id = project_release_number(e, 'statusId'), production_url = e->>'url',
+      production_url = e->>'url', production_commit = e->>'runtimeCommit',
       acceptance_attempts = 0, impediment = null where id = r.id returning * into r;
     perform project_release_event(r, 'project_release_live_verifying', jsonb_build_object(
-      'commitSha', r.merge_sha, 'deploymentId', r.production_deployment_id, 'statusId', r.production_status_id,
-      'url', r.production_url, 'runtimeCommit', e->'runtimeCommit'));
-    note := 'Release: production deployment of ' || r.merge_sha || ' found; live acceptance is running.';
+      'commitSha', r.merge_sha, 'runtimeCommit', r.production_commit, 'defaultHead', e->>'defaultHead',
+      'url', r.production_url, 'deploymentId', e->'deploymentId'));
+    note := 'Release: production runs ' || r.production_commit || ' (contains ' || r.merge_sha || '); live acceptance is running.';
   elsif p_to = 'released' then
     acceptance := e->'acceptance';
     if jsonb_typeof(acceptance) is distinct from 'object' or acceptance->>'passed' is distinct from 'true'
-      or acceptance->>'headSha' is distinct from r.merge_sha
+      or acceptance->>'headSha' is distinct from r.production_commit
       or acceptance->>'projectId' is distinct from r.project_id::text
       or acceptance->>'contractHash' is distinct from r.contract_hash
-      or project_release_number(acceptance, 'deploymentId') is distinct from r.production_deployment_id
-      or project_release_number(acceptance, 'statusId') is distinct from r.production_status_id
       or left(coalesce(acceptance->>'url', ''), length(r.production_url)) is distinct from r.production_url
       or pg_column_size(acceptance) > 262144 then
       raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
@@ -717,8 +727,8 @@ begin
     update project_releases set state = 'released', state_since = now(), released_at = now(),
       live_acceptance = acceptance, impediment = null where id = r.id returning * into r;
     perform project_release_event(r, 'project_release_released', jsonb_build_object(
-      'mergeSha', r.merge_sha, 'prNumber', r.pr_number, 'deploymentId', r.production_deployment_id,
-      'statusId', r.production_status_id, 'url', acceptance->>'url', 'checkedAt', acceptance->'checkedAt',
+      'mergeSha', r.merge_sha, 'prNumber', r.pr_number, 'productionCommit', r.production_commit,
+      'url', acceptance->>'url', 'checkedAt', acceptance->'checkedAt',
       'checks', jsonb_array_length(coalesce(acceptance->'checks', '[]'::jsonb))));
     note := 'Released to production: ' || (acceptance->>'url') || ' (commit ' || r.merge_sha || ').';
   end if;
@@ -734,7 +744,7 @@ begin
 end $$;
 
 -- Evidence and bookkeeping that does not change the state.
-create function public.project_release_record(p_id uuid, p_lease uuid, p_kind text, p_evidence jsonb, p_text text)
+create or replace function public.project_release_record(p_id uuid, p_lease uuid, p_kind text, p_evidence jsonb, p_text text)
 returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -852,7 +862,7 @@ begin
   return to_jsonb(r);
 end $$;
 
-create function public.project_release_close_failed(p_release public.project_releases, p_reason text, p_evidence jsonb, p_text text)
+create or replace function public.project_release_close_failed(p_release public.project_releases, p_reason text, p_evidence jsonb, p_text text)
 returns public.project_releases
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -882,7 +892,7 @@ begin
 end $$;
 
 -- Terminal, typed failure. Never touches the project's status or evidence.
-create function public.project_release_fail(p_id uuid, p_lease uuid, p_reason text, p_evidence jsonb, p_text text)
+create or replace function public.project_release_fail(p_id uuid, p_lease uuid, p_reason text, p_evidence jsonb, p_text text)
 returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -897,7 +907,7 @@ end $$;
 
 -- The default branch moved (or the integration became unusable) before anything
 -- was merged: archive the attempt in the trail and start a fresh integration.
-create function public.project_release_reintegrate(p_id uuid, p_lease uuid, p_reason text, p_evidence jsonb, p_max_attempts integer)
+create or replace function public.project_release_reintegrate(p_id uuid, p_lease uuid, p_reason text, p_evidence jsonb, p_max_attempts integer)
 returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -931,7 +941,7 @@ begin
 end $$;
 
 -- End of a tick: give the lease back and say when the release is due again.
-create function public.project_release_yield(p_id uuid, p_lease uuid, p_delay_seconds integer) returns boolean
+create or replace function public.project_release_yield(p_id uuid, p_lease uuid, p_delay_seconds integer) returns boolean
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   r project_releases;
@@ -947,7 +957,7 @@ begin
 end $$;
 
 -- Operator-only controls (never callable by the application runtime).
-create function public.project_release_cancel(p_id uuid, p_reason text) returns jsonb
+create or replace function public.project_release_cancel(p_id uuid, p_reason text) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   r project_releases;
@@ -961,7 +971,7 @@ begin
     jsonb_build_object('reason', left(coalesce(p_reason, ''), 600)), null));
 end $$;
 
-create function public.project_release_retry(p_id uuid, p_reason text) returns jsonb
+create or replace function public.project_release_retry(p_id uuid, p_reason text) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   r project_releases;
@@ -979,7 +989,7 @@ begin
   archived := jsonb_build_object('operatorReason', left(coalesce(p_reason, ''), 600), 'failureReason', r.failure_reason,
     'failedFrom', r.failed_from, 'failureEvidence', r.failure_evidence, 'previousAttempt', r.attempt,
     'baseSha', r.base_sha, 'integrationSha', r.integration_sha, 'prNumber', r.pr_number, 'mergeSha', r.merge_sha,
-    'productionDeploymentId', r.production_deployment_id, 'productionStatusId', r.production_status_id);
+    'productionUrl', r.production_url, 'productionCommit', r.production_commit);
   if r.merge_sha is null then
     update project_releases set state = 'requested', attempt = attempt + 1, retries = retries + 1,
       state_since = now(), next_check_at = now(), closed_at = null, failed_at = null,
@@ -995,8 +1005,8 @@ begin
     update project_releases set state = resumed, retries = retries + 1, state_since = now(), next_check_at = now(),
       closed_at = null, failed_at = null, failure_reason = null, failure_evidence = null, failed_from = null,
       impediment = null, acceptance_attempts = 0, dispatch_count = least(dispatch_count, 1),
-      production_deployment_id = null, production_status_id = null, production_url = null, live_acceptance = null,
-      live_verifying_at = null
+      production_deployment_id = null, production_status_id = null, production_url = null, production_commit = null,
+      live_acceptance = null, live_verifying_at = null
       where id = r.id returning * into r;
   end if;
   perform project_release_event(r, 'project_release_retried', archived);
@@ -1004,7 +1014,7 @@ begin
 end $$;
 
 -- Read-only explanation of why a project is, or is not, being released.
-create function public.project_release_eligibility(p_project uuid) returns jsonb
+create or replace function public.project_release_eligibility(p_project uuid) returns jsonb
 language sql stable security definer set search_path = public, pg_temp as $$
   select jsonb_build_object(
     'projectId', p.id, 'status', p.status, 'verifiedSha', p.verified_sha,
