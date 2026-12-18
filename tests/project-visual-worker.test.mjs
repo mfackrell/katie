@@ -28,3 +28,13 @@ test('protected Preview capture failures return bounded missing evidence rather 
  const {projectVisualAcceptance}=modules({'@/lib/projects/preview':{PreviewAccessUnavailable,verifyDeployedVisual:async()=>{throw new PreviewAccessUnavailable('private token');}}})('@/lib/projects/visual-acceptance');
  const result=await projectVisualAcceptance(p,{visualReview:native()});assert.equal(result.passed,false);assert.equal(result.visualAcceptance,null);assert.match(result.detail,/authenticated acceptance connection/);assert.doesNotMatch(result.detail,/private token/);
 });
+test('incremental deployed capture: pending waits and an exhausted infrastructure bound is never a visual failure',async()=>{
+ const fresh={...p,preview:{...p.preview,browserAcceptance:undefined}};
+ const queue=[{state:'pending',reason:'network',detail:'Deployed acceptance in progress: 2 of 12 units complete; infrastructure fault network (net::ERR_CONNECTION_RESET), retrying on a later tick.'},{state:'unavailable',reason:'network',detail:'Deployed acceptance unit control:mobile-390-light stayed inconclusive after 4 attempts: network'}];
+ const {projectVisualAcceptance}=modules({'@/lib/projects/preview':{PreviewAccessUnavailable:class extends Error{},advanceDeployedVisual:async()=>queue.shift()}})('@/lib/projects/visual-acceptance');
+ const waiting=await projectVisualAcceptance(fresh,{visualReview:native()});
+ assert.equal(waiting.passed,false);assert.equal(waiting.waiting,true);assert.match(waiting.detail,/bounded steps/);
+ const stopped=await projectVisualAcceptance(fresh,{visualReview:native()});
+ assert.equal(stopped.passed,false);assert.equal(stopped.waiting,undefined);assert.deepEqual(stopped.infrastructure,{kind:'deployed_acceptance_infrastructure',reason:'network'});
+ assert.match(stopped.detail,/no visual failure was found/);assert.doesNotMatch(stopped.detail,/Actual deployed visual acceptance failed/);
+});

@@ -1,5 +1,6 @@
 import {VISUAL_PROFILES,visualHash,type VisualManifest} from '../../scripts/project-visual-check.mjs';
-import {verifyDeployedVisual,PreviewAccessUnavailable} from './preview';
+import {advanceDeployedVisual,PreviewAccessUnavailable} from './preview';
+import {memoryAcceptanceStore,type AcceptanceStore} from './deployed-acceptance';
 import {digest} from './contract';
 import type {Project} from './store';
 
@@ -54,15 +55,22 @@ export function boundAssessmentVisualReview(p:Project,context:AcceptedAssessment
  return manifest.profiles.every((profile,index)=>{const reviewed=object((review.profiles as unknown[])[index]);return (receipt.imageHashes as unknown[])[index]===profile.screenshot.sha256&&reviewed?.screenshotSha256===profile.screenshot.sha256&&reviewed.reviewImageSha256===profile.screenshot.sha256;});
 }
 
-export async function projectVisualAcceptance(p:Project,verification:unknown,context:AcceptedAssessmentVisualContext|null=null){
- const failed=(detail:string,visualAcceptance:VisualManifest|null=null,pendingAssessmentReview=false)=>({passed:false,detail,visualAcceptance,pendingAssessmentReview});
+// `store` keeps the incremental capture progress between ticks. `waiting`: the
+// capture is still running (or retrying an infrastructure fault); the caller
+// waits. `infrastructure`: the capture stayed infrastructure-faulty beyond its
+// policy bound; never a product (visual) failure.
+export async function projectVisualAcceptance(p:Project,verification:unknown,context:AcceptedAssessmentVisualContext|null=null,store?:AcceptanceStore){
+ const failed=(detail:string,visualAcceptance:VisualManifest|null=null,pendingAssessmentReview=false,extra:{waiting?:boolean;infrastructure?:{kind:string;reason:string}}={})=>({passed:false,detail,visualAcceptance,pendingAssessmentReview,...extra});
  if(!p.spec||!p.preview||!p.verified_sha||p.preview.headSha!==p.verified_sha)return failed('Current head-bound Preview evidence is unavailable for visual acceptance.');
  const browser=object(p.preview.browserAcceptance),saved=browser?.visualAcceptance;
  let manifest:VisualManifest;
  if(boundDeployedVisual(p,saved))manifest=saved;
  else{
   try{
-   const captured=await verifyDeployedVisual(p.preview,p.spec.finalContract,p.id);
+   const progress=await advanceDeployedVisual(p.preview,p.spec.finalContract,p.id,{store:store??memoryAcceptanceStore()});
+   if(progress.state==='pending')return failed('Capturing current deployed visual evidence in bounded steps. '+progress.detail,null,false,{waiting:true});
+   if(progress.state==='unavailable')return failed(`Deployed visual acceptance infrastructure unavailable (${progress.reason}): ${progress.detail}. Final assessment is withheld; no visual failure was found.`.slice(0,1800),null,false,{infrastructure:{kind:'deployed_acceptance_infrastructure',reason:progress.reason}});
+   const captured=progress.result;
    if(!boundDeployedVisual(p,captured.manifest))return failed('Current deployed visual evidence does not match the exact project, candidate, contract and deployment.');
    manifest=captured.manifest;
   }catch(error){

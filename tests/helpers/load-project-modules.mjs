@@ -2,6 +2,13 @@ import test from 'node:test';import assert from 'node:assert/strict';import {rea
 const native=createRequire(import.meta.url);
 export function modules(overrides={}){
  for(const [key,value] of Object.entries(overrides))if(key.startsWith('@/'))overrides[resolve(key.slice(2))]=value;
+ // A single-shot deployed acceptance fake is also the incremental one that
+ // completes in its first tick (lib/projects/preview advanceDeployed*).
+ const preview=overrides[resolve('lib/projects/preview')];
+ if(preview&&typeof preview==='object'){
+  if(preview.verifyDeployedPreview&&!preview.advanceDeployedPreview)preview.advanceDeployedPreview=async(p,c,id)=>({state:'complete',result:await preview.verifyDeployedPreview(p,c,id),platformFindings:[]});
+  if(preview.verifyDeployedVisual&&!preview.advanceDeployedVisual)preview.advanceDeployedVisual=async(p,c,id)=>({state:'complete',result:await preview.verifyDeployedVisual(p,c,id),platformFindings:[]});
+ }
  const cache=new Map();
  const load=name=>{
   if(name in overrides)return overrides[name];

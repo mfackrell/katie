@@ -14,7 +14,7 @@ export type ReleasePolicy = {
   maxAttempts: number;
   /** Deployed acceptance runs per deployment before a failing acceptance is final. */
   maxAcceptanceAttempts: number;
-  /** A deployed acceptance (up to 90 s) starts only within this many milliseconds of the start of the scheduler invocation, whose route ends at 240 s (maxDuration); later ticks take it up. */
+  /** A deployed acceptance step (up to DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs of browser time after the handshake) starts only within this many milliseconds of the start of the scheduler invocation, whose route ends at 240 s (maxDuration); later ticks take it up. */
   acceptanceStartBudgetMs: number;
   /** Seconds until the next look at a release, by what it waits for. */
   pollSeconds: { dispatch: number; qualification: number; preview: number; migration: number; production: number; productionSlow: number;

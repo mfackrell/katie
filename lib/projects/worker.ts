@@ -1,7 +1,8 @@
 import {projectVisualAcceptance,boundAssessmentVisualReview,type AcceptedAssessmentVisualContext} from './visual-acceptance';
 import {organizationProjectEvidence} from './organization';
 import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
-import {verifyDeployedPreview,PreviewAccessUnavailable} from '@/lib/projects/preview';
+import {advanceDeployedPreview,verifyDeployedPreview,PreviewAccessUnavailable} from '@/lib/projects/preview';
+import {databaseAcceptanceStore} from './deployed-acceptance';
 import { Octokit } from '@octokit/rest';
 import { getSupabaseAdminClient } from '@/lib/data/supabase/admin';
 import { readMission } from '@/lib/missions/store';
@@ -74,8 +75,10 @@ async function advance(p: Project) {
     const runs = await projectRuns(p.id);
     const visualGate=async(verification:unknown,preflight=false)=>{
       const context=preflight&&providerControlled?await projectRpc<AcceptedAssessmentVisualContext|null>('project_org_accepted_assessment_visual_context',{p_project:p.id}):null;
-      const checked=await projectVisualAcceptance(p,verification,context);
-      if(!checked.passed&&!checked.pendingAssessmentReview)await finish('block',{detail:checked.detail,visualAcceptance:checked.visualAcceptance,
+      const checked=await projectVisualAcceptance(p,verification,context,databaseAcceptanceStore(projectRpc));
+      // Capture still in progress across ticks (or retrying an infrastructure fault): wait, never block.
+      if(checked.waiting){await finish('wait',{detail:checked.detail});return checked;}
+      if(!checked.passed&&!checked.pendingAssessmentReview)await finish('block',{detail:checked.detail,visualAcceptance:checked.visualAcceptance,...(checked.infrastructure?{infrastructure:checked.infrastructure}:{}),
         impediment:projectImpediment(p,checked.detail,['Inspected the exact current deployed visual matrix and saved native screenshot-review receipt.'],'Resolve the documented visual failure or missing independent screenshot evidence within existing project authority. Additional scope, retries or budget are not authorized by this check.')});
       return checked;
     };
@@ -311,7 +314,16 @@ async function advance(p: Project) {
     if(p.phase==='browser_check'){
         if(!p.preview||p.preview.headSha!==p.verified_sha)throw Error('Head-bound Preview candidate unavailable');
         try{
-            const result=await verifyDeployedPreview(p.preview,p.spec!.finalContract,p.id);
+            // Incremental: one bounded slice of browser units per tick. Only a
+            // COMPLETE result with product findings is a product failure.
+            const progress=await advanceDeployedPreview(p.preview,p.spec!.finalContract,p.id,{store:databaseAcceptanceStore(projectRpc)});
+            if(progress.state==='pending'){await finish('wait',{detail:'Actual deployed browser acceptance is running in bounded steps. '+progress.detail});return;}
+            if(progress.state==='unavailable'){
+              const detail=`Deployed acceptance infrastructure unavailable (${progress.reason}): ${progress.detail}. No product failure was found and no repair is requested.`.slice(0,1800);
+              await finish('block',{detail,infrastructure:{kind:'deployed_acceptance_infrastructure',reason:progress.reason},impediment:projectImpediment(p,detail,[`Attempted approved acceptance against ${p.preview.url} in bounded steps with retries.`],`Restore the availability of the deployment ${p.preview.url} or of the browser runtime, then resume this project. No additional scope or budget is authorized.`)});
+              return;
+            }
+            const result=progress.result;
             if(result.passed){await finish('browser',result);return;}
             const failures=result.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail).join('\n');
             const attempts=runs.filter(r=>r.kind==='development'&&r.milestone_index===p.spec!.milestones.length-1).length;
