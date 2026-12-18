@@ -162,6 +162,10 @@ test('a resumed task is sized from its own history, defects and organization', (
   const expectedTurns = policy.stages.management.baseTurns + 2;
   assert.equal(management.turns.expected, expectedTurns);
   assert.equal(management.turns.max, expectedTurns + plan.contingency.managementTurns);
+  // Policy decision: management contingency is half of the expected turns (5 expected turns -> 3 extra, 8 at most).
+  assert.equal(policy.stages.management.contingencyPercent, 50);
+  assert.equal(plan.contingency.managementTurns, 3);
+  assert.equal(management.turns.max, 8);
   assert.equal(plan.contingency.managementTurns, Math.max(policy.stages.management.minimumContingencyTurns, Math.ceil(expectedTurns * policy.stages.management.contingencyPercent / 100)));
   assert.ok(management.missionSlots >= management.turns.max);
   assert.equal(management.tokensPerTurn, policy.stages.management.tokensPerTurn);

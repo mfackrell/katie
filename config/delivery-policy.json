@@ -88,7 +88,7 @@
     "management": {
       "baseTurns": 3,
       "exceptionsPerTurn": 13,
-      "contingencyPercent": 100,
+      "contingencyPercent": 50,
       "minimumContingencyTurns": 2,
       "tokensPerTurn": 60000,
       "expectedTokensPerTurn": 30000,
@@ -183,7 +183,7 @@
     "stages.completion.secondsPerCall": "Wall time allowed per completion call in the window.",
     "stages.management.baseTurns": "Management turns the remaining pipeline needs when no exception requires a decision: follow-up commissioning, package evaluation, hand-over.",
     "stages.management.exceptionsPerTurn": "Exceptions a manager disposes of in one turn. Must equal the page size of the director's resolution stage in lib/projects/organization.ts.",
-    "stages.management.contingencyPercent": "Contingency management turns as a percentage of the expected turns.",
+    "stages.management.contingencyPercent": "Contingency management turns as a percentage of the expected turns (50: half as many extra turns as expected ones, never fewer than minimumContingencyTurns).",
     "stages.management.minimumContingencyTurns": "Lower bound for the contingency management turns.",
     "stages.management.tokensPerTurn": "Token allowance the scheduler gives one management mission; it is the enforced upper bound of a turn. A larger observed mission raises it.",
     "stages.management.expectedTokensPerTurn": "Prior for the actual tokens of one paid management turn when none was observed.",
