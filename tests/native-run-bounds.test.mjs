@@ -105,13 +105,16 @@ test('plan rounds are counted across runs through the checkpoint record and end 
 
 test('no paid phase and no verification starts that cannot finish before the run deadline; work in progress is kept',async()=>{
  let now=1_000_000;
- const deadline=createNativeRunDeadline({startedAt:now,timeoutSeconds:3000,now:()=>now});
+ // Enough time for exactly one verification (its timeout plus the start margin) and a little more.
+ const oneVerification=NATIVE_RUN_POLICY.verificationTimeoutSeconds+NATIVE_RUN_POLICY.verificationStartMarginSeconds;
+ const runSeconds=oneVerification+600;
+ const deadline=createNativeRunDeadline({startedAt:now,timeoutSeconds:runSeconds,now:()=>now});
  const head=sha('a');
  const resume={phase:'repair',completedCheckpointSha:head,lastCompleted:{verification:{head,passed:false},adaptiveRepair:{version:2,nextAction:'repair',candidateHead:head,iteration:0}}};
- // 3000 s remain: verification (2100+300) fits, the repair floor (1200) fits; after the repair 2400 s... advance the clock
+ // The first verification fits and the repair floor fits; the verification then uses all but 1500 s of the run.
  let verifications=0;
  const gated=lifecycle({failures:99,recovery:resume,options:{bounds:bounds(),deadline,
-  verifyCandidate:async h=>{verifications++;now+=1500*1000;return {head:h,passed:false,detail:'still failing'};}}});
+  verifyCandidate:async h=>{verifications++;now+=(runSeconds-1500)*1000;return {head:h,passed:false,detail:'still failing'};}}});
  await assert.rejects(gated.run(),error=>error.nativeStop?.kind==='run_time_exhausted');
  assert.equal(verifications,1,'the second verification would not finish before the deadline and is not started');
  assert.deepEqual(gated.phases(),['repair'],'the repair that started in time completed; no later paid phase was started');
