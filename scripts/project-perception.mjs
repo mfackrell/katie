@@ -78,26 +78,41 @@ function forcedColour(image,regions){
 // WCAG measures text contrast with the colours as specified, not with the
 // anti-aliased pixels one font rasterizer happens to produce. `ink` is the one
 // fill specified for the measured text: {colour:[r,g,b],alpha,opacity}. It is
-// used only when the picture confirms it: the best covered glyph pixels must
-// be the backdrop moved towards that fill by the coverage the forced fill
-// reveals. The contrast is then the fill composited over the backdrop actually
-// rendered behind every glyph pixel, whatever the font. Anything else returns
+// used only when the picture confirms it: in every colour channel in which the
+// forced fill reveals how much of a pixel the glyph covers, the best covered
+// glyph pixels must be the backdrop moved towards that fill by exactly that
+// coverage. Coverage is read per channel, because sub-pixel anti-aliasing
+// covers the channels of an edge pixel differently. The contrast is then the
+// fill composited over the backdrop actually rendered behind every glyph
+// pixel, whatever the font and however it is rasterized. Anything else returns
 // null and the pixels themselves are measured.
-const INK_SLACK=18,INK_SHARE=.2,INK_FIT=.8;
-function styledContrast(a,c,points,alphas,ink){
- const [tr,tg,tb]=ink.colour,fill=Math.min(1,Number(ink.alpha)),strength=Math.min(1,fill*Number(ink.opacity));
- if(!(fill>0)||!(strength>0)||![tr,tg,tb].every(Number.isFinite))return null;
- const order=[...alphas.keys()].filter(i=>alphas[i]>0).sort((x,y)=>alphas[y]-alphas[x]);
- const sample=order.slice(0,Math.max(4,Math.ceil(order.length/4)));
- if(sample.length<4)return null;
- let fits=0;
- for(const i of sample){
-  const p=points[i],k=Math.min(1,alphas[i])*fill,er=tr-c[p],eg=tg-c[p+1],eb=tb-c[p+2];
-  const miss=Math.abs(a[p]-c[p]-k*er)+Math.abs(a[p+1]-c[p+1]-k*eg)+Math.abs(a[p+2]-c[p+2]-k*eb);
-  if(miss<=INK_SLACK+INK_SHARE*k*(Math.abs(er)+Math.abs(eg)+Math.abs(eb)))fits++;
+const INK_SLACK=18,INK_SHARE=.2,INK_FIT=.8,INK_CHANNEL=48,INK_NEIGHBOUR=.5;
+function styledContrast(a,c,d,points,force,ink){
+ const target=ink.colour,fill=Math.min(1,Number(ink.alpha)),strength=Math.min(1,fill*Number(ink.opacity));
+ if(!(fill>0)||!(strength>0)||target?.length!==3||!target.every(Number.isFinite))return null;
+ const glyph=[];
+ for(const p of points){
+  let known=0,cover=0,miss=0,span=0,fits=true,low=1,high=0;
+  for(let k=0;k<3;k++){
+   const f=force[k]-c[p+k];if(Math.abs(f)<INK_CHANNEL)continue;
+   const e=fill*(target[k]-c[p+k]),q=(d[p+k]-c[p+k])/f,share=Math.min(1,Math.max(0,q));
+   if(q<-.1||q>1.1)fits=false;
+   known++;cover+=share;low=Math.min(low,share);high=Math.max(high,share);miss+=Math.abs(a[p+k]-c[p+k]-share*e);span+=share*Math.abs(e);
+  }
+  if(!known)continue;
+  // A channel the forced fill cannot reveal is covered about as much as the
+  // channels beside it, so it lies between those bounds of the same fill.
+  for(let k=0;k<3;k++){
+   if(Math.abs(force[k]-c[p+k])>=INK_CHANNEL)continue;
+   const e=fill*(target[k]-c[p+k]),moved=a[p+k]-c[p+k],from=Math.max(0,low-INK_NEIGHBOUR)*e,to=Math.min(1,high+INK_NEIGHBOUR)*e;
+   if(moved<Math.min(from,to)-INK_SLACK/3||moved>Math.max(from,to)+INK_SLACK/3)fits=false;
+  }
+  glyph.push({p,cover:cover/known,fits:fits&&miss<=INK_SLACK*known/3+INK_SHARE*span});
  }
- if(fits<sample.length*INK_FIT)return null;
- return median(order.map(i=>{const p=points[i];return ratio(.2126*linear(c[p]+strength*(tr-c[p]))+.7152*linear(c[p+1]+strength*(tg-c[p+1]))+.0722*linear(c[p+2]+strength*(tb-c[p+2])),luminanceAt(c,p));}));
+ const order=glyph.filter(g=>g.cover>0).sort((x,y)=>y.cover-x.cover);
+ const sample=order.slice(0,Math.max(4,Math.ceil(order.length/4)));
+ if(sample.length<4||sample.filter(g=>g.fits).length<sample.length*INK_FIT)return null;
+ return median(order.map(({p})=>ratio(.2126*linear(c[p]+strength*(target[0]-c[p]))+.7152*linear(c[p+1]+strength*(target[1]-c[p+1]))+.0722*linear(c[p+2]+strength*(target[2]-c[p+2])),luminanceAt(c,p))));
 }
 // Glyph pixels are those the forced text fill changes. Their contrast is the
 // rendered picture against the same picture with the glyphs removed, so the
@@ -125,9 +140,9 @@ export function textMetrics(base,clear,forced,region,force,opacity=1,ink=null){
  const unblend=(p,coverage)=>ratio(.2126*linear(c[p]+(a[p]-c[p])/coverage)+.7152*linear(c[p+1]+(a[p+1]-c[p+1])/coverage)+.0722*linear(c[p+2]+(a[p+2]-c[p+2])/coverage),luminanceAt(c,p));
  const pick=(weights,floor)=>{const chosen=[];for(let i=0;i<pixels;i++)if(weights[i]>=floor)chosen.push(i);return chosen;};
  const top=weights=>[...weights.keys()].filter(i=>weights[i]>0).sort((x,y)=>weights[y]-weights[x]).slice(0,Math.max(4,Math.ceil(pixels/4)));
+ const styled=ink?styledContrast(a,c,d,points,force,ink):null;
+ if(styled!==null)return{pixels,contrast:styled,mode:'styled'};
  if(aligned>=pixels*.9){
-  const styled=ink?styledContrast(a,c,points,alphas,ink):null;
-  if(styled!==null)return{pixels,contrast:styled,mode:'styled'};
   const coverage=alphas.map(alpha=>alpha<0?0:Math.min(1,alpha/Math.max(.01,opacity)));
   const solid=pick(coverage,.97);
   if(solid.length>=4)return{pixels,contrast:median(solid.map(i=>raw(points[i]))),mode:'solid'};

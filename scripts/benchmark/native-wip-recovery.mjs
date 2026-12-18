@@ -10,6 +10,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {protectedGitConfig} from './native-trust-boundary.mjs';
 import {checkpointEvidenceDigest,CHECKPOINT_EVIDENCE_LIMIT} from './native-checkpoint-evidence.mjs';
 import {NATIVE_RUN_POLICY} from './native-run-policy.mjs';
+import {verificationFacts} from './native-verification-summary.mjs';
 
 const fail=reason=>{throw Error('NATIVE_WIP_RECOVERY_DENIED: '+reason);};
 // Process-local evidence, issued only by the trusted host after record validation
@@ -552,6 +553,12 @@ export function recoveryCompletedEvidence(record,diagnostics){
    if(Object.hasOwn(saved,'visualEvidenceDigest')){
     if(!value.visualEvidence||digest(value.visualEvidence)!==saved.visualEvidenceDigest)fail('full lifecycle visual evidence missing or altered');
     delete expected.visualEvidence;expected.visualEvidenceDigest=saved.visualEvidenceDigest;
+   }
+   // The checkpoint keeps the structured verifier result as its digest and small facts
+   // (compactNativeEvidence); the full result is authenticated against that digest.
+   if(Object.hasOwn(saved,'structuredDigest')){
+    if(value.structured===undefined||digest(value.structured)!==saved.structuredDigest)fail('full lifecycle verification result missing or altered');
+    delete expected.structured;expected.structuredDigest=saved.structuredDigest;Object.assign(expected,verificationFacts(value.structured));
    }
    const omit=o=>Object.fromEntries(Object.entries(o).filter(([k])=>k!==field&&k!==hashKey));
    same(omit(expected),omit(saved),'full lifecycle candidate or verdict mismatch');

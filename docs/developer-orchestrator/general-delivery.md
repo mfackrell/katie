@@ -104,8 +104,9 @@ amounts, fail closed) are unchanged.
   depend on how a font is anti-aliased. The specified colour is used only when
   the picture confirms it (one plain fill, no filter, blend, mask, clipped
   background, SVG paint, generated content or form value, and the best covered
-  glyph pixels are the backdrop moved towards that fill); otherwise the glyph
-  pixels themselves are measured as before.
+  glyph pixels are the backdrop moved towards that fill, read per colour
+  channel so that grayscale and sub-pixel anti-aliasing give the same answer);
+  otherwise the glyph pixels themselves are measured as before.
 - Findings that belong to the host application's shared chrome are separated
   by rendering a path that does not exist on the same origin: only findings
   reproduced one for one there are listed as platform findings instead of

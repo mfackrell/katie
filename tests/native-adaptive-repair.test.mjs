@@ -6,7 +6,7 @@ import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {executeNativeDevelopmentLifecycle} from '../scripts/benchmark/native-development-lifecycle.mjs';
+import {executeNativeDevelopmentLifecycle,compactNativeEvidence} from '../scripts/benchmark/native-development-lifecycle.mjs';
 import {syntheticVisualReview} from './helpers/synthetic-visual-transport.mjs';
 
 // Frozen synthetic assignment: aggregate integer-cent, non-void transactions.
@@ -248,6 +248,20 @@ test('interruption at each durable transition resumes only pending engineering',
   assert.equal(result.finalReview.verdict,'pass');assert.equal(events.filter(p=>p==='implementation').length,1);assert.equal(events.filter(p=>p==='repair').length,1);assert.equal(events.filter(p=>p==='review').length,0);// Changed deliberately: the candidate that failed verification gets no paid initial review.
   assert.equal(events.filter(p=>p==='final-review').length,1);
  }
+});
+test('a checkpoint that compacted a structured verifier result is restored from the authenticated full result',async()=>{
+ const head='c'.repeat(40),detail='gate failed',findings='needs work';
+ const structured={version:1,kind:'project-verification',headSha:head,outcome:'failed',passed:false,stages:[{id:'typecheck',status:'failed',failureCount:2,failures:['a.ts(1,1): error','b.ts(2,2): error']},{id:'browser',status:'passed'}],platformFindings:[],notes:[]};
+ const full={verification:{head,passed:false,detail,structured},review:{phase:'review',reviewedHeadSha:head,verdict:'changes_requested',findings}};
+ // The record is exactly what the lifecycle publishes for this evidence.
+ const last={verification:compactNativeEvidence(full.verification,'detail'),review:compactNativeEvidence(full.review,'findings'),adaptiveRepair:{version:2,nextAction:'repair',candidateHead:head,iteration:0,stagnant:0,seen:[]}};
+ assert.equal(last.verification.structured,undefined);assert.match(last.verification.structuredDigest,/^[a-f0-9]{64}$/);assert.deepEqual(last.verification.failedStages,['typecheck']);
+ const record={phase:'repair',completedCheckpointSha:head,lastCompleted:last};
+ const recovered=recoveryCompletedEvidence(record,{lifecycleEvidence:full});
+ assert.deepEqual(recovered.verification,full.verification,'the repair is driven by the full structured result again');
+ for(const structuredChange of [undefined,{...structured,stages:[...structured.stages,{id:'gate',status:'failed'}]},{...structured,outcome:'passed'}])
+  assert.throws(()=>recoveryCompletedEvidence(record,{lifecycleEvidence:{...full,verification:{...full.verification,structured:structuredChange}}}),/RECOVERY_DENIED: full lifecycle verification result missing or altered/);
+ assert.throws(()=>recoveryCompletedEvidence(record,{lifecycleEvidence:{...full,verification:{...full.verification,passed:true}}}),/RECOVERY_DENIED: full lifecycle candidate or verdict mismatch/);
 });
 test('full authenticated long findings preserve repair instructions and stagnation across recovery',async()=>{
  for(const changedTail of [false,true]){

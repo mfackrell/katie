@@ -432,3 +432,19 @@ test('page audit: what cannot be measured is reported, the result shape is uncha
   assert.equal(complete.allIssues.length,40);assert.deepEqual(complete.issues,complete.allIssues.slice(0,32));
  });
 });
+
+test('sub-pixel anti-aliasing, which covers the colour channels of an edge pixel unequally, does not change the contrast of a specified fill',()=>{
+ const backdrop=picture(120,40,DARK),region=whole(backdrop),styled=contrastRatio(LIGHT,DARK),ink={colour:LIGHT,alpha:1,opacity:1};
+ const per=(colour,shares)=>colour.map((value,i)=>Math.round(DARK[i]+(value-DARK[i])*shares[i]));
+ // Stems with a solid core and edges whose channels are covered unequally, as an LCD rasterizer paints them.
+ const stems=colour=>{const image=copy(backdrop);for(let x=0;x<6;x++){paint(image,10+x*8,8,1,24,per(colour,[.25,.5,.75]));paint(image,11+x*8,8,2,24,colour);paint(image,13+x*8,8,1,24,per(colour,[.75,.5,.25]));}return image;};
+ const lcd=textMetrics(stems(LIGHT),backdrop,stems(MAGENTA),region,MAGENTA,1,ink);
+ assert.equal(lcd.mode,'styled');assert.ok(Math.abs(lcd.contrast-styled)<1e-9,String(lcd.contrast));
+ // Without a specified fill, or with one the picture contradicts, the pixels decide as before.
+ assert.notEqual(textMetrics(stems(LIGHT),backdrop,stems(MAGENTA),region,MAGENTA,1,null).mode,'styled');
+ const painted=[90,90,90],contradicted=textMetrics(stems(painted),backdrop,stems(MAGENTA),region,MAGENTA,1,ink);
+ assert.notEqual(contradicted.mode,'styled');assert.ok(contradicted.contrast<=contrastRatio(painted,DARK)+.01,String(contradicted.contrast));
+ // A channel the forced fill cannot reveal still has to lie between the backdrop and the fill.
+ const tinted=stems(LIGHT);for(let x=0;x<6;x++)paint(tinted,11+x*8,8,2,24,[LIGHT[0],DARK[1],LIGHT[2]]);
+ assert.notEqual(textMetrics(tinted,backdrop,stems(MAGENTA),region,MAGENTA,1,{colour:[LIGHT[0],255,LIGHT[2]],alpha:1,opacity:1}).mode,'styled');
+});

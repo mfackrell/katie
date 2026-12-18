@@ -14,7 +14,7 @@ import {integratedOwnerBrowser} from './lifecycle-owner-integrated-browser.mjs';
 import {postgresClient,githubTransport} from './lifecycle-qualification-adapters.mjs';
 import {createLifecycleCheckpoint,qualifyLifecycleContinuation,archive} from './qualify-lifecycle-continuation.mjs';
 import {projectMarker} from '../../scripts/project-context.mjs';
-import {VISUAL_PROFILES,readVisualEvidence} from '../../scripts/project-visual-check.mjs';
+import {MATRIX_PROFILES,VISUAL_PROFILES,readVisualEvidence} from '../../scripts/project-visual-check.mjs';
 import {encodeNativeHandoff} from '../../scripts/benchmark/native-dispatch-contract.mjs';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import config from '../../config/benchmark-715-production-qualification.json' with {type:'json'};
@@ -35,6 +35,9 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
  for(const name of ['20261022093000_separate_project_resource_estimates.sql','20261028193000_standalone_provider_attempt_ledger.sql','20261101160000_ordinary_developer_authority.sql'])await db.query(readFileSync('supabase/migrations/'+name,'utf8'));
  await db.query('set role service_role');
  }
+ // The scheduler keeps deployed acceptance units in the database; the
+ // historical schema of this fixture predates that table.
+ await db.query('reset role');await db.query(readFileSync('supabase/migrations/20261218210000_deployed_acceptance_units.sql','utf8'));await db.query('set role service_role');
  const fixture=rejected?retained.fixture:await createLifecycleCheckpoint(db,ids,{initial:true});
  const {root,remote,context,baseline,one}=fixture,trace=[],report={version:1,mode:rejected?'rejected-retained':adequate?'adequate':'shortage',syntheticOnly:true,paidInference:0,ids,baseline,contract:context.contract,contractHash:context.contractHash,scenarios:[],trace};
  const ledger=async()=>(await db.query(`select jsonb_build_object('calls',(select jsonb_agg(to_jsonb(c) order by id) from benchmark_budget_calls c where account_id=$1),'exposures',(select jsonb_agg(to_jsonb(e) order by call_id) from benchmark_dollar_exposures e where account_id=$1),'account',(select to_jsonb(a) from benchmark_budget_accounts a where id=$1)) value`,[ids.account])).rows[0].value;
@@ -240,7 +243,7 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   assert.equal(initialBrowser.passed,false);assert.equal(initialBrowser.projectId,ids.project);assert.equal(initialBrowser.contractHash,context.contractHash);
   assert.equal(initialBrowser.headSha,record.lastCompleted.verification.head);
   assert.deepEqual(context.contract.scenarios[0].steps,[{action:'expectText',selector:'#state',value:'Recovered'}]);
-  assert.deepEqual(initialBrowser.checks,[{name:context.contract.scenarios[0].name,passed:false,detail:VISUAL_PROFILES.map(profile=>profile.id+': Rendered text does not equal approved expected value').join('; ')}]);
+  assert.deepEqual(initialBrowser.checks,[{name:context.contract.scenarios[0].name,passed:false,detail:'all '+MATRIX_PROFILES.length+' profiles: step 1 expectText "#state": Rendered text does not equal approved expected value'}]);
   report.initialBrowserFailure=initialBrowser;
   report.checkpoint=record;report.forecasts=first.diagnostics.capacityForecasts;assert.equal(report.forecasts.at(-1).status,'insufficient');assert.notEqual(report.forecasts[0].status,'insufficient');
   historical=await ledger();for(const row of prior.calls??[])assert.deepEqual(historical.calls.find(c=>c.id===row.id),row);
