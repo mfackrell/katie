@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState,type ReactNode} from 'react';
 import {ownerSessionBearer} from '@/lib/tools/browser-owner-session';
+import type {DeliveryStoredProposal} from '@/lib/projects/lifecycle-owner-types';
 
 type Position={cumulativeTokens:number;developmentTokens:number;developmentCalls:number;completionCalls:number;completionTokens:number;assessmentTokens:number;assessmentCalls:number|null;expiresAt:number|null;ceilingMicrousd:string;accountEncumberedTokens?:number;developmentConsumedCalls?:number;developmentEncumberedTokens?:number;committedMicrousd?:string;outstandingMicrousd?:string;durationSeconds?:number|null};
 type Proposal={version?:'lifecycle-owner-proposal-v1';id:string;binding:{taskId:string;projectId:string;scopeHash:string};checkpointSha:string;renewal?:{kind:'expired-unused-ordinary-v1';cutoffMs:number;projectWindow?:{priorCutoff:string}};scope:unknown;acceptance:unknown;currentPhase:string;completed:string[];remaining:string[];shortages:string[];uncertainties:string[];evidence:unknown;current:Position;proposed:Position;additions:{tokens:number;nativeCalls:number;developmentTokens:number;completionCalls:number;assessmentTokens:number;assessmentCalls:number};estimatedIncrementalMicrousd:string|null;conservativeIncrementalMicrousd:string|null;knownEstimatedIncrementalMicrousd?:string|null;unestimatedCostStages?:string[];expiresAt:number};
@@ -14,7 +15,10 @@ type DeliveryPlan={
  composer:{current:number;proposed:number};reviewer:{current:number;proposed:number};
  assignmentTokens:number;callsPerAssignment:number;
 };
-type Result={state:string;taskId?:string;proposal?:Proposal|InitialProposal;error?:string;reasons?:string[]};
+type Result={state:string;taskId?:string;proposal?:Proposal|InitialProposal|DeliveryStoredProposal;error?:string;reasons?:string[]};
+// Delivery proposals stay valid for days; their status is re-read on this interval, never only at expiry.
+const DELIVERY_STATUS_POLL_MS=60000;
+const isDelivery=(p:Result['proposal']):p is DeliveryStoredProposal=>Boolean(p&&'authorization' in p&&p.authorization==='delivery-authorization-v1');
 const dollars=(v:string|null|undefined)=>{if(v==null||!/^\d+(?:\.\d+)?$/.test(v))return 'Unknown';const cents=(BigInt(v.split('.')[0])+5000n)/10000n;return '$'+(cents/100n).toLocaleString('en-US')+'.'+(cents%100n).toString().padStart(2,'0');};
 const exactDollars=(v:string|null|undefined)=>v&&/^\d+$/.test(v)?'$'+(BigInt(v)/1000000n).toString()+'.'+v.padStart(6,'0').slice(-6):'Unknown';
 const number=(v:number|null|undefined)=>v==null||!Number.isFinite(v)?'Unknown':v.toLocaleString();
@@ -70,7 +74,8 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
    if(version!==epoch.current||submitting.current)return;
    // Limit repeated expensive history reads while the owner reviews the
    // proposal. Explicit refresh and server-side decision checks stay live.
-   nextPoll.current=response.ok&&(data.state==='pending'||data.state==='stale')&&data.proposal
+   nextPoll.current=response.ok&&isDelivery(data.proposal)?Date.now()+DELIVERY_STATUS_POLL_MS
+    :response.ok&&(data.state==='pending'||data.state==='stale')&&data.proposal
     ?data.proposal.expiresAt:response.ok?0:Date.now()+60000;
    setResult(data);setError(response.ok?'':data.error??'Approval status unavailable');
    if(explicit)setSubmissionError('');
@@ -100,7 +105,7 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
    if(!response.ok){
     if(response.status===409&&(data.state==='stale'||data.state==='expired')){
      setResult({...result,state:data.state});
-     if(data.state==='stale')nextPoll.current=proposal.expiresAt;
+     if(data.state==='stale')nextPoll.current=isDelivery(proposal)?Date.now()+DELIVERY_STATUS_POLL_MS:proposal.expiresAt;
     }
     throw Error(data.error??'Decision not committed. Refresh before retrying.');
    }
@@ -152,6 +157,28 @@ export function LifecycleOwnerApproval({chatId,onCommitted}:{chatId?:string;onCo
    </footer>
   </dialog>
  </section>;
+ if(isDelivery(p)){
+  const plan=p.proposed.delivery,ceiling=p.organizationCeiling;
+  return modal(<>
+   <p role="status">{result.state==='stale'?'The project changed since this proposal was prepared. Katie prepares an updated proposal automatically.':statuses[result.state]??result.state}</p>
+   <p className="mt-3 text-sm font-semibold">One approval carries the remaining work through implementation and repair, independent review, preview acceptance, release and live verification.</p>
+   <div className="mt-3 overflow-auto"><table className="w-full text-left text-sm"><tbody>{[
+    ['Maximum authorized exposure',exactDollars(p.maximumAuthorizedExposureMicrousd)],
+    ['Expected cost',exactDollars(p.expectedCostMicrousd)],
+    ['Coding runs',`Up to ${number(plan.native.maxDispatches)}, each up to ${number(plan.native.run.timeoutSeconds/60)} minutes`],
+    ['Execution window',`${number(Math.round(p.window.seconds/3600))} hours, starting when you approve`],
+    ['Organization spending ceiling',ceiling?`${exactDollars(ceiling.priorMicrousd)} → ${exactDollars(ceiling.nextMicrousd)}`:'Unchanged'],
+    ['Capacity for the whole remaining work',p.guaranteedCompletion?'Confirmed on every limit':'Not confirmed'],
+    ['Proposal valid until',date(p.expiresAt)],
+   ].map(([label,value])=><tr key={label}><th className="py-2 pr-3 font-normal">{label}</th><td>{value}</td></tr>)}</tbody></table></div>
+   <p className="mt-3 text-sm font-semibold">What this approval covers</p>
+   <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">{p.covers.map(item=><li key={item}>{item}</li>)}</ul>
+   <p className="mt-2 text-sm">Contingency: {p.contingency.statement}</p>
+   <p className="mt-2 text-sm">The maximum is a ceiling, not a charge: only actual usage is charged, at the verified price of each call. Unused capacity creates no charge.</p>
+   <details className="mt-3"><summary>Review every limit this approval changes</summary><table className="w-full text-left text-xs"><thead><tr><th>Limit</th><th>Current</th><th>Approved</th></tr></thead><tbody>{p.amendments.map(a=><tr key={`${a.ledger}:${a.id??''}`}><th className="py-1 pr-2 font-normal">{a.ledger}{a.role?` (${a.role})`:''}</th><td className="pr-2">{String(a.prior)}</td><td>{String(a.next)}</td></tr>)}</tbody></table></details>
+   <details className="mt-3"><summary>Review the exact proposal</summary><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(p,null,2)}</pre></details>
+  </>);
+ }
  if(p?.version==='ordinary-native-authorization-v1')return modal(<>
   <p role="status">{statuses[result.state]??result.state}</p>
   <p className="mt-2 break-all">Task: {p.binding.taskId}<br/>Project: {p.binding.projectId}<br/>Approved scope: {p.binding.scopeHash}</p>
