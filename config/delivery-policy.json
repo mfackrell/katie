@@ -66,7 +66,8 @@
       "timeoutSeconds": 16200,
       "secondsPerCall": 90,
       "verificationBaseSeconds": 600,
-      "verificationSecondsPerScenarioProfile": 60
+      "verificationSecondsPerScenarioProfile": 60,
+      "verificationSecondsPerModelScenario": 5
     },
     "dispatches": {
       "contingency": 2,
@@ -161,6 +162,7 @@
     "native.run.secondsPerCall": "Prior for the wall time of one native call including its tool work, used to size the number of runs when no phase timing was observed.",
     "native.run.verificationBaseSeconds": "Fixed wall time of one deterministic verification pass.",
     "native.run.verificationSecondsPerScenarioProfile": "Extra verification wall time per acceptance scenario and browser profile.",
+    "native.run.verificationSecondsPerModelScenario": "Extra verification wall time per registered model scenario (cheap deterministic checks).",
     "native.dispatches.contingency": "Extra workflow runs allowed beyond the computed number, for runs that end early for infrastructure or run-time reasons.",
     "native.dispatches.maximum": "Upper bound for runs under one owner decision (the database accepts 1 to 50).",
     "stages.completion.assignments": "Completion assignments after the native run when the organization lists no completion contracts (compose and review).",

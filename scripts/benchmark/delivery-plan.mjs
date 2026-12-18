@@ -73,7 +73,7 @@ const POLICY_SHAPE = {
     expected: {tokensPerCall: 'positive'},
     run: {
       timeoutSeconds: 'positive', secondsPerCall: 'positive', verificationBaseSeconds: 'integer',
-      verificationSecondsPerScenarioProfile: 'integer',
+      verificationSecondsPerScenarioProfile: 'integer', verificationSecondsPerModelScenario: 'integer',
     },
     dispatches: {contingency: 'integer', maximum: 'positive'},
   },
@@ -416,8 +416,9 @@ function assemble(context, contingencyRepairs, contingencyTurnLimit) {
   // Wall time: every native call plus one verification pass per resume, implementation and repair round.
   const timed = NATIVE_PHASES.reduce((sum, phase) => ({calls: sum.calls + observed.phases[phase].calls, seconds: sum.seconds + observed.phases[phase].seconds}), {calls: 0, seconds: 0});
   const secondsPerCall = timed.calls > 0 && timed.seconds > 0 ? Math.max(1, ceilDiv(timed.seconds, timed.calls)) : policy.native.run.secondsPerCall;
-  const verificationSeconds = policy.native.run.verificationBaseSeconds +
-    times(times(scope.contract.scenarios, Math.max(1, scope.contract.profiles), 'scope.contract'), policy.native.run.verificationSecondsPerScenarioProfile, 'scope.contract');
+  const verificationSeconds = safe(policy.native.run.verificationBaseSeconds +
+    times(times(scope.contract.scenarios, Math.max(1, scope.contract.profiles), 'scope.contract'), policy.native.run.verificationSecondsPerScenarioProfile, 'scope.contract') +
+    times(scope.contract.modelScenarios, policy.native.run.verificationSecondsPerModelScenario, 'scope.contract'), 'scope.contract');
   const nativeSeconds = times(nativeCalls, secondsPerCall, 'native.seconds') + times(1 + implementing + maxRepairs, verificationSeconds, 'native.seconds');
   const timeoutSeconds = policy.native.run.timeoutSeconds;
   const maxDispatches = Math.min(policy.native.dispatches.maximum, Math.max(1, ceilDiv(nativeSeconds, timeoutSeconds)) + policy.native.dispatches.contingency);
