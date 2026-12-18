@@ -5,6 +5,7 @@ import {encodeDeveloperHandoff,readDeveloperHandoff,classifyDeveloperDispatchAut
 import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryContinued} from '@/lib/projects/lifecycle-owner-types';
 import deliveryPolicy from '@/config/delivery-policy.json';
 import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,recordLifecycleImpediment,recordDispatchRefusal} from '@/lib/projects/delivery-impediments';
+import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
 import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence} from '../../scripts/benchmark/native-wip-recovery.mjs';
@@ -684,7 +685,8 @@ export function deliveryUpkeepAction(live:LifecycleLive):'continue'|'propose'|'w
 /**
  * Per-minute upkeep of delivery authorizations. Every blocked native development task of an active project is
  * either continued under its existing owner decision (when the database calls its stop continuable) or has
- * exactly one live owner proposal. Reads are cheap; at most `upkeep.maxActionsPerPass` tasks per pass are
+ * exactly one live owner proposal, announced once in the project's conversation. Reads are cheap; at most
+ * `upkeep.maxActionsPerPass` tasks per pass are
  * authenticated through GitHub. Failures are persisted as typed impediments and retried with a growing delay.
  */
 export async function maintainDeliveryAuthorizations(){
@@ -718,7 +720,12 @@ export async function maintainDeliveryAuthorizations(){
    if(read.error||!read.data)throw new LifecycleImpediment('authority_state_unavailable',{message:databaseMessage(read.error).slice(0,300)});
    const live=read.data;snapshotHash=live.snapshotHash;
    let action=deliveryUpkeepAction(live);
-   if(action==='wait')continue;
+   if(action==='wait'){
+    // A proposal nobody was told about cannot be decided: the live one is announced once in the project's conversation.
+    if(awaitsAnnouncement(live)&&!impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))
+     await announceLiveProposal(db as unknown as AnnouncementDb,live);
+    continue;
+   }
    // The same impediment on an unchanged state waits for its retry delay; any change of state is retried at once.
    if(impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))continue;
    if(typeof action==='object')throw new LifecycleImpediment(action.impediment);

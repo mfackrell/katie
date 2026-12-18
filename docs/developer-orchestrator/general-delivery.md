@@ -40,6 +40,13 @@ amounts, fail closed) are unchanged.
   72 hours and 30 days.
 - Before the plan is sized, exceptions that later events have overtaken are
   closed (section 6), so stale exceptions do not inflate management work.
+- The live proposal is announced once in the project's own conversation
+  (`lib/projects/proposal-announcement.ts`, through `project_publish`, recorded
+  as `lifecycle_owner_approval_announced`). A stored proposal alone is invisible:
+  the dialog opens in that conversation, and without the announcement nothing
+  tells the owner that a decision is waiting. A replacement proposal is
+  announced in its turn; a failed announcement is a typed impediment and is
+  retried with the usual delay.
 - The owner dialog (`components/lifecycle-owner-approval.tsx`) shows the
   maximum authorized exposure, the expected cost, the number of runs, the
   delivery window, any change to the organization ceiling, the expiry, and that
