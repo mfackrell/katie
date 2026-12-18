@@ -98,7 +98,7 @@ const POLICY_SHAPE = {
   },
   window: {minimumSeconds: 'positive', contingencyPercent: 'integer'},
   upkeep: {
-    proposalRetrySeconds: 'positive', lostDispatchSeconds: 'positive', handoffValiditySeconds: 'positive',
+    proposalRetrySeconds: 'positive', proposalRetryMaxSeconds: 'positive', lostDispatchSeconds: 'positive', handoffValiditySeconds: 'positive',
     maxActionsPerPass: 'positive', maxCandidatesPerPass: 'positive',
   },
 };
@@ -148,6 +148,7 @@ export function assertDeliveryPolicy(policy) {
   if (policy.platform.minDurationSeconds > policy.platform.maxDurationSeconds) fail('policy_invalid', {field: 'platform.maxDurationSeconds'});
   // A dispatch may be called lost only after its signed handoff can no longer start a run.
   if (policy.upkeep.lostDispatchSeconds <= policy.upkeep.handoffValiditySeconds) fail('policy_invalid', {field: 'upkeep.lostDispatchSeconds'});
+  if (policy.upkeep.proposalRetryMaxSeconds < policy.upkeep.proposalRetrySeconds) fail('policy_invalid', {field: 'upkeep.proposalRetryMaxSeconds'});
   return policy;
 }
 

@@ -102,6 +102,7 @@ test('the policy is strict, fully documented and bound by its digest', () => {
     amend(policy, p => { p.upkeep.maxActionsPerPass = 0; }),
     // A dispatch is lost only after its signed handoff can no longer start a run.
     amend(policy, p => { p.upkeep.lostDispatchSeconds = p.upkeep.handoffValiditySeconds; }),
+    amend(policy, p => { p.upkeep.proposalRetryMaxSeconds = p.upkeep.proposalRetrySeconds - 1; }),
   ]) assert.throws(() => deliveryPlan({...resumed(), policy: broken}), error => error instanceof DeliveryPlanError && error.reason === 'policy_invalid');
   // The policy must describe the executor: the director disposes of exceptions in pages of this size.
   const page = /const page=pending\?\[\]:open\.slice\(0,(\d+)\);/.exec(read('../lib/projects/organization.ts'));
