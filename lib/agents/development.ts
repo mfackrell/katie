@@ -5,7 +5,9 @@ import {encodeDeveloperHandoff,readDeveloperHandoff,classifyDeveloperDispatchAut
 import type {LifecycleSnapshot,LifecycleOffer} from '@/lib/projects/lifecycle-owner-types';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
-import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {checkpointEvidenceStore} from '../../scripts/benchmark/native-checkpoint-evidence.mjs';
+import {NATIVE_RUN_POLICY,NATIVE_STOP_KINDS,nativeStopContinuable} from '../../scripts/benchmark/native-run-policy.mjs';
 import {lifecycleProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
 import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
 import {getDevelopmentProjectContext,acceptanceBinding,projectRpc,type Context} from '@/lib/projects/store';
@@ -35,6 +37,13 @@ const visualReviewSchema=z.object({
  version:z.literal(1),projectId:z.string().uuid(),headSha:z.string().regex(/^[a-f0-9]{40}$/),contractHash:z.string().regex(/^[a-f0-9]{64}$/),manifestHash:z.string().regex(/^[a-f0-9]{64}$/),passed:z.boolean(),previousHeadSha:z.string().regex(/^[a-f0-9]{40}$/).optional(),
  profiles:z.array(z.object({id:z.enum(['mobile-390-light','mobile-390-dark','mobile-430-light','mobile-430-dark','desktop-light','desktop-dark']),screenshotSha256:z.string().regex(/^[a-f0-9]{64}$/),reviewImageSha256:z.string().regex(/^[a-f0-9]{64}$/),previousScreenshotSha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),passed:z.boolean(),findings:z.string().trim().min(1).max(1200),comparison:z.object({regression:z.boolean(),findings:z.string().trim().min(1).max(1200)}).strict().nullable()}).strict()).length(6)
 }).strict();
+// Typed stop of a blocked native run (CONTRACT: delivery plan, section 4). The
+// workflow sends the object form in `stop`; the saved receipt carries the reason
+// as text in `stop`, `continuable` beside it and the bounded detail in `stopDetail`.
+const stopKindSchema=z.enum(NATIVE_STOP_KINDS as [string,...string[]]);
+const stopSchema=z.object({kind:stopKindSchema,phase:z.string().regex(/^[a-z][a-z-]{0,39}$/),continuable:z.boolean(),detail:z.string().max(600),
+  verification:z.object({head:z.string().regex(/^[a-f0-9]{40}$/).nullable(),passed:z.boolean(),
+    failedStages:z.array(z.string().regex(/^[a-z][a-z0-9-]{0,39}$/)).max(12),failures:z.number().int().nonnegative(),summary:z.string().max(2400)}).strict().optional()}).strict();
 const receiptSchema = z.object({
   version: z.literal(1), repository: z.string().max(200), run_id: z.number().int().positive(),
   issue_number: z.number().int().positive(), pr_url: z.string().max(500).nullable(), outcome: z.enum(["READY", "BLOCKED"]),
@@ -46,9 +55,13 @@ const receiptSchema = z.object({
   providerExecutionEvidence:z.object({failure:z.string().max(400),findings:z.string().max(3200),verification:z.string().max(3200),
     candidateHead:z.string().regex(/^[a-f0-9]{40}$/).nullable(),responses:z.number().int().nonnegative(),
     observedTokens:z.number().int().nonnegative(),unknownUsage:z.number().int().nonnegative()}).strict().optional(),
+  stop:z.union([stopKindSchema,stopSchema]).optional(),continuable:z.boolean().optional(),stopDetail:stopSchema.optional(),
 }).strict();
 export function parseCompletionReceipt(value: unknown, repo: string, issue: number, runId: number, conclusion: string | null, project?: ProjectAcceptanceBinding) {
-  const receipt = receiptSchema.parse(value);
+  const {stop:reportedStop,continuable:reportedContinuable,stopDetail:reportedDetail,...receipt} = receiptSchema.parse(value);
+  const typedStop=typeof reportedStop==='object'?reportedStop:reportedDetail;
+  const stopKind=typeof reportedStop==='string'?reportedStop:typedStop?.kind;
+  if(typedStop&&typedStop.kind!==stopKind||typeof reportedStop==='object'&&(reportedDetail||reportedContinuable!==undefined)||!stopKind&&reportedContinuable!==undefined)throw new Error("Receipt stop invalid");
   if (receipt.repository !== repo || receipt.issue_number !== issue || receipt.run_id !== runId) throw new Error("Receipt association invalid");
   if (receipt.pr_url && !new RegExp(`^https://github\.com/${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/pull/[1-9][0-9]*$`).test(receipt.pr_url)) throw new Error("Invalid receipt PR");
   const c = receipt.checks;
@@ -62,7 +75,11 @@ export function parseCompletionReceipt(value: unknown, repo: string, issue: numb
     && new Set(acceptance.checks.map(check => check.name)).size === acceptance.checks.length
     && (!project || acceptance.projectId === project.projectId && acceptance.contractHash === project.contractHash
       && project.scenarioNames.length === acceptance.checks.length && project.scenarioNames.every((name, index) => name === acceptance.checks[index].name));
-  return { ...receipt, outcome: conclusion === "success" && receipt.outcome === "READY" && receipt.pr_url && passed && boundHeads && browserPassed && visualPassed ? "READY" as const : "BLOCKED" as const };
+  const outcome = conclusion === "success" && receipt.outcome === "READY" && receipt.pr_url && passed && boundHeads && browserPassed && visualPassed ? "READY" as const : "BLOCKED" as const;
+  // Only a blocked run has a stop. It may be continued without a new owner decision only when the
+  // host reported it as continuable AND the reason is continuable by contract; anything else is terminal.
+  const continuable=Boolean(stopKind)&&nativeStopContinuable(stopKind)&&(typedStop?typedStop.continuable:reportedContinuable)===true;
+  return { ...receipt, outcome, ...(stopKind&&outcome==='BLOCKED'?{stop:stopKind,continuable,...(typedStop?{stopDetail:{...typedStop,continuable}}:{})}:{}) };
 }
 // Read one fixed JSON file in a bounded GitHub artifact. No filesystem extraction or shell.
 export function completionJson(zip: Buffer, entryName = 'agent-result.json'): unknown {
@@ -136,7 +153,8 @@ export async function authenticatedLifecycleCheckpoint(taskId:string,approvedCon
   return binary?Buffer.from(result.data as ArrayBuffer):result.data;
  };
  const authenticatedReader=failedVerifier?await task4aVerifierReader(reader):reader;
- const {record,diagnostics}=await (failedRunLink?loadTask4aLinkedDiagnostics({task,evidence:failedRunLink,github:reader}):loadRecoveryDiagnostics({task,repository:task.repository_full_name,github:authenticatedReader}));
+ // The artifact is used while it exists and kept durably; once it expired the stored copy is verified instead.
+ const {record,diagnostics}=await (failedRunLink?loadTask4aLinkedDiagnostics({task,evidence:failedRunLink,github:reader}):loadRecoveryDiagnostics({task,repository:task.repository_full_name,github:authenticatedReader,evidence:checkpointEvidenceStore(db,{write:true})}));
  if(!record)throw Error('Authenticated checkpoint required');
  await validateRecoveryRecords({record,completedEvidence:recoveryCompletedEvidence(record,diagnostics),task,context,project,
   trialId:snap.data.snapshot.approval.trial_id,authorityKind:snap.data.authorityKind,accountId:snap.data.accountId,
@@ -157,6 +175,45 @@ export async function authenticatedLifecycleCheckpoint(taskId:string,approvedCon
   if(digest(checkpoint)!==digest(authority.developer_authority?.checkpoint))throw Error('Expired unused approval checkpoint differs from authenticated retained evidence');
  }
  return {task,context,snapshot:snap.data,record,diagnostics,checkpoint};
+}
+
+// Durable checkpoint evidence. A blocked native run proves its unfinished work with
+// diagnostics uploaded as a workflow artifact, and artifacts expire. The service
+// authenticates the run exactly like recovery does and keeps the diagnostics text,
+// so that later decisions never depend on the artifact's retention. Read-only on
+// GitHub; nothing here grants authority or changes a task.
+export async function storeCheckpointEvidence(task:AgentTask,now=Date.now()){
+ if(!task.repository_full_name)return {status:'skipped' as const,reason:'repository'};
+ const repositoryName=task.repository_full_name,client=github();
+ const reader=async(path:string,binary=false)=>{
+  if(!path.startsWith('/repos/'+repositoryName+'/actions/'))throw Error('Recovery endpoint rejected');
+  const result=await client.request('GET '+path);
+  return binary?Buffer.from(result.data as ArrayBuffer):result.data;
+ };
+ return captureRecoveryEvidence({task,repository:repositoryName,github:reader,evidence:checkpointEvidenceStore(getSupabaseAdminClient(),{write:true}),now});
+}
+// Periodic upkeep: blocked native tasks whose receipt names a run without stored evidence.
+// Bounded per pass and rotated, so one unreadable run never starves the others.
+export async function storePendingCheckpointEvidence(now=Date.now()){
+ const settings=NATIVE_RUN_POLICY.checkpointEvidence;
+ const pending=await checkpointEvidenceStore(getSupabaseAdminClient(),{write:true}).pending(settings.pendingLimit);
+ let stored=0;
+ for(let index=0;index<Math.min(settings.upkeepBatch,pending.length);index++){
+  const item=pending[(Math.floor(now/60000)+index)%pending.length];
+  try{if((await storeCheckpointEvidence(await readTask(item.taskId),now)).status==='stored')stored++;}
+  catch{/* transient: the next pass asks again */}
+ }
+ return stored;
+}
+// A typed stop before the execution grant consumed nothing and produced no checkpoint.
+// The task then keeps the receipt of the run that holds its checkpoint; replacing it
+// would detach the task from the only evidence a continuation can be authenticated by.
+// Requires positive proof that the approval of this dispatch was never granted.
+async function ungrantedStopKeepsCheckpoint(task:AgentTask,receipt:{stopDetail?:{phase:string}},runId:number){
+ const prior=task.external.receipt as {outcome?:string;run_id?:number}|undefined,approval=task.external.developerApprovalId;
+ if(receipt.stopDetail?.phase!=='pregrant'||prior?.outcome!=='BLOCKED'||!Number.isSafeInteger(prior.run_id)||prior.run_id===runId||typeof approval!=='string')return false;
+ const grants=await getSupabaseAdminClient().from('benchmark_execution_grants').select('id').eq('developer_approval_id',approval).limit(1);
+ return !grants.error&&Array.isArray(grants.data)&&grants.data.length===0;
 }
 
 // A capacity-denied package can have paid, settled work but no changed source.
@@ -1514,6 +1571,7 @@ export async function dispatchTask4aCapacityOnce(){
 }
 
 export async function dispatchOwnerRenewedNativeDevelopment() {
+ await storePendingCheckpointEvidence().catch(()=>0);
  if(await dispatchOrdinaryNativeDevelopment())return true;
  const release=process.env.VERCEL_GIT_COMMIT_SHA;
  if(process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT!=='production'||process.env.KATIE_FULL_BENCHMARK_DISPATCH!=='enabled'||
@@ -1623,7 +1681,14 @@ export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcc
     if (!parsed.success || parsed.data.issue_number !== issueNumber) continue;
     const receipt = parseCompletionReceipt(raw, binding.fullName, issueNumber, run.id, run.conclusion, project);
     if(task.external.checkpointRecoveryAuthorizationId&&receipt.outcome==='READY'&&(receipt.tested_head_sha!==task.external.checkpointRecoveryCandidate||receipt.reviewed_head_sha!==task.external.checkpointRecoveryCandidate))throw Error('Recovered review did not retain the authorized original implementation');
-    const updated=await persist(task, receipt.outcome === "READY" ? "ready" : "blocked", receipt.outcome === "READY" ? "Draft ready for owner approval. No merge or deployment." : "Independent workflow tests or review blocked completion.", { ...task.external, runUrl: run.html_url, prUrl: receipt.pr_url, receipt });
+    const ungranted=receipt.outcome!=='READY'&&await ungrantedStopKeepsCheckpoint(task,receipt,run.id);
+    if(ungranted&&task.status==='blocked'&&(task.external.ungrantedStop as {runId?:number}|undefined)?.runId===run.id)return task;
+    const updated=ungranted
+      ? await persist(task,'blocked','The run stopped before any paid work ('+receipt.stop+'). The preserved checkpoint and its receipt are unchanged.',
+        {...task.external,ungrantedStop:{runId:run.id,runUrl:run.html_url,approvalId:task.external.developerApprovalId,stop:receipt.stop,continuable:receipt.continuable===true,detail:receipt.stopDetail?.detail??''}})
+      : await persist(task, receipt.outcome === "READY" ? "ready" : "blocked", receipt.outcome === "READY" ? "Draft ready for owner approval. No merge or deployment." : "Independent workflow tests or review blocked completion.", { ...task.external, runUrl: run.html_url, prUrl: receipt.pr_url, receipt });
+    // Keep the blocked run's diagnostics before its artifact can expire (best effort; periodic upkeep repeats it).
+    if(receipt.outcome!=='READY'&&!ungranted&&Date.now()<=deadline-20_000)await storeCheckpointEvidence(updated).catch(()=>null);
     if(receipt.outcome!=='READY'&&project&&!task.external.providerExecutionRelease&&!receipt.providerExecutionEvidence){
       // Nonbillable only: emit a recoverable owner proposal before any new execution.
       // Accounting/worker transitions may still be settling; owner reads revalidate.
