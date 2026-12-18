@@ -98,6 +98,10 @@ test('the policy is strict, fully documented and bound by its digest', () => {
     amend(policy, p => { p.stages.release.target = 'staging'; }),
     amend(policy, p => { p.proposal.validitySeconds = 3600; }),
     amend(policy, p => { p.native.rounds.contingencyRepairs = 1.5; }),
+    amend(policy, p => { delete p.upkeep; }),
+    amend(policy, p => { p.upkeep.maxActionsPerPass = 0; }),
+    // A dispatch is lost only after its signed handoff can no longer start a run.
+    amend(policy, p => { p.upkeep.lostDispatchSeconds = p.upkeep.handoffValiditySeconds; }),
   ]) assert.throws(() => deliveryPlan({...resumed(), policy: broken}), error => error instanceof DeliveryPlanError && error.reason === 'policy_invalid');
   // The policy must describe the executor: the director disposes of exceptions in pages of this size.
   const page = /const page=pending\?\[\]:open\.slice\(0,(\d+)\);/.exec(read('../lib/projects/organization.ts'));
@@ -336,6 +340,24 @@ test('caps respect the platform maxima; contingency is clamped visibly and never
     error => error instanceof DeliveryPlanError && error.reason === 'platform_maximum_exceeded' && error.detail.ledger === 'account.cumulativeTokens');
   assert.throws(() => deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxDurationSeconds: 3600}; })), error => error.reason === 'platform_maximum_exceeded' && error.detail.ledger === 'window.seconds');
   assert.throws(() => deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxCalls: 0}; })), error => error.reason === 'input_invalid');
+});
+
+test('a management turn is never capped below the allowance every management mission receives', () => {
+  const input = resumed();
+  const prior = policy.stages.management.tokensPerTurn;
+  assert.equal(stage(deliveryPlan(input), 'management').tokensPerTurn, prior);
+  // The database states the allowance the scheduler really gives: the cap follows it upwards.
+  const raised = amend(input, i => { i.snapshot.deliveryContext.platform = {managementMissionTokens: prior + 5000}; });
+  const plan = deliveryPlan(raised);
+  assert.equal(stage(plan, 'management').tokensPerTurn, prior + 5000);
+  assert.equal(stage(plan, 'management').maxTokens, stage(plan, 'management').turns.max * (prior + 5000));
+  assert.deepEqual(deliveryPlanProblems(plan, validation(raised)), []);
+  // A smaller stated allowance never lowers the policy's own cap.
+  assert.equal(stage(deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {managementMissionTokens: 1000}; })), 'management').tokensPerTurn, prior);
+  // The validator refuses a plan whose turn cap is below the allowance.
+  assert.deepEqual(deliveryPlanProblems(deliveryPlan(input), {...validation(input), platform: {...validation(input).platform, managementMissionTokens: prior + 1}}),
+    ['stages.management.tokensPerTurn']);
+  assert.throws(() => deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {managementMissionTokens: -1}; })), error => error.reason === 'input_invalid');
 });
 
 test('a role the plan does not charge needs no price; a role it charges must have one', () => {

@@ -119,6 +119,13 @@
     "minimumSeconds": 172800,
     "contingencyPercent": 100
   },
+  "upkeep": {
+    "proposalRetrySeconds": 900,
+    "lostDispatchSeconds": 2700,
+    "handoffValiditySeconds": 1800,
+    "maxActionsPerPass": 3,
+    "maxCandidatesPerPass": 50
+  },
   "documentation": {
     "version": "Identifier of this policy format. The sha256 of the canonical (key-sorted) JSON of this whole file is the policyDigest every delivery plan carries.",
     "proposal.validitySeconds": "How long an owner proposal stays valid after it is offered (7 days). The database accepts 72 hours to 30 days; the value is clamped into the range the database reports.",
@@ -195,6 +202,11 @@
     "stages.release.target": "Release target the single owner approval covers unless the caller states another one (production or preview).",
     "stages.release.seconds": "Wall time allowed for integration, qualification, merge, deployment and verification of the released result.",
     "window.minimumSeconds": "Shortest execution window ever proposed.",
-    "window.contingencyPercent": "Stated time contingency added to the bounded plan time (runs x run timeout + stage time)."
+    "window.contingencyPercent": "Stated time contingency added to the bounded plan time (runs x run timeout + stage time).",
+    "upkeep.proposalRetrySeconds": "How long the per-minute upkeep waits before it rebuilds an owner proposal that failed for the same typed reason on an unchanged snapshot.",
+    "upkeep.lostDispatchSeconds": "Age of a claimed dispatch without any workflow run after which the upkeep asks the database for a lost-dispatch continuation. Must exceed handoffValiditySeconds.",
+    "upkeep.handoffValiditySeconds": "Validity of the signed dispatch handoff. A workflow run cannot start on a handoff older than this, so a silent dispatch older than it is lost.",
+    "upkeep.maxActionsPerPass": "Most tasks one per-minute upkeep pass authenticates through GitHub (continuation or proposal); the remaining tasks wait for the next pass.",
+    "upkeep.maxCandidatesPerPass": "Most blocked or dispatching native development tasks one upkeep pass reads from the database."
   }
 }

@@ -97,6 +97,10 @@ const POLICY_SHAPE = {
     release: {target: 'target', seconds: 'integer'},
   },
   window: {minimumSeconds: 'positive', contingencyPercent: 'integer'},
+  upkeep: {
+    proposalRetrySeconds: 'positive', lostDispatchSeconds: 'positive', handoffValiditySeconds: 'positive',
+    maxActionsPerPass: 'positive', maxCandidatesPerPass: 'positive',
+  },
 };
 
 const POLICY_LEAF = {
@@ -142,6 +146,8 @@ export function assertDeliveryPolicy(policy) {
     fail('policy_invalid', {field: 'proposal.validitySeconds'});
   if (policy.native.run.timeoutSeconds < 60 || policy.native.dispatches.maximum > 50) fail('policy_invalid', {field: 'native.run'});
   if (policy.platform.minDurationSeconds > policy.platform.maxDurationSeconds) fail('policy_invalid', {field: 'platform.maxDurationSeconds'});
+  // A dispatch may be called lost only after its signed handoff can no longer start a run.
+  if (policy.upkeep.lostDispatchSeconds <= policy.upkeep.handoffValiditySeconds) fail('policy_invalid', {field: 'upkeep.lostDispatchSeconds'});
   return policy;
 }
 
@@ -186,6 +192,9 @@ function platformLimits(snapshot, policy) {
   // The database may state a lower bound on dispatches than the policy; the lower one wins.
   platform.maxDispatches = live && live.maxDispatches !== undefined ? live.maxDispatches : policy.native.dispatches.maximum;
   if (!isInt(platform.maxDispatches) || platform.maxDispatches === 0) fail('input_invalid', {field: 'platform.maxDispatches'});
+  // The allowance the scheduler gives every management mission, whatever a plan says: a turn cap below it bounds nothing.
+  platform.managementMissionTokens = live && live.managementMissionTokens !== undefined ? live.managementMissionTokens : 0;
+  if (!isInt(platform.managementMissionTokens)) fail('input_invalid', {field: 'platform.managementMissionTokens'});
   return platform;
 }
 
@@ -459,7 +468,7 @@ function assemble(context, contingencyRepairs, contingencyTurnLimit) {
     const policyContingency = Math.max(prior.minimumContingencyTurns, percent(expectedTurns, prior.contingencyPercent, 'stages.management'));
     const contingencyTurns = contingencyTurnLimit === null ? policyContingency : Math.min(policyContingency, contingencyTurnLimit);
     const maxTurns = expectedTurns + contingencyTurns;
-    const tokensPerTurn = Math.max(prior.tokensPerTurn, observed.management.peakMissionTokens);
+    const tokensPerTurn = Math.max(prior.tokensPerTurn, observed.management.peakMissionTokens, platform.managementMissionTokens);
     const paidTurns = ceilDiv(observed.management.calls, prior.callsPerTurn);
     const expectedPerTurn = Math.min(tokensPerTurn, paidTurns > 0 ? ceilDiv(observed.management.actualTokens, paidTurns) : prior.expectedTokensPerTurn);
     management = {
@@ -735,6 +744,9 @@ export function deliveryPlanProblems(plan, {prices = null, approvalModel = null,
     check(isObject(management.turns) && isInt(management.turns.expected) && isInt(management.turns.max) && management.turns.expected <= management.turns.max, 'stages.management.turns');
     check(isInt(management.tokensPerTurn) && management.maxTokens === (management.turns?.max ?? 0) * management.tokensPerTurn, 'stages.management.maxTokens');
     check(isInt(management.missionSlots) && management.missionSlots >= (management.turns?.max ?? 0), 'stages.management.missionSlots');
+    // A turn cap below the allowance every management mission receives would not bound a turn.
+    if (platform && isInt(platform.managementMissionTokens) && (management.turns?.max ?? 0) > 0)
+      check(management.tokensPerTurn >= platform.managementMissionTokens, 'stages.management.tokensPerTurn');
     stageTokens.management = management.maxTokens; stageCallTotal += management.turns?.max ?? 0;
   }
   const release = stage('release');
