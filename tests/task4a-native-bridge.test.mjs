@@ -38,7 +38,7 @@ test('Task4A can never classify an unbound grant as ordinary development',()=>{
  const code=readFileSync('lib/agents/development.ts','utf8');
  assert.match(code,/classifyDeveloperDispatchAuthority\(c\.projectId,a\.developer_authority\)/);
  assert.match(code,/task4a_native_authority_ready/);
- assert.match(code,/if\(verified\.error\|\|verified\.data!==true\)continue/);
+ assert.match(code,/if\(verified\.error\|\|verified\.data!==true\)\{await refuse\('one_off_state_not_ready'\);continue;\}/);
 });
 test('paid Task4A WIP never falls back to historical zero-call pregrant recovery',()=>{
  const originalTask='d0e41ff5-149e-4319-9e65-dcc605fb75da';
