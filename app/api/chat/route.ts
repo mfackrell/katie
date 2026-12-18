@@ -2826,17 +2826,21 @@ ${savedProjectSourceWarning.retainedObjective}`;
     const websiteResearchRequired = /https?:\/\/\S+/i.test(message) &&
       (resolvedRoutingIntentForReroute?.secondaryIntents ?? []).includes("web-search") &&
       !/\b(?:do not|don't|without)\s+(?:browse|search|access|visit|fetch)\b/i.test(message);
-    const collaborationEnabledForRequest = (responsePolicy.requiresSubstantiveProcessing || websiteResearchRequired) && !verifyingSavedDraft && shouldEnableActorCollaboration(reviewMode, websiteResearchRequired || storedWebsite.fresh || shouldUseAdaptiveCollaboration({
+    // Required URL research is not optional review: it runs even when review mode is off.
+    // With review off, collaboration is limited to that single research delegation.
+    const researchOnlyCollaboration = websiteResearchRequired && reviewMode === "off";
+    const collaborationEnabledForRequest = (responsePolicy.requiresSubstantiveProcessing || websiteResearchRequired) && !verifyingSavedDraft && (researchOnlyCollaboration || shouldEnableActorCollaboration(reviewMode, websiteResearchRequired || storedWebsite.fresh || shouldUseAdaptiveCollaboration({
       message,
       intent: resolvedRequestIntent ?? null,
       complexity: resolvedRoutingIntentForReroute?.complexity ?? null,
       hasManualOverride: Boolean(overrideProvider && overrideModel),
       hasVideoInput,
-    }));
+    })));
 
     console.info("[Collaboration] activation", {
       requestId,
       enabled: collaborationEnabledForRequest,
+      researchOnly: researchOnlyCollaboration,
       intent: resolvedRequestIntent ?? null,
       complexity: resolvedRoutingIntentForReroute?.complexity ?? null,
       explicitManualOverride: Boolean(overrideProvider && overrideModel),
@@ -3557,7 +3561,7 @@ ${chunkWorkflowSummary}`;
                         onFinalTextDelta: suppressCalculationScaffolding || creativeTextNarrativeRequest || hasVideoInput
                           ? async () => {}
                           : async (delta) => enqueueDelta(delta),
-                        maxDelegations: collaborationConfig.maxDelegations,
+                        maxDelegations: researchOnlyCollaboration ? 1 : collaborationConfig.maxDelegations,
                         maxDepth: collaborationConfig.maxDepth,
                         maxContributionChars: collaborationConfig.maxContributionChars,
                         maxTotalContributionChars: collaborationConfig.maxTotalContributionChars,

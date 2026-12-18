@@ -16,7 +16,11 @@ const VIEWPORTS = [
 ];
 
 function isWebsiteReview(params: ChatGenerateParams): boolean {
-  const review = (params.requestIntent === "marketing-analysis" && websiteUrls(params.user).length > 0) ||
+  // The routing judge decides when a supplied URL must be inspected (secondary web-search).
+  const review = ((params.requestIntent === "marketing-analysis" ||
+      ((params.secondaryIntents ?? []).includes("web-search") &&
+        params.requestIntent !== "web-search" && params.requestIntent !== "news-summary")) &&
+      websiteUrls(params.user).length > 0) ||
     /\b(review|audit|evaluate|critique|assess|inspect)\b[\s\S]{0,180}\b(website|site|landing page|design|aesthetic|https?:\/\/)/i.test(params.user) ||
     /\b(website|site|landing page)\b[\s\S]{0,100}\b(review|audit|critique|aesthetic|design)\b/i.test(params.user);
   return review;
