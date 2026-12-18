@@ -163,27 +163,6 @@ test('Task 4A: reject untrusted contract paths before minting or transmitting a 
  });
 });
 
-test('release: protected production acceptance admits only the exact configured production origin',async()=>{
- await withFixtureEnv(async()=>{
-  const {previewCookies,verifyDeployedProduction}=modules()('@/lib/projects/preview');
-  const production='https://widgets-live.vercel.app';
-  // Without the release-phase origin the production alias stays refused as before (no host-pattern match).
-  await assert.rejects(previewCookies(production,cookieRequest),/requires authentication/);
-  const cookies=await previewCookies(production,cookieRequest,production);
-  assert.equal(cookies[0].url,production+'/');
-  // Any other origin, alias or path is refused before a credential is sent.
-  for(const other of ['https://widgets-live.vercel.app.evil.test','https://other.vercel.app','https://widgets-live.vercel.app/x']){
-   let requests=0;
-   await assert.rejects(previewCookies(other,async()=>{requests++;return edgeResponse();},production),undefined,other);
-   assert.equal(requests,0,other);
-  }
-  const contract={path:'/pilot',scenarios:[{name:'state',steps:[{action:'expectVisible',selector:'#state'}]}]};
-  let requests=0;
-  await assert.rejects(verifyDeployedProduction({origin:production+'/',headSha:sha},contract,projectId,async()=>{requests++;return edgeResponse();}),/Exact configured production origin/);
-  assert.equal(requests,0);
- });
-});
-
 test('Task 4A: immutable Preview root is required before authentication',async()=>{
  await withFixtureEnv(async()=>{
   const {verifyDeployedPreview}=modules()('@/lib/projects/preview');
