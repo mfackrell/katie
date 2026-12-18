@@ -4,7 +4,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join,dirname,resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:net';
-import {runScenarioMatrix,runVisualChecks,prepareTrustedChromium,acceptanceBudget} from './project-browser-engine.mjs';
+import {runScenarioMatrixReport,runVisualChecks,runControlAudit,prepareTrustedChromium,acceptanceBudget} from './project-browser-engine.mjs';
+import {groupFindings,PLATFORM_FINDINGS_LIMIT} from './project-perception.mjs';
+import {MATRIX_PROFILES} from './project-visual-check.mjs';
 export {localRequestAllowed,runScenarios} from './project-browser-engine.mjs';
 import {sandboxArgs} from './project-sandbox.mjs';
 import { parseProjectContext } from './project-context.mjs';
@@ -17,10 +19,13 @@ async function assertPortFree(port) {
   await new Promise((done, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', done); });
   await new Promise(done => server.close(done));
 }
+// Written next to the acceptance receipt by every isolated browser check.
+export const acceptanceDetailsPath = output => join(dirname(output), 'project-acceptance-details.json');
 export async function runIsolatedProjectCheck({ request, port, output, dependencies, browserExecutablePath }) {
   if (resolve(request) === resolve(output)) throw Error('Acceptance output must not overwrite the original request');
   const original = readFileSync(request, 'utf8');
   rmSync(output, { force: true }); // Never leave a previous run's passing artifact.
+  rmSync(acceptanceDetailsPath(output), { force: true });
   const metadata = parseProjectContext(original);
   if (!metadata) return null; // Ordinary tasks make no acceptance claim or artifact.
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('Invalid local port');
@@ -29,6 +34,10 @@ export async function runIsolatedProjectCheck({ request, port, output, dependenc
   const report = { version: 1, projectId: metadata.projectId, contractHash: metadata.contractHash, headSha, passed: false, checks: [] };
   let server, timer, expired = false, logs = '';
   const started = Date.now();
+  // Structured detail next to the receipt (the receipt shape is unchanged):
+  // per-stage seconds, matrix failures/issues and the platform findings.
+  const details = { version: 1, kind: 'project-acceptance-details', headSha, control: null, matrix: null, visual: null, platformFindings: [], notes: [] };
+  const seconds = since => Math.round((Date.now() - since) / 100) / 10;
   try {
     const budget = acceptanceBudget(metadata.contract);
     // Next automatically loads these files even with a sanitized environment.
@@ -62,8 +71,24 @@ export async function runIsolatedProjectCheck({ request, port, output, dependenc
     // The already prepared binary is read-only to generated app code.
     if (typeof browserExecutablePath !== 'string' || !browserExecutablePath.startsWith('/tmp/') || !existsSync(browserExecutablePath))
       throw Error('Trusted Chromium executable was not prepared before namespace entry');
-    report.checks = await runScenarioMatrix(metadata.contract, origin, { executablePath: browserExecutablePath, timeout: budget.matrixMs - (Date.now() - started) - 5000 });
-    const profiles=await runVisualChecks(metadata.contract,origin,{executablePath:browserExecutablePath,timeout:Math.min(budget.captureMs,budget.totalMs-(Date.now()-started)-5000)});
+    // Platform reference: the application's own not-found render of a path
+    // that cannot exist, on this same origin and in every matrix profile.
+    // Only findings reproduced there are excused, one for one.
+    let mark = Date.now();
+    const control = await runControlAudit(origin, { executablePath: browserExecutablePath, timeout: budget.controlMs });
+    details.control = { path: control.path, available: control.available, seconds: seconds(mark), unavailable: control.profiles.filter(p => !p.available).map(p => ({ profile: p.id, reason: p.reason })) };
+    if (!control.available) details.notes.push('platform-reference-unavailable: the control render could not be obtained in ' + details.control.unavailable.map(p => p.profile).join(', ') + '; no finding is excused there.');
+    if (control.omitted) details.notes.push('platform-reference-truncated: ' + control.omitted + ' further control findings were not listed and are not excused.');
+    const excused = control.findings;
+    mark = Date.now();
+    const matrix = await runScenarioMatrixReport(metadata.contract, origin, { executablePath: browserExecutablePath, excused, timeout: budget.controlMs + budget.matrixMs - (Date.now() - started) - 5000 });
+    report.checks = matrix.checks;
+    details.matrix = { seconds: seconds(mark), budgetMs: matrix.budgetMs, profiles: matrix.profiles, failures: matrix.failures.slice(0, 40), issues: matrix.issues.slice(0, 40) };
+    mark = Date.now();
+    const profiles=await runVisualChecks(metadata.contract,origin,{executablePath:browserExecutablePath,excused,timeout:Math.min(budget.captureMs,budget.totalMs-(Date.now()-started)-5000)});
+    details.visual = { seconds: seconds(mark) };
+    const platform = [...matrix.platformFindings.flatMap(f => f.profiles.map(profile => ({ profile, issue: f }))), ...profiles.flatMap(p => (p.platformIssues ?? []).map(issue => ({ profile: p.id, issue })))];
+    details.platformFindings = groupFindings(platform, MATRIX_PROFILES.map(p => p.id)).slice(0, PLATFORM_FINDINGS_LIMIT).map(({ code, element, detail, profiles: list }) => ({ code, element, detail, profiles: list }));
     const visual=visualManifest({projectId:metadata.projectId,contractHash:metadata.contractHash,headSha},profiles);
     saveVisualEvidence(join(dirname(output),'project-visual-'+headSha),visual,profiles);
     if(!visual.passed&&report.checks.length){const failures=visual.profiles.flatMap(p=>p.issues.map(i=>p.id+' '+i.element+': '+i.detail));report.checks[0]={...report.checks[0],passed:false,detail:('Rendered visual acceptance failed: '+failures.slice(0,8).join('; ')).slice(0,1900)};}
@@ -74,6 +99,8 @@ export async function runIsolatedProjectCheck({ request, port, output, dependenc
     clearTimeout(timer);
     if (server?.pid) { try { server.kill('SIGKILL'); } catch {} await new Promise(done => { if (server.exitCode !== null || server.signalCode) done(); else server.once('exit', done); }); }
     writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
+    details.seconds = seconds(started);
+    writeFileSync(acceptanceDetailsPath(output), JSON.stringify(details, null, 2) + '\n');
   }
   return report;
 }
@@ -91,7 +118,7 @@ export const projectNetworkNamespaceArgs = Object.freeze(['--user', '--map-root-
 export async function checkProject({ request, port, output, dependencies }) {
   if (resolve(request) === resolve(output)) throw Error('Acceptance output must not overwrite the original request');
   const metadata = parseProjectContext(readFileSync(request, 'utf8'));
-  rmSync(output, { force: true });
+  rmSync(output, { force: true }); rmSync(acceptanceDetailsPath(output), { force: true });
   if (!metadata) return null;
   const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 }).trim();
   const report = { version: 1, projectId: metadata.projectId, contractHash: metadata.contractHash, headSha, passed: false, checks: [] };

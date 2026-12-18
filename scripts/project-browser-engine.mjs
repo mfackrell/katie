@@ -29,7 +29,7 @@ export function acceptanceBudget(contract,{profiles=MATRIX_PROFILES}={}){
  // matrixMs includes starting the application under test, as it always has.
  const matrixMs=Math.max(150_000,BUDGET.start+profiles.length*(BUDGET.profile+scenarios*BUDGET.scenario+steps*BUDGET.step));
  const captureMs=BUDGET.capture,controlMs=Math.max(30_000,profiles.length*BUDGET.control);
- return{scenarios,steps,profiles:profiles.length,matrixMs,captureMs,controlMs,totalMs:matrixMs+captureMs};
+ return{scenarios,steps,profiles:profiles.length,matrixMs,captureMs,controlMs,totalMs:controlMs+matrixMs+captureMs};
 }
 // Receipts allow 2000 characters per check detail.
 const DETAIL_LIMIT=1900;
@@ -88,6 +88,10 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
   const checks = [];
   const deadline = Date.now() + timeout;
   // Contract targets are measured on rendered pixels in every matrix profile.
+  // The deployed Preview path runs these same functions; pixel measurement is
+  // off there by default only because its serverless time limit cannot hold
+  // it (measured on a real contract: about 17-22 s per profile). Perceivability
+  // is enforced by the isolated CI acceptance of the very same head commit.
   const measuring = Boolean(profile) && perception;
   try {
     // Keep the multi-process browser for isolated local CI. The Lambda-tuned
@@ -274,9 +278,15 @@ export async function runVisualChecks(contract,origin,options={}){
 }
 // Audits a render that contains no project content: a path that cannot exist,
 // answered by the application's own not-found handling inside its shared
-// layout. Run against the unchanged BASELINE, its findings are the only ones a
-// candidate may be excused for. A profile whose control render is not a plain
-// not-found response contributes no excuse at all.
+// layout, on the SAME origin that is being verified. Its findings, per profile,
+// are the only ones a candidate may be excused for, and only one for one
+// (attributeIssues). This is sound because the candidate can change only the
+// files of its approved paths (enforced by the host's scope check): it cannot
+// add its own defect to the shared layout or the not-found handling without
+// that change being rejected, and an identical defect it adds next to an
+// existing one is counted twice, so only the existing one is excused. A
+// profile whose control render is not a plain not-found response contributes
+// no excuse at all.
 export async function runControlAudit(origin,options={}){
  const profiles=options.profiles??MATRIX_PROFILES,path='/__control__/'+randomBytes(12).toString('hex');
  const contract={path,scenarios:[{name:'Platform control render',steps:[{action:'expectVisible',selector:'[data-platform-control]'}]}]};

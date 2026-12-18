@@ -7,11 +7,11 @@ export function platformToolbar(raw:string,type:string,deployed:boolean):boolean
 
 export type VisualProfile={id:string;width:number;height:number;colorScheme:'light'|'dark';isMobile:boolean};
 export type VisualIssue={code:string;element:string;detail:string};
-/** A finding reproduced on a control render of the unchanged baseline, per profile. */
+/** A finding reproduced, in the listed profiles, on the control render (a guaranteed-nonexistent path) of the origin under verification. */
 export type PlatformFinding={code:string;element:string;detail:string;profiles:string[]};
 /**
- * `perception` (default: on locally, off for a deployed origin) measures contract targets and
- * ambiguous audit items on rendered pixels. `excused` is the verified platform reference: audit
+ * `perception` (default: on locally, off for a deployed origin because of its time limit) measures contract targets and
+ * ambiguous audit items on rendered pixels. `excused` is the platform reference (runControlAudit): audit
  * findings that match one of its entries exactly, in the same profile, do not count against the
  * candidate. Findings on contract targets are never excused.
  */
@@ -28,7 +28,7 @@ export type MatrixReport={checks:AcceptanceCheck[];profiles:string[];failures:Ma
 /** The matrix outcome in structured form; `checks` is exactly what runScenarioMatrix returns. */
 export function runScenarioMatrixReport(contract:unknown,origin:string,options?:MatrixOptions):Promise<MatrixReport>;
 export type ControlAudit={path:string;available:boolean;profiles:Array<{id:string;available:boolean;reason?:string;issues:VisualIssue[]}>;findings:PlatformFinding[];omitted:number};
-/** Audits a guaranteed-nonexistent path of the application at `origin` (the unchanged baseline). */
+/** Audits a guaranteed-nonexistent path of the application at `origin` (the origin under verification). */
 export function runControlAudit(origin:string,options?:Omit<MatrixOptions,'excused'>):Promise<ControlAudit>;
 export type AcceptanceBudget={scenarios:number;steps:number;profiles:number;matrixMs:number;captureMs:number;controlMs:number;totalMs:number};
 export function acceptanceBudget(contract:unknown,options?:{profiles?:readonly VisualProfile[]}):AcceptanceBudget;
