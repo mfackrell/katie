@@ -184,7 +184,8 @@ test('contingency is explicit and stated in plain language', () => {
   const plan = deliveryPlan(resumed());
   assert.equal(plan.contingency.repairs, plan.native.rounds.contingencyRepairs);
   assert.ok(plan.contingency.statement.length > 0 && plan.contingency.statement.length <= 600);
-  assert.match(plan.contingency.statement, /4 repair rounds \(2 expected from 5 known defects, 2 contingency\)/);
+  const allowance = policy.native.rounds.contingencyRepairs;
+  assert.ok(plan.contingency.statement.includes(`${2 + allowance} repair rounds (2 expected from 5 known defects, ${allowance} contingency)`), plan.contingency.statement);
   assert.match(plan.contingency.statement, /plus 50% calls and 25% reservation margin/);
   assert.match(plan.contingency.statement, new RegExp('up to ' + stage(plan, 'management').turns.max + ' turns'));
   assert.match(plan.contingency.statement, new RegExp('up to ' + plan.native.maxDispatches + ' runs and 100% time contingency'));
@@ -304,7 +305,7 @@ test('caps respect the platform maxima; contingency is clamped visibly and never
   const clamped = deliveryPlan(limited);
   assert.ok(clamped.native.rounds.contingencyRepairs < full.native.rounds.contingencyRepairs);
   assert.equal(clamped.contingency.repairs, clamped.native.rounds.contingencyRepairs);
-  assert.match(clamped.contingency.statement, /Contingency was reduced from the policy's 2 repair rounds and \d+ management turns to stay within the platform maximum for the plan token total\./);
+  assert.match(clamped.contingency.statement, new RegExp(`Contingency was reduced from the policy's ${policy.native.rounds.contingencyRepairs} repair rounds and \\d+ management turns to stay within the platform maximum for the plan token total\\.`));
   assert.ok(clamped.totals.maxTokens <= full.totals.maxTokens - 1);
   assert.deepEqual(deliveryPlanProblems(clamped, validation(limited)), []);
   // The developer account is charged with what it already spent and holds plus the native, completion and
