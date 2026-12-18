@@ -1,0 +1,161 @@
+// The SQL guards of the general project release phase on a real PostgreSQL.
+// The exact migration file is loaded (twice: it must be re-runnable); only the
+// pre-existing tables and functions it reads are minimal fixtures.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync, readFileSync, rmSync, existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {createServer} from 'node:net';
+import pg from 'pg';
+
+const MIGRATION = readFileSync('supabase/migrations/20261218200000_project_release_phase.sql', 'utf8');
+const sha = c => c.repeat(40);
+const VERIFIED = sha('a'), BASE = sha('b'), INTEGRATION = sha('c'), LATER = sha('d');
+const SCOPE = 'f'.repeat(64), CONTRACT = 'e'.repeat(64);
+
+const FIXTURES = `
+create extension if not exists pgcrypto;
+create role anon nologin; create role authenticated nologin; create role service_role nologin;
+create table work_projects(id uuid primary key, status text, verified_sha text, approved_hash text, approval_hash text, completion_contract jsonb,
+  preview jsonb, repository_id uuid, actor_id uuid, chat_id uuid, detail text, result text, updated_at timestamptz default now());
+create table project_events(id bigserial primary key, project_id uuid, event text, data jsonb, created_at timestamptz default now());
+create table benchmark_native_spending_approvals(id uuid primary key, project_id uuid, owner_id uuid, actor_id uuid, chat_id uuid, task_id uuid,
+  trial_id uuid, developer_authority jsonb, developer_proposal_id text, revoked_at timestamptz, created_at timestamptz default now());
+create table benchmark_lifecycle_proposals(id text primary key, owner_id uuid, project_id uuid, task_id uuid, proposal jsonb);
+create table benchmark_lifecycle_decisions(proposal_id text, owner_id uuid, decision text, developer_approval_id uuid, created_at timestamptz default now());
+create table project_scope_ratification_approvals(project_id uuid, scope_hash text, approved_at timestamptz);
+create table project_runs(id uuid primary key default gen_random_uuid(), project_id uuid, kind text, ordinal integer, outcome jsonb);
+create table agent_tasks(id uuid primary key, status text, external jsonb, repository_full_name text);
+create table repo_sync_runs(id uuid primary key, repository_full_name text);
+create function standalone_verify_scope(uuid, uuid, uuid) returns boolean language sql as 'select true';
+create table published(project_id uuid, text text);
+create function project_publish(p uuid, t text) returns void language sql as 'insert into published values (p, t)';
+grant insert, select on project_events to service_role; grant usage on sequence project_events_id_seq to service_role;
+`;
+
+async function cluster() {
+  const bin = process.env.KATIE_TEST_PG_BIN || '/usr/lib/postgresql/16/bin';
+  assert.ok(existsSync(join(bin, 'initdb')), 'Actual PostgreSQL required');
+  const root = mkdtempSync(join(tmpdir(), 'katie-project-release-')), data = join(root, 'data'), log = join(root, 'postgres.log');
+  const port = await new Promise((ok, fail) => { const s = createServer(); s.once('error', fail); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(e => e ? fail(e) : ok(p)); }); });
+  const run = (name, args) => { const r = spawnSync(join(bin, name), args, {encoding: 'utf8', timeout: 30000}); assert.equal(r.status, 0, r.stderr + (existsSync(log) ? readFileSync(log, 'utf8') : '')); };
+  run('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '--no-locale', '-E', 'UTF8']);
+  run('pg_ctl', ['-D', data, '-l', log, '-o', "-h '' -k " + root + ' -p ' + port, '-w', 'start']);
+  const db = new pg.Client({host: root, port, user: 'postgres', database: 'postgres', connectionTimeoutMillis: 5000});
+  await db.connect();
+  return {db, stop: async () => { await db.end().catch(() => {}); run('pg_ctl', ['-D', data, '-m', 'immediate', 'stop']); rmSync(root, {recursive: true, force: true}); }};
+}
+
+const plan = release => ({kind: 'delivery-plan-v1', stages: [{id: 'completion'}, ...(release ? [{id: 'release', target: 'production'}] : [])]});
+
+async function seed(db, {release = true} = {}) {
+  const project = randomUUID(), owner = randomUUID(), actor = randomUUID(), chat = randomUUID(), task = randomUUID(), repo = randomUUID(), approval = randomUUID();
+  const proposal = randomUUID().replaceAll('-', '');
+  await db.query(`insert into repo_sync_runs values ($1, 'acme/widgets')`, [repo]);
+  await db.query(`insert into work_projects(id, status, verified_sha, approved_hash, approval_hash, completion_contract, preview, repository_id, actor_id, chat_id)
+    values ($1, 'completed', $2, $3, $3, $4, $5, $6, $7, $8)`, [project, VERIFIED, SCOPE, {scopeHash: SCOPE, allowedPaths: ['app/feature/', 'lib/feature.ts']},
+    {headSha: VERIFIED, browserAcceptance: {passed: true, headSha: VERIFIED, contractHash: CONTRACT}}, repo, actor, chat]);
+  await db.query(`insert into agent_tasks values ($1, 'ready', $2, 'acme/widgets')`, [task, {issueNumber: '41',
+    receipt: {issue_number: '41', run_id: '9001', repository: 'acme/widgets', outcome: 'READY', tested_head_sha: VERIFIED, reviewed_head_sha: VERIFIED}}]);
+  await db.query(`insert into project_runs(project_id, kind, ordinal, outcome) values ($1, 'development', 1, $2)`, [project, {head: VERIFIED, taskId: task}]);
+  await db.query(`insert into benchmark_lifecycle_proposals values ($1, $2, $3, $4, $5)`, [proposal, owner, project, task,
+    {version: 'lifecycle-owner-proposal-v1', proposed: {delivery: plan(release)}}]);
+  await db.query(`insert into benchmark_native_spending_approvals(id, project_id, owner_id, actor_id, chat_id, task_id, developer_authority, developer_proposal_id)
+    values ($1, $2, $3, $4, $5, $6, $7, $8)`, [approval, project, owner, actor, chat, task,
+    {scopeHash: SCOPE, delivery: {kind: 'delivery-authorization-v1', proposalId: proposal, rootApprovalId: approval, plan: plan(release)}}, proposal]);
+  await db.query(`insert into benchmark_lifecycle_decisions(proposal_id, owner_id, decision, developer_approval_id) values ($1, $2, 'approved', $3)`, [proposal, owner, approval]);
+  return project;
+}
+
+const one = async (db, sql, args = []) => (await db.query(sql, args)).rows[0];
+const rejects = (db, sql, args, pattern) => assert.rejects(db.query(sql, args), pattern);
+const asService = async (db, sql, args) => {
+  await db.query('begin'); await db.query('set local role service_role');
+  try { return await db.query(sql, args); } finally { await db.query('rollback'); }
+};
+
+test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence-bound and append-only', {timeout: 120000}, async () => {
+  const {db, stop} = await cluster();
+  try {
+    await db.query(FIXTURES);
+    await db.query(MIGRATION);
+    await db.query(MIGRATION);
+
+    // Existing inserts of ordinary events by the deployed server are unaffected; release events are reserved.
+    const other = randomUUID();
+    assert.equal((await asService(db, `insert into project_events(project_id, event, data) values ($1, 'resume', '{}') returning event`, [other])).rows[0].event, 'resume');
+    await assert.rejects(asService(db, `insert into project_events(project_id, event, data) values ($1, 'project_release_released', '{}')`, [other]), /PROJECT_RELEASE_EVENT_DENIED/);
+    await assert.rejects(asService(db, `update project_releases set state = 'released'`, []), /permission denied/);
+
+    // A delegation without the release stage authorizes nothing.
+    const plain = await seed(db, {release: false});
+    assert.equal((await one(db, 'select project_release_authorized($1) as ok', [plain])).ok, false);
+    assert.equal((await one(db, 'select project_release_request($1) as r', [plain])).r.reason, 'release_not_authorized');
+
+    const project = await seed(db);
+    assert.equal((await one(db, 'select project_release_authorized($1) as ok', [project])).ok, true);
+    const claimed = (await one(db, 'select project_release_claim(120) as c')).c;
+    assert.equal(claimed.project_id, project);
+    assert.equal(claimed.state, 'requested');
+    assert.deepEqual(claimed.scope_prefixes, ['app/feature/', 'lib/feature.ts']);
+    const id = claimed.id, lease = claimed.lease;
+    const step = (to, evidence) => db.query('select project_release_transition($1, $2, $3, $4, null) as r', [id, lease, to, evidence]);
+    const record = (kind, evidence) => db.query('select project_release_record($1, $2, $3, $4, null) as r', [id, lease, kind, evidence]);
+
+    await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, randomUUID(), 'integrating', {nonce: '0'.repeat(32)}], /LEASE_LOST/);
+    await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'qualifying', {}], /NOT_MONOTONIC/);
+    await step('integrating', {nonce: '1'.repeat(32)});
+    await step('integrating', {nonce: '1'.repeat(32)});
+    const branch = 'release/' + project.replaceAll('-', '').slice(0, 8) + '-' + VERIFIED.slice(0, 12);
+    await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'qualifying',
+      {baseSha: BASE, integrationSha: INTEGRATION, integrationBranch: 'release/other', prNumber: 5, defaultBranch: 'main'}], /EVIDENCE_INVALID/);
+    await step('qualifying', {baseSha: BASE, integrationSha: INTEGRATION, integrationBranch: branch, prNumber: 5, defaultBranch: 'main'});
+    const acceptance = {passed: true, headSha: INTEGRATION, projectId: project, contractHash: CONTRACT, deploymentId: 7, statusId: 8, url: 'https://x-abcdefghi-t.vercel.app/feature'};
+    // No Preview acceptance (and so no merge) before the exact commit is qualified.
+    await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'preview_verified',
+      {deploymentId: 7, statusId: 8, url: acceptance.url, acceptance}], /EVIDENCE_MISSING: qualification/);
+    await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'qualification', {runId: 3, conclusion: 'failure', headSha: INTEGRATION}], /EVIDENCE_INVALID/);
+    await record('qualification', {runId: 3, conclusion: 'success', headSha: INTEGRATION});
+    await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'preview_verified',
+      {deploymentId: 7, statusId: 8, url: acceptance.url, acceptance: {...acceptance, headSha: VERIFIED}}], /EVIDENCE_INVALID/);
+    await step('preview_verified', {deploymentId: 7, statusId: 8, url: acceptance.url, acceptance});
+    await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'merging',
+      {nonce: '2'.repeat(32), expectedHead: VERIFIED, expectedBase: BASE}], /EVIDENCE_INVALID/);
+    await step('merging', {nonce: '2'.repeat(32), expectedHead: INTEGRATION, expectedBase: BASE});
+    await record('merge', {mergeSha: INTEGRATION});
+    await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'merged',
+      {mergeSha: INTEGRATION, migrationRunId: 4, migrationConclusion: 'failure'}], /EVIDENCE_INVALID/);
+    await step('merged', {mergeSha: INTEGRATION, migrationRunId: 4, migrationConclusion: 'success'});
+    await step('awaiting_production', {});
+    const request = await one(db, `select data from project_events where project_id = $1 and event = 'project_release_awaiting_production'`, [project]);
+    assert.equal(request.data.commitSha, INTEGRATION);
+    assert.match(request.data.window, /approvals and native dispatch pause/);
+
+    // Production proof: the runtime commit must be the default-branch head and be (or contain) the merge.
+    const live = {environment: 'production', url: 'https://widgets.example.com/', commitSha: INTEGRATION};
+    for (const bad of [{...live, runtimeCommit: LATER, defaultHead: LATER}, {...live, runtimeCommit: INTEGRATION, defaultHead: LATER},
+      {...live, runtimeCommit: INTEGRATION, defaultHead: INTEGRATION, environment: 'preview'}, {...live, runtimeCommit: INTEGRATION, defaultHead: INTEGRATION, url: 'https://widgets.example.com/x'}])
+      await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'live_verifying', bad], /EVIDENCE_INVALID/);
+    await step('live_verifying', {...live, runtimeCommit: LATER, defaultHead: LATER, containsMerge: true});
+    const liveAcceptance = {passed: true, headSha: LATER, projectId: project, contractHash: CONTRACT, url: 'https://widgets.example.com/feature'};
+    await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'released', {acceptance: {...liveAcceptance, headSha: INTEGRATION}}], /EVIDENCE_INVALID/);
+    await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'released', {acceptance: {...liveAcceptance, url: 'https://elsewhere.example.com/feature'}}], /EVIDENCE_INVALID/);
+    await step('released', {acceptance: liveAcceptance});
+    await record('issue_commented', {commentId: 99});
+    await record('issue_closed', {});
+    await db.query('select project_release_record($1, $2, $3, $4, $5)', [id, lease, 'published', {}, 'Released to production.']);
+    const final = await one(db, 'select * from project_releases where id = $1', [id]);
+    assert.equal(final.state, 'released');
+    assert.ok(final.closed_at);
+    assert.equal((await one(db, 'select status, verified_sha from work_projects where id = $1', [project])).status, 'completed');
+
+    // The row and its trail are immutable, also for a privileged session.
+    await rejects(db, `update project_releases set merge_sha = $2 where id = $1`, [id, LATER], /EVIDENCE_IMMUTABLE|TERMINAL/);
+    await rejects(db, `delete from project_releases where id = $1`, [id], /HISTORY_IMMUTABLE/);
+    await rejects(db, `update project_events set data = '{}' where project_id = $1 and event = 'project_release_released'`, [project], /HISTORY_IMMUTABLE/);
+    assert.equal((await one(db, 'select project_release_claim(120) as c')).c, null, 'a closed release is never claimed again');
+  } finally { await stop(); }
+});
