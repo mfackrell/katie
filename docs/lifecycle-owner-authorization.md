@@ -1,5 +1,7 @@
 # Lifecycle resource authorization and same-task continuation
 
+> Ordinary development projects are now authorized through one delivery plan per delivery; see `docs/developer-orchestrator/general-delivery.md`. The forecast-based flow described here remains for the benchmark arm.
+
 Baseline inspected: `dc074e982ab4318c64ee412bbb2bcad0c35e1f0a`. PR #923 extends the existing authenticated v5/v6 development authority with version 7; it does not start a benchmark or confer production consent. Qualification and delivery evidence belongs in the PR acceptance report.
 
 ## Inspected contracts and intended reuse
