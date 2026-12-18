@@ -267,10 +267,17 @@ test('remaining phases follow the next action of the checkpoint', () => {
   const implicit = deliveryPlan(amend(resumed(), i => { delete i.checkpoint.lastCompleted.adaptiveRepair; i.checkpoint.phase = 'repair'; }));
   assert.equal(implicit.basis.checkpoint.nextAction, 'repair');
   assert.equal(implicit.basis.checkpoint.repairIteration, 0);
+  // Work that only awaits its closing verification still carries the contingency rounds, so a late failure is covered.
+  const closing = at('complete', {passed: true});
+  assert.deepEqual(closing.native.rounds, {expectedRepairs: 0, contingencyRepairs: contingency, maxRepairs: contingency, maxReviews: contingency});
+  assert.deepEqual(closing.native.phases.implementation, {maxCalls: 0, maxTokens: 0});
+  assert.ok(closing.native.maxCalls > 0);
+  assert.deepEqual(deliveryPlanProblems(closing, {approvalModel: 'coder-1'}), []);
+  // With no contingency at all nothing is left for the native run; the validator reports what the database refuses.
   const complete = deliveryPlan(amend(resumed(), i => { i.checkpoint.lastCompleted.adaptiveRepair.nextAction = 'complete'; i.checkpoint.lastCompleted.verification = {passed: true}; i.policy = amend(policy, p => { p.native.rounds.contingencyRepairs = 0; }); }));
   assert.equal(complete.native.maxCalls, 0);
   assert.equal(complete.native.maxTokens, 0);
-  assert.deepEqual(deliveryPlanProblems(complete, {approvalModel: 'coder-1'}), []);
+  assert.deepEqual(deliveryPlanProblems(complete, {approvalModel: 'coder-1'}), ['native.empty']);
   assert.throws(() => at('surprise'), error => error.reason === 'checkpoint_invalid');
   assert.throws(() => deliveryPlan(amend(resumed(), i => { i.checkpoint.checkpointSha = 'short'; delete i.checkpoint.completedCheckpointSha; })), error => error.reason === 'checkpoint_invalid');
 });
@@ -282,28 +289,68 @@ test('caps respect the platform maxima; contingency is clamped visibly and never
   const tight = deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxReservationTokens: 20000}; }));
   for (const phase of ['repair', 'review', 'final_review']) assert.equal(tight.native.phases[phase].maxTokens, tight.native.phases[phase].maxCalls * 20000);
   assert.ok(stage(tight, 'completion').tokensPerCall <= 20000);
-  // An account-wide token maximum that the full plan exceeds removes contingency rounds, and the plan says so.
-  const accountTokens = plan => 240000 + plan.native.maxTokens + stage(plan, 'completion').maxTokens + stage(plan, 'assessment').maxTokens;
+  // A token maximum that the full plan exceeds removes contingency rounds, and the plan says so in plain words.
   const noContingency = deliveryPlan({...input, policy: amend(policy, p => { p.native.rounds.contingencyRepairs = 0; })});
-  const limited = amend(input, i => { i.snapshot.deliveryContext.platform = {maxCumulativeTokens: accountTokens(full) - 1, maxProjectTokens: 10000000}; });
+  const limited = amend(input, i => { i.snapshot.deliveryContext.platform = {maxCumulativeTokens: full.totals.maxTokens - 1, maxProjectTokens: 20000000}; });
   const clamped = deliveryPlan(limited);
   assert.ok(clamped.native.rounds.contingencyRepairs < full.native.rounds.contingencyRepairs);
   assert.equal(clamped.contingency.repairs, clamped.native.rounds.contingencyRepairs);
-  assert.match(clamped.contingency.statement, /Contingency was reduced from the policy's 2 repair rounds and \d+ management turns to stay within the platform maximum for account\.cumulativeTokens\./);
-  assert.ok(accountTokens(clamped) <= accountTokens(full) - 1);
+  assert.match(clamped.contingency.statement, /Contingency was reduced from the policy's 2 repair rounds and \d+ management turns to stay within the platform maximum for the plan token total\./);
+  assert.ok(clamped.totals.maxTokens <= full.totals.maxTokens - 1);
   assert.deepEqual(deliveryPlanProblems(clamped, validation(limited)), []);
+  // The developer account is charged with what it already spent and holds plus the native, completion and
+  // assessment maxima; an account that already consumed a lot reaches its own maximum first.
+  const spent = 3000000;
+  const accountTokens = plan => spent + plan.native.maxTokens + stage(plan, 'completion').maxTokens + stage(plan, 'assessment').maxTokens;
+  const busy = amend(input, i => { i.snapshot.deliveryContext.account = {spentTokens: spent, heldTokens: 0};
+    i.snapshot.deliveryContext.platform = {maxCumulativeTokens: accountTokens(full) - 1, maxProjectTokens: 20000000}; });
+  const account = deliveryPlan(busy);
+  assert.ok(account.native.rounds.contingencyRepairs < full.native.rounds.contingencyRepairs);
+  assert.match(account.contingency.statement, /platform maximum for the developer account token total\./);
+  assert.ok(accountTokens(account) <= accountTokens(full) - 1);
+  // Reserves the account already holds for completion and assessment stay free on top of the native work.
+  const reserved = amend(busy, i => { i.snapshot.deliveryContext.account.limits = {completionTokens: stage(full, 'completion').maxTokens + 700000, assessmentTokens: 1, completionCalls: 1, assessmentCalls: 1, developmentTokens: 1};
+    i.snapshot.deliveryContext.platform.maxCumulativeTokens = accountTokens(full) + 100000; });
+  assert.match(deliveryPlan(reserved).contingency.statement, /the developer account token total/);
+  assert.doesNotMatch(deliveryPlan(amend(reserved, i => { delete i.snapshot.deliveryContext.account.limits; })).contingency.statement, /reduced/);
+  // The project allowance counts every stage, with or without an organization.
+  const project = amend(input, i => { i.snapshot.deliveryContext.project = {usedTokens: policy.platform.maxCumulativeTokens - full.totals.maxTokens + 1}; });
+  assert.match(deliveryPlan(project).contingency.statement, /platform maximum for the project token allowance\./);
+  const alone = amend(fresh(1), i => { i.snapshot.deliveryContext = {project: {usedTokens: policy.platform.maxCumulativeTokens - deliveryPlan(fresh(1)).totals.maxTokens + 1}}; });
+  assert.match(deliveryPlan(alone).contingency.statement, /platform maximum for the project token allowance\./);
+  assert.ok(deliveryPlan(alone).native.rounds.contingencyRepairs < deliveryPlan(fresh(1)).native.rounds.contingencyRepairs);
   // The organization money cap clamps too (repairs first, then management turns).
   const capped = amend(input, i => { i.snapshot.deliveryContext.platform = {organizationCeilingCapMicrousd: (15000000n + BigInt(noContingency.totals.maxExposureMicrousd) - 1n).toString()}; });
   const money = deliveryPlan(capped);
   assert.equal(money.native.rounds.contingencyRepairs, 0);
   assert.ok(money.contingency.managementTurns < full.contingency.managementTurns);
-  assert.match(money.contingency.statement, /platform maximum for organization\.ceilingMicrousd/);
+  assert.match(money.contingency.statement, /platform maximum for the organization spending ceiling/);
   assert.ok(15000000n + BigInt(money.totals.maxExposureMicrousd) <= BigInt(capped.snapshot.deliveryContext.platform.organizationCeilingCapMicrousd));
+  // A lower dispatch bound stated by the database wins over the policy.
+  assert.equal(deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxDispatches: 2}; })).native.maxDispatches, 2);
+  assert.ok(full.native.maxDispatches > 2);
   // When even the plan without any contingency does not fit, no plan is produced.
-  assert.throws(() => deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxCumulativeTokens: 300000, maxProjectTokens: 10000000}; })),
+  assert.throws(() => deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxCumulativeTokens: 300000, maxProjectTokens: 20000000}; })),
+    error => error instanceof DeliveryPlanError && error.reason === 'platform_maximum_exceeded' && error.detail.ledger === 'plan.maxTokens');
+  assert.throws(() => deliveryPlan(amend(busy, i => { i.snapshot.deliveryContext.platform.maxCumulativeTokens = spent + 1000000; })),
     error => error instanceof DeliveryPlanError && error.reason === 'platform_maximum_exceeded' && error.detail.ledger === 'account.cumulativeTokens');
   assert.throws(() => deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxDurationSeconds: 3600}; })), error => error.reason === 'platform_maximum_exceeded' && error.detail.ledger === 'window.seconds');
   assert.throws(() => deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxCalls: 0}; })), error => error.reason === 'input_invalid');
+});
+
+test('a role the plan does not charge needs no price; a role it charges must have one', () => {
+  // No organization: no management turn is planned, so a missing management price does not block the plan.
+  const input = amend(fresh(1), i => { i.prices.management = null; });
+  const plan = deliveryPlan(input);
+  assert.equal(plan.basis.prices.management, null);
+  assert.deepEqual(plan.stages.map(item => item.id), ['completion', 'assessment', 'delivery', 'release']);
+  assert.deepEqual(deliveryPlanProblems(plan, validation(input)), []);
+  // With an organization the management turns are charged: no verified price, no plan.
+  assert.throws(() => deliveryPlan(amend(resumed(), i => { i.prices.management = null; })),
+    error => error instanceof DeliveryPlanError && error.reason === 'prices_unavailable' && error.detail.role === 'management');
+  // A plan that charges a role without a price is reported by the validator.
+  const charged = deliveryPlan(resumed());
+  assert.deepEqual(deliveryPlanProblems(charged, {...validation(resumed()), prices: {...resumed().prices, management: null}}), ['basis.prices', 'totals.maxExposureMicrousd', 'basis.prices.management']);
 });
 
 test('plans hold integers and micro-USD strings only and carry identifiers only in basis.checkpoint', () => {
@@ -340,6 +387,8 @@ test('the plan validator reports tampered arithmetic', () => {
   assert.deepEqual(tampered(p => { p.contingency.repairs += 1; }), ['contingency.repairs']);
   assert.deepEqual(tampered(p => { p.native.model = 'other'; }), ['native.model']);
   assert.deepEqual(tampered(p => { p.native.maxDispatches = 51; }), ['native.maxDispatches']);
+  assert.deepEqual(tampered(p => { p.extra = 1; }), ['extra', 'keys'].slice(1));
+  assert.deepEqual(tampered(p => { p.contingency.managementTurns = 99; }), ['contingency.managementTurns']);
   assert.deepEqual(tampered(p => { p.stages[1].missionSlots = 0; }), ['stages.management.missionSlots']);
   assert.deepEqual(tampered(p => { p.stages[0].tokensPerCall = 1.5; }), ['stages[0].tokensPerCall', 'stages.completion.maxTokens']);
   assert.deepEqual(deliveryPlanProblems({kind: 'something-else'}), ['kind']);

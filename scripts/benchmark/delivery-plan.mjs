@@ -183,14 +183,19 @@ function platformLimits(snapshot, policy) {
   // The project token allowance shares the cumulative-token maximum unless the database reports its own.
   platform.maxProjectTokens = live && live.maxProjectTokens !== undefined ? live.maxProjectTokens : platform.maxCumulativeTokens;
   if (!isInt(platform.maxProjectTokens) || platform.maxProjectTokens === 0) fail('input_invalid', {field: 'platform.maxProjectTokens'});
+  // The database may state a lower bound on dispatches than the policy; the lower one wins.
+  platform.maxDispatches = live && live.maxDispatches !== undefined ? live.maxDispatches : policy.native.dispatches.maximum;
+  if (!isInt(platform.maxDispatches) || platform.maxDispatches === 0) fail('input_invalid', {field: 'platform.maxDispatches'});
   return platform;
 }
 
-function priceTable(prices, approvalModel, platform) {
+function priceTable(prices, approvalModel, platform, usedRoles) {
   if (!isObject(prices)) fail('prices_unavailable', {field: 'prices'});
   const table = {};
   for (const role of PRICED_ROLES) {
     const row = prices[role];
+    // A role the plan never charges needs no price; a role it charges must have a verified one.
+    if ((row === null || row === undefined) && !usedRoles.includes(role)) { table[role] = null; continue; }
     if (!isObject(row) || !isObject(row.expected) || !isObject(row.maximum)) fail('prices_unavailable', {role});
     for (const key of ['inputMicrousdPerMillion', 'outputMicrousdPerMillion', 'ledgerMicrousdPerMillion'])
       if (!isMoney(row.expected[key])) fail('prices_unavailable', {role, field: 'expected.' + key});
@@ -295,6 +300,25 @@ function historyOf(history) {
   };
 }
 
+const ACCOUNT_LIMITS = ['developmentTokens', 'completionTokens', 'completionCalls', 'assessmentTokens', 'assessmentCalls'];
+
+// What the developer account and the project have already consumed or reserved, as the database reports it.
+function accountOf(snapshot, observed, organization) {
+  const live = snapshot?.deliveryContext?.account;
+  if (live !== undefined && live !== null && !isObject(live)) fail('input_invalid', {field: 'deliveryContext.account'});
+  const limits = isObject(live?.limits) ? live.limits : {};
+  const project = snapshot?.deliveryContext?.project ?? organization?.project;
+  return {
+    spentTokens: count(live?.spentTokens, 'account.spentTokens'),
+    heldTokens: count(live?.heldTokens, 'account.heldTokens'),
+    // Calls and tokens of the development mission; the settled history stands in where the database does not report them.
+    missionCalls: count(live?.missionCalls, 'account.missionCalls', observed.native.calls + observed.completion.calls),
+    missionTokens: count(live?.missionTokens, 'account.missionTokens', observed.native.reservedTokens + observed.completion.reservedTokens),
+    limits: Object.fromEntries(ACCOUNT_LIMITS.map(key => [key, count(limits[key], 'account.limits.' + key)])),
+    projectUsedTokens: count(project?.usedTokens, 'project.usedTokens'),
+  };
+}
+
 function organizationOf(organization) {
   if (organization === undefined || organization === null) return null;
   if (!isObject(organization)) fail('input_invalid', {field: 'organization'});
@@ -303,7 +327,6 @@ function organizationOf(organization) {
   const contracts = Array.isArray(organization.contracts) ? organization.contracts : [];
   return {
     heldExposure: held ? BigInt(held) : 0n,
-    usedProjectTokens: count(organization.project?.usedTokens, 'organization.project.usedTokens'),
     completionContracts: contracts.filter(contract => isObject(contract) && typeof contract.role === 'string' && contract.role !== 'development').length,
     unresolved: count(organization.exceptions?.unresolved, 'organization.exceptions.unresolved'),
     requiringManagement: count(organization.exceptions?.requiringManagement, 'organization.exceptions.requiringManagement'),
@@ -421,7 +444,8 @@ function assemble(context, contingencyRepairs, contingencyTurnLimit) {
     times(scope.contract.modelScenarios, policy.native.run.verificationSecondsPerModelScenario, 'scope.contract'), 'scope.contract');
   const nativeSeconds = times(nativeCalls, secondsPerCall, 'native.seconds') + times(1 + implementing + maxRepairs, verificationSeconds, 'native.seconds');
   const timeoutSeconds = policy.native.run.timeoutSeconds;
-  const maxDispatches = Math.min(policy.native.dispatches.maximum, Math.max(1, ceilDiv(nativeSeconds, timeoutSeconds)) + policy.native.dispatches.contingency);
+  const maxDispatches = Math.min(policy.native.dispatches.maximum, platform.maxDispatches,
+    Math.max(1, ceilDiv(nativeSeconds, timeoutSeconds)) + policy.native.dispatches.contingency);
 
   const completionPrior = policy.stages.completion;
   const completion = stageCalls(completionPrior, organization?.completionContracts || completionPrior.assignments, observed.completion, platform, 'stages.completion');
@@ -455,7 +479,7 @@ function assemble(context, contingencyRepairs, contingencyTurnLimit) {
     safe(smartFloor + percent(planSeconds, 100 + policy.window.contingencyPercent, 'window'), 'window'));
 
   const maxTokens = {native: nativeTokens, completion: completion.maxTokens, management: management?.maxTokens ?? 0, assessment: assessment.maxTokens};
-  const exposure = Object.fromEntries(PRICED_ROLES.map(role => [role, ceilBig(BigInt(maxTokens[role]) * prices[role].maximum, MILLION)]));
+  const exposure = Object.fromEntries(PRICED_ROLES.map(role => [role, prices[role] ? ceilBig(BigInt(maxTokens[role]) * prices[role].maximum, MILLION) : 0n]));
   const maxExposure = PRICED_ROLES.reduce((sum, role) => sum + exposure[role], 0n);
   // Expected cost at the model actually assigned: the measured input/output mix where the task has one,
   // otherwise the dearer of that model's two prices.
@@ -464,7 +488,7 @@ function assemble(context, contingencyRepairs, contingencyTurnLimit) {
     ? ceilBig(BigInt(expectedNativeTokens) * (BigInt(observed.native.inputTokens) * prices.native.input + BigInt(observed.native.outputTokens) * prices.native.output), BigInt(mixed) * MILLION)
     : ceilBig(BigInt(expectedNativeTokens) * prices.native.ledger, MILLION);
   const expectedTokens = {native: expectedNativeTokens, completion: completion.expectedTokens, management: management?.expectedTokens ?? 0, assessment: assessment.expectedTokens};
-  const expectedStages = ['completion', 'management', 'assessment'].reduce((sum, role) => sum + ceilBig(BigInt(expectedTokens[role]) * prices[role].ledger, MILLION), 0n);
+  const expectedStages = ['completion', 'management', 'assessment'].reduce((sum, role) => sum + (prices[role] ? ceilBig(BigInt(expectedTokens[role]) * prices[role].ledger, MILLION) : 0n), 0n);
   const expectedCost = expectedNative + expectedStages < maxExposure ? expectedNative + expectedStages : maxExposure;
 
   return {
@@ -477,17 +501,30 @@ function assemble(context, contingencyRepairs, contingencyTurnLimit) {
 }
 
 // First platform maximum the draft would exceed, or null. Order is fixed so the result is deterministic.
+// The account, project and organization requirements repeat the arithmetic the database applies when it
+// derives the owner terms, so a plan that passes here is not refused there for a platform maximum.
 function platformBreach(draft, context) {
-  const {platform, observed, organization, account} = context;
-  const accountTokens = account.spentTokens + account.heldTokens + draft.nativeTokens + draft.completion.maxTokens + draft.assessment.maxTokens;
+  const {platform, organization, account} = context;
+  const native = {calls: draft.nativeCalls, tokens: draft.nativeTokens};
+  const completion = {calls: draft.completion.max, tokens: draft.completion.maxTokens};
+  const assessment = {calls: draft.assessment.max, tokens: draft.assessment.maxTokens};
+  if (draft.totalTokens > platform.maxCumulativeTokens) return {ledger: 'plan.maxTokens', required: draft.totalTokens, maximum: platform.maxCumulativeTokens};
+  if (draft.totalCalls > platform.maxCalls) return {ledger: 'plan.maxCalls', required: draft.totalCalls, maximum: platform.maxCalls};
+  // While native work remains the whole completion and assessment reserves stay free on top of it.
+  const completionTokens = native.tokens > 0 ? Math.max(account.limits.completionTokens, completion.tokens) : completion.tokens;
+  const completionCalls = native.calls > 0 ? Math.max(account.limits.completionCalls, completion.calls) : completion.calls;
+  const assessmentTokens = native.tokens > 0 || completion.tokens > 0 ? Math.max(account.limits.assessmentTokens, assessment.tokens) : assessment.tokens;
+  const developmentTokens = account.missionTokens + native.tokens + completionTokens;
+  const accountTokens = Math.max(account.spentTokens + account.heldTokens + native.tokens + completionTokens + assessmentTokens,
+    account.limits.developmentTokens, developmentTokens);
   if (accountTokens > platform.maxCumulativeTokens) return {ledger: 'account.cumulativeTokens', required: accountTokens, maximum: platform.maxCumulativeTokens};
-  const developmentCalls = observed.native.calls + observed.completion.calls + draft.nativeCalls + draft.completion.max;
+  const developmentCalls = account.missionCalls + native.calls + completionCalls;
   if (developmentCalls > platform.maxCalls) return {ledger: 'account.developmentCalls', required: developmentCalls, maximum: platform.maxCalls};
-  const assessmentCalls = observed.assessment.calls + draft.assessment.max;
+  const assessmentCalls = Math.max(account.limits.assessmentCalls, assessment.calls);
   if (assessmentCalls > platform.maxCalls) return {ledger: 'account.assessmentCalls', required: assessmentCalls, maximum: platform.maxCalls};
+  const projectTokens = account.projectUsedTokens + draft.totalTokens;
+  if (projectTokens > platform.maxProjectTokens) return {ledger: 'project.tokenAllowance', required: projectTokens, maximum: platform.maxProjectTokens};
   if (organization) {
-    const projectTokens = organization.usedProjectTokens + draft.totalTokens;
-    if (projectTokens > platform.maxProjectTokens) return {ledger: 'project.tokenAllowance', required: projectTokens, maximum: platform.maxProjectTokens};
     const ceiling = organization.heldExposure + draft.maxExposure;
     if (ceiling > BigInt(platform.organizationCeilingCapMicrousd))
       return {ledger: 'organization.ceilingMicrousd', required: ceiling.toString(), maximum: platform.organizationCeilingCapMicrousd};
@@ -495,6 +532,18 @@ function platformBreach(draft, context) {
   if (draft.windowSeconds > platform.maxDurationSeconds) return {ledger: 'window.seconds', required: draft.windowSeconds, maximum: platform.maxDurationSeconds};
   return null;
 }
+
+// Plain names for the statement the owner reads.
+const LEDGER_NAMES = {
+  'plan.maxTokens': 'the plan token total',
+  'plan.maxCalls': 'the plan call total',
+  'account.cumulativeTokens': 'the developer account token total',
+  'account.developmentCalls': 'the developer account call total',
+  'account.assessmentCalls': 'the assessment call total',
+  'project.tokenAllowance': 'the project token allowance',
+  'organization.ceilingMicrousd': 'the organization spending ceiling',
+  'window.seconds': 'the execution window',
+};
 
 const plural = (amount, word) => amount + ' ' + word + (amount === 1 ? '' : 's');
 
@@ -514,7 +563,7 @@ function contingencyStatement(draft, context, clamp) {
   if (draft.management) parts.push('Management: up to ' + plural(draft.management.maxTurns, 'turn') + ' (' + draft.management.expectedTurns + ' expected, ' + draft.management.contingencyTurns + ' contingency).');
   parts.push('Time: up to ' + plural(draft.maxDispatches, 'run') + ' and ' + policy.window.contingencyPercent + '% time contingency.');
   if (clamp) parts.push('Contingency was reduced from the policy\'s ' + plural(clamp.policyRepairs, 'repair round') + ' and ' + plural(clamp.policyTurns, 'management turn') +
-    ' to stay within the platform maximum for ' + clamp.ledgers.join(' and ') + '.');
+    ' to stay within the platform maximum for ' + clamp.ledgers.map(ledger => LEDGER_NAMES[ledger]).join(' and ') + '.');
   const statement = parts.join(' ');
   if (statement.length > 600) fail('statement_too_long');
   return statement;
@@ -539,16 +588,17 @@ export function deliveryPlan({checkpoint, snapshot, history, scope, prices, orga
   const sourceCommit = [checkpoint.completedCheckpointSha, checkpoint.checkpointSha].find(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha));
   if (!sourceCommit) fail('checkpoint_invalid', {field: 'checkpointSha'});
   const platform = platformLimits(snapshot, policy);
-  const liveAccount = snapshot?.deliveryContext?.account;
+  const observedHistory = historyOf(history);
   const context = {
     policy, platform,
-    observed: historyOf(history),
+    observed: observedHistory,
     scope: scopeOf(scope),
     organization: organizationOf(organization),
-    account: {spentTokens: count(liveAccount?.spentTokens, 'account.spentTokens'), heldTokens: count(liveAccount?.heldTokens, 'account.heldTokens')},
+    account: accountOf(snapshot, observedHistory, organization),
     nextAction: nextActionOf(checkpoint),
     verification: verificationOf(checkpoint, policy),
-    prices: priceTable(prices, approvalModel, platform),
+    // Management is charged only where an organization exists; the other roles are always part of a delivery.
+    prices: priceTable(prices, approvalModel, platform, PRICED_ROLES.filter(role => role !== 'management' || (organization !== undefined && organization !== null))),
   };
   context.reservation = reservationModel(context.observed, context.scope, policy);
 
@@ -657,7 +707,11 @@ export function deliveryPlanProblems(plan, {prices = null, approvalModel = null,
   const total = key => phases.implementation[key] + rounds.maxRepairs * phases.repair[key] + rounds.maxReviews * phases.review[key] + phases.final_review[key];
   check(native.maxCalls === total('maxCalls'), 'native.maxCalls');
   check(native.maxTokens === total('maxTokens'), 'native.maxTokens');
-  check(isInt(native.maxDispatches) && native.maxDispatches >= 1 && native.maxDispatches <= 50, 'native.maxDispatches');
+  // The database refuses a plan that leaves the native run nothing at all.
+  check(native.maxCalls >= 1 && native.maxTokens >= 1, 'native.empty');
+  if (platform) for (const phase of NATIVE_PHASES)
+    check(phases[phase].maxTokens <= phases[phase].maxCalls * platform.maxReservationTokens && phases[phase].maxCalls <= platform.maxCalls, 'native.phases.' + phase + '.platform');
+  check(isInt(native.maxDispatches) && native.maxDispatches >= 1 && native.maxDispatches <= (platform?.maxDispatches ?? 50), 'native.maxDispatches');
   check(isInt(native.run?.timeoutSeconds) && native.run.timeoutSeconds >= 60, 'native.run.timeoutSeconds');
   check(isInt(plan.window?.seconds) && plan.window.seconds >= (native.run?.timeoutSeconds ?? 0) + smartEstimateFloorSeconds, 'window.seconds');
   if (platform) check(plan.window?.seconds >= platform.minDurationSeconds && plan.window?.seconds <= platform.maxDurationSeconds, 'window.seconds.platform');
@@ -689,6 +743,7 @@ export function deliveryPlanProblems(plan, {prices = null, approvalModel = null,
   if (!isObject(totals)) return [...problems, 'totals'];
   check(totals.maxTokens === PRICED_ROLES.reduce((sum, role) => sum + stageTokens[role], 0), 'totals.maxTokens');
   check(totals.maxCalls === native.maxCalls + stageCallTotal, 'totals.maxCalls');
+  if (platform) check(totals.maxTokens <= platform.maxCumulativeTokens && totals.maxCalls <= platform.maxCalls, 'totals.platform');
   check(isMoney(totals.maxExposureMicrousd) && isMoney(totals.expectedMicrousd) &&
     BigInt(isMoney(totals.expectedMicrousd) ? totals.expectedMicrousd : '0') <= BigInt(isMoney(totals.maxExposureMicrousd) ? totals.maxExposureMicrousd : '0'), 'totals.expectedMicrousd');
   if (prices) {
@@ -696,10 +751,15 @@ export function deliveryPlanProblems(plan, {prices = null, approvalModel = null,
     const exposure = PRICED_ROLES.reduce((sum, role) => sum + ceilBig(BigInt(stageTokens[role]) *
       BigInt(isMoney(prices[role]?.maximum?.ledgerMicrousdPerMillion) ? prices[role].maximum.ledgerMicrousdPerMillion : '0'), MILLION), 0n);
     check(totals.maxExposureMicrousd === exposure.toString(), 'totals.maxExposureMicrousd');
+    // Every role the plan charges needs a verified, non-zero maximum price.
+    for (const role of PRICED_ROLES) if (stageTokens[role] > 0)
+      check(isMoney(prices[role]?.maximum?.ledgerMicrousdPerMillion) && BigInt(prices[role].maximum.ledgerMicrousdPerMillion) > 0n, 'basis.prices.' + role);
   }
   const statement = plan.contingency?.statement;
   check(typeof statement === 'string' && statement.length > 0 && statement.length <= 600, 'contingency.statement');
   check(plan.contingency?.repairs === rounds.contingencyRepairs, 'contingency.repairs');
+  check(isInt(plan.contingency?.managementTurns) && plan.contingency.managementTurns <= (management?.turns?.max ?? 0), 'contingency.managementTurns');
+  check(Object.keys(plan).length === 8 && ['kind', 'policyDigest', 'basis', 'native', 'stages', 'window', 'contingency', 'totals'].every(key => key in plan), 'keys');
   check(isObject(plan.basis?.checkpoint) && typeof plan.basis.checkpoint.runId === 'string' &&
     /^[a-f0-9]{40}$/.test(plan.basis.checkpoint.sourceCommit ?? '') && NEXT_ACTIONS.includes(plan.basis.checkpoint.nextAction), 'basis.checkpoint');
   return problems;
