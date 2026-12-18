@@ -13,7 +13,8 @@ export function checkGameModel(context,workspace,dependencies){
   if(!isDeepStrictEqual(observed.prior,state))throw Error('Game transition mutated prior state');
   return observed.next;
  });
- if(!result.passed)throw Error('Registered game model acceptance failed: '+JSON.stringify(result));
+ // Each failing model scenario states its step, expected and actual values; bounded.
+ if(!result.passed)throw Error(('Registered game model acceptance failed: '+(result.modelChecks.filter(check=>!check.passed).map(check=>'scenario '+check.id+': '+check.reason).join('; ')||'no model scenarios')).slice(0,1500));
  console.log('REGISTERED_GAME_MODEL_RECEIPT '+JSON.stringify(result));
  return result;
 }

@@ -84,6 +84,22 @@ export function validateGameAcceptance(spec,acceptance) {
   ok(missing.length===0,missing.map(id=>'approved rule '+id+' missing acceptance coverage').join('; '));
   return {gameId:spec.game.id,scenarioCount:scenarioIds.size,modelScenarioCount:model,browserScenarioCount:browser,pendingAmbiguities:rules.unresolvedBlocking,contractReady:rules.unresolvedBlocking.length===0&&rules.unresolvedRules.length===0};
 }
+// The first JSON path at which two states differ, with both values (bounded).
+const ABSENT=Symbol('absent');
+export function firstDifference(expected,actual,path='$'){
+  const show=value=>value===ABSENT?'(absent)':(JSON.stringify(value)??String(value)).slice(0,120);
+  if(isDeepStrictEqual(expected,actual))return null;
+  const container=value=>value!==null&&typeof value==='object';
+  if(container(expected)&&container(actual)&&Array.isArray(expected)===Array.isArray(actual)){
+    const keys=Array.isArray(expected)?[...Array(Math.max(expected.length,actual.length)).keys()]:[...new Set([...Object.keys(expected),...Object.keys(actual)])].sort();
+    for(const key of keys){
+      const has=(value,k)=>Object.prototype.hasOwnProperty.call(value,k);
+      const child=firstDifference(has(expected,key)?expected[key]:ABSENT,has(actual,key)?actual[key]:ABSENT,Array.isArray(expected)?path+'['+key+']':/^[A-Za-z_$][\w$]*$/.test(key)?path+'.'+key:path+'['+JSON.stringify(key)+']');
+      if(child)return child;
+    }
+  }
+  return{path,expected:show(expected),actual:show(actual)};
+}
 export function runGameModelAcceptance(spec,acceptance,applyAction){
   const preflight=validateGameAcceptance(spec,acceptance);ok(typeof applyAction==='function','applyAction must be function');
   const checks=[];
@@ -95,11 +111,14 @@ export function runGameModelAcceptance(spec,acceptance,applyAction){
         const next=applyAction(state,structuredClone(step.action));
         ok(isDeepStrictEqual(state,before),'action '+i+' mutated previous state');
         ok(json(next),'action '+i+' returned unserializable state');
-        ok(isDeepStrictEqual(next,step.expectedState),'action '+i+' disagreed with expected state');
+        if(!isDeepStrictEqual(next,step.expectedState)){
+          const difference=firstDifference(step.expectedState,next);
+          throw Object.assign(Error(`action ${i} ${(JSON.stringify(step.action)??'').slice(0,120)} disagreed with expected state at ${difference.path}: expected ${difference.expected}, actual ${difference.actual}`),{step:i,difference});
+        }
         state=next;
       }
       checks.push({id:scenario.id,passed:true,steps:scenario.steps.length});
-    }catch(error){checks.push({id:scenario.id,passed:false,reason:String(error.message).slice(0,250)})}
+    }catch(error){checks.push({id:scenario.id,passed:false,reason:String(error.message).slice(0,600),...(error.difference?{step:error.step,difference:error.difference}:{})})}
   }
   return {gameId:preflight.gameId,passed:checks.length>0&&checks.every(c=>c.passed),modelChecks:checks,browserChecks:'NOT_RUN',readyToRelease:false,pendingAmbiguities:preflight.pendingAmbiguities};
 }
