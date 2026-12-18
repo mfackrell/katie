@@ -273,22 +273,28 @@ grant execute on function public.project_org_supersede_exceptions(uuid) to servi
 --    same statement, so duplicates no longer accumulate at the source and the
 --    newest row is never lost;
 --  * completed: later completed work is exactly the evidence R2 needs.
+-- Every step of the text patches in this file is skipped when its result is
+-- already in place, so applying the file again changes nothing; a body that
+-- holds neither the expected text nor the result is refused.
 do $patch$
 declare
  src text;
+ original text;
  anchor text;
+ patched text;
 begin
- src := pg_get_functiondef('public.project_org_worker_outcome()'::regprocedure);
+ original := pg_get_functiondef('public.project_org_worker_outcome()'::regprocedure);
+ src := original;
  anchor := $old$declare n project_organization_nodes;begin$old$;
- if array_length(string_to_array(src,anchor),1) is distinct from 2 then
-  raise exception 'Worker outcome declaration changed';
+ patched := $new$declare n project_organization_nodes; duplicates jsonb;begin$new$;
+ if position(patched in src)=0 then
+  if array_length(string_to_array(src,anchor),1) is distinct from 2 then
+   raise exception 'Worker outcome declaration changed';
+  end if;
+  src := replace(src,anchor,patched);
  end if;
- src := replace(src,anchor,$new$declare n project_organization_nodes; duplicates jsonb;begin$new$);
  anchor := $old$ if new.status='failed' then insert into project_organization_exceptions(project_id,origin_id,owner_id,reason,detail) values(n.project_id,n.id,n.parent_id,'routine',coalesce(new.detail,'Worker failed; inspect saved evidence before bounded repair'));end if;$old$;
- if array_length(string_to_array(src,anchor),1) is distinct from 2 then
-  raise exception 'Worker outcome exception insert changed';
- end if;
- execute replace(src,anchor,$new$ if new.status='failed' then
+ patched := $new$ if new.status='failed' then
   with fresh as (
    insert into project_organization_exceptions(project_id,origin_id,owner_id,reason,detail)
    values(n.project_id,n.id,n.parent_id,'routine',coalesce(new.detail,'Worker failed; inspect saved evidence before bounded repair'))
@@ -316,7 +322,14 @@ begin
   end if;
  else
   perform public.project_org_supersede_exceptions(n.project_id);
- end if;$new$);
+ end if;$new$;
+ if position(patched in src)=0 then
+  if array_length(string_to_array(src,anchor),1) is distinct from 2 then
+   raise exception 'Worker outcome exception insert changed';
+  end if;
+  src := replace(src,anchor,patched);
+ end if;
+ if src is distinct from original then execute src; end if;
 end
 $patch$;
 
@@ -348,15 +361,19 @@ do $patch$
 declare
  src text;
  anchor text;
+ patched text;
 begin
  src := pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure);
  anchor := $old$ PERFORM pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
 $old$;
- if array_length(string_to_array(src,anchor),1) is distinct from 2 then
-  raise exception 'Organization scheduler entry changed';
+ patched := anchor||$new$ PERFORM public.project_org_supersede_exceptions(p_project);
+$new$;
+ if position(patched in src)=0 then
+  if array_length(string_to_array(src,anchor),1) is distinct from 2 then
+   raise exception 'Organization scheduler entry changed';
+  end if;
+  execute replace(src,anchor,patched);
  end if;
- execute replace(src,anchor,anchor||$new$ PERFORM public.project_org_supersede_exceptions(p_project);
-$new$);
 end
 $patch$;
 commit;

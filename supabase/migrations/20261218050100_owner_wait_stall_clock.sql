@@ -131,13 +131,21 @@ as $function$
  select public.project_waiting_on_owner(p_project);
 $function$;
 
+-- Every step of the text patches below is skipped when its result is already
+-- in place, so applying this file again changes nothing; a body that holds
+-- neither the expected text nor the result is refused.
+
 -- Project claiming: replace the inlined copy of the old proposal predicate.
 do $patch$
 declare
  src text;
  anchor text;
+ patched text;
 begin
  src := pg_get_functiondef('public.claim_work_project()'::regprocedure);
+ patched := $new$
+   and not public.project_waiting_on_owner(candidate.id)
+$new$;
  anchor := $old$
    and not (SELECT EXISTS(
   SELECT 1
@@ -197,12 +205,12 @@ begin
    AND NOT EXISTS(SELECT 1 FROM benchmark_budget_calls call WHERE call.account_id=a.account_id AND call.state<>'settled')
  ))
 $old$;
- if array_length(string_to_array(src,anchor),1) is distinct from 2 then
-  raise exception 'Project claim owner-proposal exclusion changed';
+ if position(patched in src)=0 then
+  if array_length(string_to_array(src,anchor),1) is distinct from 2 then
+   raise exception 'Project claim owner-proposal exclusion changed';
+  end if;
+  execute replace(src,anchor,patched);
  end if;
- execute replace(src,anchor,$new$
-   and not public.project_waiting_on_owner(candidate.id)
-$new$);
 end
 $patch$;
 
@@ -210,9 +218,12 @@ $patch$;
 do $patch$
 declare
  src text;
+ original text;
  anchor text;
+ patched text;
 begin
- src := pg_get_functiondef('public.finish_work_project(uuid,uuid,text,jsonb)'::regprocedure);
+ original := pg_get_functiondef('public.finish_work_project(uuid,uuid,text,jsonb)'::regprocedure);
+ src := original;
 
  -- (1) Owner waits proven by the database suspend the inactivity clock: the
  -- pending lifecycle proposal of the blocked native task, and the initial
@@ -222,36 +233,49 @@ begin
  if action='wait' and payload->>'detail'='Project financial authority is required before management inference'
   and public.project_initial_financial_wait(p)
   and not exists(select 1 from public.project_organization_authority where project_id=p.id) then$old$;
- if array_length(string_to_array(src,anchor),1) is distinct from 2 then
-  raise exception 'Stall watchdog owner-wait exemption changed';
- end if;
- src := replace(src,anchor,$new$ -- The existing lease/deadline gate above remains authoritative. Waiting for an
+ patched := $new$ -- The existing lease/deadline gate above remains authoritative. Waiting for an
  -- owner decision is not execution inactivity: a database-proven owner wait
  -- suspends the clock, and the clock restarts when the wait ends.
  if action='wait' and (public.project_waiting_on_owner(p.id)
   or (public.project_initial_financial_wait(p)
-   and not exists(select 1 from public.project_organization_authority where project_id=p.id))) then$new$);
+   and not exists(select 1 from public.project_organization_authority where project_id=p.id))) then$new$;
+ if position(patched in src)=0 then
+  if array_length(string_to_array(src,anchor),1) is distinct from 2 then
+   raise exception 'Stall watchdog owner-wait exemption changed';
+  end if;
+  src := replace(src,anchor,patched);
+ end if;
 
  -- (2) Settled native calls are progress.
  anchor := $old$ select md5(jsonb_build_object('phase',p.phase,$old$;
- if array_length(string_to_array(src,anchor),1) is distinct from 2 then
-  raise exception 'Stall watchdog signature start changed';
+ patched := $new$ select md5((jsonb_build_object('phase',p.phase,$new$;
+ if position(patched in src)=0 then
+  if array_length(string_to_array(src,anchor),1) is distinct from 2 then
+   raise exception 'Stall watchdog signature start changed';
+  end if;
+  src := replace(src,anchor,patched);
  end if;
- src := replace(src,anchor,$new$ select md5((jsonb_build_object('phase',p.phase,$new$);
  anchor := $old$ )::text) into signature;$old$;
- if array_length(string_to_array(src,anchor),1) is distinct from 2 then
-  raise exception 'Stall watchdog signature end changed';
+ patched := $new$ )||public.project_native_progress(p.active_mission_id))::text) into signature;$new$;
+ if position(patched in src)=0 then
+  if array_length(string_to_array(src,anchor),1) is distinct from 2 then
+   raise exception 'Stall watchdog signature end changed';
+  end if;
+  src := replace(src,anchor,patched);
  end if;
- src := replace(src,anchor,$new$ )||public.project_native_progress(p.active_mission_id))::text) into signature;$new$);
 
  -- (3) The clock restarts when an owner wait ends.
  anchor := $old$ elsif action='wait' and greatest(p.progress_since,
 $old$;
- if array_length(string_to_array(src,anchor),1) is distinct from 2 then
-  raise exception 'Stall watchdog inactivity test changed';
+ patched := anchor||$new$  coalesce(public.project_owner_wait_ended_at(p.id),p.progress_since),
+$new$;
+ if position(patched in src)=0 then
+  if array_length(string_to_array(src,anchor),1) is distinct from 2 then
+   raise exception 'Stall watchdog inactivity test changed';
+  end if;
+  src := replace(src,anchor,patched);
  end if;
- execute replace(src,anchor,anchor||$new$  coalesce(public.project_owner_wait_ended_at(p.id),p.progress_since),
-$new$);
+ if src is distinct from original then execute src; end if;
 end
 $patch$;
 commit;

@@ -61,6 +61,15 @@ export const hex=(character,length)=>character.repeat(length);
 export const functionAccess=(db,signature)=>one(db,
  'select prosecdef,provolatile,proconfig,proacl::text acl from pg_proc where oid=$1::regprocedure',[signature]);
 
+// Every function and trigger of the schema with its text and access: what must
+// be identical after a migration is applied a second time.
+export const installedCode=async db=>({
+ functions:(await db.query(`select p.oid::regprocedure::text signature,pg_get_functiondef(p.oid) definition,p.proacl::text acl
+   from pg_proc p where p.pronamespace='public'::regnamespace and p.prokind='f' order by 1`)).rows,
+ triggers:(await db.query(`select t.tgrelid::regclass::text relation,pg_get_triggerdef(t.oid) definition
+   from pg_trigger t where not t.tgisinternal order by 1,2`)).rows,
+});
+
 // Calls a statement as one of the API roles and always returns to the fixture owner.
 export async function asRole(db,role,work){
  await db.query('set role '+role);

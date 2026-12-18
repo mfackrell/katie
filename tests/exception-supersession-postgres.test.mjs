@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {startCluster,installFixture,applyMigration,migrations,one,scalar,id,hex,functionAccess,asRole,seedProject,addNode,lease}
+import {startCluster,installFixture,applyMigration,migrations,one,scalar,id,hex,functionAccess,installedCode,asRole,seedProject,addNode,lease}
  from './helpers/controller-hygiene-postgres.mjs';
 
 // Organization exceptions that later events have already answered are closed
@@ -71,6 +71,10 @@ test('superseded organization exceptions close with cited evidence; current bloc
   await applyMigration(db,migrations.supersession);
   assert.deepEqual(await functionAccess(db,'project_org_worker_outcome()'),outcomeAccess,'The patched outcome trigger keeps its rights, configuration and access');
   assert.deepEqual(await functionAccess(db,'project_org_schedule(uuid,uuid)'),scheduleAccess,'The patched scheduler keeps its rights, configuration and access');
+  // The migration runner may apply a file twice: the second application must succeed and change nothing.
+  const installed=await installedCode(db);
+  await applyMigration(db,migrations.supersession);
+  assert.deepEqual(await installedCode(db),installed,'Applying the migration again changes nothing');
   assert.equal(await unresolved(repeated.project),2,'Installing the function closes nothing by itself');
 
   // One project that holds every rule and its negatives. Times are minutes before now.
@@ -322,14 +326,20 @@ test('superseded organization exceptions close with cited evidence; current bloc
   assert.equal((await row(authorityRow)).status,'owner_required','A dispatch claim is not an owner authorization');
 
   // The migration fails closed when a function it patches is not the one it was written against.
-  await db.query('create database drifted');
-  const drifted=await cluster.connect('drifted');
-  await installFixture(drifted);
-  await drifted.query(`do $$begin execute replace(pg_get_functiondef('project_org_worker_outcome()'::regprocedure),'inspect saved evidence','review saved evidence');end$$`);
-  await assert.rejects(applyMigration(drifted,migrations.supersession),/Worker outcome exception insert changed/);
-  await drifted.query('rollback');
-  assert.equal(await scalar(drifted,"select to_regprocedure('project_org_supersede_exceptions(uuid)') is null"),true,'A refused migration installs nothing');
-  assert.equal(await scalar(drifted,"select position('project_org_supersede_exceptions' in pg_get_functiondef('project_org_schedule(uuid,uuid)'::regprocedure))"),0);
+  for(const [database,drift,refusal] of [
+   ['drifted_declaration',"replace(pg_get_functiondef('project_org_worker_outcome()'::regprocedure),'declare n project_organization_nodes;begin','declare n project_organization_nodes;m integer;begin')",/Worker outcome declaration changed/],
+   ['drifted_insert',"replace(pg_get_functiondef('project_org_worker_outcome()'::regprocedure),'inspect saved evidence','review saved evidence')",/Worker outcome exception insert changed/],
+   ['drifted_scheduler',"replace(pg_get_functiondef('project_org_schedule(uuid,uuid)'::regprocedure),'katie.mission.state'',0));','katie.mission.state'',0)); ')",/Organization scheduler entry changed/]]){
+   await db.query('create database '+database);
+   const drifted=await cluster.connect(database);
+   await installFixture(drifted);
+   await drifted.query(`do $$begin execute ${drift};end$$`);
+   const untouched=await installedCode(drifted);
+   await assert.rejects(applyMigration(drifted,migrations.supersession),refusal);
+   await drifted.query('rollback');
+   assert.equal(await scalar(drifted,"select to_regprocedure('project_org_supersede_exceptions(uuid)') is null"),true,'A refused migration installs nothing');
+   assert.deepEqual(await installedCode(drifted),untouched,'A refused migration changes nothing');
+  }
  }finally{
   await cluster.stop();
  }

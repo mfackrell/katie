@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {startCluster,installFixture,applyMigration,migrations,one,scalar,id,hex,functionAccess,asRole,seedProject,seedNativeMission,offerProposal,decideProposal,lease}
+import {startCluster,installFixture,applyMigration,migrations,one,scalar,id,hex,functionAccess,installedCode,asRole,seedProject,seedNativeMission,offerProposal,decideProposal,lease}
  from './helpers/controller-hygiene-postgres.mjs';
 
 // Waiting for the owner to decide a saved lifecycle proposal is neither
@@ -82,6 +82,10 @@ test('an owner wait never stalls, live native execution is progress, and silent 
   await applyMigration(db,migrations.supersession);
   await applyMigration(db,migrations.stallClock);
   for(const [signature,before] of Object.entries(access))assert.deepEqual(await functionAccess(db,signature),before,signature+' keeps its rights, configuration and access');
+  // The migration runner may apply a file twice: the second application must succeed and change nothing.
+  const installed=await installedCode(db);
+  await applyMigration(db,migrations.stallClock);
+  assert.deepEqual(await installedCode(db),installed,'Applying the migration again changes nothing');
   assert.equal(await finish(ordinary.project),true);
   assert.deepEqual([(await project(ordinary.project)).progress_signature,(await project(ordinary.project)).progress_since],[ordinaryBefore.progress_signature,ordinaryBefore.progress_since],
    'Installing the correction restarts no clock of a project without native execution');
@@ -290,15 +294,19 @@ test('an owner wait never stalls, live native execution is progress, and silent 
   // The migration fails closed when a function it patches is not the one it was written against.
   for(const [database,drift,refusal] of [
    ['drifted_claim',"replace(pg_get_functiondef('claim_work_project()'::regprocedure),'native-unverified-wip','native-verified-wip')",/Project claim owner-proposal exclusion changed/],
-   ['drifted_watchdog',"replace(pg_get_functiondef('finish_work_project(uuid,uuid,text,jsonb)'::regprocedure),'before management inference','before any management inference')",/Stall watchdog owner-wait exemption changed/]]){
+   ['drifted_exemption',"replace(pg_get_functiondef('finish_work_project(uuid,uuid,text,jsonb)'::regprocedure),'before management inference','before any management inference')",/Stall watchdog owner-wait exemption changed/],
+   ['drifted_signature_start',"replace(pg_get_functiondef('finish_work_project(uuid,uuid,text,jsonb)'::regprocedure),'select md5(jsonb_build_object(''phase'',p.phase,','select md5(jsonb_build_object(''phase'', p.phase,')",/Stall watchdog signature start changed/],
+   ['drifted_signature_end',"replace(pg_get_functiondef('finish_work_project(uuid,uuid,text,jsonb)'::regprocedure),')::text) into signature;',') ::text) into signature;')",/Stall watchdog signature end changed/],
+   ['drifted_inactivity',"replace(pg_get_functiondef('finish_work_project(uuid,uuid,text,jsonb)'::regprocedure),'and greatest(p.progress_since,','and greatest(p.progress_since ,')",/Stall watchdog inactivity test changed/]]){
    await db.query('create database '+database);
    const drifted=await cluster.connect(database);
    await installFixture(drifted);
    await drifted.query(`do $$begin execute ${drift};end$$`);
+   const untouched=await installedCode(drifted);
    await assert.rejects(applyMigration(drifted,migrations.stallClock),refusal);
    await drifted.query('rollback');
    assert.equal(await scalar(drifted,"select to_regprocedure('project_waiting_on_owner(uuid)') is null"),true,'A refused migration installs nothing');
-   assert.equal(await scalar(drifted,"select position('project_waiting_on_owner' in pg_get_functiondef('claim_work_project()'::regprocedure))"),0);
+   assert.deepEqual(await installedCode(drifted),untouched,'A refused migration changes nothing');
   }
  }finally{
   await cluster.stop();
