@@ -45,6 +45,13 @@ test("website review URL detection includes follow-ups but leaves ordinary searc
   assert.deepEqual(websiteReviewUrls({ ...params, user: "Review https://example.com/report.pdf" }), []);
 });
 
+test("judge-flagged URL lookup is captured for the selected model without review wording", () => {
+  const lookup = { ...params, user: "i know you have web search .... https://erinmatches.com", requestIntent: "social-emotional" as const };
+  assert.deepEqual(websiteReviewUrls(lookup), ["https://erinmatches.com"]);
+  assert.deepEqual(websiteReviewUrls({ ...lookup, secondaryIntents: [] }), []);
+  assert.deepEqual(websiteReviewUrls({ ...lookup, requestIntent: "web-search" }), []);
+});
+
 test("follow-up review recovers the user target outside the former six-entry cutoff", () => {
   assert.deepEqual(resolveWebsiteReviewTarget(followUpParams), { urls: ["https://example.com/"], source: "history" });
   assert.deepEqual(websiteReviewUrls({ ...followUpParams, user: "Review https://new.example/" }), ["https://new.example/"]);

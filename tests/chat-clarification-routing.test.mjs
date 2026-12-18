@@ -967,3 +967,22 @@ test('actual route admits retained source only for PDF-only output and blocks mi
   assert.match(routeSource,/SOURCE_PDF_DUAL_FORMAT_UNSUPPORTED/);
   assert.match(routeSource,/No files were generated\. Request PDF only/);
 });
+
+test('required URL research enables research-only collaboration even when review mode is off', () => {
+  const gate = (message, secondaryIntents, reviewMode) => vm.runInNewContext(compile(`(() => {
+    ${collaborationGate}
+    return { websiteResearchRequired, researchOnlyCollaboration, collaborationEnabledForRequest };
+  })()`), {
+    message, reviewMode, resolvedRoutingIntentForReroute: { secondaryIntents, complexity: 'low' },
+    responsePolicy: { requiresSubstantiveProcessing: false }, verifyingSavedDraft: false,
+    storedWebsite: { fresh: false }, resolvedRequestIntent: 'social-emotional',
+    overrideProvider: null, overrideModel: null, hasVideoInput: false,
+    shouldEnableActorCollaboration: (mode, adaptive) => mode === 'always' || (mode === 'adaptive' && adaptive),
+    shouldUseAdaptiveCollaboration: () => false,
+  });
+  const lookup = 'i know you have web search .... https://erinmatches.com';
+  assert.deepEqual(plain(gate(lookup, ['web-search'], 'off')),
+    { websiteResearchRequired: true, researchOnlyCollaboration: true, collaborationEnabledForRequest: true });
+  assert.equal(gate(lookup, [], 'off').collaborationEnabledForRequest, false);
+  assert.equal(gate('do not browse https://erinmatches.com', ['web-search'], 'off').collaborationEnabledForRequest, false);
+});
