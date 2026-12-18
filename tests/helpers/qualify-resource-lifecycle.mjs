@@ -73,8 +73,22 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
  try{
   const release=rejected?retained.release:'e'.repeat(40),issue=rejected?retained.issue:{number:829,user:{login:'mfackrell'},html_url:'https://github.com/mfackrell/katie/issues/829',body:'Synthetic original task '+ids.task};
   let turn=0,scenarioConnection=null,approvalRace=null;
+  // The service reaches the database one request at a time, each in its own
+  // transaction: a refused request never aborts the requests after it. A
+  // scenario pinned to one open transaction gets the same isolation from a
+  // savepoint around each service request.
+  let pinned=Promise.resolve();
+  const isolated=(connection,args)=>{
+   const run=pinned.then(async()=>{
+    await connection.query('savepoint service_request');
+    try{const result=await connection.query(...args);await connection.query('release savepoint service_request');return result;}
+    catch(error){await connection.query('rollback to savepoint service_request');await connection.query('release savepoint service_request');throw error;}
+   });
+   pinned=run.then(()=>{},()=>{});return run;
+  };
   const client=postgresClient({query:async(...args)=>{
-   let connection=scenarioConnection??(turn++%2?db:rival);
+   if(scenarioConnection)return isolated(scenarioConnection,args);
+   let connection=turn++%2?db:rival;
    if(approvalRace&&args[0].includes('benchmark_lifecycle_decide')){
     const race=approvalRace,index=race.arrivals++;connection=index===0?db:rival;
     assert.ok(index<2);if(race.arrivals===2)race.release();await race.ready;

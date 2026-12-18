@@ -156,7 +156,7 @@ export async function recordLifecycleImpediment(input:{taskId:string;projectId:s
   await noteTaskDetail(taskId,impedimentText(impediment.reason,impediment.detail));
   return true;
  }catch(error){
-  console.error('[Delivery] Lifecycle impediment not recorded',{taskId,reason:impediment.reason,cause:error instanceof Error?error.message:'unknown'});
+  console.error('[Delivery] Lifecycle impediment not recorded',{taskId,reason:impediment.reason,detail:impediment.detail,cause:error instanceof Error?error.message:'unknown'});
   return false;
  }
 }
