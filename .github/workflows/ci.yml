@@ -7,6 +7,11 @@ on:
   push:
     branches:
       - main
+  # Full qualification of one exact commit on request. The project release
+  # workflow dispatches it on its integration branch: a dispatched run is never
+  # a draft, so the planner selects the full inventory, every job checks out
+  # the dispatched commit, and no earlier proof is reused.
+  workflow_dispatch:
 
 # Never share a cancellation group with a deployment, merge group or main push.
 concurrency:
