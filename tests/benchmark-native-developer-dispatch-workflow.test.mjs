@@ -50,9 +50,10 @@ test('native engineering cannot invoke unmetered review, repair, or final-review
 });
 
 test('native independent reviewers are isolated and every phase shares the metered host gateway',()=>{
- assert.match(lifecycle,/await runPhase\('implementation'\)/);
- assert.match(lifecycle,/await runPhase\(phase,/);
- assert.match(lifecycle,/await runPhase\('repair',findings\)/);
+ // Changed deliberately: every paid phase goes through paid(), which takes its plan round and deadline gate first and then calls runPhase.
+ assert.match(lifecycle,/await paid\('implementation',''\)/);
+ assert.match(lifecycle,/return runPhase\(phase,findings,/);
+ assert.match(lifecycle,/await paid\('repair',findings\)/);
  assert.match(lifecycle,/decision=await review\('final-review'\)/);
  assert.match(lifecycle,/while\(decision\?\.verdict!=='pass'\|\|!verification\?\.passed\)/);
  assert.match(host,/executeNativeDevelopmentLifecycle\(\{recovery,runPhase:safelyRunPhase/);

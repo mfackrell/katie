@@ -10,7 +10,7 @@ export const tokenDigest=token=>{
 };
 export async function forwardAuthorizedModelRequest({
  db,grantToken,trialId,executionEpoch,model,requestBody,
- upperTokens,upstream,providerNamespace,recordReceipt,fullMission=false,reasoningProvenance,imageProvenance,requireInputCount=false,developerProjectId=null,task4a=false,successorEnvelope=null
+ upperTokens,upstream,providerNamespace,recordReceipt,fullMission=false,reasoningProvenance,imageProvenance,requireInputCount=false,developerProjectId=null,task4a=false,successorEnvelope=null,phaseBudget=null
 }){
  if(!db||typeof db.rpc!=='function'||typeof upstream!=='function'||
     typeof recordReceipt!=='function'||(!trialId&&!developerProjectId)||(trialId&&developerProjectId)||!providerNamespace||
@@ -57,11 +57,13 @@ export async function forwardAuthorizedModelRequest({
  if(!Number.isSafeInteger(admissionTokens)||admissionTokens>upperTokens)
   throw Error('GATEWAY_REQUEST_EXCEEDS_GRANT');
  const key=randomUUID();
+ // Per-phase plan caps (calls, tokens): a request over the cap is denied before any reservation exists.
+ phaseBudget?.admit(key,admissionTokens);
  const {data:id,error}=await db.rpc(task4a?'task4a_native_reserve':developerProjectId?'developer_native_reserve':fullMission?'benchmark_full_native_reserve':'benchmark_grant_reserve',{
   p_digest:tokenDigest(grantToken),...(developerProjectId?{p_project:developerProjectId}:{p_trial:trialId}),p_epoch:executionEpoch,
   p_request_key:key,p_model:model,p_tokens:admissionTokens
  });
- if(error||typeof id!=='string'||!id)throw Error('GATEWAY_ADMISSION_DENIED');
+ if(error||typeof id!=='string'||!id){phaseBudget?.release(key);throw Error('GATEWAY_ADMISSION_DENIED');}
  try {
   const response=await upstream(boundedBody);
   if(typeof response?.providerRequestId!=='string'||
@@ -69,6 +71,7 @@ export async function forwardAuthorizedModelRequest({
    throw Error('GATEWAY_PROVIDER_RECEIPT_UNKNOWN');
   await recordReceipt({requestKey:key,operationId:id,namespace:providerNamespace,
    providerRequestId:response.providerRequestId,actualTokens:response.actualTokens,usage:response.usage});
+  phaseBudget?.settle(key,response.actualTokens);
   if(admission.imageCount>0)imageProvenance.accepted?.(admission.images);
   if(!syntheticFixture)reasoningProvenance?.remember(response,model,outputCap);
   return response;

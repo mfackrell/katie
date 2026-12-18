@@ -10,10 +10,12 @@ import {assertVisualReviewAvailable,bindVisualReview,VISUAL_PROFILES,visualHash}
 // Provider, DB, candidate commits, verdicts and image bytes are synthetic and in memory.
 const projectId='synthetic-game',model='gpt-5.3-codex';
 const saved='a'.repeat(40),engine='b'.repeat(40),mobile='c'.repeat(40);
-const phaseOrder=['review','repair','final-review','repair','final-review'];
-const minimum=[3,2,3,2,3],multiTool=[5,11,6,11,6];
+// Changed deliberately: the resumed candidate is verified again first; it still fails, so the run goes
+// straight to repair (no paid initial review of a candidate that failed deterministic checks).
+const phaseOrder=['repair','final-review','repair','final-review'];
+const minimum=[2,3,2,3],multiTool=[11,6,11,6];
 const sourcePeak=28000,visualPeak=47000;
-const budget={calls:39,tokens:27*sourcePeak+12*visualPeak};
+const budget={calls:34,tokens:22*sourcePeak+12*visualPeak};
 
 function simulatedMeter({calls,tokens}){
  const reserved=new Map(),receipts=new Set();
@@ -105,8 +107,8 @@ function rehearsal({counts=multiTool,limits=budget,failLast=false,omitImage=fals
   commitCandidate(){assert.equal(phases.at(-1),'repair');return head=head===saved?engine:mobile;},
   verifyCandidate(candidate){
    assert.equal(candidate,head);verified.push(head);
-   const passed=!(failLast&&head===mobile);
-   return {head,passed,detail:passed?'Model and browser checks passed':'Reset regression'};
+   const passed=head!==saved&&!(failLast&&head===mobile);
+   return {head,passed,detail:head===saved?'Six registered state scenarios failed':passed?'Model and browser checks passed':'Reset regression'};
   },
   onCompleted:e=>checkpoints.push(structuredClone(e)),
   onIteration:e=>iterations.push(e)
@@ -130,7 +132,7 @@ for(const counts of [minimum,multiTool]){
  test('saved review through engine and visual repairs, '+calls+' simulated requests',async()=>{
   const f=rehearsal({counts}),result=await f.run();
   assert.deepEqual(f.phases,phaseOrder);
-  assert.deepEqual(f.verified,[engine,mobile]);
+  assert.deepEqual(f.verified,[saved,engine,mobile]);
   assert.deepEqual(f.iterations.map(i=>i.reason),['repair_required','verified']);
   assert.ok(f.iterations[1].resolvedFindings.some(x=>x.includes('Invisible empty cell')));
   assert.deepEqual(result.repairVerification,{before:{head:saved,passed:false},after:{head:mobile,passed:true}});
@@ -138,7 +140,7 @@ for(const counts of [minimum,multiTool]){
   assert.equal(result.finalReview.visualEvidence.previousHeadSha,engine);
   assert.equal(result.finalReview.reviewedHeadSha,mobile);
   assert.equal(f.checkpoints.at(-1).lastVerifiedCandidate,mobile);
-  const visualCalls=counts[2]+counts[4];
+  const visualCalls=counts[1]+counts[3];
   assert.deepEqual(f.meter.totals(),{calls,tokens:(calls-visualCalls)*sourcePeak+visualCalls*visualPeak,forwarded:calls,settled:calls});
   assert.equal(workflowAccepts(result,mobile),true);
   assert.equal(workflowAccepts(result,engine),false);
@@ -150,7 +152,9 @@ test('a final review pass cannot override a new failed deterministic check',asyn
  await assert.rejects(f.run(),/NATIVE_MANAGEMENT_CORRECTION_REQUIRED/);
  const last=f.checkpoints.at(-1);
  assert.equal(last.verification.detail,'Reset regression');
- assert.equal(last.review.verdict,'pass');
+ // Changed deliberately: the head that failed deterministic checks gets no review at all, so no review can override it.
+ assert.notEqual(last.review?.reviewedHeadSha,mobile);
+ assert.equal(f.phases.at(-1),'repair');
  assert.equal(last.adaptiveRepair.nextAction,'repair');
  assert.ok(f.checkpoints.every(c=>!c.lastVerifiedCandidate));
 });
@@ -164,7 +168,7 @@ test('an exhausted native call or token allowance stops before the provider and 
  for(const limits of [{...budget,calls:budget.calls-1},{...budget,tokens:budget.tokens-1}]){
   const f=rehearsal({limits});
   await assert.rejects(f.run(),/GATEWAY_ADMISSION_DENIED/);
-  assert.deepEqual(f.meter.totals(),{calls:38,tokens:budget.tokens-visualPeak,forwarded:38,settled:38});
+  assert.deepEqual(f.meter.totals(),{calls:33,tokens:budget.tokens-visualPeak,forwarded:33,settled:33});
   assert.equal(f.checkpoints.at(-1).adaptiveRepair.nextAction,'final-review');
   assert.ok(f.checkpoints.every(c=>!c.lastVerifiedCandidate));
  }

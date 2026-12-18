@@ -58,7 +58,8 @@ test('fresh review restores the exact six images and only runs its unconsumed re
  const phases=[];
  const result=await executeNativeDevelopmentLifecycle({recovery:{phase:'review',completedCheckpointSha:f.head,lastCompleted:{...f.record.lastCompleted,verification:f.verification}},
   runPhase:async phase=>{assertVisualReviewAvailable(phase,f.verification,restored);phases.push(phase);return{reviewedHeadSha:f.head,verdict:'pass',findings:'Synthetic independent review',visualEvidence:bindVisualReview(restored.evidence,{verdict:'pass',visualReview:{headSha:f.head,profiles:VISUAL_PROFILES.map(p=>({id:p.id,passed:true,findings:'Visible',comparison:null}))}},new Set(restored.evidence.images.map(i=>i.sha256)))};},
-  verifyCandidate:()=>assert.fail('Do not recapture accepted verification'),commitCandidate:()=>assert.fail('Do not rewrite source')});
+  // Changed deliberately: a resumed candidate is verified again (no model call) before its reviews.
+  verifyCandidate:async head=>({head,passed:true}),commitCandidate:()=>assert.fail('Do not rewrite source')});
  assert.deepEqual(phases,['review','final-review']);assert.equal(result.candidateHead,f.head);
  assert.equal(f.requests.length,2);
 });
@@ -67,7 +68,7 @@ test('final review preserves eighteen comparison files across two runner artifac
  const f=await fixture(t,{comparison:true,action:'final-review'});let restored=await f.restore();
  assert.equal(readdirSync(restored.directory).length,19);assert.equal(restored.evidence.manifest.previousHeadSha,f.prior);
  const decision={reviewedHeadSha:f.head,verdict:'pass',findings:'Saved initial review'},phases=[];
- const result=await executeNativeDevelopmentLifecycle({recovery:{phase:'final-review',completedCheckpointSha:f.head,lastCompleted:{...f.record.lastCompleted,verification:f.verification,review:decision}},runPhase:async phase=>{phases.push(phase);assert.equal(restored.evidence.images.length,6);return decision;},verifyCandidate:()=>assert.fail('No new pixels'),commitCandidate:()=>assert.fail('No source rewrite')});
+ const result=await executeNativeDevelopmentLifecycle({recovery:{phase:'final-review',completedCheckpointSha:f.head,lastCompleted:{...f.record.lastCompleted,verification:f.verification,review:decision}},runPhase:async phase=>{phases.push(phase);assert.equal(restored.evidence.images.length,6);return decision;},verifyCandidate:async head=>({head,passed:true}),commitCandidate:()=>assert.fail('No source rewrite')});
  assert.deepEqual(phases,['final-review']);assert.equal(result.review,decision);
  const captured=readdirSync(restored.directory).map(file=>({name:basename(restored.directory)+'/'+file,bytes:readFileSync(join(restored.directory,file))}));
  rmSync(restored.directory,{recursive:true});f.run.id=124;f.record.runId='124';f.artifact.workflow_run.id=124;f.setArchive(zip(captured));
