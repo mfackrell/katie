@@ -75,9 +75,13 @@ test('an inconclusive unit is retried on later ticks and its bound ends as a typ
  assert.deepEqual(seen,['pending','pending','pending','unavailable']);
  assert.equal(runner.calls.length,DEPLOYED_ACCEPTANCE_POLICY.maxUnitAttempts);
  // The total time bound applies as well.
- const slow=memoryAcceptanceStore();let clock=Date.now();
+ // One clock for the store and the driver: the bound is exact, not a race with real time.
+ let clock=Date.now();const slow=memoryAcceptanceStore(()=>clock);
  await advanceAcceptanceUnits({binding:binding(),units,store:slow,open:fakeRunner({fail:unit=>unit.id===units[0].id}).open,now:()=>clock});
- clock+=DEPLOYED_ACCEPTANCE_POLICY.maxTotalMs+1;
+ clock+=DEPLOYED_ACCEPTANCE_POLICY.maxTotalMs;
+ const within=fakeRunner({fail:unit=>unit.id===units[0].id});
+ assert.equal((await advanceAcceptanceUnits({binding:binding(),units,store:slow,open:within.open,now:()=>clock})).state,'pending','exactly at the bound the work continues');
+ clock+=1;
  const late=await advanceAcceptanceUnits({binding:binding(),units,store:slow,open:fakeRunner().open,now:()=>clock});
  assert.equal(late.state,'unavailable');assert.match(late.detail,/did not complete within 60 minutes/);
 });

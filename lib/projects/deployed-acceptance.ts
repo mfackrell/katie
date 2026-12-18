@@ -115,7 +115,7 @@ export function databaseAcceptanceStore(rpc: <T>(name: string, args: Record<stri
 
 // A store that lives for one call only (callers without persistence: the
 // acceptance then has to complete within that call, or reports pending).
-export function memoryAcceptanceStore(): AcceptanceStore {
+export function memoryAcceptanceStore(now: () => number = Date.now): AcceptanceStore {
   const rows = new Map<string, StoredUnit>(); let bound = '';
   const key = (binding: AcceptanceBinding) => JSON.stringify(binding);
   return {
@@ -125,7 +125,7 @@ export function memoryAcceptanceStore(): AcceptanceStore {
       const old = rows.get(entry.unit);
       if (old?.status === 'complete') return old;
       const row: StoredUnit = {unit: entry.unit, status: entry.status, attempts: (old?.attempts ?? 0) + (entry.status === 'inconclusive' ? 1 : 0),
-        reason: entry.reason ?? null, detail: entry.detail ?? null, firstAttemptAt: old?.firstAttemptAt ?? new Date().toISOString(), result: entry.result ?? null};
+        reason: entry.reason ?? null, detail: entry.detail ?? null, firstAttemptAt: old?.firstAttemptAt ?? new Date(now()).toISOString(), result: entry.result ?? null};
       rows.set(entry.unit, row);
       return row;
     },

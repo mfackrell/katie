@@ -31,6 +31,24 @@ async function auditPage({mobile,expectedWidth,pixels}){
   const defer=item=>{entries.push(pending.push(item)-1);};
   const rgba=value=>{const v=String(value).match(/[\d.]+/g)?.map(Number);return v&&v.length>=3?[v[0],v[1],v[2],v[3]??1]:[0,0,0,0];};
   const composite=(fg,bg)=>[0,1,2].map(i=>fg[i]*fg[3]+bg[i]*(1-fg[3]));
+  // The one fill specified for the text of `element` (and of the elements in
+  // `within` that also carry its text): null unless it is a single plain
+  // colour that nothing recolours or veils on the way to the screen. The
+  // trusted process uses it only when the rendered pixels confirm it.
+  const inkOf=(element,opacity,within=[])=>{
+   const own=getComputedStyle(element),fill=own.webkitTextFillColor;
+   if(!/^rgba?\(/.test(fill)||element.namespaceURI!=='http://www.w3.org/1999/xhtml')return null;
+   const plain=s=>s.filter==='none'&&s.mixBlendMode==='normal'&&(s.maskImage||'none')==='none'&&(s.webkitMaskImage||'none')==='none'&&s.webkitBackgroundClip!=='text'&&s.backgroundClip!=='text';
+   for(let a=element;a;a=a.parentElement)if(!plain(getComputedStyle(a)))return null;
+   if(within.length>60)return null;
+   for(const e of [element,...within]){
+    const s=getComputedStyle(e);
+    if(e!==element&&(s.webkitTextFillColor!==fill||Number(s.opacity)!==1||!plain(s)||e.namespaceURI!==element.namespaceURI))return null;
+    if(['::before','::after'].some(pseudo=>!['none','normal','""',"''"].includes(getComputedStyle(e,pseudo).content)))return null;
+   }
+   const v=rgba(fill);
+   return v.every(Number.isFinite)?{colour:v.slice(0,3),alpha:v[3],opacity}:null;
+  };
   const luminance=c=>c.map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
   const contrast=(a,b)=>{const x=luminance(a),y=luminance(b);return(Math.max(x,y)+.05)/(Math.min(x,y)+.05);};
   // Plain colours composite exactly. A background image makes the backdrop a
@@ -124,7 +142,7 @@ async function auditPage({mobile,expectedWidth,pixels}){
     const large=parseFloat(s.fontSize)>=24||(parseFloat(s.fontSize)>=18.66&&Number(s.fontWeight)>=700),minimum=large?3:4.5;
     if(!bg.complex){const ratio=contrast(composite(fg,bg.color),bg.color);if(ratio+.01<minimum)add('text-contrast',id,`Rendered control text contrast ${ratio.toFixed(2)}:1 is below ${minimum}:1.`);}
     // WCAG 1.4.3 has no contrast requirement for inactive components.
-    else if(area&&!e.matches(':disabled')&&!e.closest('[aria-disabled="true"]'))defer({kind:'text',rect:area,opacity,minimum,subject:'control',element:id,signature:['control',minimum,opacity,s.color,s.fontSize,s.fontWeight,text.slice(0,200)].join('|')});
+    else if(area&&!e.matches(':disabled')&&!e.closest('[aria-disabled="true"]')){const ink=['INPUT','SELECT','TEXTAREA'].includes(e.tagName)?null:inkOf(e,opacity,[...e.querySelectorAll('*')]);defer({kind:'text',rect:area,opacity,ink,minimum,subject:'control',element:id,signature:['control',minimum,opacity,s.color,JSON.stringify(ink),s.fontSize,s.fontWeight,text.slice(0,200)].join('|')});}
    }
    if(!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&s.pointerEvents!=='none'&&r.top>=0&&r.bottom<=innerHeight){const top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);if(top&&top!==e&&!e.contains(top))add('covered-control',id,'Another rendered element covers the control centre.');}
    if(focusOnlyLink){e.blur();if(previousFocus&&previousFocus!==document.body&&typeof previousFocus.focus==='function')previousFocus.focus({preventScroll:true});}
@@ -140,7 +158,7 @@ async function auditPage({mobile,expectedWidth,pixels}){
    if(opacity<.1)add('invisible-text',id,'Rendered application text is transparent.');
    const large=parseFloat(s.fontSize)>=24||(parseFloat(s.fontSize)>=18.66&&Number(s.fontWeight)>=700),minimum=large?3:4.5;
    if(!bg.complex){const ratio=contrast(composite(rgba(s.color),bg.color),bg.color);if(ratio+.01<minimum)add('text-contrast',id,`Rendered application text contrast ${ratio.toFixed(2)}:1 is below ${minimum}:1.`);}
-   else if(pixels&&opacity>=.1){const area=visibleRect(e,r);if(area)defer({kind:'text',rect:area,opacity,minimum,subject:'application',element:id,signature:['application',minimum,opacity,s.color,s.fontSize,s.fontWeight,node.textContent.trim().slice(0,200)].join('|')});}
+   else if(pixels&&opacity>=.1){const area=visibleRect(e,r);if(area){const ink=inkOf(e,opacity);defer({kind:'text',rect:area,opacity,ink,minimum,subject:'application',element:id,signature:['application',minimum,opacity,s.color,JSON.stringify(ink),s.fontSize,s.fontWeight,node.textContent.trim().slice(0,200)].join('|')});}}
   }
   return{entries,pending,controlsInspected:Math.min(controls.length,250),documentWidth:document.documentElement.scrollWidth,documentHeight:document.documentElement.scrollHeight,viewportWidth:innerWidth,viewportHeight:innerHeight,scroll:{x:scrollX,y:scrollY}};
 }
@@ -154,7 +172,7 @@ export async function gatherVisualPage(page,profile,{probe=null,pixels=true,cach
  if(pixels&&first.pending.length&&!tooTall){
   if(!probe)throw Error('Pixel inspection requires a probe');
   if(first.documentHeight>first.viewportHeight+1||first.documentWidth>first.viewportWidth+1)probe.requirePage();
-  regions=await gatherRegions(probe,first.pending.map(item=>({kind:item.kind,rect:item.kind==='paint'?item.visible:item.rect,box:item.rect,opacity:item.opacity??1,signature:item.signature,path:item.path})),{scroll:first.scroll,cache});
+  regions=await gatherRegions(probe,first.pending.map(item=>({kind:item.kind,rect:item.kind==='paint'?item.visible:item.rect,box:item.rect,opacity:item.opacity??1,ink:item.ink??null,signature:item.signature,path:item.path})),{scroll:first.scroll,cache});
  }
  return{conclude(settled){
   const verdicts=regions?regions.conclude(settled):[],all=[];let unstable=0;

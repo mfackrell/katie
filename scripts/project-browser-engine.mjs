@@ -452,10 +452,13 @@ export function controlExcuses(entry){
 //   {unit, status:'complete', seconds, result}
 //   {unit, status:'inconclusive', started, seconds, reason, detail}
 //   {unit, status:'waiting', started:false} (its control render is not complete)
-export async function runAcceptanceUnits(contract,origin,units,{deadline,minStartMs=UNIT_START_MS,controls={},onUnit,perception=true,launchBrowser=launchUnitBrowser,...options}={}){
+export async function runAcceptanceUnits(contract,origin,units,{deadline,minStartMs=UNIT_START_MS,controls={},onUnit,perception=true,launchBrowser=launchUnitBrowser,freshBrowserPerUnit,...options}={}){
  validateContract(contract);
  if(!Number.isFinite(deadline))throw Error('Unit execution deadline required');
  const known={...controls},results=[],cache=new Map();
+ // The serverless Chromium runs single-process, and recycling contexts in one
+ // such browser can terminate it: there every unit gets a browser of its own.
+ const isolate=freshBrowserPerUnit??Boolean(options.deployed);
  let browser=null;
  const done=async result=>{results.push(result);await onUnit?.(result);};
  try{
@@ -465,6 +468,7 @@ export async function runAcceptanceUnits(contract,origin,units,{deadline,minStar
    if(unit.kind!=='control'&&!known[unit.profile]){await done({unit,status:'waiting',started:false});continue;}
    if(deadline-Date.now()<minStartMs){await done({unit,status:'inconclusive',started:false,seconds:0,reason:'deadline',detail:budgetExceeded('before this unit started')});continue;}
    const started=Date.now(),seconds=()=>Math.round((Date.now()-started)/100)/10;
+   if(isolate&&browser){await browser.close().catch(()=>{});browser=null;}
    if(!browser?.isConnected()){
     try{browser=await launchBrowser(options,deadline);}
     catch(error){browser=null;await done({unit,status:'inconclusive',started:true,seconds:seconds(),reason:Date.now()>=deadline?'deadline':'browser',detail:String(error?.message??error).slice(0,300)});continue;}

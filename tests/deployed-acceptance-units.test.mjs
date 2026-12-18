@@ -60,6 +60,21 @@ test('all units pass; a host-chrome finding reproduced on the control render is 
  });
 });
 
+test('unit execution shares one browser locally and gives every unit its own browser where the serverless browser requires it',{timeout:240_000},async()=>{
+ const {chromium:playwright}=await import('playwright-core'),{default:chromium}=await import('@sparticuz/chromium');
+ const counting=()=>{const launched=[];return{launched,launchBrowser:async()=>{assert.ok(launched.every(b=>!b.isConnected())||launched.length===0,'the previous browser is closed before the next one starts');const b=await playwright.launch({executablePath:await chromium.executablePath(),args:chromium.args.filter(arg=>arg!=='--single-process'),headless:true});launched.push(b);return b;}};};
+ await withApp({},async origin=>{
+  const one=[PROFILES[0]],started=acceptanceUnits(contract(),{profiles:one}).length;
+  const local=counting(),together=await units(contract(),origin,{profiles:one,launchBrowser:local.launchBrowser});
+  for(const [id,result] of together)assert.equal(result.status,'complete',id);
+  assert.equal(local.launched.length,1);
+  const isolated=counting(),apart=await units(contract(),origin,{profiles:one,launchBrowser:isolated.launchBrowser,freshBrowserPerUnit:true});
+  for(const [id,result] of apart)assert.equal(result.status,'complete',id);
+  assert.equal(isolated.launched.length,started);
+  assert.ok([...local.launched,...isolated.launched].every(b=>!b.isConnected()),'every browser is closed at the end');
+ });
+});
+
 test('an imperceptible contract target is a COMPLETE product failure even with the control render on',{timeout:240_000},async()=>{
  await withApp({content:project('color:#0b0b0d')},async origin=>{
   const r=await units(contract(),origin,{profiles:PROFILES.slice(0,1)});

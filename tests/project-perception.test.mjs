@@ -90,6 +90,35 @@ test('text contrast is measured at the glyph pixels against the picture without 
  assert.equal(textMetrics(backdrop,picture(121,40,DARK),forced,region,MAGENTA).mismatch,true);
 });
 
+test('one specified fill decides text contrast only when the picture confirms it',()=>{
+ const backdrop=picture(120,40,DARK),region=whole(backdrop),glyph=(image,colour)=>paint(paint(copy(image),10,10,4,20,colour),20,10,12,4,colour);
+ const blend=(colour,share,under=DARK)=>colour.map((value,i)=>Math.round(under[i]+(value-under[i])*share));
+ const ink=(colour,alpha=1,opacity=1)=>({colour,alpha,opacity}),styled=contrastRatio(LIGHT,DARK);
+ // Whatever coverage a rasterizer gives the strokes, the contrast is the specified one.
+ for(const share of [1,.8,.45,.2]){
+  const thin=textMetrics(glyph(backdrop,blend(LIGHT,share)),backdrop,glyph(backdrop,blend(MAGENTA,share)),region,MAGENTA,1,ink(LIGHT));
+  assert.equal(thin.mode,'styled',String(share));assert.ok(Math.abs(thin.contrast-styled)<1e-9,`${share}: ${thin.contrast}`);
+ }
+ // A translucent fill and a veiled group are composited over the rendered backdrop.
+ const half=textMetrics(glyph(backdrop,blend(LIGHT,.5)),backdrop,glyph(backdrop,MAGENTA),region,MAGENTA,1,ink(LIGHT,.5));
+ assert.equal(half.mode,'styled');assert.ok(Math.abs(half.contrast-contrastRatio(blend(LIGHT,.5),DARK))<.05,String(half.contrast));
+ const veiled=textMetrics(glyph(backdrop,blend(LIGHT,.4)),backdrop,glyph(backdrop,blend(MAGENTA,.4)),region,MAGENTA,.4,ink(LIGHT,1,.4));
+ assert.equal(veiled.mode,'styled');assert.ok(Math.abs(veiled.contrast-contrastRatio(blend(LIGHT,.4),DARK))<.05,String(veiled.contrast));
+ // The backdrop stays what is really rendered behind each glyph pixel.
+ const gradient=picture(120,40,DARK);for(let x=0;x<120;x++)paint(gradient,x,0,1,40,[x,x,x]);
+ const overGradient=textMetrics(glyph(gradient,[20,20,20]),gradient,glyph(gradient,MAGENTA),region,MAGENTA,1,ink([20,20,20]));
+ assert.equal(overGradient.mode,'styled');assert.ok(overGradient.contrast<1.5,String(overGradient.contrast));
+ // A specified fill the picture contradicts is never believed: the pixels decide.
+ const painted=[60,60,60],claimed=textMetrics(glyph(backdrop,painted),backdrop,glyph(backdrop,MAGENTA),region,MAGENTA,1,ink(LIGHT));
+ assert.equal(claimed.mode,'solid');assert.ok(Math.abs(claimed.contrast-contrastRatio(painted,DARK))<.01,String(claimed.contrast));
+ const absent=textMetrics(copy(backdrop),backdrop,glyph(backdrop,MAGENTA),region,MAGENTA,1,ink(LIGHT));
+ assert.equal(absent.mode,'solid');assert.equal(absent.contrast,1);
+ const stronger=textMetrics(glyph(backdrop,LIGHT),backdrop,glyph(backdrop,MAGENTA),region,MAGENTA,1,ink([70,70,72]));
+ assert.equal(stronger.mode,'solid');assert.ok(Math.abs(stronger.contrast-styled)<.01,String(stronger.contrast));
+ // A fill that paints nothing, or malformed values, fall back to the pixels as well.
+ for(const bad of [ink(LIGHT,0),ink(LIGHT,1,0),ink([NaN,0,0]),ink(LIGHT,Number.NaN)])assert.notEqual(textMetrics(glyph(backdrop,LIGHT),backdrop,glyph(backdrop,MAGENTA),region,MAGENTA,1,bad).mode,'styled');
+});
+
 const facts=(overrides={})=>({descriptor:'#target',action:'expectVisible',expectsText:false,rect:{x:10,y:10,width:120,height:48},cut:{top:0,right:0,bottom:0,left:0},covered:false,disabled:false,textual:false,direct:false,large:false,opacity:1,...overrides});
 const metrics=(overrides={})=>({edges:{top:0,right:0,bottom:0,left:0},boundary:false,text:null,paint:null,blocked:false,...overrides});
 const verdict=(f,m,options)=>judgeTarget(f,m,options).map(issue=>issue.code);
@@ -179,6 +208,46 @@ test('measured contrast equals the styled contrast, on plain and on painted back
  await withPage(PORTRAIT,page('#8a8a8a','24px'),async p=>assert.deepEqual(codes(await measure(p,'#note','expectVisible')),[]));
  await withPage(PORTRAIT,page('#8a8a8a','bold 19px'),async p=>assert.deepEqual(codes(await measure(p,'#note','expectVisible')),[]));
  await withPage(PORTRAIT,page('#8a8a8a','bold 18px'),async p=>assert.deepEqual(codes(await measure(p,'#note','expectVisible')),['illegible-text']));
+});
+
+test('text contrast does not depend on how a font is rasterized, and a specified colour is believed only when it is what is painted',{timeout:120_000},async()=>{
+ const page=(font,body,css='')=>`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:24px;background:#fff;font:${font}}p{margin:0 0 12px}${css}</style>${body}`;
+ const exact=contrastRatio([118,118,118],[255,255,255]);
+ // #767676 on white is 4.54:1, just enough: small, light and unusual faces must measure exactly that.
+ for(const font of ['11px sans-serif','300 12px sans-serif','13px serif','italic 12px serif','11px monospace','100 12px system-ui','12px cursive','16px sans-serif']){
+  await withPage(PORTRAIT,page(font,'<p id="note" style="color:#767676">Measured words on a page</p>'),async p=>{
+   const result=await measure(p,'#note','expectText','Measured words on a page');
+   assert.equal(result.metrics.text.mode,'styled',font);
+   assert.ok(Math.abs(result.metrics.text.contrast-exact)<1e-6,`${font}: ${result.metrics.text.contrast}`);
+   assert.deepEqual(codes(result),[],font);
+  });
+ }
+ // One step paler is too little in every face.
+ for(const font of ['11px sans-serif','13px serif','11px monospace'])await withPage(PORTRAIT,page(font,'<p id="note" style="color:#787878">Measured words on a page</p>'),async p=>assert.deepEqual(codes(await measure(p,'#note','expectText','Measured words on a page')),['illegible-text'],font));
+ await withPage(PORTRAIT,page('16px sans-serif',`<p id="veiled" style="color:#000;opacity:.4">Veiled words</p><p id="faint" style="color:rgba(0,0,0,.4)">Faint words</p>
+  <p id="flipped" style="color:#000;filter:invert(1)">Painted white on white</p><p id="rescued" style="color:#fff;filter:invert(1)">Painted black on white</p>
+  <p id="mixed" style="color:#111">Dark words <span style="color:#fdfdfd">and invisible words that are much longer than the dark ones</span></p>
+  <p id="marked" style="color:#111">Plain words</p><p id="moving" class="moving">Words changing colour</p>`,
+  '#marked::before{content:"Generated ";color:#222}.moving{color:#fff;transition:color 30s linear}.moving.done{color:#000}'),async p=>{
+  // A veiled group and a translucent fill are 40% black on white: 2.85:1.
+  for(const id of ['#veiled','#faint']){const result=await measure(p,id,'expectVisible');assert.deepEqual(codes(result),['illegible-text'],id);assert.match(result.issues[0].detail,/contrast 2\.[89]:1 against/);}
+  // A filter repaints the text: the specified colour says nothing, the pixels decide either way.
+  const flipped=await measure(p,'#flipped','expectVisible');
+  assert.notEqual(flipped.metrics.text?.mode,'styled');assert.deepEqual(codes(flipped),['illegible-text']);
+  const rescued=await measure(p,'#rescued','expectVisible');
+  assert.notEqual(rescued.metrics.text?.mode,'styled');assert.deepEqual(codes(rescued),[]);
+  // Several fills, or generated content, are measured from the pixels as before.
+  assert.notEqual((await measure(p,'#mixed','expectVisible')).metrics.text.mode,'styled');
+  assert.notEqual((await measure(p,'#marked','expectVisible')).metrics.text.mode,'styled');
+  // The fill is read in the state the pictures show, not in the middle of a transition.
+  await p.evaluate(()=>{document.querySelector('#moving').classList.add('done');});
+  const moving=await measure(p,'#moving','expectText','Words changing colour');
+  assert.deepEqual(codes(moving),[]);assert.ok(moving.metrics.text.contrast>20,String(moving.metrics.text.contrast));
+ });
+ // The page audit measures text over a painted backdrop the same way.
+ for(const font of ['300 12px sans-serif','11px serif','11px monospace'])await withPage(PORTRAIT,page(font,'<p id="edge" style="color:#767676">Readable words over a gradient</p><p id="pale" style="color:#8a8a8a">Pale words over a gradient</p>','body{background:linear-gradient(180deg,#fff,#fefefe)}'),async p=>{
+  assert.deepEqual((await inspectVisualPage(p,PORTRAIT)).issues.map(issue=>[issue.code,issue.element]),[['text-contrast','#pale']],font);
+ });
 });
 
 test('text is judged against what is really painted behind it: images, clipped gradients and translucent layers',{timeout:60_000},async()=>{

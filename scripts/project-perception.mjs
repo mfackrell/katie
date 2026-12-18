@@ -75,12 +75,37 @@ function forcedColour(image,regions){
  return distance(FORCED[0])>=distance(FORCED[1])?FORCED[0]:FORCED[1];
 }
 
+// WCAG measures text contrast with the colours as specified, not with the
+// anti-aliased pixels one font rasterizer happens to produce. `ink` is the one
+// fill specified for the measured text: {colour:[r,g,b],alpha,opacity}. It is
+// used only when the picture confirms it: the best covered glyph pixels must
+// be the backdrop moved towards that fill by the coverage the forced fill
+// reveals. The contrast is then the fill composited over the backdrop actually
+// rendered behind every glyph pixel, whatever the font. Anything else returns
+// null and the pixels themselves are measured.
+const INK_SLACK=18,INK_SHARE=.2,INK_FIT=.8;
+function styledContrast(a,c,points,alphas,ink){
+ const [tr,tg,tb]=ink.colour,fill=Math.min(1,Number(ink.alpha)),strength=Math.min(1,fill*Number(ink.opacity));
+ if(!(fill>0)||!(strength>0)||![tr,tg,tb].every(Number.isFinite))return null;
+ const order=[...alphas.keys()].filter(i=>alphas[i]>0).sort((x,y)=>alphas[y]-alphas[x]);
+ const sample=order.slice(0,Math.max(4,Math.ceil(order.length/4)));
+ if(sample.length<4)return null;
+ let fits=0;
+ for(const i of sample){
+  const p=points[i],k=Math.min(1,alphas[i])*fill,er=tr-c[p],eg=tg-c[p+1],eb=tb-c[p+2];
+  const miss=Math.abs(a[p]-c[p]-k*er)+Math.abs(a[p+1]-c[p+1]-k*eg)+Math.abs(a[p+2]-c[p+2]-k*eb);
+  if(miss<=INK_SLACK+INK_SHARE*k*(Math.abs(er)+Math.abs(eg)+Math.abs(eb)))fits++;
+ }
+ if(fits<sample.length*INK_FIT)return null;
+ return median(order.map(i=>{const p=points[i];return ratio(.2126*linear(c[p]+strength*(tr-c[p]))+.7152*linear(c[p+1]+strength*(tg-c[p+1]))+.0722*linear(c[p+2]+strength*(tb-c[p+2])),luminanceAt(c,p));}));
+}
 // Glyph pixels are those the forced text fill changes. Their contrast is the
 // rendered picture against the same picture with the glyphs removed, so the
 // backdrop is whatever is actually painted behind the text (gradients, images,
-// translucent layers). Thin anti-aliased glyphs are de-blended with the fill
-// coverage the forced colour reveals, which recovers the styled contrast.
-export function textMetrics(base,clear,forced,region,force,opacity=1){
+// translucent layers). Plain text in one specified fill is judged with that
+// fill (see styledContrast). Otherwise thin anti-aliased glyphs are de-blended
+// with the fill coverage the forced colour reveals.
+export function textMetrics(base,clear,forced,region,force,opacity=1,ink=null){
  if([clear,forced].some(image=>image.width!==base.width||image.height!==base.height))return{pixels:0,contrast:null,mismatch:true};
  const a=base.data,c=clear.data,d=forced.data,points=[],alphas=[],sizes=[];let aligned=0,largest=0;
  for(let y=region.y0;y<region.y1;y++)for(let x=region.x0,p=(y*base.width+x)*3;x<region.x1;x++,p+=3){
@@ -101,6 +126,8 @@ export function textMetrics(base,clear,forced,region,force,opacity=1){
  const pick=(weights,floor)=>{const chosen=[];for(let i=0;i<pixels;i++)if(weights[i]>=floor)chosen.push(i);return chosen;};
  const top=weights=>[...weights.keys()].filter(i=>weights[i]>0).sort((x,y)=>weights[y]-weights[x]).slice(0,Math.max(4,Math.ceil(pixels/4)));
  if(aligned>=pixels*.9){
+  const styled=ink?styledContrast(a,c,points,alphas,ink):null;
+  if(styled!==null)return{pixels,contrast:styled,mode:'styled'};
   const coverage=alphas.map(alpha=>alpha<0?0:Math.min(1,alpha/Math.max(.01,opacity)));
   const solid=pick(coverage,.97);
   if(solid.length>=4)return{pixels,contrast:median(solid.map(i=>raw(points[i]))),mode:'solid'};
@@ -233,6 +260,35 @@ function targetFacts(element,{action,expectsText,selector,restore}){
  const signature=[element.tagName,descriptor,own.color,own.backgroundColor,own.backgroundImage,own.borderTopWidth,own.borderTopColor,own.borderRightColor,own.borderBottomColor,own.borderLeftColor,own.boxShadow,own.outlineColor,own.outlineWidth,opacity,own.fontSize,own.fontWeight,sample,runs,direct,large,field,generated,disabled].join('\u0001');
  return{descriptor,action,expectsText:Boolean(expectsText),rect:{x:r.left,y:r.top,width:r.width,height:r.height},region,inViewport,cut,view,scroll:{x:scrollX,y:scrollY},moved,covered,disabled,textual:runs>0||field||generated,direct:direct||(!runs&&(field||generated)),large,opacity,signature};
 }
+// The one fill specified for an element's rendered text: null unless every
+// rendered text run has the same plain colour and nothing recolours or veils
+// it on the way to the screen (filters, blending, masks, clipped backgrounds,
+// SVG paint, generated content, form values).
+function targetInk(element){
+ if(element.matches('input,textarea,select')||element.querySelector('input:not([type="hidden"]),textarea,select'))return null;
+ const levels=new Map();
+ const level=e=>{
+  if(!e)return{opacity:1,plain:true};
+  let known=levels.get(e);
+  if(!known){const s=getComputedStyle(e),up=level(e.parentElement);known={opacity:up.opacity*Number(s.opacity),plain:up.plain&&s.filter==='none'&&s.mixBlendMode==='normal'&&(s.maskImage||'none')==='none'&&(s.webkitMaskImage||'none')==='none'};levels.set(e,known);}
+  return known;
+ };
+ const inks=new Set(),walker=document.createTreeWalker(element,NodeFilter.SHOW_TEXT);let runs=0;
+ for(let node;(node=walker.nextNode());){
+  const parent=node.parentElement;if(!parent||!node.textContent.trim())continue;
+  const range=document.createRange();range.selectNodeContents(node);const box=range.getBoundingClientRect();if(!box.width||!box.height)continue;
+  const s=getComputedStyle(parent);if(s.visibility!=='visible')continue;
+  if(++runs>200)return null;
+  const fill=s.webkitTextFillColor,parts=/^rgba?\(/.test(fill)?(fill.match(/[\d.]+/g)??[]).map(Number):[],veil=level(parent);
+  if(parts.length<3||!parts.every(Number.isFinite)||!veil.plain||parent.namespaceURI!=='http://www.w3.org/1999/xhtml'||s.webkitBackgroundClip==='text'||s.backgroundClip==='text')return null;
+  inks.add([parts[0],parts[1],parts[2],parts[3]??1,Math.round(veil.opacity*1000)/1000].join(','));
+  if(inks.size>1)return null;
+ }
+ if(inks.size!==1)return null;
+ for(const e of [element,...[...element.querySelectorAll('*')].slice(0,100)])for(const pseudo of ['::before','::after']){if(!['none','normal','""',"''"].includes(getComputedStyle(e,pseudo).content))return null;}
+ const [r,g,b,alpha,opacity]=[...inks][0].split(',').map(Number);
+ return{colour:[r,g,b],alpha,opacity};
+}
 // Applies one measurement state through a constructed style sheet (script
 // created, so a strict style-src policy cannot block it and no DOM node is
 // changed). Every state also switches transitions off, so no state starts one
@@ -328,6 +384,14 @@ export class PixelProbe{
   const forced=await this.#shot();
   return this.#text={clear,forced,force,applied:check.applied,blocked:check.blocked.map(rect=>this.locate(rect,check.scroll))};
  }
+ // The specified fill of a target's text, read in the state the pictures
+ // show: nothing forced, transitions held off and already finished by the
+ // pictures. A target that cannot be read simply has no specified fill.
+ async ink(locator){
+  if(!locator)return null;
+  try{await this.#apply(null,{kind:'hide',paths:[]});return await locator.evaluate(targetInk,undefined,{timeout:this.#timeout()});}
+  catch(error){if(/budget-exceeded/.test(String(error?.message)))throw error;return null;}
+ }
  async without(locator,paths=[]){const check=await this.#apply(locator,{kind:'hide',paths});return{image:await this.#shot(),applied:check.applied,blocked:check.blocked};}
  async settle(){
   if(this.#settled)return this.#settled;
@@ -368,8 +432,8 @@ export async function gatherTarget(probe,locator,{action,expected='',mobile=fals
     const edges=edgeMetrics(base,box,region,facts.cut);
     metrics={edges,boundary:boundaryVisible(edges),text:null,paint:null,blocked:false};
     const readText=async()=>{
-     const shots=await probe.text([region]);
-     metrics.text=textMetrics(base,shots.clear,shots.forced,region,shots.force,facts.opacity);
+     const shots=await probe.text([region]),ink=await probe.ink(locator);
+     metrics.text=textMetrics(base,shots.clear,shots.forced,region,shots.force,facts.opacity,ink);
      if(!shots.applied||metrics.text.mismatch||shots.blocked.some(rect=>overlaps(rect,region)))metrics.blocked=true;
     };
     // Text that is itself judged is always measured. Otherwise the cheapest
@@ -456,7 +520,8 @@ export async function measureTarget(page,locator,options={}){
 export const unstableTarget=facts=>({code:'unmeasurable-target',element:facts.descriptor,detail:'Contract target perceivability could not be measured: its rendered area kept changing during the measurement.'});
 
 // Pixel measurements for the page audit. Each item is {kind:'text'|'paint',
-// rect, opacity, signature, path}; rect is in client coordinates.
+// rect, opacity, signature, path, ink}; rect is in client coordinates and ink
+// is the one specified text fill, when the text has exactly one.
 export async function gatherRegions(probe,items,{scroll={x:0,y:0},cache=null}={}){
  if(!items.length)return{conclude:()=>[]};
  const base=await probe.base();
@@ -472,7 +537,7 @@ export async function gatherRegions(probe,items,{scroll={x:0,y:0},cache=null}={}
   const shots=await probe.text(texts.map(state=>state.region));
   for(const state of texts){
    state.fresh=true;
-   const text=textMetrics(base,shots.clear,shots.forced,state.region,shots.force,state.item.opacity);
+   const text=textMetrics(base,shots.clear,shots.forced,state.region,shots.force,state.item.opacity,state.item.ink??null);
    state.metrics={text,blocked:!shots.applied||Boolean(text.mismatch)||shots.blocked.some(rect=>overlaps(rect,state.region))};
   }
  }
