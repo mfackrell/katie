@@ -28,3 +28,16 @@ test('the offer path closes superseded exceptions before it reads the snapshot t
   assert.ok(closing > 0 && snapshot > closing, 'supersession precedes the snapshot read');
   assert.ok(body.indexOf('deliveryProposalFromSnapshot') > snapshot);
 });
+
+test('an ordinary task is offered a forecast-based proposal only by a database that predates delivery plans', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../lib/agents/development.ts', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('export async function prepareLifecycleOwnerProposal'));
+  assert.ok(body.includes("const predatesPlans=async()=>{const probe=await db.rpc('developer_delivery_capacity',{p_task:taskId});return Boolean(probe.error)&&nativeCapacityFunctionAbsent(probe.error);};"));
+  assert.ok(body.includes("if(evidence.snapshot.authorityKind!=='ordinary-developer'||await predatesPlans()){"));
+  assert.ok(body.indexOf('await predatesPlans()') < body.indexOf('deliveryChangeSize('), 'decided before any delivery evidence is read');
+  const {nativeCapacityFunctionAbsent} = await import('../scripts/benchmark/native-run-policy.mjs');
+  for (const code of ['42883', 'PGRST202']) assert.equal(nativeCapacityFunctionAbsent({code}), true, code);
+  // Every other failure of the probe stays an error: the plan path then fails closed.
+  for (const error of [{code: '42501'}, {code: 'PGRST301'}, {code: '57014'}, {message: 'fetch failed'}, null, undefined]) assert.equal(nativeCapacityFunctionAbsent(error), false);
+});

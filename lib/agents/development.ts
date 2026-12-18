@@ -9,7 +9,7 @@ import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtim
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
 import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {checkpointEvidenceStore} from '../../scripts/benchmark/native-checkpoint-evidence.mjs';
-import {NATIVE_RUN_POLICY,NATIVE_STOP_KINDS,nativeStopContinuable} from '../../scripts/benchmark/native-run-policy.mjs';
+import {NATIVE_RUN_POLICY,NATIVE_STOP_KINDS,nativeStopContinuable,nativeCapacityFunctionAbsent} from '../../scripts/benchmark/native-run-policy.mjs';
 import {lifecycleProposalFromSnapshot,deliveryProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
 import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
 import {getDevelopmentProjectContext,acceptanceBinding,projectRpc,type Context} from '@/lib/projects/store';
@@ -629,8 +629,13 @@ export async function prepareLifecycleOwnerProposal(taskId:string):Promise<{stat
    const evidence=await authenticatedLifecycleCheckpoint(taskId).catch(error=>{throw impedimentOf(error,'checkpoint_authentication_failed');});
    snapshotHash=evidence.snapshot.snapshotHash;projectId=evidence.context.projectId;
    const db=getSupabaseAdminClient();
-   if(evidence.snapshot.authorityKind!=='ordinary-developer'){
-    // Benchmark arm: its forecast-based proposal and bounded validity are unchanged.
+   // Forecast rules, never mixed with delivery plans: the benchmark arm, and a
+   // database from before delivery plans (it can neither hold nor enforce one;
+   // every migrated database has the capacity function, so an ordinary task
+   // never takes this arm there). Any other probe failure stays an error.
+   const predatesPlans=async()=>{const probe=await db.rpc('developer_delivery_capacity',{p_task:taskId});return Boolean(probe.error)&&nativeCapacityFunctionAbsent(probe.error);};
+   if(evidence.snapshot.authorityKind!=='ordinary-developer'||await predatesPlans()){
+    // The forecast-based proposal and its bounded validity are unchanged.
     benchmarkArm=true;
     const plan=lifecycleProposalFromSnapshot({snapshot:evidence.snapshot,record:evidence.record,observations:evidence.diagnostics.capacityObservations??[]});
     if(!plan.proposal)return {state:plan.state,reasons:plan.reasons??plan.assessment.uncertainties};
