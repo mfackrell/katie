@@ -32,6 +32,8 @@ import { countCurrentAttachments } from "@/lib/uploads/attachment-manifest";
 import { useSavedState } from "@/components/saved-workspace-state";
 import type { FileReference } from "@/lib/providers/types";
 import { acknowledgeVideoUploads, uploadFilesDirect } from "@/lib/uploads/direct-upload-client";
+import { expandZipSelection, isSupportedComposerFile, isZipFile } from "@/lib/uploads/expand-zip-selection";
+import { supportedExtensionsForError } from "@/lib/uploads/file-type-helpers";
 import type { Message } from "@/lib/types/chat";
 import { parseStructuredResponse, type StructuredResponse } from "@/lib/chat/structured-response";
 import { canSubmitChatRequest } from "@/lib/chat/request-guards";
@@ -3054,8 +3056,42 @@ export function ChatPanel({
 
   function handleFileChange(event: FormEvent<HTMLInputElement>) {
     const originChatId=chatId;
-    const files = Array.from(event.currentTarget.files ?? []);
+    const picked = Array.from(event.currentTarget.files ?? []);
+    // Clear the input so a file can be chosen again after it is removed.
+    event.currentTarget.value = "";
+    if (picked.length === 0) {
+      return;
+    }
+    if (!picked.some(isZipFile)) {
+      addSelectedFiles(picked, originChatId, []);
+      return;
+    }
+    setUploadingFiles(true);
+    setStatusMessage("Unzipping…");
+    void expandZipSelection(picked)
+      .then(({ files, skipped }) => {
+        if (composerChatRef.current !== originChatId) return;
+        setUploadingFiles(false);
+        addSelectedFiles(files, originChatId, skipped);
+      })
+      .catch(() => {
+        if (composerChatRef.current !== originChatId) return;
+        setUploadingFiles(false);
+        setAttachmentError("Could not open the zip file.");
+      });
+  }
 
+  function addSelectedFiles(selected: File[], originChatId: string, skippedInArchive: string[]) {
+    // Unsupported files are refused here, before they reach the composer, so they can never block sending.
+    const files = selected.filter(isSupportedComposerFile);
+    const notices = [
+      ...selected.filter(file => !isSupportedComposerFile(file)).map(file => `"${file.name}" isn't a supported file type`),
+      ...(skippedInArchive.length > 0 ? [`skipped inside the zip: ${skippedInArchive.join(", ")}`] : []),
+    ];
+    const attachmentNotice = notices.length > 0
+      ? `${notices.join("; ")}. Allowed: ${supportedExtensionsForError()}, zip, images, mp4, mov, webm, m4v.`
+      : "";
+    setAttachmentError(attachmentNotice);
     if (files.length === 0) {
       return;
     }
@@ -3107,7 +3143,7 @@ export function ChatPanel({
           void readPendingAttachments(originChatId).then(saved=>savePendingAttachments(originChatId,{images:[...(saved?.images??[]),...selections],files:saved?.files??[],videos:saved?.videos??[],references:saved?.references??[]})).catch(()=>undefined);
           return;
         }
-        setSelectedImages(current=>[...current,...selections]);setAttachmentError("");
+        setSelectedImages(current=>[...current,...selections]);setAttachmentError(attachmentNotice);
 
         const statusSegments = [
           images.length > 0
@@ -3814,7 +3850,20 @@ export function ChatPanel({
             aria-live="polite"
           >
             {selectedFiles.map((file, index) => (
-              <li key={`${file.name}-${index}`}>📄 {file.name}</li>
+              <li key={`${file.name}-${index}`} className="flex items-center justify-between gap-3">
+                <span className="min-w-0 truncate">📄 {file.name}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${file.name}`}
+                  onClick={() => {
+                    setSelectedFiles((current) => current.filter((_, currentIndex) => currentIndex !== index));
+                    setAttachmentError("");
+                  }}
+                  className="shrink-0 rounded-full bg-red-500/90 px-1.5 py-0.5 text-xs text-white shadow-lg"
+                >
+                  ✕
+                </button>
+              </li>
             ))}
           </ul>
         ) : null}
@@ -3824,7 +3873,20 @@ export function ChatPanel({
             aria-live="polite"
           >
             {selectedVideos.map((file, index) => (
-              <li key={`${file.name}-${index}`}>🎬 {file.name}</li>
+              <li key={`${file.name}-${index}`} className="flex items-center justify-between gap-3">
+                <span className="min-w-0 truncate">🎬 {file.name}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${file.name}`}
+                  onClick={() => {
+                    setSelectedVideos((current) => current.filter((_, currentIndex) => currentIndex !== index));
+                    setAttachmentError("");
+                  }}
+                  className="shrink-0 rounded-full bg-red-500/90 px-1.5 py-0.5 text-xs text-white shadow-lg"
+                >
+                  ✕
+                </button>
+              </li>
             ))}
           </ul>
         ) : null}
