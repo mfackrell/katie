@@ -117,6 +117,11 @@ begin
    or (management->>'missionSlots')::bigint<(management#>>'{turns,max}')::bigint
    or (management->>'missionSlots')::bigint>(platform->>'maxCalls')::bigint then
    raise exception 'DELIVERY_PLAN_INVALID: %',jsonb_build_object('path','stages.management','reason','maxTokens must equal turns.max times tokensPerTurn and every turn needs a mission slot'); end if;
+  -- The scheduler gives every management mission this allowance whatever the
+  -- plan says, so a smaller per-turn cap would not bound a turn.
+  if (management#>>'{turns,max}')::bigint>0 and (management->>'tokensPerTurn')::bigint<(platform->>'managementMissionTokens')::bigint then
+   raise exception 'DELIVERY_PLAN_INVALID: %',jsonb_build_object('path','stages.management.tokensPerTurn','reason','a turn is bounded by the management mission allowance',
+    'minimumTokensPerTurn',(platform->>'managementMissionTokens')::bigint); end if;
   if (management->>'maxTokens')::bigint>0 and public.developer_delivery_absent(p_context#>'{prices,management}') then
    raise exception 'DELIVERY_PLAN_INVALID: %',jsonb_build_object('path','stages.management','reason','no verified management model price'); end if;
   stage_tokens:=stage_tokens+(management->>'maxTokens')::bigint; stage_calls:=stage_calls+(management#>>'{turns,max}')::bigint;
@@ -193,6 +198,7 @@ declare rows jsonb:='[]'::jsonb; l jsonb:=p_state#>'{account,limits}'; acct json
  price_m numeric:=coalesce((p_plan#>>'{basis,prices,management,maximum,ledgerMicrousdPerMillion}')::numeric,0);
  cc bigint; ct bigint; ac bigint; atk bigint; dc bigint; dt bigint; cum bigint; dc_plan bigint; dt_plan bigint; cum_plan bigint; per_call bigint; per_turn bigint; need bigint;
  account_money numeric; call_money numeric; manager_money numeric;
+ parent jsonb:='{}'::jsonb; held jsonb:='{}'::jsonb; cursor_id text; hops integer; committed bigint;
 begin
  cc:=greatest((l->>'completionCalls')::bigint,c_calls); ct:=greatest((l->>'completionTokens')::bigint,c_tok);
  ac:=greatest((l->>'assessmentCalls')::bigint,a_calls); atk:=greatest((l->>'assessmentTokens')::bigint,a_tok);
@@ -246,12 +252,32 @@ begin
     jsonb_build_object('ledger','organization.perCallMicrousd','id',project->'id','current',(org#>>'{authority,perCallMicrousd}')::numeric,
      'consumed',0,'planMaximum',greatest(call_money,manager_money),'required',greatest(call_money,manager_money)));
   end if;
+  -- The organization admits a call only while every node above the worker has
+  -- unused tokens, and admits a new worker contract only while those nodes
+  -- also cover everything the worker's contracts still hold
+  -- (project_org_remaining_tokens, project_worker_unspent_commitments). A
+  -- node therefore needs: what its subtree has used, what the other contracts
+  -- of its workers still hold, what this package's contracts hold or will
+  -- hold under the plan, and the stages not yet under any contract.
   for n in select * from jsonb_array_elements(org->'nodes') loop
-   need:=case when (n->>'native')::boolean then n_tok else 0 end+case when (n->>'completion')::boolean then c_tok else 0 end
+   parent:=parent||jsonb_build_object(n->>'id',n->'parentId');
+  end loop;
+  for c in select * from jsonb_array_elements(org->'contracts') loop
+   need:=greatest(case when c->>'role'='development' then n_tok else c_tok end,(c->>'tokenLimit')::bigint-(c->>'usedTokens')::bigint,0);
+   cursor_id:=c->>'workerId'; hops:=0;
+   while cursor_id is not null and hops<64 loop
+    held:=held||jsonb_build_object(cursor_id,coalesce((held->>cursor_id)::bigint,0)+need);
+    cursor_id:=parent->>cursor_id; hops:=hops+1;
+   end loop;
+  end loop;
+  for n in select * from jsonb_array_elements(org->'nodes') loop
+   need:=greatest(coalesce((held->>(n->>'id'))::bigint,0),
+     case when (n->>'native')::boolean then n_tok else 0 end+case when (n->>'completion')::boolean then c_tok else 0 end)
     +case when (n->>'assessment')::boolean then a_tok else 0 end+case when (n->>'management')::boolean then m_tok else 0 end;
+   committed:=(n->>'usedTokens')::bigint+coalesce((n->>'committedTokens')::bigint,0);
    if need>0 then
     rows:=rows||jsonb_build_object('ledger','node.tokenLimit','id',n->'id','role',n->'role','current',(n->>'tokenLimit')::bigint,
-     'consumed',(n->>'usedTokens')::bigint,'planMaximum',need,'required',(n->>'usedTokens')::bigint+need);
+     'consumed',committed,'planMaximum',need,'required',committed+need);
    end if;
   end loop;
   if not public.developer_delivery_absent(org->'package') then
@@ -288,7 +314,7 @@ begin
    when 'management' then format('Management decisions: up to %s director turns and %s tokens.',stage#>>'{turns,max}',stage->>'maxTokens')
    when 'assessment' then format('Independent assessment of the outcome: up to %s calls and %s tokens.',stage#>>'{calls,max}',stage->>'maxTokens')
    when 'delivery' then 'Delivery of the accepted result.'
-   else format('Release to %s.',stage->>'target') end);
+   else format('Release to %s, followed by live verification of the released result.',stage->>'target') end);
  end loop;
  items:=items||to_jsonb(format('An execution window of %s seconds that starts when you approve.',p_plan#>>'{window,seconds}'));
  return items;

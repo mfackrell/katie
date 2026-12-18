@@ -58,7 +58,8 @@ begin
  select count(*),coalesce(sum(case when c.status='completed' and c.actual_tokens=0 then 0 else greatest(c.reserved_tokens,coalesce(c.actual_tokens,0)) end),0)
  into used_calls,used_tok from mission_calls c where c.job_id=p_task and c.created_at>=root.created_at;
  n_calls:=greatest(0,n_calls-used_calls); n_tok:=greatest(0,n_tok-used_tok);
- if t.status='completed' or n_calls=0 or n_tok=0 then n_calls:=0; n_tok:=0; end if;
+ -- A task whose verified receipt is in (ready) has no native work left.
+ if t.status in ('ready','completed') or n_calls=0 or n_tok=0 then n_calls:=0; n_tok:=0; end if;
  remaining:=jsonb_set(jsonb_set(plan,'{native,maxCalls}',to_jsonb(n_calls)),'{native,maxTokens}',to_jsonb(n_tok));
  for stage in select * from jsonb_array_elements(plan->'stages') loop
   if stage->>'id'='completion' then
@@ -97,10 +98,13 @@ begin
      'required',r->'required','available',r->'current');
    end if;
   end loop;
-  if not public.developer_delivery_absent(org) then
+  -- While native or completion work remains its work package must be
+  -- running and its delegation active; afterwards the package is evaluated.
+  if not public.developer_delivery_absent(org) and (n_tok>0 or coalesce(c_tok,0)>0) then
    if org#>>'{package,status}' is distinct from 'running' then
     shortages:=shortages||jsonb_build_object('ledger','package.status','required',1,'available',0); end if;
-   if exists(select 1 from jsonb_array_elements(org->'nodes') x where ((x->>'native')::boolean or (x->>'completion')::boolean) and x->>'status'<>'active') then
+   if exists(select 1 from jsonb_array_elements(org->'nodes') x where (((x->>'native')::boolean and n_tok>0)
+      or ((x->>'completion')::boolean and coalesce(c_tok,0)>0)) and x->>'status'<>'active') then
     shortages:=shortages||jsonb_build_object('ledger','node.status','required',1,'available',0); end if;
   end if;
  end if;

@@ -9,7 +9,7 @@ begin;
 -- A proposal row is immutable. Replacing one is recorded as a new immutable
 -- row here, so exactly one undecided, unexpired, unsuperseded proposal can be
 -- live for a project.
-create table public.benchmark_lifecycle_supersessions(
+create table if not exists public.benchmark_lifecycle_supersessions(
  proposal_id text primary key references public.benchmark_lifecycle_proposals(id),
  superseded_by text not null references public.benchmark_lifecycle_proposals(id),
  project_id uuid not null references public.work_projects(id),
@@ -18,13 +18,20 @@ create table public.benchmark_lifecycle_supersessions(
  created_at timestamptz not null default clock_timestamp(),
  check (proposal_id<>superseded_by)
 );
-create index benchmark_lifecycle_supersessions_successor on public.benchmark_lifecycle_supersessions(superseded_by);
-create index benchmark_lifecycle_proposals_project_created on public.benchmark_lifecycle_proposals(project_id,created_at desc);
+create index if not exists benchmark_lifecycle_supersessions_successor on public.benchmark_lifecycle_supersessions(superseded_by);
+create index if not exists benchmark_lifecycle_proposals_project_created on public.benchmark_lifecycle_proposals(project_id,created_at desc);
 alter table public.benchmark_lifecycle_supersessions enable row level security;
 revoke all on table public.benchmark_lifecycle_supersessions from public,anon,authenticated;
 grant select on table public.benchmark_lifecycle_supersessions to service_role;
+create or replace function public.benchmark_lifecycle_supersession_immutable()
+ returns trigger language plpgsql set search_path to 'public','pg_temp' as $function$
+begin raise exception 'Proposal supersession records are immutable'; end $function$;
+drop trigger if exists lifecycle_supersession_immutable on public.benchmark_lifecycle_supersessions;
 create trigger lifecycle_supersession_immutable before delete or update on public.benchmark_lifecycle_supersessions
- for each row execute function public.benchmark_continuation_immutable();
+ for each row execute function public.benchmark_lifecycle_supersession_immutable();
+drop trigger if exists lifecycle_supersession_no_truncate on public.benchmark_lifecycle_supersessions;
+create trigger lifecycle_supersession_no_truncate before truncate on public.benchmark_lifecycle_supersessions
+ for each statement execute function public.benchmark_lifecycle_supersession_immutable();
 
 -- Platform bounds that existing guards already enforce. They are repeated in
 -- one place so the proposal validator, the terms and the server-side planner
@@ -33,7 +40,7 @@ create or replace function public.developer_delivery_platform()
  returns jsonb language sql immutable set search_path to 'public','pg_temp' as $function$
  select jsonb_build_object(
   'maxCumulativeTokens',10000000,'maxCalls',10000,'minDurationSeconds',60,'maxDurationSeconds',31536000,
-  'maxReservationTokens',120000,'maxProjectTokens',10000000,'maxDispatches',50,
+  'maxReservationTokens',120000,'maxProjectTokens',10000000,'maxDispatches',50,'maxAuthorityChainLength',200,'managementMissionTokens',60000,
   'maxLedgerMicrousdPerMillion','28000000','organizationCeilingCapMicrousd','1000000000',
   'proposalValiditySeconds',jsonb_build_object('min',259200,'max',2592000),'priceFreshnessSeconds',86400);
 $function$;
@@ -133,7 +140,7 @@ create or replace function public.developer_delivery_state(p_task uuid)
 declare a benchmark_native_spending_approvals; acct benchmark_budget_accounts; j mission_assignments;
  m agent_missions; p work_projects; au project_organization_authority; w project_work_packages;
  t_node uuid; held bigint; exposure numeric; organization jsonb; nodes jsonb; contracts jsonb;
- window_decision uuid; window_release text; conflicts jsonb; floor_seconds bigint;
+ window_decision uuid; window_release text; conflicts jsonb; floor_seconds bigint; authorized_at timestamptz;
 begin
  select x.* into a from benchmark_native_spending_approvals x where x.task_id=p_task and x.developer_authority is not null
   and not exists(select 1 from benchmark_native_spending_approvals c where c.previous_developer_approval_id=x.id);
@@ -151,6 +158,9 @@ begin
   select x.node_id into t_node from project_organization_assignments x where x.assignment_id=p_task;
   select x.* into w from project_work_packages x join project_work_package_attempts t on t.package_id=x.id
    where t.mission_id=m.id and x.project_id=p.id order by t.attempt desc limit 1;
+  -- The assessment that follows this authorization starts at its owner decision.
+  select x.created_at into authorized_at from benchmark_native_spending_approvals x
+   where x.id=nullif(a.developer_authority#>>'{deliveryAuthorization,rootApprovalId}','')::uuid;
   with recursive native_set(id,parent_id) as (
     select n.id,n.parent_id from project_organization_nodes n where n.id=t_node
     union select n.id,n.parent_id from project_organization_nodes n join native_set s on n.id=s.parent_id),
@@ -158,16 +168,41 @@ begin
     select n.id,n.parent_id from project_organization_nodes n where n.project_id=p.id and (n.id in (w.writer_id,w.reviewer_id)
      or n.id in (select b.node_id from project_organization_assignments b join mission_assignments x on x.id=b.assignment_id
        where x.mission_id=m.id and x.id<>p_task and x.status not in ('completed','cancelled')))
-    union select n.id,n.parent_id from project_organization_nodes n join completion_set s on n.id=s.parent_id)
+    union select n.id,n.parent_id from project_organization_nodes n join completion_set s on n.id=s.parent_id),
+   -- The independent assessment is staffed from the project's appointed
+   -- workers: the package's own, the team, or both direct reports.
+   assessment_set(id,parent_id) as (
+    select n.id,n.parent_id from project_organization_nodes n where n.project_id=p.id and (
+      n.id in (select id from native_set) or n.id in (select id from completion_set)
+      or (n.kind='worker' and n.status in ('active','accepted') and (n.agent_id=any(p.team)
+        or not exists(select 1 from project_organization_nodes g where g.project_id=p.id and g.kind='manager'))))
+    union select n.id,n.parent_id from project_organization_nodes n join assessment_set s on n.id=s.parent_id),
+   -- Tokens a worker's other contracts still hold. The organization counts
+   -- every unspent contract commitment against the worker and its superiors
+   -- before it admits a new contract, exactly as
+   -- project_worker_unspent_commitments does. Contracts of this work package
+   -- are listed with their own rows; contracts of the assessment commissioned
+   -- under this authorization draw on the plan's assessment budget.
+   commitment(worker_id,tokens) as (
+    select c.worker_id,sum(greatest(c.token_limit-developer_delivery_contract_used(c.id),0))
+    from project_worker_contracts c where c.project_id=p.id and c.package_id is distinct from w.id
+     and not exists(select 1 from mission_assignments tj join agent_missions tm on tm.id=tj.mission_id
+       where tj.id=c.target_assignment and tm.project_id=p.id and tm.project_kind='assessment' and tm.created_at>=authorized_at)
+    group by c.worker_id),
+   line(id,ancestor) as (
+    select n.id,n.id from project_organization_nodes n where n.project_id=p.id
+    union select l.id,n.parent_id from line l join project_organization_nodes n on n.id=l.ancestor where n.parent_id is not null)
   select coalesce(jsonb_agg(jsonb_build_object('id',n.id,'kind',n.kind,'parentId',n.parent_id,
      'role',case when n.id=t_node then 'worker' when n.parent_id is null then 'root'
        when n.id=w.reviewer_id then 'reviewer' when n.id=w.writer_id then 'writer'
        when n.kind<>'worker' then 'manager' else 'other' end,
      'status',n.status,'tokenLimit',n.token_limit,'usedTokens',developer_delivery_node_used(n.id),
+     'committedTokens',coalesce((select sum(c.tokens) from commitment c join line l on l.id=c.worker_id
+       where l.ancestor=n.id and c.worker_id in (select id from assessment_set)),0)::bigint,
      'deadline',floor(extract(epoch from n.deadline)*1000)::bigint,
      'native',n.id in (select id from native_set),
      'completion',n.id in (select id from completion_set),
-     'assessment',n.id in (select id from native_set) or n.id in (select id from completion_set),
+     'assessment',n.id in (select id from assessment_set),
      'management',n.kind<>'worker' and n.id in (select id from native_set)) order by n.depth,n.id),'[]'::jsonb)
   into nodes from project_organization_nodes n where n.project_id=p.id;
   select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'role',c.role,'workerId',c.worker_id,

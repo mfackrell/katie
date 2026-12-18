@@ -37,8 +37,13 @@ DECLARE src text; anchor text;
 BEGIN
  src:=pg_get_functiondef('public.project_org_identity_guard()'::regprocedure);
  anchor:=$old$ ) and (current_user in ('service_role','anon','authenticated') or not exists($old$;
+ -- Re-applying this file leaves an already amended guard as it is.
+ IF position('project_org_delivery_amendment_allowed' in src)>0 THEN
+  IF array_length(string_to_array(src,'public.project_org_delivery_amendment_allowed('),1) IS DISTINCT FROM 2 THEN
+   RAISE EXCEPTION 'Organization identity guard definition changed'; END IF;
+  RETURN;
+ END IF;
  IF array_length(string_to_array(src,anchor),1) IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Organization identity guard definition changed'; END IF;
- IF position('project_org_delivery_amendment_allowed' in src)>0 THEN RAISE EXCEPTION 'Organization identity guard already amended'; END IF;
  EXECUTE replace(src,anchor,$new$ ) and not public.project_org_delivery_amendment_allowed(to_jsonb(old),to_jsonb(new))
  and (current_user in ('service_role','anon','authenticated') or not exists($new$);
 END
@@ -154,21 +159,15 @@ begin
    budget_authorization_source='user_approved',deadline=greatest(work_projects.deadline,cutoff),updated_at=now()
   where id=p.id returning * into p;
  if p.organization_version=1 then
-  -- Re-stamp the financial authority receipt so every existing guard that
-  -- compares it with the live authority and project terms keeps admitting.
-  select e.data into financial from project_events e where e.project_id=p.id and e.event='organization_financial_authority'
-   and e.created_at=au.created_at order by e.id limit 1;
-  if financial is null then
-   select e.data into financial from project_events e where e.project_id=p.id and e.event='organization_financial_authority'
-    order by e.created_at desc,e.id desc limit 1;
-  end if;
+  -- Re-stamp the financial authority receipt as an exact mirror of the live
+  -- authority and project terms, which is what every existing guard that
+  -- reads it compares it with.
   select * into strict au from project_organization_authority where project_id=p.id;
-  financial:=coalesce(financial,jsonb_build_object('owner',au.owner_id,'objectiveHash',au.objective_hash,
-    'autonomousExecution',au.autonomous_execution,'terms',jsonb_build_object('objective',p.objective,
-     'clarifications',p.clarifications,'repositoryId',p.repository_id,'repository',p.repository_full_name)))
-   ||jsonb_build_object('ceilingMicrousd',au.ceiling_microusd,'perCallMicrousd',au.per_call_microusd);
-  financial:=jsonb_set(jsonb_set(financial,'{terms,deadline}',to_jsonb(p.deadline)),'{terms,limits}',
-   jsonb_build_object('codingJobs',p.max_cycles,'missions',p.max_missions,'modelTokens',p.token_allowance));
+  financial:=jsonb_build_object('owner',au.owner_id,'objectiveHash',au.objective_hash,
+   'ceilingMicrousd',au.ceiling_microusd,'perCallMicrousd',au.per_call_microusd,'autonomousExecution',au.autonomous_execution,
+   'terms',jsonb_build_object('objective',p.objective,'clarifications',p.clarifications,'repositoryId',p.repository_id,
+    'repository',p.repository_full_name,'deadline',to_jsonb(p.deadline),
+    'limits',jsonb_build_object('codingJobs',p.max_cycles,'missions',p.max_missions,'modelTokens',p.token_allowance)));
   update project_organization_authority set created_at=stamp where project_id=p.id;
   insert into project_events(project_id,event,created_at,data) values(p.id,'organization_financial_authority',stamp,financial);
  end if;

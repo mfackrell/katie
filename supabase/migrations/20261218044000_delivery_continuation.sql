@@ -40,8 +40,8 @@ begin
   when a.revoked_at is not null or acct.id is null or acct.frozen_at is not null then 'authority_revoked_or_frozen'
   when a.deadline<=clock_timestamp() then 'window_expired'
   when p.status not in ('running','blocked') then 'project_not_active'
-  when t.status='completed' then 'native_work_completed'
-  when (lineage->>'sequence')::integer>=200 then 'max_dispatches_reached'
+  when t.status in ('ready','completed') then 'native_work_completed'
+  when (lineage->>'sequence')::integer>=(public.developer_delivery_platform()->>'maxAuthorityChainLength')::integer then 'max_dispatches_reached'
   when exists(select 1 from benchmark_budget_calls c where c.account_id=a.account_id and c.state<>'settled') then 'calls_unsettled'
   else null end;
  if reason is not null then
@@ -127,13 +127,33 @@ begin
     and e.data->>'transactionId'=txid_current()::text and e.data->>'ordinal'=da->>'ordinal'),false);
 end $function$;
 
+-- The continuation receipt the guard relies on can be written only inside the
+-- continuation function (which runs as its owner), never by an API role.
+create or replace function public.developer_delivery_continuation_event_guard()
+ returns trigger language plpgsql set search_path to 'public','pg_temp' as $function$
+begin
+ if current_user in ('service_role','anon','authenticated') then
+  raise exception 'Delivery continuation receipts are written only by the continuation function';
+ end if;
+ return new;
+end $function$;
+drop trigger if exists developer_delivery_continuation_event_guard on public.project_events;
+create trigger developer_delivery_continuation_event_guard before insert on public.project_events
+ for each row when (new.event='developer_delivery_continued')
+ execute function public.developer_delivery_continuation_event_guard();
+
 DO $patch$
 DECLARE src text; anchor text;
 BEGIN
  src:=pg_get_functiondef('public.developer_approval_decision_guard()'::regprocedure);
  anchor:=$old$ if public.task4a_blocked_dispatch_native_decision_allowed(new::public.benchmark_native_spending_approvals) then return new;end if;$old$;
+ -- Re-applying this file leaves an already amended guard as it is.
+ IF position('developer_delivery_continuation_allowed' in src)>0 THEN
+  IF array_length(string_to_array(src,'public.developer_delivery_continuation_allowed('),1) IS DISTINCT FROM 2
+   OR array_length(string_to_array(src,anchor),1) IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Approval decision guard definition changed'; END IF;
+  RETURN;
+ END IF;
  IF array_length(string_to_array(src,anchor),1) IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Approval decision guard definition changed'; END IF;
- IF position('developer_delivery_continuation_allowed' in src)>0 THEN RAISE EXCEPTION 'Approval decision guard already amended'; END IF;
  EXECUTE replace(src,anchor,$new$ if public.developer_delivery_continuation_allowed(new::public.benchmark_native_spending_approvals) then return new;end if;
 $new$||anchor);
 END
@@ -208,6 +228,7 @@ begin
   'deadline',fresh.deadline,'capacity',capacity-'plan');
 end $function$;
 
+revoke all on function public.developer_delivery_continuation_event_guard() from public,anon,authenticated;
 revoke all on function public.developer_delivery_continuation_plan(uuid,text,jsonb) from public,anon,authenticated;
 revoke all on function public.developer_delivery_continuation_allowed(public.benchmark_native_spending_approvals) from public,anon,authenticated;
 revoke all on function public.developer_lifecycle_continue(uuid,text,jsonb) from public,anon,authenticated;
