@@ -191,14 +191,21 @@ declare rows jsonb:='[]'::jsonb; l jsonb:=p_state#>'{account,limits}'; acct json
  price_c numeric:=coalesce((p_plan#>>'{basis,prices,completion,maximum,ledgerMicrousdPerMillion}')::numeric,0);
  price_a numeric:=coalesce((p_plan#>>'{basis,prices,assessment,maximum,ledgerMicrousdPerMillion}')::numeric,0);
  price_m numeric:=coalesce((p_plan#>>'{basis,prices,management,maximum,ledgerMicrousdPerMillion}')::numeric,0);
- cc bigint; ct bigint; ac bigint; atk bigint; dc bigint; dt bigint; cum bigint; per_call bigint; per_turn bigint; need bigint;
+ cc bigint; ct bigint; ac bigint; atk bigint; dc bigint; dt bigint; cum bigint; dc_plan bigint; dt_plan bigint; cum_plan bigint; per_call bigint; per_turn bigint; need bigint;
  account_money numeric; call_money numeric; manager_money numeric;
 begin
  cc:=greatest((l->>'completionCalls')::bigint,c_calls); ct:=greatest((l->>'completionTokens')::bigint,c_tok);
  ac:=greatest((l->>'assessmentCalls')::bigint,a_calls); atk:=greatest((l->>'assessmentTokens')::bigint,a_tok);
- dc:=greatest((l->>'developmentCalls')::bigint,(acct->>'missionCalls')::bigint+n_calls+cc);
- dt:=greatest((l->>'developmentTokens')::bigint,(acct->>'missionTokens')::bigint+n_tok+ct);
- cum:=greatest((acct->>'spentTokens')::bigint+(acct->>'heldTokens')::bigint+n_tok+ct+atk,dt);
+ -- Native calls may not touch the completion reserve, and no call of the
+ -- development mission may touch the assessment reserve. While native work
+ -- remains the whole reserve must stay free on top of it; afterwards only the
+ -- remaining stage maxima are needed.
+ dc_plan:=n_calls+case when n_calls>0 then cc else c_calls end;
+ dt_plan:=n_tok+case when n_tok>0 then ct else c_tok end;
+ cum_plan:=n_tok+case when n_tok>0 then ct else c_tok end+case when n_tok>0 or c_tok>0 then atk else a_tok end;
+ dc:=(acct->>'missionCalls')::bigint+dc_plan;
+ dt:=(acct->>'missionTokens')::bigint+dt_plan;
+ cum:=greatest((acct->>'spentTokens')::bigint+(acct->>'heldTokens')::bigint+cum_plan,greatest((l->>'developmentTokens')::bigint,dt));
  -- The largest single reservation any planned call can make.
  select least(120000,greatest(coalesce(max((x.value->>'maxTokens')::bigint),0),
    coalesce((completion->>'tokensPerCall')::bigint,0),coalesce((assessment->>'tokensPerCall')::bigint,0)))
@@ -213,11 +220,11 @@ begin
   jsonb_build_object('ledger','account.assessmentCalls','id',acct->'id','current',(l->>'assessmentCalls')::bigint,'consumed',0,'planMaximum',a_calls,'required',a_calls),
   jsonb_build_object('ledger','account.assessmentTokens','id',acct->'id','current',(l->>'assessmentTokens')::bigint,'consumed',0,'planMaximum',a_tok,'required',a_tok),
   jsonb_build_object('ledger','account.developmentCalls','id',acct->'id','current',(l->>'developmentCalls')::bigint,
-   'consumed',(acct->>'missionCalls')::bigint,'planMaximum',n_calls+cc,'required',(acct->>'missionCalls')::bigint+n_calls+cc),
+   'consumed',(acct->>'missionCalls')::bigint,'planMaximum',dc_plan,'required',dc),
   jsonb_build_object('ledger','account.developmentTokens','id',acct->'id','current',(l->>'developmentTokens')::bigint,
-   'consumed',(acct->>'missionTokens')::bigint,'planMaximum',n_tok+ct,'required',(acct->>'missionTokens')::bigint+n_tok+ct),
+   'consumed',(acct->>'missionTokens')::bigint,'planMaximum',dt_plan,'required',dt),
   jsonb_build_object('ledger','account.cumulativeTokens','id',acct->'id','current',(l->>'cumulativeTokens')::bigint,
-   'consumed',(acct->>'spentTokens')::bigint+(acct->>'heldTokens')::bigint,'planMaximum',n_tok+ct+atk,'required',cum),
+   'consumed',(acct->>'spentTokens')::bigint+(acct->>'heldTokens')::bigint,'planMaximum',cum_plan,'required',cum),
   -- Each call's exposure is rounded up to a whole micro-USD by the guard.
   jsonb_build_object('ledger','account.ceilingMicrousd','id',acct->'id','current',(l->>'ceilingMicrousd')::numeric,
    'consumed',(acct->>'exposureMicrousd')::numeric,'planMaximum',account_money+n_calls+c_calls+a_calls,
@@ -244,7 +251,7 @@ begin
     +case when (n->>'assessment')::boolean then a_tok else 0 end+case when (n->>'management')::boolean then m_tok else 0 end;
    if need>0 then
     rows:=rows||jsonb_build_object('ledger','node.tokenLimit','id',n->'id','role',n->'role','current',(n->>'tokenLimit')::bigint,
-     'consumed',(n->>'used')::bigint,'planMaximum',need,'required',(n->>'used')::bigint+need);
+     'consumed',(n->>'usedTokens')::bigint,'planMaximum',need,'required',(n->>'usedTokens')::bigint+need);
    end if;
   end loop;
   if not public.developer_delivery_absent(org->'package') then
@@ -260,7 +267,7 @@ begin
    need:=case when c->>'role'='development' then n_tok else c_tok end;
    if need>0 then
     rows:=rows||jsonb_build_object('ledger','contract.tokenLimit','id',c->'id','role',c->'role','current',(c->>'tokenLimit')::bigint,
-     'consumed',(c->>'used')::bigint,'planMaximum',need,'required',(c->>'used')::bigint+need);
+     'consumed',(c->>'usedTokens')::bigint,'planMaximum',need,'required',(c->>'usedTokens')::bigint+need);
    end if;
   end loop;
  end if;

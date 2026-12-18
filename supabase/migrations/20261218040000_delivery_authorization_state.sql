@@ -163,7 +163,7 @@ begin
      'role',case when n.id=t_node then 'worker' when n.parent_id is null then 'root'
        when n.id=w.reviewer_id then 'reviewer' when n.id=w.writer_id then 'writer'
        when n.kind<>'worker' then 'manager' else 'other' end,
-     'status',n.status,'tokenLimit',n.token_limit,'used',developer_delivery_node_used(n.id),
+     'status',n.status,'tokenLimit',n.token_limit,'usedTokens',developer_delivery_node_used(n.id),
      'deadline',floor(extract(epoch from n.deadline)*1000)::bigint,
      'native',n.id in (select id from native_set),
      'completion',n.id in (select id from completion_set),
@@ -171,7 +171,7 @@ begin
      'management',n.kind<>'worker' and n.id in (select id from native_set)) order by n.depth,n.id),'[]'::jsonb)
   into nodes from project_organization_nodes n where n.project_id=p.id;
   select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'role',c.role,'workerId',c.worker_id,
-     'tokenLimit',c.token_limit,'used',developer_delivery_contract_used(c.id),
+     'tokenLimit',c.token_limit,'usedTokens',developer_delivery_contract_used(c.id),
      'deadline',floor(extract(epoch from c.deadline)*1000)::bigint,'maxAssignments',c.max_assignments,
      'admissions',(select count(*) from project_worker_admissions x where x.contract_id=c.id),
      'estimateSeconds',case when coalesce(c.contract#>>'{estimate,seconds}','')~'^[0-9]{1,9}$'
@@ -210,6 +210,7 @@ begin
   'account',jsonb_build_object('id',acct.id,'approvalId',a.id,'model',a.model,'limits',a.developer_authority->'limits',
    'maxTokens',a.max_tokens,'deadline',floor(extract(epoch from a.deadline)*1000)::bigint,
    'spentTokens',acct.spent_tokens,'heldTokens',held,'exposureMicrousd',ceil(exposure)::text,
+   'perCallMicrousd',a.developer_authority#>>'{limits,perCallMicrousd}',
    'missionCalls',(select count(*) from mission_calls c join mission_assignments x on x.id=c.job_id where x.mission_id=m.id),
    'missionTokens',greatest(m.actual_tokens,m.reserved_tokens)),
   'mission',jsonb_build_object('id',m.id,'deadline',floor(extract(epoch from m.deadline)*1000)::bigint),
@@ -253,15 +254,17 @@ create or replace function public.developer_delivery_history(p_task uuid)
         coalesce(sum(s.actual_tokens),0) actual,coalesce(max(s.reserved_tokens),0) peak
        from stage s join benchmark_execution_grants g on g.id=s.lease where s.stage='native' group by g.execution_epoch) r)),
   'completion',(select jsonb_build_object('calls',count(*),'reservedTokens',coalesce(sum(s.reserved_tokens),0),
-     'actualTokens',coalesce(sum(s.actual_tokens),0),'peakReservedTokens',coalesce(max(s.reserved_tokens),0),
+     'actualTokens',coalesce(sum(s.actual_tokens),0),'peakCallReservedTokens',coalesce(max(s.reserved_tokens),0),
      'peakActualTokens',coalesce(max(s.actual_tokens),0)) from stage s where s.stage='completion'),
   'assessment',(select jsonb_build_object('calls',count(*),'reservedTokens',coalesce(sum(s.reserved_tokens),0),
-     'actualTokens',coalesce(sum(s.actual_tokens),0),'peakReservedTokens',coalesce(max(s.reserved_tokens),0),
+     'actualTokens',coalesce(sum(s.actual_tokens),0),'peakCallReservedTokens',coalesce(max(s.reserved_tokens),0),
      'peakActualTokens',coalesce(max(s.actual_tokens),0)) from stage s where s.stage='assessment'),
   'management',(select jsonb_build_object('missions',count(*),'paidMissions',count(*) filter (where t.calls>0),
      'calls',coalesce(sum(t.calls),0),'reservedTokens',coalesce(sum(t.reserved),0),'actualTokens',coalesce(sum(t.actual),0),
-     'peakMissionReservedTokens',coalesce(max(t.reserved),0),'peakMissionActualTokens',coalesce(max(t.actual),0),
-     'peakMissionCalls',coalesce(max(t.calls),0),'peakCallReservedTokens',coalesce(max(t.peak),0))
+     'peakMissionTokens',coalesce(max(greatest(t.reserved,t.actual)),0),'peakMissionActualTokens',coalesce(max(t.actual),0),
+     'peakMissionCalls',coalesce(max(t.calls),0),'peakCallReservedTokens',coalesce(max(t.peak),0),
+     'lastModel',(select s.model from stage s where s.stage='management' and s.status='completed' and coalesce(s.actual_tokens,0)>0
+        order by s.created_at desc,s.id desc limit 1))
     from (select m.id,count(s.id) calls,coalesce(sum(s.reserved_tokens),0) reserved,coalesce(sum(s.actual_tokens),0) actual,
         coalesce(max(s.reserved_tokens),0) peak
       from agent_missions m left join stage s on s.mission=m.id and s.stage='management'
@@ -367,7 +370,13 @@ begin
     'dispatchClaimed',exists(select 1 from project_events e where e.project_id=a.project_id
       and e.event='developer_native_dispatch_claimed' and e.data->>'approvalId'=a.id::text)));
  context:=jsonb_build_object('version','delivery-context-v1','platform',public.developer_delivery_platform(),
-  'account',ledger_state->'account','mission',ledger_state->'mission','project',ledger_state->'project','organization',ledger_state->'organization',
+  'account',ledger_state->'account','mission',ledger_state->'mission','project',ledger_state->'project',
+  'organization',case when ledger_state->'organization' is null or ledger_state->'organization'='null'::jsonb then null
+   else (ledger_state->'organization')||jsonb_build_object('project',ledger_state->'project',
+    'exceptions',(select jsonb_build_object('unresolved',count(*) filter (where e.status<>'resolved'),
+       'requiringManagement',count(*) filter (where e.status='open' and exists(select 1 from project_organization_nodes n
+         where n.id=e.owner_id and n.kind<>'worker')))
+      from project_organization_exceptions e where e.project_id=a.project_id)) end,
   'history',public.developer_delivery_history(p_task),'prices',prices,
   'checkpoint',stable->'checkpoint');
  return jsonb_build_object('authorityKind','ordinary-developer','snapshot',snapshot,
