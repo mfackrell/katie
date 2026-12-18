@@ -178,6 +178,7 @@ function world(options = {}) {
     acceptance: async (preview, contract, projectId) => {
       w.acceptanceCalls.push({on: 'preview', ...preview});
       const passed = w.previewResults.length ? w.previewResults.shift() : true;
+      if (passed && typeof passed === 'object') return passed; // incremental progress (pending / unavailable)
       return {version: 1, projectId, contractHash: digest(contract), headSha: preview.headSha, url: preview.url, deploymentId: preview.deploymentId,
         statusId: preview.statusId, passed, checks: [{name: 'plays', passed, detail: passed ? 'ok' : 'broken'}]};
     },
@@ -315,6 +316,23 @@ test('release: a failing Preview acceptance of the integration commit is bounded
   assert.equal(w.row.state, 'failed');
   assert.equal(w.row.failure_reason, 'preview_acceptance_failed');
   assert.equal(w.acceptanceCalls.length, RELEASE_POLICY.maxAcceptanceAttempts);
+  assert.equal(w.dispatches.filter(d => d.phase === 'merge').length, 0);
+});
+
+test('release: an acceptance deadline or infrastructure fault is never a product failure; its bound ends typed as infrastructure', async () => {
+  const w = world();
+  await w.until('qualifying');
+  w.qualification = {status: 'completed', conclusion: 'success'};
+  const pending = {state: 'pending', reason: 'deadline', detail: 'Deployed acceptance in progress: 3 of 30 units complete'};
+  w.previewResults = [pending, pending, pending, pending, pending];
+  for (let i = 0; i < 8 && w.previewResults.length; i++) await w.tick();
+  assert.equal(w.row.state, 'qualifying', 'pending progress keeps waiting');
+  assert.equal(w.row.acceptance_attempts, 0, 'a deadline is not an acceptance attempt');
+  w.previewResults = [{state: 'unavailable', reason: 'network', detail: 'unit control:mobile-390-light stayed inconclusive after 4 attempts'}];
+  for (let i = 0; i < 4 && w.row.state === 'qualifying'; i++) await w.tick();
+  assert.equal(w.row.state, 'failed');
+  assert.equal(w.row.failure_reason, 'preview_acceptance_infrastructure');
+  assert.equal(w.row.acceptance_attempts, 0);
   assert.equal(w.dispatches.filter(d => d.phase === 'merge').length, 0);
 });
 

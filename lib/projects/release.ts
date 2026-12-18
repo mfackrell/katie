@@ -26,7 +26,8 @@ import {randomBytes} from 'node:crypto';
 import {Octokit} from '@octokit/rest';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {completionJson, immutablePreviewUrl} from '@/lib/agents/development';
-import {verifyDeployedPreview, verifyDeployedProduction, PreviewAccessUnavailable} from '@/lib/projects/preview';
+import {advanceDeployedPreview, advanceDeployedProduction, verifyDeployedPreview, PreviewAccessUnavailable, type DeployedProgress} from '@/lib/projects/preview';
+import {databaseAcceptanceStore, DEPLOYED_ACCEPTANCE_POLICY} from './deployed-acceptance';
 import {digest} from './contract';
 import {
   projectReleaseClosure, projectReleaseIssueComment, projectReleaseProductionRequest, projectReleaseStarted, projectReleaseStopped,
@@ -102,20 +103,28 @@ export type ReleaseDeps = {
   rpc<T>(name: string, args: Record<string, unknown>): Promise<T>;
   github(): ReleaseGithub;
   project(id: string): Promise<ReleaseProject | null>;
+  /** One tick of the incremental deployed acceptance: the complete result, or progress (pending / infrastructure unavailable). */
   acceptance: (preview: {url: string; headSha: string; deploymentId: number; statusId: number}, contract: Contract, projectId: string) =>
-    Promise<Acceptance>;
+    Promise<Acceptance | AcceptanceProgress>;
   /** The same acceptance against the configured production origin. */
-  liveAcceptance: (target: {origin: string; headSha: string}, contract: Contract, projectId: string) => Promise<Acceptance>;
+  liveAcceptance: (target: {origin: string; headSha: string}, contract: Contract, projectId: string) => Promise<Acceptance | AcceptanceProgress>;
   archiveJson(zip: Buffer, entryName: string): unknown;
   immutableUrl(raw: unknown): string | null;
   env: Record<string, string | undefined>;
   now(): number;
   nonce(): string;
   policy: ReleasePolicy;
-  /** When this server invocation started (the deployed acceptance needs up to 90 seconds of it). */
+  /** When this server invocation started (one deployed acceptance step needs up to DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs of it). */
   startedAt: number;
 };
 type Acceptance = {passed: boolean; checks: {name: string; passed: boolean; detail: string}[]} & Record<string, unknown>;
+export type AcceptanceProgress = {state: 'pending' | 'unavailable'; reason: string | null; detail: string};
+const progressOf = (value: Acceptance | AcceptanceProgress): AcceptanceProgress | null =>
+  !('checks' in value) && ((value as AcceptanceProgress).state === 'pending' || (value as AcceptanceProgress).state === 'unavailable') ? value as AcceptanceProgress : null;
+// The complete result of a progress object, or the progress itself.
+export function acceptanceOutcome(progress: DeployedProgress<Acceptance>): Acceptance | AcceptanceProgress {
+  return progress.state === 'complete' ? progress.result : progress;
+}
 export type ReleaseTick = {claimed: 0; reason?: string} | {claimed: 1; release: string; state: ReleaseState; action: string};
 
 const workflowPath = (name: string) => '.github/workflows/' + name;
@@ -137,6 +146,7 @@ function minimumAction(reason: string, row: ReleaseRow): string {
   if (reason === 'migration_failed' || reason === 'migration_unobserved' || reason === 'migration_timeout') return `The merge is on the default branch but the production migration did not succeed. Resolve the migration in ${row.repository}; the operator can then retry this release, which resumes after the merge.`;
   if (reason === 'production_deployment_timeout') return `Create the production deployment of ${row.merge_sha}; the operator can then retry this release, which resumes at live verification.`;
   if (reason === 'live_acceptance_failed' || reason === 'live_acceptance_timeout') return `The production deployment of ${row.merge_sha} did not pass the approved acceptance. Inspect the recorded failures; after production is corrected the operator can retry this release.`;
+  if (reason === 'preview_acceptance_infrastructure' || reason === 'live_acceptance_infrastructure') return `The deployed acceptance could not be completed because the deployment or the browser runtime stayed unavailable; no product failure was found. After the cause is resolved the operator can retry this release.`;
   if (reason === 'base_moved') return `The default branch of ${row.repository} kept moving while this release was qualified. Retry the release when the branch is quiet.`;
   return `Inspect the recorded release evidence for ${row.repository}; after the cause is resolved the operator can retry this release (project_release_retry).`;
 }
@@ -415,12 +425,24 @@ export function releaseOwnRepository(repository: string, env: Record<string, str
 
 // The existing deployed acceptance of the project (scenarios and visual checks),
 // through the existing protected access. Returns the delay until the next look.
-async function accept(ctx: Ctx, on: 'preview' | 'production', headSha: string, url: string, invoke: () => Promise<Acceptance>,
+async function accept(ctx: Ctx, on: 'preview' | 'production', headSha: string, url: string, invoke: () => Promise<Acceptance | AcceptanceProgress>,
   success: (result: Acceptance) => Record<string, unknown>): Promise<number> {
-  // The route has a hard limit; a deployed acceptance (up to 90 s) starts only while enough of it remains.
+  // The route has a hard limit; a deployed acceptance step starts only while enough of it remains.
   if (ctx.now - ctx.deps.startedAt > ctx.policy.acceptanceStartBudgetMs) return ctx.policy.pollSeconds.busy;
   let result: Acceptance;
-  try { result = await invoke(); }
+  try {
+    const outcome = await invoke(), progress = progressOf(outcome);
+    if (progress?.state === 'pending') {
+      // Units remain; an infrastructure fault is stated (deduplicated) but never counted as an acceptance attempt.
+      if (progress.reason) await ctx.impediment(on + '_acceptance_retrying', `The deployed acceptance of ${url} met an infrastructure fault (${progress.reason}) and retries: ${progress.detail}`,
+        'No action is needed while the retries last; the release continues by itself when the deployment and the browser runtime respond.');
+      return ctx.policy.pollSeconds.busy;
+    }
+    if (progress?.state === 'unavailable')
+      return ctx.fail(on === 'preview' ? 'preview_acceptance_infrastructure' : 'live_acceptance_infrastructure', {url, headSha, reason: progress.reason, detail: progress.detail.slice(0, 900)},
+        `The deployed acceptance of ${url} could not be completed: infrastructure (${progress.reason}) stayed unavailable. No product failure was found.`);
+    result = outcome as Acceptance;
+  }
   catch (error) {
     if (!(error instanceof PreviewAccessUnavailable) && (error as Error | null)?.name !== 'PreviewAccessUnavailable') throw error;
     await ctx.impediment(on + '_access_unavailable', `The protected ${on} deployment ${url} did not accept the existing acceptance connection.`,
@@ -741,6 +763,11 @@ function runtimeGithub(): ReleaseGithub {
   return new Octokit({auth: token, request: {timeout: 15000}}) as unknown as ReleaseGithub;
 }
 
+const acceptanceStore = () => databaseAcceptanceStore(async <T>(name: string, args: Record<string, unknown>) => {
+  const {data, error} = await getSupabaseAdminClient().rpc<T>(name, args);
+  if (error) throw Error('Deployed acceptance state operation failed: ' + error.message.slice(0, 350));
+  return data as T;
+});
 export function projectReleaseDeps(startedAt: number): ReleaseDeps {
   let client: ReleaseGithub | undefined;
   return {
@@ -756,8 +783,10 @@ export function projectReleaseDeps(startedAt: number): ReleaseDeps {
       if (error) throw Error('Release project lookup failed');
       return data ?? null;
     },
-    acceptance: (preview, contract, projectId) => verifyDeployedPreview(preview, contract, projectId),
-    liveAcceptance: (target, contract, projectId) => verifyDeployedProduction(target, contract, projectId),
+    acceptance: async (preview, contract, projectId) => acceptanceOutcome(await advanceDeployedPreview(preview, contract, projectId,
+      {store: acceptanceStore(), deadline: startedAt + RELEASE_POLICY.acceptanceStartBudgetMs + DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs}, 'release_preview')),
+    liveAcceptance: async (target, contract, projectId) => acceptanceOutcome(await advanceDeployedProduction(target, contract, projectId,
+      {store: acceptanceStore(), deadline: startedAt + RELEASE_POLICY.acceptanceStartBudgetMs + DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs})),
     archiveJson: (zip, entryName) => completionJson(zip, entryName),
     immutableUrl: raw => immutablePreviewUrl(raw),
     env: process.env,

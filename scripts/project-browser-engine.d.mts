@@ -32,3 +32,23 @@ export type ControlAudit={path:string;available:boolean;profiles:Array<{id:strin
 export function runControlAudit(origin:string,options?:Omit<MatrixOptions,'excused'>):Promise<ControlAudit>;
 export type AcceptanceBudget={scenarios:number;steps:number;profiles:number;matrixMs:number;captureMs:number;controlMs:number;totalMs:number};
 export function acceptanceBudget(contract:unknown,options?:{profiles?:readonly VisualProfile[]}):AcceptanceBudget;
+export function assembleMatrixReport(contract:unknown,profiles:readonly VisualProfile[],results:Array<{profile:VisualProfile;checks:AcceptanceCheck[];records:unknown[]}>,timing:{budgetMs:number;seconds:number}):MatrixReport;
+/** Unit execution (deployed acceptance across scheduler ticks). */
+export const ACCEPTANCE_ENGINE_VERSION:string;
+export type InfrastructureReason='deadline'|'browser'|'network'|'server-error'|'redirect-loop'|'protection'|'measurement';
+export const INFRASTRUCTURE_REASONS:readonly InfrastructureReason[];
+export const UNIT_START_MS:number;
+export type AcceptanceUnitKind='control'|'scenario-matrix'|'visual';
+export type AcceptanceUnit={id:string;kind:AcceptanceUnitKind;profile:string;scenario?:number};
+export function acceptanceUnits(contract:unknown,options?:{kinds?:AcceptanceUnitKind[];profiles?:readonly VisualProfile[]}):AcceptanceUnit[];
+export type ScenarioSignal={message?:string|null;expired?:boolean;serverErrors?:number[]};
+export function classifyInfrastructure(signal:ScenarioSignal|null|undefined):InfrastructureReason|null;
+export type ControlEntry={id:string;available:boolean;reason?:string;issues:VisualIssue[]};
+export function controlExcuses(entry:ControlEntry|undefined):PlatformFinding[];
+export type ScenarioRecord={scenario:string;index:number;profile:string|null;passed:boolean;detail:string;failure:unknown;issues:unknown[];platformIssues:VisualIssue[]};
+export type UnitResult=
+ |{unit:AcceptanceUnit;status:'complete';seconds:number;result:ControlEntry|{check:AcceptanceCheck;record:ScenarioRecord|null}|VisualCapture}
+ |{unit:AcceptanceUnit;status:'inconclusive';started:boolean;seconds:number;reason:InfrastructureReason;detail:string}
+ |{unit:AcceptanceUnit;status:'waiting';started:false};
+export type UnitOptions=Omit<BrowserOptions,'timeout'|'excused'>&{deadline:number;minStartMs?:number;controls?:Record<string,ControlEntry>;onUnit?:(result:UnitResult)=>Promise<void>|void;launchBrowser?:(options:BrowserOptions,deadline:number)=>Promise<unknown>};
+export function runAcceptanceUnits(contract:unknown,origin:string,units:readonly AcceptanceUnit[],options:UnitOptions):Promise<UnitResult[]>;
