@@ -2840,6 +2840,15 @@ Do not cite direct feedback or verified outcomes unless actually present in the 
       const selectedModel = typeof selectedObject?.model === "string" ? selectedObject.model.trim() : "";
       const selectedProvider = isProviderName(selectedProviderRaw) ? selectedProviderRaw : null;
       if (!selectedProvider || !selectedModel || !voteCandidateKeys.has(`${selectedProvider}:${selectedModel}`)) {
+        // Diagnostic only: record what the rejected judge chose so ineligible votes can be explained.
+        console.warn("[RoutingJudges] ineligible_selection", {
+          judge: sourceLabel,
+          intent: understanding?.intent ?? null,
+          secondaryIntents: understanding?.secondaryIntents ?? [],
+          requiredCapabilities: understanding?.decisionEvidence?.required_capabilities ?? [],
+          selected: `${selectedProviderRaw || "?"}:${selectedModel || "?"}`,
+          eligibleForIntent: voteCandidateKeys.size,
+        });
         return rejectVote("selected_ineligible");
       }
       const selectionJustification = typeof parsed.selection_justification === "string"
