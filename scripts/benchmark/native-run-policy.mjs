@@ -225,6 +225,10 @@ export function nativeStop({kind,phase,detail,verification},policy=NATIVE_RUN_PO
  }
  return stop;
 }
+// The database itself answers that the capacity function does not exist
+// (PostgreSQL undefined_function, or the REST layer's function-not-found): a
+// schema from before delivery plans. No other failure is evidence of that.
+export const nativeCapacityFunctionAbsent=error=>['42883','PGRST202'].includes(String(error?.code??''));
 // A stop decided by trusted control code carries its kind explicitly.
 export function nativeStopError(kind,phase,detail){
  if(!NATIVE_STOP_KINDS.includes(kind))throw Error('NATIVE_STOP_KIND_INVALID');

@@ -27,7 +27,7 @@ export function compactNativeLifecycle(value){
 
 // Shared trusted control path. runPhase owns fresh authority/capacity admission;
 // neither this controller nor recovery can grant authority or mutate accounting.
-export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,onIteration=()=>{},bounds=null,deadline=null,observations=[]}){
+export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,onIteration=()=>{},bounds=null,deadline=null,observations=[],verifyFirst=true}){
  const restoredTree=task4aVerificationFirstTree(recovery,verificationFirstCapability);
  const visualFindings=review=>review?.visualEvidence?.passed===false?review.visualEvidence.profiles.filter(p=>!p.passed||p.comparison?.regression).flatMap(p=>[
   'Visual '+p.id+': '+(p.passed?'pass: ':'changes requested: ')+p.findings,
@@ -47,7 +47,12 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  if(saved.stopReason==='no_meaningful_progress')throw Error('NATIVE_REPAIR_NO_PROGRESS: retained terminal repair history');
  if(nextAction&&!['implementation','verification','review','final-review','repair','complete'].includes(nextAction))throw Error('NATIVE_RECOVERY_ACTION_INVALID');
  if(nextAction&&saved.adaptiveRepair.candidateHead!==candidateHead)throw Error('NATIVE_RECOVERY_CANDIDATE_MISMATCH');
- if(nextAction&&(nextAction==='complete'||nextAction==='repair'&&saved.verification?.passed===true)&&decision?.reviewedHeadSha!==candidateHead)throw Error('NATIVE_REVIEW_CANDIDATE_MISMATCH');
+ // `verifyFirst` (the rule for every run under a delivery plan): deterministic verification
+ // decides first, so a candidate that fails it is repaired without a paid review, and a
+ // restored candidate is verified again before anything paid. A run under the earlier
+ // forecast rules passes false and keeps their order, in which every verified candidate is
+ // reviewed and every repair follows a review of its candidate.
+ if(nextAction&&(verifyFirst?nextAction==='complete'||nextAction==='repair'&&saved.verification?.passed===true:['repair','complete'].includes(nextAction))&&decision?.reviewedHeadSha!==candidateHead)throw Error('NATIVE_REVIEW_CANDIDATE_MISMATCH');
  let reviewRepair=saved.reviewRepair??null,pendingRepair=saved.adaptiveRepair?.pendingRepair??null;
  // Plan rounds are counted across runs: the counters live in the checkpoint record.
  let rounds=bounds?(validNativeRounds(saved.nativeRounds)&&saved.nativeRounds.key===bounds.key?saved.nativeRounds:emptyNativeRounds(bounds.key)):null;
@@ -92,7 +97,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   if(!pendingRepair)return;
   const {before,source,priorFindings}=pendingRepair;
   const current=decision?.reviewedHeadSha===candidateHead?decision:null;
-  const nextFailure=digest({findings:!verification.passed||!current||current.verdict==='pass'?'':findingsFor(current),verification:verification.passed?null:verificationFailureIdentity(verification)});
+  const nextFailure=digest({findings:verifyFirst&&!verification.passed||!current||current.verdict==='pass'?'':findingsFor(current),verification:verification.passed?null:verificationFailureIdentity(verification)});
   stagnant=nextFailure===previousFailure?stagnant+1:0;
   const sourceHash=await candidateIdentity(candidateHead),outstandingFindings=findingsOf(current);
   await onIteration({iteration,candidateHead,sourceHash,verification,review:current??undefined,outstandingFindings,resolvedFindings:priorFindings.filter(f=>!outstandingFindings.includes(f)),newFindings:outstandingFindings.filter(f=>!priorFindings.includes(f)),reason:current?.verdict==='pass'&&verification.passed?'verified':'repair_required'});
@@ -108,7 +113,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  if(pendingRepair?.iteration===iteration&&['repair','complete'].includes(nextAction)){await finishRepairReview();publish();}
  // Resuming from a checkpoint: stored verification may come from an older verifier, so the
  // restored candidate is verified again, without any model call, before anything paid.
- if(recovery&&!restoredTree&&['review','final-review','repair','complete'].includes(nextAction)){
+ if(verifyFirst&&recovery&&!restoredTree&&['review','final-review','repair','complete'].includes(nextAction)){
   verification=await verify(candidateHead);retainVerification();
   if(!verification.passed)nextAction='repair';
   publish();
@@ -122,7 +127,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  if(nextAction==='verification'){
   verification=await verify(candidateHead);retainVerification();
   if(restoredTree&&verification?.passed!==true){verification={...verification,pending:true};publish();throw Error('NATIVE_RECOVERY_VERIFICATION_FAILED: restored source remains unverified');}
-  nextAction=verification.passed?repairPerformed?'final-review':'review':'repair';publish();
+  nextAction=verifyFirst&&!verification.passed?'repair':repairPerformed?'final-review':'review';publish();
  }
  if(nextAction==='review'){
   decision=await review('review');first??=decision;
@@ -138,7 +143,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   const source=await candidateIdentity(candidateHead);
   // A review of an older head says nothing about this candidate.
   const current=decision?.reviewedHeadSha===candidateHead?decision:null;
-  const failure=digest({findings:!verification?.passed||!current||current.verdict==='pass'?'':findingsFor(current),verification:verification?.passed?null:verificationFailureIdentity(verification)});
+  const failure=digest({findings:verifyFirst&&!verification?.passed||!current||current.verdict==='pass'?'':findingsFor(current),verification:verification?.passed?null:verificationFailureIdentity(verification)});
   const signature=digest({source,failure});
   if(stagnant>=3||!resumedRepair&&seen.includes(signature)){publish({stopReason:'no_meaningful_progress'});throw Error('NATIVE_REPAIR_NO_PROGRESS: unresolved findings or deterministic acceptance repeat; source and failure evidence preserved');}
   if(!seen.includes(signature))seen=[...seen,signature].slice(-16);previousFailure=failure;nextAction='repair';
@@ -155,7 +160,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   verification=await verify(candidateHead);
   retainVerification();
   // A candidate that failed deterministic checks gets no paid review: straight to the next repair.
-  if(!verification.passed){nextAction='repair';publish();await finishRepairReview();publish();continue;}
+  if(verifyFirst&&!verification.passed){nextAction='repair';publish();await finishRepairReview();publish();continue;}
   nextAction='final-review';publish();
   decision=await review('final-review');
   nextAction=decision.verdict==='pass'&&verification.passed?'complete':'repair';

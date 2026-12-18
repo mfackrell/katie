@@ -76,6 +76,16 @@ amounts, fail closed) are unchanged.
 - Every stop is typed and written to the completion receipt. Checkpoint
   evidence is stored durably (`developer_checkpoint_evidence`) so that a later
   decision does not depend on a workflow artifact that expires.
+- Two regimes, never mixed. A run of an ordinary development task is
+  plan-gated: its approval must carry an enforceable delivery plan and the
+  database must guarantee it before any grant. In every database that has
+  `developer_delivery_capacity` an approval without such a plan never starts
+  (the dispatch claim refuses it, and so does the host). The earlier forecast
+  rules (pause at a forecast shortage, review before every repair) remain only
+  for the other authority kinds (historical benchmark arms, Task 4A, provider
+  execution) and for a database from before delivery plans, which answers
+  that the capacity function does not exist; the historical qualification
+  fixtures are such databases. A plan-gated run never pauses on a forecast.
 
 ## 5. Verification that a person can perceive the result
 
@@ -89,6 +99,13 @@ amounts, fail closed) are unchanged.
   text, a visible boundary or enough contrasting paint, target size, not
   covered, not clipped. Failures state the measured and the required value and
   a one-sentence remedy.
+- Text contrast follows WCAG: the colour specified for the text against the
+  backdrop actually rendered behind every glyph pixel, so the result does not
+  depend on how a font is anti-aliased. The specified colour is used only when
+  the picture confirms it (one plain fill, no filter, blend, mask, clipped
+  background, SVG paint, generated content or form value, and the best covered
+  glyph pixels are the backdrop moved towards that fill); otherwise the glyph
+  pixels themselves are measured as before.
 - Findings that belong to the host application's shared chrome are separated
   by rendering a path that does not exist on the same origin: only findings
   reproduced one for one there are listed as platform findings instead of

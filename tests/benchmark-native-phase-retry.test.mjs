@@ -59,11 +59,13 @@ test('owner-approved successor never retries even a settled live process interru
 
 // Changed deliberately: the advisory forecast no longer pauses a run. The database gate before the
 // grant and the approved plan's bounds replace the mid-run capacity pause.
-test('an insufficient advisory forecast no longer pauses the run before dispatch',async()=>{
- assert.equal(host.includes('pauseForCapacity'),false);
- assert.equal(host.includes('NATIVE_OWNER_APPROVAL_REQUIRED'),false);
+test('forecast capacity pause occurs before child dispatch or retry admission, and only under forecast rules',async()=>{
  const r=await runLoop({capacityShortfall:true,signal:'SIGKILL',code:null});
- assert.equal(r.runs,2);assert.equal(r.error,undefined);
+ assert.equal(r.runs,0);assert.equal(r.reads,0);assert.equal(r.resets,0);assert.equal(r.error?.message,'NATIVE_OWNER_APPROVAL_REQUIRED');
+ // A delivery plan is guaranteed in full before the run starts: such a run never pauses on a forecast.
+ assert.match(host,/const pauseForCapacity=\(phase,findings=''\)=>\{\n if\(!forecastRules\)return;/);
+ assert.match(host,/let deliveryBounds=null,forecastRules=!planGated;/);
+ assert.equal(host.split('forecastRules=true').length,2,'only a database without the capacity function selects forecast rules for a gated run');
 });
 test('ordinary amended approval selects single-attempt interrupted-phase behavior',async()=>{
  const assignment=host.slice(host.indexOf('let ownerApprovedSuccessor='),host.indexOf('if(proof.paidSuccessorId){'));
