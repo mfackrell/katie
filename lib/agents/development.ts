@@ -13,6 +13,7 @@ import {NATIVE_RUN_POLICY,NATIVE_STOP_KINDS,nativeStopContinuable} from '../../s
 import {lifecycleProposalFromSnapshot,deliveryProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
 import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
 import {getDevelopmentProjectContext,acceptanceBinding,projectRpc,type Context} from '@/lib/projects/store';
+import {closeSupersededExceptions} from '@/lib/projects/exception-closure';
 import {digest} from '@/lib/projects/contract';
 import {getAvailableProviders} from '@/lib/providers';
 import {chooseProvider} from '@/lib/router/master-router';
@@ -622,6 +623,9 @@ export async function prepareLifecycleOwnerProposal(taskId:string):Promise<{stat
  let snapshotHash:string|null=null,projectId:string|null=null,benchmarkArm=false;
  try{
   for(let attempt=0;;attempt++){
+   // The plan sizes management from the exceptions that still need a decision: close the superseded ones first.
+   const early=await getDevelopmentProjectContext(taskId).catch(()=>null);
+   if(early)await closeSupersededExceptions(getSupabaseAdminClient(),early.projectId).catch(error=>{throw impedimentOf(error,'exception_supersession_failed');});
    const evidence=await authenticatedLifecycleCheckpoint(taskId).catch(error=>{throw impedimentOf(error,'checkpoint_authentication_failed');});
    snapshotHash=evidence.snapshot.snapshotHash;projectId=evidence.context.projectId;
    const db=getSupabaseAdminClient();
