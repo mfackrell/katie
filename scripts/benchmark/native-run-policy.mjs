@@ -39,6 +39,8 @@ export const NATIVE_RUN_POLICY=Object.freeze({
  verificationLogTailLimit:4000,
  structuredFailuresPerStage:25,
  structuredFailureTextLimit:600,
+ // The verifier's own bound for one stage detail (why it failed, was skipped or stayed inconclusive); kept whole.
+ structuredStageDetailLimit:1200,
  structuredPlatformFindingsLimit:32,
  structuredSummaryLimit:6000,
  structuredBytesLimit:262144,
@@ -207,6 +209,10 @@ export function createNativeRunDeadline({startedAt,timeoutSeconds,authorityEndsA
 
 // Typed stop reasons (CONTRACT section 4). Terminal reasons end the owner's
 // authorization; the others may be continued by the system under the same decision.
+// `no_progress` is terminal for the release that produced it: the database admits the
+// plan's next run only when the qualified release is a different one
+// (developer_delivery_continuation_plan), and the host retries the recorded stop only
+// under that newly issued authority.
 export const NATIVE_STOP_KINDS=Object.freeze(['capacity_not_guaranteed','plan_exhausted','no_progress','run_time_exhausted','infrastructure','scope_or_authority']);
 const TERMINAL_STOPS=new Set(['plan_exhausted','no_progress','scope_or_authority']);
 export const nativeStopContinuable=kind=>NATIVE_STOP_KINDS.includes(kind)&&!TERMINAL_STOPS.has(kind);

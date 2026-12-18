@@ -638,6 +638,12 @@ export async function validateRecoveryRecords({record,task,context,project,trial
   }
  }else if(record.phase==='repair')fail('repair call evidence missing');
  const adaptive=last.adaptiveRepair;
+ // Under a delivery plan deterministic verification decides first: a candidate that failed it is
+ // repaired without a review of its own. The completed evidence of such a repair is the finished,
+ // failed verification bound to the candidate; a recorded review may belong to an earlier candidate.
+ // Every other repair, and every benchmark recovery, still requires the review of its candidate.
+ const verificationDriven=authorityKind==='ordinary-developer'&&adaptive?.version===2&&adaptive.nextAction==='repair'&&
+  last.verification?.head===record.completedCheckpointSha&&last.verification.passed===false&&last.verification.pending!==true;
  if(adaptive?.version===2){
   const action=adaptive.nextAction;
   if(!['implementation','verification','review','final-review','repair','complete'].includes(action)||
@@ -652,18 +658,21 @@ export async function validateRecoveryRecords({record,task,context,project,trial
      pending.iteration===adaptive.iteration+1&&(action!=='repair'||pending.before.head!==record.completedCheckpointSha)))fail('invalid pending repair evidence');
   if(action==='verification'&&last.verification.pending!==true)fail('pending verification evidence missing');
   if(['review','final-review','repair','complete'].includes(action)&&last.verification.pending)fail('unfinished verification cannot be accepted');
-  if(['repair','complete'].includes(action)&&(!last.review||last.review.reviewedHeadSha!==record.completedCheckpointSha||
+  if(['repair','complete'].includes(action)&&!verificationDriven&&(!last.review||last.review.reviewedHeadSha!==record.completedCheckpointSha||
      !['review','final-review'].includes(last.review.phase)||!['pass','changes_requested'].includes(last.review.verdict)||
      typeof last.review.findings!=='string'||!last.review.findings.trim()))fail('completed adaptive review binding missing');
   if(action==='complete'&&(last.review.phase!=='final-review'||last.review.verdict!=='pass'||!last.verification.passed))fail('adaptive completion evidence missing');
-  if(action==='repair'&&last.review.verdict==='pass'&&last.verification.passed)fail('adaptive repair evidence inconsistent');
+  if(action==='repair'&&last.review?.verdict==='pass'&&last.verification.passed)fail('adaptive repair evidence inconsistent');
  }
  if(record.version===2&&['review','final-review','do_completion'].includes(record.phase)){
   if(!last.modelCall||!last.verification||last.verification.head!==record.completedCheckpointSha||typeof last.verification.passed!=='boolean')fail('completed boundary verification evidence missing');
   if(record.phase!=='review'&&(!last.review||!['pass','changes_requested'].includes(last.review.verdict)))fail('completed boundary review evidence missing');
   if(record.phase==='do_completion'&&(!last.lifecycle||last.lifecycle.candidateHead!==record.completedCheckpointSha||last.lifecycle.finalReview?.verdict!=='pass'||!last.verification.passed))fail('completed final review evidence missing');
  }
- if(record.phase==='repair'){
+ if(record.phase==='repair'&&verificationDriven){
+  // The repair input is produced again from a fresh verification of the restored candidate.
+  if(last.phase!=='review'||typeof record.reviewFindings!=='string')fail('completed verification evidence required for repair');
+ }else if(record.phase==='repair'){
   if(last.adaptiveRepair&&last.review?.reviewedHeadSha!==record.completedCheckpointSha)fail('repair reviewer candidate binding mismatch');
   if(last.phase!=='review'||!last.review||!['review','final-review'].includes(last.review.phase)||!['pass','changes_requested'].includes(last.review.verdict)||
      typeof last.review.findings!=='string'||!last.review.findings.trim()||typeof record.reviewFindings!=='string'||!record.reviewFindings.trim()||

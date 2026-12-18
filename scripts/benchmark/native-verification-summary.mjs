@@ -95,8 +95,13 @@ export function boundVerificationResult(result,{sanitize=text=>text,policy=NATIV
   const all=Array.isArray(stage.failures)?stage.failures:[];
   const declared=Number.isSafeInteger(stage.failureCount)&&stage.failureCount>=all.length?stage.failureCount:
    Number.isSafeInteger(stage.total)&&stage.total>=all.length?stage.total:all.length;
+  // The verifier states in `detail` why a stage failed, was skipped or stayed inconclusive
+  // (`reason` is read the same way). It is the only description some stages have, so it is
+  // kept whole: without it a repair is told that a stage failed and nothing else.
+  const stated=stage.reason??(stage.status==='passed'?undefined:stage.detail);
+  const why=typeof stated==='string'&&stated.trim()?text(stated.trim(),policy.structuredStageDetailLimit):'';
   return {id:stage.id,status:stage.status,...(Number.isFinite(stage.seconds)&&stage.seconds>=0?{seconds:Math.round(stage.seconds)}:{}),
-   ...(stage.reason?{reason:text(stage.reason)}:{}),failureCount:declared,failures:all.slice(0,policy.structuredFailuresPerStage).map(failure)};
+   ...(why?{reason:why}:{}),failureCount:declared,failures:all.slice(0,policy.structuredFailuresPerStage).map(failure)};
  });
  const bounded={version:1,passed:result.passed,headSha:/^[a-f0-9]{40}$/.test(result.headSha??'')?result.headSha:null,stages,
   platformFindings:(Array.isArray(result.platformFindings)?result.platformFindings:[]).filter(isObject).slice(0,policy.structuredPlatformFindingsLimit).map(finding=>({
@@ -189,7 +194,7 @@ export function verificationRepairText(verification,policy=NATIVE_RUN_POLICY){
  const lines=[(structured.passed?'PASSED':'FAILED')+head+'. Stages: '+stageList(structured)+'.'];
  if(structured.summary)lines.push('Summary (most actionable first):',structured.summary);
  for(const stage of structured.stages.filter(stage=>stage.status==='failed')){
-  lines.push('Stage '+stage.id+' FAILED'+(stage.reason?': '+stage.reason:'')+(stage.failureCount>stage.failures.length?' ('+stage.failureCount+' failures, first '+stage.failures.length+' listed)':''));
+  lines.push('Stage '+stage.id+' FAILED'+(stage.reason?': '+stage.reason:stage.failures.length?'':' (the verifier gave no detail for this stage)')+(stage.failureCount>stage.failures.length&&stage.failures.length?' ('+stage.failureCount+' failures, first '+stage.failures.length+' listed)':''));
   for(const failure of grouped(stage.failures))lines.push(failureLine(stage,failure));
  }
  const notRun=structured.stages.filter(stage=>stage.status==='skipped');

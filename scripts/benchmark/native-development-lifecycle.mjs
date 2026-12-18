@@ -27,7 +27,7 @@ export function compactNativeLifecycle(value){
 
 // Shared trusted control path. runPhase owns fresh authority/capacity admission;
 // neither this controller nor recovery can grant authority or mutate accounting.
-export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,onIteration=()=>{},bounds=null,deadline=null,observations=[],verifyFirst=true}){
+export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,onIteration=()=>{},bounds=null,deadline=null,observations=[],verifyFirst=true,freshAuthority=false}){
  const restoredTree=task4aVerificationFirstTree(recovery,verificationFirstCapability);
  const visualFindings=review=>review?.visualEvidence?.passed===false?review.visualEvidence.profiles.filter(p=>!p.passed||p.comparison?.regression).flatMap(p=>[
   'Visual '+p.id+': '+(p.passed?'pass: ':'changes requested: ')+p.findings,
@@ -44,7 +44,13 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  let previousFailure=saved.adaptiveRepair?.failureSignature??null;
  let resumedRepair=recovery?.phase==='repair'&&(saved.adaptiveRepair?.version!==2||saved.adaptiveRepair?.pendingRepair?.iteration===(saved.adaptiveRepair.iteration+1));
  let nextAction=saved.adaptiveRepair?.version===2?saved.adaptiveRepair.nextAction:null;
- if(saved.stopReason==='no_meaningful_progress')throw Error('NATIVE_REPAIR_NO_PROGRESS: retained terminal repair history');
+ // A stop without progress is final for the authority that recorded it: the same authority never
+ // repeats it. A run under newly issued authority (`freshAuthority`: an owner decision, or a
+ // continuation the database admitted) is a new attempt: the restored candidate is verified again
+ // and what counted as "no progress" before is forgotten. Plan rounds stay counted across runs.
+ const retried=saved.stopReason==='no_meaningful_progress'&&freshAuthority===true;
+ if(saved.stopReason==='no_meaningful_progress'&&!retried)throw Error('NATIVE_REPAIR_NO_PROGRESS: retained terminal repair history');
+ if(retried){seen=[];stagnant=0;previousFailure=null;}
  if(nextAction&&!['implementation','verification','review','final-review','repair','complete'].includes(nextAction))throw Error('NATIVE_RECOVERY_ACTION_INVALID');
  if(nextAction&&saved.adaptiveRepair.candidateHead!==candidateHead)throw Error('NATIVE_RECOVERY_CANDIDATE_MISMATCH');
  // `verifyFirst` (the rule for every run under a delivery plan): deterministic verification
@@ -61,7 +67,9 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   const full={verification:{...verification,head:candidateHead},review:decision,initialReview:first};
   return onCompleted({phase:'review',verification:compactNativeEvidence(full.verification,'detail'),
    initialReview:compactNativeEvidence(first,'findings'),
-   review:compactNativeEvidence(decision,'findings'),repairPerformed,repairVerification,reviewRepair,adaptiveRepair:state(),...(rounds?{nativeRounds:rounds}:{}),...extra},full);
+   review:compactNativeEvidence(decision,'findings'),repairPerformed,repairVerification,reviewRepair,adaptiveRepair:state(),...(rounds?{nativeRounds:rounds}:{}),
+   // The stop recorded by the earlier authority no longer describes this attempt.
+   ...(retried?{stopReason:null}:{}),...extra},full);
  };
  // A paid phase starts only inside the run deadline and the plan's rounds; its slot
  // is taken (and persisted) before the call so an interrupted instance still counts.

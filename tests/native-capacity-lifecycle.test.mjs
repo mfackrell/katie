@@ -11,7 +11,7 @@ import {syntheticVisualReview} from './helpers/synthetic-visual-transport.mjs';
 const source=readFileSync('scripts/benchmark/native-development-host.mjs','utf8');
 // Exercise the host's actual lifecycle control with nonbillable phase/verifier doubles.
 const text=source.slice(source.indexOf(" const verifyCandidate="),source.indexOf(' if(!evidencePath'));
-async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=false,version6=true,ordinary=false,recovery=null,visual={},forecastRules=false}={}){
+async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=false,version6=true,ordinary=false,recovery=null,visual={},forecastRules=false,authority=null}={}){
  const phases=[],verifications=[],durable=[],forecasts=[];let callback,ci=0,decisions=0;
  const context={providerExecution:false,verificationFirstCapability:null,preserveWip:()=>durable.push(structuredClone(context.lastCompleted)),git:()=>String(ci),ordinary,pauseForCapacity:()=>{},forecastCapacity:async phase=>{forecasts.push(capacityProgress({binding:{},phase,recovery:context.capacityRecovery,completedStages:[...context.capacityCompletedStages],notRequiredStages:[...context.capacityNotRequiredStages]}));},latestCapacityForecast:{status:'indeterminate'},capacityCompletedStages:new Set(),capacityNotRequiredStages:new Set(),recovery,capacityRecovery:recovery,lastCompleted:recovery?.lastCompleted??{},executeNativeDevelopmentLifecycle,compactNativeLifecycle,continuation:{plan:{capacityRenewal:version6}},root:'/temp',process:{execPath:'node',env:{RUNNER_TEMP:'/temp'}},boundary:{root:'/work'},requestFile:'/request',diagnostics:{capacityForecasts:[]},diagnosticSecrets:[],gatewayFailure:null,child:null,join:(...x)=>x.join('/'),rmSync:()=>{},sanitizeEvidence:x=>x,saveDiagnostics:()=>{},denied:x=>{throw Error('NATIVE_HOST_DENIED: '+x)},readFileSync:()=>{if(infrastructure)return '{"kind":"infrastructure"}';throw Error('missing');},commitCandidate:()=>('head-'+phases.length),safelyRunPhase:async(p,findings)=>{phases.push(p);if(p==='repair')assert.match(findings,/Trusted deterministic/);return {verdict:verdicts[decisions++]??'pass',findings:'independent findings'};},spawn:()=>{const pass=testResults[Math.min(ci++,testResults.length-1)];verifications.push(pass);return {stdout:{on:()=>{}},stderr:{on:()=>{}},once:(event,fn)=>{if(event==='close')queueMicrotask(()=>fn(pass?0:1));}}}};
  // This extracted control block does not include capture/phase admission. Stub
@@ -19,6 +19,10 @@ async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=f
  // Names added by the plan bounds, typed stops and structured verification: no plan, no structured verifier file.
  Object.assign(context,{deliveryBounds:null,runDeadline:null,forecastRules,capacityObservations:[],stopPhase:'implementation',NATIVE_RUN_POLICY,readVerificationResult:()=>null,boundVerificationResult:()=>null});
  Object.assign(context,{retainedVisualEvidence:null,existsSync:()=>false,proof:{projectId:'synthetic-project',contractHash:'b'.repeat(64)}});
+ // Names read by the fresh-authority rule: `authority` is a run under a delivery plan, with the approval
+ // that recorded the restored checkpoint and the approval the run executes under.
+ Object.assign(context,{planGated:Boolean(authority),priorVisualRecovery:authority?{record:{approvalId:authority.recorded}}:null});
+ if(authority)context.proof.approvalId=authority.current;
  // Implementation/repair return no review decision.
  context.safelyRunPhase=async(p,findings,binding)=>{if(p==='repair')for(const s of ['repair','verification','final_review'])context.capacityCompletedStages.delete(s);await context.forecastCapacity(p);phases.push(p);if(p==='repair')assert.match(findings,/Trusted deterministic/);if(p==='review'||p==='final-review')return {reviewedHeadSha:binding?.candidateHead,verdict:verdicts[decisions++]??'pass',findings:'independent findings',...(visual===false?{}:{visualEvidence:{...syntheticVisualReview({...context.proof,headSha:binding?.candidateHead}),...visual}})};};
  let error;try{await vm.runInNewContext('(async()=>{'+text+'})()',context);}catch(e){error=e.message;}
@@ -27,6 +31,19 @@ async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=f
 test('deterministic failure reaches the same bounded repair even when initial source review passes',async()=>{
  // Changed deliberately (this test and the next two): a candidate that failed deterministic verification goes straight to repair, with no paid review.
  const r=await run({testResults:[false,true]});assert.deepEqual(r.phases,['implementation','repair','final-review']);assert.deepEqual(r.verifications,[false,true]);assert.equal(r.error,undefined);
+});
+test('the host retries a recorded stop without progress only under another approval of a delivery plan',async()=>{
+ const head='a'.repeat(40);
+ const stalled=()=>({phase:'repair',completedCheckpointSha:head,lastCompleted:{phase:'review',verification:{head,passed:false,detail:'failed'},repairPerformed:true,
+  adaptiveRepair:{version:2,iteration:1,seen:[],stagnant:1,failureSignature:null,nextAction:'repair',candidateHead:head,pendingRepair:null},stopReason:'no_meaningful_progress'}});
+ // The approval that recorded the stop, and any run outside a delivery plan, never repeats it.
+ for(const options of [{authority:{recorded:'approval-1',current:'approval-1'}},{},{forecastRules:true,authority:{recorded:'approval-1',current:'approval-2'}}]){
+  const refused=await run({recovery:stalled(),testResults:[false,true],...options});
+  assert.match(refused.error,/retained terminal repair history/);assert.deepEqual(refused.phases,[]);assert.deepEqual(refused.verifications,[]);
+ }
+ // Newly issued authority: verified again, repaired from that result, reviewed.
+ const retried=await run({recovery:stalled(),testResults:[false,true],authority:{recorded:'approval-1',current:'approval-2'}});
+ assert.equal(retried.error,undefined);assert.deepEqual(retried.phases,['repair','final-review']);assert.deepEqual(retried.verifications,[false,true]);
 });
 test('a run under the earlier forecast rules keeps their order: every verified candidate is reviewed before any repair',async()=>{
  const failed=await run({testResults:[false,true],forecastRules:true});

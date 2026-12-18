@@ -62,7 +62,7 @@ function fixture(t,{phase='repair',legacy=false,attributes=false,transition}={})
  const fresh=()=>{rmSync(workspace,{recursive:true,force:true});workspace=join(root,'fresh');command(root,'clone','-q','--branch','baseline',remote,workspace);return workspace;};
  const validate=completedEvidence=>validateRecoveryRecords({record,task,context,project,trialId:'trial',accountId:'account',readOne,completedEvidence});
  const prepare=completedEvidence=>prepareRecovery({workspace,tempRoot:root,toolsRoot:resolve('scripts'),requestFile,context,record,refs:recoveryRefs(workspace,task.id),completedEvidence});
- return {root,remote,git,file,context,record,rows,diagnostics,task,workflow,artifact,github,validate,prepare,fresh,completed,baseline,requestFile,get workspace(){return workspace;}};
+ return {root,remote,git,file,context,record,rows,diagnostics,task,project,workflow,artifact,github,validate,prepare,fresh,completed,baseline,requestFile,get workspace(){return workspace;}};
 }
 
 test('destroyed runner restores two edits, a new directory/file and deletion; resumes repair with prior findings and immutable accounting',async t=>{
@@ -413,4 +413,31 @@ test('an untrusted transport cannot supply substitute evidence for missing GitHu
   await assert.rejects(loadRejectedRetainedCheckpointDiagnostics({task:f.task,repository:'mfackrell/katie',
    github,retainedWip:f.record,retainedArchive}),/NATIVE_WIP_RECOVERY_DENIED/);
  }
+});
+
+test('a repair that follows a failed verification under a delivery plan is recoverable without a review of its candidate',async t=>{
+ const f=fixture(t),head=f.completed;
+ // An ordinary Developer checkpoint saved after deterministic verification failed and a repair began.
+ const record={...f.record,authorityKind:'ordinary-developer',trialId:null,phase:'repair',reviewFindings:''};
+ const rows=structuredClone(f.rows);
+ Object.assign(rows.benchmark_native_spending_approvals,{trial_id:null,developer_authority:{version:'ordinary-developer-v1'}});
+ Object.assign(rows.benchmark_execution_grants,{trial_id:null,developer_approval_id:'approval'});
+ const readOne=async(table,_column,value)=>structuredClone(rows[value]??rows[table]);
+ const adaptive={version:2,iteration:1,seen:['e'.repeat(64)],stagnant:1,failureSignature:'d'.repeat(64),nextAction:'repair',candidateHead:head,pendingRepair:null};
+ const evidence=(change={})=>({checkpointSha:head,modelCall:f.record.lastCompleted.modelCall,phase:'review',verification:{head,passed:false,detail:'two stages failed'},
+  repairPerformed:true,adaptiveRepair:adaptive,stopReason:'no_meaningful_progress',...change});
+ const ordinary=completedEvidence=>validateRecoveryRecords({record,task:f.task,context:f.context,project:f.project,trialId:null,authorityKind:'ordinary-developer',accountId:'account',readOne,completedEvidence});
+ await ordinary(evidence());
+ // A review of an earlier candidate says nothing about this one and does not block the repair either.
+ await ordinary(evidence({review:{phase:'review',reviewedHeadSha:'c'.repeat(40),verdict:'changes_requested',findings:'older candidate'}}));
+ // Only a finished, failed verification of exactly this candidate carries a repair without its review.
+ await assert.rejects(ordinary(evidence({verification:{head,passed:true,detail:'passed'}})),/completed adaptive review binding missing/);
+ await assert.rejects(ordinary(evidence({verification:{head,passed:false,pending:true,detail:'pending'}})),/unfinished verification cannot be accepted/);
+ await assert.rejects(ordinary(evidence({verification:{head:'c'.repeat(40),passed:false,detail:'other candidate'}})),/adaptive verification binding missing/);
+ await assert.rejects(ordinary(evidence({adaptiveRepair:{...adaptive,nextAction:'complete'}})),/completed adaptive review binding missing/);
+ await assert.rejects(ordinary(evidence({phase:'implementation'})),/completed verification evidence required for repair/);
+ // A benchmark recovery keeps the earlier rule: every repair follows a review of its candidate.
+ const benchmark=validateRecoveryRecords({record:{...f.record,phase:'repair',reviewFindings:''},task:f.task,context:f.context,project:f.project,trialId:'trial',accountId:'account',
+  readOne:async(table,_column,value)=>structuredClone(f.rows[value]??f.rows[table]),completedEvidence:evidence()});
+ await assert.rejects(benchmark,/completed adaptive review binding missing/);
 });
