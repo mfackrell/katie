@@ -99,7 +99,7 @@ export async function runIsolatedProjectCheck({ request, port, output, dependenc
     clearTimeout(timer);
     if (server?.pid) { try { server.kill('SIGKILL'); } catch {} await new Promise(done => { if (server.exitCode !== null || server.signalCode) done(); else server.once('exit', done); }); }
     writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
-    details.seconds = seconds(started);
+    details.seconds = seconds(started); details.expired = expired;
     writeFileSync(acceptanceDetailsPath(output), JSON.stringify(details, null, 2) + '\n');
   }
   return report;
