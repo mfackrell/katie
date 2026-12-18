@@ -4,12 +4,14 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join,dirname,resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:net';
-import {runScenarioMatrix,runVisualChecks,prepareTrustedChromium} from './project-browser-engine.mjs';
+import {runScenarioMatrix,runVisualChecks,prepareTrustedChromium,acceptanceBudget} from './project-browser-engine.mjs';
 export {localRequestAllowed,runScenarios} from './project-browser-engine.mjs';
 import {sandboxArgs} from './project-sandbox.mjs';
 import { parseProjectContext } from './project-context.mjs';
 
-const TOTAL_MS = 225_000;
+// The time allowed (acceptanceBudget) grows with the approved contract's
+// scenarios and steps and with the matrix profile list; it is never below the
+// former fixed 225 seconds.
 async function assertPortFree(port) {
   const server = createServer();
   await new Promise((done, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', done); });
@@ -28,6 +30,7 @@ export async function runIsolatedProjectCheck({ request, port, output, dependenc
   let server, timer, expired = false, logs = '';
   const started = Date.now();
   try {
+    const budget = acceptanceBudget(metadata.contract);
     // Next automatically loads these files even with a sanitized environment.
     // A credential-bearing local checkout is not an acceptance sandbox.
     if (['.env', '.env.local', '.env.production', '.env.production.local'].some(file => existsSync(file))) throw Error('Refusing application env files in the acceptance checkout; use a clean CI worktree with placeholder credentials');
@@ -45,7 +48,7 @@ export async function runIsolatedProjectCheck({ request, port, output, dependenc
     server.on('error', error => { logs = String(error.message).slice(0, 2000); });
     for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { logs = (logs + chunk.toString()).slice(-4000); });
     const kill = () => { try { server.kill('SIGKILL'); } catch {} };
-    timer = setTimeout(() => { expired = true; kill(); }, TOTAL_MS);
+    timer = setTimeout(() => { expired = true; kill(); }, budget.totalMs);
     const origin = `http://127.0.0.1:${port}`;
     let ready = false;
     while (Date.now() - started < 30_000 && server.exitCode === null) {
@@ -59,8 +62,8 @@ export async function runIsolatedProjectCheck({ request, port, output, dependenc
     // The already prepared binary is read-only to generated app code.
     if (typeof browserExecutablePath !== 'string' || !browserExecutablePath.startsWith('/tmp/') || !existsSync(browserExecutablePath))
       throw Error('Trusted Chromium executable was not prepared before namespace entry');
-    report.checks = await runScenarioMatrix(metadata.contract, origin, { executablePath: browserExecutablePath, timeout: 150_000 - (Date.now() - started) - 5000 });
-    const profiles=await runVisualChecks(metadata.contract,origin,{executablePath:browserExecutablePath,timeout:Math.min(75000,TOTAL_MS-(Date.now()-started)-5000)});
+    report.checks = await runScenarioMatrix(metadata.contract, origin, { executablePath: browserExecutablePath, timeout: budget.matrixMs - (Date.now() - started) - 5000 });
+    const profiles=await runVisualChecks(metadata.contract,origin,{executablePath:browserExecutablePath,timeout:Math.min(budget.captureMs,budget.totalMs-(Date.now()-started)-5000)});
     const visual=visualManifest({projectId:metadata.projectId,contractHash:metadata.contractHash,headSha},profiles);
     saveVisualEvidence(join(dirname(output),'project-visual-'+headSha),visual,profiles);
     if(!visual.passed&&report.checks.length){const failures=visual.profiles.flatMap(p=>p.issues.map(i=>p.id+' '+i.element+': '+i.detail));report.checks[0]={...report.checks[0],passed:false,detail:('Rendered visual acceptance failed: '+failures.slice(0,8).join('; ')).slice(0,1900)};}
@@ -106,7 +109,7 @@ export async function checkProject({ request, port, output, dependencies }) {
       env: { PATH: process.env.PATH, HOME: '/tmp', TMPDIR: '/tmp', NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1' },
     });
     const kill = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
-    timer = setTimeout(kill, TOTAL_MS + 10_000);
+    timer = setTimeout(kill, acceptanceBudget(metadata.contract).totalMs + 10_000);
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { logs = (logs + chunk.toString()).slice(-2000); });
     const status = await new Promise((done, reject) => { child.once('error', reject); child.once('exit', done); });
     if (status !== 0 || !existsSync(output)) throw Error('Isolated acceptance failed: ' + logs);

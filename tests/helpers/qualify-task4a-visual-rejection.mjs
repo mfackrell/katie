@@ -24,7 +24,10 @@ export function qualifyTask4aVisualRejection({context,report,evidence,exitCode,h
  }
  assert.deepEqual(report.checks.map(c=>c.name),context.contract.scenarios.map(s=>s.name));assert.equal(report.checks.length,3);
  const captureDetail=('Rendered visual acceptance failed: '+failures.map(f=>f.profile+' '+f.element+': '+f.detail).join('; ')).slice(0,1900);
- const matrixDetail=failures.map(f=>f.profile+': Rendered visual acceptance failed: '+f.element+': '+f.detail).join('; ').slice(0,1900);
+ // The scenario matrix also turns every phone sideways; the same single finding,
+ // made in every mobile profile, is reported once for that profile set.
+ assert.equal(new Set(failures.map(f=>f.detail)).size,1,'The known defect must measure the same in every mobile profile');
+ const matrixDetail='Rendered visual acceptance failed: all mobile profiles: '+failures[0].element+': '+failures[0].detail;
  for(const [index,check]of report.checks.entries()){assert.equal(check.passed,false);assert.equal(check.detail,index===0?captureDetail:matrixDetail,'Unexpected browser or functional failure cannot qualify');}
  const totals=log.match(/Node totals for successful files: (\{[^\n]+\}); 0 failed files\/suites\./)?.[1];assert.ok(totals,'Historical technical suite must actually pass');const count=JSON.parse(totals);assert.ok(count.tests>0&&count.passed===count.tests);for(const key of ['failed','cancelled','skipped','todo'])assert.equal(count[key],0);
  assert.match(log,/Vitest: \d+ files, \d+ passed, 0 failed\/skipped\/todo\./);assert.match(log,/Smoke check passed with status 200 at http:\/\/127\.0\.0\.1:3100\/\./);assert.ok(log.trim().endsWith('Approved integrated browser acceptance failed'),'Unexpected verifier exit cannot qualify');

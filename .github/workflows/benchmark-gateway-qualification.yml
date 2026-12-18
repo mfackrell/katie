@@ -5,6 +5,7 @@ on:
       - 'scripts/project-ci.mjs'
       - 'scripts/project-visual-check.mjs'
       - 'scripts/project-browser-engine.mjs'
+      - 'scripts/project-perception.mjs'
       - 'tests/native-visual-review.test.mjs'
       - 'tests/native-visual-admission.test.mjs'
       - 'scripts/project-postgres-fixture.mjs'
