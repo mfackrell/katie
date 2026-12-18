@@ -208,6 +208,31 @@ test('completed candidate-bound final review is reused after interruption withou
 test('retained no-progress terminal decision cannot be cleared by runner restart',async()=>{
  await assert.rejects(executeNativeDevelopmentLifecycle({recovery:{phase:'repair',lastCompleted:{stopReason:'no_meaningful_progress'}},runPhase:()=>{throw Error('must not dispatch');}}),/NO_PROGRESS/);
 });
+test('a recorded stop without progress is retried only under newly issued authority, and stays protected there',async()=>{
+ const head='a'.repeat(40),fixed='b'.repeat(40);
+ // The checkpoint of a run that stopped because its repair changed nothing after a failed verification.
+ const saved=()=>({phase:'repair',completedCheckpointSha:head,lastCompleted:{phase:'review',verification:{head,passed:false,detail:'stage detail: missing import'},repairPerformed:true,
+  adaptiveRepair:{version:2,iteration:1,seen:['e'.repeat(64)],stagnant:1,failureSignature:'d'.repeat(64),nextAction:'repair',candidateHead:head,pendingRepair:null},stopReason:'no_meaningful_progress'}});
+ // The authority that recorded the stop never repeats it.
+ await assert.rejects(executeNativeDevelopmentLifecycle({recovery:saved(),runPhase:()=>{throw Error('must not dispatch');},verifyCandidate:()=>{throw Error('must not verify');}}),/retained terminal repair history/);
+ // Newly issued authority: the candidate is verified again, repaired from that result, and can complete.
+ const phases=[],published=[];let current=head;
+ const result=await executeNativeDevelopmentLifecycle({recovery:saved(),freshAuthority:true,
+  runPhase:async(phase,findings,binding)=>{phases.push(phase);
+   if(phase==='repair'){assert.match(findings,/^Trusted deterministic verification:/);assert.match(findings,/stage detail: missing import/);current=fixed;return;}
+   return {phase,reviewedHeadSha:binding?.candidateHead,verdict:'pass',findings:'independently verified'};},
+  commitCandidate:()=>current,verifyCandidate:async h=>({head:h,passed:h===fixed,detail:h===fixed?'all stages passed':'stage detail: missing import'}),
+  onCompleted:evidence=>published.push(evidence)});
+ assert.deepEqual(phases,['repair','final-review']);assert.equal(result.candidateHead,fixed);assert.equal(result.repairIterations,2);
+ assert.equal(published[0].stopReason,null,'the earlier stop no longer describes this attempt');
+ assert.deepEqual(published[0].adaptiveRepair.seen,[]);assert.equal(published[0].adaptiveRepair.stagnant,0);
+ assert.equal(published.at(-1).stopReason,'verified_engineering_completion');
+ // A retry that again changes nothing stops again, with the same terminal record.
+ const again=[];
+ await assert.rejects(executeNativeDevelopmentLifecycle({recovery:saved(),freshAuthority:true,runPhase:async()=>{},commitCandidate:()=>head,
+  verifyCandidate:async h=>({head:h,passed:false,detail:'stage detail: missing import'}),onCompleted:evidence=>again.push(evidence)}),/repair left source unchanged/);
+ assert.equal(again.at(-1).stopReason,'no_meaningful_progress');
+});
 test('pending verification preserves repair proof, iteration evidence and findings after interruption',async()=>{
  const head='b'.repeat(40),old='a'.repeat(40),iterations=[],events=[];
  const result=await executeNativeDevelopmentLifecycle({recovery:{phase:'review',completedCheckpointSha:head,lastCompleted:{

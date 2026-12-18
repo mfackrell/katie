@@ -240,7 +240,9 @@ test('the worker is told which cheap deterministic checks it can run and that th
  const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value&&typeof value==='object'?'{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}':JSON.stringify(value);
  const body='<!-- katie-native-developer:aaa.bbb -->\n<!-- katie-project: '+Buffer.from(canonical(context)).toString('base64url')+' -->\nTask text\n';
  const view=nativeWorkerRequestView(body,JSON.parse(canonical(context)));
- assert.match(view.text,/LOCAL CHECKS BEFORE YOU STOP/);assert.match(view.text,/npx tsc --noEmit/);assert.match(view.text,/Do not finish while either fails/);
+ assert.match(view.text,/LOCAL CHECKS BEFORE YOU STOP/);assert.match(view.text,/npx tsc --noEmit/);assert.match(view.text,/Do not finish while a check still reports a failure in a file of your write scope/);
+ // A sandbox error in a file the worker may not change is never a reason to stop without repairing its own files.
+ assert.match(view.text,/outside your write scope are not yours: never edit those files, and never stop or refuse because of them/);assert.match(view.text,/never justifies leaving your own files unrepaired/);assert.doesNotMatch(view.text,/not finished until both pass/);
  const plain={...context,game:undefined,gameFinal:undefined};delete plain.game;delete plain.gameFinal;
  const body2='<!-- katie-native-developer:aaa.bbb -->\n<!-- katie-project: '+Buffer.from(canonical(plain)).toString('base64url')+' -->\nTask text\n';
  assert.doesNotMatch(nativeWorkerRequestView(body2,JSON.parse(canonical(plain))).text,/LOCAL CHECKS BEFORE YOU STOP/,'only stated when the project registers a model');

@@ -6,6 +6,7 @@ import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,Del
 import deliveryPolicy from '@/config/delivery-policy.json';
 import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,recordLifecycleImpediment,recordDispatchRefusal} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
+import {deliveryUpkeepAction} from '@/lib/projects/delivery-upkeep';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
 import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence} from '../../scripts/benchmark/native-wip-recovery.mjs';
@@ -668,19 +669,7 @@ export async function prepareLifecycleOwnerProposal(taskId:string):Promise<{stat
  }
 }
 
-/** What the upkeep owes a blocked task, read from the database's own view of its authority (pure). */
-export function deliveryUpkeepAction(live:LifecycleLive):'continue'|'propose'|'wait'|{impediment:string}{
- const step=live.continuation;
- if(step?.eligible===true)return 'continue';
- // Exactly one live proposal already awaits the owner; a stale one can no longer be approved and is replaced.
- if(live.state==='pending')return live.stale?'propose':'wait';
- // Authorized and not yet granted: the dispatcher owns it.
- if(live.state==='authorized'&&live.capacity?.consumed===false)return 'wait';
- if(!step||step.ownerDecisionRequired===true)return 'propose';
- if(step.reason==='calls_unsettled'||step.reason==='receipt_missing')return {impediment:step.reason};
- if(step.reason==='authority_current')return live.capacity?.guaranteed===true||live.capacity?.retryable===true?'wait':'propose';
- return 'wait';
-}
+export {deliveryUpkeepAction};
 
 /**
  * Per-minute upkeep of delivery authorizations. Every blocked native development task of an active project is
@@ -719,7 +708,7 @@ export async function maintainDeliveryAuthorizations(){
    const read=await db.rpc<LifecycleLive>('benchmark_lifecycle_live',{p_owner:authority.owner_id,p_task:task.id});
    if(read.error||!read.data)throw new LifecycleImpediment('authority_state_unavailable',{message:databaseMessage(read.error).slice(0,300)});
    const live=read.data;snapshotHash=live.snapshotHash;
-   let action=deliveryUpkeepAction(live);
+   let action=deliveryUpkeepAction(live,process.env.VERCEL_GIT_COMMIT_SHA??null);
    if(action==='wait'){
     // A proposal nobody was told about cannot be decided: the live one is announced once in the project's conversation.
     if(awaitsAnnouncement(live)&&!impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))

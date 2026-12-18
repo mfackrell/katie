@@ -680,7 +680,12 @@ try{
  };
  // Ordinary projects use verified lifecycle checkpoints from their first execution.
  const qualifiedLifecycle=ordinary||providerExecution||continuation?.plan?.capacityRenewal===true||continuation?.plan?.version===7;
- const lifecycle=await executeNativeDevelopmentLifecycle({recovery,runPhase:safelyRunPhase,bounds:deliveryBounds,deadline:runDeadline,verifyFirst:!forecastRules,observations:capacityObservations,commitCandidate,verifyCandidate,qualifiedLifecycle,verificationFirstCapability,
+ // The restored checkpoint was recorded under another approval than the one this run executes under
+ // (a new owner decision, or a continuation the database admitted): only then is a recorded stop
+ // without progress retried. Runs outside a delivery plan keep the earlier rule.
+ const freshRecoveryAuthority=Boolean(planGated&&!forecastRules&&recovery&&typeof priorVisualRecovery?.record?.approvalId==='string'&&
+  typeof proof.approvalId==='string'&&priorVisualRecovery.record.approvalId!==proof.approvalId);
+ const lifecycle=await executeNativeDevelopmentLifecycle({recovery,runPhase:safelyRunPhase,bounds:deliveryBounds,deadline:runDeadline,verifyFirst:!forecastRules,freshAuthority:freshRecoveryAuthority,observations:capacityObservations,commitCandidate,verifyCandidate,qualifiedLifecycle,verificationFirstCapability,
   maxRepairIterations:providerExecution?0:undefined,
   candidateIdentity:()=>git('rev-parse','HEAD^{tree}'),
   onIteration:evidence=>{diagnostics.repairIterations??=[];if(!diagnostics.repairIterations.some(old=>old.iteration===evidence.iteration&&old.candidateHead===evidence.candidateHead))diagnostics.repairIterations.push(evidence);diagnostics.repairIterations=diagnostics.repairIterations.slice(-64);saveDiagnostics();},

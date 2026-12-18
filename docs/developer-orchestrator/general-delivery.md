@@ -72,6 +72,17 @@ amounts, fail closed) are unchanged.
   number of runs and inside its window. Terminal reasons (`plan_exhausted`,
   the window ending, the run limit) need the owner again; they are reported as
   such and never retried silently.
+- A run that stops because its workers made no progress (`no_progress`) is
+  final for the release that produced it: the same release never retries it,
+  and the owner is asked. When the qualified production release is a different
+  one, the system issues the plan's next run under the same decision, because a
+  stall is often caused by the platform (workers given unusable input) and a
+  corrected platform should not cost the owner a second decision. Limits,
+  ceiling, window and number of runs stay as approved; the continuation records
+  the reason and both release commits. The coding host follows the same rule:
+  a checkpoint that recorded "no progress" is refused by the approval that
+  recorded it and attempted again, from a fresh verification, only under newly
+  issued authority.
 
 ## 4. The coding run
 
@@ -80,6 +91,15 @@ amounts, fail closed) are unchanged.
   it in the gateway.
 - Order of work on resume: verify the saved candidate first, repair only what
   the verifier reported, review the exact commit that passed verification.
+- The verifier describes every stage in `detail` (why it failed, was skipped or
+  stayed inconclusive). That text reaches the repair worker whole
+  (`native-verification-summary.mjs`; contract test
+  `tests/native-verification-contract.test.mjs`). A repair that follows a failed
+  verification needs no review of its candidate, and its checkpoint is
+  recoverable as such.
+- A worker's own sandbox is not the verifier. Errors it reports in files outside
+  the worker's write scope are never a reason to stop without repairing the
+  worker's own files.
 - Every stop is typed and written to the completion receipt. Checkpoint
   evidence is stored durably (`developer_checkpoint_evidence`) so that a later
   decision does not depend on a workflow artifact that expires.
