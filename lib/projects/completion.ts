@@ -58,3 +58,56 @@ export function projectImpediment(p: Project, detail: string, attempted: string[
         attempted: attempted.length ? attempted : [`Examined saved ${p.phase} work and its execution evidence.`],
         minimumAction: minimumAction ?? `Resolve the stated ${p.phase} impediment in the saved project; resume only after that condition changes. No additional scope or budget is authorized.` };
 }
+
+// ---------------------------------------------------------------------------
+// Release phase. A completed project whose owner authorization covers release
+// continues to production; these are the only texts that phase publishes and
+// they are composed from recorded release evidence, for any project.
+// ---------------------------------------------------------------------------
+export type ProjectReleaseFacts = {
+    name: string; repository: string; issueNumber: number; verifiedSha: string;
+    prNumber?: number | null; mergeSha?: string | null; qualificationRunId?: number | null; migrationRunId?: number | null;
+    productionUrl?: string | null; liveUrl?: string | null; liveChecks?: number | null; checkedAt?: string | null;
+    productionCommit?: string | null;
+};
+const commitLink = (repository: string, sha: string) => `https://github.com/${repository}/commit/${sha}`;
+const releaseLine = (text: string, limit = 600) => text.replace(/\s+/g, ' ').trim().slice(0, limit);
+
+export function projectReleaseStarted(f: ProjectReleaseFacts): string {
+    return `Release to production started: ${releaseLine(f.name, 160)}.\n\nThe verified commit ${f.verifiedSha} is being integrated into the default branch of ${f.repository} and fully qualified. Nothing is deployed by this step; I will report when a production deployment is required and when the release is verified live.`;
+}
+
+// The explicit request of step 4 -> 5: the one action the release cannot take itself.
+export function projectReleaseProductionRequest(f: ProjectReleaseFacts): string {
+    if (!f.mergeSha) throw Error('Merged release evidence unavailable');
+    return `Release of ${releaseLine(f.name, 160)}: merged into the default branch of ${f.repository} as ${f.mergeSha}${f.prNumber ? ` (pull request #${f.prNumber})` : ''} after full qualification of that exact commit and the same-commit Preview acceptance; the production migration succeeded.\n\nRequired now: production deployment of exactly ${f.mergeSha}, the head of the default branch (if the branch moved on, its newer head, which contains it). I hold no deployment credential and do not deploy; whoever operates production releases creates that deployment. Until production runs it, production differs from the default-branch head, so owner approvals and native dispatch pause. Once production runs it, the release continues by itself: live acceptance against production, closing issue #${f.issueNumber}, and the final report here.`;
+}
+
+export function projectReleaseClosure(f: ProjectReleaseFacts, completion: string | null, issueClosed: boolean): string {
+    if (!f.mergeSha || !f.liveUrl || !f.liveChecks) throw Error('Released project closure evidence unavailable');
+    const issue = issueClosed ? `Issue #${f.issueNumber} is closed with this evidence.`
+        : `Issue #${f.issueNumber} could not be updated automatically; this report is the release evidence.`;
+    const released = `Released to production: ${releaseLine(f.name, 160)}.\n\nLive: ${f.liveUrl}\nMerge commit: ${f.mergeSha}${f.prNumber ? ` (pull request #${f.prNumber} in ${f.repository})` : ''}; production runs ${f.productionCommit ?? f.mergeSha}.\nAll ${f.liveChecks} approved acceptance checks passed against the production deployment${f.checkedAt ? ` at ${f.checkedAt}` : ''}, after full qualification of that exact commit, the same-commit Preview acceptance and the production migration. ${issue}`;
+    return completion ? `${released}\n\n${completion.slice(0, 6000)}` : released;
+}
+
+export function projectReleaseIssueComment(f: ProjectReleaseFacts, marker: string): string {
+    if (!f.mergeSha || !f.liveUrl || !f.liveChecks) throw Error('Released project closure evidence unavailable');
+    return [marker, 'Released to production.', '',
+        ...(f.prNumber ? [`- Pull request: #${f.prNumber}`] : []),
+        `- Merge commit: ${commitLink(f.repository, f.mergeSha)}`,
+        `- Production runs: ${commitLink(f.repository, f.productionCommit ?? f.mergeSha)} at ${f.productionUrl ?? f.liveUrl}`,
+        `- Live acceptance: all ${f.liveChecks} approved acceptance checks passed${f.checkedAt ? ` at ${f.checkedAt}` : ''} against ${f.liveUrl}`,
+        `- Verified project head: ${f.verifiedSha}`,
+        ...(f.qualificationRunId ? [`- Full qualification run: ${f.qualificationRunId}`] : []),
+        ...(f.migrationRunId ? [`- Production migration run: ${f.migrationRunId}`] : []),
+        '', 'The work requested here is live and verified; the release phase of the project ends with this record.'].join('\n');
+}
+
+export function projectReleaseStopped(f: ProjectReleaseFacts, reason: string, state: string, evidence: string, minimumAction: string): string {
+    return `Release to production stopped: ${releaseLine(f.name, 160)}.\n\nReason: ${reason} (while ${state.replace(/_/g, ' ')}). ${releaseLine(evidence, 900)}\n\nThe project itself stays completed and its verified evidence (commit ${f.verifiedSha}) is unchanged.${f.mergeSha ? ` The merge ${f.mergeSha} stays on the default branch.` : ' Nothing was merged.'}\n\nMinimum action: ${releaseLine(minimumAction, 700)}`;
+}
+
+export function projectReleaseWaiting(f: ProjectReleaseFacts, kind: string, detail: string, minimumAction: string): string {
+    return `Release of ${releaseLine(f.name, 160)} is waiting (${kind.replace(/_/g, ' ')}): ${releaseLine(detail, 900)}\n\nMinimum action: ${releaseLine(minimumAction, 700)}\n\nThe release continues by itself once that condition changes; the completed project and its verified evidence are unchanged.`;
+}

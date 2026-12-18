@@ -20,6 +20,7 @@ import {announceBlockedRecoveryResources} from './recovery-budget';
 import {recoverSpecificationRoute} from './specification-route-recovery';
 import { projectRpc, projectRuns, milestoneEvidence, acceptanceBinding, getDevelopmentProjectContext, type Project } from './store';
 import { projectClosure, projectImpediment, assertProjectAssessmentBinding } from './completion';
+import {runProjectRelease} from './release';
 export async function baseline(p: Project, providerControlled=false) {
  let fullBaseline:string|null=null;
  if(!providerControlled&&p.profile==='game'){
@@ -598,6 +599,8 @@ async function reconcileBlockedInfrastructureProjects(){
     return false;
 }
 export async function runProjectBatch() {
+ // Release phase of completed projects: one bounded step per tick, alongside mission work.
+ const release=runProjectRelease(Date.now()).catch(error=>{console.error('[Projects] Release phase failed',error instanceof Error?error.message:'Unknown failure');});
  // Limit maintenance fan-out to two DB-using operations at a time; retain
  // independent mission execution and run all maintenance even after failures.
  const maintenance=(async()=>{
@@ -624,6 +627,6 @@ catch (error) {
     console.error('[Projects]', { project: p.id, detail });
     await projectRpc('finish_work_project', { p_id: p.id, p_lease: p.lease, p_action: 'error', p_data: { detail, impediment:projectImpediment(p,detail) } });
     return { claimed: 1, status: 'error_recorded' };
-} } finally {await maintenance;} }
+} } finally {await maintenance;await release;} }
 
 
