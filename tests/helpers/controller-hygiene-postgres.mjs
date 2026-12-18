@@ -1,5 +1,5 @@
 // Shared PostgreSQL fixture for the controller hygiene regression tests
-// (exception supersession, owner wait and stall clock, management decision gate).
+// (exception supersession, owner wait and stall clock).
 import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,rmSync,existsSync,readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -12,7 +12,6 @@ import pg from 'pg';
 export const migrations={
  supersession:'20261218050000_exception_supersession.sql',
  stallClock:'20261218050100_owner_wait_stall_clock.sql',
- decisionGate:'20261218050200_management_decision_gate.sql',
 };
 
 // One private cluster per test file; every connection is closed by stop().
