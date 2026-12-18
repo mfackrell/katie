@@ -1,2 +1,5 @@
-import type {LifecycleProposal,LifecycleSnapshot} from '../../lib/projects/lifecycle-owner-types';
-export function lifecycleProposalFromSnapshot(input:{snapshot:LifecycleSnapshot;record:unknown;observations?:unknown[];pricing?:unknown;now?:number}):{assessment:{uncertainties:string[]};state:string;proposal:LifecycleProposal|null;reasons?:string[]};
+import type {LifecycleProposal,LifecycleSnapshot,DeliveryPlan,DeliveryOfferPayload} from '../../lib/projects/lifecycle-owner-types';
+export const BENCHMARK_PROPOSAL_VALIDITY_SECONDS:number;
+export function lifecycleProposalFromSnapshot(input:{snapshot:LifecycleSnapshot;record:unknown;observations?:unknown[];pricing?:unknown;now?:number;validitySeconds?:number}):{assessment:{uncertainties:string[]};state:string;proposal:LifecycleProposal|null;reasons?:string[]};
+export function deliveryScope(input:{snapshot:LifecycleSnapshot;record:unknown;change:{changedFiles:number;changedLines:number};releaseTarget?:'production'|'preview'|null}):Record<string,unknown>;
+export function deliveryProposalFromSnapshot(input:{snapshot:LifecycleSnapshot;record:unknown;checkpoint?:Record<string,unknown>|null;observations?:unknown[];change:{changedFiles:number;changedLines:number};policy:unknown;now?:number;releaseTarget?:'production'|'preview'|null}):{state:'awaiting_owner_approval';plan:DeliveryPlan;proposal:DeliveryOfferPayload;observations:{offered:number;accepted:number}};

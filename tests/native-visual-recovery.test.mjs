@@ -58,7 +58,8 @@ test('fresh review restores the exact six images and only runs its unconsumed re
  const phases=[];
  const result=await executeNativeDevelopmentLifecycle({recovery:{phase:'review',completedCheckpointSha:f.head,lastCompleted:{...f.record.lastCompleted,verification:f.verification}},
   runPhase:async phase=>{assertVisualReviewAvailable(phase,f.verification,restored);phases.push(phase);return{reviewedHeadSha:f.head,verdict:'pass',findings:'Synthetic independent review',visualEvidence:bindVisualReview(restored.evidence,{verdict:'pass',visualReview:{headSha:f.head,profiles:VISUAL_PROFILES.map(p=>({id:p.id,passed:true,findings:'Visible',comparison:null}))}},new Set(restored.evidence.images.map(i=>i.sha256)))};},
-  verifyCandidate:()=>assert.fail('Do not recapture accepted verification'),commitCandidate:()=>assert.fail('Do not rewrite source')});
+  // Changed deliberately: a resumed candidate is verified again (no model call) before its reviews.
+  verifyCandidate:async head=>({head,passed:true}),commitCandidate:()=>assert.fail('Do not rewrite source')});
  assert.deepEqual(phases,['review','final-review']);assert.equal(result.candidateHead,f.head);
  assert.equal(f.requests.length,2);
 });
@@ -67,7 +68,7 @@ test('final review preserves eighteen comparison files across two runner artifac
  const f=await fixture(t,{comparison:true,action:'final-review'});let restored=await f.restore();
  assert.equal(readdirSync(restored.directory).length,19);assert.equal(restored.evidence.manifest.previousHeadSha,f.prior);
  const decision={reviewedHeadSha:f.head,verdict:'pass',findings:'Saved initial review'},phases=[];
- const result=await executeNativeDevelopmentLifecycle({recovery:{phase:'final-review',completedCheckpointSha:f.head,lastCompleted:{...f.record.lastCompleted,verification:f.verification,review:decision}},runPhase:async phase=>{phases.push(phase);assert.equal(restored.evidence.images.length,6);return decision;},verifyCandidate:()=>assert.fail('No new pixels'),commitCandidate:()=>assert.fail('No source rewrite')});
+ const result=await executeNativeDevelopmentLifecycle({recovery:{phase:'final-review',completedCheckpointSha:f.head,lastCompleted:{...f.record.lastCompleted,verification:f.verification,review:decision}},runPhase:async phase=>{phases.push(phase);assert.equal(restored.evidence.images.length,6);return decision;},verifyCandidate:async head=>({head,passed:true}),commitCandidate:()=>assert.fail('No source rewrite')});
  assert.deepEqual(phases,['final-review']);assert.equal(result.review,decision);
  const captured=readdirSync(restored.directory).map(file=>({name:basename(restored.directory)+'/'+file,bytes:readFileSync(join(restored.directory,file))}));
  rmSync(restored.directory,{recursive:true});f.run.id=124;f.record.runId='124';f.artifact.workflow_run.id=124;f.setArchive(zip(captured));
@@ -146,7 +147,7 @@ test('staging rejects duplicate matching directories and changed local image byt
 
 test('actual relocated native-host module restores using its trusted project-tools sibling',async t=>{
  const f=await fixture(t),native=join(f.root,'native-host'),tools=join(f.root,'project-tools');mkdirSync(native);mkdirSync(tools);
- cpSync('scripts/benchmark/native-visual-recovery.mjs',join(native,'native-visual-recovery.mjs'));cpSync('scripts/project-visual-check.mjs',join(tools,'project-visual-check.mjs'));
+ cpSync('scripts/benchmark/native-visual-recovery.mjs',join(native,'native-visual-recovery.mjs'));for(const tool of ['project-visual-check.mjs','project-perception.mjs'])cpSync('scripts/'+tool,join(tools,tool));
  const input=join(f.root,'input.json'),archive=join(f.root,'screenshots.zip');writeFileSync(archive,zip(f.files));writeFileSync(input,JSON.stringify({options:f.options,artifact:f.artifact}));
  const program=`import {readFileSync} from 'node:fs';import {restoreNativeVisualEvidence} from ${JSON.stringify(pathToFileURL(join(native,'native-visual-recovery.mjs')).href)};const {options,artifact}=JSON.parse(readFileSync(process.argv[1]));options.github=async(path,binary)=>binary?readFileSync(process.argv[2]):{total_count:1,artifacts:[artifact]};const result=await restoreNativeVisualEvidence(options);process.stdout.write(JSON.stringify({hash:result.evidence.manifestHash,images:result.evidence.images.length}));`;
  const result=JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',program,input,archive],{encoding:'utf8',timeout:10000}));

@@ -1,0 +1,174 @@
+# General delivery: one owner decision, verification, release
+
+This page describes the mechanisms that let the Developer Orchestrator carry an
+ordinary development project from its current state to a verified production
+release after one owner decision. Nothing here names a project, task, mission,
+amount or duration: every number comes from the project's own records, from the
+models actually assigned, or from a named policy value.
+
+It supersedes the parts of `docs/lifecycle-owner-authorization.md` and
+`docs/lifecycle-capacity-forecast.md` that describe one-hour proposals, per-stage
+re-approval and a fixed remaining-work estimate. The security properties those
+pages describe (authenticated owner, exact proposal, no client-supplied
+amounts, fail closed) are unchanged.
+
+## 1. The delivery plan (estimator)
+
+- `scripts/benchmark/delivery-plan.mjs` computes the remaining work of a task
+  from its own state: stages still to run (native coding run, completion,
+  management turns, assessment, release), what was already consumed, the
+  contract's scenarios and profiles, and the history of earlier runs.
+- Each stage is priced at the model actually assigned to it, at the freshest
+  verified price. Where several models are eligible for a stage the dearest
+  eligible one is used, so the authorization cannot be exceeded by routing.
+- Contingency is explicit and stated per stage (`config/delivery-policy.json`:
+  repair rounds, management turns, percentages). The policy file documents each
+  value. Platform bounds that no policy file may exceed live in SQL
+  (`developer_delivery_platform()`).
+- The plan states two different amounts and they must not be confused:
+  the **maximum authorized exposure** (what every ledger is raised to cover,
+  the worst case) and the **expected cost** (what the remaining work is
+  expected to really cost at observed token use).
+
+## 2. One live proposal, valid for days
+
+- The server prepares the proposal by itself (`maintainDeliveryAuthorizations`
+  in the per-minute project batch); the owner does not have to trigger it.
+- Exactly one proposal per task is live; preparing a new one supersedes the
+  previous one (`benchmark_lifecycle_live`). Validity comes from the policy
+  (`proposal.validitySeconds`) and is bounded by the platform to between
+  72 hours and 30 days.
+- Before the plan is sized, exceptions that later events have overtaken are
+  closed (section 6), so stale exceptions do not inflate management work.
+- The owner dialog (`components/lifecycle-owner-approval.tsx`) shows the
+  maximum authorized exposure, the expected cost, the number of runs, the
+  delivery window, any change to the organization ceiling, the expiry, and that
+  the authorization covers the work through release and live verification.
+
+## 3. The decision and guaranteed capacity
+
+- `developer_lifecycle_decide` re-derives the terms from the ledgers inside the
+  transaction and refuses anything that differs from the stored proposal. It
+  raises every affected ledger (task, project, mission, organization) to at
+  least consumed + plan maximum, never lowers one, records the decision and the
+  approval, and then checks capacity. If any ledger would still be short for a
+  reason that is not transient, everything rolls back.
+- "Guaranteed" has one meaning: every ledger admits the whole remaining plan.
+  `developer_delivery_capacity` is that check. Dispatch claims and execution
+  grants call it and raise `DELIVERY_CAPACITY_NOT_GUARANTEED` without consuming
+  the approval; the coding host checks it again before asking for its grant and
+  stops with the typed reason `capacity_not_guaranteed`.
+- One decision authorizes the whole delivery. When a run stops for a
+  continuable reason (run time used up, infrastructure, an inconclusive
+  verification, a newer qualified production release), the system continues
+  under the same decision (`developer_lifecycle_continue`) up to the plan's
+  number of runs and inside its window. Terminal reasons (`plan_exhausted`,
+  the window ending, the run limit) need the owner again; they are reported as
+  such and never retried silently.
+
+## 4. The coding run
+
+- `scripts/benchmark/native-run-policy.mjs` holds the run's named limits. The
+  run reads the decided plan (rounds, calls and tokens per phase) and enforces
+  it in the gateway.
+- Order of work on resume: verify the saved candidate first, repair only what
+  the verifier reported, review the exact commit that passed verification.
+- Every stop is typed and written to the completion receipt. Checkpoint
+  evidence is stored durably (`developer_checkpoint_evidence`) so that a later
+  decision does not depend on a workflow artifact that expires.
+- Two regimes, never mixed. A run of an ordinary development task is
+  plan-gated: its approval must carry an enforceable delivery plan and the
+  database must guarantee it before any grant. In every database that has
+  `developer_delivery_capacity` an approval without such a plan never starts
+  (the dispatch claim refuses it, and so does the host). The earlier forecast
+  rules (pause at a forecast shortage, review before every repair) remain only
+  for the other authority kinds (historical benchmark arms, Task 4A, provider
+  execution) and for a database from before delivery plans, which answers
+  that the capacity function does not exist; the historical qualification
+  fixtures are such databases. A plan-gated run never pauses on a forecast.
+
+## 5. Verification that a person can perceive the result
+
+- The trusted verifier (`scripts/project-ci.mjs`) runs every stage and writes
+  `project-verification.json`: game model, typecheck, repository gate, browser
+  scenarios, visual review inputs. A stage is `passed`, `failed`,
+  `inconclusive` (the verifier's own time limit or environment) or `skipped`.
+  Inconclusive is never a candidate failure and never a pass.
+- Every element the contract's scenarios read or operate is measured on
+  rendered pixels in every profile (`scripts/project-perception.mjs`): legible
+  text, a visible boundary or enough contrasting paint, target size, not
+  covered, not clipped. Failures state the measured and the required value and
+  a one-sentence remedy.
+- Text contrast follows WCAG: the colour specified for the text against the
+  backdrop actually rendered behind every glyph pixel, so the result does not
+  depend on how a font is anti-aliased. The specified colour is used only when
+  the picture confirms it (one plain fill, no filter, blend, mask, clipped
+  background, SVG paint, generated content or form value, and the best covered
+  glyph pixels are the backdrop moved towards that fill, read per colour
+  channel so that grayscale and sub-pixel anti-aliasing give the same answer);
+  otherwise the glyph pixels themselves are measured as before.
+- Findings that belong to the host application's shared chrome are separated
+  by rendering a path that does not exist on the same origin: only findings
+  reproduced one for one there are listed as platform findings instead of
+  candidate failures. Findings on contract targets are never excused.
+- The deployed build is checked with the same engine, incrementally (see
+  section 7).
+
+## 6. Exceptions and waiting on the owner
+
+- `project_org_supersede_exceptions` closes exceptions that a later event has
+  overtaken (a newer dispatch, a decided proposal, a resolved cause) and records
+  why. It runs after a dispatch claim and before a proposal is sized.
+- Time spent waiting for the owner does not count against stall limits
+  (`project_waiting_on_owner`, `project_owner_wait_ended_at`).
+
+## 7. Deployed acceptance
+
+- The deployed build is checked by the same browser engine as the build-time
+  verifier, in units: one control render, one scenario or one capture in one
+  profile (`acceptanceUnits`, `runAcceptanceUnits` in
+  `scripts/project-browser-engine.mjs`).
+- Each server tick runs pending units inside a named time budget
+  (`DEPLOYED_ACCEPTANCE_POLICY` in `lib/projects/deployed-acceptance.ts`),
+  stores every finished unit (`deployed_acceptance_units`) and resumes on the
+  next tick. Stored progress is bound to the project, the purpose, the head
+  commit, the deployment, the contract and the engine version; any change
+  discards it. The assembled result has the same shape as before.
+- A unit ends complete (pass or product findings) or inconclusive with a typed
+  reason (deadline, browser, network, server error, redirect loop, protection,
+  measurement). Only complete product findings lead to a repair cycle.
+  Inconclusive units are retried on later ticks while the project waits with a
+  detail that names the reason; the policy bound (attempts per unit, total
+  time) ends in a typed infrastructure stop that requests no repair.
+- Pixel measurement and the separation of platform findings are on. The
+  scenario matrix runs in the capture profiles; the larger profile set
+  (including phone landscape) is checked by the build-time verifier on the
+  same commit.
+- Purposes: the project browser check, the assessment visual gate, the release
+  phase's integration Preview and its live production verification.
+
+## 8. Release
+
+- After a project completes, the release phase (`lib/projects/release.ts`,
+  table `project_releases`, workflow `.github/workflows/project-release.yml`)
+  integrates the reviewed commit onto the default branch's head, opens a pull
+  request, runs the full `ci` gate for that exact commit, and fast-forwards the
+  default branch to it only when the gate succeeded. It then starts the
+  migration workflow.
+- Production deployment stays with the release operator
+  (`docs/deployment.md`). The release phase records the event
+  `project_release_awaiting_production` with the exact commit to deploy and
+  waits. It continues by itself once the running production server reports
+  that commit and the default branch head matches, verifies the live page with
+  the browser engine, and closes the originating issue with a link to the
+  release.
+- Only the server's own repository can be released this way.
+
+## Operator notes
+
+- Production must run the default branch's head for an owner decision to be
+  accepted and for a dispatch to start (`qualifiedOrdinaryDevelopmentRelease`).
+  After every merge to the default branch, deploy that exact commit.
+- A fix released during a delivery does not need a new owner decision: the
+  continuation rebinds an unclaimed authority to the newer qualified release
+  without using a run.

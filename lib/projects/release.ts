@@ -1,0 +1,803 @@
+// General release phase of a completed Developer Orchestrator project.
+//
+// A project ends its development at "completed": a verified head on a run
+// branch and a deployed acceptance bound to it. When (and only when) the
+// owner's committed authorization for this project covers release to
+// production, this module carries that head to production and proves it live:
+//
+//   requested -> integrating -> qualifying -> preview_verified -> merging
+//     -> merged -> awaiting_production -> live_verifying -> released
+//
+// One small step per scheduler tick, idempotent, no model call. The state and
+// every guard live in SQL (project_release_* functions); every repository
+// write happens in the trusted workflow .github/workflows/project-release.yml,
+// which this server only dispatches with a signed handoff; every external
+// observation is re-validated here before it becomes state. The server never
+// deploys and holds no deployment credential: it asks for the production
+// deployment of the exact merge commit. The only proof that production runs it
+// is this code itself: it runs as production (VERCEL_ENV=production) at a commit
+// that equals the default-branch head and is, or contains, the merge commit.
+// A build status or deployment record is never taken as that proof.
+//
+// A release failure is typed and terminal for the release; it never changes
+// the project's completed status or its verified evidence. Nothing in this
+// file names a project, a task, an issue or a path of one particular project.
+import {randomBytes} from 'node:crypto';
+import {Octokit} from '@octokit/rest';
+import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
+import {completionJson, immutablePreviewUrl} from '@/lib/agents/development';
+import {advanceDeployedPreview, advanceDeployedProduction, verifyDeployedPreview, PreviewAccessUnavailable, type DeployedProgress} from '@/lib/projects/preview';
+import {databaseAcceptanceStore, DEPLOYED_ACCEPTANCE_POLICY} from './deployed-acceptance';
+import {digest} from './contract';
+import {
+  projectReleaseClosure, projectReleaseIssueComment, projectReleaseProductionRequest, projectReleaseStarted, projectReleaseStopped,
+  projectReleaseWaiting, type ProjectReleaseFacts,
+} from './completion';
+import {RELEASE_POLICY, type ReleasePolicy} from './release-policy';
+import {
+  RELEASE_HANDOFF_KEY_ENV, RELEASE_MIGRATION_WORKFLOW, RELEASE_QUALIFICATION_WORKFLOW, RELEASE_RECEIPT_ARTIFACT, RELEASE_RECEIPT_FILE,
+  RELEASE_WORKFLOW, encodeReleaseHandoff, releaseBranch, releasePrefixesValid, releaseTitle,
+} from '../../scripts/project-release-handoff.mjs';
+
+export type ReleaseState = 'requested' | 'integrating' | 'qualifying' | 'preview_verified' | 'merging' | 'merged' | 'awaiting_production'
+  | 'live_verifying' | 'released' | 'failed';
+export type ReleaseRow = {
+  id: string; project_id: string; verified_sha: string; task_id: string; issue_number: number; repository: string; development_run_id: number;
+  scope_prefixes: string[]; contract_hash: string; state: ReleaseState; attempt: number;
+  dispatch_phase: 'integrate' | 'merge' | null; dispatch_nonce: string | null; dispatch_count: number; dispatched_at: string | null;
+  default_branch: string | null; base_sha: string | null; integration_branch: string | null; integration_sha: string | null; pr_number: number | null;
+  qualification_run_id: number | null; qualification_conclusion: string | null;
+  merge_sha: string | null; migration_run_id: number | null;
+  production_url: string | null; production_commit: string | null;
+  live_acceptance: {url?: string; checkedAt?: string; checks?: unknown[]} | null; acceptance_attempts: number;
+  impediment: {kind?: string; state?: string} | null;
+  issue_comment_id: number | null; issue_closed_at: string | null; published_at: string | null; closed_at: string | null;
+  lease: string; state_since: string; qualifying_at: string | null; merging_at: string | null; awaiting_production_at: string | null;
+  released_at: string | null;
+};
+type Contract = Parameters<typeof verifyDeployedPreview>[1];
+export type ReleaseProject = {id: string; status: string; verified_sha: string | null; result: string | null;
+  spec: {name: string; finalContract: Contract} | null};
+
+type TreeEntry = {path?: string; mode?: string; type?: string; sha?: string};
+type WorkflowRun = {id: number; status: string | null; conclusion: string | null; event: string; path: string; head_sha: string;
+  head_branch: string | null; created_at: string; html_url?: string; display_title?: string;
+  repository?: {full_name?: string} | null; head_repository?: {full_name?: string} | null};
+type Deployment = {id: number; sha: string; environment: string; production_environment?: boolean; creator?: {login?: string} | null};
+type Job = {name: string; status: string | null; conclusion: string | null; head_sha?: string; run_id?: number};
+type DeploymentStatus = {id: number; state: string; environment?: string; environment_url?: string; creator?: {login?: string} | null};
+type Pull = {number: number; state: string; draft?: boolean; merged?: boolean; head: {sha: string; ref: string; repo?: {full_name?: string} | null};
+  base: {ref: string}};
+type Repo = {owner: string; repo: string};
+// The part of the GitHub client this phase uses (an Octokit instance satisfies it).
+export type ReleaseGithub = {
+  repos: {
+    get(a: Repo): Promise<{data: {default_branch: string}}>;
+    listDeployments(a: Repo & {sha: string; per_page: number}): Promise<{data: Deployment[]}>;
+    listDeploymentStatuses(a: Repo & {deployment_id: number; per_page: number}): Promise<{data: DeploymentStatus[]}>;
+    compareCommitsWithBasehead(a: Repo & {basehead: string; per_page?: number}): Promise<{data: {status: string; behind_by: number}}>;
+  };
+  git: {
+    getRef(a: Repo & {ref: string}): Promise<{data: {object: {sha: string}}}>;
+    getCommit(a: Repo & {commit_sha: string}): Promise<{data: {sha: string; tree: {sha: string}; parents: {sha: string}[]}}>;
+    getTree(a: Repo & {tree_sha: string}): Promise<{data: {truncated?: boolean; tree: TreeEntry[]}}>;
+  };
+  pulls: {get(a: Repo & {pull_number: number}): Promise<{data: Pull}>};
+  actions: {
+    createWorkflowDispatch(a: Repo & {workflow_id: string; ref: string; inputs: Record<string, string>}): Promise<unknown>;
+    listWorkflowRuns(a: Repo & {workflow_id: string; per_page: number; event?: string; head_sha?: string; branch?: string; created?: string}):
+      Promise<{data: {workflow_runs: WorkflowRun[]}}>;
+    listWorkflowRunArtifacts(a: Repo & {run_id: number; per_page: number}):
+      Promise<{data: {artifacts: {id: number; name: string; expired: boolean; size_in_bytes: number}[]}}>;
+    downloadArtifact(a: Repo & {artifact_id: number; archive_format: string}): Promise<{data: unknown}>;
+    listJobsForWorkflowRun(a: Repo & {run_id: number; per_page: number; filter: 'latest'}): Promise<{data: {jobs: Job[]}}>;
+  };
+  issues: {
+    get(a: Repo & {issue_number: number}): Promise<{data: {state: string; pull_request?: unknown}}>;
+    listComments(a: Repo & {issue_number: number; per_page: number; page?: number}): Promise<{data: {id: number; body?: string | null}[]}>;
+    createComment(a: Repo & {issue_number: number; body: string}): Promise<{data: {id: number}}>;
+    update(a: Repo & {issue_number: number; state: 'closed'; state_reason: 'completed'}): Promise<{data: {state: string}}>;
+  };
+};
+export type ReleaseDeps = {
+  rpc<T>(name: string, args: Record<string, unknown>): Promise<T>;
+  github(): ReleaseGithub;
+  project(id: string): Promise<ReleaseProject | null>;
+  /** One tick of the incremental deployed acceptance: the complete result, or progress (pending / infrastructure unavailable). */
+  acceptance: (preview: {url: string; headSha: string; deploymentId: number; statusId: number}, contract: Contract, projectId: string) =>
+    Promise<Acceptance | AcceptanceProgress>;
+  /** The same acceptance against the configured production origin. */
+  liveAcceptance: (target: {origin: string; headSha: string}, contract: Contract, projectId: string) => Promise<Acceptance | AcceptanceProgress>;
+  archiveJson(zip: Buffer, entryName: string): unknown;
+  immutableUrl(raw: unknown): string | null;
+  env: Record<string, string | undefined>;
+  now(): number;
+  nonce(): string;
+  policy: ReleasePolicy;
+  /** When this server invocation started (one deployed acceptance step needs up to DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs of it). */
+  startedAt: number;
+};
+type Acceptance = {passed: boolean; checks: {name: string; passed: boolean; detail: string}[]} & Record<string, unknown>;
+export type AcceptanceProgress = {state: 'pending' | 'unavailable'; reason: string | null; detail: string};
+const progressOf = (value: Acceptance | AcceptanceProgress): AcceptanceProgress | null =>
+  !('checks' in value) && ((value as AcceptanceProgress).state === 'pending' || (value as AcceptanceProgress).state === 'unavailable') ? value as AcceptanceProgress : null;
+// The complete result of a progress object, or the progress itself.
+export function acceptanceOutcome(progress: DeployedProgress<Acceptance>): Acceptance | AcceptanceProgress {
+  return progress.state === 'complete' ? progress.result : progress;
+}
+export type ReleaseTick = {claimed: 0; reason?: string} | {claimed: 1; release: string; state: ReleaseState; action: string};
+
+const workflowPath = (name: string) => '.github/workflows/' + name;
+const elapsed = (since: string | null | undefined, now: number) => since ? Math.max(0, (now - Date.parse(since)) / 1000) : 0;
+const repoOf = (row: ReleaseRow): Repo => { const [owner, repo] = row.repository.split('/'); return {owner, repo}; };
+const stateCode = (error: unknown) => /PROJECT_RELEASE_[A-Z_]+/.exec(error instanceof Error ? error.message : '')?.[0] ?? null;
+const httpStatus = (error: unknown) => { const status = (error as {status?: unknown} | null)?.status; return typeof status === 'number' ? status : null; };
+const short = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 300);
+const runUrl = (row: ReleaseRow, run: {id: number; html_url?: string}) => run.html_url ?? `https://github.com/${row.repository}/actions/runs/${run.id}`;
+const vercel = (login: string | undefined) => login?.toLowerCase() === 'vercel[bot]';
+// The required check of the qualification workflow; a draft run names it differently and never counts.
+const QUALIFICATION_GATE_JOB = 'gate';
+const SHA = /^[a-f0-9]{40}$/;
+
+// What a person can do about a typed stop. General wording per reason family.
+function minimumAction(reason: string, row: ReleaseRow): string {
+  if (reason === 'release_not_authorized') return 'The owner authorization for this project no longer covers release to production. Approve a delivery authorization that includes the release stage; the operator can then retry this release.';
+  if (reason === 'qualification_failed' || reason === 'qualification_timeout') return `Inspect the full qualification run of the integration commit in ${row.repository}. The verified project is unchanged; after the cause is resolved the operator can retry this release.`;
+  if (reason === 'migration_failed' || reason === 'migration_unobserved' || reason === 'migration_timeout') return `The merge is on the default branch but the production migration did not succeed. Resolve the migration in ${row.repository}; the operator can then retry this release, which resumes after the merge.`;
+  if (reason === 'production_deployment_timeout') return `Create the production deployment of ${row.merge_sha}; the operator can then retry this release, which resumes at live verification.`;
+  if (reason === 'live_acceptance_failed' || reason === 'live_acceptance_timeout') return `The production deployment of ${row.merge_sha} did not pass the approved acceptance. Inspect the recorded failures; after production is corrected the operator can retry this release.`;
+  if (reason === 'preview_acceptance_infrastructure' || reason === 'live_acceptance_infrastructure') return `The deployed acceptance could not be completed because the deployment or the browser runtime stayed unavailable; no product failure was found. After the cause is resolved the operator can retry this release.`;
+  if (reason === 'base_moved') return `The default branch of ${row.repository} kept moving while this release was qualified. Retry the release when the branch is quiet.`;
+  return `Inspect the recorded release evidence for ${row.repository}; after the cause is resolved the operator can retry this release (project_release_retry).`;
+}
+
+class Ctx {
+  constructor(readonly deps: ReleaseDeps, public row: ReleaseRow) {}
+  private cachedProject: ReleaseProject | null | undefined;
+  private cachedDefault: string | undefined;
+  get policy() { return this.deps.policy; }
+  get now() { return this.deps.now(); }
+  get gh() { return this.deps.github(); }
+  get repo() { return repoOf(this.row); }
+  async project(): Promise<ReleaseProject> {
+    if (this.cachedProject === undefined) this.cachedProject = await this.deps.project(this.row.project_id);
+    const p = this.cachedProject;
+    if (!p || p.status !== 'completed' || p.verified_sha !== this.row.verified_sha || !p.spec?.finalContract
+      || digest(p.spec.finalContract) !== this.row.contract_hash) throw Error('PROJECT_RELEASE_PROJECT_CHANGED');
+    return p;
+  }
+  async defaultBranch(): Promise<string> {
+    if (!this.cachedDefault) this.cachedDefault = (await this.gh.repos.get(this.repo)).data.default_branch;
+    if (!/^[A-Za-z0-9._/-]{1,200}$/.test(this.cachedDefault ?? '')) throw Error('Default branch unavailable');
+    return this.cachedDefault;
+  }
+  async facts(): Promise<ProjectReleaseFacts> {
+    const r = this.row, p = await this.deps.project(r.project_id).catch(() => null);
+    return {name: p?.spec?.name ?? 'project ' + r.project_id, repository: r.repository, issueNumber: r.issue_number, verifiedSha: r.verified_sha,
+      prNumber: r.pr_number, mergeSha: r.merge_sha, qualificationRunId: r.qualification_run_id, migrationRunId: r.migration_run_id,
+      productionUrl: r.production_url, liveUrl: r.live_acceptance?.url ?? null, liveChecks: r.live_acceptance?.checks?.length ?? null,
+      checkedAt: r.live_acceptance?.checkedAt ?? null, productionCommit: r.production_commit};
+  }
+  async transition(to: ReleaseState, evidence: Record<string, unknown>, text: string | null = null) {
+    this.row = {...await this.deps.rpc<ReleaseRow>('project_release_transition',
+      {p_id: this.row.id, p_lease: this.row.lease, p_to: to, p_evidence: evidence, p_text: text}), lease: this.row.lease};
+    return this.row;
+  }
+  async record(kind: string, evidence: Record<string, unknown>, text: string | null = null) {
+    this.row = {...await this.deps.rpc<ReleaseRow>('project_release_record',
+      {p_id: this.row.id, p_lease: this.row.lease, p_kind: kind, p_evidence: evidence, p_text: text}), lease: this.row.lease};
+    return this.row;
+  }
+  // Typed, terminal for this release. The project stays completed.
+  async fail(reason: string, evidence: Record<string, unknown>, summary: string): Promise<number> {
+    const text = projectReleaseStopped(await this.facts(), reason, this.row.state, summary, minimumAction(reason, this.row));
+    await this.deps.rpc('project_release_fail', {p_id: this.row.id, p_lease: this.row.lease, p_reason: reason,
+      p_evidence: {...evidence, summary: summary.slice(0, 900)}, p_text: text.slice(0, 12000)});
+    this.row = {...this.row, state: 'failed'};
+    return 0;
+  }
+  // Stated once per kind and state (the database deduplicates); the release keeps waiting.
+  async impediment(kind: string, detail: string, action: string) {
+    if (this.row.impediment?.kind === kind && this.row.impediment?.state === this.row.state) return;
+    const text = projectReleaseWaiting(await this.facts(), kind, detail, action);
+    await this.record('impediment', {kind, detail: detail.slice(0, 900), minimumAction: action.slice(0, 700)}, text.slice(0, 12000));
+  }
+  // The default branch moved (or the integration became unusable) before the merge: start a fresh attempt.
+  async reintegrate(reason: string, evidence: Record<string, unknown>): Promise<number> {
+    try {
+      await this.deps.rpc('project_release_reintegrate', {p_id: this.row.id, p_lease: this.row.lease, p_reason: reason, p_evidence: evidence,
+        p_max_attempts: this.policy.maxAttempts});
+      return 0;
+    } catch (error) {
+      if (stateCode(error) !== 'PROJECT_RELEASE_ATTEMPTS_EXHAUSTED') throw error;
+      return this.fail(reason, {...evidence, attempts: this.row.attempt},
+        `The release was integrated ${this.row.attempt} times and could not be merged (${reason.replace(/_/g, ' ')}).`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch of the trusted workflow and observation of its typed receipt.
+// ---------------------------------------------------------------------------
+async function dispatch(ctx: Ctx, phase: 'integrate' | 'merge', defaultBranch: string) {
+  const r = ctx.row, key = ctx.deps.env[RELEASE_HANDOFF_KEY_ENV] ?? '';
+  const project = await ctx.project();
+  const handoff = encodeReleaseHandoff({releaseId: r.id, attempt: r.attempt, nonce: r.dispatch_nonce!, phase, projectId: r.project_id, taskId: r.task_id,
+    issueNumber: r.issue_number, repository: r.repository, verifiedSha: r.verified_sha, developmentRunId: r.development_run_id,
+    scopePrefixes: r.scope_prefixes, title: releaseTitle(project.spec!.name), expiresAt: ctx.now + ctx.policy.handoffValiditySeconds * 1000,
+    ...(phase === 'merge' ? {expectedHead: r.integration_sha!, expectedBase: r.base_sha!, prNumber: r.pr_number!} : {})}, key, ctx.now);
+  try {
+    await ctx.gh.actions.createWorkflowDispatch({...ctx.repo, workflow_id: RELEASE_WORKFLOW, ref: defaultBranch,
+      inputs: {phase, ticket: r.dispatch_nonce!, handoff}});
+  } catch (error) {
+    // The dispatch may or may not have been accepted. The claim is recorded; the
+    // observation below decides, and a run that never appears is dispatched again.
+    console.error('[Projects] Release workflow dispatch uncertain', {release: r.id, phase, status: httpStatus(error)});
+  }
+}
+
+// Preconditions of any dispatch, checked before the claim is written.
+async function dispatchable(ctx: Ctx): Promise<string | null> {
+  const key = ctx.deps.env[RELEASE_HANDOFF_KEY_ENV];
+  if (!key || key.length < 32) {
+    await ctx.impediment('release_dispatch_unavailable', 'The signing key of the workflow handoff is not available to this runtime.',
+      'Provide the existing handoff signing key to the production runtime. No other change is needed.');
+    return null;
+  }
+  if (!releasePrefixesValid(ctx.row.scope_prefixes)) throw Error('Release scope prefixes are invalid');
+  return ctx.defaultBranch();
+}
+
+async function redispatch(ctx: Ctx, phase: 'integrate' | 'merge', reason: string, evidence: Record<string, unknown>, summary: string): Promise<number> {
+  if (ctx.row.dispatch_count >= ctx.policy.maxDispatches) return ctx.fail(reason, {...evidence, dispatches: ctx.row.dispatch_count}, summary);
+  const defaultBranch = await dispatchable(ctx);
+  if (!defaultBranch) return ctx.policy.pollSeconds.error;
+  await ctx.record('dispatch', {nonce: ctx.deps.nonce(), reason});
+  await dispatch(ctx, phase, defaultBranch);
+  return ctx.policy.pollSeconds.dispatch;
+}
+
+async function releaseRun(ctx: Ctx, defaultBranch: string): Promise<WorkflowRun | null> {
+  const r = ctx.row, since = new Date(Date.parse(r.dispatched_at!) - 5 * 60 * 1000).toISOString().slice(0, 19) + 'Z';
+  const {data} = await ctx.gh.actions.listWorkflowRuns({...ctx.repo, workflow_id: RELEASE_WORKFLOW, event: 'workflow_dispatch', created: '>=' + since,
+    per_page: 50});
+  // Only a run of the default-branch definition counts: another branch could carry another workflow under the same ticket.
+  // The first run that carries the ticket is the dispatch; any later one is a replay that the workflow refuses.
+  return data.workflow_runs.filter(run => run.path === workflowPath(RELEASE_WORKFLOW) && run.event === 'workflow_dispatch'
+    && run.head_branch === defaultBranch && run.repository?.full_name === r.repository && run.head_repository?.full_name === r.repository
+    && typeof run.display_title === 'string' && run.display_title.split(/\s+/).includes(r.dispatch_nonce!)).sort((a, b) => a.id - b.id)[0] ?? null;
+}
+
+type Receipt = Record<string, unknown> & {outcome?: string; reason?: string};
+async function releaseReceipt(ctx: Ctx, run: WorkflowRun, phase: string): Promise<Receipt | null> {
+  const {data} = await ctx.gh.actions.listWorkflowRunArtifacts({...ctx.repo, run_id: run.id, per_page: 20});
+  const artifact = data.artifacts.find(a => a.name === RELEASE_RECEIPT_ARTIFACT && !a.expired && a.size_in_bytes <= 1_000_000);
+  if (!artifact) return null;
+  const download = await ctx.gh.actions.downloadArtifact({...ctx.repo, artifact_id: artifact.id, archive_format: 'zip'});
+  let raw: unknown;
+  try { raw = ctx.deps.archiveJson(Buffer.from(download.data as ArrayBuffer), RELEASE_RECEIPT_FILE); } catch { return null; }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const receipt = raw as Receipt, r = ctx.row;
+  const bound = receipt.version === 1 && receipt.kind === 'project-release-receipt' && receipt.phase === phase && receipt.ticket === r.dispatch_nonce
+    && receipt.repository === r.repository && receipt.runId === run.id
+    && (receipt.releaseId === undefined || receipt.releaseId === r.id) && (receipt.nonce === undefined || receipt.nonce === r.dispatch_nonce)
+    && (receipt.attempt === undefined || receipt.attempt === r.attempt);
+  const identified = receipt.releaseId === r.id && receipt.nonce === r.dispatch_nonce && receipt.attempt === r.attempt;
+  if (!bound || (receipt.outcome !== 'refused' && !identified)) return {outcome: 'refused', reason: 'release_receipt_invalid'};
+  return receipt;
+}
+
+// The run of the current dispatch: null while it is not finished, otherwise its receipt (or the typed way it ended without one).
+async function observeDispatch(ctx: Ctx, phase: 'integrate' | 'merge'): Promise<{wait: number} | {run: WorkflowRun; receipt: Receipt}> {
+  const defaultBranch = await ctx.defaultBranch();
+  const run = await releaseRun(ctx, defaultBranch);
+  if (!run) {
+    if (elapsed(ctx.row.dispatched_at, ctx.now) < ctx.policy.dispatchGraceSeconds) return {wait: ctx.policy.pollSeconds.dispatch};
+    return {wait: await redispatch(ctx, phase, 'dispatch_unobserved', {phase, nonce: ctx.row.dispatch_nonce},
+      'The release workflow was dispatched repeatedly and no run appeared.')};
+  }
+  if (run.status !== 'completed') return {wait: ctx.policy.pollSeconds.dispatch};
+  const receipt = await releaseReceipt(ctx, run, phase);
+  if (!receipt) return {wait: await redispatch(ctx, phase, 'workflow_failed', {phase, runId: run.id, conclusion: run.conclusion, url: runUrl(ctx.row, run)},
+    `The release workflow run ${runUrl(ctx.row, run)} ended (${run.conclusion ?? 'unknown'}) without a typed receipt.`)};
+  return {run, receipt};
+}
+
+// A refusal of the workflow: dispatched again when the cause is transient, otherwise final.
+async function refused(ctx: Ctx, phase: 'integrate' | 'merge', run: WorkflowRun, receipt: Receipt): Promise<number> {
+  const reason = /^[a-z][a-z0-9_]{2,63}$/.test(String(receipt.reason)) ? String(receipt.reason) : 'workflow_refused';
+  const evidence = {phase, runId: run.id, url: runUrl(ctx.row, run), step: receipt.step ?? null, detail: String(receipt.detail ?? '').slice(0, 900),
+    observedHead: receipt.observedHead ?? null, qualificationRunId: receipt.qualificationRunId ?? null,
+    qualificationConclusion: receipt.qualificationConclusion ?? null};
+  const summary = `The release workflow refused the ${phase} phase (${reason.replace(/_/g, ' ')}): ${evidence.detail || 'see ' + evidence.url}`;
+  if (['handoff_expired', 'github_error', 'workflow_error', 'integration_push_failed', 'default_branch_unavailable'].includes(reason))
+    return redispatch(ctx, phase, reason, evidence, summary);
+  if (reason === 'integration_branch_conflict' && phase === 'integrate') return ctx.reintegrate(reason, evidence);
+  return ctx.fail(reason, evidence, summary);
+}
+
+// ---------------------------------------------------------------------------
+// Re-validation of what the workflow reports.
+// ---------------------------------------------------------------------------
+class Unverifiable extends Error {}
+
+// Returns the first violation, or null: every approved prefix is the same Git
+// object as at the verified head, and nothing outside the prefixes differs from
+// the base. Guided walk over tree objects; a truncated listing fails closed.
+export async function releaseTreeViolation(gh: ReleaseGithub, repo: Repo, trees: {base: string; integration: string; verified: string},
+  prefixes: readonly string[]): Promise<string | null> {
+  const cache = new Map<string, Map<string, TreeEntry>>();
+  let calls = 0;
+  const list = async (sha: string | null | undefined) => {
+    if (!sha) return new Map<string, TreeEntry>();
+    const known = cache.get(sha);
+    if (known) return known;
+    if (++calls > 400) throw new Unverifiable('Too many tree objects');
+    const {data} = await gh.git.getTree({...repo, tree_sha: sha});
+    if (data.truncated) throw new Unverifiable('Truncated tree listing');
+    const map = new Map(data.tree.filter(entry => typeof entry.path === 'string').map(entry => [entry.path!, entry]));
+    cache.set(sha, map);
+    return map;
+  };
+  const entryAt = async (tree: string, segments: string[]) => {
+    let current: TreeEntry | null = {type: 'tree', sha: tree, mode: '040000'};
+    for (const segment of segments) {
+      if (!current || current.type !== 'tree') return null;
+      current = (await list(current.sha)).get(segment) ?? null;
+    }
+    return current;
+  };
+  for (const prefix of prefixes) {
+    const directory = prefix.endsWith('/'), kind = directory ? 'tree' : 'blob';
+    const segments = (directory ? prefix.slice(0, -1) : prefix).split('/');
+    const theirs = await entryAt(trees.verified, segments), found = await entryAt(trees.integration, segments);
+    if (theirs && theirs.type !== kind) return `the verified head has a ${theirs.type} at the approved ${directory ? 'directory' : 'file'} ${prefix}`;
+    const mine = found?.type === kind ? found : null;
+    if ((mine?.sha ?? null) !== (theirs?.sha ?? null) || (mine?.mode ?? null) !== (theirs?.mode ?? null))
+      return `the approved prefix ${prefix} is not identical to the verified head`;
+  }
+  const tree = (entry?: TreeEntry) => !entry || entry.type === 'tree', blob = (entry?: TreeEntry) => !entry || entry.type === 'blob';
+  const walk = async (base: string | null, integration: string | null, path: string): Promise<string | null> => {
+    if (base === integration) return null;
+    const [before, after] = [await list(base), await list(integration)];
+    for (const name of new Set([...before.keys(), ...after.keys()])) {
+      const x = before.get(name), y = after.get(name), child = path + name;
+      if (x && y && x.sha === y.sha && x.mode === y.mode && x.type === y.type) continue;
+      if (prefixes.some(prefix => prefix.endsWith('/') && child.startsWith(prefix))) continue;
+      if (prefixes.includes(child + '/') && tree(x) && tree(y)) continue;
+      if (prefixes.includes(child) && blob(x) && blob(y)) continue;
+      if (prefixes.some(prefix => prefix.startsWith(child + '/')) && tree(x) && tree(y)) {
+        const violation = await walk(x?.sha ?? null, y?.sha ?? null, child + '/');
+        if (violation) return violation;
+        continue;
+      }
+      return `a path outside the approved scope differs from the default branch: ${child}`;
+    }
+    return null;
+  };
+  return walk(trees.base, trees.integration, '');
+}
+
+async function contains(ctx: Ctx, commit: string, head: string): Promise<boolean> {
+  if (commit === head) return true;
+  try {
+    const {data} = await ctx.gh.repos.compareCommitsWithBasehead({...ctx.repo, basehead: commit + '...' + head, per_page: 1});
+    return ['identical', 'ahead'].includes(data.status) && data.behind_by === 0;
+  } catch (error) { if (httpStatus(error) === 404) return false; throw error; }
+}
+
+type Found = {deploymentId: number; statusId: number; url: string};
+// The Preview deployment of exactly this commit, announced by the hosting provider
+// itself with an immutable deployment URL. Statuses from any other author never count.
+async function previewDeployment(ctx: Ctx, sha: string): Promise<Found | null> {
+  const {data} = await ctx.gh.repos.listDeployments({...ctx.repo, sha, per_page: 100});
+  for (const candidate of data) {
+    if (candidate.sha !== sha || !vercel(candidate.creator?.login) || candidate.production_environment !== false
+      || !/^preview(?:\s|$|[-_/])/i.test(candidate.environment)) continue;
+    const {data: statuses} = await ctx.gh.repos.listDeploymentStatuses({...ctx.repo, deployment_id: candidate.id, per_page: 1});
+    const status = statuses[0];
+    if (!status || status.state !== 'success' || !vercel(status.creator?.login)) continue;
+    if (status.environment && status.environment.toLowerCase() !== candidate.environment.toLowerCase()) continue;
+    const url = ctx.deps.immutableUrl(status.environment_url);
+    if (url) return {deploymentId: candidate.id, statusId: status.id, url};
+  }
+  return null;
+}
+
+// The configured production origin (exact https origin, no path): explicit
+// configuration first, otherwise the hosting provider's system variable.
+export function releaseProductionOrigin(env: Record<string, string | undefined>): string | null {
+  const raw = env.PROJECT_RELEASE_PRODUCTION_ORIGIN || (env.VERCEL_PROJECT_PRODUCTION_URL ? 'https://' + env.VERCEL_PROJECT_PRODUCTION_URL : '');
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash || url.pathname !== '/'
+      || !/^[a-z0-9.-]+$/.test(url.hostname) || !url.hostname.includes('.') || raw.replace(/\/$/, '') !== url.origin) return null;
+    return url.origin;
+  } catch { return null; }
+}
+
+// Is the repository being released the one this server runs from? Only then can
+// the runtime prove what production runs; unknown counts as no (fail closed).
+export function releaseOwnRepository(repository: string, env: Record<string, string | undefined>): boolean {
+  const owner = env.VERCEL_GIT_REPO_OWNER, slug = env.VERCEL_GIT_REPO_SLUG;
+  return Boolean(owner && slug) && (owner + '/' + slug).toLowerCase() === repository.toLowerCase();
+}
+
+// The existing deployed acceptance of the project (scenarios and visual checks),
+// through the existing protected access. Returns the delay until the next look.
+async function accept(ctx: Ctx, on: 'preview' | 'production', headSha: string, url: string, invoke: () => Promise<Acceptance | AcceptanceProgress>,
+  success: (result: Acceptance) => Record<string, unknown>): Promise<number> {
+  // The route has a hard limit; a deployed acceptance step starts only while enough of it remains.
+  if (ctx.now - ctx.deps.startedAt > ctx.policy.acceptanceStartBudgetMs) return ctx.policy.pollSeconds.busy;
+  let result: Acceptance;
+  try {
+    const outcome = await invoke(), progress = progressOf(outcome);
+    if (progress?.state === 'pending') {
+      // Units remain; an infrastructure fault is stated (deduplicated) but never counted as an acceptance attempt.
+      if (progress.reason) await ctx.impediment(on + '_acceptance_retrying', `The deployed acceptance of ${url} met an infrastructure fault (${progress.reason}) and retries: ${progress.detail}`,
+        'No action is needed while the retries last; the release continues by itself when the deployment and the browser runtime respond.');
+      return ctx.policy.pollSeconds.busy;
+    }
+    if (progress?.state === 'unavailable')
+      return ctx.fail(on === 'preview' ? 'preview_acceptance_infrastructure' : 'live_acceptance_infrastructure', {url, headSha, reason: progress.reason, detail: progress.detail.slice(0, 900)},
+        `The deployed acceptance of ${url} could not be completed: infrastructure (${progress.reason}) stayed unavailable. No product failure was found.`);
+    result = outcome as Acceptance;
+  }
+  catch (error) {
+    if (!(error instanceof PreviewAccessUnavailable) && (error as Error | null)?.name !== 'PreviewAccessUnavailable') throw error;
+    await ctx.impediment(on + '_access_unavailable', `The protected ${on} deployment ${url} did not accept the existing acceptance connection.`,
+      'Restore the existing protected acceptance connection of the production runtime. Deployment protection stays enabled.');
+    return ctx.policy.pollSeconds.acceptanceRetry;
+  }
+  if (result.passed) {
+    await ctx.transition(on === 'preview' ? 'preview_verified' : 'released', success(result));
+    return 0;
+  }
+  const failures = result.checks.filter(check => !check.passed).map(check => (check.name + ': ' + check.detail).slice(0, 600)).slice(0, 12);
+  await ctx.record('acceptance_attempt', {headSha, url, failures});
+  if (ctx.row.acceptance_attempts >= ctx.policy.maxAcceptanceAttempts)
+    return ctx.fail(on === 'preview' ? 'preview_acceptance_failed' : 'live_acceptance_failed', {url, headSha, attempts: ctx.row.acceptance_attempts, failures},
+      `The approved deployed acceptance failed ${ctx.row.acceptance_attempts} times against ${url}: ${failures.slice(0, 3).join('; ')}`);
+  return ctx.policy.pollSeconds.acceptanceRetry;
+}
+
+// ---------------------------------------------------------------------------
+// The states.
+// ---------------------------------------------------------------------------
+async function requested(ctx: Ctx): Promise<number> {
+  // Nothing is integrated that could not be proven live afterwards.
+  if (!releaseOwnRepository(ctx.row.repository, ctx.deps.env))
+    return ctx.fail('production_unverifiable', {repository: ctx.row.repository},
+      `This runtime cannot prove what production of ${ctx.row.repository} runs, so the release does not start. Nothing was changed.`);
+  if (!releaseProductionOrigin(ctx.deps.env)) {
+    await ctx.impediment('production_origin_unavailable', 'The production origin is not configured for this runtime.',
+      'Configure PROJECT_RELEASE_PRODUCTION_ORIGIN (or the provider production URL) for the production runtime. Nothing else is needed.');
+    return ctx.policy.pollSeconds.error;
+  }
+  const defaultBranch = await dispatchable(ctx);
+  if (!defaultBranch) return ctx.policy.pollSeconds.error;
+  await ctx.project();
+  const first = ctx.row.attempt === 1;
+  await ctx.transition('integrating', {nonce: ctx.deps.nonce()}, first ? projectReleaseStarted(await ctx.facts()) : null);
+  await dispatch(ctx, 'integrate', defaultBranch);
+  return ctx.policy.pollSeconds.dispatch;
+}
+
+async function integrating(ctx: Ctx): Promise<number> {
+  const observed = await observeDispatch(ctx, 'integrate');
+  if ('wait' in observed) return observed.wait;
+  const {run, receipt} = observed, r = ctx.row;
+  if (receipt.outcome !== 'integrated') return refused(ctx, 'integrate', run, receipt);
+  const sha = /^[a-f0-9]{40}$/;
+  const base = String(receipt.baseSha), integration = String(receipt.integrationSha), branch = releaseBranch(r.project_id, r.verified_sha, r.attempt);
+  const pr = Number(receipt.prNumber), defaultBranch = await ctx.defaultBranch();
+  const invalid = (reason: string, summary: string, extra: Record<string, unknown> = {}) =>
+    ctx.fail(reason, {runId: run.id, url: runUrl(r, run), baseSha: base, integrationSha: integration, prNumber: receipt.prNumber ?? null, ...extra}, summary);
+  if (!sha.test(base) || !sha.test(integration) || receipt.integrationBranch !== branch || !Number.isSafeInteger(pr) || pr < 1
+    || receipt.defaultBranch !== defaultBranch)
+    return invalid('release_receipt_invalid', 'The integration receipt does not describe this release attempt.');
+  const [ref, commit, pull, head] = await Promise.all([
+    ctx.gh.git.getRef({...ctx.repo, ref: 'heads/' + branch}), ctx.gh.git.getCommit({...ctx.repo, commit_sha: integration}),
+    ctx.gh.pulls.get({...ctx.repo, pull_number: pr}), ctx.gh.git.getRef({...ctx.repo, ref: 'heads/' + defaultBranch})]);
+  if (ref.data.object.sha !== integration)
+    return invalid('integration_head_changed', 'The release branch no longer points at the integration commit.', {observedHead: ref.data.object.sha});
+  if (commit.data.parents.length !== 1 || commit.data.parents[0].sha !== base)
+    return invalid('integration_invalid', 'The integration commit is not a single commit on the reported base.');
+  const p = pull.data;
+  if (p.state !== 'open' || p.draft || p.head.sha !== integration || p.head.ref !== branch || p.head.repo?.full_name !== r.repository || p.base.ref !== defaultBranch)
+    return invalid('pull_request_invalid', 'The release pull request does not present the integration commit to the default branch.');
+  if (head.data.object.sha !== base) return ctx.reintegrate('base_moved', {baseSha: base, observedBase: head.data.object.sha, integrationSha: integration, prNumber: pr});
+  const [baseCommit, verifiedCommit] = await Promise.all([ctx.gh.git.getCommit({...ctx.repo, commit_sha: base}),
+    ctx.gh.git.getCommit({...ctx.repo, commit_sha: r.verified_sha})]);
+  let violation: string | null;
+  try {
+    violation = await releaseTreeViolation(ctx.gh, ctx.repo, {base: baseCommit.data.tree.sha, integration: commit.data.tree.sha,
+      verified: verifiedCommit.data.tree.sha}, r.scope_prefixes);
+  } catch (error) {
+    if (!(error instanceof Unverifiable)) throw error;
+    return invalid('integration_unverifiable', 'The integration commit could not be compared with the default branch and the verified head: ' + error.message);
+  }
+  if (violation) return invalid('integration_scope_violation', 'The integration commit is not the approved integration: ' + violation);
+  await ctx.transition('qualifying', {baseSha: base, integrationSha: integration, integrationBranch: branch, prNumber: pr, defaultBranch, workflowRunId: run.id});
+  return 0;
+}
+
+async function qualifying(ctx: Ctx): Promise<number> {
+  const r = ctx.row;
+  if (!r.qualification_run_id) {
+    const {data} = await ctx.gh.actions.listWorkflowRuns({...ctx.repo, workflow_id: RELEASE_QUALIFICATION_WORKFLOW, event: 'workflow_dispatch',
+      head_sha: r.integration_sha!, per_page: 50});
+    // Only the full qualification of exactly the integration commit on its release branch counts; the newest run decides.
+    const run = data.workflow_runs.filter(candidate => candidate.head_sha === r.integration_sha && candidate.head_branch === r.integration_branch
+      && candidate.event === 'workflow_dispatch' && candidate.path === workflowPath(RELEASE_QUALIFICATION_WORKFLOW)
+      && candidate.repository?.full_name === r.repository && candidate.head_repository?.full_name === r.repository).sort((a, b) => b.id - a.id)[0];
+    if (!run) {
+      if (elapsed(r.qualifying_at ?? r.state_since, ctx.now) < ctx.policy.dispatchGraceSeconds) return ctx.policy.pollSeconds.qualification;
+      return ctx.reintegrate('qualification_unobserved', {integrationSha: r.integration_sha, prNumber: r.pr_number});
+    }
+    if (run.status !== 'completed') return ctx.policy.pollSeconds.qualification;
+    if (run.conclusion !== 'success')
+      return ctx.fail('qualification_failed', {runId: run.id, conclusion: run.conclusion, url: runUrl(r, run), integrationSha: r.integration_sha, prNumber: r.pr_number},
+        `Full qualification of the integration commit ${r.integration_sha} concluded ${run.conclusion ?? 'without success'}: ${runUrl(r, run)}`);
+    // The run conclusion alone is not the qualification: the gate job of exactly this commit must have passed.
+    const {data: jobs} = await ctx.gh.actions.listJobsForWorkflowRun({...ctx.repo, run_id: run.id, per_page: 100, filter: 'latest'});
+    const gate = jobs.jobs.filter(job => job.name === QUALIFICATION_GATE_JOB);
+    if (gate.length !== 1 || gate[0].status !== 'completed' || gate[0].conclusion !== 'success'
+      || (gate[0].head_sha !== undefined && gate[0].head_sha !== r.integration_sha))
+      return ctx.fail('qualification_gate_missing', {runId: run.id, url: runUrl(r, run), integrationSha: r.integration_sha,
+        gate: gate.map(job => ({status: job.status, conclusion: job.conclusion, headSha: job.head_sha ?? null}))},
+        `The qualification run ${runUrl(r, run)} of ${r.integration_sha} has no passed "${QUALIFICATION_GATE_JOB}" job.`);
+    await ctx.record('qualification', {runId: run.id, conclusion: 'success', headSha: run.head_sha, url: runUrl(r, run)});
+    return 0;
+  }
+  const preview = await previewDeployment(ctx, r.integration_sha!);
+  if (!preview) return ctx.policy.pollSeconds.preview;
+  const project = await ctx.project(), contract = project.spec!.finalContract, url = new URL(contract.path, preview.url).href;
+  return accept(ctx, 'preview', r.integration_sha!, url,
+    () => ctx.deps.acceptance({url, headSha: r.integration_sha!, deploymentId: preview.deploymentId, statusId: preview.statusId}, contract, project.id),
+    acceptance => ({deploymentId: preview.deploymentId, statusId: preview.statusId, url, acceptance}));
+}
+
+async function previewVerified(ctx: Ctx): Promise<number> {
+  const r = ctx.row, defaultBranch = await dispatchable(ctx);
+  if (!defaultBranch) return ctx.policy.pollSeconds.error;
+  if (defaultBranch !== r.default_branch) return ctx.fail('default_branch_changed', {recorded: r.default_branch, observed: defaultBranch},
+    'The default branch of the repository changed during the release.');
+  const [head, pull] = await Promise.all([ctx.gh.git.getRef({...ctx.repo, ref: 'heads/' + defaultBranch}),
+    ctx.gh.pulls.get({...ctx.repo, pull_number: r.pr_number!})]);
+  if (head.data.object.sha !== r.base_sha)
+    return ctx.reintegrate('base_moved', {baseSha: r.base_sha, observedBase: head.data.object.sha, integrationSha: r.integration_sha, prNumber: r.pr_number});
+  if (pull.data.state !== 'open' || pull.data.draft || pull.data.head.sha !== r.integration_sha)
+    return ctx.fail(pull.data.head.sha !== r.integration_sha ? 'integration_head_changed' : 'pull_request_not_open',
+      {prNumber: r.pr_number, observedHead: pull.data.head.sha, state: pull.data.state}, 'The release pull request changed after it was qualified.');
+  await ctx.transition('merging', {nonce: ctx.deps.nonce(), expectedHead: r.integration_sha, expectedBase: r.base_sha});
+  await dispatch(ctx, 'merge', defaultBranch);
+  return ctx.policy.pollSeconds.dispatch;
+}
+
+async function merging(ctx: Ctx): Promise<number> {
+  let r = ctx.row;
+  if (!r.merge_sha) {
+    const observed = await observeDispatch(ctx, 'merge');
+    if ('wait' in observed) return observed.wait;
+    const {run, receipt} = observed;
+    if (receipt.outcome === 'base_moved')
+      return ctx.reintegrate('base_moved', {baseSha: r.base_sha, observedBase: receipt.observedBase ?? null, integrationSha: r.integration_sha,
+        prNumber: r.pr_number, runId: run.id});
+    if (receipt.outcome !== 'merged') return refused(ctx, 'merge', run, receipt);
+    // What landed must be exactly the qualified commit, and the default branch must contain it now.
+    const head = (await ctx.gh.git.getRef({...ctx.repo, ref: 'heads/' + r.default_branch})).data.object.sha;
+    if (receipt.mergeSha !== r.integration_sha || !await contains(ctx, r.integration_sha!, head))
+      return ctx.fail('merge_unconfirmed', {runId: run.id, url: runUrl(r, run), reportedMergeSha: receipt.mergeSha ?? null, integrationSha: r.integration_sha,
+        observedHead: head}, 'The release workflow reported a merge that the default branch does not confirm.');
+    r = await ctx.record('merge', {mergeSha: r.integration_sha});
+  }
+  // Production migration: a successful run of the migration workflow on the default branch, at the merge commit or a descendant.
+  const {data} = await ctx.gh.actions.listWorkflowRuns({...ctx.repo, workflow_id: RELEASE_MIGRATION_WORKFLOW, branch: r.default_branch!, per_page: 30});
+  const after = Date.parse(r.merging_at ?? r.state_since) - 5 * 60 * 1000, current = Date.parse(r.state_since) - 5 * 60 * 1000;
+  const runs = data.workflow_runs.filter(run => run.path === workflowPath(RELEASE_MIGRATION_WORKFLOW) && run.head_branch === r.default_branch
+    && ['workflow_dispatch', 'push'].includes(run.event) && run.repository?.full_name === r.repository && Date.parse(run.created_at) >= after)
+    .sort((a, b) => b.id - a.id).slice(0, 10);
+  const relevant: WorkflowRun[] = [];
+  for (const run of runs) if (await contains(ctx, r.merge_sha!, run.head_sha)) relevant.push(run);
+  const success = relevant.find(run => run.status === 'completed' && run.conclusion === 'success');
+  if (success) {
+    await ctx.transition('merged', {mergeSha: r.merge_sha, migrationRunId: success.id, migrationConclusion: 'success'});
+    return 0;
+  }
+  const pending = relevant.find(run => run.status !== 'completed');
+  if (pending) {
+    if (elapsed(r.state_since, ctx.now) > ctx.policy.impedimentAfterSeconds)
+      await ctx.impediment('migration_pending', `The production migration run ${runUrl(r, pending)} has not finished (${pending.status ?? 'pending'}).`,
+        'If the run waits for an approval of the production environment, approve it; otherwise no action is needed.');
+    return ctx.policy.pollSeconds.migration;
+  }
+  const failed = relevant.find(run => Date.parse(run.created_at) >= current
+    && ['failure', 'timed_out', 'startup_failure', 'action_required'].includes(run.conclusion ?? ''));
+  if (failed) return ctx.fail('migration_failed', {runId: failed.id, conclusion: failed.conclusion, url: runUrl(r, failed), mergeSha: r.merge_sha},
+    `The production migration for the merge ${r.merge_sha} concluded ${failed.conclusion}: ${runUrl(r, failed)}`);
+  if (elapsed(r.dispatched_at, ctx.now) < ctx.policy.dispatchGraceSeconds) return ctx.policy.pollSeconds.migration;
+  return redispatch(ctx, 'merge', 'migration_unobserved', {mergeSha: r.merge_sha}, `No usable production migration run exists for the merge ${r.merge_sha}.`);
+}
+
+async function merged(ctx: Ctx): Promise<number> {
+  await ctx.transition('awaiting_production', {}, projectReleaseProductionRequest(await ctx.facts()));
+  return ctx.policy.pollSeconds.production;
+}
+
+// Waits for the operator to deploy. The proof is this runtime: it runs as production
+// (checked before any claim) at a commit that is the default-branch head and is,
+// or contains, the merge commit.
+async function awaitingProduction(ctx: Ctx): Promise<number> {
+  const r = ctx.row, waited = elapsed(r.awaiting_production_at ?? r.state_since, ctx.now), production = ctx.policy.production;
+  const delay = waited > production.slowAfterSeconds ? ctx.policy.pollSeconds.productionSlow : ctx.policy.pollSeconds.production;
+  const origin = releaseProductionOrigin(ctx.deps.env), runtime = ctx.deps.env.VERCEL_GIT_COMMIT_SHA ?? '';
+  if (!origin || !releaseOwnRepository(r.repository, ctx.deps.env)) {
+    await ctx.impediment('production_origin_unavailable', 'The production origin or the runtime repository identity is not configured for this runtime.',
+      'Configure PROJECT_RELEASE_PRODUCTION_ORIGIN (or the provider production URL) and the provider repository variables for the production runtime.');
+    return ctx.policy.pollSeconds.error;
+  }
+  const head = (await ctx.gh.git.getRef({...ctx.repo, ref: 'heads/' + r.default_branch})).data.object.sha;
+  const running = SHA.test(runtime) && runtime === head && await contains(ctx, r.merge_sha!, runtime);
+  if (!running) {
+    if (waited > production.noticeSeconds)
+      await ctx.impediment('production_deployment_pending',
+        `Production runs ${SHA.test(runtime) ? runtime : 'an unknown commit'}; the default-branch head is ${head}. Production must run ${r.merge_sha} (or the default-branch head that contains it).`,
+        `Deploy exactly the default-branch head of ${r.repository} (${head}) to production. Until then owner approvals and native dispatch pause; the release continues by itself.`);
+    return delay;
+  }
+  await ctx.transition('live_verifying', {environment: 'production', url: origin + '/', commitSha: r.merge_sha, runtimeCommit: runtime, defaultHead: head,
+    containsMerge: true, deploymentId: ctx.deps.env.VERCEL_DEPLOYMENT_ID ?? null});
+  return 0;
+}
+
+async function liveVerifying(ctx: Ctx): Promise<number> {
+  const r = ctx.row, origin = releaseProductionOrigin(ctx.deps.env);
+  // The acceptance is bound to the commit production runs; if production changed since, that binding is gone.
+  if (ctx.deps.env.VERCEL_GIT_COMMIT_SHA !== r.production_commit || !origin || origin + '/' !== r.production_url)
+    return ctx.fail('production_changed', {recordedCommit: r.production_commit, runtimeCommit: ctx.deps.env.VERCEL_GIT_COMMIT_SHA ?? null,
+      recordedUrl: r.production_url, origin}, 'Production changed while its live acceptance was pending; the operator can retry the release to verify the current production.');
+  const project = await ctx.project(), contract = project.spec!.finalContract, url = new URL(contract.path, origin + '/').href;
+  return accept(ctx, 'production', r.production_commit!, url,
+    () => ctx.deps.liveAcceptance({origin, headSha: r.production_commit!}, contract, project.id), acceptance => ({acceptance}));
+}
+
+// Released: record the evidence on the originating issue, close it, report to the conversation, stop.
+async function closing(ctx: Ctx): Promise<number> {
+  let r = ctx.row;
+  const facts = await ctx.facts(), project = await ctx.deps.project(r.project_id).catch(() => null);
+  const unavailable = r.impediment?.kind === 'issue_update_unavailable';
+  if (!r.issue_closed_at && !unavailable) {
+    try {
+      const marker = `<!-- katie-project-release:${r.id} -->`;
+      const issue = (await ctx.gh.issues.get({...ctx.repo, issue_number: r.issue_number})).data;
+      if (issue.pull_request) throw Error('The originating issue number is a pull request');
+      if (!r.issue_comment_id) {
+        let comment: number | null = null;
+        for (let page = 1; page <= 5 && comment === null; page++) {
+          const {data} = await ctx.gh.issues.listComments({...ctx.repo, issue_number: r.issue_number, per_page: 100, page});
+          comment = data.find(entry => entry.body?.includes(marker))?.id ?? null;
+          if (data.length < 100) break;
+        }
+        comment ??= (await ctx.gh.issues.createComment({...ctx.repo, issue_number: r.issue_number, body: projectReleaseIssueComment(facts, marker)})).data.id;
+        r = await ctx.record('issue_commented', {commentId: comment});
+      }
+      if (issue.state !== 'closed'
+        && (await ctx.gh.issues.update({...ctx.repo, issue_number: r.issue_number, state: 'closed', state_reason: 'completed'})).data.state !== 'closed')
+        throw Error('The originating issue did not close');
+      r = await ctx.record('issue_closed', {});
+    } catch (error) {
+      if (stateCode(error)) throw error;
+      if (elapsed(r.released_at ?? r.state_since, ctx.now) < ctx.policy.closureTimeoutSeconds) throw error;
+      // The release itself is complete and verified; an issue that cannot be updated is stated, not waited for forever.
+      r = await ctx.record('impediment', {kind: 'issue_update_unavailable', detail: `Issue #${r.issue_number} could not be updated: ${short(error)}`,
+        minimumAction: `Record the release evidence on issue #${r.issue_number} of ${r.repository} and close it.`});
+    }
+  }
+  await ctx.record('published', {}, projectReleaseClosure(facts, project?.result ?? null, Boolean(r.issue_closed_at)).slice(0, 12000));
+  return 0;
+}
+
+const steps: Record<Exclude<ReleaseState, 'failed'>, (ctx: Ctx) => Promise<number>> = {
+  requested, integrating, qualifying, preview_verified: previewVerified, merging, merged, awaiting_production: awaitingProduction,
+  live_verifying: liveVerifying, released: closing,
+};
+function timeoutReason(row: ReleaseRow): string {
+  switch (row.state) {
+    case 'requested': return 'release_dispatch_timeout';
+    case 'integrating': return 'integration_timeout';
+    case 'qualifying': return row.qualification_run_id ? 'preview_timeout' : 'qualification_timeout';
+    case 'preview_verified': return 'merge_dispatch_timeout';
+    case 'merging': return row.merge_sha ? 'migration_timeout' : 'merge_timeout';
+    case 'merged': return 'production_request_timeout';
+    case 'awaiting_production': return 'production_deployment_timeout';
+    default: return 'live_acceptance_timeout';
+  }
+}
+
+// One tick: at most one release, one small step.
+export async function advanceProjectRelease(deps: ReleaseDeps): Promise<ReleaseTick> {
+  // Only the production runtime drives releases; any other runtime leaves the shared state alone.
+  if (deps.env.VERCEL_ENV !== 'production') return {claimed: 0, reason: 'not_production_runtime'};
+  const claimed = await deps.rpc<ReleaseRow | null>('project_release_claim', {p_lease_seconds: deps.policy.leaseSeconds});
+  if (!claimed || typeof claimed !== 'object' || typeof claimed.id !== 'string' || typeof claimed.lease !== 'string'
+    || !(claimed.state in steps)) return {claimed: 0};
+  const ctx = new Ctx(deps, claimed), state = claimed.state as Exclude<ReleaseState, 'failed'>;
+  let delay = deps.policy.pollSeconds.error, action = 'advanced';
+  try {
+    const waited = elapsed(claimed.state_since, deps.now());
+    const limit = state === 'released' ? null : state === 'awaiting_production' ? deps.policy.production.timeoutSeconds : deps.policy.timeoutSeconds[state];
+    if (limit !== null && waited > limit) {
+      // A state that does not move is a typed stop, never a silent loop.
+      delay = await ctx.fail(timeoutReason(claimed), {state, seconds: Math.round(waited), limitSeconds: limit},
+        `The release stayed in "${state.replace(/_/g, ' ')}" for ${Math.round(waited / 60)} minutes without progress.`);
+      action = 'timed_out';
+    } else delay = await steps[state](ctx);
+  } catch (error) {
+    const code = stateCode(error);
+    action = 'error';
+    try {
+      if (code === 'PROJECT_RELEASE_LEASE_LOST' || code === 'PROJECT_RELEASE_TERMINAL') action = 'superseded';
+      else if (code === 'PROJECT_RELEASE_NOT_AUTHORIZED')
+        await ctx.fail('release_not_authorized', {state}, 'The committed owner authorization of this project does not (or no longer) cover release to production.');
+      else if (code === 'PROJECT_RELEASE_PROJECT_CHANGED')
+        await ctx.fail('project_changed', {state}, 'The project is no longer the completed project with the verified head and acceptance contract this release was requested for.');
+      else {
+        console.error('[Projects] Release step failed', {release: claimed.id, state, status: httpStatus(error), detail: short(error)});
+        if (elapsed(claimed.state_since, deps.now()) > deps.policy.impedimentAfterSeconds && state !== 'released')
+          await ctx.impediment('release_step_error', `The step "${state.replace(/_/g, ' ')}" keeps failing: ${short(error)}`,
+            'If the cause is an unavailable service or credential of the production runtime, restore it; the release retries by itself.');
+      }
+    } catch (secondary) {
+      console.error('[Projects] Release failure could not be recorded', {release: claimed.id, state, detail: short(secondary)});
+    }
+  } finally {
+    await deps.rpc('project_release_yield', {p_id: claimed.id, p_lease: claimed.lease, p_delay_seconds: Math.max(0, Math.round(delay))}).catch(() => {});
+  }
+  return {claimed: 1, release: claimed.id, state: ctx.row.state, action};
+}
+
+function runtimeGithub(): ReleaseGithub {
+  const token = process.env.GITHUB_TOKEN ?? process.env.GITHUB_PAT ?? process.env.GH_TOKEN;
+  if (!token) throw Error('Blocked integration: no existing server-side GitHub credential configured.');
+  return new Octokit({auth: token, request: {timeout: 15000}}) as unknown as ReleaseGithub;
+}
+
+const acceptanceStore = () => databaseAcceptanceStore(async <T>(name: string, args: Record<string, unknown>) => {
+  const {data, error} = await getSupabaseAdminClient().rpc<T>(name, args);
+  if (error) throw Error('Deployed acceptance state operation failed: ' + error.message.slice(0, 350));
+  return data as T;
+});
+export function projectReleaseDeps(startedAt: number): ReleaseDeps {
+  let client: ReleaseGithub | undefined;
+  return {
+    async rpc<T>(name: string, args: Record<string, unknown>) {
+      const {data, error} = await getSupabaseAdminClient().rpc<T>(name, args);
+      if (error) throw Error('Release state operation failed: ' + error.message.slice(0, 350));
+      return data as T;
+    },
+    github: () => client ??= runtimeGithub(),
+    async project(id: string) {
+      const {data, error} = await getSupabaseAdminClient().from('work_projects').select('id,status,verified_sha,result,spec').eq('id', id)
+        .maybeSingle<ReleaseProject>();
+      if (error) throw Error('Release project lookup failed');
+      return data ?? null;
+    },
+    acceptance: async (preview, contract, projectId) => acceptanceOutcome(await advanceDeployedPreview(preview, contract, projectId,
+      {store: acceptanceStore(), deadline: startedAt + RELEASE_POLICY.acceptanceStartBudgetMs + DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs}, 'release_preview')),
+    liveAcceptance: async (target, contract, projectId) => acceptanceOutcome(await advanceDeployedProduction(target, contract, projectId,
+      {store: acceptanceStore(), deadline: startedAt + RELEASE_POLICY.acceptanceStartBudgetMs + DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs})),
+    archiveJson: (zip, entryName) => completionJson(zip, entryName),
+    immutableUrl: raw => immutablePreviewUrl(raw),
+    env: process.env,
+    now: () => Date.now(),
+    nonce: () => randomBytes(16).toString('hex'),
+    policy: RELEASE_POLICY,
+    startedAt,
+  };
+}
+
+// Called once per scheduler tick by runProjectBatch.
+export async function runProjectRelease(startedAt = Date.now()): Promise<ReleaseTick> {
+  return advanceProjectRelease(projectReleaseDeps(startedAt));
+}

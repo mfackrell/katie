@@ -124,8 +124,10 @@ test('retained native review, failed mobile review and second repair reach compl
   }
  });
  assert.equal(result.repairIterations,2);
- assert.deepEqual(reviewed,[reviewHead,...verified]);
- assert.equal(result.finalReview.reviewedHeadSha,verified[1]);
+ // Changed deliberately: a resumed candidate is verified again first (no model call), so the restored head leads the verified list.
+ assert.deepEqual(verified.slice(0,1),[reviewHead]);
+ assert.deepEqual(reviewed,[reviewHead,...verified.slice(1)]);
+ assert.equal(result.finalReview.reviewedHeadSha,verified[2]);
  assert.equal(result.finalReview.verdict,'pass');
  const end=await check('do_completion');
  assert.equal(end.requiredCalls,0);

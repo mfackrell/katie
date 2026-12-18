@@ -162,7 +162,7 @@ export function ApplicationShell({
           );
         })}
       </nav>
-      <div className="mt-auto pt-10 text-xs leading-5 text-zinc-500">
+      <div className="mt-auto pt-10 text-xs leading-5 text-zinc-400">
         One conversation.
         <br />A coordinated team.
         <Link className="mt-3 flex min-h-11 items-center underline" href="/settings">

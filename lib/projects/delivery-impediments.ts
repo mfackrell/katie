@@ -1,0 +1,201 @@
+import {createHash} from 'node:crypto';
+import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
+import {digest} from '@/lib/projects/contract';
+import deliveryPolicy from '@/config/delivery-policy.json';
+import type {DeliveryCapacity} from '@/lib/projects/lifecycle-owner-types';
+
+// Typed, deduplicated records of why a native development task is not moving:
+// an owner proposal or a continuation that could not be produced (impediment),
+// or a live approval the dispatcher did not dispatch (refusal). Each is one
+// append-only project event plus the task's status prose. Nothing here grants,
+// changes or consumes authority, and none of it is part of the stable snapshot
+// the owner terms are bound to.
+
+export const LIFECYCLE_IMPEDIMENT_EVENT='lifecycle_proposal_impediment';
+export const DISPATCH_REFUSAL_EVENT='developer_native_dispatch_refused';
+export const DISPATCH_LOST_EVENT='developer_native_dispatch_lost';
+
+export type ImpedimentDetail=Record<string,unknown>|null;
+
+/** A typed reason why an owner proposal or a continuation could not be produced. */
+export class LifecycleImpediment extends Error{
+ reason:string;
+ detail:ImpedimentDetail;
+ constructor(reason:string,detail:ImpedimentDetail=null){
+  super('LIFECYCLE_IMPEDED: '+reason);
+  this.name='LifecycleImpediment';this.reason=reason;this.detail=detail;
+ }
+}
+
+const isRecord=(value:unknown):value is Record<string,unknown>=>Boolean(value)&&typeof value==='object'&&!Array.isArray(value);
+const brief=(value:unknown,limit:number)=>{const text=typeof value==='string'?value:JSON.stringify(value)??'';return text.length>limit?text.slice(0,limit-1)+'…':text;};
+
+/** PostgREST returns a raised database error as a JSON body; the raised text is its `message`. */
+export function databaseMessage(error:{message?:string}|null|undefined):string{
+ const raw=typeof error?.message==='string'?error.message:'';
+ try{const body:unknown=JSON.parse(raw);if(isRecord(body)&&typeof body.message==='string')return body.message;}catch{/* not a JSON body: the text itself is the message */}
+ return raw;
+}
+
+/** Splits `DELIVERY_SOMETHING: {json}` (or `DELIVERY_SOMETHING: text`, or the bare code) raised by the delivery functions. */
+export function deliveryRefusal(message:string):{code:string;detail:ImpedimentDetail}|null{
+ const match=/^(DELIVERY_[A-Z_]+)(?::\s*([\s\S]*))?$/.exec(message.trim());
+ if(!match)return null;
+ const text=(match[2]??'').trim();
+ if(!text)return {code:match[1],detail:null};
+ try{const parsed:unknown=JSON.parse(text);if(isRecord(parsed))return {code:match[1],detail:parsed};}catch{/* plain text detail */}
+ return {code:match[1],detail:{message:brief(text,400)}};
+}
+
+/** Typed reason for a failure while an owner proposal is built; `stage` names the step that failed with an untyped error. */
+export function impedimentOf(error:unknown,stage:string):LifecycleImpediment{
+ if(error instanceof LifecycleImpediment)return error;
+ const named=error as {name?:unknown;reason?:unknown;detail?:unknown;message?:unknown}|null;
+ if(named&&named.name==='LifecycleImpediment'&&typeof named.reason==='string')return new LifecycleImpediment(named.reason,isRecord(named.detail)?named.detail:null);
+ // The estimator refuses with its own typed reason.
+ if(named&&named.name==='DeliveryPlanError'&&typeof named.reason==='string')return new LifecycleImpediment('plan_'+named.reason,isRecord(named.detail)?named.detail:null);
+ const message=typeof named?.message==='string'?named.message:String(error);
+ const offer=/^DELIVERY_OFFER_REFUSED: ([a-z_]+)(?::(.*))?$/.exec(message);
+ if(offer)return new LifecycleImpediment('offer_'+offer[1],offer[2]?{paths:offer[2].split(',').slice(0,40)}:null);
+ const unavailable=/^DELIVERY_PROPOSAL_UNAVAILABLE: ([a-z_]+)$/.exec(message);
+ if(unavailable)return new LifecycleImpediment(unavailable[1]);
+ if(message==='Authenticated checkpoint binding differs')return new LifecycleImpediment('checkpoint_binding_differs');
+ return new LifecycleImpediment(stage,{message:brief(message,400)});
+}
+
+const OFFER_REASONS:Record<string,string>={
+ DELIVERY_PLAN_INVALID:'plan_invalid',DELIVERY_TERMS_UNAVAILABLE:'terms_unavailable',DELIVERY_PROPOSAL_VALIDITY_INVALID:'proposal_validity_invalid',
+ DELIVERY_PLAN_REQUIRED:'plan_required',DELIVERY_SNAPSHOT_STALE:'snapshot_changed_during_offer',
+};
+
+/** Typed reason for a refusal of the offer transaction. */
+export function offerImpediment(message:string):LifecycleImpediment{
+ const typed=deliveryRefusal(message);
+ if(typed)return new LifecycleImpediment(OFFER_REASONS[typed.code]??'offer_refused',OFFER_REASONS[typed.code]?typed.detail:{code:typed.code,...(typed.detail??{})});
+ if(message.startsWith('Proposal differs from authoritative snapshot'))return new LifecycleImpediment('offer_differs_from_snapshot');
+ return new LifecycleImpediment('offer_failed',{message:brief(message,400)});
+}
+
+/** Typed reason for a refusal of the continuation transaction; `detail.cause` is the database's own reason. */
+export function continuationImpediment(message:string):LifecycleImpediment{
+ const typed=deliveryRefusal(message);
+ if(typed?.code==='DELIVERY_CONTINUATION_REFUSED'){
+  const {reason,...rest}=typed.detail??{};
+  return new LifecycleImpediment('continuation_refused',{cause:typeof reason==='string'?reason:'unknown',...rest});
+ }
+ if(typed)return new LifecycleImpediment('continuation_refused',{cause:typed.code,...(typed.detail??{})});
+ return new LifecycleImpediment('continuation_failed',{message:brief(message,400)});
+}
+
+/** Seconds to wait before the same impediment on an unchanged snapshot is tried again: doubles per attempt up to the policy maximum. */
+export function retryDelaySeconds(attempt:number):number{
+ const {proposalRetrySeconds,proposalRetryMaxSeconds}=deliveryPolicy.upkeep;
+ const doubled=proposalRetrySeconds*2**Math.min(Math.max(Math.trunc(attempt)||1,1)-1,20);
+ return Math.min(proposalRetryMaxSeconds,doubled);
+}
+
+export type ImpedimentEvent={id:string;created_at:string;data:{taskId:string;reason:string;detail?:ImpedimentDetail;fingerprint?:string;snapshotHash?:string|null;attempt?:number;retryAfterSeconds?:number}};
+export type RefusalEvent={id:string;created_at:string;data:{taskId:string;approvalId:string;reason:string;detail?:unknown}};
+
+// A stable row id makes a concurrent duplicate insert collide instead of recording the same fact twice.
+function eventId(parts:unknown):string{
+ const hex=createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+ return hex.slice(0,8)+'-'+hex.slice(8,12)+'-5'+hex.slice(13,16)+'-a'+hex.slice(17,20)+'-'+hex.slice(20,32);
+}
+
+/** Latest recorded impediment of a task, or null. Throws when the history cannot be read. */
+export async function latestImpediment(projectId:string,taskId:string):Promise<ImpedimentEvent|null>{
+ const rows=await getSupabaseAdminClient().from('project_events').select('id,data,created_at').eq('project_id',projectId).eq('event',LIFECYCLE_IMPEDIMENT_EVENT)
+  .eq('data->>taskId',taskId).order('created_at',{ascending:false}).limit(1).returns<ImpedimentEvent>();
+ if(rows.error)throw Error('Lifecycle impediment history unavailable');
+ return rows.data?.[0]??null;
+}
+
+/** Latest recorded dispatch refusal of a task, or null. Throws when the history cannot be read. */
+export async function latestDispatchRefusal(projectId:string,taskId:string):Promise<RefusalEvent|null>{
+ const rows=await getSupabaseAdminClient().from('project_events').select('id,data,created_at').eq('project_id',projectId).eq('event',DISPATCH_REFUSAL_EVENT)
+  .eq('data->>taskId',taskId).order('created_at',{ascending:false}).limit(1).returns<RefusalEvent>();
+ if(rows.error)throw Error('Dispatch refusal history unavailable');
+ return rows.data?.[0]??null;
+}
+
+/** True while the latest impediment still asks to wait: same snapshot and its retry delay has not passed. */
+export function impedimentBacksOff(latest:ImpedimentEvent|null,snapshotHash:string|null,now=Date.now()):boolean{
+ if(!latest||!snapshotHash||latest.data.snapshotHash!==snapshotHash)return false;
+ const recorded=Date.parse(latest.created_at);
+ return Number.isFinite(recorded)&&now-recorded<retryDelaySeconds(latest.data.attempt??1)*1000;
+}
+
+// Status prose only: never the status, the external record or any authority column.
+async function noteTaskDetail(taskId:string,detail:string){
+ const db=getSupabaseAdminClient();
+ const current=await db.from('agent_tasks').select('status,details').eq('id',taskId).maybeSingle<{status:string;details:string|null}>();
+ if(current.error||!current.data||current.data.details===detail||!['blocked','dispatching'].includes(current.data.status))return;
+ const saved=await db.from('agent_tasks').eq('id',taskId).eq('status',current.data.status).update({details:detail,updated_at:new Date().toISOString()});
+ if(saved.error)throw Error('Task detail not saved');
+}
+
+/**
+ * Persists a failure to produce an owner proposal or a continuation as the task's impediment.
+ * One event per distinct impediment; the same impediment on an unchanged snapshot is recorded again
+ * only when its retry delay has passed (each recorded retry doubles the delay). Never throws.
+ */
+export async function recordLifecycleImpediment(input:{taskId:string;projectId:string|null;impediment:LifecycleImpediment;snapshotHash:string|null}):Promise<boolean>{
+ const {taskId,projectId,impediment,snapshotHash}=input;
+ try{
+  if(!projectId)throw Error('Project binding unavailable');
+  const fingerprint=digest({reason:impediment.reason,detail:impediment.detail});
+  const latest=await latestImpediment(projectId,taskId);
+  const repeated=Boolean(latest)&&latest!.data.fingerprint===fingerprint&&(latest!.data.snapshotHash??null)===snapshotHash;
+  if(repeated&&Date.now()-Date.parse(latest!.created_at)<retryDelaySeconds(latest!.data.attempt??1)*1000)return false;
+  const attempt=repeated?(latest!.data.attempt??1)+1:1;
+  const written=await getSupabaseAdminClient().from('project_events').insert({
+   id:eventId([LIFECYCLE_IMPEDIMENT_EVENT,taskId,latest?.id??null,fingerprint,snapshotHash]),project_id:projectId,event:LIFECYCLE_IMPEDIMENT_EVENT,
+   data:{taskId,reason:impediment.reason,detail:impediment.detail,fingerprint,snapshotHash,attempt,retryAfterSeconds:retryDelaySeconds(attempt)}});
+  if(written.error)throw Error(brief(databaseMessage(written.error),200));
+  await noteTaskDetail(taskId,impedimentText(impediment.reason,impediment.detail));
+  return true;
+ }catch(error){
+  console.error('[Delivery] Lifecycle impediment not recorded',{taskId,reason:impediment.reason,detail:impediment.detail,cause:error instanceof Error?error.message:'unknown'});
+  return false;
+ }
+}
+
+/**
+ * Persists why a live approval was not dispatched: one event per approval and typed reason, plus the task detail.
+ * A refused claim is explained with the capacity gate's own report. Never throws.
+ */
+export async function recordDispatchRefusal(approval:{id:string;task_id:string;project_id:string},reason:string,detail?:unknown):Promise<boolean>{
+ try{
+  const db=getSupabaseAdminClient();
+  const seen=await db.from('project_events').select('id').eq('project_id',approval.project_id).eq('event',DISPATCH_REFUSAL_EVENT)
+   .eq('data->>approvalId',approval.id).eq('data->>reason',reason).limit(1).returns<{id:string}>();
+  if(seen.error)throw Error('Dispatch refusal history unavailable');
+  if(seen.data?.length)return false;
+  let report:unknown=detail===undefined?null:detail instanceof Error?{message:brief(detail.message,400)}:detail;
+  if(reason==='claim_refused'&&report===null){
+   const gate=await db.rpc<DeliveryCapacity>('developer_delivery_capacity',{p_task:approval.task_id});
+   if(!gate.error&&gate.data)report={guaranteed:gate.data.guaranteed,shortages:gate.data.shortages,approvalId:gate.data.approvalId??null,consumed:gate.data.consumed??null};
+  }
+  const written=await db.from('project_events').insert({id:eventId([DISPATCH_REFUSAL_EVENT,approval.id,reason]),project_id:approval.project_id,event:DISPATCH_REFUSAL_EVENT,
+   data:{taskId:approval.task_id,approvalId:approval.id,reason,detail:report}});
+  if(written.error)throw Error(brief(databaseMessage(written.error),200));
+  await noteTaskDetail(approval.task_id,refusalText(reason,report));
+  return true;
+ }catch(error){
+  console.error('[Delivery] Dispatch refusal not recorded',{approvalId:approval.id,reason,cause:error instanceof Error?error.message:'unknown'});
+  return false;
+ }
+}
+
+/** Status prose for a recorded impediment. */
+export function impedimentText(reason:string,detail:ImpedimentDetail):string{
+ return 'The owner proposal or continuation for this task could not be prepared ('+reason+(detail?': '+brief(detail,500):'')+'). Katie retries automatically; saved work and authority are unchanged.';
+}
+
+/** Status prose for a recorded dispatch refusal. */
+export function refusalText(reason:string,detail:unknown):string{
+ return 'The approved run was not dispatched ('+reason+(detail?': '+brief(detail,500):'')+'). '+(reason==='dispatch_transport_failed'
+  ?'Its single dispatch claim is kept; a dispatch that never starts a run is recovered automatically once it can no longer start one.'
+  :'Nothing was started or spent for it.');
+}

@@ -61,13 +61,11 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
   throw error;
  }
  const dependencies=resolve(deps,'node_modules');mkdirSync(resolve(dependencies,'.vite'),{recursive:true});mkdirSync(resolve(root,'node_modules'),{recursive:true});
- const model=checkGameModel(context,root,dependencies);
- if(model)writeFileSync(resolve(dirname(output),'project-game-model.json'),JSON.stringify({version:1,projectId:context.projectId,headSha:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),checkedAt:new Date().toISOString(),...model},null,2));
- const script="const {spawnSync}=require('node:child_process');for(const task of ['typecheck','ci:gate']){const r=spawnSync('npm',['run',task],{stdio:'inherit'});if(r.status!==0)process.exit(r.status||1);} ";
  // Per-attempt diagnostics survive failed verification outside the candidate.
  const artifacts=mkdtempSync(resolve(process.env.RUNNER_TEMP??dirname(output),'project-test-artifacts-'));
  const diagnostics=mkdtempSync(resolve(process.env.RUNNER_TEMP??dirname(output),'project-test-diagnostics-'));
- const checkArgs=[...sandboxArgs(root,{dependencies,writable:true,artifacts}), '--setenv','CI','true','--setenv','VERCEL_ENV','development','--setenv','NEXT_PUBLIC_SUPABASE_URL','https://example.supabase.co','--setenv','NEXT_PUBLIC_SUPABASE_ANON_KEY','anon-placeholder','--setenv','SUPABASE_SERVICE_ROLE_KEY','service-role-placeholder',process.execPath,'-e',script];
+ const environment=['--setenv','CI','true','--setenv','VERCEL_ENV','development','--setenv','NEXT_PUBLIC_SUPABASE_URL','https://example.supabase.co','--setenv','NEXT_PUBLIC_SUPABASE_ANON_KEY','anon-placeholder','--setenv','SUPABASE_SERVICE_ROLE_KEY','service-role-placeholder'];
+ const checkArgs=[...sandboxArgs(root,{dependencies,writable:true,artifacts}),...environment];
  // A frozen historical tree may still contain the exact known fixed-port
  // fixture. Mount only its hash-verified transport correction; do not alter
  // source, assertions, migrations, or the candidate's Git identity.
@@ -78,15 +76,151 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
   checkArgs.splice(remount,0,...legacyFixture.args);
   console.log('Using the exact isolated-port correction for the retained PostgreSQL fixture');
  }
- let checked;
- try{checked=spawnSync('bwrap',checkArgs,{stdio:'inherit',timeout:1200000});}
- finally{legacyFixture?.cleanup();}
- collectTestArtifacts(artifacts,resolve(diagnostics,'standalone-rail'));if(checked.status!==0)throw Error('Isolated project CI failed');
- execFileSync('git',['-c','core.fsmonitor=false','diff','--no-ext-diff','--exit-code','HEAD','--'],{cwd:root,timeout:10000});
- // Tools resolve only immutable baseline dependencies, inaccessible to tests.
- const modulePath=resolve(tools,'node_modules');if(existsSync(modulePath))rmSync(modulePath,{recursive:true,force:true});symlinkSync(dependencies,modulePath,'dir');
- const {checkProject}=await import(pathToFileURL(resolve(tools,'project-browser-check.mjs')).href);
- const result=await checkProject({request:resolve(request),port:3109,output:resolve(output),dependencies});
- if(!result?.passed)throw Error('Approved integrated browser acceptance failed');return result;
+ const headSha=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
+ const npmTask=task=>[...checkArgs,process.execPath,'-e',`const r=require('node:child_process').spawnSync('npm',['run',${JSON.stringify(task)}],{stdio:'inherit'});process.exit(r.status??1);`];
+ let result;
+ try{
+  result=await runVerificationStages({context,headSha,output,limits:verifierLimits(),
+   preflight:()=>runSandboxed([...sandboxArgs(root,{dependencies}),process.execPath,'-e','0'],60_000),
+   gameModel:()=>{
+    const model=checkGameModel(context,root,dependencies);
+    if(model)writeFileSync(resolve(dirname(output),'project-game-model.json'),JSON.stringify({version:1,projectId:context.projectId,headSha,checkedAt:new Date().toISOString(),...model},null,2));
+    return model;
+   },
+   npm:(task,limit)=>runSandboxed(npmTask(task),limit),
+   unchanged:()=>execFileSync('git',['-c','core.fsmonitor=false','diff','--no-ext-diff','--exit-code','HEAD','--'],{cwd:root,timeout:10000}),
+   built:()=>existsSync(resolve(root,'.next','BUILD_ID')),
+   browser:async()=>{
+    // Tools resolve only immutable baseline dependencies, inaccessible to tests.
+    const modulePath=resolve(tools,'node_modules');if(existsSync(modulePath))rmSync(modulePath,{recursive:true,force:true});symlinkSync(dependencies,modulePath,'dir');
+    const {checkProject,acceptanceDetailsPath}=await import(pathToFileURL(resolve(tools,'project-browser-check.mjs')).href);
+    const report=await checkProject({request:resolve(request),port:3109,output:resolve(output),dependencies});
+    const read=file=>{try{return JSON.parse(readFileSync(file,'utf8'));}catch{return null;}};
+    return{report,details:read(acceptanceDetailsPath(resolve(output))),visual:read(resolve(dirname(output),'project-visual-'+headSha,'manifest.json'))};
+   }});
+ }finally{legacyFixture?.cleanup();collectTestArtifacts(artifacts,resolve(diagnostics,'standalone-rail'));}
+ if(result.outcome==='inconclusive')writeFileSync(resolve(dirname(output),'project-verification-failure.json'),JSON.stringify({version:1,kind:'infrastructure',stage:result.stages.find(stage=>stage.status==='inconclusive').id,projectId:context.projectId,baseSha:context.baseSha}));
+ if(result.outcome!=='passed')throw Object.assign(Error(result.message),{exitCode:result.exitCode});
+ return result.browser;
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){try{const a=process.argv.slice(2);if(a.length!==4||a[0]!=='--request'||a[2]!=='--output')throw Error('Usage: project-ci.mjs --request ORIGINAL --output REPORT');await verifyProject({request:a[1],output:a[3]});}catch(e){console.error(String(e.message).slice(0,1000));process.exitCode=1;}}
+// Named policy values. Each limit is the verifier's own time allowance for one
+// stage; a stage that runs out of it is inconclusive (infrastructure), never a
+// candidate failure. Defaults: typecheck 10 min; the repository gate 45 min
+// (the gate runs the whole regression suite on one runner: about 16 min was
+// measured for an older baseline and the suite keeps growing, so the limit is
+// several times a typical run rather than close to it); a fallback production
+// build 10 min. The callers' outer limits (the workflow's test job and the
+// native host's verification timeout) are kept above the sum of these limits
+// plus the browser stages, so the stage that ran out of time is what is
+// reported; raise those together with these.
+export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:2_700_000,buildMs:600_000});
+const LIMIT_VARIABLES=Object.freeze({typecheckMs:'KATIE_VERIFIER_TYPECHECK_MS',gateMs:'KATIE_VERIFIER_GATE_MS',buildMs:'KATIE_VERIFIER_BUILD_MS'});
+export function verifierLimits(env=process.env){
+ const limits={...VERIFIER_LIMITS};
+ for(const [key,name] of Object.entries(LIMIT_VARIABLES)){
+  if(env[name]===undefined)continue;
+  const value=Number(env[name]);
+  if(!Number.isInteger(value)||value<60_000||value>7_200_000)throw Error(name+' must be an integer number of milliseconds between 60000 and 7200000');
+  limits[key]=value;
+ }
+ return limits;
+}
+// Runs a sandboxed command, streaming its output, and says whether it was the
+// verifier's own limit or the sandbox that ended it.
+export function runSandboxed(args,limit){
+ return new Promise(done=>{
+  const started=Date.now();let tail='',timedOut=false;
+  const child=spawn('bwrap',args,{stdio:['ignore','pipe','pipe']});
+  const keep=chunk=>{tail=(tail+chunk.toString()).slice(-4000);};
+  child.stdout.on('data',chunk=>{process.stdout.write(chunk);keep(chunk);});
+  child.stderr.on('data',chunk=>{process.stderr.write(chunk);keep(chunk);});
+  const timer=setTimeout(()=>{timedOut=true;child.kill('SIGKILL');},limit);
+  child.once('error',error=>{clearTimeout(timer);done({status:null,timedOut,toolchain:String(error.message),tail,seconds:(Date.now()-started)/1000});});
+  child.once('close',(status,signal)=>{clearTimeout(timer);done({status,signal,timedOut,tail,seconds:(Date.now()-started)/1000});});
+ });
+}
+const DETAIL_LIMIT=1200,STAGE_IDS=Object.freeze(['game-model','typecheck','gate','browser','visual']);
+const bounded=(value,limit=DETAIL_LIMIT)=>{const text=String(value??'').replace(/\u001b\[[0-9;]*m/g,'').trim();return text.length>limit?'…'+text.slice(-(limit-1)):text;};
+// Runs every stage that does not depend on a failed one and classifies each:
+// passed | failed (the candidate) | inconclusive (the verifier's own time limit
+// or sandbox/toolchain) | skipped (with the reason). Overall outcome:
+// passed (exit 0) | failed (exit 1, any stage failed) | inconclusive (exit 3,
+// nothing failed but something could not be decided). Writes
+// project-verification.json next to the acceptance output and prints one
+// PROJECT_VERIFICATION_RESULT line.
+export async function runVerificationStages({context,headSha,output,limits=VERIFIER_LIMITS,preflight,gameModel,npm,unchanged,built,browser}){
+ const stages=[],record=(id,status,seconds,detail)=>{stages.push({id,status,seconds:Math.round(seconds*10)/10,detail:bounded(detail)});};
+ const timed=async run=>{const started=Date.now();try{return{value:await run(),seconds:(Date.now()-started)/1000};}catch(error){return{error,seconds:(Date.now()-started)/1000};}};
+ const commandStage=async(id,task,limit,{after}={})=>{
+  const {value:run,error,seconds}=await timed(()=>npm(task,limit));
+  if(error||run.toolchain)return record(id,'inconclusive',seconds,'Sandbox or toolchain failure: '+(error?.message??run.toolchain)),'inconclusive';
+  if(run.timedOut)return record(id,'inconclusive',seconds,`The verifier's ${Math.round(limit/60000)} min limit for this stage expired.`),'inconclusive';
+  if(run.status!==0)return record(id,'failed',seconds,`npm run ${task} exited with ${run.status??run.signal}. Last output: ${run.tail}`),'failed';
+  if(after){try{after();}catch{return record(id,'failed',seconds,'The candidate\'s checks modified tracked files.'),'failed';}}
+  return record(id,'passed',seconds,`npm run ${task} passed.`),'passed';
+ };
+ const sandbox=await timed(preflight);
+ const sandboxReady=!sandbox.error&&sandbox.value.status===0;
+ const sandboxProblem='The isolation sandbox could not start: '+bounded(sandbox.error?.message??sandbox.value?.toolchain??sandbox.value?.tail??'',400);
+ // game-model
+ if(!context.game||context.gameFinal!==true)record('game-model','skipped',0,'No registered game model.');
+ else if(!sandboxReady)record('game-model','inconclusive',0,sandboxProblem);
+ else{
+  const {error,seconds}=await timed(gameModel);
+  if(!error)record('game-model','passed',seconds,'Registered game model conformance passed.');
+  else record('game-model',/ETIMEDOUT|spawnSync bwrap|ENOENT/.test(error.message)?'inconclusive':'failed',seconds,error.message);
+ }
+ // typecheck, then the repository gate (which repeats it, so it is skipped
+ // when typecheck failed: it would fail identically).
+ let typecheck='inconclusive',gate='inconclusive';
+ if(!sandboxReady){record('typecheck','inconclusive',0,sandboxProblem);record('gate','inconclusive',0,sandboxProblem);}
+ else{
+  typecheck=await commandStage('typecheck','typecheck',limits.typecheckMs);
+  if(typecheck==='failed'){gate='skipped';record('gate','skipped',0,'Skipped: the gate starts with the typecheck that failed.');}
+  else gate=await commandStage('gate','ci:gate',limits.gateMs,{after:unchanged});
+ }
+ // Browser acceptance needs the production build the gate makes. When the
+ // gate failed, a production build is attempted on its own so that browser
+ // findings are still reported (they can never produce a pass).
+ let ready=gate==='passed',reason='';
+ if(!ready&&sandboxReady&&typecheck==='passed'&&!built()){
+  const run=await timed(()=>npm('build',limits.buildMs));
+  ready=!run.error&&run.value.status===0&&!run.value.timedOut;
+  if(!ready)reason='Skipped: no production build could be made ('+(run.error?.message??(run.value.timedOut?'time limit expired':'npm run build exited with '+run.value.status))+').';
+ }else if(!ready)ready=sandboxReady&&typecheck==='passed'&&built();
+ if(!ready&&!reason)reason=sandboxReady?(typecheck==='passed'?'Skipped: no production build.':'Skipped: a production build requires a passing typecheck.'):sandboxProblem;
+ let browserResult=null,platformFindings=[],notes=[];
+ if(!ready){const status=sandboxReady?'skipped':'inconclusive';record('browser',status,0,reason);record('visual',status,0,reason);}
+ else{
+  const {value,error,seconds}=await timed(browser);
+  if(error||!value?.report){const detail='Browser acceptance did not complete: '+(error?.message??'no report');record('browser','inconclusive',seconds,detail);record('visual','inconclusive',0,detail);}
+  else{
+   browserResult=value.report;const details=value.details??{};
+   platformFindings=Array.isArray(details.platformFindings)?details.platformFindings.slice(0,32):[];notes=Array.isArray(details.notes)?details.notes.slice(0,8):[];
+   const failures=details.matrix?.failures??[],issues=details.matrix?.issues??[],runner=value.report.checks.find(check=>check.name==='browser runner'&&!check.passed);
+   const expired=details.expired===true||failures.some(f=>/^budget-exceeded/.test(f.message));
+   const own=issues.length>0||failures.some(f=>!/^budget-exceeded/.test(f.message));
+   const matrixSeconds=details.matrix?.seconds??seconds,first=value.report.checks.find(check=>!check.passed);
+   if(runner)record('browser',details.expired?'inconclusive':'failed',matrixSeconds,runner.detail);
+   else if(own)record('browser','failed',matrixSeconds,(value.report.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail)).join(' | '));
+   else if(expired)record('browser','inconclusive',matrixSeconds,'The verifier\'s time limit for rendered acceptance expired: '+(failures[0]?.message??''));
+   else if(details.matrix)record('browser','passed',matrixSeconds,'All approved scenarios passed in every matrix profile.');
+   else record('browser',value.report.passed?'passed':'failed',seconds,first?first.detail:'Browser acceptance passed.');
+   if(!value.visual)record('visual',runner?'skipped':'inconclusive',details.visual?.seconds??0,runner?'Skipped: browser acceptance did not reach the captures.':'No visual evidence was written.');
+   else{const failing=value.visual.profiles.filter(p=>!p.passed);record('visual',failing.length?'failed':'passed',details.visual?.seconds??0,failing.length?failing.flatMap(p=>p.issues.map(i=>p.id+' '+i.element+': '+i.detail)).slice(0,8).join('; '):'Rendered captures passed in every capture profile.');}
+  }
+ }
+ const statuses=stages.map(stage=>stage.status);
+ const outcome=statuses.includes('failed')?'failed':statuses.includes('inconclusive')?'inconclusive':'passed';
+ // A failure of browser acceptance alone keeps its historical final message.
+ const failed=stages.filter(stage=>stage.status==='failed').map(stage=>stage.id);
+ const message=outcome==='passed'?'Project verification passed':outcome==='inconclusive'?'Project verification inconclusive (infrastructure): '+stages.filter(stage=>stage.status==='inconclusive').map(stage=>stage.id).join(', '):
+  failed.every(id=>id==='browser'||id==='visual')?'Approved integrated browser acceptance failed':failed[0]==='game-model'&&failed.length===1?stages.find(stage=>stage.id==='game-model').detail:'Isolated project CI failed: '+failed.join(', ');
+ const verification={version:1,kind:'project-verification',projectId:context.projectId,baseSha:context.baseSha,headSha,outcome,passed:outcome==='passed',exitCode:{passed:0,failed:1,inconclusive:3}[outcome],limits,
+  stages:STAGE_IDS.map(id=>stages.find(stage=>stage.id===id)),platformFindings,notes};
+ writeFileSync(resolve(dirname(output),'project-verification.json'),JSON.stringify(verification,null,2)+'\n');
+ // One line, at most about 6.5 KB: five bounded stage details.
+ console.log('PROJECT_VERIFICATION_RESULT '+JSON.stringify({outcome,exitCode:verification.exitCode,stages:verification.stages,platformFindings:platformFindings.length,notes}));
+ return{...verification,message,browser:browserResult};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){try{const a=process.argv.slice(2);if(a.length!==4||a[0]!=='--request'||a[2]!=='--output')throw Error('Usage: project-ci.mjs --request ORIGINAL --output REPORT');await verifyProject({request:a[1],output:a[3]});}catch(e){console.error(String(e.message).slice(0,1000));process.exitCode=e.exitCode??1;}}

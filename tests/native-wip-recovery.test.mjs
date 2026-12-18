@@ -80,7 +80,8 @@ test('destroyed runner restores two edits, a new directory/file and deletion; re
   phases.push(phase);if(phase==='repair'){assert.equal(findings,f.record.reviewFindings);f.file('app/pilot/a.mjs','corrected a');return;}
   assert.equal(phase,'final-review');return {phase,reviewedHeadSha:binding?.candidateHead,verdict:'pass',findings:'independently verified synthetic source'};
  },commitCandidate:()=>{f.git('add','app/pilot');f.git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','synthetic repair');return f.git('rev-parse','HEAD');},verifyCandidate:async head=>{verified.push(head);return {passed:true,detail:'synthetic deterministic/build/browser assertions'};}});
- assert.deepEqual(phases,['repair','final-review']);assert.deepEqual(verified,[result.candidateHead]);assert.equal(result.review.verdict,'changes_requested');assert.equal(result.repairPerformed,true);
+ // Changed deliberately: the restored candidate is verified again first (no model call), then the repaired one.
+ assert.deepEqual(phases,['repair','final-review']);assert.equal(verified.length,2);assert.equal(verified[1],result.candidateHead);assert.equal(result.review.verdict,'changes_requested');assert.equal(result.repairPerformed,true);
  assert.equal(JSON.stringify(f.rows),history,'no calls/tokens/reservations/receipts or historical authorization changed');
  assert.equal(f.git('ls-remote','--refs','origin',f.record.ref).split(/\s/)[0],f.record.checkpointSha);
 });
@@ -94,9 +95,10 @@ test('unfinished implementation restores source and starts in implementation, ne
 test('recovered implementation verifies and repairs actual failures under older authorization plans too',async()=>{
  const phases=[],verifications=[];let checks=0;
  const result=await executeNativeDevelopmentLifecycle({recovery:{phase:'implementation'},qualifiedLifecycle:false,
-  runPhase:async(phase,findings,binding)=>{phases.push(phase);if(phase==='review')assert.match(findings,/"passed":false/);if(phase==='repair')assert.match(findings,/actual deterministic failure/);return {phase,reviewedHeadSha:binding?.candidateHead,verdict:'pass',findings:'PASS source review'};},
+  runPhase:async(phase,findings,binding)=>{phases.push(phase);if(phase==='repair')assert.match(findings,/actual deterministic failure/);return {phase,reviewedHeadSha:binding?.candidateHead,verdict:'pass',findings:'PASS source review'};},
   commitCandidate:()=> 'a'.repeat(40),verifyCandidate:async head=>{verifications.push(head);return {passed:checks++>0,detail:'actual deterministic failure'};}});
- assert.deepEqual(phases,['implementation','review','repair','final-review']);assert.equal(verifications.length,2);assert.equal(result.repairPerformed,true);
+ // Changed deliberately: a candidate that failed deterministic verification goes straight to repair (no paid review).
+ assert.deepEqual(phases,['implementation','repair','final-review']);assert.equal(verifications.length,2);assert.equal(result.repairPerformed,true);
 });
 
 test('actual workflow completion accepts trusted deterministic repair without falsifying the initial review',async()=>{
@@ -109,21 +111,22 @@ test('actual workflow completion accepts trusted deterministic repair without fa
  const evidence={version:1,metered:true,completed:true,projectId:'project',reviewedHeadSha:lifecycle.candidateHead,...lifecycle,
   finalReview:{...lifecycle.finalReview,visualEvidence:syntheticVisualReview({projectId:'project',headSha:lifecycle.candidateHead})}};
  const accepted=(value,mode='false')=>{try{execFileSync('jq',['-e','--arg','head',lifecycle.candidateHead,'--arg','project','project','--arg','mode',mode,predicate],{input:JSON.stringify(value),stdio:['pipe','pipe','pipe']});return true;}catch{return false;}};
- assert.equal(evidence.review.verdict,'pass');assert.equal(accepted(evidence),true);
+ // Changed deliberately: no initial review exists for the candidate that failed deterministic checks; the workflow predicate accepts that only with the failed-to-passed repair proof.
+ assert.equal(evidence.review,undefined);assert.equal(accepted(evidence),true);
  const trial={...evidence,metered:false,authorityKind:'provider-execution'};
  assert.equal(accepted(trial,'true'),true);
  assert.equal(accepted(trial),false,'The legacy path still requires metered evidence');
  assert.equal(accepted(evidence,'true'),false,'The trial requires its own trusted receipt type');
  assert.equal(accepted({...trial,finalReview:{...trial.finalReview,verdict:'changes_requested'}},'true'),false);
 
- assert.match(workflow,/REVIEW="\$\(jq -r '\.review.verdict' "\$evidence"\)"/);
+ assert.match(workflow,/REVIEW="\$\(jq -r '\.review.verdict \/\/ "not_run"' "\$evidence"\)"/);
  for(const alter of [e=>delete e.finalReview.visualEvidence,e=>e.finalReview.visualEvidence.passed=false,
   e=>e.finalReview.visualEvidence.headSha='c'.repeat(40),e=>e.finalReview.visualEvidence.projectId='different-project',e=>e.finalReview.visualEvidence.profiles.pop(),
   e=>delete e.repairVerification,e=>e.repairVerification.before.passed=true,e=>e.repairVerification.before.head=e.reviewedHeadSha,
   e=>e.repairVerification.after.head='c'.repeat(40),e=>e.repairVerification.after.passed=false,e=>e.finalReview.verdict='changes_requested']){
   const invalid=structuredClone(evidence);alter(invalid);assert.equal(accepted(invalid),false);
  }
- const reviewRequested=structuredClone(evidence);reviewRequested.review.verdict='changes_requested';delete reviewRequested.repairVerification;
+ const reviewRequested=structuredClone(evidence);reviewRequested.review={verdict:'changes_requested',findings:'x',phase:'review'};delete reviewRequested.repairVerification;
  assert.equal(accepted(reviewRequested),true,'existing independently requested repair contract remains valid');
 });
 
@@ -229,7 +232,8 @@ test('restored WIP cannot complete without deterministic acceptance and final in
  const f=fixture(t);f.fresh();await f.validate();const recovery=f.prepare().restore();
  for(const kind of ['deterministic','review']){
   const phases=[];await assert.rejects(executeNativeDevelopmentLifecycle({recovery,qualifiedLifecycle:true,runPhase:async (phase,_findings,binding)=>{phases.push(phase);return {phase,reviewedHeadSha:binding?.candidateHead,verdict:kind==='review'?'changes_requested':'pass',findings:'synthetic finding'};},commitCandidate:()=>f.completed,verifyCandidate:async()=>({passed:kind!=='deterministic'})}),/NO_PROGRESS/);
-  assert.ok(phases.includes('repair'));assert.ok(phases.includes('final-review'));
+  // Changed deliberately: a candidate that keeps failing deterministic checks is repaired but never reviewed.
+  assert.ok(phases.includes('repair'));assert.equal(phases.includes('final-review'),kind==='review');
  }
 });
 

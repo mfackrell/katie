@@ -1,0 +1,14 @@
+export type NativeStopKind='capacity_not_guaranteed'|'plan_exhausted'|'no_progress'|'run_time_exhausted'|'infrastructure'|'scope_or_authority';
+export type NativeStop={kind:NativeStopKind;phase:string;continuable:boolean;detail:string;verification?:{head:string|null;passed:boolean;failedStages:string[];failures:number;summary:string}};
+export const NATIVE_RUN_POLICY:Readonly<{version:string;jobTimeoutSeconds:number;jobSetupAllowanceSeconds:number;shutdownGraceSeconds:number;
+ verificationTimeoutSeconds:number;verificationStartMarginSeconds:number;stopDetailLimit:number;stopSummaryLimit:number;stopFailedStagesLimit:number;
+ checkpointEvidence:Readonly<{unavailableAfterSeconds:number;upkeepBatch:number;pendingLimit:number}>;[key:string]:unknown}>;
+export const NATIVE_STOP_KINDS:readonly NativeStopKind[];
+export const NATIVE_STOP_PHASES:readonly string[];
+export function nativeStopContinuable(kind:unknown):boolean;
+export function nativeStop(input:{kind:NativeStopKind;phase?:string;detail?:unknown;verification?:unknown}):NativeStop;
+export function nativeCapacityFunctionAbsent(error:unknown):boolean;
+export function classifyNativeStop(input?:{error?:unknown;gatewayFailure?:string|null}):NativeStopKind;
+export function readNativeDeliveryPlan(authority:unknown):null|Readonly<{key:string;model:string;phases:Record<string,{maxCalls:number;maxTokens:number}>;
+ rounds:{implementations:number;maxRepairs:number;maxReviews:number;finalReviews:number};timeoutSeconds:number;maxCalls:number;maxTokens:number;
+ rootApprovalId:string|null;ordinal:number|null;maxDispatches:number|null}>;

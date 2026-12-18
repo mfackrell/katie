@@ -18,11 +18,13 @@ export function preserveFinalBrowserEvidence(runtime,destination,label){
 }
 export const syntheticPreviewOrigin='https://katie-123456789-synthetic.vercel.app';
 export function previewTransport(real,{fixture,trace}){
- return {...real,verifyDeployedPreview:async(preview,contract,projectId)=>{
+ const bound=(preview,contract,projectId)=>{
   assert.equal(new URL(preview.url).origin,syntheticPreviewOrigin);
   assert.equal(preview.headSha,fixture.completion.reviewedHeadSha);
   assert.equal(projectId,fixture.context.projectId);
   assert.deepEqual(JSON.parse(JSON.stringify(contract)),fixture.context.contract);
+ };
+ const transport=preview=>{
   const run=async(actualContract,origin,options)=>{
    assert.deepEqual(JSON.parse(JSON.stringify(actualContract)),fixture.context.contract);assert.equal(origin,syntheticPreviewOrigin);assert.equal(options.deployed,true);assert.ok(Array.isArray(options.cookies));assert.equal(options.cookies.length,1);assert.equal(options.cookies[0].url,syntheticPreviewOrigin+'/');assert.equal(Object.hasOwn(options.cookies[0],'domain'),false);
    const candidate=fixture.continued,output=join(candidate.runtime,'final-project-browser.json');
@@ -45,11 +47,7 @@ export function previewTransport(real,{fixture,trace}){
    assert.equal(receipt.passed,true);assert.equal(receipt.headSha,preview.headSha);assert.equal(receipt.contractHash,fixture.context.contractHash);
    fixture.finalBrowser=receipt;trace.push({boundary:'actual_local_final_browser',head:receipt.headSha,contractHash:receipt.contractHash});return receipt.checks;
   };
-  const priorSecret=process.env.PROJECT_PREVIEW_BYPASS_SECRET,priorPattern=process.env.PROJECT_PREVIEW_HOST_PATTERN;
-  // Synthetic edge authentication only. No real deployment or provider credential.
-  process.env.PROJECT_PREVIEW_BYPASS_SECRET='fixture-only-edge-secret';
-  process.env.PROJECT_PREVIEW_HOST_PATTERN='^katie-([a-z0-9]{9})-synthetic\\.vercel\\.app$';
-  try{return await real.verifyDeployedPreview(preview,contract,projectId,async (url,options)=>{
+  const request=async (url,options)=>{
    assert.equal(new URL(url).origin,syntheticPreviewOrigin);
    if(options.headers?.['x-vercel-protection-bypass']){
     assert.equal(options.headers['x-vercel-protection-bypass'],'fixture-only-edge-secret');
@@ -57,13 +55,44 @@ export function previewTransport(real,{fixture,trace}){
    }
    assert.equal(options.headers?.cookie,'_vercel_jwt=fixture-host-cookie');
    return new Response('Synthetic deployment transport; actual candidate checked separately',{status:200});
-  },run,async()=>{
+  };
+  const captures=async()=>{
    const dir=join(fixture.continued.runtime,'project-visual-'+preview.headSha),manifest=JSON.parse(readFileSync(join(dir,'manifest.json')));
    assert.equal(manifest.headSha,preview.headSha);assert.equal(manifest.contractHash,fixture.context.contractHash);
    return manifest.profiles.map(profile=>({...profile,image:readFileSync(join(dir,profile.screenshot.file))}));
-  });}finally{
+  };
+  return {run,request,captures};
+ };
+ // Synthetic edge authentication only. No real deployment or provider credential.
+ const edge=async work=>{
+  const priorSecret=process.env.PROJECT_PREVIEW_BYPASS_SECRET,priorPattern=process.env.PROJECT_PREVIEW_HOST_PATTERN;
+  process.env.PROJECT_PREVIEW_BYPASS_SECRET='fixture-only-edge-secret';
+  process.env.PROJECT_PREVIEW_HOST_PATTERN='^katie-([a-z0-9]{9})-synthetic\\.vercel\\.app$';
+  try{return await work();}finally{
    if(priorSecret===undefined)delete process.env.PROJECT_PREVIEW_BYPASS_SECRET;else process.env.PROJECT_PREVIEW_BYPASS_SECRET=priorSecret;
    if(priorPattern===undefined)delete process.env.PROJECT_PREVIEW_HOST_PATTERN;else process.env.PROJECT_PREVIEW_HOST_PATTERN=priorPattern;
   }
- }};
+ };
+ return {...real,
+  verifyDeployedPreview:async(preview,contract,projectId)=>{
+   bound(preview,contract,projectId);const {run,request,captures}=transport(preview);
+   return edge(()=>real.verifyDeployedPreview(preview,contract,projectId,request,run,captures));
+  },
+  // The scheduler's incremental acceptance over the same synthetic edge: the
+  // actual local candidate is checked once, and every unit of the matrix is
+  // answered from that one trusted receipt and its stored pictures. The
+  // synthetic origin renders no control page, so nothing is excused.
+  advanceDeployedPreview:async(preview,contract,projectId,deps,...rest)=>{
+   bound(preview,contract,projectId);const {run,request,captures}=transport(preview);let checks=null,pictures=null;
+   const runUnits=async(actualContract,origin,units,options)=>{
+    for(const unit of units){
+     let result;
+     if(unit.kind==='control')result={id:unit.profile,available:false,reason:'Synthetic deployment transport renders no control page',issues:[]};
+     else if(unit.kind==='scenario-matrix'){checks??=await run(actualContract,origin,options);result={check:checks[unit.scenario],record:null};assert.ok(result.check,'No trusted receipt for '+unit.id);}
+     else{pictures??=await captures();result=pictures.find(capture=>capture.id===unit.profile);assert.ok(result,'No stored picture for '+unit.id);}
+     await options.onUnit({unit,status:'complete',started:true,seconds:0,result});
+    }
+   };
+   return edge(()=>real.advanceDeployedPreview(preview,contract,projectId,{...deps,request,runUnits},...rest));
+  }};
 }

@@ -1,5 +1,7 @@
 # Read-only lifecycle capacity forecasting (Task2A)
 
+> Ordinary development projects are now authorized through one delivery plan per delivery; see `docs/developer-orchestrator/general-delivery.md`. The forecast-based flow described here remains for the benchmark arm.
+
 `lib/projects/lifecycle-capacity.mjs` exposes the reusable, versioned contract in
 `lifecycle-capacity.d.mts`. Its pure implementation lives beside the trusted native
 host so the existing explicit staging boundary can copy it without importing code

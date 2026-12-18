@@ -64,6 +64,23 @@ test('minimum-only shortage is explicitly uncertain',()=>{
  const p=proposeLifecycleAmendment(args).proposal;
  assert.equal(p.additions.nativeCalls,2);assert.ok(p.uncertainties.includes('nativeCalls:minimum_only_amendment'));
  assert.equal(p.conservativeIncrementalMicrousd,null);
+ // Disclosed as uncertain, so it can never be presented as a completion guarantee.
+ assert.equal(p.guaranteedCompletion,false);
+});
+test('the completion guarantee is computed from the assessment, never a literal',()=>{
+ const args=setup(f=>{f.authorization.calls.developmentLimit=15;f.authorization.calls.developmentConsumed=11;});
+ // A forecast that does not itself guarantee completion can never be presented as a guarantee.
+ assert.equal(args.assessment.methodology.guaranteed,false);
+ assert.equal(proposeLifecycleAmendment(args).proposal.guaranteedCompletion,false);
+ // The same proposal is a guarantee only when the assessment is one, every dimension is projected and nothing is unknown.
+ const guaranteed=structuredClone(args);guaranteed.assessment.methodology.guaranteed=true;guaranteed.assessment.uncertainties=[];
+ for(const dimension of Object.values(guaranteed.assessment.dimensions))if(dimension.projectedRemaining===null)dimension.projectedRemaining=dimension.unit==='microUSD'?'0':0;
+ const whole=proposeLifecycleAmendment(guaranteed);
+ assert.equal(whole.state,'awaiting_owner_approval');assert.deepEqual(whole.proposal.uncertainties,[]);assert.equal(whole.proposal.guaranteedCompletion,true);
+ const uncertain=structuredClone(guaranteed);uncertain.assessment.uncertainties=['money:unknown'];
+ assert.equal(proposeLifecycleAmendment(uncertain).proposal.guaranteedCompletion,false);
+ const unprojected=structuredClone(guaranteed);unprojected.assessment.dimensions.time.projectedRemaining=null;
+ assert.equal(proposeLifecycleAmendment(unprojected).proposal.guaranteedCompletion,false);
 });
 test('unknown assessment call capacity is retained without inventing or granting calls',()=>{
  const args=setup(f=>{f.authorization.calls.assessmentLimit=null;f.authorization.calls.assessmentConsumed=null;

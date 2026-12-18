@@ -9,6 +9,8 @@ import {validateProviderFinalReviewHistory} from './provider-execution-recovery.
 import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity,classifyTask4aRecoveryHistory} from './ordinary-native-authority.mjs';
 import {readNativeLifecycleCapacity} from './native-capacity-forecast.mjs';
 import {executeNativeDevelopmentLifecycle,compactNativeLifecycle} from './native-development-lifecycle.mjs';
+import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
+import {readVerificationResult,boundVerificationResult,verificationStopSummary,verificationLogTail} from './native-verification-summary.mjs';
 import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,loadRecoveryDiagnostics,loadRetainedOrdinaryRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,githubRecoveryReader} from './native-wip-recovery.mjs';
 import {restoreNativeVisualEvidence,stageNativeVisualRecovery} from './native-visual-recovery.mjs';
 import {createNativeWipCheckpointer} from './native-wip-checkpoint.mjs';
@@ -37,6 +39,7 @@ const require=createRequire(join(process.cwd(),'package.json'));
 const {createClient}=require('@supabase/supabase-js');
 const [,,requestFile,manifestFile,childFile]=process.argv;
 const denied=message=>{throw Error('NATIVE_HOST_DENIED: '+message)};
+const runStartedAt=Date.now();
 if(!requestFile||!manifestFile||!childFile)denied('missing verified inputs');
 const signingKey=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;
 const requestBody=readFileSync(requestFile,'utf8');
@@ -311,6 +314,44 @@ const recoveredAction=recovery?.lastCompleted?.adaptiveRepair?.nextAction;
 await forecastCapacity(verificationFirstCapability?'verification':recoveredAction==='complete'?'do_completion':recoveredAction??recovery?.phase??'implementation');
 
 const grantToken=randomBytes(48).toString('base64url');
+// Authoritative capacity gate (SQL). Before any grant or paid work the database must
+// guarantee the whole approved plan; otherwise the run stops with nothing consumed and
+// the checkpoint untouched. A failing RPC fails closed. In every database that has the
+// capacity function an approval without an enforceable delivery plan never starts a run
+// (the dispatch claim refuses it as well). Only a database from before delivery plans,
+// which has neither the function nor plans, keeps the earlier forecast rules
+// (`forecastRules`): its runs pause at a forecast shortage as they always did.
+const planGated=ordinary&&!task4a&&!providerExecution;
+let deliveryBounds=null,forecastRules=!planGated;
+const stopBeforeGrant=(detail,capacity)=>{
+ const stop=nativeStop({kind:'capacity_not_guaranteed',phase:'pregrant',detail});
+ const evidencePath=process.env.KATIE_NATIVE_EVIDENCE_FILE;
+ if(evidencePath&&evidencePath.startsWith(process.env.RUNNER_TEMP+'/'))
+  writeFileSync(evidencePath+'.diagnostics.json',JSON.stringify({version:NATIVE_EXECUTION_EVIDENCE_VERSION,runId:process.env.GITHUB_RUN_ID,taskId:proof.taskId,phases:[],snapshots:[],scope:[],completed:false,
+   failure:'NATIVE_CAPACITY_NOT_GUARANTEED: '+stop.detail,stop,...(capacity?{deliveryCapacity:capacity}:{})})+'\n',{mode:0o600});
+ throw nativeStopError('capacity_not_guaranteed','pregrant',detail);
+};
+if(planGated){
+ let planDeclared=approval.developer_authority?.delivery!=null||approval.developer_authority?.deliveryAuthorization!=null;
+ try{deliveryBounds=readNativeDeliveryPlan(approval.developer_authority);}catch{deliveryBounds=null;planDeclared=true;}
+ if(!deliveryBounds&&planDeclared)stopBeforeGrant('the approval carries no enforceable delivery plan');
+ let capacity,functionAbsent=false;
+ try{
+  const {data,error}=await db.rpc('developer_delivery_capacity',{p_task:proof.taskId});
+  if(error){functionAbsent=nativeCapacityFunctionAbsent(error);throw Error('capacity query failed');}
+  capacity=data;
+ }catch{capacity={guaranteed:false,shortages:[{ledger:'capacity.query',required:1,available:0}]};}
+ if(!deliveryBounds&&functionAbsent){
+  forecastRules=true;
+  console.log('NATIVE_DELIVERY_CAPACITY='+JSON.stringify({regime:'forecast',reason:'this database predates delivery plans'}));
+ }else{
+  if(!deliveryBounds)stopBeforeGrant('the approval carries no enforceable delivery plan');
+  const {plan:_plan,...logged}=capacity&&typeof capacity==='object'?capacity:{guaranteed:false};
+  const line=JSON.stringify(logged);
+  console.log('NATIVE_DELIVERY_CAPACITY='+(line.length>4000?line.slice(0,4000):line));
+  if(logged.guaranteed!==true)stopBeforeGrant('delivery capacity is not guaranteed for the approved plan',JSON.parse(line.length>4000?'{}':line));
+ }
+}
 if(proof.startupRecoveryId&&!productionRuntime)denied('startup recovery requires production runtime');
 const providerRun={p_task:proof.taskId,p_scope:proof.scopeHash,p_run:process.env.GITHUB_RUN_ID};
 const providerDeadline=providerExecution?Date.parse((await readOne('project_provider_execution','project_id',proof.projectId,'deadline')).deadline):null;
@@ -341,6 +382,7 @@ const {data:grantResult,error:issueError}=providerExecution
 });
 const grantId=(ordinary||proof.startupRecoveryId||proof.developmentRenewalId)?grantResult?.grantId:grantResult;
 const executionEpoch=(ordinary||proof.startupRecoveryId||proof.developmentRenewalId)?grantResult?.executionEpoch:1;
+if(planGated&&/^DELIVERY_CAPACITY_NOT_GUARANTEED\b/.test(String(issueError?.message??'')))stopBeforeGrant('the execution grant was refused: delivery capacity is not guaranteed');
 if(issueError||(providerExecution?grantResult!==true:typeof grantId!=='string'||!Number.isSafeInteger(executionEpoch)||executionEpoch<1))denied('atomic owner execution claim rejected');
 forecastGrantId=grantId;
 const clientToken=randomBytes(32).toString('base64url');
@@ -380,15 +422,6 @@ const preserveWip=()=>{
    diagnostics.wipFailureDetail={code:error.code,bytes:error.bytes,limit:error.limit};
   saveDiagnostics();throw Error('NATIVE_WIP_CHECKPOINT_DENIED'+(diagnostics.wipFailureDetail?': metadata '+diagnostics.wipFailureDetail.bytes+' bytes exceeds '+diagnostics.wipFailureDetail.limit:'') );
  }
-};
-const pauseForCapacity=(phase,findings='')=>{
- const preflight=latestCapacityForecast?.nativePreflight;
- if(latestCapacityForecast?.status!=='insufficient'&&!['blocked','unavailable'].includes(preflight?.status))return;
- activeWipPhase={phase,reviewFindings:findings,boundary:true};
- preserveWip();
- diagnostics.ownerApprovalRequired={phase,shortages:[...new Set([...(latestCapacityForecast.shortages??[]),...(preflight?.shortages??[])])],checkpointSha:diagnostics.wipCheckpoint?.checkpointSha,...(preflight?{nativePreflight:preflight}:{})};
- saveDiagnostics();
- throw Error(preflight?.status==='unavailable'?'NATIVE_OWNER_APPROVAL_REQUIRED: delegated capacity evidence unavailable; checkpoint preserved':'NATIVE_OWNER_APPROVAL_REQUIRED: lifecycle capacity shortage; checkpoint preserved');
 };
 const commitCandidate=(label)=>{
   if(git('rev-parse','HEAD')!==trustedCheckpointSha)
@@ -440,8 +473,27 @@ const providerExecutionForward=providerExecution?providerExecutionForwarder({
   if(stopped.error||stopped.data!==true)denied('provider failure stop could not be recorded');
  }
 }):undefined;
+// Forecast rules only: a run without a delivery plan pauses at a forecast shortage and
+// asks the owner. A delivery plan is guaranteed in full before the run starts, so a
+// plan-gated run never pauses here.
+const pauseForCapacity=(phase,findings='')=>{
+ if(!forecastRules)return;
+ const preflight=latestCapacityForecast?.nativePreflight;
+ if(latestCapacityForecast?.status!=='insufficient'&&!['blocked','unavailable'].includes(preflight?.status))return;
+ activeWipPhase={phase,reviewFindings:findings,boundary:true};
+ preserveWip();
+ diagnostics.ownerApprovalRequired={phase,shortages:[...new Set([...(latestCapacityForecast.shortages??[]),...(preflight?.shortages??[])])],checkpointSha:diagnostics.wipCheckpoint?.checkpointSha,...(preflight?{nativePreflight:preflight}:{})};
+ saveDiagnostics();
+ throw Error(preflight?.status==='unavailable'?'NATIVE_OWNER_APPROVAL_REQUIRED: delegated capacity evidence unavailable; checkpoint preserved':'NATIVE_OWNER_APPROVAL_REQUIRED: lifecycle capacity shortage; checkpoint preserved');
+};
+// Plan bounds: per-phase call/token caps are enforced by the gateway, the run deadline
+// by the phase/verification start gates and the stop timer below.
+const phaseBudget=createNativePhaseBudget();
+const authorityEndsAt=Date.parse(approval?.deadline);
+const runDeadline=deliveryBounds?createNativeRunDeadline({startedAt:runStartedAt,timeoutSeconds:deliveryBounds.timeoutSeconds,authorityEndsAt:Number.isFinite(authorityEndsAt)?authorityEndsAt:null}):null;
+let stopPhase='implementation';
 const server=createNativeHttpBridge({
- beforeRequest:preserveWip,
+ beforeRequest:preserveWip,phaseBudget,
  onFailure:classification=>{gatewayFailure??=classification;},
  requireInputCount:true,
  db,grantToken,trialId:ordinary?null:proof.trialId,developerProjectId:ordinary?project.id:null,task4a,executionEpoch,
@@ -530,7 +582,8 @@ try{
   if(git('rev-parse','HEAD')!==reviewedHeadSha||git('status','--porcelain'))denied('review candidate changed');
   return {...decision,reviewedHeadSha};
  };
- const safelyRunPhase=async(phase,findings='')=>{
+ const safelyRunPhase=async(phase,findings='',options={})=>{
+  stopPhase=phase;
   if(providerExecution){if(proof.recovery&&phase!=='final-review')denied('checkpoint continuation is final-review only');await assertProviderLive();return runPhase(phase,findings);}
   if(phase==='repair'){for(const stage of ['repair','verification','final_review'])capacityCompletedStages.delete(stage);capacityNotRequiredStages.delete('repair');}
   const {data:phaseLive,error:phaseLiveError}=await db.rpc(task4a?'task4a_native_live':ordinary?'developer_gateway_execution_live':'benchmark_gateway_execution_live',{p_digest:tokenDigest(grantToken),...(ordinary?{p_project:project.id}:{p_trial:proof.trialId}),p_epoch:executionEpoch});
@@ -542,6 +595,7 @@ try{
   for(let attempt=0;attempt<(ownerApprovedSuccessor?1:2);attempt++){
    try{
      capacityPhase=phase;capacityReceipts=[];const phaseStarted=Date.now();
+     phaseBudget.begin({phase,budget:options?.budget,caps:options?.caps});
      const result=await runPhase(phase,findings);
      if(capacityReceipts.length&&capacityReceipts.every(r=>Number.isSafeInteger(r.inputTokens)&&Number.isSafeInteger(r.outputTokens))){
       capacityObservations.push({id:process.env.GITHUB_RUN_ID+':'+phase+':'+capacityReceipts[0].operationId,source:'verified_phase_receipts',cohort:project.approved_hash,
@@ -551,9 +605,10 @@ try{
       capacityObservations.splice(0,Math.max(0,capacityObservations.length-64));saveDiagnostics();
      }
      if(['review','final-review'].includes(phase))capacityCompletedStages.add(phase==='review'?'initial_review':'final_review');
-     capacityPhase=null;return result;
+     capacityPhase=null;phaseBudget.end();return result;
     }
    catch(error){
+    phaseBudget.end();
     if(ownerApprovedSuccessor||attempt!==0||!nativeChildInterruptionRetryable(error?.nativeChildOutcome,gatewayFailure))
      throw error;
     const {data:pending,error:ledgerError}=await db.from('benchmark_budget_calls')
@@ -577,6 +632,8 @@ try{
  };
  stopTimer=setInterval(async()=>{
   try{
+   // The graceful run deadline ends the running child; its work in progress is preserved by the host.
+   if(runDeadline&&runDeadline.remainingSeconds()<=0){gatewayFailure??='deadline';child?.kill('SIGKILL');return;}
    if(providerExecution){await assertProviderLive();return;}
    const [g,p]=await Promise.all([
     readOne('benchmark_execution_grants','id',grantId,'stopped_at,revoked_at,deadline'),
@@ -590,6 +647,7 @@ try{
  // Run the existing trusted deterministic/build/browser verifier before the
  // one paid correction. Candidate commands remain inside its credential-free sandbox.
  const verifyCandidate=async(candidateHead)=>{
+  stopPhase='verification';
   activeWipPhase={phase:'review',reviewFindings:lastCompleted.review?.findings??'',boundary:true};
   const output=join(root,'project-acceptance.json');
   const failure=join(root,'project-verification-failure.json');
@@ -597,11 +655,14 @@ try{
   const previousVisualEvidence=retainedVisualEvidence;
   retainedVisualEvidence=null;
   const verifier=spawn(process.execPath,[join(process.env.RUNNER_TEMP,'project-tools','project-ci.mjs'),'--request',requestFile,'--output',output],{
-   cwd:boundary.root,timeout:2100000,killSignal:'SIGKILL',env:{PATH:process.env.PATH||'',RUNNER_TEMP:process.env.RUNNER_TEMP,CI:'true'},stdio:['ignore','pipe','pipe']});
+   cwd:boundary.root,timeout:NATIVE_RUN_POLICY.verificationTimeoutSeconds*1000,killSignal:'SIGKILL',env:{PATH:process.env.PATH||'',RUNNER_TEMP:process.env.RUNNER_TEMP,CI:'true'},stdio:['ignore','pipe','pipe']});
   child=verifier;let log='';
   for(const stream of [verifier.stdout,verifier.stderr])stream.on('data',x=>{log=(log+x).slice(-16000);});
   const code=await new Promise((resolve,reject)=>{verifier.once('error',reject);verifier.once('close',resolve);});child=null;
   const result={passed:code===0,detail:sanitizeEvidence(log,diagnosticSecrets,12000)};
+  // Structured verifier result (stages, failures, platform findings) when the verifier wrote one.
+  const structured=boundVerificationResult(readVerificationResult({files:[join(root,'project-verification.json')],output:log,headSha:candidateHead}),{sanitize:text=>sanitizeEvidence(text,diagnosticSecrets,600)});
+  if(structured){result.structured=structured;if(structured.stages.some(stage=>stage.status==='inconclusive'))result.inconclusive=true;}
   const sourceVisual=join(root,'project-visual-'+candidateHead);
   if(existsSync(join(sourceVisual,'manifest.json'))){
    const directory=mkdtempSync(join(process.env.RUNNER_TEMP,'native-visual-'+candidateHead+'-'));
@@ -619,11 +680,12 @@ try{
  };
  // Ordinary projects use verified lifecycle checkpoints from their first execution.
  const qualifiedLifecycle=ordinary||providerExecution||continuation?.plan?.capacityRenewal===true||continuation?.plan?.version===7;
- const lifecycle=await executeNativeDevelopmentLifecycle({recovery,runPhase:safelyRunPhase,commitCandidate,verifyCandidate,qualifiedLifecycle,verificationFirstCapability,
+ const lifecycle=await executeNativeDevelopmentLifecycle({recovery,runPhase:safelyRunPhase,bounds:deliveryBounds,deadline:runDeadline,verifyFirst:!forecastRules,observations:capacityObservations,commitCandidate,verifyCandidate,qualifiedLifecycle,verificationFirstCapability,
   maxRepairIterations:providerExecution?0:undefined,
   candidateIdentity:()=>git('rev-parse','HEAD^{tree}'),
   onIteration:evidence=>{diagnostics.repairIterations??=[];if(!diagnostics.repairIterations.some(old=>old.iteration===evidence.iteration&&old.candidateHead===evidence.candidateHead))diagnostics.repairIterations.push(evidence);diagnostics.repairIterations=diagnostics.repairIterations.slice(-64);saveDiagnostics();},
   onCompleted:(evidence,full)=>{diagnostics.lifecycleEvidence=full;lastCompleted={...lastCompleted,...evidence};if(evidence.verification?.head){const action=evidence.adaptiveRepair?.nextAction;activeWipPhase={phase:action==='repair'?'repair':action==='verification'?'review':action==='complete'?'final-review':action??'review',reviewFindings:evidence.review?.findings??'',boundary:true};preserveWip();if(recovery)capacityRecovery={...recovery,phase:activeWipPhase.phase,checkpointSha:diagnostics.wipCheckpoint?.checkpointSha??recovery.checkpointSha,lastCompleted:evidence};}if(evidence.repairPerformed!==true&&recovery?.phase!=='repair'&&evidence.review?.verdict==='pass'&&evidence.verification?.passed)capacityNotRequiredStages.add('repair');}});
+ stopPhase='completion';
  diagnostics.lifecycleEvidence={...diagnostics.lifecycleEvidence,lifecycle};
  lastCompleted={...lastCompleted,phase:'final-review',lifecycle:compactNativeLifecycle(lifecycle)};
  if(lifecycle.finalReview?.visualEvidence?.passed!==true||lifecycle.finalReview.visualEvidence.headSha!==lifecycle.candidateHead||lifecycle.finalReview.visualEvidence.contractHash!==proof.contractHash)denied('actual candidate screenshot review required for completion');
@@ -639,7 +701,18 @@ try{
  diagnostics.completed=true;
  console.log(providerExecution?'NATIVE_PROVIDER_EXECUTION_REVIEW_COMPLETED':'NATIVE_METERED_REVIEW_AND_BOUNDED_REPAIR_COMPLETED');
  console.log('NATIVE_DEVELOPER_RETURNED_TO_EXISTING_TEST_REVIEW_PIPELINE');
-}catch(error){diagnostics.failure=sanitizeEvidence(error.message,diagnosticSecrets);throw error;}finally{
+}catch(error){
+ diagnostics.failure=sanitizeEvidence(error.message,diagnosticSecrets);
+ // Every blocked end carries one typed stop: kind, phase, whether the system may continue it, and the verifier summary.
+ try{
+  diagnostics.stop=nativeStop({kind:classifyNativeStop({error,gatewayFailure}),phase:error?.nativeStop?.phase??stopPhase,detail:diagnostics.failure,
+   verification:verificationStopSummary(diagnostics.lifecycleEvidence?.verification)});
+  saveDiagnostics();
+  console.log('NATIVE_RUN_STOP='+JSON.stringify({kind:diagnostics.stop.kind,phase:diagnostics.stop.phase,continuable:diagnostics.stop.continuable}));
+  if(diagnostics.lifecycleEvidence?.verification&&diagnostics.stop.verification)console.log('NATIVE_VERIFICATION_SUMMARY_TAIL\n'+verificationLogTail(diagnostics.lifecycleEvidence.verification));
+ }catch{/* the stop record never masks the original failure */}
+ throw error;
+}finally{
  try{preserveWip();}catch{/* Failure is retained; never masks the original denial. */}
  // Upload only the exact capture needed by this durable checkpoint in the
  // bounded recovery artifact; the existing full screenshot history is retained.

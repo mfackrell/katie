@@ -8,6 +8,9 @@ import {join} from 'node:path';
 import {inflateRawSync} from 'node:zlib';
 import {isDeepStrictEqual} from 'node:util';
 import {protectedGitConfig} from './native-trust-boundary.mjs';
+import {checkpointEvidenceDigest,CHECKPOINT_EVIDENCE_LIMIT} from './native-checkpoint-evidence.mjs';
+import {NATIVE_RUN_POLICY} from './native-run-policy.mjs';
+import {verificationFacts} from './native-verification-summary.mjs';
 
 const fail=reason=>{throw Error('NATIVE_WIP_RECOVERY_DENIED: '+reason);};
 // Process-local evidence, issued only by the trusted host after record validation
@@ -82,9 +85,10 @@ function materialize(workspace,{path,content,mode,directoryOnly=false}){
 }
 
 // No filesystem extraction, arbitrary artifact path, or unbounded decompression.
-export function readRecoveryArtifact(zip){
+// The exact diagnostics text is kept: durable evidence stores these bytes.
+function recoveryArtifactText(zip){
  if(!Buffer.isBuffer(zip)||zip.length>8*1024*1024)fail('diagnostic archive exceeds bounds');
- const name='native-metered-review.json.diagnostics.json';let found;
+ const name='native-metered-review.json.diagnostics.json';let found=null;
  for(let p=Math.max(0,zip.length-65557);p<=zip.length-22;p++){
   if(zip.readUInt32LE(p)!==0x06054b50||p+22+zip.readUInt16LE(p+20)!==zip.length)continue;
   let offset=zip.readUInt32LE(p+16);const count=zip.readUInt16LE(p+10);
@@ -97,11 +101,16 @@ export function readRecoveryArtifact(zip){
   if(start+size>zip.length)fail('truncated diagnostic archive');
   const compressed=zip.subarray(start,start+size);
   const bytes=method===0?compressed:method===8?inflateRawSync(compressed,{maxOutputLength:8*1024*1024}):null;
-  if(!bytes||bytes.length!==unpacked||found)fail('invalid diagnostic compression');
-  found=JSON.parse(bytes.toString('utf8'));
+  if(!bytes||bytes.length!==unpacked||found!==null)fail('invalid diagnostic compression');
+  found=bytes.toString('utf8');
  }
- if(!found)fail('diagnostics unavailable; retain checkpoint and recover trusted run evidence');
+ if(found===null)fail('diagnostics unavailable; retain checkpoint and recover trusted run evidence');
  return found;
+}
+export function readRecoveryArtifact(zip){
+ const value=JSON.parse(recoveryArtifactText(zip));
+ if(!value)fail('diagnostics unavailable; retain checkpoint and recover trusted run evidence');
+ return value;
 }
 
 export function githubRecoveryReader(repository){
@@ -127,18 +136,43 @@ export function githubRecoveryReader(repository){
 
 // The saved service-owned receipt selects a completed, trusted workflow run.
 // Unsigned Git tags alone are never an authenticity anchor.
-async function recoveryInventory({task,repository,github}){
+function receiptRunId({task,repository}){
  const receipt=task.external?.receipt,runId=String(receipt?.run_id??'');
  if(!/^[1-9][0-9]*$/.test(runId)||receipt.repository!==repository||receipt.outcome!=='BLOCKED'||
     !Number.isSafeInteger(receipt.issue_number)||receipt.issue_number!==Number(task.external.issueNumber))fail('failed same-task run receipt required');
+ return runId;
+}
+const trustedRecoveryRun=(run,runId,repository)=>String(run?.id)===runId&&run.status==='completed'&&['failure','cancelled','timed_out'].includes(run.conclusion)&&
+ ['workflow_dispatch','issues'].includes(run.event)&&run.path==='.github/workflows/autonomous-development.yml'&&run.head_branch==='main'&&
+ run.repository?.full_name===repository&&run.head_repository?.full_name===repository&&sha(run.head_sha)&&Number.isSafeInteger(run.run_attempt)&&run.run_attempt>=1;
+async function recoveryInventory({task,repository,github}){
+ const runId=receiptRunId({task,repository});
  const run=await github(`/repos/${repository}/actions/runs/${runId}`);
- if(String(run.id)!==runId||run.status!=='completed'||!['failure','cancelled','timed_out'].includes(run.conclusion)||
-    !['workflow_dispatch','issues'].includes(run.event)||run.path!=='.github/workflows/autonomous-development.yml'||run.head_branch!=='main'||
-    run.repository?.full_name!==repository||run.head_repository?.full_name!==repository||!sha(run.head_sha)||!Number.isSafeInteger(run.run_attempt)||run.run_attempt<1)fail('untrusted recovery workflow run');
+ if(!trustedRecoveryRun(run,runId,repository))fail('untrusted recovery workflow run');
  const list=await github(`/repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`);
  if(!Array.isArray(list.artifacts)||list.total_count>100)fail('ambiguous recovery artifacts');
  const matches=list.artifacts.filter(a=>a.name==='native-execution-diagnostics');
  return {run,runId,matches,list};
+}
+// The copy the service stored from the run's own artifact. It is accepted only
+// for the authenticated run it names: same task, run, attempt and release, the
+// same artifact while GitHub still lists it, and content matching its digest.
+// Every validation applied to a downloaded artifact is applied to it afterwards.
+async function storedRecoveryDiagnostic({task,run,runId,matches,store}){
+ let row;
+ try{row=await store.read({taskId:task.id,runId,runAttempt:run.run_attempt});}
+ catch{fail('stored checkpoint evidence unavailable');}
+ if(!row||row.status!=='stored')fail('missing, expired or ambiguous trusted diagnostics');
+ if(row.taskId!==task.id||String(row.runId)!==runId||row.runAttempt!==run.run_attempt||row.releaseSha!==run.head_sha||
+    typeof row.content!=='string'||Buffer.byteLength(row.content,'utf8')>CHECKPOINT_EVIDENCE_LIMIT||
+    typeof row.digest!=='string'||checkpointEvidenceDigest(row.content)!==row.digest||
+    matches.length===1&&row.artifact?.id!==matches[0].id)fail('stored checkpoint evidence does not match the trusted run');
+ let diagnostics;
+ try{diagnostics=JSON.parse(row.content);}catch{fail('stored checkpoint evidence does not match the trusted run');}
+ if(!diagnostics||diagnostics.taskId!==task.id||String(diagnostics.runId)!==runId||diagnostics.completed!==false)fail('diagnostics do not identify unfinished same-task WIP');
+ if((diagnostics.wipCheckpoint?.checkpointSha??null)!==(row.checkpointSha??null))fail('stored checkpoint evidence does not match the trusted run');
+ return {run,runId,diagnostics,artifactId:Number.isSafeInteger(row.artifact?.id)?row.artifact.id:null,
+  artifactSha256:typeof row.artifact?.sha256==='string'?row.artifact.sha256:null,content:row.content,source:'stored'};
 }
 async function loadTrustedRecoveryDiagnostic(input,inventory){
  const {task,repository,github}=input;
@@ -152,20 +186,88 @@ async function loadTrustedRecoveryDiagnostic(input,inventory){
  const archived=retained&&Date.now()>=Date.parse(retained.expiresAt)&&
   retained.runId===runId&&retained.release===run.head_sha&&retained.attempt===run.run_attempt&&
   list.total_count===list.artifacts.length&&(!matches.length||matches.length===1&&matches[0].expired===true);
+ // Durable evidence: the artifact is used while it exists. Once GitHub's complete
+ // listing shows it gone or expired, the copy stored from that artifact is used.
+ const store=!retained&&typeof input.evidence?.read==='function'?input.evidence:null;
+ if(store&&list.total_count===list.artifacts.length&&(!matches.length||matches.length===1&&matches[0].expired===true))
+  return storedRecoveryDiagnostic({task,run,runId,matches,store});
  if(matches.length>1||(!matches.length&&!archived)||matches.some(a=>!Number.isSafeInteger(a.id)||
     a.size_in_bytes>8*1024*1024||(!archived&&a.expired)||String(a.workflow_run?.id)!==runId||
     a.workflow_run?.head_sha!==run.head_sha||retained&&a.id!==retained.id))fail('missing, expired or ambiguous trusted diagnostics');
  const artifactId=archived?retained.id:matches[0].id;
- const archive=archived?Buffer.from(retained.bytes,'base64'):await github(`/repos/${repository}/actions/artifacts/${artifactId}/zip`,true);
+ let archive;
+ try{archive=archived?Buffer.from(retained.bytes,'base64'):await github(`/repos/${repository}/actions/artifacts/${artifactId}/zip`,true);}
+ catch(error){
+  // The artifact is listed but cannot be read right now; a verified stored copy is the same evidence.
+  if(!store)throw error;
+  let stored;
+  try{stored=await storedRecoveryDiagnostic({task,run,runId,matches,store});}catch{throw error;}
+  return stored;
+ }
  const artifactSha256=createHash('sha256').update(archive).digest('hex');
  if(retained&&(!Number.isSafeInteger(artifactId)||retained.sha256!==artifactSha256))fail('retained archive digest mismatch');
- const diagnostics=readRecoveryArtifact(archive);
+ const content=recoveryArtifactText(archive),diagnostics=JSON.parse(content);
+ if(!diagnostics)fail('diagnostics unavailable; retain checkpoint and recover trusted run evidence');
  if(diagnostics.taskId!==task.id||String(diagnostics.runId)!==runId||diagnostics.completed!==false)fail('diagnostics do not identify unfinished same-task WIP');
- return {run,runId,diagnostics,artifactId,artifactSha256};
+ return {run,runId,diagnostics,artifactId,artifactSha256,content,artifactBytes:archive.length,source:archived?'retained':'artifact'};
+}
+const evidenceRow=(task,loaded,source)=>({taskId:task.id,runId:loaded.runId,runAttempt:loaded.run.run_attempt,status:'stored',
+ releaseSha:loaded.run.head_sha,checkpointSha:loaded.diagnostics.wipCheckpoint?.checkpointSha??null,
+ digest:checkpointEvidenceDigest(loaded.content),content:loaded.content,source,
+ artifact:{id:loaded.artifactId,sha256:loaded.artifactSha256,bytes:loaded.artifactBytes}});
+
+// evidence (optional): {read, store?} from checkpointEvidenceStore. With read,
+// the stored copy replaces an artifact that no longer exists. With store, an
+// artifact that authenticated is kept so that later readers do not depend on it.
+export async function loadRecoveryDiagnostics({task,repository,github,emptyBaselineSha=null,evidence=null}){
+ const loaded=await loadTrustedRecoveryDiagnostic({task,repository,github,evidence});
+ const validated=validateDiagnostic(loaded,emptyBaselineSha);
+ if(loaded.source==='artifact'&&evidence?.store){
+  try{await evidence.store(evidenceRow(task,loaded,'workflow-artifact'));}catch{/* best effort: the artifact itself authenticated */}
+ }
+ return validated;
 }
 
-export async function loadRecoveryDiagnostics({task,repository,github,emptyBaselineSha=null}){
- return validateDiagnostic(await loadTrustedRecoveryDiagnostic({task,repository,github}),emptyBaselineSha);
+// Server upkeep. Stores the authenticated diagnostics of the task's blocked
+// run while its artifact still exists, so that nothing later depends on the
+// artifact's retention. Authentication is the same as for recovery; a run
+// that can never provide diagnostics is noted once (only after the run has
+// been settled for a while, so a listing delay is never mistaken for absence).
+// `github` must raise transport failures as ordinary errors: they are retried.
+export async function captureRecoveryEvidence({task,repository,github,evidence,now=Date.now(),policy=NATIVE_RUN_POLICY}){
+ let runId;
+ try{runId=receiptRunId({task,repository});}catch{return {status:'skipped',reason:'receipt'};}
+ if(await evidence.read({taskId:task.id,runId}))return {status:'existing'};
+ const run=await github(`/repos/${repository}/actions/runs/${runId}`);
+ if(String(run?.id)!==runId||run.status!=='completed')return {status:'skipped',reason:'run_not_completed'};
+ if(!sha(run.head_sha)||!Number.isSafeInteger(run.run_attempt)||run.run_attempt<1)return {status:'skipped',reason:'run_unidentified'};
+ const settledAt=Date.parse(run.updated_at);
+ const settled=Number.isFinite(settledAt)&&now-settledAt>=policy.checkpointEvidence.unavailableAfterSeconds*1000;
+ const unavailable=async reason=>{
+  if(!settled)return {status:'skipped',reason};
+  await evidence.store({taskId:task.id,runId,runAttempt:run.run_attempt,status:'unavailable',releaseSha:run.head_sha,source:'workflow-artifact',reason});
+  return {status:'unavailable',reason};
+ };
+ if(!trustedRecoveryRun(run,runId,repository))return unavailable('run_untrusted');
+ const list=await github(`/repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`);
+ if(!Array.isArray(list?.artifacts)||list.total_count>100)return unavailable('artifacts_ambiguous');
+ const matches=list.artifacts.filter(a=>a.name==='native-execution-diagnostics');
+ if(!matches.length)return list.total_count===list.artifacts.length?unavailable('artifact_missing'):{status:'skipped',reason:'artifact_listing_incomplete'};
+ if(matches.length>1)return unavailable('artifact_ambiguous');
+ if(matches[0].expired)return unavailable('artifact_expired');
+ let loaded;
+ try{loaded=await loadTrustedRecoveryDiagnostic({task,repository,github},{run,runId,matches,list});}
+ catch(error){
+  const message=String(error?.message??'');
+  if(!message.startsWith('NATIVE_WIP_RECOVERY_DENIED: ')||/read failed$/.test(message))throw error;
+  return unavailable('diagnostics_rejected');
+ }
+ if(loaded.diagnostics.wipCheckpoint){
+  try{validateDiagnostic(loaded,null);}catch{return unavailable('checkpoint_rejected');}
+ }
+ const row=evidenceRow(task,loaded,'workflow-artifact');
+ const result=await evidence.store(row);
+ return {status:'stored',digest:row.digest,existing:result?.existing===true};
 }
 function validateDiagnostic({run,runId,diagnostics},emptyBaselineSha){
  if(!diagnostics.wipCheckpoint){
@@ -451,6 +553,12 @@ export function recoveryCompletedEvidence(record,diagnostics){
    if(Object.hasOwn(saved,'visualEvidenceDigest')){
     if(!value.visualEvidence||digest(value.visualEvidence)!==saved.visualEvidenceDigest)fail('full lifecycle visual evidence missing or altered');
     delete expected.visualEvidence;expected.visualEvidenceDigest=saved.visualEvidenceDigest;
+   }
+   // The checkpoint keeps the structured verifier result as its digest and small facts
+   // (compactNativeEvidence); the full result is authenticated against that digest.
+   if(Object.hasOwn(saved,'structuredDigest')){
+    if(value.structured===undefined||digest(value.structured)!==saved.structuredDigest)fail('full lifecycle verification result missing or altered');
+    delete expected.structured;expected.structuredDigest=saved.structuredDigest;Object.assign(expected,verificationFacts(value.structured));
    }
    const omit=o=>Object.fromEntries(Object.entries(o).filter(([k])=>k!==field&&k!==hashKey));
    same(omit(expected),omit(saved),'full lifecycle candidate or verdict mismatch');

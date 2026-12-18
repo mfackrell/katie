@@ -120,7 +120,7 @@ test('maximum visual findings survive the real host decision boundary and recove
  }),/capacity pause/);
  const record={completedCheckpointSha:f.head,phase:'repair',lastCompleted:saved};
  const hydrated=recoveryCompletedEvidence(record,{lifecycleEvidence:full});assert.deepEqual(hydrated.review.visualEvidence,decision.visualEvidence);
- await assert.rejects(executeNativeDevelopmentLifecycle({recovery:{phase:'repair',completedCheckpointSha:f.head,lastCompleted:hydrated},candidateIdentity:()=>f.head,
+ await assert.rejects(executeNativeDevelopmentLifecycle({recovery:{phase:'repair',completedCheckpointSha:f.head,lastCompleted:hydrated},candidateIdentity:()=>f.head,verifyCandidate:async()=>f.verification,// Changed deliberately: a resumed candidate is verified again first.
   runPhase:async(phase,findings)=>{assert.equal(phase,'repair');assert.match(findings,/FINAL_TAIL/);assert.match(findings,/REPAIR_TAIL/);throw Error('verified full repair instructions');}
  }),/verified full repair instructions/);
 });
@@ -140,7 +140,7 @@ test('unchanged visual defects across changed candidate identities retain the ex
 test('32 actionable findings fit unchanged Git bounds and full instructions survive fresh repair recovery',async t=>{
  const f=await fixture(t),findings=Array.from({length:32},(_,i)=>'Finding '+i+': '+('specific visible correction ').repeat(10)).join('\n').slice(0,12000);
  let saved,full;const failedProof={...f.proof,passed:false,profiles:f.proof.profiles.map(p=>({...p,passed:false}))};
- await assert.rejects(executeNativeDevelopmentLifecycle({commitCandidate:()=>f.head,candidateIdentity:head=>f.git('rev-parse',head+'^{tree}'),verifyCandidate:async()=>({...f.verification,passed:false}),runPhase:async phase=>{
+ await assert.rejects(executeNativeDevelopmentLifecycle({commitCandidate:()=>f.head,candidateIdentity:head=>f.git('rev-parse',head+'^{tree}'),verifyCandidate:async()=>f.verification,runPhase:async phase=>{
   if(phase==='repair')throw Error('capacity pause');return{phase,reviewedHeadSha:f.head,verdict:'changes_requested',findings,visualEvidence:failedProof};
  },onCompleted:(e,complete)=>{saved={checkpointSha:f.head,...e};full=complete;}}),/capacity pause/);
  assert.equal(saved.adaptiveRepair.pendingRepair.priorFindings.length,32);
@@ -148,7 +148,7 @@ test('32 actionable findings fit unchanged Git bounds and full instructions surv
  const record=createNativeWipCheckpointer(f.options('123')).save({phase:'repair',boundary:true,lastCompleted:saved,reviewFindings:prose});
  assert.ok(record.reviewFindings.length<=1600);assert.ok(Buffer.byteLength(f.git('show','-s','--format=%B',record.checkpointSha))<24000);
  const completed=recoveryCompletedEvidence(record,{lifecycleEvidence:full});f.fresh(124);const recovery=f.prepare(record,completed);
- await assert.rejects(executeNativeDevelopmentLifecycle({recovery,candidateIdentity:()=>f.git('rev-parse','HEAD^{tree}'),runPhase:async(phase,instructions)=>{
+ await assert.rejects(executeNativeDevelopmentLifecycle({recovery,candidateIdentity:()=>f.git('rev-parse','HEAD^{tree}'),verifyCandidate:async()=>f.verification,runPhase:async(phase,instructions)=>{
   assert.equal(phase,'repair');for(let i=0;i<32;i++)assert.ok(instructions.includes('Finding '+i+':'));
   for(const p of VISUAL_PROFILES)assert.ok(instructions.includes('Visual '+p.id+':'));
   assert.ok(instructions.includes(f.verification.detail));throw Error('full authenticated instructions delivered');

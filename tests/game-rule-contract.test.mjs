@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateGameRules,validateGameAcceptance,runGameModelAcceptance} from '../lib/game-development/rule-contract.mjs';
+import {firstDifference} from '../scripts/project-game-rules.mjs';
 
 // Illustrative model of the user-specified 3x3 pilot: no claim of re-running
 // the historical game PR's browser or app runtime in this fixture.
@@ -105,6 +106,15 @@ test('wrong expected state and mutation produce explicit failed receipts',()=>{
   const wrong=runGameModelAcceptance(spec,acceptance,()=>({position:8,moves:99}));
   assert.equal(wrong.passed,false);
   assert.match(wrong.modelChecks[0].reason,/disagreed/);
+  // The first differing JSON path, expected and actual values, and the step.
+  const {step,difference}=wrong.modelChecks[0];
+  assert.equal(step,0);assert.match(difference.path,/^\$\./);assert.notEqual(difference.expected,difference.actual);
+  assert.match(wrong.modelChecks[0].reason,new RegExp('at '+difference.path.replace(/[$.[\]]/g,'\\$&')+': expected .+, actual '));
+  assert.ok(wrong.modelChecks[0].reason.length<=600);
+  assert.deepEqual(firstDifference({a:1,b:{c:[1,2]}},{a:1,b:{c:[1,3]}}),{path:'$.b.c[1]',expected:'2',actual:'3'});
+  assert.deepEqual(firstDifference({mode:'x'},{}),{path:'$.mode',expected:'"x"',actual:'(absent)'});
+  assert.deepEqual(firstDifference({},{extra:true}),{path:'$.extra',expected:'(absent)',actual:'true'});
+  assert.equal(firstDifference({a:[1]},{a:[1]}),null);
   const mutated=runGameModelAcceptance(spec,acceptance,state=>{state.position=2;return state});
   assert.equal(mutated.passed,false);
   assert.match(mutated.modelChecks[0].reason,/mutated previous state/);

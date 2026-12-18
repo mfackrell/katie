@@ -25,7 +25,7 @@ jobs:
     # Keep the pinned PostgreSQL 16 and native sandbox ABI on the qualified LTS image.
     runs-on: ubuntu-24.04
     # Two bounded isolated verifications plus native review/repair fit the owner window.
-    timeout-minutes: 120
+    timeout-minutes: 330
     outputs:
       branch: ${{ steps.task.outputs.branch }}
       issue: ${{ steps.task.outputs.issue }}
@@ -86,12 +86,12 @@ jobs:
           # These tools are captured from the trusted workflow/main checkout,
           # before switching to a prior project commit or running generated code.
           mkdir -p "$RUNNER_TEMP/project-tools" "$RUNNER_TEMP/agent-task"
-          cp scripts/project-game-rules.mjs scripts/project-game-check.mjs scripts/project-context.mjs scripts/project-browser-check.mjs scripts/project-sandbox.mjs scripts/project-postgres-fixture.mjs scripts/project-ci.mjs scripts/project-scope.mjs scripts/project-browser-engine.mjs scripts/project-visual-check.mjs scripts/recovery-scope.mjs "$RUNNER_TEMP/project-tools/"
+          cp scripts/project-game-rules.mjs scripts/project-game-check.mjs scripts/project-context.mjs scripts/project-browser-check.mjs scripts/project-sandbox.mjs scripts/project-postgres-fixture.mjs scripts/project-ci.mjs scripts/project-scope.mjs scripts/project-browser-engine.mjs scripts/project-visual-check.mjs scripts/project-perception.mjs scripts/recovery-scope.mjs "$RUNNER_TEMP/project-tools/"
           node scripts/request-envelope.mjs unpack "$RUNNER_TEMP/original-agent-request.md"
           # Ordinary owner-authored projects must not depend on benchmark files.
           if grep -Eq -e '<!--[[:space:]]*katie-native-(benchmark|developer|task4a)[:[:space:]]' -e '<!--[[:space:]]*katie-native-provider[:[:space:]]' "$RUNNER_TEMP/original-agent-request.md"; then
             mkdir -p "$RUNNER_TEMP/native-host"
-            cp scripts/benchmark/{native-runtime-capsule,native-dispatch-contract,developer-dispatch-contract,provider-execution-handoff,provider-execution-native,provider-execution-recovery,ordinary-native-authority,native-dispatch-cli,native-development-host,native-capacity-forecast,native-phase-profile,lifecycle-capacity,native-development-child,native-execution-evidence,native-wip-checkpoint,native-wip-recovery,task4a-verifier-recovery,task4a-failed-run-link,native-development-lifecycle,native-visual-recovery,native-http-bridge,native-provider-receipts,native-child-preflight,native-request-admission,native-worker-request,authenticated-native-gateway,task4a-successor-envelope,paid-dollar-ceiling,native-trust-boundary,shared-native-phase,shared-native-policy,shared-native-container}.mjs "$RUNNER_TEMP/native-host/"
+            cp scripts/benchmark/{native-run-policy,native-checkpoint-evidence,native-verification-summary,native-runtime-capsule,native-dispatch-contract,developer-dispatch-contract,provider-execution-handoff,provider-execution-native,provider-execution-recovery,ordinary-native-authority,native-dispatch-cli,native-development-host,native-capacity-forecast,native-phase-profile,lifecycle-capacity,native-development-child,native-execution-evidence,native-wip-checkpoint,native-wip-recovery,task4a-verifier-recovery,task4a-failed-run-link,native-development-lifecycle,native-visual-recovery,native-http-bridge,native-provider-receipts,native-child-preflight,native-request-admission,native-worker-request,authenticated-native-gateway,task4a-successor-envelope,paid-dollar-ceiling,native-trust-boundary,shared-native-phase,shared-native-policy,shared-native-container}.mjs "$RUNNER_TEMP/native-host/"
             node "$RUNNER_TEMP/native-host/native-dispatch-cli.mjs" verify "$RUNNER_TEMP/original-agent-request.md" "$RUNNER_TEMP/native-benchmark.json"
           else
             echo '{"native":false}' > "$RUNNER_TEMP/native-benchmark.json"
@@ -212,7 +212,7 @@ jobs:
         with:
           name: native-execution-diagnostics
           path: ${{ runner.temp }}/native-metered-review.json.diagnostics.json
-          retention-days: 7
+          retention-days: 30
           if-no-files-found: error
       - name: Preserve exact checkpoint recovery screenshots
         if: always() && steps.task.outputs.native == 'true'
@@ -220,7 +220,7 @@ jobs:
         with:
           name: native-recovery-visual-evidence
           path: ${{ runner.temp }}/native-recovery-visual-evidence/
-          retention-days: 7
+          retention-days: 30
           if-no-files-found: ignore
       - name: Preserve isolated verification screenshots
         if: always() && steps.task.outputs.native == 'true'
@@ -231,7 +231,7 @@ jobs:
             ${{ runner.temp }}/project-test-diagnostics-*/standalone-rail/*.png
             ${{ runner.temp }}/native-visual-*/*.jpg
             ${{ runner.temp }}/native-visual-*/manifest.json
-          retention-days: 7
+          retention-days: 30
           if-no-files-found: ignore
       - name: Autonomous developer
         if: steps.task.outputs.native != 'true'
@@ -335,7 +335,10 @@ jobs:
   test:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # Above the trusted verifier's own stage limits (typecheck, repository gate,
+    # fallback build, browser stages) plus installation, so the verifier reports
+    # which stage ran out of time instead of the job being cancelled.
+    timeout-minutes: 90
     outputs:
       passed: ${{ steps.check.outputs.passed }}
       head_sha: ${{ steps.check.outputs.head_sha }}
@@ -688,6 +691,13 @@ jobs:
         with:
           name: native-metered-review
           path: ${{ runner.temp }}/native-review
+      - name: Load native run diagnostics for the typed stop
+        if: needs.build.outputs.native == 'true' && needs.build.outputs.provider_execution != 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: native-execution-diagnostics
+          path: ${{ runner.temp }}/native-diagnostics
       - name: Load provider trial execution evidence
         if: needs.build.outputs.provider_execution == 'true'
         continue-on-error: true
@@ -747,11 +757,16 @@ jobs:
                 .finalReview.visualEvidence.headSha == $head and
                 .finalReview.visualEvidence.projectId == $project and
                 (.finalReview.visualEvidence.profiles | length == 6) and
-                (.review.verdict == "pass" or .review.verdict == "changes_requested") and
+                (.review == null or .review.verdict == "pass" or .review.verdict == "changes_requested") and
                 .finalReview.verdict == "pass" and
                 ((.repairPerformed == false and .review.verdict == "pass") or
                  (.repairPerformed == true and
                    (.review.verdict == "changes_requested" or
+                    (.review == null and
+                     .repairVerification.before.passed == false and
+                     (.repairVerification.before.head | type == "string" and test("^[a-f0-9]{40}$")) and
+                     .repairVerification.before.head != $head and
+                     .repairVerification.after.passed == true and .repairVerification.after.head == $head) or
                     (.review.verdict == "pass" and
                      ((.reviewRepair.before.verdict == "changes_requested" and
                        (.reviewRepair.before.head | type == "string" and test("^[a-f0-9]{40}$")) and
@@ -767,7 +782,7 @@ jobs:
               tested_head="$TEST_HEAD"
               visual_review="$(jq -c '.finalReview.visualEvidence' "$evidence")"
               if [[ "$(jq -r '.repairPerformed' "$evidence")" == true ]]; then
-                REVIEW="$(jq -r '.review.verdict' "$evidence")"; REPAIR='success'; RETEST="$TEST"; FINAL='pass'
+                REVIEW="$(jq -r '.review.verdict // "not_run"' "$evidence")"; REPAIR='success'; RETEST="$TEST"; FINAL='pass'
               else
                 REVIEW='pass'; REPAIR='skipped'; RETEST=''; FINAL=''
               fi
@@ -819,6 +834,31 @@ jobs:
               ' "$diagnostics")" || provider_evidence='null'
             fi
           fi
+          # Typed stop of a blocked native run: the host writes it into its diagnostics; a run that
+          # ended by timeout or cancel without diagnostics still gets one. Never overrides a real stop.
+          stop_json='null'
+          if [[ "${NATIVE:-false}" == true && "$PROVIDER_EXECUTION" != true && "$event_outcome" == BLOCKED ]]; then
+            diagnostics="$RUNNER_TEMP/native-diagnostics/native-metered-review.json.diagnostics.json"
+            if [[ -f "$diagnostics" ]]; then
+              stop_json="$(jq -ec --arg run "$GITHUB_RUN_ID" '
+                select(.runId == $run) | .stop | select(type == "object") |
+                select((.kind | IN("capacity_not_guaranteed","plan_exhausted","no_progress","run_time_exhausted","infrastructure","scope_or_authority")) and
+                       (.phase | type == "string" and test("^[a-z][a-z-]{0,39}$")) and (.continuable | type == "boolean")) |
+                {kind, phase, continuable, detail: ((.detail // "") | tostring | .[:600])} +
+                (if (.verification | type) == "object" and (.verification.passed | type) == "boolean"
+                      and ((.verification.head // "") | test("^([a-f0-9]{40})?$"))
+                      and (.verification.failedStages | type) == "array" and (.verification.failures | type) == "number"
+                 then {verification: {head: (.verification.head // null), passed: .verification.passed,
+                        failedStages: [.verification.failedStages[:12][] | select(type == "string" and test("^[a-z][a-z0-9-]{0,39}$"))],
+                        failures: (.verification.failures | floor | if . < 0 then 0 else . end),
+                        summary: ((.verification.summary // "") | tostring | .[:2400])}}
+                 else {} end)
+              ' "$diagnostics" 2>/dev/null)" || stop_json='null'
+            fi
+            if [[ "$stop_json" == null && "$BUILD" == cancelled ]]; then
+              stop_json='{"kind":"run_time_exhausted","phase":"implementation","continuable":true,"detail":"the build job was cancelled or reached its time limit before the host reported a stop"}'
+            fi
+          fi
           jq -n --arg repo "$GITHUB_REPOSITORY" --arg run "$GITHUB_RUN_ID" \
             --arg issue "$ISSUE" --arg pr "$PR" --arg result "$event_outcome" \
             --arg build "$BUILD" --arg test "$TEST" --arg review "$REVIEW" \
@@ -827,6 +867,7 @@ jobs:
             --argjson project_acceptance "$acceptance" \
             --argjson provider_evidence "$provider_evidence" \
             --argjson visual_review "$visual_review" \
+            --argjson stop "$stop_json" \
             '{
               version: 1, repository: $repo, run_id: ($run | tonumber),
               issue_number: ($issue | tonumber),
@@ -838,7 +879,8 @@ jobs:
                         repair: $repair, retest: $retest, final_review: $final }
             } + (if $project_acceptance == null then {} else {projectAcceptance: $project_acceptance} end)
               + (if $provider_evidence == null then {} else {providerExecutionEvidence: $provider_evidence} end)
-              + (if $visual_review == null then {} else {visualReview: $visual_review} end)' > "$RUNNER_TEMP/agent-result.json"
+              + (if $visual_review == null then {} else {visualReview: $visual_review} end)
+              + (if $stop == null then {} else {stop: $stop} end)' > "$RUNNER_TEMP/agent-result.json"
           if [[ -n "$PR" ]]; then gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/agent-report.md"; fi
           gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/agent-report.md"
       - name: Upload machine-readable agent completion event

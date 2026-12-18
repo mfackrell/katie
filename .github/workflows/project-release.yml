@@ -1,0 +1,177 @@
+name: project-release
+run-name: project-release ${{ inputs.phase }} ${{ inputs.ticket }}
+
+# General release of a completed Developer Orchestrator project. One workflow
+# for every project: nothing below names a project, a task, an issue or a path.
+#
+# The Katie server dispatches it with a signed handoff (the HMAC scheme and
+# secret of the native development handoff, own signature domain, short
+# expiry). The handoff binds project, task, issue, repository, verified head,
+# development run, approved scope prefixes and phase, and for the merge the
+# expected integration head and base. Each job authenticates it first and acts
+# only on what it binds.
+#
+#   integrate  current default-branch tree with every approved scope prefix
+#              made identical to the verified head -> release branch ->
+#              pull request -> FULL qualification of that exact commit
+#   merge      the default branch is fast-forwarded to that exact commit, only
+#              while it still points at the commit the integration was built
+#              on; then the production migration runs
+#
+# This workflow never deploys. Production deployments stay with the privileged
+# release operator; the server asks for one explicitly and verifies it live.
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Release phase. Must equal the phase bound by the signed handoff.
+        required: true
+        type: choice
+        options:
+          - integrate
+          - merge
+      ticket:
+        description: Dispatch ticket. Must equal the nonce bound by the signed handoff.
+        required: true
+        type: string
+      handoff:
+        description: Server-signed release handoff.
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  integrate:
+    name: Integrate the verified project head
+    if: inputs.phase == 'integrate' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    outputs:
+      outcome: ${{ steps.finish.outputs.outcome }}
+      reason: ${{ steps.finish.outputs.reason }}
+      pr_number: ${{ steps.finish.outputs.pr_number }}
+      head_sha: ${{ steps.finish.outputs.head_sha }}
+      base_sha: ${{ steps.finish.outputs.base_sha }}
+    env:
+      PROJECT_RELEASE_PHASE: integrate
+      PROJECT_RELEASE_TICKET: ${{ inputs.ticket }}
+      PROJECT_RELEASE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - name: Verify the signed release handoff
+        env:
+          KATIE_NATIVE_HANDOFF_HMAC_KEY: ${{ secrets.KATIE_NATIVE_HANDOFF_HMAC_KEY }}
+          PROJECT_RELEASE_HANDOFF: ${{ inputs.handoff }}
+        run: node scripts/project-release-handoff.mjs verify
+      - name: Refuse a replayed handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/project-release-github.mjs unique
+      - name: Verify the READY receipt of the development run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/project-release-github.mjs receipt
+      - name: Build the integration commit and assert that only the approved scope changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          node scripts/project-release-integrate.mjs build
+      - name: Publish the release branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          node scripts/project-release-integrate.mjs push
+      - name: Open the pull request and dispatch full qualification of the exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/project-release-github.mjs open
+      - name: Write the typed release receipt
+        id: finish
+        if: always()
+        run: node scripts/project-release-github.mjs finish
+      - name: Publish the typed release receipt
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: project-release-receipt
+          path: ${{ runner.temp }}/project-release/project-release-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+
+  merge:
+    name: Merge the qualified integration commit
+    if: inputs.phase == 'merge' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # One merge and its migration at a time for the whole repository.
+    concurrency:
+      group: project-release-merge
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: write
+    outputs:
+      outcome: ${{ steps.finish.outputs.outcome }}
+      reason: ${{ steps.finish.outputs.reason }}
+      pr_number: ${{ steps.finish.outputs.pr_number }}
+      head_sha: ${{ steps.finish.outputs.head_sha }}
+      base_sha: ${{ steps.finish.outputs.base_sha }}
+      merge_sha: ${{ steps.finish.outputs.merge_sha }}
+    env:
+      PROJECT_RELEASE_PHASE: merge
+      PROJECT_RELEASE_TICKET: ${{ inputs.ticket }}
+      PROJECT_RELEASE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - name: Verify the signed release handoff
+        env:
+          KATIE_NATIVE_HANDOFF_HMAC_KEY: ${{ secrets.KATIE_NATIVE_HANDOFF_HMAC_KEY }}
+          PROJECT_RELEASE_HANDOFF: ${{ inputs.handoff }}
+        run: node scripts/project-release-handoff.mjs verify
+      - name: Refuse a replayed handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/project-release-github.mjs unique
+      - name: Re-assert that the exact integration commit changes only the approved scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          node scripts/project-release-integrate.mjs check
+      - name: Merge with head and base match, then migrate production
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/project-release-github.mjs merge
+      - name: Write the typed release receipt
+        id: finish
+        if: always()
+        run: node scripts/project-release-github.mjs finish
+      - name: Publish the typed release receipt
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: project-release-receipt
+          path: ${{ runner.temp }}/project-release/project-release-receipt.json
+          if-no-files-found: error
+          retention-days: 30
