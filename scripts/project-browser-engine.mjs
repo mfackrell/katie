@@ -79,7 +79,7 @@ export function protectedPreviewHeaders(url, origin, original, cookies) {
  return {...headers,cookie:[...appCookies,'_vercel_jwt='+cookie.value].join('; '),
   'x-vercel-skip-toolbar':'1'};
 }
-export async function runScenarios(contract, origin, { executablePath, timeout = TOTAL_MS - 15_000, deployed = false, cookies = [], proxy, visualProfile, profile, perception = !deployed, excused, observe, cache = new Map(), control = false } = {}) {
+export async function runScenarios(contract, origin, { executablePath, timeout = TOTAL_MS - 15_000, deployed = false, cookies = [], proxy, visualProfile, profile, perception = !deployed, excused, observe, cache = new Map(), control = false, browser: shared, signals } = {}) {
   validateContract(contract);
   const platform = validatePlatformFindings(excused);
   const parsed = new URL(origin);
@@ -104,16 +104,24 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
       ...(proxy?{proxy}:{}), headless: true,
       timeout: launchTimeout
     });
-    if (!deployed) browser = await launchLocalChromium(launch,deadline);
-    timer = setTimeout(() => { void browser?.close().catch(() => {}); }, Math.max(1, deadline - Date.now()));
+    // A caller-owned browser (unit execution) is shared between units and is
+    // never launched or closed here; each scenario still gets a fresh context.
+    let context;
+    if (shared) browser = shared;
+    else if (!deployed) browser = await launchLocalChromium(launch,deadline);
+    timer = setTimeout(() => { void (shared ? context?.close() : browser?.close())?.catch(() => {}); }, Math.max(1, deadline - Date.now()));
     for (const [scenarioIndex, scenario] of (visualProfile?[{name:'Rendered visual inspection',steps:[]}]:contract.scenarios).entries()) {
-    if(deployed) browser = await launch();
+    if(deployed && !shared) browser = await launch();
     // Scenarios are independent test cases. Navigation within a scenario keeps
     // its storage, so reload persistence is tested without contaminating peers.
     const viewportProfile=visualProfile??profile;
-    const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false,...(viewportProfile?{viewport:{width:viewportProfile.width,height:viewportProfile.height},screen:{width:viewportProfile.width,height:viewportProfile.height},colorScheme:viewportProfile.colorScheme,isMobile:viewportProfile.isMobile,hasTouch:viewportProfile.isMobile,deviceScaleFactor:1}:{}),...(deployed?{extraHTTPHeaders:{'x-vercel-skip-toolbar':'1'}}:{}) });
+    context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false,...(viewportProfile?{viewport:{width:viewportProfile.width,height:viewportProfile.height},screen:{width:viewportProfile.width,height:viewportProfile.height},colorScheme:viewportProfile.colorScheme,isMobile:viewportProfile.isMobile,hasTouch:viewportProfile.isMobile,deviceScaleFactor:1}:{}),...(deployed?{extraHTTPHeaders:{'x-vercel-skip-toolbar':'1'}}:{}) });
     if(deployed && (cookies.length!==1||cookies[0]?.url!==origin+'/'))throw Error('Exact-origin Preview authorization required');
     let denied = [];
+    // Document responses with a server error status: an unhealthy deployment,
+    // reported to unit execution as an infrastructure signal.
+    const serverErrors = [];
+    const signal = (message, expired = Date.now() >= deadline) => signals?.push({ index: scenarioIndex, message: message ?? null, expired: Boolean(message) && expired, serverErrors: [...serverErrors] });
     await context.route('**/*', async route => {
       const request = route.request();
       if (!localRequestAllowed(request.url(), origin, request.method())) {
@@ -128,6 +136,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
         // request is independently checked before any bytes leave the process.
         try {
           const response = await route.fetch({ ...(deployed?{headers:protectedPreviewHeaders(request.url(),origin,request.headers(),cookies)}:{}),maxRedirects: 0, timeout: Math.max(1, Math.min(deployed?20_000:10_000, deadline - Date.now())) });
+          if (response.status() >= 500 && request.isNavigationRequest()) serverErrors.push(response.status());
           const location = response.headers().location;
           if (location && response.status() >= 300 && response.status() < 400 &&
               !localRequestAllowed(new URL(location, request.url()).href, origin, request.method())) {
@@ -203,6 +212,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
             // The platform reference: every finding of a render that contains no
             // project content. Only the application's own not-found response qualifies.
             checks.push({...visualProfile,...observed,issues:allIssues,passed:allIssues.length===0,status:opened?.status()??0,denied:denied.length});
+            signal(null);
             continue;
           }
           const attributed=attributeIssues(allIssues,platform,visualProfile.id);
@@ -210,6 +220,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
           if(denied.length)observed.issues.push({code:'browser-policy',element:'page',detail:denied[0]});
           const image=await page.screenshot({type:'jpeg',quality:75,timeout:stepTimeout()});
           checks.push({...visualProfile,...observed,passed:observed.issues.length===0,image,...(platform.length?{platformIssues:attributed.platform.slice(0,32)}:{})});
+          signal(null);
           continue;
         }
         await audit();
@@ -243,7 +254,9 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
         const visual=[...targetIssues,...stateIssues.filter(issue=>!targetIssues.some(old=>sameIssue(old,issue)))];
         if(visual.length)throw Object.assign(Error('Rendered visual acceptance failed: '+visual.map(i=>i.element+': '+i.detail).join('; ')),{visual:true});
         report(true, `${assertions} rendered application assertion(s) passed`);
+        signal(null);
       } catch (error) {
+        signal(String(error?.message ?? error), !error?.visual && Date.now() >= deadline);
         if(visualProfile){let image;try{image=await page.screenshot({type:'jpeg',quality:75,timeout:stepTimeout()});}catch{}checks.push({...visualProfile,passed:false,issues:[{code:'browser-visual-check',element:'page',detail:String(error.message).slice(0,600)}],controlsInspected:0,image});}
         else {
           // Running out of time is its own, explicit failure: nothing that was
@@ -255,12 +268,12 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
       }
       finally {
         await context.close().catch(() => {});
-        if(deployed) { await browser?.close().catch(()=>{}); browser=undefined; }
+        if(deployed && !shared) { await browser?.close().catch(()=>{}); browser=undefined; }
       }
     }
   } finally {
     clearTimeout(timer);
-    await browser?.close().catch(() => {});
+    if (!shared) await browser?.close().catch(() => {});
   }
   return checks;
 }
@@ -323,6 +336,12 @@ export async function runScenarioMatrixReport(contract,origin,options={}){
   }
   results.push({profile,checks,records});
  }
+ return assembleMatrixReport(contract,profiles,results,{budgetMs:allowed,seconds:Math.round((Date.now()-started)/100)/10});
+}
+// Folds per-profile scenario results ({profile, checks, records}, in profile
+// order; records as observed by runScenarios) into the matrix report. Shared by
+// the single-shot matrix and by unit execution, so both report identically.
+export function assembleMatrixReport(contract,profiles,results,{budgetMs,seconds}){
  const ids=profiles.map(p=>p.id),label=list=>profileSetLabel(list,profiles),failures=[],findings=[],platformSeen=[];
  const checks=contract.scenarios.map((scenario,index)=>{
   const functional=new Map(),visual=[];
@@ -360,8 +379,122 @@ export async function runScenarioMatrixReport(contract,origin,options={}){
  }
  for(const issue of issues)issue.profiles.sort((a,b)=>ids.indexOf(a)-ids.indexOf(b));
  const platformFindings=groupFindings(platformSeen,ids).slice(0,32).map(({code,element,detail,profiles:list})=>({code,element,detail,profiles:list}));
- return{checks,profiles:ids,failures,issues,platformFindings,budgetMs:allowed,seconds:Math.round((Date.now()-started)/100)/10};
+ return{checks,profiles:ids,failures,issues,platformFindings,budgetMs,seconds};
 }
 export async function runScenarioMatrix(contract,origin,options={}){
  return(await runScenarioMatrixReport(contract,origin,options)).checks;
+}
+
+// ---------------------------------------------------------------------------
+// Unit execution. A unit is (kind, profile[, scenario]); kinds: 'control' (the
+// platform reference render of one profile), 'scenario-matrix' (one approved
+// scenario in one profile) and 'visual' (the capture of one profile). A unit
+// ends COMPLETE (pass, or product findings in the existing shapes) or
+// INCONCLUSIVE with a typed infrastructure reason; an inconclusive unit never
+// counts as a pass or as a product failure. One browser serves all units of an
+// invocation (relaunched only if it went away), with a fresh context for every
+// scenario and profile. The single-shot functions above are unchanged.
+// ---------------------------------------------------------------------------
+// Changes whenever unit semantics or result shapes change; persisted progress
+// made by another engine version is never reused.
+export const ACCEPTANCE_ENGINE_VERSION='acceptance-units-1';
+export const INFRASTRUCTURE_REASONS=Object.freeze(['deadline','browser','network','server-error','redirect-loop','protection','measurement']);
+// A unit starts only while this much of the invocation's deadline remains
+// (measured: up to about 8 s per scenario unit with pixel measurement on a
+// loaded four-core machine; three times that).
+export const UNIT_START_MS=25_000;
+const unitKey=unit=>unit.kind+':'+unit.profile+(unit.kind==='scenario-matrix'?':'+unit.scenario:'');
+// Every unit of a deployed acceptance in execution order: per profile its
+// control render first (its findings excuse that profile's matching audit
+// findings one for one), then each scenario, then the capture.
+export function acceptanceUnits(contract,{kinds=['scenario-matrix','visual'],profiles=VISUAL_PROFILES}={}){
+ validateContract(contract);
+ const units=[];
+ for(const profile of profiles){
+  units.push({id:unitKey({kind:'control',profile:profile.id}),kind:'control',profile:profile.id});
+  if(kinds.includes('scenario-matrix'))contract.scenarios.forEach((_,scenario)=>units.push({id:unitKey({kind:'scenario-matrix',profile:profile.id,scenario}),kind:'scenario-matrix',profile:profile.id,scenario}));
+  if(kinds.includes('visual'))units.push({id:unitKey({kind:'visual',profile:profile.id}),kind:'visual',profile:profile.id});
+ }
+ return units;
+}
+// The infrastructure reason of a scenario end signal, or null when the outcome
+// belongs to the application. Never consulted for a passing assertion.
+export function classifyInfrastructure(signal){
+ if(!signal)return null;
+ if(signal.serverErrors?.length)return'server-error';
+ const message=String(signal.message??'');
+ if(!message)return null;
+ if(signal.expired||message.startsWith('budget-exceeded'))return'deadline';
+ if(/ERR_TOO_MANY_REDIRECTS/.test(message))return'redirect-loop';
+ if(/browserType\.launch|Target page, context or browser has been closed|Browser has been closed|Target crashed|browser has disconnected/i.test(message))return'browser';
+ if(/net::ERR_|ECONNREFUSED|ECONNRESET|EAI_AGAIN|socket hang up|Local request failed|^page\.goto: Timeout|^page\.waitForLoadState: Timeout/.test(message))return'network';
+ if(/^page\.screenshot:|Pixel measurement unavailable/.test(message))return'measurement';
+ return null;
+}
+const firstInfrastructure=signals=>{for(const signal of signals){const reason=classifyInfrastructure(signal);if(reason)return{reason,detail:signal.serverErrors?.length?'The deployment answered HTTP '+signal.serverErrors[0]:String(signal.message).slice(0,300)};}return null;};
+async function launchUnitBrowser({executablePath,deployed=false,proxy},deadline){
+ const launch=async(launchTimeout=Math.min(20_000,Math.max(1,deadline-Date.now())))=>playwright.launch({
+  executablePath:executablePath??await chromium.executablePath(),
+  args:deployed?chromium.args:chromium.args.filter(arg=>arg!=='--single-process'),
+  ...(proxy?{proxy}:{}),headless:true,timeout:launchTimeout});
+ return launchLocalChromium(launch,deadline);
+}
+// The excuse list of one profile from its completed control render; an
+// unavailable control render excuses nothing.
+export function controlExcuses(entry){
+ return entry?.available?platformReference([{id:entry.id,issues:entry.issues}]).findings:[];
+}
+// Runs `units` in order until `deadline` (epoch ms). `controls` holds control
+// results completed earlier (by profile id); a scenario or capture unit runs
+// only after the control render of its profile is complete. Every attempted or
+// skipped unit yields exactly one result; `onUnit` (awaited) persists it before
+// the next unit starts. Results:
+//   {unit, status:'complete', seconds, result}
+//   {unit, status:'inconclusive', started, seconds, reason, detail}
+//   {unit, status:'waiting', started:false} (its control render is not complete)
+export async function runAcceptanceUnits(contract,origin,units,{deadline,minStartMs=UNIT_START_MS,controls={},onUnit,perception=true,launchBrowser=launchUnitBrowser,...options}={}){
+ validateContract(contract);
+ if(!Number.isFinite(deadline))throw Error('Unit execution deadline required');
+ const known={...controls},results=[],cache=new Map();
+ let browser=null;
+ const done=async result=>{results.push(result);await onUnit?.(result);};
+ try{
+  for(const unit of units){
+   const profile=MATRIX_PROFILES.find(p=>p.id===unit.profile);
+   if(!profile||!['control','scenario-matrix','visual'].includes(unit.kind)||(unit.kind==='scenario-matrix'&&!contract.scenarios[unit.scenario]))throw Error('Unknown acceptance unit');
+   if(unit.kind!=='control'&&!known[unit.profile]){await done({unit,status:'waiting',started:false});continue;}
+   if(deadline-Date.now()<minStartMs){await done({unit,status:'inconclusive',started:false,seconds:0,reason:'deadline',detail:budgetExceeded('before this unit started')});continue;}
+   const started=Date.now(),seconds=()=>Math.round((Date.now()-started)/100)/10;
+   if(!browser?.isConnected()){
+    try{browser=await launchBrowser(options,deadline);}
+    catch(error){browser=null;await done({unit,status:'inconclusive',started:true,seconds:seconds(),reason:Date.now()>=deadline?'deadline':'browser',detail:String(error?.message??error).slice(0,300)});continue;}
+   }
+   const signals=[],common={...options,browser,cache,signals,perception,observe:undefined,profiles:undefined,timeout:Math.max(1,deadline-Date.now())};
+   let result,escaped=null;
+   try{
+    if(unit.kind==='control'){
+     const audit=await runControlAudit(origin,{...common,profiles:[profile]});
+     const entry=audit.profiles[0];
+     // An unavailable control render is a complete result (it excuses nothing)
+     // unless its cause is infrastructure.
+     if(!entry.available&&!signals.length&&classifyInfrastructure({message:entry.reason,expired:Date.now()>=deadline}))signals.push({message:entry.reason,expired:Date.now()>=deadline,serverErrors:[]});
+     result={id:profile.id,available:entry.available,...(entry.reason?{reason:entry.reason}:{}),issues:entry.issues};
+    }else if(unit.kind==='scenario-matrix'){
+     const records=[],single={...contract,scenarios:[contract.scenarios[unit.scenario]]};
+     const [check]=await runScenarios(single,origin,{...common,excused:controlExcuses(known[unit.profile]),control:false,profile,observe:record=>records.push(record)});
+     if(!check)throw Error('Target page, context or browser has been closed before the scenario reported');
+     result={check,record:records[0]?{...records[0],index:unit.scenario}:null};
+    }else{
+     const [capture]=await runScenarios(contract,origin,{...common,excused:controlExcuses(known[unit.profile]),control:false,visualProfile:profile});
+     if(!capture)throw Error('Target page, context or browser has been closed before the capture reported');
+     result=capture;
+    }
+   }catch(error){escaped={message:String(error?.message??error),expired:Date.now()>=deadline};}
+   const infrastructure=firstInfrastructure(signals)??(escaped?{reason:classifyInfrastructure(escaped)??'browser',detail:String(escaped.message).slice(0,300)}:null);
+   if(infrastructure){await done({unit,status:'inconclusive',started:true,seconds:seconds(),...infrastructure});continue;}
+   if(unit.kind==='control')known[unit.profile]=result;
+   await done({unit,status:'complete',seconds:seconds(),result});
+  }
+ }finally{await browser?.close().catch(()=>{});}
+ return results;
 }
