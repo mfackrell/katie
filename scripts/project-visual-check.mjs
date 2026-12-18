@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {mkdirSync,readFileSync,writeFileSync,lstatSync,realpathSync} from 'node:fs';
 import {join,resolve} from 'node:path';
+import {PERCEPTION,MEASURE_ATTEMPTS,PixelProbe,gatherRegions,regionTextContrast,regionDiscernible} from './project-perception.mjs';
 
 export const VISUAL_PROFILES=Object.freeze([
  {id:'mobile-390-light',width:390,height:844,colorScheme:'light',isMobile:true},
@@ -12,20 +13,78 @@ export const VISUAL_PROFILES=Object.freeze([
 ].map(Object.freeze));
 export const visualHash=value=>createHash('sha256').update(value).digest('hex');
 
-// These rendered checks supplement independent screenshot review. A heuristic
-// pass alone is deliberately not an attestation of visual quality.
-export async function inspectVisualPage(page,profile){
- return page.evaluate(async({mobile,expectedWidth})=>{
-  const issues=[],limit=32;
-  const add=(code,element,detail)=>{if(issues.length<limit)issues.push({code,element,detail});};
+// The scenario matrix exercises every capture profile and, in addition, every
+// phone profile turned sideways. The capture list above stays the reviewed set.
+export const MATRIX_PROFILES=Object.freeze([...VISUAL_PROFILES,...VISUAL_PROFILES.filter(p=>p.isMobile&&p.height>p.width).map(p=>Object.freeze({...p,id:p.id+'-landscape',width:p.height,height:p.width}))]);
+// Chromium cannot capture a taller picture; a longer page cannot be inspected completely.
+const PAGE_HEIGHT_LIMIT=16384;
+
+// The in-page half of the rendered audit. Computed styles decide only what
+// they can decide without doubt: text over a chain of plain colours, and an
+// empty control whose plain fill or border clearly differs from a plain
+// backdrop. Everything else that paint can hide (text over gradients or
+// images, faint fills, borders the colour of the page) is returned as
+// `pending` and judged from rendered pixels by the trusted process.
+async function auditPage({mobile,expectedWidth,pixels}){
+  const entries=[],pending=[];
+  const add=(code,element,detail)=>{entries.push({code,element,detail});};
+  const defer=item=>{entries.push(pending.push(item)-1);};
   const rgba=value=>{const v=String(value).match(/[\d.]+/g)?.map(Number);return v&&v.length>=3?[v[0],v[1],v[2],v[3]??1]:[0,0,0,0];};
   const composite=(fg,bg)=>[0,1,2].map(i=>fg[i]*fg[3]+bg[i]*(1-fg[3]));
   const luminance=c=>c.map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
   const contrast=(a,b)=>{const x=luminance(a),y=luminance(b);return(Math.max(x,y)+.05)/(Math.min(x,y)+.05);};
-  const background=element=>{const chain=[];for(let e=element;e;e=e.parentElement)chain.unshift(getComputedStyle(e));let color=[255,255,255],complex=false;for(const s of chain){color=composite(rgba(s.backgroundColor),color);if(s.backgroundImage!=='none')complex=true;}return{color,complex};};
+  // Plain colours composite exactly. A background image makes the backdrop a
+  // matter of pixels unless an opaque plain colour that contains the element
+  // lies in front of it.
+  const background=element=>{
+   const layers=[];let opaque=null,image=false,imageInFront=false;
+   for(let e=element;e;e=e.parentElement){
+    const s=getComputedStyle(e);
+    if(s.backgroundImage!=='none'){image=true;if(!opaque)imageInFront=true;}
+    if(!opaque){const c=rgba(s.backgroundColor);layers.push(c);if(c[3]>=.999)opaque=e;}
+   }
+   let color=[255,255,255];for(const c of layers.reverse())color=composite(c,color);
+   if(!image)return{color,complex:false};
+   if(imageInFront||!opaque)return{color,complex:true};
+   const inner=element.getBoundingClientRect(),outer=opaque.getBoundingClientRect();
+   return{color,complex:!(inner.left>=outer.left-.5&&inner.top>=outer.top-.5&&inner.right<=outer.right+.5&&inner.bottom<=outer.bottom+.5)};
+  };
   const shown=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&s.visibility!=='collapse'&&r.width>0&&r.height>0;};
   const identify=e=>e.id?'#'+e.id:(e.tagName.toLowerCase()+' '+(e.getAttribute('aria-label')||e.textContent||'').trim().slice(0,70));
   const hasPaint=e=>{const s=getComputedStyle(e);if(rgba(s.backgroundColor)[3]>.05||s.backgroundImage!=='none'||s.boxShadow!=='none')return true;return ['Top','Right','Bottom','Left'].some(side=>parseFloat(s['border'+side+'Width'])>=1&&rgba(s['border'+side+'Color'])[3]>.05&&!['none','hidden'].includes(s['border'+side+'Style']));};
+  // Unambiguous by computed style alone: an opaque plain fill, or a full plain
+  // border, at non-text contrast against a plain backdrop.
+  const plainlyPainted=(e,opacity)=>{
+   const s=getComputedStyle(e);if(opacity<.999||s.backgroundImage!=='none'||!e.parentElement)return false;
+   const behind=background(e.parentElement);if(behind.complex)return false;
+   const fill=rgba(s.backgroundColor);if(fill[3]>.05&&contrast(composite(fill,behind.color),behind.color)>=3)return true;
+   return ['Top','Right','Bottom','Left'].every(side=>parseFloat(s['border'+side+'Width'])>=1&&!['none','hidden'].includes(s['border'+side+'Style'])&&contrast(composite(rgba(s['border'+side+'Color']),behind.color),behind.color)>=3);
+  };
+  // The part of a client rectangle that ancestors' overflow leaves visible.
+  const visibleRect=(element,r)=>{
+   let left=r.left,top=r.top,right=r.right,bottom=r.bottom,position=getComputedStyle(element).position;
+   for(let a=element.parentElement;a&&position!=='fixed';a=a.parentElement){
+    const s=getComputedStyle(a);
+    if(position==='absolute'&&s.position==='static')continue;
+    if(a!==document.documentElement&&a!==document.body&&(s.overflowX!=='visible'||s.overflowY!=='visible')){
+     const b=a.getBoundingClientRect(),x=b.left+a.clientLeft,y=b.top+a.clientTop;
+     if(s.overflowX!=='visible'){left=Math.max(left,x);right=Math.min(right,x+a.clientWidth);}
+     if(s.overflowY!=='visible'){top=Math.max(top,y);bottom=Math.min(bottom,y+a.clientHeight);}
+    }
+    position=s.position;
+   }
+   return right-left>=1&&bottom-top>=1?{x:left,y:top,width:right-left,height:bottom-top}:null;
+  };
+  const pathOf=node=>{
+   const parts=[];
+   for(let n=node;;){
+    const parent=n.parentNode;if(!parent||parent.nodeType===11)return null;
+    if(parent.nodeType===9){parts.unshift(':root');break;}
+    let index=1;for(let s=n.previousElementSibling;s;s=s.previousElementSibling)index++;
+    parts.unshift(':nth-child('+index+')');n=parent;
+   }
+   return parts.join(' > ');
+  };
   const controls=[...document.querySelectorAll('button,a[href],input:not([type="hidden"]),select,textarea,[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="slider"]')].filter(shown);
   if(Math.abs(innerWidth-expectedWidth)>1)add('layout-viewport','page',`Layout viewport ${innerWidth}px does not match the actual ${expectedWidth}px device viewport.`);
   if(controls.length>250)add('control-limit','page','More than 250 rendered controls; complete inspection could not be bounded.');
@@ -53,9 +112,20 @@ export async function inspectVisualPage(page,profile){
    const text=(e.innerText||(['button','submit','reset'].includes(e.type)?e.value:'')||'').trim();
    const icon=[...e.querySelectorAll('svg,img,canvas,video')].some(shown);
    const pseudo=['::before','::after'].some(p=>{const x=getComputedStyle(e,p);return !['none','normal','""',"''"].includes(x.content)&&x.display!=='none'&&Number(x.opacity)>.1;});
-   if(!text&&!icon&&!pseudo&&!hasPaint(e)&&!['INPUT','SELECT','TEXTAREA'].includes(e.tagName))add('undiscernible-control',id,'Empty interactive control has no visible fill, border, icon or text.');
+   // The live state of a focus-only link exists only while it is focused, so it is never deferred to pixels.
+   const measurable=pixels&&!focusOnlyLink&&opacity>=.1,area=measurable?visibleRect(e,r):null;
+   if(!text&&!icon&&!pseudo&&!['INPUT','SELECT','TEXTAREA'].includes(e.tagName)){
+    const detail='Empty interactive control has no visible fill, border, icon or text.';
+    if(!hasPaint(e))add('undiscernible-control',id,detail);
+    else if(area&&!plainlyPainted(e,opacity)){const path=pathOf(e);if(path)defer({kind:'paint',rect:{x:r.left,y:r.top,width:r.width,height:r.height},visible:area,path,code:'undiscernible-control',element:id,detail,signature:[s.backgroundColor,s.backgroundImage,s.borderTopColor,s.borderRightColor,s.borderBottomColor,s.borderLeftColor,s.borderTopWidth,s.boxShadow,opacity].join('|')});}
+   }
    const bg=background(e),fg=rgba(s.color);
-   if(text&&!bg.complex){const ratio=contrast(composite(fg,bg.color),bg.color),large=parseFloat(s.fontSize)>=24||(parseFloat(s.fontSize)>=18.66&&Number(s.fontWeight)>=700),minimum=large?3:4.5;if(ratio+.01<minimum)add('text-contrast',id,`Rendered control text contrast ${ratio.toFixed(2)}:1 is below ${minimum}:1.`);}
+   if(text){
+    const large=parseFloat(s.fontSize)>=24||(parseFloat(s.fontSize)>=18.66&&Number(s.fontWeight)>=700),minimum=large?3:4.5;
+    if(!bg.complex){const ratio=contrast(composite(fg,bg.color),bg.color);if(ratio+.01<minimum)add('text-contrast',id,`Rendered control text contrast ${ratio.toFixed(2)}:1 is below ${minimum}:1.`);}
+    // WCAG 1.4.3 has no contrast requirement for inactive components.
+    else if(area&&!e.matches(':disabled')&&!e.closest('[aria-disabled="true"]'))defer({kind:'text',rect:area,opacity,minimum,subject:'control',element:id,signature:['control',minimum,opacity,s.color,s.fontSize,s.fontWeight,text.slice(0,200)].join('|')});
+   }
    if(!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&s.pointerEvents!=='none'&&r.top>=0&&r.bottom<=innerHeight){const top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);if(top&&top!==e&&!e.contains(top))add('covered-control',id,'Another rendered element covers the control centre.');}
    if(focusOnlyLink){e.blur();if(previousFocus&&previousFocus!==document.body&&typeof previousFocus.focus==='function')previousFocus.focus({preventScroll:true});}
   }
@@ -68,10 +138,57 @@ export async function inspectVisualPage(page,profile){
    if(++texts>500){add('text-limit','page','More than 500 rendered text nodes; complete inspection could not be bounded.');break;}
    const s=getComputedStyle(e),bg=background(e),id=identify(e);let opacity=1;for(let parent=e;parent;parent=parent.parentElement)opacity*=Number(getComputedStyle(parent).opacity);
    if(opacity<.1)add('invisible-text',id,'Rendered application text is transparent.');
-   if(!bg.complex){const ratio=contrast(composite(rgba(s.color),bg.color),bg.color),large=parseFloat(s.fontSize)>=24||(parseFloat(s.fontSize)>=18.66&&Number(s.fontWeight)>=700),minimum=large?3:4.5;if(ratio+.01<minimum)add('text-contrast',id,`Rendered application text contrast ${ratio.toFixed(2)}:1 is below ${minimum}:1.`);}
+   const large=parseFloat(s.fontSize)>=24||(parseFloat(s.fontSize)>=18.66&&Number(s.fontWeight)>=700),minimum=large?3:4.5;
+   if(!bg.complex){const ratio=contrast(composite(rgba(s.color),bg.color),bg.color);if(ratio+.01<minimum)add('text-contrast',id,`Rendered application text contrast ${ratio.toFixed(2)}:1 is below ${minimum}:1.`);}
+   else if(pixels&&opacity>=.1){const area=visibleRect(e,r);if(area)defer({kind:'text',rect:area,opacity,minimum,subject:'application',element:id,signature:['application',minimum,opacity,s.color,s.fontSize,s.fontWeight,node.textContent.trim().slice(0,200)].join('|')});}
   }
-  return{issues,controlsInspected:Math.min(controls.length,250),documentWidth:document.documentElement.scrollWidth,viewportWidth:innerWidth};
- },{mobile:profile.isMobile,expectedWidth:profile.width});
+  return{entries,pending,controlsInspected:Math.min(controls.length,250),documentWidth:document.documentElement.scrollWidth,documentHeight:document.documentElement.scrollHeight,viewportWidth:innerWidth,viewportHeight:innerHeight,scroll:{x:scrollX,y:scrollY}};
+}
+// Inspects the current page state. `probe` shares one set of pictures with
+// other measurements of the same state; the caller then settles the probe and
+// passes the result to conclude().
+export async function gatherVisualPage(page,profile,{probe=null,pixels=true,cache=null,complete=false}={}){
+ const first=await page.evaluate(auditPage,{mobile:profile.isMobile,expectedWidth:profile.width,pixels});
+ const tooTall=pixels&&first.pending.length>0&&first.documentHeight>PAGE_HEIGHT_LIMIT;
+ let regions=null;
+ if(pixels&&first.pending.length&&!tooTall){
+  if(!probe)throw Error('Pixel inspection requires a probe');
+  if(first.documentHeight>first.viewportHeight+1||first.documentWidth>first.viewportWidth+1)probe.requirePage();
+  regions=await gatherRegions(probe,first.pending.map(item=>({kind:item.kind,rect:item.kind==='paint'?item.visible:item.rect,box:item.rect,opacity:item.opacity??1,signature:item.signature,path:item.path})),{scroll:first.scroll,cache});
+ }
+ return{conclude(settled){
+  const verdicts=regions?regions.conclude(settled):[],all=[];let unstable=0;
+  if(tooTall)all.push({code:'page-limit',element:'page',detail:`Rendered page is taller than ${PAGE_HEIGHT_LIMIT}px; complete pixel inspection could not be bounded.`});
+  for(const entry of first.entries){
+   if(typeof entry!=='number'){all.push(entry);continue;}
+   const item=first.pending[entry],metrics=verdicts[entry];
+   if(!metrics)continue;
+   // What cannot be measured is reported, never assumed to be fine.
+   if(metrics.unmeasured){
+    if(metrics.unmeasured==='unstable')unstable++;
+    all.push({code:item.kind==='text'?'unmeasurable-text':'unmeasurable-control',element:item.element,detail:`Rendered ${item.kind==='text'?item.subject+' text contrast':'control paint'} could not be measured: ${metrics.unmeasured==='blocked'?'the page overrides the styles the trusted measurement applies.':'its rendered area kept changing during the measurement.'}`});
+    continue;
+   }
+   if(item.kind==='text'){const measured=regionTextContrast(metrics);if(measured!==null&&measured+PERCEPTION.contrastTolerance<item.minimum)all.push({code:'text-contrast',element:item.element,detail:`Rendered ${item.subject} text contrast ${measured.toFixed(1)}:1 is below ${item.minimum}:1.`});}
+   else if(!regionDiscernible(metrics))all.push({code:item.code,element:item.element,detail:item.detail});
+  }
+  return{issues:all.slice(0,32),controlsInspected:first.controlsInspected,documentWidth:first.documentWidth,viewportWidth:first.viewportWidth,...(complete?{allIssues:all}:{}),unstable};
+ }};
+}
+// These rendered checks supplement independent screenshot review. A heuristic
+// pass alone is deliberately not an attestation of visual quality.
+// `pixels:false` keeps the computed-style inspection only (no pictures taken).
+export async function inspectVisualPage(page,profile,options={}){
+ const pixels=options.pixels!==false;
+ for(let attempt=1;;attempt++){
+  const probe=pixels?new PixelProbe(page,{fullPage:false,deadline:options.deadline}):null;
+  let gathered,settled={changed:()=>false};
+  try{gathered=await gatherVisualPage(page,profile,{...options,pixels,probe});}
+  finally{if(probe)settled=await probe.settle();}
+  const {unstable,...observed}=gathered.conclude(settled);
+  // Repeated at once when the page changed underneath the measurement.
+  if(!unstable||attempt>=MEASURE_ATTEMPTS)return observed;
+ }
 }
 export function visualManifest(identity,profiles){
  if(!identity||!/^[a-f0-9]{40}$/.test(identity.headSha)||!/^[a-f0-9]{64}$/.test(identity.contractHash)||typeof identity.projectId!=='string')throw Error('Visual evidence identity required');

@@ -147,7 +147,7 @@ test('staging rejects duplicate matching directories and changed local image byt
 
 test('actual relocated native-host module restores using its trusted project-tools sibling',async t=>{
  const f=await fixture(t),native=join(f.root,'native-host'),tools=join(f.root,'project-tools');mkdirSync(native);mkdirSync(tools);
- cpSync('scripts/benchmark/native-visual-recovery.mjs',join(native,'native-visual-recovery.mjs'));cpSync('scripts/project-visual-check.mjs',join(tools,'project-visual-check.mjs'));
+ cpSync('scripts/benchmark/native-visual-recovery.mjs',join(native,'native-visual-recovery.mjs'));for(const tool of ['project-visual-check.mjs','project-perception.mjs'])cpSync('scripts/'+tool,join(tools,tool));
  const input=join(f.root,'input.json'),archive=join(f.root,'screenshots.zip');writeFileSync(archive,zip(f.files));writeFileSync(input,JSON.stringify({options:f.options,artifact:f.artifact}));
  const program=`import {readFileSync} from 'node:fs';import {restoreNativeVisualEvidence} from ${JSON.stringify(pathToFileURL(join(native,'native-visual-recovery.mjs')).href)};const {options,artifact}=JSON.parse(readFileSync(process.argv[1]));options.github=async(path,binary)=>binary?readFileSync(process.argv[2]):{total_count:1,artifacts:[artifact]};const result=await restoreNativeVisualEvidence(options);process.stdout.write(JSON.stringify({hash:result.evidence.manifestHash,images:result.evidence.images.length}));`;
  const result=JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',program,input,archive],{encoding:'utf8',timeout:10000}));
