@@ -92,3 +92,8 @@ export function supportedExtensionsForError(): string {
 export function isLegacyWordType(definition: FileTypeDefinition): boolean {
   return Boolean(definition.isLegacy && definition.sourceFormat === "word");
 }
+
+/** MIME type for a supported document extension, used when rebuilding files extracted from an archive. */
+export function mimeTypeForSupportedExtension(fileName: string): string | undefined {
+  return EXT_TO_TYPE.get(getFileExtension(fileName))?.mimeTypes[0];
+}
