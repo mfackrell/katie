@@ -26,7 +26,11 @@ const specs: readonly OfficialModelSpec[] = [
   { provider: "anthropic", modelId: "claude-opus-5-5", documentUrl: "https://platform.claude.com/docs/en/models/opus-5-5/overview.md", expectedInputPer1m: 4, expectedOutputPer1m: 20, reasoningTier: "high" },
   { provider: "anthropic", modelId: "claude-sonnet-5-5", documentUrl: "https://platform.claude.com/docs/en/models/sonnet-5-5/overview.md", expectedInputPer1m: 2, expectedOutputPer1m: 10, reasoningTier: "high" },
   // Fable is only promoted if its own first-party page becomes accessible and passes all checks.
-  { provider: "anthropic", modelId: "claude-fable-5-2", documentUrl: "https://platform.claude.com/docs/en/models/fable-5-2/overview.md", expectedInputPer1m: 8, expectedOutputPer1m: 40, reasoningTier: "high" }
+  { provider: "anthropic", modelId: "claude-fable-5-2", documentUrl: "https://platform.claude.com/docs/en/models/fable-5-2/overview.md", expectedInputPer1m: 8, expectedOutputPer1m: 40, reasoningTier: "high" },
+  // xAI's model pages (docs.x.ai redirects to docs.grok.com). Base rates are the < 200k prompt-token column.
+  { provider: "grok", modelId: "grok-4.7", documentUrl: "https://docs.grok.com/developers/models/grok-4.7.md", expectedInputPer1m: 2, expectedOutputPer1m: 6, reasoningTier: "high" },
+  { provider: "grok", modelId: "grok-4.6", documentUrl: "https://docs.grok.com/developers/models/grok-4.6.md", expectedInputPer1m: 2, expectedOutputPer1m: 6, reasoningTier: "high" },
+  { provider: "grok", modelId: "grok-4.3", documentUrl: "https://docs.grok.com/developers/models/grok-4.3.md", expectedInputPer1m: 1.25, expectedOutputPer1m: 2.5, reasoningTier: "medium" }
 ];
 
 export type PublishedModelEvidence = {
@@ -68,6 +72,7 @@ export function parseOfficialModelEvidence(
   spec: OfficialModelSpec, sourceText: string, requestedModelId = spec.modelId
 ): PublishedModelEvidence | null {
   if (sourceText.length > 160_000 || sourceText.length < 200) return null;
+  if (spec.provider === "grok") return parseXaiModelEvidence(spec, sourceText, requestedModelId);
   const officialId = sourceText.match(/^Model ID:\s*\x60([a-z0-9.-]+)\x60\s*$/m)?.[1];
   if (officialId !== spec.modelId) return null;
   if (requestedModelId !== spec.modelId) {
@@ -130,6 +135,42 @@ export function parseOfficialModelEvidence(
   };
 }
 
+/**
+ * xAI model pages state the model name, modalities, capabilities, context window
+ * and a two-column price table (< 200k and >= 200k prompt tokens) in markdown.
+ */
+function parseXaiModelEvidence(
+  spec: OfficialModelSpec, sourceText: string, requestedModelId: string
+): PublishedModelEvidence | null {
+  const officialId = sourceText.match(/^- \*\*Model name:\*\* \x60([a-z0-9.-]+)\x60\s*$/m)?.[1];
+  if (officialId !== spec.modelId || requestedModelId !== spec.modelId) return null;
+  const pricingSection = sourceText.split("## Pricing")[1]?.split(/\n## /)[0];
+  if (!pricingSection || !/\|\s*Type\s*\|\s*< 200k prompt tokens \(per 1M tokens\)\s*\|/.test(pricingSection)) return null;
+  const input = priceFromSection(pricingSection, "Input");
+  const output = priceFromSection(pricingSection, "Output");
+  if (input === null || output === null) return null;
+  const capability = (name: string) => new RegExp("^- \\*\\*" + name + ":\\*\\* Yes\\s*$", "m").test(sourceText);
+  if (!/^- \*\*Modalities:\*\* text, image → text\s*$/m.test(sourceText) || !capability("Reasoning")) return null;
+  const context = Number(sourceText.match(/^- \*\*Context window:\*\* ([0-9,]+) tokens\s*$/m)?.[1]?.replaceAll(",", ""));
+  if (!Number.isSafeInteger(context) || context <= 0) return null;
+  const toolCalling = capability("Function calling");
+  return {
+    documentUrl: spec.documentUrl, documentedModelId: spec.modelId,
+    inputPer1m: input, outputPer1m: output, reasoningTier: spec.reasoningTier,
+    supportsText: true, supportsVision: true,
+    // xAI documents web_search as a built-in server-side tool of its Responses API for tool-calling chat models.
+    supportsWebSearch: toolCalling,
+    supportsStructuredOutput: capability("Structured outputs"),
+    supportsToolCalling: toolCalling,
+    supportedEndpoints: ["responses"],
+    // xAI publishes no separate output cap; output shares the documented context window.
+    contextWindowTokens: context, maxOutputTokens: context,
+    pricingMatchesApprovedSchedule: input === spec.expectedInputPer1m && output === spec.expectedOutputPer1m,
+    pricingTier: "standard_base_per_1m",
+    hasVariableLongContextRates: /≥ 200k prompt tokens/.test(pricingSection)
+  };
+}
+
 /** Public documentation GET: no inference, no credentials and no provider billable call. */
 export async function fetchOfficialModelEvidence(
   spec: OfficialModelSpec,
@@ -138,7 +179,7 @@ export async function fetchOfficialModelEvidence(
 ): Promise<PublishedModelEvidence | null> {
   const url = new URL(spec.documentUrl);
   if (url.protocol !== "https:" ||
-      !["developers.openai.com", "platform.claude.com"].includes(url.hostname) ||
+      !["developers.openai.com", "platform.claude.com", "docs.grok.com"].includes(url.hostname) ||
       url.username || url.password || url.port || url.search || url.hash) return null;
   const response = await fetcher(spec.documentUrl, {
     redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5000),
