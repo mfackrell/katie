@@ -8,6 +8,7 @@ import {
 } from "@/lib/uploads/parse-text-files";
 import { supportedExtensionsForError } from "@/lib/uploads/file-type-helpers";
 import { chunkExtractedText } from "@/lib/uploads/document-chunking";
+import { isZipFile, MAX_ZIP_BYTES, readZipArchive } from "@/lib/uploads/zip-archive";
 
 const MAX_FILES = 5;
 const MAX_VIDEO_FILE_SIZE_BYTES = 200 * 1024 * 1024;
@@ -50,10 +51,14 @@ function isAllowedVideoFileType(file: File): boolean {
 }
 
 function supportedUploadTypesForError(): string {
-  return `${supportedExtensionsForError()}, mp4, mov, webm, m4v`;
+  return `${supportedExtensionsForError()}, zip, mp4, mov, webm, m4v`;
 }
 
 function assertSupportedUploadType(file: File): void {
+  if (isZipFile(file)) {
+    if (file.size > MAX_ZIP_BYTES) throw new Error(`Zip archive "${file.name}" is too large. Maximum is ${MAX_ZIP_BYTES / 1024 / 1024} MB.`);
+    return;
+  }
   if (IMAGE_MIME_TYPES.has(file.type)) {
     if (file.size > MAX_IMAGE_BYTES) throw new Error(`Image "${file.name}" is too large. Maximum is 20 MB.`);
     return;
@@ -255,13 +260,30 @@ export function validateUploadFiles(files: File[]): void {
 
 export async function buildFileReferences(files: File[]): Promise<FileReference[]> {
   validateUploadFiles(files);
-  const textLikeFiles = files.filter((file) => !isAllowedVideoFileType(file) && !IMAGE_MIME_TYPES.has(file.type));
+  const textLikeFiles = files.filter((file) => !isAllowedVideoFileType(file) && !IMAGE_MIME_TYPES.has(file.type) && !isZipFile(file));
   const parsedFiles = textLikeFiles.length > 0 ? await parseTextFiles(textLikeFiles) : [];
   const parsedByFile = new Map(textLikeFiles.map((file, index) => [file, parsedFiles[index]]));
 
   return Promise.all(
     files.map(async (file) => {
       if (IMAGE_MIME_TYPES.has(file.type)) return buildImageReference(file);
+      if (isZipFile(file)) {
+        // One attachment for the whole archive: its documents' text, each under its path.
+        const archive = await readZipArchive(file);
+        const extractedChunks = chunkExtractedText(archive.text);
+        return {
+          fileId: crypto.randomUUID(),
+          fileName: file.name,
+          mimeType: "application/zip",
+          preview: buildParsedTextPreview(file.name, "application/zip", archive.text),
+          extractedText: archive.text,
+          extractedChunks,
+          totalChunks: extractedChunks.length,
+          truncatedForContext: extractedChunks.length > 1,
+          extractionCoverage: archive.skipped.length > 0 ? "partial" : "full",
+          attachmentKind: "text",
+        } satisfies FileReference;
+      }
       const extension = getExtension(file.name);
       const parsed = parsedByFile.get(file);
       const mimeType = parsed?.mimeType || file.type || TEXT_EXTENSION_FALLBACK_MIME_TYPES.get(extension) || "text/plain";

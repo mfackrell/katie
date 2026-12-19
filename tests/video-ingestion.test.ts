@@ -138,7 +138,7 @@ test("buildFileReferences rejects unsupported extensions", async () => {
   await withUploadKeysDisabled(async () => {
     await assert.rejects(
       buildFileReferences([new File(["malware"], "payload.exe", { type: "application/octet-stream" })]),
-      /Allowed types: txt, md, json, csv, docx, doc, xlsx, xls, pdf, mp4, mov, webm, m4v\./
+      /Allowed types: txt, md, json, csv, docx, doc, xlsx, xls, pdf, zip, mp4, mov, webm, m4v\./
     );
   });
 });
@@ -147,12 +147,12 @@ test("buildFileReferences uses consistent supported-types messaging", async () =
   await withUploadKeysDisabled(async () => {
     await assert.rejects(
       buildFileReferences([new File(["oops"], "unsupported.bin", { type: "application/octet-stream" })]),
-      /Allowed types: txt, md, json, csv, docx, doc, xlsx, xls, pdf, mp4, mov, webm, m4v\./
+      /Allowed types: txt, md, json, csv, docx, doc, xlsx, xls, pdf, zip, mp4, mov, webm, m4v\./
     );
 
     await assert.rejects(
       buildFileReferences([new File([new Uint8Array([9])], "legacy.avi", { type: "video/avi" })]),
-      /Allowed types: txt, md, json, csv, docx, doc, xlsx, xls, pdf, mp4, mov, webm, m4v\./
+      /Allowed types: txt, md, json, csv, docx, doc, xlsx, xls, pdf, zip, mp4, mov, webm, m4v\./
     );
   });
 });
@@ -161,7 +161,7 @@ test("buildFileReferences rejects mismatched video extension", async () => {
   await withUploadKeysDisabled(async () => {
     await assert.rejects(
       buildFileReferences([new File([new Uint8Array([9])], "not-really-video.txt", { type: "video/mp4" })]),
-      /Allowed types: txt, md, json, csv, docx, doc, xlsx, xls, pdf, mp4, mov, webm, m4v\./
+      /Allowed types: txt, md, json, csv, docx, doc, xlsx, xls, pdf, zip, mp4, mov, webm, m4v\./
     );
   });
 });

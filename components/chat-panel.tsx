@@ -32,7 +32,7 @@ import { countCurrentAttachments } from "@/lib/uploads/attachment-manifest";
 import { useSavedState } from "@/components/saved-workspace-state";
 import type { FileReference } from "@/lib/providers/types";
 import { acknowledgeVideoUploads, uploadFilesDirect } from "@/lib/uploads/direct-upload-client";
-import { expandZipSelection, isSupportedComposerFile, isZipFile } from "@/lib/uploads/expand-zip-selection";
+import { isSupportedComposerFile } from "@/lib/uploads/composer-file-support";
 import { supportedExtensionsForError } from "@/lib/uploads/file-type-helpers";
 import type { Message } from "@/lib/types/chat";
 import { parseStructuredResponse, type StructuredResponse } from "@/lib/chat/structured-response";
@@ -3063,38 +3063,15 @@ export function ChatPanel({
 
   function handleFileChange(event: FormEvent<HTMLInputElement>) {
     const originChatId=chatId;
-    const picked = Array.from(event.currentTarget.files ?? []);
+    const selected = Array.from(event.currentTarget.files ?? []);
     // Clear the input so a file can be chosen again after it is removed.
     event.currentTarget.value = "";
-    if (picked.length === 0) {
+    if (selected.length === 0) {
       return;
     }
-    if (!picked.some(isZipFile)) {
-      addSelectedFiles(picked, originChatId, []);
-      return;
-    }
-    setUploadingFiles(true);
-    setStatusMessage("Unzipping…");
-    void expandZipSelection(picked)
-      .then(({ files, skipped }) => {
-        if (composerChatRef.current !== originChatId) return;
-        setUploadingFiles(false);
-        addSelectedFiles(files, originChatId, skipped);
-      })
-      .catch(() => {
-        if (composerChatRef.current !== originChatId) return;
-        setUploadingFiles(false);
-        setAttachmentError("Could not open the zip file.");
-      });
-  }
-
-  function addSelectedFiles(selected: File[], originChatId: string, skippedInArchive: string[]) {
     // Unsupported files are refused here, before they reach the composer, so they can never block sending.
     const files = selected.filter(isSupportedComposerFile);
-    const notices = [
-      ...selected.filter(file => !isSupportedComposerFile(file)).map(file => `"${file.name}" isn't a supported file type`),
-      ...(skippedInArchive.length > 0 ? [`skipped inside the zip: ${skippedInArchive.join(", ")}`] : []),
-    ];
+    const notices = selected.filter(file => !isSupportedComposerFile(file)).map(file => `"${file.name}" isn't a supported file type`);
     const attachmentNotice = notices.length > 0
       ? `${notices.join("; ")}. Allowed: ${supportedExtensionsForError()}, zip, images, mp4, mov, webm, m4v.`
       : "";
