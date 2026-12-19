@@ -585,3 +585,63 @@ test("D7: protected operations diagnostic uses the SAME effective verification a
   assert.equal(inactive.routing_eligibility, "disabled");
   assert.ok(inactive.status_reasons.includes("upstream_404"));
 });
+
+// Exact pages fetched 2026-12-19 from docs.grok.com (docs.x.ai redirects there).
+const grokDocs = Object.fromEntries(["grok-4.7", "grok-4.6", "grok-4.3"].map(id =>
+  [id, readFileSync(`tests/fixtures/model-docs/${id}-20261219.md`, "utf8")]));
+
+test("xAI first-party model pages verify Grok base rates, capabilities and context window", async () => {
+  const expected = {
+    "grok-4.7": { input: 2, output: 6, context: 500_000 },
+    "grok-4.6": { input: 2, output: 6, context: 500_000 },
+    "grok-4.3": { input: 1.25, output: 2.5, context: 1_000_000 },
+  } as const;
+  for (const [id, rates] of Object.entries(expected)) {
+    const spec = officialModelSpec("grok", id);
+    assert.ok(spec, id);
+    assert.equal(spec.documentUrl, `https://docs.grok.com/developers/models/${id}.md`);
+    const published = parseOfficialModelEvidence(spec, grokDocs[id]);
+    assert.ok(published, id);
+    assert.equal(published.documentedModelId, id);
+    assert.equal(published.inputPer1m, rates.input, id);
+    assert.equal(published.outputPer1m, rates.output, id);
+    assert.equal(published.pricingMatchesApprovedSchedule, true, id);
+    assert.equal(published.contextWindowTokens, rates.context, id);
+    assert.equal(published.hasVariableLongContextRates, true, id);
+    assert.equal(published.supportsToolCalling, true, id);
+    assert.equal(published.supportsWebSearch, true, id);
+    assert.equal(published.supportsStructuredOutput, true, id);
+    assert.deepEqual(published.supportedEndpoints, ["responses"], id);
+  }
+  const spec = officialModelSpec("grok", "grok-4.7")!;
+  const fetched = await fetchOfficialModelEvidence(spec, spec.modelId, async (url, options) => {
+    assert.equal(url, "https://docs.grok.com/developers/models/grok-4.7.md");
+    assert.equal(options?.redirect, "error");
+    return new Response(grokDocs["grok-4.7"], { status: 200 });
+  });
+  assert.equal(fetched?.inputPer1m, 2);
+  const now = "2026-12-19T16:40:00.000Z";
+  const verified = retainOfficialModelEvidence({
+    ...syntheticRecord(now), provider_name: "grok", model_id: "grok-4.7", normalized_model_id: "grok-4.7",
+    pricing_status: "missing", pricing_input_per_1m: null, pricing_output_per_1m: null, supports_web_search: true,
+  } as unknown as Parameters<typeof retainOfficialModelEvidence>[0], undefined, fetched!, now);
+  assert.equal(verified.pricing_status, "verified");
+  assert.equal(verified.capability_status, "verified");
+  assert.equal(verified.routing_eligibility, "verified");
+  assert.equal(verified.pricing_input_per_1m, 2);
+  assert.equal(verified.pricing_output_per_1m, 6);
+  assert.equal(verified.supports_web_search, true);
+});
+
+test("changed, wrong-model or malformed xAI pages cannot verify Grok pricing", () => {
+  const spec = officialModelSpec("grok", "grok-4.7")!;
+  const doc = grokDocs["grok-4.7"];
+  const changed = parseOfficialModelEvidence(spec, doc.replace("| Output | $6.00 |", "| Output | $7.00 |"));
+  assert.ok(changed);
+  assert.equal(changed.pricingMatchesApprovedSchedule, false, "a changed Grok price must fail closed");
+  assert.equal(parseOfficialModelEvidence(spec, grokDocs["grok-4.6"]), null, "another model's page");
+  assert.equal(parseOfficialModelEvidence(spec, doc.replace("## Pricing", "## Costs")), null);
+  assert.equal(parseOfficialModelEvidence(spec, doc.replace("text, image → text", "text → text")), null);
+  assert.equal(parseOfficialModelEvidence(spec, doc, "grok-4.7-latest"), null, "aliases are not verified");
+  assert.equal(officialModelSpec("grok", "grok-4.20-0309-reasoning"), null);
+});
