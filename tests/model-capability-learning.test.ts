@@ -12,6 +12,7 @@ import { resolveRoutingEvidence } from "../lib/router/observed-evidence";
 import { buildCandidateMetadata } from "../lib/router/model-intent";
 import { compactRoutingCandidateProfiles } from "../lib/router/capability-matrix";
 import type { RegistryRoutingModel } from "../lib/models/registry";
+import { parseGrade, pickGrader, toAssessment } from "../lib/models/conversation-grading";
 
 const now=new Date().toISOString();
 const when=(ago:number)=>new Date(Date.parse(now)-ago).toISOString();
@@ -434,4 +435,23 @@ test("maintenance rechecks bounded same-scope review receipts outside the activi
     assert.equal(failed.failed_scopes.length,1);
     assert.deepEqual(maintainer.store("openai",model,metadata,failed).capability_learning,metadata.capability_learning);
   }finally{db.mock.restore();}
+});
+
+test("an automatic cross-family grade binds to the exact saved reply and becomes a conversation rating",async()=>{
+  const {records,model}=fixture();
+  const maintainer=createCapabilityLearningMaintainer(config);
+  const batch=await maintainer.refresh(now,async()=>({records:[records],inspected:1}));
+  const observation=batch.observations[0];
+  const grader=pickGrader("openai");
+  assert.deepEqual(grader,{provider:"google",model:"gemini-2.5-flash"},"OpenAI replies are never graded by OpenAI");
+  const grade=parseGrade('{"scores":{"conversational_intelligence":2,"emotional_intelligence":1,"contextual_continuity":2,"instruction_following":0},"reason":"Lectured instead of answering."}')!;
+  const assessment=toAssessment({provider:"openai",model,observation},grade,grader,now);
+  assert.equal(assessment.method,"automatic-cross-family-v1");
+  assert.equal(assessment.reviewer,"google:gemini-2.5-flash");
+  const metadata=maintainer.store("openai",model,{capability_reviewed_assessments:[assessment]},batch);
+  const result=runWithStandaloneAccounting(accounting,()=>maintainer.read("openai",model,metadata,now))!;
+  assert.equal(result.ratings.conversational_intelligence?.value,10);
+  assert.equal(result.ratings.emotional_intelligence?.value,6);
+  assert.equal(result.ratings.instruction_following?.value,1);
+  assert.equal(result.ratings.creativity_humor,undefined,"omitted dimensions stay unmeasured");
 });

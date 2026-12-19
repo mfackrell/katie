@@ -10,6 +10,8 @@ import { getModelPrice, priceTokenUsage, PRICING_VERSION, type AccountingProvide
 export const MEMORY_ACTIVITIES = new Set([
   "memory-summary", "memory-relevance", "memory-edit",
   "memory-maintenance", "memory-extraction",
+  // Automatic conversation grading is the same kind of metered infrastructure work.
+  "conversation-grading",
 ]);
 type MemoryUsage = {
   input: number; output: number; cached: number; written: number;

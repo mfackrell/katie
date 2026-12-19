@@ -31,6 +31,10 @@
       "schedule": "*/5 * * * *"
     },
     {
+      "path": "/api/internal/conversation-grading",
+      "schedule": "2 */3 * * *"
+    },
+    {
       "path": "/api/internal/standalone-pricing/refresh",
       "schedule": "*/30 * * * *"
     },
