@@ -495,6 +495,9 @@ let stopPhase='implementation';
 const server=createNativeHttpBridge({
  beforeRequest:preserveWip,phaseBudget,
  onFailure:classification=>{gatewayFailure??=classification;},
+ // A writing round of a delivery plan that reaches its call or token cap ends as a finished
+ // turn; reviews and runs without a plan keep the stop.
+ roundEnd:()=>planGated&&!forecastRules&&['implementation','repair'].includes(capacityPhase),
  requireInputCount:true,
  db,grantToken,trialId:ordinary?null:proof.trialId,developerProjectId:ordinary?project.id:null,task4a,executionEpoch,
  providerNamespace:'openai-responses',upperTokens:perRequestCap,successorEnvelope:approval?.developer_authority?.task4aSuccessorEnvelope,providerExecutionForward,
@@ -550,6 +553,7 @@ try{
     // Under a delivery plan, a writing turn that left nothing to commit is followed up once in the
     // same session (same phase instance, same caps) before the lifecycle judges its progress.
     ,...(planGated&&!forecastRules&&!reviewing?['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1']:[])
+    ,...(planGated&&!forecastRules&&Number.isSafeInteger(phaseBudget.snapshot()?.maxCalls)?['--setenv','KATIE_NATIVE_ROUND_CALLS',String(phaseBudget.snapshot().maxCalls)]:[])
    ]
   });
   child=spawn('bwrap',args,{env:{PATH:process.env.PATH||''},stdio:['ignore','pipe','pipe']});

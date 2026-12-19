@@ -57,7 +57,7 @@
       "maxExpectedRepairs": 4,
       "unstructuredFailureDefects": 2,
       "expectedRepairsAfterImplementation": 1,
-      "contingencyRepairs": 4
+      "contingencyRepairs": 6
     },
     "expected": {
       "tokensPerCall": 12000
@@ -164,7 +164,7 @@
     "native.rounds.maxExpectedRepairs": "Upper bound for the expected repair rounds derived from known defects.",
     "native.rounds.unstructuredFailureDefects": "Known defects assumed for a failed verification result that does not list its failures (an older fail-fast result hides later failures).",
     "native.rounds.expectedRepairsAfterImplementation": "Repair rounds expected after a fresh implementation phase (no verification result exists yet).",
-    "native.rounds.contingencyRepairs": "Contingency repair rounds added on top of the expected ones (a verification failure, a review change request and their follow-ups each consume one round). Reduced only when a platform maximum requires it, which the plan then states.",
+    "native.rounds.contingencyRepairs": "Contingency repair rounds added on top of the expected ones (a verification failure, a review change request and their follow-ups each consume one round). Verification stops at its first failed stage, so the stages behind it can fail one after another, each costing a round of its own: the contingency allows one round for every verification stage and one for a review change request. Reduced only when a platform maximum requires it, which the plan then states.",
     "native.expected.tokensPerCall": "Prior for the actual tokens of one native call, used for the expected cost when the task has no settled native call.",
     "native.run.timeoutSeconds": "Graceful deadline of one workflow run, enforced by the native host. Must stay below the workflow job timeout so the checkpoint can still be saved.",
     "native.run.secondsPerCall": "Prior for the wall time of one native call including its tool work, used to size the number of runs when no phase timing was observed.",

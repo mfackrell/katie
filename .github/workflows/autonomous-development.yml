@@ -160,7 +160,9 @@ jobs:
         id: native_setup
         if: steps.task.outputs.native == 'true'
         run: |
-          npm install --no-save --package-lock=false --ignore-scripts @openai/codex-sdk@0.164.0
+          # The lockfile stays in force: the worker must see the same packages as the verifier.
+          npm install --no-save --ignore-scripts @openai/codex-sdk@0.164.0
+          git diff --exit-code -- package.json package-lock.json
           command -v bwrap >/dev/null || (sudo apt-get update && sudo apt-get install -y bubblewrap)
           command -v socat >/dev/null || (sudo apt-get update && sudo apt-get install -y socat)
           if [ ! -x /usr/lib/postgresql/16/bin/initdb ]; then

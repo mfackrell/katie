@@ -118,6 +118,25 @@ amounts, fail closed) are unchanged.
   takes no additional plan round. If nothing changed afterwards either, the
   lifecycle stops the run for lack of progress as before.
   Tests: `tests/native-worker-editing.test.mjs`.
+- A worker sees the same locked packages as the trusted verifier. The
+  development workflow installs the SDK beside the locked dependencies
+  without discarding the lockfile and fails if the manifest or the lockfile
+  changed, so a check the worker runs in its checkout reports what the
+  verifier will report. The worker is told so, and also that nothing can be
+  installed during a run: an import that does not resolve is a defect of the
+  importing file. It is told to run again the checks that failed before it
+  ends a turn, where the earlier repair rounds are (commits of its checkout),
+  and how many model requests its round allows.
+- A writing round (implementation or repair) of a plan-governed run that
+  reaches its call or token cap ends as a finished turn. The gateway bridge
+  answers the next request itself with a fixed notice
+  (`NATIVE_ROUND_END_NOTICE`): no provider is called, nothing is reserved or
+  charged, the cap on provider calls holds exactly. The lifecycle then commits
+  and verifies what the round changed and continues with the plan's next
+  round. A review that reaches its cap has no verdict and still stops the run
+  (`plan_exhausted`), as does every run without a delivery plan.
+  Tests: `tests/native-round-end.test.mjs` (with the real SDK in the gateway
+  qualification).
 - Every stop is typed and written to the completion receipt. Checkpoint
   evidence is stored durably (`developer_checkpoint_evidence`) so that a later
   decision does not depend on a workflow artifact that expires.
