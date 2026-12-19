@@ -103,7 +103,13 @@ jobs:
       - name: Install locked repository dependencies without hooks
         run: npm ci --ignore-scripts
       - name: Install pinned real Codex SDK
-        run: npm install --no-save --package-lock=false --ignore-scripts @openai/codex-sdk@0.164.0
+        run: npm install --no-save --ignore-scripts @openai/codex-sdk@0.164.0
+      - name: Locked packages stay in force beside the SDK
+        run: git diff --exit-code -- package.json package-lock.json
+      - name: Real SDK ends a writing round at its request cap as a finished turn
+        env:
+          KATIE_REQUIRE_NATIVE_SDK: '1'
+        run: node --test tests/native-round-end.test.mjs
       - name: Install sandbox and permit user namespace inside disposable runner
         run: |
           command -v bwrap >/dev/null || (sudo apt-get update && sudo apt-get install -y bubblewrap)
@@ -281,7 +287,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
-      - run: npm install --no-save --package-lock=false --ignore-scripts @openai/codex-sdk@0.164.0
+      - run: npm install --no-save --ignore-scripts @openai/codex-sdk@0.164.0
       - name: Install disposable qualification dependencies
         run: |
           sudo apt-get update
@@ -323,7 +329,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
-      - run: npm install --no-save --package-lock=false --ignore-scripts @openai/codex-sdk@0.164.0
+      - run: npm install --no-save --ignore-scripts @openai/codex-sdk@0.164.0
       - name: Install disposable qualification dependencies
         run: |
           sudo apt-get update
@@ -390,7 +396,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
-      - run: npm install --no-save --package-lock=false --ignore-scripts @openai/codex-sdk@0.164.0
+      - run: npm install --no-save --ignore-scripts @openai/codex-sdk@0.164.0
       - name: Install disposable qualification dependencies
         run: |
           sudo apt-get update
@@ -432,7 +438,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
-      - run: npm install --no-save --package-lock=false --ignore-scripts @openai/codex-sdk@0.164.0
+      - run: npm install --no-save --ignore-scripts @openai/codex-sdk@0.164.0
       - name: Install disposable qualification dependencies
         run: |
           sudo apt-get update
