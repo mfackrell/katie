@@ -1,4 +1,5 @@
 import { resolveRoutingEvidence } from "@/lib/router/observed-evidence";
+import { chooseConversationExploration } from "./conversation-exploration";
 import { isTerminalAttemptError } from "@/lib/collaboration/attempt-policy";
 import type { ProjectTransition } from "@/lib/chat/task-progress";
 import {
@@ -1446,6 +1447,21 @@ export async function chooseProvider(
             summary: "LLM-primary routing path.",
             overrideReason: null
           };
+          const exploration = consolidatedDecision ? chooseConversationExploration({
+            requestId: traceRequestId, intent, responsePurpose: resolvedIntent.responsePurpose,
+            secondaryIntents: resolvedIntent.secondaryIntents, hasImages: Boolean(options?.hasImages),
+            hasVideoInput: Boolean(options?.hasVideoInput), selected: validated,
+            available: availableByProvider, registryLookup,
+          }) : null;
+          const explored = exploration ? validateRoutingDecision(
+            { providerName: exploration.provider.name, modelId: exploration.modelId },
+            availableByProvider, intent, { registryLookup, actorRoutingProfile }) : null;
+          if (exploration && explored && !explored.changed) {
+            console.info("[RoutingExploration] selected", { requestId: traceRequestId,
+              judges: `${validated.provider.name}:${validated.modelId}`, explored: `${explored.provider.name}:${explored.modelId}` });
+            selected = { ...selected, provider: explored.provider, modelId: explored.modelId,
+              reasoning: exploration.reason, summary: "Conversation exploration for an unrated verified model." };
+          }
         }
       }
     }
