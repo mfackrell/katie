@@ -2,16 +2,21 @@ export type Mark = 'X' | 'O';
 export type Cell = Mark | '';
 
 export type GameState = {
+  mode: 'two_player' | 'vs_ai';
   board: Cell[];
+  result: 'in_progress' | 'x_wins' | 'o_wins' | 'draw';
+  status: string;
+  winner: '' | Mark;
   currentPlayer: Mark;
-  winner: Mark | null;
-  isDraw: boolean;
 };
 
-export type GameAction = {
-  type: 'play';
-  index: number;
-};
+export type GameAction =
+  | { type: 'noop' }
+  | { type: 'play'; index: number }
+  | { type: 'reset' }
+  | { type: 'reload' }
+  | { type: 'setMode'; mode: 'two_player' | 'vs_ai' }
+  | { type: 'aiPlayPending' };
 
 const WIN_LINES: ReadonlyArray<ReadonlyArray<number>> = [
   [0, 1, 2],
@@ -26,10 +31,12 @@ const WIN_LINES: ReadonlyArray<ReadonlyArray<number>> = [
 
 export function createInitialState(): GameState {
   return {
+    mode: 'two_player',
     board: Array<Cell>(9).fill(''),
+    result: 'in_progress',
+    status: "X's turn",
+    winner: '',
     currentPlayer: 'X',
-    winner: null,
-    isDraw: false,
   };
 }
 
@@ -44,11 +51,29 @@ function findWinner(board: Cell[]): Mark | null {
 }
 
 export function transition(state: GameState, action: GameAction): GameState {
-  if (action.type !== 'play') {
+  if (action.type === 'noop') {
     return state;
   }
 
-  if (state.winner || state.isDraw) {
+  if (action.type === 'reset' || action.type === 'reload') {
+    return {
+      ...createInitialState(),
+      mode: state.mode,
+    };
+  }
+
+  if (action.type === 'setMode') {
+    return {
+      ...createInitialState(),
+      mode: action.mode,
+    };
+  }
+
+  if (action.type === 'aiPlayPending') {
+    return state;
+  }
+
+  if (state.result !== 'in_progress') {
     return state;
   }
 
@@ -63,13 +88,40 @@ export function transition(state: GameState, action: GameAction): GameState {
   const nextBoard = [...state.board];
   nextBoard[action.index] = state.currentPlayer;
 
-  const winner = findWinner(nextBoard);
-  const isDraw = !winner && nextBoard.every((cell) => cell !== '');
+  const winMark = findWinner(nextBoard);
+
+  if (winMark) {
+    const result = winMark === 'X' ? 'x_wins' : 'o_wins';
+    return {
+      ...state,
+      board: nextBoard,
+      result,
+      status: `${winMark} wins`,
+      winner: winMark,
+      currentPlayer: winMark,
+    };
+  }
+
+  const isDraw = nextBoard.every((cell) => cell !== '');
+  if (isDraw) {
+    return {
+      ...state,
+      board: nextBoard,
+      result: 'draw',
+      status: 'Draw',
+      winner: '',
+      currentPlayer: state.currentPlayer,
+    };
+  }
+
+  const nextPlayer: Mark = state.currentPlayer === 'X' ? 'O' : 'X';
 
   return {
+    ...state,
     board: nextBoard,
-    currentPlayer: winner || isDraw ? state.currentPlayer : state.currentPlayer === 'X' ? 'O' : 'X',
-    winner,
-    isDraw,
+    result: 'in_progress',
+    status: `${nextPlayer}'s turn`,
+    winner: '',
+    currentPlayer: nextPlayer,
   };
 }

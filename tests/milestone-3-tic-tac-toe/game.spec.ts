@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+export {};
+
 const route = '/milestone-3-tic-tac-toe';
 
 test.describe('Milestone 3 tic-tac-toe', () => {
