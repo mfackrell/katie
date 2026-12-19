@@ -167,10 +167,11 @@ test('the repair contingency allows one round for every verification stage and o
 });
 
 // The pinned SDK is installed by the gateway qualification and by a development run, not by the
-// ordinary test job. Where it is required, its absence is a failure, never a skip.
+// ordinary test job, whose runner counts a skipped test as a failure: the test exists only where
+// the SDK does. The gateway qualification requires the SDK, so the test cannot silently vanish there.
 const sdk=await import('@openai/codex-sdk').then(module=>module.Codex,()=>null);
 if(process.env.KATIE_REQUIRE_NATIVE_SDK==='1')assert.ok(sdk,'the pinned SDK is required here');
-test('with the real SDK, a round at its cap finishes its turn: the commands that ran are kept and the worker exits cleanly',{skip:sdk?false:'the pinned SDK is not installed'},async()=>{
+if(sdk)test('with the real SDK, a round at its cap finishes its turn: the commands that ran are kept and the worker exits cleanly',async()=>{
  const scratch=mkdtempSync(join(tmpdir(),'native-round-end-')),home=join(scratch,'home'),state=join(home,'.codex'),root=join(scratch,'work');
  mkdirSync(state,{recursive:true});mkdirSync(root,{recursive:true});
  const git=(...args)=>execFileSync('git',['-C',root,'-c','user.email=worker@example.invalid','-c','user.name=worker',...args],{stdio:'ignore'});
