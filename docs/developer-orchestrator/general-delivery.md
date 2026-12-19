@@ -127,6 +127,19 @@ amounts, fail closed) are unchanged.
   importing file. It is told to run again the checks that failed before it
   ends a turn, where the earlier repair rounds are (commits of its checkout),
   and how many model requests its round allows.
+- A reviewer may request changes only for a defect: a requirement of the
+  request that the work does not meet, behaviour that is wrong or unsafe, or a
+  change outside the approved scope. A screenshot fails only for a material
+  visual failure (something the requirements call for is missing from the
+  view in which they expect it, cut off, covered, or cannot be read or
+  operated; or the screenshot contradicts a placement the requirements
+  state). Placement, spacing and styling that the requirements do not state
+  are the implementer's choice, and a regression is something that worked or
+  met a requirement in the prior candidate and no longer does; content that
+  moved is a difference. Without this standard a review does not converge:
+  every repair moves something and the next review rejects the move. The
+  reviewer of the deployed result is held to the same words.
+  Tests: `tests/native-review-standard.test.mjs`.
 - A writing round (implementation or repair) of a plan-governed run that
   reaches its call or token cap ends as a finished turn. The gateway bridge
   answers the next request itself with a fixed notice
