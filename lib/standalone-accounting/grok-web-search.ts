@@ -8,7 +8,7 @@ import { priceTokenUsage, type ModelPrice } from "./pricing";
  */
 export const GROK_BOUNDED_WEB_POLICY_VERSION = "grok-web-2026-11-15-v1";
 export const GROK_WEB_SEARCH_FEE_MICROUSD = 5_000n;
-export const GROK_WEB_MAX_OUTPUT_TOKENS = 2048;
+export const GROK_WEB_MAX_OUTPUT_TOKENS = 16_384;
 
 type Json = Record<string, unknown>;
 const object = (v:unknown):v is Json => Boolean(v) && typeof v === "object" && !Array.isArray(v);

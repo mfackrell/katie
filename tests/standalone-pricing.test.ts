@@ -22,10 +22,10 @@ describe("immutable standalone pricing",()=>{
     expect(estimatePreparedRequest(chat({},"new-unpriced-model"))).toMatchObject({status:"unsupported",reservationMicrousd:null});
   });
   it("adds finite output caps before hashing and includes full output in estimated reservation",()=>{
-    const prepared=chat();expect(prepared.payload.max_tokens).toBe(4096);
-    const result=estimatePreparedRequest(prepared);expect(result.status).toBe("estimated");expect(result.outputAllowance).toBe(4096);expect(result.isCeiling).toBe(false);
+    const prepared=chat();expect(prepared.payload.max_tokens).toBe(16384);
+    const result=estimatePreparedRequest(prepared);expect(result.status).toBe("estimated");expect(result.outputAllowance).toBe(16384);expect(result.isCeiling).toBe(false);
     expect(BigInt(result.reservationMicrousd!)).toBeGreaterThan(40960n);
-    expect(prepareStandaloneRequest("openai","gpt-5","/v1/chat/completions",{model:"gpt-5",messages:[]}).payload.max_completion_tokens).toBe(4096);
+    expect(prepareStandaloneRequest("openai","gpt-5","/v1/chat/completions",{model:"gpt-5",messages:[]}).payload.max_completion_tokens).toBe(16384);
     expect(estimatePreparedRequest(freezePreparedRequest("openai","gpt-4o","/v1/chat/completions",{model:"gpt-4o",messages:[]})).status).toBe("unsupported");
   });
   it("uses exact integer money, cache usage and whole-request tier boundaries",()=>{
@@ -86,7 +86,7 @@ describe("immutable standalone pricing",()=>{
   });
   it("supports actual Gemini text config and fails on audio/image output/native files",()=>{
     const prepare=(config:Record<string,unknown>,parts:unknown[]=[{text:"hello"}])=>prepareStandaloneRequest("google","gemini-2.5-pro","/v1beta/models/gemini-2.5-pro:generateContent",{contents:[{role:"user",parts}],generationConfig:{responseModalities:["TEXT"],...config}});
-    expect(estimatePreparedRequest(prepare({thinkingConfig:{thinkingBudget:100}}))).toMatchObject({status:"estimated",outputAllowance:4196});
+    expect(estimatePreparedRequest(prepare({thinkingConfig:{thinkingBudget:100}}))).toMatchObject({status:"estimated",outputAllowance:16484});
     expect(estimatePreparedRequest(prepare({responseModalities:["IMAGE"]})).status).toBe("unsupported");
     expect(estimatePreparedRequest(prepare({},[{fileData:{mimeType:"application/pdf",fileUri:"file://1"}}])).status).toBe("unsupported");
   });

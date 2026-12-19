@@ -36,7 +36,7 @@ test("unsupported xAI tool fields and unlimited turns never qualify as web resea
   const body=prepared().payload;
   for(const bad of [
     {...body,max_turns:3},{...body,parallel_tool_calls:true},
-    {...body,max_output_tokens:4096},{...body,include:[]},
+    {...body,max_output_tokens:16_385},{...body,include:[]},
     {...body,tools:[{type:"web_search"},{type:"x_search"}]},
     {...body,tools:[{type:"web_search",enable_image_search:true}]},
     {...body,stream:true},

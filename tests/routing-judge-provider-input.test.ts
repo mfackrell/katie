@@ -30,15 +30,15 @@ const answerInput: ChatGenerateParams = {
 // Includes conversation context, persona, cache settings, endpoint and output allowance.
 const adapters = [
   { label: 'openai-chat', model: 'gpt-4.1-mini', create: () => new OpenAiProvider('fixture-not-a-real-key'),
-    answerHash: '597433d53f737cbaf41dae73c421017b77a1598e976e1d5b014cad7349f0f01d' },
+    answerHash: '9a57234fd7400c6a0bc1e518c4e0e12a7657f558c4c26b07b48828af805dcac4' },
   { label: 'openai-responses', model: 'gpt-5-mini', create: () => new OpenAiProvider('fixture-not-a-real-key'),
-    answerHash: '22f723340d0ae7ebdf72212d70b14430d416e46c7286030de9ab99ac8e32a3ce' },
+    answerHash: 'f8701a3f0301403685b14f2e9b29719c04d9eefad24be1d42c5bf280ac7348ee' },
   { label: 'anthropic', model: 'claude-haiku-5-5', create: () => new ClaudeProvider('fixture-not-a-real-key'),
     answerHash: 'c0c0d5f9cd5dd866cef7711d63ac956dae5100ed308ac3b9ebf001edb67da1c8' },
   { label: 'google', model: 'gemini-2.5-flash', create: () => new GoogleProvider('fixture-not-a-real-key'),
-    answerHash: '2bda5e2fdd82b6aaaf418f249db0e1d25b62bfbc8a9994e18e49c49b3361bc28' },
+    answerHash: '0bbaf2367bff53f253487419499e996a3236b90527901323116b45ca034ea295' },
   { label: 'grok', model: 'grok-4.3', create: () => new GrokProvider('fixture-not-a-real-key'),
-    answerHash: 'd81886806b3b4f2e41c1381391c51ec76c340aaaafe7e1b47ecfa30ecd8ea279' },
+    answerHash: '8cb4fb17ef17962d677e65c9db8b96ceb9dc4fb0a30ee6a62eeaf836a1fd8de8' },
 ];
 
 function harness(t: TestContext, entry: typeof adapters[number]) {

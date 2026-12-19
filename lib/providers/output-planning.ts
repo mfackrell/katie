@@ -1,5 +1,6 @@
 import type { ChatGenerateParams } from "./types";
 import { getModelPrice } from "@/lib/standalone-accounting/pricing";
+import { DEFAULT_OUTPUT_TOKENS } from "./output-limits";
 
 /**
  * A Best Answer long-form request reserves room for both visible deliverables
@@ -28,5 +29,5 @@ export function planBestAnswerOutputTokens(
   const visibleAllowance = 1_200 + sections * 400;
   const reasoningAllowance = Math.ceil(visibleAllowance * (/\bpro(?:-|$)/i.test(model) ? 1.6 : 1.1)) + 2_048;
   const proposed = Math.ceil((visibleAllowance + reasoningAllowance) / 512) * 512;
-  return Math.min(proposed, price.maxOutputTokens, price.maxContextTokens);
+  return Math.min(Math.max(proposed, DEFAULT_OUTPUT_TOKENS), price.maxOutputTokens, price.maxContextTokens);
 }

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { deepFreeze, getModelPrice, priceTokenUsage, PRICING_SNAPSHOT, type PricingSnapshot, OPENAI_NO_FEE_CACHE_RETENTIONS, type AccountingProvider, type ModelPrice } from "./pricing";
+import { boundedOutputTokens } from "../providers/output-limits";
 import { isBoundedGrokWebRequest, boundedGrokWebReservationMicrousd, boundedGrokWebCostFromReceipt, GROK_BOUNDED_WEB_POLICY_VERSION } from "./grok-web-search";
 /** Changing counting/admissibility rules requires a new estimator identity. */
 export const ESTIMATOR_VERSION = "standalone-estimator-v9";
@@ -36,9 +37,9 @@ export function prepareStandaloneRequest(provider:AccountingProvider,model:strin
   const body=JSON.parse(canonicalJson(payload)) as JsonObject;
   if(provider==="google") {
     const config=(body.generationConfig??body.config??{}) as JsonObject;
-    if(config.maxOutputTokens===undefined) config.maxOutputTokens=4096;
+    if(config.maxOutputTokens===undefined) config.maxOutputTokens=boundedOutputTokens(getModelPrice(provider,model)?.maxOutputTokens);
     if(body.config) body.config=config;else body.generationConfig=config;
-  } else if(body.max_tokens===undefined&&body.max_completion_tokens===undefined&&body.max_output_tokens===undefined) body[provider==="openai"&&!/responses/.test(endpoint)&&/^(gpt-[56]|o[1-9])/.test(model)?"max_completion_tokens":outputCapField(provider,endpoint)]=4096;
+  } else if(body.max_tokens===undefined&&body.max_completion_tokens===undefined&&body.max_output_tokens===undefined) body[provider==="openai"&&!/responses/.test(endpoint)&&/^(gpt-[56]|o[1-9])/.test(model)?"max_completion_tokens":outputCapField(provider,endpoint)]=boundedOutputTokens(getModelPrice(provider,model)?.maxOutputTokens);
   return freezePreparedRequest(provider,model,endpoint,body);
 }
 const obj=(x:JsonValue|undefined):JsonObject => x&&typeof x==="object"&&!Array.isArray(x)?x as JsonObject:{};
