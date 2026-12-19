@@ -25,6 +25,15 @@
   font: inherit;
 }
 
+.ttt-mode-controls button,
+#new-game {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  background: Canvas;
+}
+
 .ttt-mode-controls button.active {
   font-weight: 700;
 }
@@ -47,6 +56,9 @@
   aspect-ratio: 1;
   font-size: clamp(1.8rem, 8vmin, 2.6rem);
   line-height: 1;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  background: Canvas;
 }
 
 @media (orientation: landscape) and (max-height: 500px) {
