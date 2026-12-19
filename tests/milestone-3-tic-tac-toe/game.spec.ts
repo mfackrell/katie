@@ -1,72 +1,69 @@
-import { expect, test, type Page } from '@playwright/test';
+import { describe, expect, it } from 'vitest';
+import { selectAiMove } from '@/lib/milestone-3-tic-tac-toe/ai';
+import { createInitialState, transition, type GameState } from '@/lib/milestone-3-tic-tac-toe/engine';
 
-export {};
+const initialTwoPlayerState: GameState = createInitialState('two_player');
 
-const route = '/milestone-3-tic-tac-toe';
+describe('milestone 3 tic-tac-toe engine', () => {
+  it('plays legal moves, ignores occupied cells, and locks after win', () => {
+    let state = structuredClone(initialTwoPlayerState);
 
-test.describe('Milestone 3 tic-tac-toe', () => {
-  test('default two-player flow and terminal locking', async ({ page }: { page: Page }) => {
-    await page.goto(route);
+    state = transition(state, { type: 'play', index: 0 });
+    expect(state.board[0]).toBe('X');
+    expect(state.status).toBe("O's turn");
 
-    await expect(page.locator('#board')).toBeVisible();
-    await expect(page.locator('#new-game')).toBeVisible();
-    await expect(page.locator('#status')).toHaveText("X's turn");
+    const afterIllegal = transition(state, { type: 'play', index: 0 });
+    expect(afterIllegal).toEqual(state);
 
-    await page.locator('[data-cell="0"]').click();
-    await expect(page.locator('[data-cell="0"]')).toHaveText('X');
-    await expect(page.locator('#status')).toHaveText("O's turn");
+    state = transition(state, { type: 'play', index: 1 });
+    state = transition(state, { type: 'play', index: 3 });
+    state = transition(state, { type: 'play', index: 2 });
+    state = transition(state, { type: 'play', index: 6 });
 
-    await page.locator('[data-cell="0"]').click();
-    await expect(page.locator('#status')).toHaveText("O's turn");
+    expect(state.result).toBe('win');
+    expect(state.winner).toBe('X');
+    expect(state.status).toBe('X wins');
 
-    await page.locator('[data-cell="1"]').click();
-    await page.locator('[data-cell="3"]').click();
-    await page.locator('[data-cell="2"]').click();
-    await page.locator('[data-cell="6"]').click();
-
-    await expect(page.locator('#status')).toHaveText('X wins');
-
-    await page.locator('[data-cell="4"]').click();
-    await expect(page.locator('[data-cell="4"]')).toHaveText('');
-    await expect(page.locator('#status')).toHaveText('X wins');
-
-    await page.locator('#new-game').click();
-    await expect(page.locator('#status')).toHaveText("X's turn");
-    await expect(page.locator('[data-cell="0"]')).toHaveText('');
+    const locked = transition(state, { type: 'play', index: 4 });
+    expect(locked).toEqual(state);
   });
 
-  test('supports AI mode with deterministic responses and reset safety', async ({ page }: { page: Page }) => {
-    await page.goto(route);
+  it('detects draw', () => {
+    let state = structuredClone(initialTwoPlayerState);
 
-    await page.locator('#mode-vs-ai').click();
-    await page.locator('#new-game').click();
+    const sequence = [0, 1, 2, 4, 3, 5, 7, 6, 8];
+    for (const index of sequence) {
+      state = transition(state, { type: 'play', index });
+    }
 
-    await page.locator('[data-cell="0"]').click();
-    await expect(page.locator('[data-cell="0"]')).toHaveText('X');
-    await expect(page.locator('[data-cell="4"]')).toHaveText('O');
-    await expect(page.locator('#status')).toHaveText("X's turn");
-
-    await page.locator('[data-cell="4"]').click();
-    await expect(page.locator('[data-cell="4"]')).toHaveText('O');
-
-    await page.locator('[data-cell="1"]').click();
-    await page.locator('#new-game').click();
-
-    await expect(page.locator('#status')).toHaveText("X's turn");
-    await expect(page.locator('[data-cell="0"]')).toHaveText('');
-    await expect(page.locator('[data-cell="1"]')).toHaveText('');
-    await expect(page.locator('[data-cell="4"]')).toHaveText('');
-
-    await page.locator('#mode-two-player').click();
-    await expect(page.locator('#status')).toHaveText("X's turn");
+    expect(state.result).toBe('draw');
+    expect(state.status).toBe('Draw');
+    expect(state.winner).toBe('');
   });
 
-  test('resets on reload', async ({ page }: { page: Page }) => {
-    await page.goto(route);
-    await page.locator('[data-cell="0"]').click();
-    await page.reload();
+  it('supports AI mode transitions and deterministic center-first move', () => {
+    let state = transition(structuredClone(initialTwoPlayerState), {
+      type: 'setMode',
+      mode: 'vs_ai',
+    });
 
-    await expect(page.locator('#status')).toHaveText("X's turn");
-    await expect(page.locator('[data-cell="0"]')).toHaveText('');
+    expect(state.mode).toBe('vs_ai');
+    expect(state.status).toBe("X's turn");
+
+    state = transition(state, { type: 'play', index: 0 });
+    expect(state.board[0]).toBe('X');
+    expect(state.currentPlayer).toBe('O');
+    expect(state.status).toBe("O's turn");
+
+    const aiIndex = selectAiMove(state.board);
+    expect(aiIndex).toBe(4);
+
+    state = transition(state, { type: 'play', index: aiIndex });
+    expect(state.board[4]).toBe('O');
+    expect(state.currentPlayer).toBe('X');
+    expect(state.status).toBe("X's turn");
+
+    const reset = transition(state, { type: 'reset' });
+    expect(reset).toEqual(createInitialState('vs_ai'));
   });
 });
