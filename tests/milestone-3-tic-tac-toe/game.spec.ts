@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../playwright-shim';
+import { expect, test, type Page } from '@playwright/test';
 
 export {};
 
