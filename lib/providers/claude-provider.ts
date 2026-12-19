@@ -1,3 +1,4 @@
+import { DEFAULT_OUTPUT_TOKENS } from "./output-limits";
 import { createAccountingFetch } from "@/lib/standalone-accounting/dispatch";
 import { claudeCachedSystem, claudeInputUsage } from "./claude-cache";
 import { ProviderResponseError } from "./response-errors";
@@ -72,7 +73,7 @@ type ClaudeStreamEvent = {
   };
 };
 
-const CLAUDE_MAX_OUTPUT_TOKENS = 16_384;
+const CLAUDE_MAX_OUTPUT_TOKENS = DEFAULT_OUTPUT_TOKENS;
 
 function claudeWireRequestBody(params: {
   model: string;

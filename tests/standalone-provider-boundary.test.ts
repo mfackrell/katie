@@ -64,7 +64,7 @@ test('unpriced, unbounded or mixed xAI server tools fail preflight without spend
     {...base,tools:[{type:'web_search'},{type:'x_search'}]},
     {...base,max_turns:2},
     {...base,parallel_tool_calls:true},
-    {...base,max_output_tokens:8192},
+    {...base,max_output_tokens:16_385},
     {...base,tools:[{type:'web_search',enable_image_search:true}]},
     {...base,include:undefined},
   ];
@@ -207,7 +207,7 @@ test('each transmission reserves then atomically claims its exact capped frozen 
   assert.equal(sent.length, 2);
   assert.equal(fake.attempts.length, 2);
   assert.deepEqual(fake.events.slice(0, 6), ['pricing', 'admit', 'claim', 'send', 'checkpoint', 'settle']);
-  assert.equal(JSON.parse(sent[0]).max_tokens, 4096);
+  assert.equal(JSON.parse(sent[0]).max_tokens, 16384);
   const prepared = fake.attempts[0].prepared_payload;
   assert.equal(sent[0], prepared.serializedBody);
   assert.equal(fake.attempts[0].usage?.inputTokens, 100);

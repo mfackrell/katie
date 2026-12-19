@@ -47,7 +47,7 @@ test("long-form allowance is a frozen, priced request subject to ordinary contex
   assert.ok(BigInt(quote.reservationMicrousd!) > 0n);
   const routine = prepareStandaloneRequest("openai",base.modelId!,"/v1/responses",
     {model:base.modelId,input:[{role:"user",content:"Hi"}]});
-  assert.equal(routine.payload.max_output_tokens,4096,"other requests retain their original behavior");
+  assert.equal(routine.payload.max_output_tokens,16384,"other requests use the standard 16,384-token default");
 });
 
 test("provider-reported reasoning exhaustion never repeats the identical paid attempt", async () => {

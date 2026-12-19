@@ -1,3 +1,4 @@
+import { GROK_WEB_MAX_OUTPUT_TOKENS } from "@/lib/standalone-accounting/grok-web-search";
 import { createAccountingFetch } from "@/lib/standalone-accounting/dispatch";
 import { planBestAnswerOutputTokens } from "./output-planning";
 import { isStandaloneAccountingError } from "@/lib/standalone-accounting/context";
@@ -434,7 +435,7 @@ ${getKatieReasoningExplainerStatement()}` }]
         include: ["web_search_call.action.sources"],
         max_turns: 1,
         parallel_tool_calls: false,
-        max_output_tokens: 2048
+        max_output_tokens: GROK_WEB_MAX_OUTPUT_TOKENS
       })
     });
 

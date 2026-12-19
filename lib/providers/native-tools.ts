@@ -1,3 +1,4 @@
+import { DEFAULT_OUTPUT_TOKENS } from "./output-limits";
 import { createAccountingFetch } from "@/lib/standalone-accounting/dispatch";
 import { claudeCachedSystem, claudeInputUsage } from "./claude-cache";
 import { openAiCacheSettings } from "./openai-cache";
@@ -12,7 +13,7 @@ export async function nativeToolTurn(provider: LlmProvider['name'], apiKey: stri
   if (responsesApi) {
     url = 'https://api.openai.com/v1/responses';
     headers.Authorization = `Bearer ${apiKey}`;
-    body = { ...openAiCacheSettings(p.modelId, p.promptCacheKey), model: p.modelId, max_output_tokens: 4096, instructions: p.system, store: false,
+    body = { ...openAiCacheSettings(p.modelId, p.promptCacheKey), model: p.modelId, max_output_tokens: DEFAULT_OUTPUT_TOKENS, instructions: p.system, store: false,
       tools: p.tools.map(t => ({ type: 'function', ...t, strict: false })),
       input: p.messages.flatMap(m => m.role === 'tool'
         ? [{ type: 'function_call_output', call_id: m.callId, output: m.text }]
@@ -20,7 +21,7 @@ export async function nativeToolTurn(provider: LlmProvider['name'], apiKey: stri
   } else if (provider === 'anthropic') {
     url = 'https://api.anthropic.com/v1/messages';
     headers['x-api-key'] = apiKey; headers['anthropic-version'] = '2023-06-01';
-    body = { model: p.modelId, max_tokens: 4096, system: claudeCachedSystem(p.system, p.cacheablePersona),
+    body = { model: p.modelId, max_tokens: DEFAULT_OUTPUT_TOKENS, system: claudeCachedSystem(p.system, p.cacheablePersona),
       tools: p.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters })),
       messages: p.messages.map(m => m.role === 'tool'
         ? { role: 'user', content: [{ type: 'tool_result', tool_use_id: m.callId, content: m.text }] }
@@ -29,7 +30,7 @@ export async function nativeToolTurn(provider: LlmProvider['name'], apiKey: stri
   } else if (provider === 'google') {
     url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(p.modelId)}:generateContent`;
     headers['x-goog-api-key'] = apiKey;
-    body = { systemInstruction: { parts: [{ text: p.system }] }, generationConfig: { maxOutputTokens: 4096 },
+    body = { systemInstruction: { parts: [{ text: p.system }] }, generationConfig: { maxOutputTokens: DEFAULT_OUTPUT_TOKENS },
       tools: [{ functionDeclarations: p.tools.map(t => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) }],
       contents: p.messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: m.role === 'tool'
         ? [{ functionResponse: { name: m.callId, response: { result: m.text } } }]
@@ -37,7 +38,7 @@ export async function nativeToolTurn(provider: LlmProvider['name'], apiKey: stri
   } else {
     url = provider === 'grok' ? 'https://api.x.ai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
     headers.Authorization = `Bearer ${apiKey}`;
-    body = { ...(provider === "openai" ? openAiCacheSettings(p.modelId, p.promptCacheKey, "chat-completions") : {}), model: p.modelId, max_completion_tokens: 4096,
+    body = { ...(provider === "openai" ? openAiCacheSettings(p.modelId, p.promptCacheKey, "chat-completions") : {}), model: p.modelId, max_completion_tokens: DEFAULT_OUTPUT_TOKENS,
       tools: p.tools.map(t => ({ type: 'function', function: t })),
       messages: [{ role: 'system', content: p.system }, ...p.messages.map(m => m.role === 'tool'
         ? { role: 'tool', tool_call_id: m.callId, content: m.text }
