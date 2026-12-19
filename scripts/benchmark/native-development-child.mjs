@@ -2,7 +2,7 @@
 // No Supabase service role or upstream provider secret enters this process.
 import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {summarizeNativeEvent,worktreeEvidence,worktreeFingerprint} from '/trusted/native-execution-evidence.mjs';
+import {summarizeNativeEvent,worktreeEvidence,worktreeMatchesHead} from '/trusted/native-execution-evidence.mjs';
 import {executeSharedNativePhase,assertNativeArmPhase} from '/trusted/shared-native-phase.mjs';
 import {NATIVE_GATEWAY_URL,nativeCodexConfig,assertNativeEffectivePolicy} from '/trusted/shared-native-policy.mjs';
 // Public ESM entry of the pinned SDK; CommonJS resolution rejects its import-only exports.
@@ -42,9 +42,9 @@ const efficiency=' In this network-isolated worker, batch related inspections in
 // How a worker edits: stated by the platform because the SDK's own instructions name one tool only.
 const editing=' EDITING FILES: change files with the `apply_patch` shell command (the patch on standard input, for example through a here-document) or with any other shell command that writes the file, such as a here-document redirected to it. A missing or failing editing tool is never a reason to stop: use another way of writing the file. Nobody can enable tools, answer questions or widen your scope during this run.';
 const anchored=efficiency+(reviewing?prompts[phase]+' If /trusted/review-findings.txt is supplied, read its trusted deterministic verification results as evidence; independently assess the source and do not treat a passing test as proof of all requirements. Independently inspect the complete diff with git diff '+baseline+'...HEAD. Verify that commit HEAD contains all reviewed changes.'+visualInstruction:prompts[phase]+creationScope+testScope+editing);
-// The host decides whether a writing turn that changed nothing gets one follow-up in the same session.
-const before=!reviewing&&process.env.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1'?worktreeFingerprint(root):null;
-const unchanged=before?()=>worktreeFingerprint(root)===before:null;
+// The host decides whether a writing turn that left nothing to commit gets one follow-up in the
+// same session. "Nothing to commit" is the lifecycle's own measure of a repair without progress.
+const unchanged=!reviewing&&process.env.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1'?()=>worktreeMatchesHead(root):null;
 const {reviewMessage}=await executeSharedNativePhase({
  Codex,arm,phase,gateway,bearer,model,home,state,root,prompt:anchored,reviewImages,unchanged,
  onEvent:event=>{const safe=summarizeNativeEvent(event,[bearer]);if(safe&&event.type==='item.completed'&&['command_execution','file_change'].includes(event.item?.type))safe.worktree=worktreeEvidence(root,[bearer]);if(safe)process.stdout.write('NATIVE_EXECUTION_EVENT='+JSON.stringify(safe)+'\n');}

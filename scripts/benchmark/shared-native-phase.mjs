@@ -18,10 +18,10 @@ export function nativeSdkEnvironment({home,state,bearer,path=''}){
  const scratch=posix.normalize(home).replace(/\/+$/,'')+'-scratch';
  return {PATH:path,HOME:home,CODEX_HOME:state,CODEX_SQLITE_HOME:state,CODEX_API_KEY:bearer,TMPDIR:scratch};
 }
-// What a worker is told when its turn ended and the work tree is exactly as it found it.
+// What a worker is told when its turn ended and the work tree holds nothing to commit.
 export const NATIVE_UNCHANGED_FOLLOW_UP='Your turn ended without changing any file, so the assigned work is still open. Make the required changes to the files in your write scope now, then run your local checks again. Any way of editing that works in this sandbox is acceptable: when an editing tool or command is missing or fails, write the file with another shell command, for example a here-document redirected to the file. Nobody can answer questions, enable tools or widen your scope during this run, so do not stop to ask. If you are certain that no file needs to change, state the concrete reason in your final message.';
-// `unchanged` (optional, writing phases only): resolves true when the turn left the work
-// tree exactly as it found it. Such a turn is followed, once and in the same session, by
+// `unchanged` (optional, writing phases only): resolves true when the turn left nothing to
+// commit in the work tree. Such a turn is followed, once and in the same session, by
 // NATIVE_UNCHANGED_FOLLOW_UP; its calls are metered and capped like every other call of the phase.
 export async function executeSharedNativePhase({Codex,arm,phase,gateway,bearer,model,
  home,state,root,prompt,onEvent=()=>{},sandboxMode,reviewImages=[],unchanged=null}){

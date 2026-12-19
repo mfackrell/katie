@@ -109,12 +109,14 @@ amounts, fail closed) are unchanged.
   (`native-development-child-contained-probe.mjs`, source-write step). The
   worker is also told that any other way of writing a file is acceptable and
   that a missing editing tool is no reason to stop.
-- A writing turn (implementation or repair) that leaves the work tree exactly
-  as it found it is followed up once, in the same session, with a fixed note
-  (`NATIVE_UNCHANGED_FOLLOW_UP`). The follow-up belongs to the same phase
+- A writing turn (implementation or repair) of a plan-governed run that leaves
+  nothing to commit (no tracked change against the committed candidate and no
+  untracked file) is followed up once, in the same session, with a fixed note
+  (`NATIVE_UNCHANGED_FOLLOW_UP`). A work tree that carries restored work in
+  progress is not such a turn. The follow-up belongs to the same phase
   instance: its calls are metered and capped by the same phase budget, and it
-  takes no additional plan round. If the work tree is still unchanged
-  afterwards, the lifecycle stops the run for lack of progress as before.
+  takes no additional plan round. If nothing changed afterwards either, the
+  lifecycle stops the run for lack of progress as before.
   Tests: `tests/native-worker-editing.test.mjs`.
 - Every stop is typed and written to the completion receipt. Checkpoint
   evidence is stored durably (`developer_checkpoint_evidence`) so that a later

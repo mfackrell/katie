@@ -8,7 +8,7 @@ import {join,relative} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import vm from 'node:vm';
 import {executeSharedNativePhase,nativeSdkEnvironment,NATIVE_UNCHANGED_FOLLOW_UP} from '../scripts/benchmark/shared-native-phase.mjs';
-import {worktreeFingerprint} from '../scripts/benchmark/native-execution-evidence.mjs';
+import {worktreeMatchesHead} from '../scripts/benchmark/native-execution-evidence.mjs';
 
 const inside=(parent,child)=>{const path=relative(parent,child);return path===''||(!path.startsWith('..')&&!path.startsWith('/'));};
 const scratchRoot=mkdtempSync(join(tmpdir(),'native-worker-editing-'));
@@ -102,26 +102,27 @@ test('the follow-up is general: no project, tool vendor or amount is named',()=>
  assert.doesNotMatch(NATIVE_UNCHANGED_FOLLOW_UP,/tic|milestone|issue|\d/i);
 });
 
-test('the work tree fingerprint changes with every kind of edit and only then',()=>{
+test('nothing to commit is reported only for a work tree identical to its committed head',()=>{
  const repo=mkdtempSync(join(scratchRoot,'repo-'));
  const git=(...args)=>execFileSync('git',['-C',repo,'-c','user.name=Synthetic','-c','user.email=synthetic@example.invalid',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
  git('init','-q');writeFileSync(join(repo,'tracked.txt'),'one\n');git('add','-A');git('commit','-qm','baseline');
- const clean=worktreeFingerprint(repo);
- assert.match(clean,/^[a-f0-9]{64}$/);
- assert.equal(worktreeFingerprint(repo),clean,'reading twice changes nothing');
+ assert.equal(worktreeMatchesHead(repo),true);
+ assert.equal(worktreeMatchesHead(repo),true,'reading twice changes nothing');
  writeFileSync(join(repo,'tracked.txt'),'two\n');
- const edited=worktreeFingerprint(repo);assert.notEqual(edited,clean);
+ assert.equal(worktreeMatchesHead(repo),false,'a tracked edit is work to commit');
  writeFileSync(join(repo,'tracked.txt'),'one\n');
- assert.equal(worktreeFingerprint(repo),clean,'an edit that was undone is no change');
+ assert.equal(worktreeMatchesHead(repo),true,'an edit that was undone leaves nothing to commit');
  writeFileSync(join(repo,'new.txt'),'first\n');
- const added=worktreeFingerprint(repo);assert.notEqual(added,clean);
- writeFileSync(join(repo,'new.txt'),'second\n');
- const rewritten=worktreeFingerprint(repo);assert.notEqual(rewritten,added,'the content of an untracked file counts');
- git('add','-A');git('commit','-qm','candidate');
- assert.notEqual(worktreeFingerprint(repo),clean,'a new commit counts');
- assert.equal(readFileSync(join(repo,'new.txt'),'utf8'),'second\n');
+ assert.equal(worktreeMatchesHead(repo),false,'an untracked file is work to commit');
+ git('add','-A');
+ assert.equal(worktreeMatchesHead(repo),false,'a staged file is work to commit');
+ // Restored work in progress: the turn may add nothing, the tree still holds work.
+ assert.equal(worktreeMatchesHead(repo),false);
+ git('commit','-qm','candidate');
+ assert.equal(worktreeMatchesHead(repo),true);
+ assert.equal(readFileSync(join(repo,'new.txt'),'utf8'),'first\n');
  const plain=mkdtempSync(join(scratchRoot,'plain-'));
- assert.equal(worktreeFingerprint(plain),null,'unknown is never reported as unchanged');
+ assert.equal(worktreeMatchesHead(plain),false,'unknown is never reported as unchanged');
 });
 
 const read=file=>readFileSync(file,'utf8');
@@ -137,12 +138,12 @@ test('workers are told how to edit; reviewers are not; the host switches the fol
   assert.match(text,/A missing or failing editing tool is never a reason to stop/);
  }
  for(const phase of ['review','final-review'])assert.doesNotMatch(prompt(phase),/EDITING FILES/);
- // The child measures the work tree before the turn only when the host asked for it, and never for a review.
- assert.match(child,/const before=!reviewing&&process\.env\.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1'\?worktreeFingerprint\(root\):null;/);
- assert.match(child,/const unchanged=before\?\(\)=>worktreeFingerprint\(root\)===before:null;/);
+ // The child examines the work tree only when the host asked for it, and never for a review.
+ assert.match(child,/const unchanged=!reviewing&&process\.env\.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1'\?\(\)=>worktreeMatchesHead\(root\):null;/);
  assert.match(child,/prompt:anchored,reviewImages,unchanged,/);
  const host=read('scripts/benchmark/native-development-host.mjs');
- assert.match(host,/\.\.\.\(planGated&&!reviewing\?\['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1'\]:\[\]\)/);
+ // Only where a delivery plan caps the phase: never under the earlier forecast rules, never for a review.
+ assert.match(host,/\.\.\.\(planGated&&!forecastRules&&!reviewing\?\['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1'\]:\[\]\)/);
  // The real SDK qualification writes one authorized file with the SDK's own patch command inside the real container.
  const probe=read('scripts/benchmark/native-development-child-contained-probe.mjs');
  assert.match(probe,/apply_patch <<'PATCH'/);
