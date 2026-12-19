@@ -32,6 +32,15 @@ export function summarizeNativeEvent(event,secrets=[]){
  if(event.type==='turn.failed'||event.type==='error')base.error=sanitizeEvidence(event.error?.message??event.message,secrets);
  return base;
 }
+// True only when git positively reports that the work tree holds nothing to commit: no tracked
+// change against the committed head and no untracked file. A work tree that already carries
+// restored work in progress is therefore never "unchanged". Reads only; false when it cannot be told.
+export function worktreeMatchesHead(root){
+ try{
+  return execFileSync('git',['-c','core.hooksPath=/dev/null','status','--porcelain=v1','-z','--untracked-files=all'],
+   {cwd:root,timeout:60000,maxBuffer:64*1024*1024,stdio:['ignore','pipe','ignore']}).length===0;
+ }catch{return false;}
+}
 export function worktreeEvidence(root,secrets=[]){
  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:root,encoding:'utf8',timeout:10000,maxBuffer:256*1024});
  try{return {head:git('rev-parse','HEAD').trim(),status:git('status','--porcelain=v1','-z','--untracked-files=all').split('\0').filter(Boolean).slice(0,100).map(x=>sanitizeEvidence(x,secrets).slice(0,200))};}

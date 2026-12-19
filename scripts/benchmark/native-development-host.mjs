@@ -547,6 +547,9 @@ try{
     '--setenv','KATIE_NATIVE_BRIDGE_TOKEN',clientToken,
     '--setenv','KATIE_NATIVE_BASELINE_SHA',proof.baselineSha
     ,...(visual?['--setenv','KATIE_NATIVE_VISUAL_REVIEW','1']:[])
+    // Under a delivery plan, a writing turn that left nothing to commit is followed up once in the
+    // same session (same phase instance, same caps) before the lifecycle judges its progress.
+    ,...(planGated&&!forecastRules&&!reviewing?['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1']:[])
    ]
   });
   child=spawn('bwrap',args,{env:{PATH:process.env.PATH||''},stdio:['ignore','pipe','pipe']});

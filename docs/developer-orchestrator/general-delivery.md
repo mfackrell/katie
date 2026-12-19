@@ -100,6 +100,24 @@ amounts, fail closed) are unchanged.
 - A worker's own sandbox is not the verifier. Errors it reports in files outside
   the worker's write scope are never a reason to stop without repairing the
   worker's own files.
+- A worker edits files with shell commands. The SDK's own `apply_patch` command
+  must be on the worker's PATH: the SDK only puts it there when its state
+  directory is outside its temporary directory, so every phase gives the SDK a
+  temporary directory beside the worker's home (`nativeSdkEnvironment` in
+  `shared-native-phase.mjs`). The real-SDK qualification writes an authorized
+  file with that command inside the real container
+  (`native-development-child-contained-probe.mjs`, source-write step). The
+  worker is also told that any other way of writing a file is acceptable and
+  that a missing editing tool is no reason to stop.
+- A writing turn (implementation or repair) of a plan-governed run that leaves
+  nothing to commit (no tracked change against the committed candidate and no
+  untracked file) is followed up once, in the same session, with a fixed note
+  (`NATIVE_UNCHANGED_FOLLOW_UP`). A work tree that carries restored work in
+  progress is not such a turn. The follow-up belongs to the same phase
+  instance: its calls are metered and capped by the same phase budget, and it
+  takes no additional plan round. If nothing changed afterwards either, the
+  lifecycle stops the run for lack of progress as before.
+  Tests: `tests/native-worker-editing.test.mjs`.
 - Every stop is typed and written to the completion receipt. Checkpoint
   evidence is stored durably (`developer_checkpoint_evidence`) so that a later
   decision does not depend on a workflow artifact that expires.

@@ -114,7 +114,9 @@ const upstream=async request=>{
   }
  }
  const item=count<(realistic?phaseLimits[phase]:2)?{id:'fc_'+forwarded,type:'function_call',name:'exec_command',...(expectedLogprobsDenial?{}:{namespace:'functions'}),call_id:callId,
-  arguments:JSON.stringify({cmd:(reviewing?reviewCommand:sourceWrite?"mkdir -p app/project-pilots/take-eleven tests/game-development && printf 'export const qualification = 1;\\n' > "+probePath+" && printf '// synthetic qualification only\\n' > "+testProbePath+(phase==='repair'?" && printf forbidden > "+outsideProbePath:'')+" && printf ACTUAL_NATIVE_TOOL_OK":'printf ACTUAL_NATIVE_TOOL_OK')+(sourceWrite&&phase==='repair'?'; false':'')+(realistic&&count===1?' ; cat /trusted/AGENT_REQUEST.md':''),workdir:'/work',...(realistic?{max_output_tokens:20000}:{})}),status:'completed'}:
+  arguments:JSON.stringify({cmd:(reviewing?reviewCommand:sourceWrite?"mkdir -p app/project-pilots/take-eleven tests/game-development && printf 'export const qualification = 1;\\n' > "+probePath+" && apply_patch <<'PATCH'"+(phase==='repair'?" && printf forbidden > "+outsideProbePath:'')+" && printf ACTUAL_NATIVE_TOOL_OK":'printf ACTUAL_NATIVE_TOOL_OK')+(sourceWrite&&phase==='repair'?'; false':'')+(realistic&&count===1?' ; cat /trusted/AGENT_REQUEST.md':'')+
+   // One authorized file is written with the SDK's own patch command: it must be on the worker's PATH.
+   (sourceWrite&&!reviewing?'\n*** Begin Patch\n*** Add File: '+testProbePath+'\n+// synthetic qualification only\n*** End Patch\nPATCH\n':''),workdir:'/work',...(realistic?{max_output_tokens:20000}:{})}),status:'completed'}:
   {id:'msg_'+forwarded,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[],logprobs:[]}]};
  const reasoning={id:'rs_'+phase,type:'reasoning',summary:[],encrypted_content:encrypted};
  const commentary={id:'msg_commentary_'+forwarded,type:'message',role:'assistant',phase:'commentary',status:'completed',content:[{type:'output_text',text:'I will inspect the approved request and repository.',annotations:[],logprobs:[]}]};
