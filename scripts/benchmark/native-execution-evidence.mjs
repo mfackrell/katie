@@ -32,6 +32,20 @@ export function summarizeNativeEvent(event,secrets=[]){
  if(event.type==='turn.failed'||event.type==='error')base.error=sanitizeEvidence(event.error?.message??event.message,secrets);
  return base;
 }
+// One value for everything a worker can change in a work tree: the committed head, tracked
+// content against it, and the content of untracked files. Reads only; null when it cannot be told.
+export function worktreeFingerprint(root){
+ const git=(args,input)=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:root,input,timeout:60000,maxBuffer:64*1024*1024,stdio:['pipe','pipe','ignore']});
+ try{
+  const status=git(['status','--porcelain=v1','-z','--untracked-files=all']);
+  const untracked=status.toString('utf8').split('\0').filter(entry=>entry.startsWith('?? ')).map(entry=>entry.slice(3));
+  if(untracked.some(path=>path.includes('\n')))return null;
+  const parts=[git(['rev-parse','HEAD']),status,git(['diff','HEAD','--binary','--no-ext-diff']),
+   untracked.length?git(['hash-object','--stdin-paths'],untracked.join('\n')+'\n'):Buffer.alloc(0)];
+  const digest=createHash('sha256');for(const part of parts){digest.update(String(part.length)+':');digest.update(part);}
+  return digest.digest('hex');
+ }catch{return null;}
+}
 export function worktreeEvidence(root,secrets=[]){
  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:root,encoding:'utf8',timeout:10000,maxBuffer:256*1024});
  try{return {head:git('rev-parse','HEAD').trim(),status:git('status','--porcelain=v1','-z','--untracked-files=all').split('\0').filter(Boolean).slice(0,100).map(x=>sanitizeEvidence(x,secrets).slice(0,200))};}

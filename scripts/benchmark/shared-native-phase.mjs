@@ -1,4 +1,4 @@
-import {readFileSync,realpathSync} from 'node:fs';
+import {mkdirSync,readFileSync,realpathSync} from 'node:fs';
 import {posix} from 'node:path';
 // One SDK execution path for Native, Thin and Full. The trusted host owns
 // isolation, authorization and the metered Responses gateway.
@@ -8,8 +8,23 @@ export function assertNativeArmPhase(arm,phase){
  if(!BENCHMARK_ARMS.includes(arm))throw Error('NATIVE_ARM_INVALID');
  if(!NATIVE_PHASES.includes(phase))throw Error('NATIVE_PHASE_INVALID');
 }
+// The SDK puts its own helper commands (the `apply_patch` command a worker edits files with)
+// on the PATH of every command it runs, and refuses to do so while its state directory lies
+// inside the temporary directory. A worker's home is a scratch file system, so the SDK gets a
+// temporary directory of its own beside that home: never the home itself or one of its parents.
+export function nativeSdkEnvironment({home,state,bearer,path=''}){
+ if(typeof home!=='string'||!posix.isAbsolute(home)||home==='/'||typeof state!=='string'||!state.startsWith(home+'/')||!bearer)
+  throw Error('SHARED_NATIVE_SESSION_INVALID');
+ const scratch=posix.normalize(home).replace(/\/+$/,'')+'-scratch';
+ return {PATH:path,HOME:home,CODEX_HOME:state,CODEX_SQLITE_HOME:state,CODEX_API_KEY:bearer,TMPDIR:scratch};
+}
+// What a worker is told when its turn ended and the work tree is exactly as it found it.
+export const NATIVE_UNCHANGED_FOLLOW_UP='Your turn ended without changing any file, so the assigned work is still open. Make the required changes to the files in your write scope now, then run your local checks again. Any way of editing that works in this sandbox is acceptable: when an editing tool or command is missing or fails, write the file with another shell command, for example a here-document redirected to the file. Nobody can answer questions, enable tools or widen your scope during this run, so do not stop to ask. If you are certain that no file needs to change, state the concrete reason in your final message.';
+// `unchanged` (optional, writing phases only): resolves true when the turn left the work
+// tree exactly as it found it. Such a turn is followed, once and in the same session, by
+// NATIVE_UNCHANGED_FOLLOW_UP; its calls are metered and capped like every other call of the phase.
 export async function executeSharedNativePhase({Codex,arm,phase,gateway,bearer,model,
- home,state,root,prompt,onEvent=()=>{},sandboxMode,reviewImages=[]}){
+ home,state,root,prompt,onEvent=()=>{},sandboxMode,reviewImages=[],unchanged=null}){
  assertNativeArmPhase(arm,phase);
  if(typeof Codex!=='function'||!bearer||!model||!gateway||!root||!home||!state||
     typeof prompt!=='string'||!prompt.trim())throw Error('SHARED_NATIVE_SESSION_INVALID');
@@ -22,20 +37,27 @@ export async function executeSharedNativePhase({Codex,arm,phase,gateway,bearer,m
  const sdkMode=reviewing&&process.env.KATIE_OUTER_SANDBOX_CONFIRMED==='1'
   ?attestedReviewSdkMode({rootRealPath:realpathSync(root),cwdRealPath:realpathSync(process.cwd()),mountInfo:readFileSync('/proc/self/mountinfo','utf8')})
   :mode;
- const codex=new Codex({baseUrl:gateway,apiKey:bearer,env:{
-  PATH:process.env.PATH||'',HOME:home,CODEX_HOME:state,CODEX_SQLITE_HOME:state,
-  CODEX_API_KEY:bearer}});
+ if(unchanged!==null&&(typeof unchanged!=='function'||reviewing))throw Error('SHARED_NATIVE_SESSION_INVALID');
+ const env=nativeSdkEnvironment({home,state,bearer,path:process.env.PATH||''});
+ mkdirSync(env.TMPDIR,{recursive:true,mode:0o700});
+ const codex=new Codex({baseUrl:gateway,apiKey:bearer,env});
  const thread=codex.startThread({workingDirectory:root,skipGitRepoCheck:false,sandboxMode:sdkMode,model});
- const {events}=await thread.runStreamed(reviewImages.length?[{type:'text',text:prompt},...reviewImages.map(path=>({type:'local_image',path}))]:prompt);
- let completed=false,message='';
- for await(const event of events){
-  await onEvent(event);
-  if(event.type==='item.completed'&&event.item?.type==='agent_message'&&typeof event.item.text==='string')message=event.item.text;
-  if(event.type==='turn.failed')throw Error('NATIVE_TURN_FAILED: '+nativeTurnFailureDetail(event.error,bearer));
-  if(event.type==='turn.completed')completed=true;
- }
- if(!completed)throw Error('NATIVE_TURN_INCOMPLETE');
- return {completed,reviewMessage:message,threadId:thread.id??null,arm,phase};
+ let message='';
+ const turn=async input=>{
+  const {events}=await thread.runStreamed(input);
+  let completed=false;
+  for await(const event of events){
+   await onEvent(event);
+   if(event.type==='item.completed'&&event.item?.type==='agent_message'&&typeof event.item.text==='string')message=event.item.text;
+   if(event.type==='turn.failed')throw Error('NATIVE_TURN_FAILED: '+nativeTurnFailureDetail(event.error,bearer));
+   if(event.type==='turn.completed')completed=true;
+  }
+  if(!completed)throw Error('NATIVE_TURN_INCOMPLETE');
+ };
+ await turn(reviewImages.length?[{type:'text',text:prompt},...reviewImages.map(path=>({type:'local_image',path}))]:prompt);
+ let followedUp=false;
+ if(unchanged&&await unchanged()===true){followedUp=true;await turn(NATIVE_UNCHANGED_FOLLOW_UP);}
+ return {completed:true,reviewMessage:message,threadId:thread.id??null,arm,phase,followedUp};
 }
 
 // Retain SDK diagnostics without printing the gateway bearer or auth fields.
