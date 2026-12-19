@@ -1,11 +1,11 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '../playwright-shim';
 
 export {};
 
 const route = '/milestone-3-tic-tac-toe';
 
 test.describe('Milestone 3 tic-tac-toe', () => {
-  test('default two-player flow and terminal locking', async ({ page }) => {
+  test('default two-player flow and terminal locking', async ({ page }: { page: Page }) => {
     await page.goto(route);
 
     await expect(page.locator('#board')).toBeVisible();
@@ -35,7 +35,7 @@ test.describe('Milestone 3 tic-tac-toe', () => {
     await expect(page.locator('[data-cell="0"]')).toHaveText('');
   });
 
-  test('supports AI mode with deterministic responses and reset safety', async ({ page }) => {
+  test('supports AI mode with deterministic responses and reset safety', async ({ page }: { page: Page }) => {
     await page.goto(route);
 
     await page.locator('#mode-vs-ai').click();
@@ -61,7 +61,7 @@ test.describe('Milestone 3 tic-tac-toe', () => {
     await expect(page.locator('#status')).toHaveText("X's turn");
   });
 
-  test('resets on reload', async ({ page }) => {
+  test('resets on reload', async ({ page }: { page: Page }) => {
     await page.goto(route);
     await page.locator('[data-cell="0"]').click();
     await page.reload();

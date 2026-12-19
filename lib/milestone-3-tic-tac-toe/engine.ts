@@ -4,7 +4,7 @@ export type Cell = Mark | '';
 export type GameState = {
   mode: 'two_player' | 'vs_ai';
   board: Cell[];
-  result: 'in_progress' | 'x_wins' | 'o_wins' | 'draw';
+  result: 'in_progress' | 'win' | 'draw';
   status: string;
   winner: '' | Mark;
   currentPlayer: Mark;
@@ -91,11 +91,10 @@ export function transition(state: GameState, action: GameAction): GameState {
   const winMark = findWinner(nextBoard);
 
   if (winMark) {
-    const result = winMark === 'X' ? 'x_wins' : 'o_wins';
     return {
       ...state,
       board: nextBoard,
-      result,
+      result: 'win',
       status: `${winMark} wins`,
       winner: winMark,
       currentPlayer: winMark,
