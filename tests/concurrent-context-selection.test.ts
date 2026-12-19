@@ -128,7 +128,7 @@ function routeFixture(options: {environment?: Record<string, unknown>; cache?: M
   const environment = {
     getAccountingScope: () => ({kind: 'standalone'}), standaloneRoutingDecisionContract: () => 'single-round-four-judge-v2',
     actorId: 'actor', chatId: 'chat', message: 'Current user request.', requestId: 'request',
-    overrideProvider: undefined, overrideModel: undefined, hasVideoInput: false, attachments: [], images: [],
+    overrideProvider: undefined, overrideModel: undefined, explicitProviderRequest: null, hasVideoInput: false, attachments: [], images: [],
     requiresGoogleFileSource: () => false, imageFollowup: null, effectiveRepoId: null,
     explicitSavedProjectReference: false, priorTaskProgress: {pending: []}, selectionContext: () => 'none',
     providers: [{name: 'fixture-provider'}], routingMode: 'best_answer', routingTraceEnabled: false,

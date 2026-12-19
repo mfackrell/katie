@@ -1,3 +1,4 @@
+import { detectExplicitProviderRequest } from "@/lib/router/explicit-provider";
 import { resolveChatRoutingMode } from '@/lib/routing-preferences/server';
 import { attachmentManifestSchema, validateAttachmentManifest, validateHydratedAttachmentManifest, AttachmentIntegrityError } from '@/lib/uploads/attachment-manifest';
 import { documentRequest, inheritDocumentPageConstraint, answeredDocumentRequest, isDocumentCapabilityDenial, isDocumentDeliveryNarrative, retainedPdfExportFileId as resolveRetainedPdfExportFileId, retainedPdfDualFormatFileId as resolveRetainedPdfDualFormatFileId, requiresProfessionalDocumentAcceptance, SAVED_DOCUMENT_EXPORT_PROMPT, DOCUMENT_DRAFT_GUIDANCE, DOCUMENT_REVIEW_GUIDANCE } from '@/lib/documents/intent';
@@ -898,6 +899,10 @@ async function executeChat(request: NextRequest) {
     const providerPayloadCapture = explicitPayloadCapture === true || captureCommand;
     const overrideProvider = captureCommand ? "anthropic" : suppliedOverrideProvider;
     const overrideModel = captureCommand ? "claude-sonnet-5" : suppliedOverrideModel;
+    // A provider named explicitly in the message ("Grok. ...", "ask Claude") is binding
+    // unless the owner already chose an exact model with the manual override.
+    const explicitProviderRequest = overrideProvider || overrideModel ? null : detectExplicitProviderRequest(message);
+    if (explicitProviderRequest) console.info("[Chat API] Explicit provider request", { provider: explicitProviderRequest });
     const currentChat = await getChatById(chatId);
     if (!currentChat || currentChat.actorId !== actorId) return NextResponse.json({ error: "Chat does not belong to this actor." }, { status: 404 });
     // Admission already bound the durable owner/actor/chat. UI mode is only a hint.
@@ -1801,6 +1806,7 @@ async function executeChat(request: NextRequest) {
       ? (() => {
           selectionStartedAt = performance.now();
           const selection = chooseProvider(message, earlySelectionContext, providers, {
+            requiredProvider: explicitProviderRequest,
             ...(imageFollowup?.operation === "edit" && imageFollowup.selections.length ? { requestIntent: "image-generation" as const } : {}),
             hasImages: Boolean(images.length || attachments.some(file => file.mimeType.startsWith("image/"))),
             hasVideoInput, actorId, actorRoutingProfile: routingSnapshot.actorRoutingProfile,
@@ -2310,6 +2316,7 @@ async function executeChat(request: NextRequest) {
       const originalSelection = initialSelection ? await initialSelection : undefined;
       if (originalSelection && !originalSelection.ok) throw originalSelection.error;
       const routingDecision = originalSelection?.ok ? originalSelection.value : await chooseProvider(message, routingContext, providers, {
+            requiredProvider: explicitProviderRequest,
         ...(imageFollowup?.operation==='edit' && imageFollowup.selections.length ? {requestIntent:'image-generation' as const} : {}),
         hasImages: hasVisualInput,
         hasVideoInput,
@@ -3842,6 +3849,7 @@ ${chunkWorkflowSummary}`;
 
                 refusalRerouteCount += 1;
                 const rerouteDecision = await chooseProvider(message, rerouteRoutingContext, providers, {
+            requiredProvider: explicitProviderRequest,
                   hasImages: rerouteHasVisualInput,
                   hasVideoInput,
                   actorId,
@@ -4118,6 +4126,7 @@ ${chunkWorkflowSummary}`;
                   ].join("\n"),
                   healthyProviders,
                   {
+                    requiredProvider: explicitProviderRequest,
                     hasImages: rerouteHasVisualInput,
                     hasVideoInput,
                     actorId,
