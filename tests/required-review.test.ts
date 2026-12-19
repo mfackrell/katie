@@ -339,7 +339,7 @@ test("full BTG context: old carve-out-only contract cannot overwrite broad relev
   const history=[
     {role:"user" as const,content:project},
     {role:"user" as const,content:"Please share examples of carve-outs or business separations. Include revenue sizes."},
-    {role:"user" as const,content:"The four separation examples should be Conscious Discipline, Komodo Cloud, Vitamin Health and Inovus; do not use audit recovery for that specific carve-out question."},
+    {role:"user" as const,content:"The four separation examples should be Northwind Learning, Bluepeak Cloud, Harbor Nutrition and Solaris Grid; do not use audit recovery for that specific carve-out question."},
     {role:"user" as const,content:original},
     {role:"assistant" as const,content:"Previous answer focused only on carve-outs."},
   ];
