@@ -1206,9 +1206,16 @@ export function ChatPanel({
     void fetchModels();
   }, []);
 
+  // Follow the conversation only when it grows at the end and the reader was
+  // already at the bottom (or just sent a message). Background refreshes and
+  // older-history pages replace the message list without moving the reader.
+  const readerNearBottomRef = useRef(true);
+  const lastMessageId = messages.at(-1)?.id;
+  const lastMessageRole = messages.at(-1)?.role;
   useEffect(() => {
-    scrollToBottom();
-  }, [messages, loading]);
+    if (loading || lastMessageRole === "user" || readerNearBottomRef.current) scrollToBottom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastMessageId, loading]);
 
   useEffect(() => {
     let cancelled = false;
@@ -3546,6 +3553,7 @@ export function ChatPanel({
         ref={messagesContainerRef}
         onScroll={event => {
           const container = event.currentTarget;
+          readerNearBottomRef.current = container.scrollHeight - container.clientHeight - container.scrollTop < 260;
           if (container.scrollTop < 120 && hasOlderHistory && !historyRequestInFlight.current) {
             void loadOlderHistory();
           }
