@@ -15,15 +15,7 @@ type GameMode = 'two-player' | 'vs-ai';
 const AI_DELAY_MS = 120;
 
 function statusText(state: GameState): string {
-  if (state.winner) {
-    return `${state.winner} wins`;
-  }
-
-  if (state.isDraw) {
-    return 'Draw';
-  }
-
-  return `${state.currentPlayer}'s turn`;
+  return state.status;
 }
 
 function applyAction(state: GameState, action: GameAction): GameState {
@@ -55,7 +47,7 @@ export default function Milestone3TicTacToePage() {
 
   const handleCellClick = (index: number) => {
     setState((current) => {
-      if (current.winner || current.isDraw) {
+      if (current.result !== 'in_progress') {
         return current;
       }
 
@@ -74,7 +66,7 @@ export default function Milestone3TicTacToePage() {
       return;
     }
 
-    if (state.currentPlayer !== 'O' || state.winner || state.isDraw) {
+    if (state.currentPlayer !== 'O' || state.result !== 'in_progress') {
       return;
     }
 
@@ -86,7 +78,7 @@ export default function Milestone3TicTacToePage() {
 
     pendingAiTimeoutRef.current = window.setTimeout(() => {
       setState((current) => {
-        if (current.currentPlayer !== 'O' || current.winner || current.isDraw) {
+        if (current.currentPlayer !== 'O' || current.result !== 'in_progress') {
           return current;
         }
 
