@@ -77,9 +77,12 @@ export function projectReleaseStarted(f: ProjectReleaseFacts): string {
     return `Release to production started: ${releaseLine(f.name, 160)}.\n\nThe verified commit ${f.verifiedSha} is being integrated into the default branch of ${f.repository} and fully qualified. Nothing is deployed by this step; I will report when a production deployment is required and when the release is verified live.`;
 }
 
-// The explicit request of step 4 -> 5: the one action the release cannot take itself.
-export function projectReleaseProductionRequest(f: ProjectReleaseFacts): string {
+// The message of step 4 -> 5. With the deploy hook of the production runtime the
+// release requests the production build itself; otherwise it is the one action
+// the release cannot take itself.
+export function projectReleaseProductionRequest(f: ProjectReleaseFacts, automatic = false): string {
     if (!f.mergeSha) throw Error('Merged release evidence unavailable');
+    if (automatic) return `Release of ${releaseLine(f.name, 160)}: merged into the default branch of ${f.repository} as ${f.mergeSha}${f.prNumber ? ` (pull request #${f.prNumber})` : ''} after full qualification of that exact commit and the same-commit Preview acceptance; the production migration succeeded.\n\nNext: production must run exactly ${f.mergeSha}, the head of the default branch (if the branch moved on, its newer head, which contains it). I request that production build myself through the deploy hook of the production runtime (a newer head only once its own qualification and production migration succeeded); nobody needs to deploy. Until production runs it, production differs from the default-branch head, so new decisions and native dispatch pause. Once production runs it, the release continues by itself: live acceptance against production, closing issue #${f.issueNumber}, and the final report here.`;
     return `Release of ${releaseLine(f.name, 160)}: merged into the default branch of ${f.repository} as ${f.mergeSha}${f.prNumber ? ` (pull request #${f.prNumber})` : ''} after full qualification of that exact commit and the same-commit Preview acceptance; the production migration succeeded.\n\nRequired now: production deployment of exactly ${f.mergeSha}, the head of the default branch (if the branch moved on, its newer head, which contains it). I hold no deployment credential and do not deploy; whoever operates production releases creates that deployment. Until production runs it, production differs from the default-branch head, so owner approvals and native dispatch pause. Once production runs it, the release continues by itself: live acceptance against production, closing issue #${f.issueNumber}, and the final report here.`;
 }
 

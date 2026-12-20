@@ -28,5 +28,12 @@ These were given by the owner on 2026-12-20 and stay in force until the owner ch
 - Production must run the head of `main` for the Developer Orchestrator to accept decisions and start runs. After a
   merge to `main`, wait for `ci`, `migrate-and-deploy` and `website-reviews` on the merge commit, then deploy that
   exact commit and promote it.
+- A project release deploys production by itself. Once its merge commit is migrated, the release phase requests the
+  production build of `main` through the deploy hook held by the production runtime
+  (`PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`), and only for a head that is its own merge commit or a descendant whose
+  `ci` (with its `gate` job) and `migrate-and-deploy` runs succeeded on exactly that commit. The Vercel project assigns
+  the production domain to a production build once it is ready (`autoAssignCustomDomains`). The proof stays the
+  running production server reporting the head. A push to `main` still never deploys (`vercel.json`), and a merge that
+  is not a project release is still deployed as described above.
 - Schema changes go only through `supabase/migrations/` and the `migrate-and-deploy` workflow.
 - The test runner (`scripts/run-tests.mjs`) counts skipped tests as failures.

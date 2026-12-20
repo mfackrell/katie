@@ -699,20 +699,43 @@ reserved, metered, settled and recorded.
   request, runs the full `ci` gate for that exact commit, and fast-forwards the
   default branch to it only when the gate succeeded. It then starts the
   migration workflow.
-- Production deployment stays with the release operator
-  (`docs/deployment.md`). The release phase records the event
-  `project_release_awaiting_production` with the exact commit to deploy and
-  waits. It continues by itself once the running production server reports
-  that commit and the default branch head matches, verifies the live page with
-  the browser engine, and closes the originating issue with a link to the
-  release.
+- The release phase then deploys production itself. It records the event
+  `project_release_awaiting_production` and, where the production runtime
+  holds the deploy hook of the default branch
+  (`PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`, an https URL without
+  credentials, query or port), requests the production build of the default
+  branch's head (`project_release_production_requested`, with the provider's
+  job reference). The hook builds the head of the branch, not a chosen commit,
+  so a build is requested only for a head that is the release's own merge
+  commit (qualified in full and migrated before this state) or a descendant
+  of it whose own `ci` run, with its passed `gate` job, and production
+  migration run succeeded on exactly that commit. A head that does not
+  contain the merge is never requested (`production_head_unverified`).
+- The same head is requested again after 15 minutes, the interval doubling up
+  to 2 hours (`RELEASE_POLICY.production`); a new head is requested at once.
+  A refused request is recorded and stated (`production_request_failed`) and
+  requested again by itself; after six hours without production the wait is
+  stated as `production_build_pending`. The counters are kept by the
+  database (`project_releases.production_requests`,
+  `production_head_requests`); the hook URL appears in no record or text.
+- A request is never proof. The release continues once the running
+  production server reports a commit that is the default-branch head and
+  contains the merge, verifies the live page with the browser engine, and
+  closes the originating issue with a link to the release. The Vercel project
+  assigns its production domain to a production build once it is ready
+  (`autoAssignCustomDomains`), so a requested build goes live by itself; a
+  push to the default branch still never deploys (`vercel.json`).
+- Without a valid hook in the production runtime the release asks whoever
+  operates production to deploy the head (`production_deployment_pending`),
+  as before.
 - Only the server's own repository can be released this way.
 
 ## Operator notes
 
 - Production must run the default branch's head for an owner decision to be
   accepted and for a dispatch to start (`qualifiedOrdinaryDevelopmentRelease`).
-  After every merge to the default branch, deploy that exact commit.
+  A project release requests that deployment itself (section 8). After any
+  other merge to the default branch, deploy that exact commit.
 - A fix released during a delivery does not need a new owner decision: the
   continuation rebinds an unclaimed authority to the newer qualified release
   without using a run.

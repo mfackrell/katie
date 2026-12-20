@@ -42,7 +42,7 @@ function load(entry) {
   };
   return req(entry);
 }
-const {advanceProjectRelease, releaseProductionOrigin, releaseOwnRepository} = load('@/lib/projects/release');
+const {advanceProjectRelease, releaseProductionOrigin, releaseOwnRepository, releaseProductionHook} = load('@/lib/projects/release');
 const {RELEASE_POLICY} = load('@/lib/projects/release-policy');
 
 const KEY = randomBytes(32).toString('hex');
@@ -59,7 +59,7 @@ function world(options = {}) {
       PROJECT_RELEASE_PRODUCTION_ORIGIN: ORIGIN, KATIE_NATIVE_HANDOFF_HMAC_KEY: KEY, ...options.env},
     head: BASE, dispatches: [], releaseRuns: [], receipts: new Map(), qualification: null, gate: {status: 'completed', conclusion: 'success', head_sha: INTEGRATION},
     preview: true, previewResults: [], liveResults: [], acceptanceCalls: [], migration: null, issue: {state: 'open', comments: [], closed: false},
-    published: [], events: [],
+    published: [], events: [], productionRequests: [], hookCalls: [], hookRefuses: false, mainRuns: {}, runJobs: new Map(),
     row: {id: randomUUID(), project_id: PROJECT, verified_sha: VERIFIED, task_id: randomUUID(), issue_number: 41, repository: options.repository ?? REPO,
       development_run_id: 9001, scope_prefixes: ['app/feature/'], contract_hash: digest(CONTRACT), state: 'requested', attempt: 1, dispatch_phase: null,
       dispatch_nonce: null, dispatch_count: 0, dispatched_at: null, default_branch: null, base_sha: null, integration_branch: null, integration_sha: null,
@@ -106,6 +106,13 @@ function world(options = {}) {
       if (k === 'issue_commented') return set({issue_comment_id: e.commentId});
       if (k === 'issue_closed') return set({issue_closed_at: iso()});
       if (k === 'published') return set({published_at: iso(), closed_at: iso()});
+      if (k === 'production_requested') {
+        assert.equal(row().state, 'awaiting_production'); assert.match(e.head, /^[a-f0-9]{40}$/); assert.ok(['requested', 'failed'].includes(e.outcome));
+        w.productionRequests.push(e);
+        const same = row().production_request_head === e.head;
+        return set({production_request_head: e.head, production_requested_at: iso(), production_requests: (row().production_requests ?? 0) + 1,
+          production_head_requests: same ? (row().production_head_requests ?? 0) + 1 : 1});
+      }
     }
     if (name === 'project_release_fail') return set({state: 'failed', failure_reason: a.p_reason, closed_at: iso()});
     if (name === 'project_release_reintegrate') {
@@ -144,15 +151,22 @@ function world(options = {}) {
         w.releaseRuns.push(runOf({path: '.github/workflows/project-release.yml', event: 'workflow_dispatch', head_branch: 'main', head_sha: w.head,
           display_title: 'project-release ' + inputs.phase + ' ' + inputs.ticket, handoff}));
       },
-      listWorkflowRuns: async ({workflow_id}) => {
+      listWorkflowRuns: async ({workflow_id, head_sha}) => {
         if (workflow_id === 'project-release.yml') return {data: {workflow_runs: [...w.releaseRuns].reverse()}};
+        // Runs of the default branch at a later head (pushes after the release's own merge).
+        const later = head_sha && w.mainRuns[head_sha]?.[workflow_id];
+        if (later) return {data: {workflow_runs: later.map(({jobs, ...extra}) => {
+          const run = runOf({path: '.github/workflows/' + workflow_id, event: 'push', head_branch: 'main', head_sha, ...extra});
+          if (jobs) w.runJobs.set(run.id, jobs);
+          return run;
+        }).reverse()}};
         if (workflow_id === 'ci.yml') return {data: {workflow_runs: w.qualification ? [runOf({path: '.github/workflows/ci.yml', event: 'workflow_dispatch',
           head_branch: row().integration_branch, head_sha: INTEGRATION, ...w.qualification})] : []}};
         return {data: {workflow_runs: w.migration ? [runOf({path: '.github/workflows/migrate.yml', event: 'workflow_dispatch', head_branch: 'main', head_sha: INTEGRATION, ...w.migration})] : []}};
       },
       listWorkflowRunArtifacts: async ({run_id}) => ({data: {artifacts: [{id: run_id, name: 'project-release-receipt', expired: false, size_in_bytes: 10}]}}),
       downloadArtifact: async ({artifact_id}) => ({data: new TextEncoder().encode(String(artifact_id)).buffer}),
-      listJobsForWorkflowRun: async () => ({data: {jobs: w.gate ? [{name: 'gate', ...w.gate}] : [{name: 'draft-feedback', status: 'completed', conclusion: 'success'}]}}),
+      listJobsForWorkflowRun: async ({run_id}) => w.runJobs.has(run_id) ? {data: {jobs: w.runJobs.get(run_id)}} : ({data: {jobs: w.gate ? [{name: 'gate', ...w.gate}] : [{name: 'draft-feedback', status: 'completed', conclusion: 'success'}]}}),
     },
     issues: {
       get: async () => ({data: {state: w.issue.state}}),
@@ -175,6 +189,11 @@ function world(options = {}) {
     project: async () => ({id: PROJECT, status: 'completed', verified_sha: VERIFIED, result: 'Completed result.', spec: {name: 'Widgets feature', finalContract: CONTRACT}}),
     archiveJson: zip => w.receiptFor(w.releaseRuns.find(run => run.id === Number(Buffer.from(zip).toString()))),
     immutableUrl: raw => raw,
+    productionDeploy: async hook => {
+      w.hookCalls.push({hook, at: clock});
+      if (w.hookRefuses) throw Error('The deploy hook answered HTTP 500');
+      return {id: 'job-' + w.hookCalls.length, state: 'PENDING'};
+    },
     acceptance: async (preview, contract, projectId) => {
       w.acceptanceCalls.push({on: 'preview', ...preview});
       const passed = w.previewResults.length ? w.previewResults.shift() : true;
@@ -445,4 +464,126 @@ test('release: a failed production migration ends typed after the merge', async 
   assert.equal(w.row.state, 'failed');
   assert.equal(w.row.failure_reason, 'migration_failed');
   assert.equal(w.row.merge_sha, INTEGRATION);
+});
+
+// Drives a fresh release to awaiting_production (qualified, Preview-verified, merged, migrated).
+async function toAwaitingProduction(w) {
+  await w.until('qualifying');
+  w.qualification = {status: 'completed', conclusion: 'success'};
+  await w.until('merging');
+  w.head = INTEGRATION;
+  w.migration = {status: 'completed', conclusion: 'success'};
+  await w.until('awaiting_production');
+}
+
+test('release: with the production deploy hook the release requests the production build of the default-branch head itself', async () => {
+  const HOOK = 'https://hooks.example.com/v1/integrations/deploy/prj_abc/k3y';
+  const w = world({env: {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK}});
+  await toAwaitingProduction(w);
+  const announcement = w.published.at(-1);
+  assert.match(announcement, /I request that production build myself/);
+  assert.doesNotMatch(announcement, /I hold no deployment credential/);
+
+  // First look in awaiting_production: one request for the head, recorded with the provider's job reference.
+  await w.tick();
+  assert.equal(w.hookCalls.length, 1);
+  assert.equal(w.hookCalls[0].hook, HOOK);
+  assert.deepEqual([w.row.production_request_head, w.row.production_requests, w.row.production_head_requests], [INTEGRATION, 1, 1]);
+  assert.deepEqual([w.productionRequests[0].outcome, w.productionRequests[0].job, w.productionRequests[0].jobState], ['requested', 'job-1', 'PENDING']);
+  // Not again before the retry interval; then again, the interval doubling for the same head.
+  await w.tick();
+  assert.equal(w.hookCalls.length, 1);
+  w.advance(RELEASE_POLICY.production.requestRetrySeconds);
+  await w.tick();
+  assert.equal(w.hookCalls.length, 2);
+  assert.equal(w.row.production_head_requests, 2);
+  w.advance(RELEASE_POLICY.production.requestRetrySeconds);
+  await w.tick();
+  assert.equal(w.hookCalls.length, 2, 'the second retry waits twice as long');
+  w.advance(RELEASE_POLICY.production.requestRetrySeconds);
+  await w.tick();
+  assert.equal(w.hookCalls.length, 3);
+  // The default branch moved on. Its new head is requested only once its own qualification (with the gate job) and
+  // production migration on exactly that commit succeeded; until then nothing is requested.
+  w.head = LATER;
+  await w.tick();
+  assert.equal(w.hookCalls.length, 3, 'a head without its own checks is not requested');
+  assert.notEqual(w.row.impediment?.kind, 'production_head_unverified', 'checks that are still to come are not an impediment');
+  const gate = [{name: 'gate', status: 'completed', conclusion: 'success', head_sha: LATER}];
+  w.mainRuns[LATER] = {'ci.yml': [{status: 'in_progress', conclusion: null}], 'migrate.yml': [{status: 'completed', conclusion: 'success'}]};
+  await w.tick();
+  assert.equal(w.hookCalls.length, 3, 'a qualification still running is waited for');
+  w.mainRuns[LATER]['ci.yml'] = [{status: 'completed', conclusion: 'failure', jobs: gate}];
+  await w.tick();
+  assert.equal(w.hookCalls.length, 3, 'a failed qualification is never requested');
+  assert.equal(w.row.impediment?.kind, 'production_head_unverified');
+  assert.match(w.published.at(-1), /concluded failure/);
+  w.mainRuns[LATER]['ci.yml'] = [{status: 'completed', conclusion: 'success', jobs: [{name: 'draft-feedback', status: 'completed', conclusion: 'success'}]}];
+  await w.tick();
+  assert.equal(w.hookCalls.length, 3, 'a qualification without its passed gate job is not a qualification');
+  w.mainRuns[LATER]['ci.yml'] = [{status: 'completed', conclusion: 'success', jobs: gate}];
+  w.mainRuns[LATER]['migrate.yml'] = [{status: 'completed', conclusion: 'failure'}];
+  await w.tick();
+  assert.equal(w.hookCalls.length, 3, 'a failed production migration is never requested');
+  w.mainRuns[LATER]['migrate.yml'] = [{status: 'completed', conclusion: 'failure'}, {status: 'completed', conclusion: 'success'}];
+  await w.tick();
+  assert.equal(w.hookCalls.length, 4, 'the newest migration run decides; the verified head is requested at once');
+  assert.deepEqual([w.row.production_request_head, w.row.production_head_requests, w.row.production_requests], [LATER, 1, 4]);
+  // A refused request is recorded and stated, and requested again later by itself.
+  w.hookRefuses = true;
+  w.advance(RELEASE_POLICY.production.requestRetrySeconds);
+  await w.tick();
+  assert.equal(w.productionRequests.at(-1).outcome, 'failed');
+  assert.match(w.productionRequests.at(-1).detail, /HTTP 500/);
+  assert.equal(w.row.impediment?.kind, 'production_request_failed');
+  w.hookRefuses = false;
+  // Past the notice period the wait is stated once, as a build that is pending, not as a request to anyone to deploy.
+  w.advance(RELEASE_POLICY.production.noticeSeconds);
+  await w.tick();
+  await w.tick();
+  assert.equal(w.row.impediment?.kind, 'production_build_pending');
+  assert.equal(w.row.state, 'awaiting_production', 'a request is never proof that production runs the head');
+  // Proof is the production runtime at the default-branch head that contains the merge; then no further request.
+  const calls = w.hookCalls.length;
+  w.env.VERCEL_GIT_COMMIT_SHA = LATER;
+  await w.tick();
+  assert.equal(w.row.state, 'live_verifying');
+  assert.equal(w.row.production_commit, LATER);
+  await w.until('released');
+  assert.equal(w.hookCalls.length, calls);
+  // The hook URL is a credential: it never appears in a record or a published text.
+  assert.equal(JSON.stringify(w.productionRequests).includes(HOOK), false);
+  assert.equal(w.published.some(text => text.includes(HOOK) || text.includes('k3y')), false);
+});
+
+test('release: without a valid production deploy hook the release asks whoever operates production, as before', async () => {
+  for (const bad of ['', 'http://hooks.example.com/deploy/x', 'https://hooks.example.com/deploy/x?ref=other', 'https://user:pw@hooks.example.com/deploy/x',
+    'https://hooks.example.com:8443/deploy/x', 'https://hooks.example.com/deploy/x#frag', 'https://localhost/deploy/x', 'https://hooks.example.com/', 'not a url'])
+    assert.equal(releaseProductionHook({PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: bad}), null, bad);
+  assert.equal(releaseProductionHook({}), null);
+  assert.equal(releaseProductionHook({PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: ' https://hooks.example.com/v1/deploy/prj/k '}), 'https://hooks.example.com/v1/deploy/prj/k');
+  const w = world({env: {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: 'http://hooks.example.com/deploy/x'}});
+  await toAwaitingProduction(w);
+  assert.match(w.published.at(-1), /I hold no deployment credential/);
+  w.advance(RELEASE_POLICY.production.noticeSeconds + 1);
+  await w.tick();
+  assert.equal(w.hookCalls.length, 0);
+  assert.equal(w.row.impediment?.kind, 'production_deployment_pending');
+});
+
+test('release: the deploy hook is never used for a default-branch head that does not contain the merge', async () => {
+  const w = world({env: {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: 'https://hooks.example.com/v1/deploy/prj/k'}});
+  await toAwaitingProduction(w);
+  w.head = MOVED;
+  w.mainRuns[MOVED] = {'ci.yml': [{status: 'completed', conclusion: 'success', jobs: [{name: 'gate', status: 'completed', conclusion: 'success'}]}],
+    'migrate.yml': [{status: 'completed', conclusion: 'success'}]};
+  await w.tick();
+  await w.tick();
+  assert.equal(w.hookCalls.length, 0, 'even with passed checks, a head without the merge is not this release to deploy');
+  assert.equal(w.row.impediment?.kind, 'production_head_unverified');
+  assert.match(w.published.at(-1), /does not contain the merge commit/);
+  // Production running such a head is no proof either.
+  w.env.VERCEL_GIT_COMMIT_SHA = MOVED;
+  await w.tick();
+  assert.equal(w.row.state, 'awaiting_production');
 });

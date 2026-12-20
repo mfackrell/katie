@@ -54,10 +54,12 @@ For this repository's production path, `.github/workflows/migrate.yml` is the de
 - Production deployments should be triggered through this workflow (not a direct auto-deploy path that skips migrations).
 
 ## Deployment authority (enforced)
-This repository uses **GitHub Actions as the single production deployment authority**.
+Production deployments are created in exactly two ways: by the release operator, or by the Developer Orchestrator's release phase for a project release.
 
 Enforcement rules:
-- Direct Git-based production auto-deploys are disabled through `vercel.json` (`git.deploymentEnabled.main: false`); unrelated feature-branch Preview deployments continue.
+- Direct Git-based production auto-deploys are disabled through `vercel.json` (`git.deploymentEnabled.main: false`); a push to `main` never deploys. Unrelated feature-branch Preview deployments continue.
 - `.github/workflows/migrate.yml` **only runs production database migrations**; it does not deploy or promote application code. Its earlier description as an enforced deployment trigger was inaccurate.
-- The coordinated privileged Vercel release operator owns production deployments and must use the original Developer Orchestrator's guarded `CLOSE → PROMOTE → VERIFY → OPEN` protocol when its security gate is active. Deployment builds must use an exact reviewed Git SHA and must not bypass required migrations or owner authority.
-- Automatic assignment of `katie-mu.vercel.app` after an unrelated Git merge must never be relied on. The Vercel `autoAssignCustomDomains=false` setting alone did not prevent this on November 20, 2026.
+- The release operator builds an exact reviewed Git SHA for production after `ci`, `migrate-and-deploy` and `website-reviews` succeeded on it, and must not bypass required migrations or owner authority. The original Developer Orchestrator's guarded `CLOSE → PROMOTE → VERIFY → OPEN` protocol applies while its security gate is active (`docs/qualification/mission79-production-release-fence.md`).
+- The release phase (`docs/developer-orchestrator/general-delivery.md`, section 8) requests the production build of `main` through the deploy hook held by the production runtime (`PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`, a sensitive production variable). It does so only after its own merge commit was qualified in full and migrated, and only for a head that is that commit or a descendant whose `ci` and `migrate-and-deploy` runs succeeded on exactly that commit. Removing the variable returns the release phase to asking the operator.
+- Since December 20, 2026 the Vercel project assigns `katie-mu.vercel.app` to a production deployment once it is ready (`autoAssignCustomDomains=true`), so a requested build goes live without a promotion step. Before that the setting was off and every production deployment was promoted by hand. On November 20, 2026 the off setting alone did not prevent a Git-triggered production deployment from taking the alias; the `vercel.json` fence above is what prevents Git-triggered production deployments.
+- Whatever creates a deployment, the proof that production runs a commit is the running production server reporting it (`VERCEL_GIT_COMMIT_SHA`), together with the alias read back from Vercel.

@@ -12,6 +12,8 @@ import {createServer} from 'node:net';
 import pg from 'pg';
 
 const MIGRATION = readFileSync('supabase/migrations/20261218200000_project_release_phase.sql', 'utf8');
+// The release requests the production build of the default-branch head (a later migration patching project_release_record).
+const PRODUCTION_REQUEST = readFileSync('supabase/migrations/20261220080000_release_requests_production_build.sql', 'utf8');
 const sha = c => c.repeat(40);
 const VERIFIED = sha('a'), BASE = sha('b'), INTEGRATION = sha('c'), LATER = sha('d');
 const SCOPE = 'f'.repeat(64), CONTRACT = 'e'.repeat(64);
@@ -83,6 +85,8 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
     await db.query(FIXTURES);
     await db.query(MIGRATION);
     await db.query(MIGRATION);
+    await db.query(PRODUCTION_REQUEST);
+    await db.query(PRODUCTION_REQUEST);
 
     // Existing inserts of ordinary events by the deployed server are unaffected; release events are reserved.
     const other = randomUUID();
@@ -129,10 +133,36 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
     await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'merged',
       {mergeSha: INTEGRATION, migrationRunId: 4, migrationConclusion: 'failure'}], /EVIDENCE_INVALID/);
     await step('merged', {mergeSha: INTEGRATION, migrationRunId: 4, migrationConclusion: 'success'});
+    // A production build is requested only while the release waits for production.
+    await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: INTEGRATION, outcome: 'requested'}], /EVIDENCE_INVALID/);
     await step('awaiting_production', {});
     const request = await one(db, `select data from project_events where project_id = $1 and event = 'project_release_awaiting_production'`, [project]);
     assert.equal(request.data.commitSha, INTEGRATION);
     assert.match(request.data.window, /approvals and native dispatch pause/);
+
+    // Production build requests: lease-fenced, typed, counted per head and per release, recorded as events.
+    await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, randomUUID(), 'production_requested', {head: INTEGRATION, outcome: 'requested'}], /LEASE_LOST/);
+    for (const bad of [{head: 'main', outcome: 'requested'}, {head: INTEGRATION, outcome: 'deployed'}, {outcome: 'requested'}])
+      await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', bad], /EVIDENCE_INVALID/);
+    const counted = async () => one(db, 'select production_request_head h, production_requests n, production_head_requests k, production_requested_at at from project_releases where id = $1', [id]);
+    assert.deepEqual(await counted(), {h: null, n: 0, k: 0, at: null});
+    await record('production_requested', {head: INTEGRATION, outcome: 'requested', job: 'job-1', jobState: 'PENDING', detail: null});
+    let c = await counted();
+    assert.deepEqual([c.h, c.n, c.k, Boolean(c.at)], [INTEGRATION, 1, 1, true]);
+    await record('production_requested', {head: INTEGRATION, outcome: 'failed', job: null, jobState: null, detail: 'x'.repeat(500)});
+    c = await counted();
+    assert.deepEqual([c.h, c.n, c.k], [INTEGRATION, 2, 2]);
+    await record('production_requested', {head: LATER, outcome: 'requested', job: 'job-2', jobState: 'PENDING'});
+    c = await counted();
+    assert.deepEqual([c.h, c.n, c.k], [LATER, 3, 1]);
+    const requests = (await db.query(`select data from project_events where project_id = $1 and event = 'project_release_production_requested' order by id`, [project])).rows.map(r => r.data);
+    assert.deepEqual(requests.map(d => [d.head, d.outcome, d.job, d.requests, d.headRequests, d.mergeSha]),
+      [[INTEGRATION, 'requested', 'job-1', 1, 1, INTEGRATION], [INTEGRATION, 'failed', null, 2, 2, INTEGRATION], [LATER, 'requested', 'job-2', 3, 1, INTEGRATION]]);
+    assert.equal(requests[1].detail.length, 300, 'a refusal detail is bounded');
+    assert.equal(requests.every(d => d.releaseId === id && d.state === 'awaiting_production'), true);
+    // The deployed server cannot write the counters directly, and a request is no proof: the state is unchanged.
+    await assert.rejects(asService(db, `update project_releases set production_requests = 0 where id = $1`, [id]), /permission denied/);
+    assert.equal((await one(db, 'select state from project_releases where id = $1', [id])).state, 'awaiting_production');
 
     // Production proof: the runtime commit must be the default-branch head and be (or contain) the merge.
     const live = {environment: 'production', url: 'https://widgets.example.com/', commitSha: INTEGRATION};
@@ -144,6 +174,7 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
     await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'released', {acceptance: {...liveAcceptance, headSha: INTEGRATION}}], /EVIDENCE_INVALID/);
     await rejects(db, 'select project_release_transition($1, $2, $3, $4, null)', [id, lease, 'released', {acceptance: {...liveAcceptance, url: 'https://elsewhere.example.com/feature'}}], /EVIDENCE_INVALID/);
     await step('released', {acceptance: liveAcceptance});
+    await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: LATER, outcome: 'requested'}], /EVIDENCE_INVALID/);
     await record('issue_commented', {commentId: 99});
     await record('issue_closed', {});
     await db.query('select project_release_record($1, $2, $3, $4, $5)', [id, lease, 'published', {}, 'Released to production.']);
