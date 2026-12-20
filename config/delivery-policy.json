@@ -9,7 +9,7 @@
     "minDurationSeconds": 60,
     "maxDurationSeconds": 31536000,
     "maxReservationTokens": 120000,
-    "maxLedgerMicrousdPerMillion": "999999999999",
+    "maxLedgerMicrousdPerMillion": "28000000",
     "organizationCeilingCapMicrousd": "999999999999",
     "proposalValiditySeconds": {
       "min": 259200,

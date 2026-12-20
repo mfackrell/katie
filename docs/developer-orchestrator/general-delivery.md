@@ -83,12 +83,14 @@ for the server, revocable with `developer_standing_revoke`).
 
 `developer_delivery_platform()` holds the absolute maxima. They are the largest
 values the columns behind them can hold (two thousand million tokens per account
-and per project, ten million calls, twelve-digit money amounts), not a budget:
+and per project, ten million calls, a twelve-digit organization ceiling), not a budget:
 ordinary use of a small project had reached the earlier values, and the next
 plan could then not be formed at all. A delivery is bounded by its plan, which
 the ledgers enforce call by call. `developer_validate_limits` and the project
 allowance constraint read the same maxima; `config/delivery-policy.json` keeps
-fallback copies that a test compares with the database.
+fallback copies that a test compares with the database. The price bound of the
+ledger is the exception: the ledger refuses a dearer call at admission, so a
+plan refuses it too.
 
 ## 3. The decision and guaranteed capacity
 

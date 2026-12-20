@@ -67,8 +67,13 @@ test('a standing authorization decides only for the projects it covers, through 
        returns jsonb language plpgsql security definer set search_path=public as $$
       declare approval uuid:=gen_random_uuid();
       begin
+       -- Like the real decision: one lock first, and a decision that exists is reported, never made twice.
+       perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
        insert into decide_calls values(p_owner,p_task,p_proposal,p_decision,p_release);
        if p_proposal like '9%' then raise exception 'DELIVERY_PROPOSAL_STALE'; end if;
+       if exists(select 1 from benchmark_lifecycle_decisions where proposal_id=p_proposal) then
+        return (select jsonb_build_object('state',d.decision,'proposalId',d.proposal_id,'approvalId',d.developer_approval_id) from benchmark_lifecycle_decisions d where d.proposal_id=p_proposal);
+       end if;
        insert into benchmark_lifecycle_decisions values(p_proposal,p_owner,p_decision,approval);
        return jsonb_build_object('state',p_decision,'proposalId',p_proposal,'approvalId',approval);
       end $$;
@@ -117,6 +122,39 @@ test('a standing authorization decides only for the projects it covers, through 
     assert.equal(Number((await one(`select count(*) n from project_events where event='lifecycle_standing_authorization_applied'`)).n), 1);
     assert.equal(Number((await one('select count(*) n from benchmark_lifecycle_decisions where proposal_id=$1', [proposal(9)])).n), 0);
 
+    // Two calls at once, or the owner's own approval in flight: one decision, recorded as standing only by the call that made it.
+    const second = new pg.Client({host: '127.0.0.1', port, user: 'postgres', database: 'postgres'});
+    await second.connect();
+    try {
+      const waitsForLock = async () => {
+        for (let i = 0; i < 100; i++) {
+          if (Number((await one(`select count(*) n from pg_stat_activity where wait_event_type='Lock' and wait_event='advisory' and query like '%developer_standing_decide%'`)).n) === 1) return;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.fail('the second call never waited for the first');
+      };
+      const applied = async id => Number((await one(`select count(*) n from project_events where event='lifecycle_standing_authorization_applied' and data->>'proposalId'=$1`, [id])).n);
+      await offer(proposal(6), named);
+      await client.query('begin');
+      const first = (await decide(proposal(6))).r;
+      const overlapping = second.query('select public.developer_standing_decide($1,$2,$3) r', [task, proposal(6), release]);
+      await waitsForLock();
+      await client.query('commit');
+      const late = (await overlapping).rows[0].r;
+      assert.equal(first.standing, true); assert.equal(late.standing, false, 'the call that found the decision made did not make it');
+      assert.equal(late.state, 'approved'); assert.equal(late.approvalId, first.approvalId);
+      assert.equal(await applied(proposal(6)), 1, 'one decision, one record of it');
+      assert.equal(Number((await one('select count(*) n from decide_calls where p_proposal=$1', [proposal(6)])).n), 1);
+      await offer(proposal(7), named);
+      await client.query('begin');
+      await client.query(`select public.benchmark_lifecycle_decide($1,$2,$3,'approved',$4)`, [owner, task, proposal(7), release]); // the owner's own approval, not yet committed
+      const behindOwner = second.query('select public.developer_standing_decide($1,$2,$3) r', [task, proposal(7), release]);
+      await waitsForLock();
+      await client.query('commit');
+      assert.equal((await behindOwner).rows[0].r.standing, false);
+      assert.equal(await applied(proposal(7)), 0, "the owner's own decision is never recorded as a standing one");
+    } finally { await second.end().catch(() => {}); }
+
     // Only a delivery plan of this task; a project the record does not name is not covered.
     await offer(proposal(3), named, owner, {version: 'ordinary-native-authorization-v1'});
     await refused('select public.developer_standing_decide($1,$2,$3)', [task, proposal(3), release], /STANDING_DELIVERY_PLAN_REQUIRED/);
@@ -145,7 +183,16 @@ test('a standing authorization decides only for the projects it covers, through 
     assert.equal((await one('select public.developer_standing_authorization($1,$2) id', [owner, named])).id, null, 'a revoked record covers nothing');
     await offer(proposal(5), named);
     await refused('select public.developer_standing_decide($1,$2,$3)', [task, proposal(5), release], /STANDING_AUTHORIZATION_REQUIRED/);
-    assert.equal(await calls(), 1, 'one decision was committed; every refusal left nothing behind');
+    assert.equal(Number((await one(`select count(*) n from decide_calls where p_proposal=$1`, [proposal(5)])).n), 0, 'a refusal before the decision asks for nothing');
+
+    // A revoked record stays revoked: applying the migration again never restores what was ended.
+    const seeded = (await client.query(`select id,owner_id from developer_standing_authorizations where source like 'Owner instruction%' order by id`)).rows;
+    assert.equal(seeded.length, 2);
+    for (const row of seeded) assert.equal((await one('select public.developer_standing_revoke($1,$2) r', [row.owner_id, row.id])).r, true);
+    await client.query(sql);
+    const after = (await client.query(`select id,revoked_at from developer_standing_authorizations where source like 'Owner instruction%' order by id`)).rows;
+    assert.deepEqual(after.map(row => row.id), seeded.map(row => row.id), 'no new record');
+    assert.ok(after.every(row => row.revoked_at !== null), 'and none restored');
 
     // The server role reads, decides and revokes; it cannot create a record, and nobody else can do anything.
     const may = async (role, privilege, object, kind) => (await one(kind === 'table' ? 'select has_table_privilege($1,$2,$3) ok' : 'select has_function_privilege($1,$2,$3) ok', [role, object, privilege])).ok;
@@ -162,8 +209,9 @@ test('a standing authorization decides only for the projects it covers, through 
     const platform = (await one('select public.developer_delivery_platform() p')).p;
     assert.ok(platform.maxCumulativeTokens >= 1000000000 && platform.maxProjectTokens >= 1000000000 && platform.maxCalls >= 1000000);
     assert.ok(platform.maxProjectTokens <= 2147483647, 'the project allowance is a 32-bit column');
-    assert.ok(BigInt(platform.organizationCeilingCapMicrousd) >= 100000000000n && BigInt(platform.maxLedgerMicrousdPerMillion) >= 100000000000n);
-    assert.match(platform.organizationCeilingCapMicrousd, /^[0-9]{1,12}$/); assert.match(platform.maxLedgerMicrousdPerMillion, /^[0-9]{1,12}$/);
+    assert.ok(BigInt(platform.organizationCeilingCapMicrousd) >= 100000000000n);
+    assert.match(platform.organizationCeilingCapMicrousd, /^[0-9]{1,12}$/);
+    assert.equal(platform.maxLedgerMicrousdPerMillion, '28000000', 'the price bound stays the one the ledger enforces at admission');
     assert.deepEqual([platform.minDurationSeconds, platform.maxDurationSeconds, platform.maxReservationTokens, platform.maxDispatches, platform.maxAuthorityChainLength, platform.managementMissionTokens],
       [60, 31536000, 120000, 50, 200, 60000], 'structural bounds are unchanged');
     assert.deepEqual(platform.proposalValiditySeconds, {min: 259200, max: 2592000});

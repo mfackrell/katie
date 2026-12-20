@@ -223,11 +223,8 @@ test('every role is priced at its assigned model for the expected cost and at th
     amend(input, i => { i.prices.native.expected.model = 'another-model'; }),
     amend(input, i => { i.prices.management.maximum.ledgerMicrousdPerMillion = '0'; }),
   ]) assert.throws(() => deliveryPlan(broken), error => error instanceof DeliveryPlanError && error.reason === 'prices_unavailable');
-  // A price above the maximum the database reports is refused; the maximum itself is far above any real price.
-  const dear = i => { Object.assign(i.prices.native.expected, {outputMicrousdPerMillion: '90000000', ledgerMicrousdPerMillion: '90000000'}); i.prices.native.maximum.ledgerMicrousdPerMillion = '90000000'; };
-  assert.throws(() => deliveryPlan(amend(input, i => { dear(i); i.snapshot.deliveryContext.platform = {maxLedgerMicrousdPerMillion: '28000000'}; })),
+  assert.throws(() => deliveryPlan(amend(input, i => { Object.assign(i.prices.native.expected, {outputMicrousdPerMillion: '90000000', ledgerMicrousdPerMillion: '90000000'}); i.prices.native.maximum.ledgerMicrousdPerMillion = '90000000'; })),
     error => error.reason === 'price_above_platform_maximum');
-  assert.equal(deliveryPlan(amend(input, dear)).basis.prices.native.maximum.ledgerMicrousdPerMillion, '90000000');
 });
 
 test('a fresh task of another kind and size is planned from documented priors and scales with its scope', () => {

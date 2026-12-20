@@ -25,9 +25,14 @@ export type StandingChecks={
  /** The qualified release this server runs, or null. */
  release:()=>Promise<string|null>;
 };
+export type StandingRebuild={
+ /** Builds the proposal for the current state of the task again; the id of the proposal that is live afterwards, or null when none could be prepared. */
+ rebuild:(taskId:string)=>Promise<string|null>;
+};
 type Live=Pick<LifecycleLive,'state'|'stale'|'proposal'|'projectId'|'taskId'>;
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REBUILD=/^DELIVERY_PROPOSAL_(STALE|EXPIRED|SUPERSEDED)\b/;
 
 /** Whether the live state holds a proposal that can be decided now. */
 export function awaitsDecision(live:Pick<LifecycleLive,'state'|'stale'|'proposal'>):boolean{
@@ -60,7 +65,29 @@ export async function decideOnStandingAuthorization(db:StandingDb,checks:Standin
  if(!release)throw new LifecycleImpediment('standing_release_unqualified',{proposalId:offer.id});
  const decided=await db.rpc('developer_standing_decide',{p_task:live.taskId,p_proposal:offer.id,p_release:release});
  const state=(decided.data as {state?:unknown}|null)?.state;
- if(decided.error||(state!=='approved'&&state!=='rejected'))
-  throw new LifecycleImpediment('standing_decision_refused',{proposalId:offer.id,message:databaseMessage(decided.error).slice(0,300)});
+ if(decided.error||(state!=='approved'&&state!=='rejected')){
+  const message=databaseMessage(decided.error).slice(0,300);
+  // The database derives the terms again from the ledgers: a proposal it calls stale, expired or superseded has to be rebuilt.
+  if(REBUILD.test(message))throw new LifecycleImpediment(STANDING_STALE,{proposalId:offer.id,message});
+  throw new LifecycleImpediment('standing_decision_refused',{proposalId:offer.id,message});
+ }
  return state;
+}
+
+/**
+ * What the upkeep does for a covered project: the live plan is committed, and a proposal that no longer matches
+ * the authenticated state is rebuilt so that the next pass decides the new one ('rebuilt').
+ *
+ * A rebuild that yields the very proposal that was just refused cannot converge by itself; it is a typed
+ * impediment (recorded and retried with a growing delay) instead of a silent question every minute.
+ */
+export async function commitOnStandingAuthorization(db:StandingDb,checks:StandingChecks&StandingRebuild,owner:string,live:Live):Promise<'none'|'approved'|'rejected'|'rebuilt'>{
+ try{return await decideOnStandingAuthorization(db,checks,owner,live);}
+ catch(error){
+  if(!(error instanceof LifecycleImpediment)||error.reason!==STANDING_STALE)throw error;
+  const rebuilt=await checks.rebuild(live.taskId);
+  if(rebuilt!==null&&rebuilt===live.proposal?.id)
+   throw new LifecycleImpediment('standing_rebuild_unchanged',{proposalId:rebuilt,message:String(error.detail?.message??'')});
+  return 'rebuilt';
+ }
 }

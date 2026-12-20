@@ -19,13 +19,15 @@ begin;
 --    can revoke a row (developer_standing_revoke); it cannot create one.
 --
 -- 2. PLATFORM MAXIMA. The absolute maxima (10,000,000 tokens per account and per
---    project, 10,000 calls, an organization ceiling of 1,000,000,000 micro-USD,
---    a ledger price of 28,000,000 micro-USD per million) were reached by ordinary
---    use: a small project stood at 9.1 million of its 10 million tokens, and its
---    next plan could not have been formed at all. They are raised to the largest
---    values every column behind them can hold. What bounds a delivery is its
---    plan, which the ledgers enforce call by call. developer_validate_limits now
---    reads the same maxima instead of repeating two of them.
+--    project, 10,000 calls, an organization ceiling of 1,000,000,000 micro-USD)
+--    were reached by ordinary use: a small project stood at 9.1 million of its
+--    10 million tokens, and its next plan could not have been formed at all.
+--    They are raised to the largest values every column behind them can hold.
+--    What bounds a delivery is its plan, which the ledgers enforce call by call.
+--    developer_validate_limits now reads the same maxima instead of repeating
+--    two of them. The ledger price bound (28,000,000 micro-USD per million) is
+--    unchanged: the ledger refuses a dearer call at admission, so a plan must
+--    refuse it too.
 
 create table if not exists public.developer_standing_authorizations(
  id uuid primary key default gen_random_uuid(),
@@ -74,12 +76,15 @@ grant execute on function public.developer_standing_authorization(uuid,uuid) to 
 -- Commits a live delivery plan on the owner's standing authorization. The
 -- decision itself is benchmark_lifecycle_decide, unchanged: the proposal must be
 -- current, unexpired, not superseded, re-derived from the ledgers and guaranteed.
--- A proposal the owner already decided is reported as it stands and never
--- decided again; an owner's rejection is final.
+-- A proposal that already has a decision (the owner's, or an earlier call's) is
+-- reported as it stands and never decided again; an owner's rejection is final.
+-- The lock is the one the decision takes first, so the look and the decision
+-- are one step: exactly the call that makes a decision records it as standing.
 create or replace function public.developer_standing_decide(p_task uuid,p_proposal text,p_release text)
  returns jsonb language plpgsql security definer set search_path to 'public','pg_temp' as $function$
 declare o public.benchmark_lifecycle_proposals; d public.benchmark_lifecycle_decisions; standing uuid; decided jsonb;
 begin
+ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
  select * into o from public.benchmark_lifecycle_proposals where id=p_proposal;
  if o.id is null or o.task_id is distinct from p_task then raise exception 'STANDING_PROPOSAL_UNKNOWN'; end if;
  if o.proposal->>'authorization' is distinct from 'delivery-authorization-v1' then raise exception 'STANDING_DELIVERY_PLAN_REQUIRED'; end if;
@@ -116,7 +121,7 @@ create or replace function public.developer_delivery_platform()
  select jsonb_build_object(
   'maxCumulativeTokens',2000000000,'maxCalls',10000000,'minDurationSeconds',60,'maxDurationSeconds',31536000,
   'maxReservationTokens',120000,'maxProjectTokens',2000000000,'maxDispatches',50,'maxAuthorityChainLength',200,'managementMissionTokens',60000,
-  'maxLedgerMicrousdPerMillion','999999999999','organizationCeilingCapMicrousd','999999999999',
+  'maxLedgerMicrousdPerMillion','28000000','organizationCeilingCapMicrousd','999999999999',
   'proposalValiditySeconds',jsonb_build_object('min',259200,'max',2592000),'priceFreshnessSeconds',86400);
 $function$;
 
@@ -153,7 +158,8 @@ alter table public.work_projects add constraint work_projects_token_allowance_ch
 
 -- The owner's standing directive of 2026-12-20, in the owner's words (spelling
 -- corrected): the project in delivery when it was given, and every project the
--- owner starts afterwards.
+-- owner starts afterwards. Recorded once: applying this file again never
+-- restores a record that was revoked in the meantime.
 insert into public.developer_standing_authorizations(owner_id,project_id,directive,source)
 select v.owner_id,v.project_id,v.directive,v.source
 from (values
@@ -165,6 +171,6 @@ from (values
   'Owner instruction to the release operator, 2026-12-20; recorded by migration. Covers projects created after this record.')
 ) as v(owner_id,project_id,directive,source)
 where not exists(select 1 from public.developer_standing_authorizations s
- where s.owner_id=v.owner_id and s.project_id is not distinct from v.project_id and s.revoked_at is null);
+ where s.owner_id=v.owner_id and s.project_id is not distinct from v.project_id);
 
 commit;
