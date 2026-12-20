@@ -316,6 +316,29 @@ resolve exceptions, commission the next step). When one ends without a decision:
   counted. For a project covered by a standing authorization it does not stop
   the next management decision.
 
+### An assignment that is refused does not stop the queue
+
+The claim takes the oldest ready assignment of all missions and sets it
+running. For a project organization that is where the assignment is admitted
+against its contract, and a refusal is raised there (the contract or the
+worker's time ran out, the estimate no longer fits the window, the contract has
+no assignment left). The refusal used to end the whole claim. The same
+assignment was the oldest candidate on the next pass, so no assignment of any
+mission, project or conversation was claimed until its project stopped.
+
+A refusal now ends the claim of that one assignment
+(`20261220050000_claim_admission_isolation.sql`). No admission rule is changed
+and the assignment is not admitted: it stays queued with its attempts, is
+offered again after five minutes, and the refusal is recorded for its project
+(`assignment_admission_refused`, once per reason and hour). The claim continues
+with the next ready assignment in the same call. In the worker, a claim that
+fails after other assignments were claimed in the same pass no longer strands
+them: they run, and the failure is logged.
+
+This applies to every mission, covered by a standing authorization or not. It
+does not make the refused assignment run. Its project waits until the contract
+can admit it again or the progress watchdog stops the project.
+
 ## 7. Deployed acceptance
 
 - The deployed build is checked by the same browser engine as the build-time

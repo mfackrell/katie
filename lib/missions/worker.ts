@@ -467,12 +467,22 @@ export async function runMissionBatch(model=missionModel){
   // Never fall back to the unrestricted/legacy claim RPC.
  }
  for(let i=0;i<3;i++){
-  const claim=release
-   ?await rpc<Claim|null>('claim_mission_work_release_epoch',{
-    p_release:release,p_epoch:observedReleaseGeneration,
-    p_deployment:process.env.VERCEL_DEPLOYMENT_ID??'',
-   })
-   :await rpc<Claim|null>('claim_mission_work');
+  let claim:Claim|null;
+  // A claim that fails ends claiming for this pass only. Assignments already claimed in this pass still run:
+  // otherwise they would lose their lease, and an attempt, without having executed. The database sets an
+  // assignment it refuses to admit aside by itself, so what arrives here is a failure of the claim as a whole.
+  try{
+   claim=release
+    ?await rpc<Claim|null>('claim_mission_work_release_epoch',{
+     p_release:release,p_epoch:observedReleaseGeneration,
+     p_deployment:process.env.VERCEL_DEPLOYMENT_ID??'',
+    })
+    :await rpc<Claim|null>('claim_mission_work');
+  }catch(error){
+   if(!claims.length)throw error;
+   console.error('[Missions] Claim failed; assignments already claimed in this pass continue',{claimed:claims.length,detail:(error instanceof Error?error.message:String(error)).slice(0,300)});
+   break;
+  }
   if(!claim)break;
   claims.push(claim);
  }
