@@ -4,6 +4,7 @@ import {estimateProjectResources} from './resource-forecast.mjs';
 import {validateProjectPlan} from './contract';
 import {loadSpecificationRecovery,specificationProjectAdmission} from './specification-recovery';
 import type {Project} from './store';
+import {standingDecidesProject,type StandingDb} from './standing-authorization';
 
 type Usage={actual_tokens:number|null;reserved_tokens:number|null;project_kind:string};
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
@@ -39,6 +40,8 @@ export async function recoveryResourceProposal(p:Project,ownerId?:string) {
 }
 
 export async function announceBlockedRecoveryResources(p:Project){
+ // A covered project's owner is not asked for spending approval (see CLAUDE.md, standing directives).
+ if(await standingDecidesProject(getSupabaseAdminClient() as unknown as StandingDb,p))return false;
  const proposal=await recoveryResourceProposal(p);
  if(!proposal||proposal.state!=='estimated'||!proposal.needsAuthorization)return false;
  const db=getSupabaseAdminClient();

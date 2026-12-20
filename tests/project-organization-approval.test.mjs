@@ -16,15 +16,22 @@ const terms=p=>({objective:p.objective,clarifications:p.clarifications,repositor
  limits:{codingJobs:p.max_cycles,missions:p.max_missions,modelTokens:p.token_allowance}});
 
 function fixture(){
- const state={project:{...project},owner:true,provider:false,authority:null,readError:null,reads:0,writes:[],changed:false};
+ const state={project:{...project},owner:true,provider:false,authority:null,readError:null,reads:0,writes:[],reauthorizations:[],changed:false,
+  standing:null,standingError:null,coverageReads:0,recovery:null,recoveryReads:0};
  const load=modules({
   '@/lib/projects/owner-authorization':{verifiedProjectOwnerSession:async r=>state.owner&&r.headers.get('authorization')==='Bearer synthetic-owner'&&(r.method==='GET'||r.headers.get('origin')===new URL(r.url).origin)},
   '@/lib/data/persistence-store':{getChatById:async id=>id===chatId?{actorId}:null,getMessages:async()=>[]},
   '@/lib/projects/store':{projectForChat:async()=>state.project,projectRpc:async name=>{assert.equal(name,'project_provider_mode');return state.provider;}},
-  '@/lib/projects/recovery-budget':{recoveryResourceProposal:async()=>null},
+  '@/lib/projects/recovery-budget':{recoveryResourceProposal:async()=>{state.recoveryReads++;return state.recovery;}},
   '@/lib/executive/delivery':{hasPendingExecutiveDelivery:async()=>false},
-  '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from(table){assert.equal(table,'project_organization_authority');return {select(columns){assert.equal(columns,'project_id');return {eq(column,id){assert.equal(column,'project_id');assert.equal(id,projectId);return {async maybeSingle(){state.reads++;return {data:state.authority,error:state.readError};}};}};}};}})},
+  '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({async rpc(name,args){assert.equal(name,'project_standing_authorization');assert.deepEqual(args,{p_project:projectId});state.coverageReads++;return {data:state.standing,error:state.standingError};},
+   from(table){assert.equal(table,'project_organization_authority');return {select(columns){assert.equal(columns,'project_id,owner_id,objective_hash');return {eq(column,id){assert.equal(column,'project_id');assert.equal(id,projectId);return {async maybeSingle(){state.reads++;return {data:state.authority,error:state.readError};}};}};}};}})},
   '@/lib/missions/store':{rpc:async(name,args)=>{
+   if(name==='project_org_reauthorize_objective'){
+    if(state.changed||args.p_objective_hash!==digest(state.project)||args.p_prior_hash!==state.authority?.objective_hash)throw Error('Changed objective');
+    assert.deepEqual(JSON.parse(JSON.stringify(args.p_terms)),terms(state.project));
+    state.reauthorizations.push(args);state.authority={...state.authority,objective_hash:args.p_objective_hash};return true;
+   }
    assert.equal(name,'project_org_authorize');
    if(state.changed||args.p_objective_hash!==digest(state.project))throw Error('Changed objective');
    assert.deepEqual(JSON.parse(JSON.stringify(args.p_terms)),terms(state.project));
@@ -39,6 +46,41 @@ function fixture(){
  const post=async(body,origin='http://localhost')=>postRoute.POST(new Request('http://localhost/api/projects/organization',{
   method:'POST',headers:{Authorization:'Bearer synthetic-owner',Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)}));
  return {state,get,post};
+}
+
+// The owner the server acts for; restored after the test.
+function withOwner(t){
+ const previous=process.env.KATIE_OWNER_AUTH_USER_ID,owner=randomUUID();process.env.KATIE_OWNER_AUTH_USER_ID=owner;
+ t.after(()=>{if(previous===undefined)delete process.env.KATIE_OWNER_AUTH_USER_ID;else process.env.KATIE_OWNER_AUTH_USER_ID=previous;});
+ return owner;
+}
+
+// The real chat-panel slice and approval control in a browser; requests go to the route under test.
+async function control(post,offer,run){
+ const transpile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+ const panel=readFileSync('components/chat-panel.tsx','utf8'),start=panel.indexOf('{organizationApproval?.chatId===chatId'),end=panel.indexOf('{resourceRecovery?.chatId===chatId',start);
+ assert.ok(start>0&&end>start);assert.match(panel,/setOrganizationApproval\(p\.organizationApproval\?\{chatId,offer:p\.organizationApproval\}:null\)/);
+ const harness=transpile('function Harness({organizationApproval,chatId,managedAgentId}){const loading=false;const setGameTrialRefresh=fn=>{window.refreshes=fn(window.refreshes)};return <div data-testid="harness">'+panel.slice(start,end)+'</div>}');
+ const component=transpile(readFileSync('components/project-organization-approval.tsx','utf8')),amounts=transpile(readFileSync('lib/projects/organization-approval.ts','utf8'));
+ const react=['react/umd/react.production.min.js','react-dom/umd/react-dom.production.min.js'].map(f=>readFileSync('node_modules/'+f,'utf8')).join('\n');
+ const browser=await chromium.launch({executablePath:process.env.KATIE_TEST_CHROMIUM||await bundled.executablePath(),args:bundled.args,headless:true});
+ try{
+  const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const code=`const jsxRuntime={Fragment:React.Fragment,jsx:(t,p,k)=>React.createElement(t,{...p,key:k}),jsxs:(t,p,k)=>React.createElement(t,{...p,key:k})};
+   const load=(code,extra={})=>{const exports={};const require=n=>n==='react'?React:n==='react/jsx-runtime'?jsxRuntime:n==='@/lib/tools/browser-owner-session'?{ownerSessionBearer:async()=>window.bearer}:extra[n]||{};new Function('exports','require',code)(exports,require);return exports;};
+   window.bearer='synthetic-owner';window.refreshes=0;
+   const {ProjectOrganizationApproval}=load(${JSON.stringify(component)},{'@/lib/projects/organization-approval':load(${JSON.stringify(amounts)})});
+   const Harness=(()=>{const exports={};const require=n=>jsxRuntime;${harness};return Harness;})();
+   const root=ReactDOM.createRoot(document.getElementById('root'));window.offer=${JSON.stringify(offer)};
+   window.render=(chat=${JSON.stringify(chatId)},managed=null)=>root.render(React.createElement(Harness,{organizationApproval:window.offer?{chatId:${JSON.stringify(chatId)},offer:window.offer}:null,chatId:chat,managedAgentId:managed}));window.render();`;
+  await page.route('http://localhost/**',async route=>{
+   const req=route.request(),url=new URL(req.url());
+   if(url.pathname==='/control')return route.fulfill({contentType:'text/html',body:'<html><meta charset="utf-8"><div id="root"></div><script>'+react+'</script><script>'+code+'</script></html>'});
+   assert.equal(url.pathname,'/api/projects/organization');assert.equal(req.headers().authorization,'Bearer synthetic-owner');
+   const response=await post(req.postDataJSON(),req.headers().origin);await route.fulfill({status:response.status,json:await response.json()});
+  });
+  await page.goto('http://localhost/control');await run(page);assert.deepEqual(errors,[]);
+ }finally{await browser.close();}
 }
 
 test('ordinary project GET offers exact saved terms only to the authenticated owner, with no mutation',async()=>{
@@ -97,29 +139,8 @@ test('existing owner API still enforces same-origin owner authentication and exp
 
 test('real chat control requires explicit amounts and consent, resets on changes, and submits once',{timeout:90000},async()=>{
  const {state,get,post}=fixture();const offer=(await (await get()).json()).organizationApproval;
- const transpile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
- const panel=readFileSync('components/chat-panel.tsx','utf8'),start=panel.indexOf('{organizationApproval?.chatId===chatId'),end=panel.indexOf('{resourceRecovery?.chatId===chatId',start);
- assert.ok(start>0&&end>start);assert.match(panel,/setOrganizationApproval\(p\.organizationApproval\?\{chatId,offer:p\.organizationApproval\}:null\)/);
- const harness=transpile('function Harness({organizationApproval,chatId,managedAgentId}){const loading=false;const setGameTrialRefresh=fn=>{window.refreshes=fn(window.refreshes)};return <div data-testid="harness">'+panel.slice(start,end)+'</div>}');
- const control=transpile(readFileSync('components/project-organization-approval.tsx','utf8')),amounts=transpile(readFileSync('lib/projects/organization-approval.ts','utf8'));
- const react=['react/umd/react.production.min.js','react-dom/umd/react-dom.production.min.js'].map(f=>readFileSync('node_modules/'+f,'utf8')).join('\n');
- const browser=await chromium.launch({executablePath:process.env.KATIE_TEST_CHROMIUM||await bundled.executablePath(),args:bundled.args,headless:true});
- try{
-  const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  const code=`const jsxRuntime={Fragment:React.Fragment,jsx:(t,p,k)=>React.createElement(t,{...p,key:k}),jsxs:(t,p,k)=>React.createElement(t,{...p,key:k})};
-   const load=(code,extra={})=>{const exports={};const require=n=>n==='react'?React:n==='react/jsx-runtime'?jsxRuntime:n==='@/lib/tools/browser-owner-session'?{ownerSessionBearer:async()=>window.bearer}:extra[n]||{};new Function('exports','require',code)(exports,require);return exports;};
-   window.bearer='synthetic-owner';window.refreshes=0;
-   const {ProjectOrganizationApproval}=load(${JSON.stringify(control)},{'@/lib/projects/organization-approval':load(${JSON.stringify(amounts)})});
-   const Harness=(()=>{const exports={};const require=n=>jsxRuntime;${harness};return Harness;})();
-   const root=ReactDOM.createRoot(document.getElementById('root'));window.offer=${JSON.stringify(offer)};
-   window.render=(chat=${JSON.stringify(chatId)},managed=null)=>root.render(React.createElement(Harness,{organizationApproval:window.offer?{chatId:${JSON.stringify(chatId)},offer:window.offer}:null,chatId:chat,managedAgentId:managed}));window.render();`;
-  await page.route('http://localhost/**',async route=>{
-   const req=route.request(),url=new URL(req.url());
-   if(url.pathname==='/control')return route.fulfill({contentType:'text/html',body:'<html><meta charset="utf-8"><div id="root"></div><script>'+react+'</script><script>'+code+'</script></html>'});
-   assert.equal(url.pathname,'/api/projects/organization');assert.equal(req.headers().authorization,'Bearer synthetic-owner');
-   const response=await post(req.postDataJSON(),req.headers().origin);await route.fulfill({status:response.status,json:await response.json()});
-  });
-  await page.goto('http://localhost/control');const button=page.getByRole('button',{name:'Authorize project',exact:true});await button.waitFor();
+ await control(post,offer,async page=>{
+  const button=page.getByRole('button',{name:'Authorize project',exact:true});await button.waitFor();
   const total=page.getByRole('textbox',{name:'Total project budget (USD)',exact:true}),perCall=page.getByRole('textbox',{name:'Maximum per model call (USD)',exact:true}),checkbox=page.getByRole('checkbox');
   assert.equal(await total.inputValue(),'');assert.equal(await perCall.inputValue(),'');assert.equal(await checkbox.isChecked(),false);assert.equal(await button.isDisabled(),true);
   await total.fill('1.000001');await perCall.fill('2');assert.equal(await checkbox.isDisabled(),true);
@@ -136,6 +157,85 @@ test('real chat control requires explicit amounts and consent, resets on changes
   assert.equal(await page.evaluate(()=>window.refreshes),1);assert.equal((await (await get()).json()).organizationApproval,null);
   await page.evaluate(()=>window.render('different-chat'));assert.equal(await button.count(),0);
   await page.evaluate(chat=>window.render(chat,'worker'),chatId);assert.equal(await button.count(),0);
-  assert.deepEqual(errors,[]);
- }finally{await browser.close();}
+ });
+});
+
+const scoped={...project,status:'awaiting_approval',approval_hash:'b'.repeat(64),
+ spec:{name:'Saved checklist',summary:'A saved checklist.',requirements:['Items persist.'],milestones:[{title:'Checklist'}],allowedPaths:['app/checklist/']}};
+
+test('a covered project is decided by the server: its GET offers no authority, scope or spending card',async t=>{
+ const logged=[],error=console.error;console.error=(...args)=>logged.push(args.join(' '));t.after(()=>{console.error=error;});
+ const {state,get}=fixture();state.project={...scoped};state.recovery={state:'estimated',needsAuthorization:true};
+ let body=await (await get()).json();
+ assert.equal(body.organizationApproval.objectiveHash,digest(project));assert.equal(body.approval.hash,scoped.approval_hash);
+ assert.deepEqual(body.resourceRecovery,state.recovery);assert.equal(state.coverageReads,1);
+ state.standing=randomUUID();const reads=state.reads,recoveries=state.recoveryReads;
+ body=await (await get()).json();
+ assert.equal(body.organizationApproval,null);assert.equal(body.approval,null);assert.equal(body.resourceRecovery,null);
+ assert.equal(state.reads,reads);assert.equal(state.recoveryReads,recoveries);assert.equal(state.coverageReads,2);
+ // The project's own figures are still shown.
+ assert.equal(body.status,'awaiting_approval');assert.equal(body.resourceBudget.authorizedTokens,project.token_allowance);
+ // A provider trial and a project outside the organization keep their own controls and read no coverage.
+ state.provider=true;state.owner=false;await get();assert.equal(state.coverageReads,2);
+ state.provider=false;state.owner=true;state.project={...scoped,organization_version:0};
+ body=await (await get()).json();assert.equal(state.coverageReads,2);assert.equal(body.approval.hash,scoped.approval_hash);
+ // A malformed answer is no coverage; an unreadable one shows the ordinary controls, as before, and is logged.
+ state.project={...scoped};state.standing='not-a-uuid';assert.ok((await (await get()).json()).organizationApproval);assert.deepEqual(logged,[]);
+ state.standing=randomUUID();state.standingError={message:'unavailable'};body=await (await get()).json();
+ assert.equal(body.approval.hash,scoped.approval_hash);assert.ok(body.organizationApproval);assert.deepEqual(body.resourceRecovery,state.recovery);
+ assert.equal(logged.length,1);assert.match(logged[0],/^\[Projects\] Standing coverage unavailable for project controls/);
+});
+
+test('a clarification that moved an owner authorization off the objective offers the same authority for the current terms',async t=>{
+ const owner=withOwner(t),{state,get}=fixture(),prior='a'.repeat(64);
+ const base={projectId,objectiveHash:digest(project),objective:project.objective,clarifications:project.clarifications,
+  repositoryId:project.repository_id,repository:project.repository_full_name,deadline:project.deadline,limits:{codingJobs:3,missions:12,modelTokens:200000}};
+ state.authority={project_id:projectId,owner_id:owner,objective_hash:prior};
+ assert.deepEqual((await (await get()).json()).organizationApproval,{...base,reauthorization:{priorObjectiveHash:prior}});
+ // Never for a current binding, another owner's authority or an unreadable one, and never without the owner.
+ for(const authority of [{objective_hash:digest(project)},{owner_id:randomUUID()},{objective_hash:null},{objective_hash:'A'.repeat(64)}]){
+  state.authority={project_id:projectId,owner_id:owner,objective_hash:prior,...authority};
+  assert.equal((await (await get()).json()).organizationApproval,null,JSON.stringify(authority));
+ }
+ state.authority={project_id:projectId,owner_id:owner,objective_hash:prior};
+ delete process.env.KATIE_OWNER_AUTH_USER_ID;assert.equal((await (await get()).json()).organizationApproval,null);
+ process.env.KATIE_OWNER_AUTH_USER_ID=owner;state.standing=randomUUID();assert.equal((await (await get()).json()).organizationApproval,null);
+});
+
+test('the objective confirmation POST forwards the prior binding and the displayed terms, and never amounts',async t=>{
+ const owner=withOwner(t),{state,post}=fixture(),prior='a'.repeat(64);
+ state.authority={project_id:projectId,owner_id:owner,objective_hash:prior};
+ const body={projectId,objectiveHash:digest(project),priorObjectiveHash:prior,autonomousExecution:true,terms:terms(project)};
+ for(const invalid of [{...body,ceilingMicrousd:1000001},{...body,perCallMicrousd:1},{...body,autonomousExecution:false},{...body,priorObjectiveHash:'stale'},
+  {...body,terms:{...terms(project),extra:true}},{...body,terms:undefined}])assert.equal((await post(invalid)).status,400);
+ assert.equal((await post(body,'https://external.test')).status,403);
+ state.project={...project,max_missions:13};assert.equal((await post(body)).status,409);state.project={...project};
+ assert.equal((await post({...body,priorObjectiveHash:'c'.repeat(64)})).status,409);
+ assert.deepEqual(state.reauthorizations,[]);assert.deepEqual(state.writes,[]);
+ const response=await post(body);assert.equal(response.status,200);assert.deepEqual(await response.json(),{authorized:true});
+ assert.deepEqual(JSON.parse(JSON.stringify(state.reauthorizations)),[{p_owner:owner,p_project:projectId,p_prior_hash:prior,p_objective_hash:digest(project),p_terms:terms(project)}]);
+ assert.deepEqual(state.writes,[]);
+});
+
+test('the objective confirmation control asks for no amount, requires consent and submits once',{timeout:90000},async t=>{
+ const owner=withOwner(t),{state,get,post}=fixture(),prior='a'.repeat(64);
+ state.authority={project_id:projectId,owner_id:owner,objective_hash:prior};
+ const offer=(await (await get()).json()).organizationApproval;assert.equal(offer.reauthorization.priorObjectiveHash,prior);
+ await control(post,offer,async page=>{
+  const button=page.getByRole('button',{name:'Confirm updated objective',exact:true});await button.waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Confirm the updated objective',exact:true}).count(),1);
+  assert.equal(await page.getByRole('button',{name:'Authorize project',exact:true}).count(),0);
+  assert.equal(await page.getByRole('textbox').count(),0);
+  await page.getByText('Confirming binds the same authorization, as you gave it, to the objective shown above.',{exact:false}).waitFor();
+  assert.doesNotMatch(await page.locator('aside').innerText(),/\$|USD|budget|cost|spend|price/i,'the confirmation does not talk about money');
+  const checkbox=page.getByRole('checkbox');assert.equal(await checkbox.isChecked(),false);assert.equal(await button.isDisabled(),true);
+  await checkbox.check();state.changed=true;await button.click();await page.getByRole('alert').waitFor();
+  assert.equal(await checkbox.isChecked(),false);assert.equal(state.reauthorizations.length,0);
+  state.changed=false;await checkbox.check();
+  await page.evaluate(()=>{const button=[...document.querySelectorAll('button')].find(b=>b.textContent==='Confirm updated objective');button.click();button.click();});
+  await page.getByRole('status').filter({hasText:'Project authorization recorded.'}).waitFor();
+  assert.equal(state.reauthorizations.length,1);assert.equal(state.reauthorizations[0].p_prior_hash,prior);assert.equal(state.reauthorizations[0].p_objective_hash,digest(project));
+  assert.equal(state.writes.length,0);assert.equal(await page.evaluate(()=>window.refreshes),1);
+  assert.equal((await (await get()).json()).organizationApproval,null);
+ });
 });

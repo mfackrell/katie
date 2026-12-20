@@ -19,6 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { OrganizationApproval } from '@/lib/projects/organization-approval';
 import { recoveryResourceProposal } from '@/lib/projects/recovery-budget';
 import { verifiedProjectOwnerSession } from '@/lib/projects/owner-authorization';
+import { projectStandingAuthorization, type StandingDb } from '@/lib/projects/standing-authorization';
 import { getChatById, getMessages } from '@/lib/data/persistence-store';
 import { projectForChat, projectRpc, type Project } from '@/lib/projects/store';
 import { hasPendingExecutiveDelivery } from '@/lib/executive/delivery';
@@ -59,18 +60,36 @@ function approvalFor(p: Project | null,providerControlled: boolean) {
     };
 }
 
-async function organizationApprovalFor(p: Project | null, request: NextRequest, providerControlled: boolean): Promise<OrganizationApproval | null> {
-    if (!p || p.organization_version !== 1 || providerControlled
+async function organizationApprovalFor(p: Project | null, request: NextRequest, providerControlled: boolean, standing: string | null): Promise<OrganizationApproval | null> {
+    // A covered project receives this authority from the server, on the owner's standing authorization.
+    if (!p || p.organization_version !== 1 || providerControlled || standing
         || ['completed', 'stopped', 'failed'].includes(p.status) || !(Date.parse(p.deadline) > Date.now())
         || !await verifiedProjectOwnerSession(request)) return null;
     const {data, error} = await getSupabaseAdminClient().from('project_organization_authority')
-        .select('project_id').eq('project_id', p.id).maybeSingle<{project_id: string}>();
+        .select('project_id,owner_id,objective_hash').eq('project_id', p.id)
+        .maybeSingle<{project_id: string; owner_id: string; objective_hash: string}>();
     if (error) throw Error('Project authority unavailable');
-    // An existing envelope cannot be amended by this initial approval control.
-    if (data) return null;
-    return {projectId: p.id, objectiveHash: createHash('sha256').update(p.objective + p.clarifications).digest('hex'),
+    // An existing envelope is never amended here. Only a clarification of the same owner's project, which changed
+    // the objective it is bound to, is offered again: the same authority, bound to the current terms.
+    const owner = process.env.KATIE_OWNER_AUTH_USER_ID;
+    if (data && (!owner || data.owner_id !== owner || !/^[a-f0-9]{64}$/.test(data.objective_hash ?? ''))) return null;
+    const offer: OrganizationApproval = {projectId: p.id, objectiveHash: createHash('sha256').update(p.objective + p.clarifications).digest('hex'),
         objective: p.objective, clarifications: p.clarifications, repositoryId: p.repository_id, repository: p.repository_full_name,
         deadline: p.deadline, limits: {codingJobs: p.max_cycles, missions: p.max_missions, modelTokens: p.token_allowance}};
+    if (!data) return offer;
+    if (data.objective_hash === offer.objectiveHash) return null;
+    return {...offer, reauthorization: {priorObjectiveHash: data.objective_hash}};
+}
+
+// The standing authorization that decides a project's approvals, so that the panel offers none of them. The
+// decisions are the database's; when coverage cannot be read the panel shows the ordinary controls, as before.
+async function standingCoverage(p: Project | null, providerControlled: boolean): Promise<string | null> {
+    if (p?.organization_version !== 1 || providerControlled) return null;
+    try { return await projectStandingAuthorization(getSupabaseAdminClient() as unknown as StandingDb, p.id); }
+    catch (error) {
+        console.error('[Projects] Standing coverage unavailable for project controls', error instanceof Error ? error.message : 'Unknown error');
+        return null;
+    }
 }
 
 async function directorRecoveryFor(p: Project | null, request: NextRequest, providerControlled: boolean): Promise<DirectorRecoveryOffer | null> {
@@ -259,14 +278,16 @@ export async function GET(request: NextRequest) {
         const messages = await getMessages(chatId);
         const executivePending = await hasPendingExecutiveDelivery(actorId, chatId, messages);
         const providerControlled=!!(p?.organization_version===1&&await projectRpc<boolean>('project_provider_mode',{p_project:p.id}));
-        const resourceRecovery = p&&!providerControlled ? await recoveryResourceProposal(p,p.phase==='research'&&['blocked','failed'].includes(p.status)&&await verifiedProjectOwnerSession(request)?process.env.KATIE_OWNER_AUTH_USER_ID:undefined) : null;
+        // The server decides a covered project's first authorization and its scope approval; nothing here asks the owner.
+        const standing=await standingCoverage(p,providerControlled);
+        const resourceRecovery = p&&!providerControlled&&!standing ? await recoveryResourceProposal(p,p.phase==='research'&&['blocked','failed'].includes(p.status)&&await verifiedProjectOwnerSession(request)?process.env.KATIE_OWNER_AUTH_USER_ID:undefined) : null;
         return NextResponse.json({
             resourceRecovery,
             directorRecovery: await directorRecoveryFor(p, request, providerControlled)??await acceptedAssessmentRecoveryForChat(actorId,chatId,request),
             active: p?.status === 'running',
             status: p?.status ?? null,
-            approval: approvalFor(p,providerControlled),
-            organizationApproval: await organizationApprovalFor(p, request, providerControlled),
+            approval: standing ? null : approvalFor(p,providerControlled),
+            organizationApproval: await organizationApprovalFor(p, request, providerControlled, standing),
             trialState: providerControlled ? 'active' : !p&&!messages.length&&await verifiedProjectOwnerSession(request) ? 'available' : null,
             resourceBudget: p&&!providerControlled ? {
                 estimatedTokens: p.estimated_tokens ?? null,

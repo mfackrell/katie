@@ -22,6 +22,9 @@ const financialTerms=z.object({objective:z.string().min(1).max(8000),clarificati
  repositoryId:z.string().uuid().nullable(),repository:z.string().nullable(),deadline:z.string().datetime({offset:true}),
  limits:z.object({codingJobs:z.number().int().positive(),missions:z.number().int().positive(),modelTokens:z.number().int().positive()}).strict()}).strict();
 const financialInput=z.object({projectId:z.string().uuid(),autonomousExecution:z.literal(true),objectiveHash:z.string().regex(/^[a-f0-9]{64}$/),ceilingMicrousd:z.number().int().positive().max(1_000_000_000),perCallMicrousd:z.number().int().positive(),terms:financialTerms}).strict();
+// The same owner's existing authority, bound again to the objective a clarification changed. No amounts: the
+// database keeps the authority's ceilings and refuses anything but a stale binding of this owner.
+const objectiveReauthorizationInput=z.object({projectId:z.string().uuid(),autonomousExecution:z.literal(true),objectiveHash:z.string().regex(/^[a-f0-9]{64}$/),priorObjectiveHash:z.string().regex(/^[a-f0-9]{64}$/),terms:financialTerms}).strict();
 const providerTrialInput=z.object({actorId:z.string().uuid(),chatId:z.string().uuid(),trialAction:z.enum(['start','stop'])}).strict();
 const directorRecoveryInput=z.object({
  projectId:z.string().uuid(),trialAction:z.literal('recover_director_once'),
@@ -190,7 +193,7 @@ const invalidRetryPackageInput=correctivePackageInput.extend({trialAction:z.lite
 const checkpointPackageInput=packageExecutionInput.extend({trialAction:z.literal('authorize_package_checkpoint_recovery'),checkpointTerms:z.unknown().refine(matchesCheckpointTerms),cutoff:z.string().datetime({offset:true}),candidateSha:z.string().regex(/^[a-f0-9]{40}$/),checkpointSha:z.string().regex(/^[a-f0-9]{40}$/),priorRunId:z.string().regex(/^[0-9]+$/)}).strict();
 const acceptedAssessmentInput=packageExecutionInput.extend({trialAction:z.literal('authorize_accepted_package_assessment'),assessmentTerms:z.unknown().refine(matchesAcceptedAssessmentTerms),cutoff:z.string().datetime({offset:true}),candidateSha:z.string().regex(/^[a-f0-9]{40}$/),checkpointAuthorizationId:z.string().uuid(),settlementId:z.string().uuid()}).strict();
 const visualCorrectionInput=packageExecutionInput.extend({trialAction:z.literal('authorize_package_visual_correction'),visualCorrectionTerms:z.unknown().refine(matchesVisualCorrectionTerms),renewalHours:z.union([z.literal(48),z.literal(72)]),cutoff:z.string().datetime({offset:true}),candidateSha:z.string().regex(/^[a-f0-9]{40}$/),checkpointAuthorizationId:z.string().uuid(),settlementId:z.string().uuid(),waitForProjectId:z.literal('5af9f23a-4746-475b-a7f4-87f19fb9e20a')}).strict();
-const input=z.union([visualCorrectionInput,acceptedAssessmentInput,checkpointPackageInput,invalidRetryPackageInput,completionPackageInput,correctivePackageInput,packageExecutionInput,codingCapacityInput,followupRetestInput,contextRetestInput,mission84ProviderRetryInput,financialInput,providerTrialInput,directorRecoveryInput,continuationInput,renewalInput,hierarchyRecoveryInput,pausedRenewalInput,managementResumeInput,blockedWindowInput,blockedResumeInput,managementRetestInput,futureMission79WindowInput,bindMission79ReleaseInput,mission79RetryApprovalInput,mission79WatchdogRecoveryInput,mission80WatchdogRecoveryInput,mission82WatchdogRecoveryInput,originalBoundedRecoveryInput]);
+const input=z.union([visualCorrectionInput,acceptedAssessmentInput,checkpointPackageInput,invalidRetryPackageInput,completionPackageInput,correctivePackageInput,packageExecutionInput,codingCapacityInput,followupRetestInput,contextRetestInput,mission84ProviderRetryInput,financialInput,objectiveReauthorizationInput,providerTrialInput,directorRecoveryInput,continuationInput,renewalInput,hierarchyRecoveryInput,pausedRenewalInput,managementResumeInput,blockedWindowInput,blockedResumeInput,managementRetestInput,futureMission79WindowInput,bindMission79ReleaseInput,mission79RetryApprovalInput,mission79WatchdogRecoveryInput,mission80WatchdogRecoveryInput,mission82WatchdogRecoveryInput,originalBoundedRecoveryInput]);
 export async function GET(request:NextRequest){
  if(!await verifiedProjectOwnerSession(request))return NextResponse.json({error:'Authenticated owner session required'},{status:403});
  if(new URL(request.url).searchParams.get('projectId')!==ORIGINAL_TTT_PROJECT)
@@ -702,6 +705,10 @@ export async function POST(request:NextRequest){
    p.trialAction==='start'?'project_provider_launch':'project_provider_owner_stop',
    {p_owner:process.env.KATIE_OWNER_AUTH_USER_ID,p_actor:p.actorId,p_chat:p.chatId});
   return NextResponse.json({projectId:project.id,status:project.status,messages:await getMessages(p.chatId).catch(()=>undefined)});
+ }
+ if('priorObjectiveHash' in p){
+  await rpc('project_org_reauthorize_objective',{p_owner:process.env.KATIE_OWNER_AUTH_USER_ID,p_project:p.projectId,p_prior_hash:p.priorObjectiveHash,p_objective_hash:p.objectiveHash,p_terms:p.terms});
+  return NextResponse.json({authorized:true});
  }
  await rpc('project_org_authorize',{p_owner:process.env.KATIE_OWNER_AUTH_USER_ID,p_project:p.projectId,p_objective_hash:p.objectiveHash,p_ceiling:p.ceilingMicrousd,p_per_call:p.perCallMicrousd,p_autonomous:p.autonomousExecution,p_terms:p.terms});
  return NextResponse.json({authorized:true});
