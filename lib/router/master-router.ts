@@ -738,6 +738,8 @@ export async function chooseProvider(
     candidateAllowed?: (provider: LlmProvider["name"], modelId: string) => boolean;
     excludedCandidates?: Array<{ providerName: LlmProvider["name"]; modelId: string }>;
     rerouteContext?: RoutingRerouteContext | null;
+    /** The user explicitly asked for this provider. Narrows answering candidates only; judges are unchanged. */
+    requiredProvider?: LlmProvider["name"] | null;
   }
 ): Promise<RoutingDecision> {
   const routingStartedAt = performance.now();
@@ -1008,6 +1010,18 @@ export async function chooseProvider(
       }))
       .filter(entry=>entry.models.length>0);
     console.info(`[Research Accounting] requestId=${traceRequestId} qualified_models=${availableByProvider.reduce((n,entry)=>n+entry.models.length,0)}`);
+  }
+
+  if (options?.requiredProvider) {
+    const required = options.requiredProvider;
+    const narrowed = availableByProvider.filter(entry => entry.provider.name === required && entry.models.length > 0);
+    if (narrowed.length) {
+      availableByProvider = narrowed;
+      hardRouteRule = `explicit-user-provider-${required}`;
+      console.info(`[Routing Constraint] requestId=${traceRequestId} rule=explicit-user-provider provider=${required} candidates=${narrowed.reduce((n, entry) => n + entry.models.length, 0)}`);
+    } else {
+      console.warn(`[Routing Constraint] requestId=${traceRequestId} rule=explicit-user-provider provider=${required} unavailable_for_request=true using_full_pool=true`);
+    }
   }
 
   const eligibleCandidateCount = availableByProvider.reduce(
