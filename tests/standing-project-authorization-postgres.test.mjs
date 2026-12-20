@@ -38,9 +38,26 @@ const CHANGE = 'Your requested change is saved with the original project context
 const COVERED_CHANGE = 'Your requested change is saved with the original project context. Your standing authorization covers its approvals; previous approvals have not been reused.';
 const FOLLOWUP = " update work_projects set detail='" + CHANGE + "' where id=p.id returning * into p;";
 const APPROVED = 'Approved scoped project. Successive isolated draft increments and preview verification are authorized; production merge is not.';
+// The progress texts a project context and a clarification (amend) store and publish, and the statements of
+// control_work_project that write them, verbatim from the deployed definition.
+const CONTEXT = 'Reviewed research retained. Replanning the specification using supplied context; explicit scope approval remains required.';
+const COVERED_CONTEXT = 'Reviewed research retained. Replanning the specification using supplied context; the revised scope is decided under your standing authorization.';
+const AMEND = 'Your project clarification is saved. I will revise research/specification and request a new scope approval; prior work and charges are preserved.';
+const COVERED_AMEND = 'Your project clarification is saved. I will revise research/specification and decide the revised scope under your standing authorization; prior work and charges are preserved.';
+const PAUSED = ' The project remains paused until you explicitly resume it.';
+const CONTEXT_UPDATE = String.raw`  update work_projects set clarifications=clarifications||E'\\nVERIFIED CONTEXT: '||p_text,
+    spec=null,approval_hash=null,approved_hash=null,phase='specification',status='running',
+    active_mission_id=null,lease=null,lease_until=null,
+    detail='${CONTEXT}',
+    updated_at=now() where id=p.id;`;
+const AMEND_UPDATE = String.raw`  update work_projects set clarifications=clarifications||E'\nUSER AMENDMENT: '||p_text,approved_hash=null,approval_hash=null,spec=null,phase='research',status=case when p.status='paused' then 'paused' else 'running' end,active_mission_id=null,lease=null,lease_until=null,milestone_index=0,detail='${AMEND}'||case when p.status='paused' then '${PAUSED}' else '' end,updated_at=now() where id=p.id;`;
+// A covered project's text, under the coverage the standing decisions require (standingDecidesProject).
+const worded = (covered, ordinary) => "detail=case when p.organization_version=1 and not public.project_provider_mode(p.id) and public.project_standing_authorization(p.id) is not null then '"
+  + covered + "' else '" + ordinary + "' end";
 const CAP = 999999999999, MAX_TOKENS = 2000000000, YEAR = 31536000;
 const PATCHED = ['create_work_project(uuid,text,uuid,uuid,text,uuid)', 'project_org_authorize(uuid,uuid,text,numeric,numeric,boolean,jsonb)',
-  'project_org_schedule_hierarchy(uuid,uuid)', 'finish_work_project_lifecycle(uuid,uuid,text,jsonb)', 'create_project_followup(uuid,uuid,text,uuid,uuid,text)'];
+  'project_org_schedule_hierarchy(uuid,uuid)', 'finish_work_project_lifecycle(uuid,uuid,text,jsonb)', 'create_project_followup(uuid,uuid,text,uuid,uuid,text)',
+  'control_work_project(uuid,uuid,uuid,text,text,text,uuid)'];
 const CREATED_FUNCTIONS = ['developer_standing_project_terms(uuid,uuid,timestamptz)', 'project_org_reauthorize_objective(uuid,uuid,text,text,jsonb)',
   'developer_standing_authorize_project(uuid)', 'developer_standing_approve_scope(uuid)'];
 
@@ -56,7 +73,13 @@ test('the migration makes the standing decisions through the ordinary functions 
   assert.ok(sql.includes("anchor text:='or p_ceiling>1000000000'"), 'the literal ceiling bound is replaced at its exact clause');
   assert.ok(sql.includes(PUBLISH.slice(0, PUBLISH.indexOf('elsif')).replaceAll("'", "''")), 'the scope proposal is changed at its exact statement');
   assert.ok(sql.includes(FOLLOWUP), 'the change proposal detail is changed at its exact statement');
-  assert.equal(sql.split('raise exception').length - 1, 7 + 4, 'a function without exactly its statement is left unchanged and the migration stops');
+  for (const [statement, ordinary, covered] of [[CONTEXT_UPDATE, CONTEXT, COVERED_CONTEXT], [AMEND_UPDATE, AMEND, COVERED_AMEND]]) {
+    assert.ok(statement.includes("detail='" + ordinary + "'"), 'the deployed statement writes the ordinary text');
+    assert.ok(sql.includes("anchor:=$a$detail='" + ordinary + "'$a$;"), 'a progress text is changed at its exact assignment: ' + ordinary.slice(0, 50));
+    assert.ok(sql.includes('body:=replace(body,anchor,$r$' + worded(covered, ordinary) + '$r$);'), 'a covered project only words it differently: ' + covered.slice(0, 50));
+    assert.doesNotMatch(covered, /approv/i, 'a covered progress text announces no approval');
+  }
+  assert.equal(sql.split('raise exception').length - 1, 9 + 4, 'a function without exactly its statement is left unchanged and the migration stops');
   const grants = [...sql.matchAll(/^\s*grant\s+([^;]+);/gim)].map(match => match[1].replace(/\s+/g, ' ').trim());
   assert.deepEqual(grants.sort(), ['execute on function public.developer_standing_project_terms(uuid,uuid,timestamptz) to service_role',
     'execute on function public.project_org_reauthorize_objective(uuid,uuid,text,text,jsonb) to service_role']);
@@ -168,11 +191,22 @@ test('a covered project starts at the platform terms, is authorized before the s
        insert into management_missions(project_id) values(p.id);
        return jsonb_build_object('scheduled',true);
       end $function$;
-      -- The approval of an exact saved scope, verbatim from control_work_project; its other actions are not needed here.
+      -- A project context, a clarification and the approval of an exact saved scope, with the statements of
+      -- control_work_project the migration changes or calls verbatim; its other actions are not needed here.
       create function public.control_work_project(p_id uuid, p_actor uuid, p_chat uuid, p_action text, p_text text default ''::text, p_hash text default null::text, p_repository uuid default null::uuid)
        returns jsonb language plpgsql set search_path to 'public' as $function$ declare p work_projects;begin
        perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));select * into strict p from work_projects where id=p_id and actor_id=p_actor and chat_id=p_chat for update;
-       if p_action='approve' and p.status='awaiting_approval' and p_hash=p.approval_hash and p.repository_id is not null and p.baseline_sha~'^[a-f0-9]{40}$' and p.deadline>now() then
+       if p_action='context' and p.approved_hash is null and p.phase in ('specification','approval')
+          and p.status in ('running','awaiting_input','awaiting_approval') then
+      ${CONTEXT_UPDATE}
+        insert into project_events(project_id,event,data) values(p.id,'context',jsonb_build_object('text',p_text,'preserved_phase','research'));
+        select * into strict p from work_projects where id=p.id;
+        perform project_publish(p.id,p.detail);
+        return to_jsonb(p);
+       end if;
+       if p_action='amend' and p.status not in ('completed','stopped') then
+      ${AMEND_UPDATE}
+       elsif p_action='approve' and p.status='awaiting_approval' and p_hash=p.approval_hash and p.repository_id is not null and p.baseline_sha~'^[a-f0-9]{40}$' and p.deadline>now() then
         update work_projects set approved_hash=approval_hash,status='running',phase='development',milestone_index=0,active_mission_id=null,detail='${APPROVED}',updated_at=now() where id=p.id;
        else raise exception 'Project action is unavailable or approval is stale';end if;
        insert into project_events(project_id,event,data) values(p.id,p_action,jsonb_build_object('text',p_text,'approval_hash',p_hash,'previous_status',p.status));
@@ -278,16 +312,19 @@ test('a covered project starts at the platform terms, is authorized before the s
     assert.deepEqual(await schedule(before.id), {waiting: true, detail: WAIT_DETAIL});
     const ownerFirst = await create(plain);
     const original = await fingerprint();
+    const definition = fn => value('select pg_get_functiondef($1::regprocedure)', ['public.' + fn]);
+    const deployedControl = await definition(PATCHED[5]);
 
     await client.query(sql);
     const applied = await fingerprint();
     const changed = applied.filter(row => !original.some(prior => prior.f === row.f && prior.md5 === row.md5 && prior.acl === row.acl)).map(row => row.f).sort();
     assert.deepEqual(changed, [...PATCHED, ...CREATED_FUNCTIONS].map(f => f.replace(/\(.*/, '')).sort().map(name => applied.find(row => row.f.startsWith(name + '(')).f),
-      'exactly the five patched functions and the four new ones differ');
+      'exactly the six patched functions and the four new ones differ');
     await client.query(sql);
     assert.deepEqual(await fingerprint(), applied, 'applying the migration again changes no definition or privilege');
-    const definition = fn => value('select pg_get_functiondef($1::regprocedure)', ['public.' + fn]);
     assert.ok((await definition(PATCHED[2])).includes(COMMENT + '\n') && (await definition(PATCHED[2])).includes(WAIT), 'the financial wait itself is unchanged');
+    assert.equal((await definition(PATCHED[5])).replace(worded(COVERED_CONTEXT, CONTEXT), "detail='" + CONTEXT + "'").replace(worded(COVERED_AMEND, AMEND), "detail='" + AMEND + "'"),
+      deployedControl, 'control_work_project changes only in the wording of the two progress texts');
     assert.ok((await definition(PATCHED[0])).includes(INSERT), 'an uncovered project is inserted by the same statement');
     assert.ok((await definition(PATCHED[1])).includes("or p_ceiling>coalesce((public.developer_delivery_platform()->>'organizationCeilingCapMicrousd')::numeric,0)"));
     for (const [role, fn, allowed] of [['service_role', CREATED_FUNCTIONS[0], true], ['service_role', CREATED_FUNCTIONS[1], true], ['service_role', CREATED_FUNCTIONS[2], false],
@@ -491,9 +528,40 @@ test('a covered project starts at the platform terms, is authorized before the s
     await change(me, 'a covered change proposal', COVERED_CHANGE, true);
     await change(guest, 'a guest change proposal', CHANGE, false);
 
-    // ---- 7. a revoked standing authorization -----------------------------------------------------------------
-    const later = await scoped(me);
+    // ---- 7. a clarification and a project context ------------------------------------------------------------
+    // The progress text each stores is the one it publishes; a covered project's announces no scope approval.
+    const control = (p, who, action, text) => service('select public.control_work_project($1,$2,$3,$4,$5) r', [p.id, who.actor, who.chat, action, text]);
+    const lastPublished = async p => (await rows('select text from published where project_id=$1 order by seq desc limit 1', [p.id]))[0]?.text;
+    const progress = async (p, who, action, expected, label) => {
+      const saved = await control(p, who, action, action === 'context' ? 'The checklist keeps its existing navigation.' : 'Please add a due date to each item.');
+      assert.equal(saved.detail, expected, label + ' stores its progress text');
+      assert.equal((await project(p.id)).detail, expected, label);
+      assert.equal(await lastPublished(p), expected, label + ' publishes the text it stores');
+      return saved;
+    };
+    const prepared = async (who, options = {}) => {
+      const p = await create(who);
+      if (options.trial) await client.query('insert into project_provider_execution values($1)', [p.id]);
+      if (options.legacy) await client.query('update work_projects set organization_version=0 where id=$1', [p.id]);
+      if (options.paused) await client.query("update work_projects set status='paused' where id=$1", [p.id]);
+      if (options.context) await client.query("update work_projects set phase='specification' where id=$1", [p.id]);
+      return p;
+    };
+    assert.equal((await progress(await prepared(me), me, 'amend', COVERED_AMEND, 'a covered clarification')).phase, 'research');
+    assert.equal((await progress(await prepared(me, {paused: true}), me, 'amend', COVERED_AMEND + PAUSED, 'a covered clarification while paused')).status, 'paused');
+    assert.equal((await progress(await prepared(me, {context: true}), me, 'context', COVERED_CONTEXT, 'a covered project context')).phase, 'specification');
+    for (const [who, options, label] of [[guest, {}, 'a guest'], [managed, {}, 'a managed agent'], [plain, {}, 'an owner without one'],
+      [me, {trial: true}, 'a provider trial'], [me, {legacy: true}, 'a project outside the organization']]) {
+      await progress(await prepared(who, options), who, 'amend', AMEND, label + ': a clarification');
+      await progress(await prepared(who, {...options, paused: true}), who, 'amend', AMEND + PAUSED, label + ': a clarification while paused');
+      await progress(await prepared(who, {...options, context: true}), who, 'context', CONTEXT, label + ': a project context');
+    }
+
+    // ---- 8. a revoked standing authorization -----------------------------------------------------------------
+    const later = await scoped(me), laterAmend = await prepared(me), laterContext = await prepared(me, {context: true});
     await revoke(row);
+    await progress(laterAmend, me, 'amend', AMEND, 'a clarification after the revocation');
+    await progress(laterContext, me, 'context', CONTEXT, 'a project context after the revocation');
     assert.equal(await value('select public.project_standing_authorization($1)', [later.id]), null);
     assert.equal((await project(later.id)).token_allowance, MAX_TOKENS, 'a decision once made is kept');
     assert.deepEqual(await schedule(later.id), {waiting: true, detail: WAIT_DETAIL}, 'a revocation stops the decisions still to come');

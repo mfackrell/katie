@@ -28,9 +28,11 @@ begin;
 -- the project's actor and conversation bound to that owner (standalone_verify_scope).
 -- Guests, managed agents and unbound conversations are never covered, and an
 -- owner-level row covers only projects created after it. A provider trial keeps
--- its own controls. A decision once made is kept; a revocation stops the later
--- ones only. Usage is metered, reserved, settled and recorded by the unchanged
--- ledgers, call by call.
+-- its own controls for its financial authority and scope, though one started in
+-- a covered owner's conversation is created with the first terms (a known
+-- limitation, docs/developer-orchestrator/general-delivery.md). A decision once
+-- made is kept; a revocation stops the later ones only. Usage is metered,
+-- reserved, settled and recorded by the unchanged ledgers, call by call.
 --
 -- A changed objective was a dead end for every organization project. A
 -- clarification (amend, answer, context) changes the objective the financial
@@ -263,6 +265,28 @@ begin
  if position('Your standing authorization covers its approvals' in body)=0 then
   if (length(body)-length(replace(body,anchor,'')))/length(anchor)<>1 then raise exception 'create_project_followup detail anchor is not unique'; end if;
   body:=replace(body,anchor,$r$ update work_projects set detail=case when public.project_standing_authorization(p.id) is null then 'Your requested change is saved with the original project context. New scope and budget approval are required; previous approvals have not been reused.' else 'Your requested change is saved with the original project context. Your standing authorization covers its approvals; previous approvals have not been reused.' end where id=p.id returning * into p;$r$);
+  execute body;
+ end if;
+end $patch$;
+
+-- 10. A covered project's clarification (amend) and context do not announce a
+--     scope approval in the progress text they store and publish: the revised
+--     scope is approved on the standing authorization (step 8). Covered here
+--     means what the standing decisions require, as the application asks it
+--     (standingDecidesProject): an organization project outside a provider
+--     trial, covered by project_standing_authorization. Every other project
+--     keeps the exact text it had.
+do $patch$
+declare body text; anchor text;
+begin
+ body:=pg_get_functiondef('public.control_work_project(uuid,uuid,uuid,text,text,text,uuid)'::regprocedure);
+ if position('under your standing authorization' in body)=0 then
+  anchor:=$a$detail='Reviewed research retained. Replanning the specification using supplied context; explicit scope approval remains required.'$a$;
+  if (length(body)-length(replace(body,anchor,'')))/length(anchor)<>1 then raise exception 'control_work_project context detail anchor is not unique'; end if;
+  body:=replace(body,anchor,$r$detail=case when p.organization_version=1 and not public.project_provider_mode(p.id) and public.project_standing_authorization(p.id) is not null then 'Reviewed research retained. Replanning the specification using supplied context; the revised scope is decided under your standing authorization.' else 'Reviewed research retained. Replanning the specification using supplied context; explicit scope approval remains required.' end$r$);
+  anchor:=$a$detail='Your project clarification is saved. I will revise research/specification and request a new scope approval; prior work and charges are preserved.'$a$;
+  if (length(body)-length(replace(body,anchor,'')))/length(anchor)<>1 then raise exception 'control_work_project amendment detail anchor is not unique'; end if;
+  body:=replace(body,anchor,$r$detail=case when p.organization_version=1 and not public.project_provider_mode(p.id) and public.project_standing_authorization(p.id) is not null then 'Your project clarification is saved. I will revise research/specification and decide the revised scope under your standing authorization; prior work and charges are preserved.' else 'Your project clarification is saved. I will revise research/specification and request a new scope approval; prior work and charges are preserved.' end$r$);
   execute body;
  end if;
 end $patch$;

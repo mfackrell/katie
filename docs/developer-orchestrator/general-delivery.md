@@ -100,9 +100,18 @@ conversation is never covered.
 - Only an owner-level row gives a project its first terms, because the project
   does not exist yet; the rule is the one coverage applies afterwards (created
   at or after the row was granted).
-- A provider trial keeps its own controls. A scope without a repository, an
-  exact baseline or a deadline still ahead waits for the owner as before, and
-  questions about the requirements (`awaiting_input`) stay with the owner.
+- A provider trial's financial authority and scope approval are never standing
+  decisions; they keep the trial's own controls. Known limitation: a provider
+  trial (`project_provider_launch`) or a full-game benchmark project
+  (`benchmark_create_full_game_project`) started in a covered owner's
+  conversation is still created with the first terms above (for the project and
+  its Project Director, recorded as `project_standing_terms_applied`) before its
+  own controls are applied; this is latent while the single
+  `project_provider_execution` row and the unique benchmark bindings admit no
+  new trial or benchmark project.
+- A scope without a repository, an exact baseline or a deadline still ahead
+  waits for the owner as before, and questions about the requirements
+  (`awaiting_input`) stay with the owner.
 - A decision once made is kept; a revocation stops the later ones only. Usage
   is metered, reserved, settled and recorded by the unchanged ledgers.
 - The application asks the same question (`standingDecidesProject` in
@@ -110,7 +119,10 @@ conversation is never covered.
   to a new project, a change proposal, a clarification, a project context and a
   repository answer say that the standing authorization covers the approvals;
   the project panel shows no financial, scope or spending card; and a blocked
-  project announces no spending request.
+  project announces no spending request. The progress text that a covered
+  change proposal, clarification or project context stores and publishes
+  (`create_project_followup`, `control_work_project`) does not say that an
+  approval is required either.
 
 ### A changed objective
 
