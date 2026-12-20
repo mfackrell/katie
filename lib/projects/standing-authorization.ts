@@ -91,3 +91,17 @@ export async function commitOnStandingAuthorization(db:StandingDb,checks:Standin
   return 'rebuilt';
  }
 }
+
+export type StandingRound={projectId:string;managerId:string;round:number;standingAuthorizationId:string};
+/**
+ * A covered project that a failed management session blocked returns to running by itself. The database alone
+ * decides which projects and when (project_standing_resume_due: coverage, the state that blocked the project and
+ * the delay of each round); this is its one call per scheduler pass. An unreadable answer is an error, not a guess.
+ */
+export async function resumeStandingProjects(db:StandingDb):Promise<StandingRound[]>{
+ const answer=await db.rpc('project_standing_resume_due',{});
+ if(answer.error)throw Error('Standing management retry unavailable: '+databaseMessage(answer.error).slice(0,300));
+ const resumed=(answer.data as {resumed?:unknown}|null)?.resumed;
+ if(!Array.isArray(resumed))throw Error('Standing management retry returned no result');
+ return resumed as StandingRound[];
+}

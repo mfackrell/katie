@@ -10,8 +10,14 @@ These were given by the owner on 2026-12-20 and stay in force until the owner ch
 - **The owner does not approve Developer Orchestrator work.** Delivery plans are committed on the owner's standing
   authorization (`developer_standing_authorizations`, see `docs/developer-orchestrator/general-delivery.md`). Do not
   send the owner approval requests for Developer Orchestrator deliveries, and do not build flows that wait for one.
+  Today this covers the delivery plans of a project that already holds Developer authority. The first authorization
+  of a new project and its scope approval are still the owner's own steps; bring them under the standing
+  authorization before the next project is commissioned.
 - **Monetary limits never stop a Developer Orchestrator project.** Usage is metered and recorded; a limit that would
   stop a covered project is a defect to fix in the general mechanism, not something to ask the owner about.
+- **Nothing stops a covered project for good.** A project blocked by a failed management session returns to running
+  by itself (`project_standing_resume`, see "A management session that fails" in the same document). A new kind of
+  stop gets the same treatment: a general, recorded way back, not a hand-written recovery for one project.
 
 ## Releasing
 

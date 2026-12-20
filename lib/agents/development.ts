@@ -715,6 +715,10 @@ export async function maintainDeliveryAuthorizations(){
  const approvals=await db.from('benchmark_native_spending_approvals').select('id,owner_id,task_id,project_id').in('task_id',tasks.data.map(task=>task.id))
   .is('trial_id',null).or('developer_authority.not.is.null').order('created_at',{ascending:false}).limit(1000).returns<{id:string;owner_id:string;task_id:string;project_id:string}>();
  if(approvals.error)throw Error('Delivery upkeep cannot read Developer authority');
+ // Whether a standing authorization covers the project; null when that cannot be read. An unread answer is neither
+ // "covered" nor "not covered": the pass leaves the task alone, and no impediment is bound to its state for it.
+ const coverage=(authority:{owner_id:string;project_id:string})=>standingAuthorization(db as unknown as StandingDb,authority.owner_id,authority.project_id)
+  .then(id=>id!==null,error=>{console.warn('[Delivery upkeep] Standing authorization could not be read',error instanceof Error?error.message:'Unknown failure');return null;});
  for(const task of tasks.data){
   if(summary.acted>=limits.maxActionsPerPass)break;
   const authority=approvals.data?.find(approval=>approval.task_id===task.id);
@@ -728,7 +732,10 @@ export async function maintainDeliveryAuthorizations(){
    let action=deliveryUpkeepAction(live,process.env.VERCEL_GIT_COMMIT_SHA??null);
    if(action==='wait'){
     if(!awaitsDecision(live))continue;
-    if(await standingAuthorization(db as unknown as StandingDb,authority.owner_id,authority.project_id)){
+    const covered=await coverage(authority);
+    // Coverage unknown: nothing is decided and nothing is announced in this pass.
+    if(covered===null)continue;
+    if(covered){
      // The owner's standing authorization commits the live plan at once: nothing is announced and nothing waits.
      if(impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))continue;
      summary.acted++;
@@ -759,7 +766,7 @@ export async function maintainDeliveryAuthorizations(){
    // prepareLifecycleOwnerProposal persists its own impediment.
    const prepared=await prepareLifecycleOwnerProposal(task.id).catch(error=>{if(!(error instanceof LifecycleImpediment))throw error;return null;});
    // A covered project does not wait a pass for its own plan: the proposal just prepared is committed at once.
-   if(prepared&&'offer' in prepared&&await standingAuthorization(db as unknown as StandingDb,authority.owner_id,authority.project_id)){
+   if(prepared&&'offer' in prepared&&await coverage(authority)===true){
     const fresh=await db.rpc<LifecycleLive>('benchmark_lifecycle_live',{p_owner:authority.owner_id,p_task:task.id});
     if(fresh.error||!fresh.data)throw new LifecycleImpediment('authority_state_unavailable',{message:databaseMessage(fresh.error).slice(0,300)});
     snapshotHash=fresh.data.snapshotHash;

@@ -239,6 +239,42 @@ plan refuses it too.
 - Time spent waiting for the owner does not count against stall limits
   (`project_waiting_on_owner`, `project_owner_wait_ended_at`).
 
+### A management session that fails
+
+A management mission decides what a project does next (evaluate the package,
+resolve exceptions, commission the next step). When one ends without a decision:
+
+- **The request.** A provider accepts the JSON-object output mode only when the
+  input messages mention JSON; the output contract in the instructions does not
+  count. Every mission request that selects that mode is built through
+  `jsonObjectInput` (`lib/missions/json-object-input.ts`), which restates the
+  transport in the input unless the input already names it. Token counting and
+  inference use the same built request.
+- **The reservation.** A request the provider refuses before inference releases
+  its reservation, so the other eligible models can be admitted.
+  `rejectedBeforeInference` recognizes the refusal by HTTP status and by the
+  provider's `code` or `type` (an HTTP 400 `invalid_request_error` has a null
+  code). Timeouts, 5xx and incomplete responses keep their reservation.
+- **The retry.** `project_org_schedule_hierarchy` gives a failed session one
+  retry before it escalates (the root manager: before it blocks the project).
+  The bound counts consecutive failures: sessions that failed after the
+  manager's latest completed session (`project_management_failures_since`).
+  Failures a manager has long recovered from no longer use up the retry.
+- **The way back.** A project blocked by that bound, and covered by a standing
+  authorization, returns to running by itself: once per scheduler pass
+  `project_standing_resume_due` offers every such project to
+  `project_standing_resume`, which waits five minutes after the block for the
+  first round and twice as long for each further round, up to an hour, counted
+  since the manager last completed a session. It records
+  `standing_management_retry`, returns the project to running and changes
+  nothing else; the scheduler then retries the decision inside the same bound.
+  Evidence that does not fit the management input limit is not retried: a retry
+  cannot change it. A project without a standing authorization stays blocked
+  for its owner, as before.
+- **The mission count.** A project's approved mission count stays recorded and
+  counted. For a project covered by a standing authorization it does not stop
+  the next management decision.
+
 ## 7. Deployed acceptance
 
 - The deployed build is checked by the same browser engine as the build-time

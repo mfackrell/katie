@@ -241,6 +241,11 @@ test('a standing authorization decides only for the projects it covers, through 
     await assert.rejects(allowance(700000, 'estimated'), /work_projects_token_allowance_check/);
     await assert.rejects(allowance(59999, 'user_approved'), /work_projects_token_allowance_check/);
     await allowance(600000, 'estimated');
+
+    // A maximum that cannot be read validates nothing: the answer is false, never null (callers treat null as valid).
+    await client.query(`create or replace function public.developer_delivery_platform() returns jsonb language sql immutable as
+      $$ select '{"maxCumulativeTokens":2000000000,"minDurationSeconds":60,"maxDurationSeconds":31536000}'::jsonb $$`);
+    assert.equal(await valid({}), false);
   } finally {
     if (client) await client.end().catch(() => {});
     if (started) spawnSync(join(bin, 'pg_ctl'), ['-D', data, '-m', 'immediate', 'stop'], {encoding: 'utf8', timeout: 30000});

@@ -137,7 +137,8 @@ begin
   if coalesce(p_limits->>k,'') !~ '^[0-9]{1,12}(\.[0-9]{1,12})?$' then return false;end if;
  end loop;
  if (select count(*) from jsonb_object_keys(p_limits))<>10 then return false;end if;
- return (p_limits->>'cumulativeTokens')::bigint between 1 and (platform->>'maxCumulativeTokens')::bigint
+ -- A maximum that cannot be read validates nothing: the answer is then false, never null.
+ return coalesce((p_limits->>'cumulativeTokens')::bigint between 1 and (platform->>'maxCumulativeTokens')::bigint
   and (p_limits->>'developmentTokens')::bigint between 1 and (p_limits->>'cumulativeTokens')::bigint
   and (p_limits->>'completionTokens')::bigint between 1 and (p_limits->>'developmentTokens')::bigint
   and (p_limits->>'assessmentTokens')::bigint between 1 and (p_limits->>'cumulativeTokens')::bigint
@@ -147,7 +148,7 @@ begin
   and (p_limits->>'assessmentCalls')::bigint between 1 and (platform->>'maxCalls')::bigint
   and (p_limits->>'perCallMicrousd')::numeric>0
   and (p_limits->>'ceilingMicrousd')::numeric>=(p_limits->>'perCallMicrousd')::numeric
-  and (p_limits->>'durationSeconds')::bigint between (platform->>'minDurationSeconds')::bigint and (platform->>'maxDurationSeconds')::bigint;
+  and (p_limits->>'durationSeconds')::bigint between (platform->>'minDurationSeconds')::bigint and (platform->>'maxDurationSeconds')::bigint,false);
 end $function$;
 
 -- The project allowance follows the same maximum. Its other two rules stay: at
