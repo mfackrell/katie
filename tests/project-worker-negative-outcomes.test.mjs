@@ -63,16 +63,30 @@ const finalRun=()=>({mission_id:randomUUID(),kind:'development',ordinal:2,milest
 const failedReview=()=>({id:randomUUID(),role:'review',job_key:'review',status:'completed',
  result:{verdict:'changes_requested',checks:[{id:'R1',passed:true,evidence:'Moves work'},{id:'R2',passed:false,evidence:'Reset keeps the previous position'}]}});
 
+const reopenedAnswer={project_org_reopen_verified_package:{reopened:true,packageId:randomUUID(),managerId:randomUUID()}};
 test('a failed final assessment of an organization project reopens the verified package for its manager; no repair cycle',async()=>{
  const p=project(),mission={id:randomUUID(),project_kind:'assessment',status:'blocked',detail:'Review requested changes'};
- const f=coordinator(p,{mission,jobs:[failedReview()],runs:[finalRun()]});
+ const f=coordinator(p,{mission,jobs:[failedReview()],runs:[finalRun()],answers:reopenedAnswer});
  assert.deepEqual(await f.tick(),{claimed:1,status:'processed'});
  const reopen=f.named('project_org_reopen_verified_package');
  assert.equal(reopen.length,1);
- assert.deepEqual(reopen[0].args,{p_project:p.id,p_lease:p.lease,p_findings:['R2: Reset keeps the previous position'],p_source:'assessment_review'});
+ // The database derives and bounds the findings from the stored review; the worker sends none.
+ assert.deepEqual(reopen[0].args,{p_project:p.id,p_lease:p.lease,p_source:'assessment_review'});
  assert.deepEqual(f.finishes().map(a=>a.p_action),['wait']);
  assert.match(f.finishes()[0].p_data.detail,/responsible manager decides the bounded repair of the package that carries the verified head/);
 });
+
+for(const refusal of [{reopened:false,limit:'no single accepted package carries the verified head'},null])
+ test(`a failed final assessment that reopens no package ${refusal?'names the limit the database recorded':'is a named stop'}; no repair cycle`,async()=>{
+  const p=project(),mission={id:randomUUID(),project_kind:'assessment',status:'blocked',detail:'Review requested changes'};
+  const f=coordinator(p,{mission,jobs:[failedReview()],runs:[finalRun()],answers:{project_org_reopen_verified_package:refusal}});
+  await f.tick();
+  assert.equal(f.named('project_org_reopen_verified_package').length,1);
+  const [finish,...rest]=f.finishes();assert.equal(rest.length,0);
+  assert.equal(finish.p_action,'block');
+  assert.equal(finish.p_data.detail,'Final package repair unavailable within its bounded authority: '+(refusal?refusal.limit:'no bounded repair remains')
+   +'. Saved work, findings and usage records are retained.');
+ });
 
 test('a legacy project keeps the targeted repair of a failed final assessment',async()=>{
  const p=project({organization_version:null}),mission={id:randomUUID(),project_kind:'assessment',status:'blocked',detail:'Review requested changes'};
@@ -83,16 +97,22 @@ test('a legacy project keeps the targeted repair of a failed final assessment',a
  assert.deepEqual(finish.p_data.findings,['R2: Reset keeps the previous position']);
 });
 
-for(const organization_version of [1,null])test(`a failed deployed browser check ${organization_version?'reopens the verified package for its manager':'keeps its legacy repair'}`,async()=>{
+for(const [organization_version,answer] of [[1,reopenedAnswer],[1,{project_org_reopen_verified_package:{reopened:false,limit:'the failure could not be verified against its stored result'}}],[null,{}]])
+ test(`a failed deployed browser check ${organization_version?(answer.project_org_reopen_verified_package.reopened?'reopens the verified package for its manager':'that reopens nothing is a named stop'):'keeps its legacy repair'}`,async()=>{
  const p=project({phase:'browser_check',organization_version,preview:{url:'https://pilot.vercel.app/pilot',headSha:head,deploymentId:1,statusId:2}});
  const deployed={state:'complete',platformFindings:[],result:{passed:false,headSha:head,deploymentId:1,statusId:2,checks:[
   {name:'Move token',passed:true,detail:'Moved'},{name:'Reset board',passed:false,detail:'Expected Ready, saw Moved'}]}};
- const f=coordinator(p,{runs:[finalRun()],deployed});
+ const f=coordinator(p,{runs:[finalRun()],deployed,answers:answer});
  await f.tick();
  const reopen=f.named('project_org_reopen_verified_package'),[finish]=f.finishes();
  if(organization_version){
-  assert.deepEqual(reopen.map(c=>c.args),[{p_project:p.id,p_lease:p.lease,p_findings:['Reset board: Expected Ready, saw Moved'],p_source:'deployed_browser'}]);
-  assert.equal(finish.p_action,'wait');assert.match(finish.p_data.detail,/Actual deployed browser acceptance failed; the responsible manager decides/);
+  assert.deepEqual(reopen.map(c=>c.args),[{p_project:p.id,p_lease:p.lease,p_source:'deployed_browser'}]);
+  if(answer.project_org_reopen_verified_package.reopened){
+   assert.equal(finish.p_action,'wait');assert.match(finish.p_data.detail,/Actual deployed browser acceptance failed; the responsible manager decides/);
+  }else{
+   assert.equal(finish.p_action,'block');
+   assert.equal(finish.p_data.detail,'Final package repair unavailable within its bounded authority: the failure could not be verified against its stored result. Saved work, findings and usage records are retained.');
+  }
  }else{
   assert.equal(reopen.length,0);assert.equal(finish.p_action,'retry');assert.deepEqual(finish.p_data.findings,['Reset board: Expected Ready, saw Moved']);
  }

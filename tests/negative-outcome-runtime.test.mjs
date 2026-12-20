@@ -92,15 +92,40 @@ function correctionFixture(){
  return {now,hour,worker,smart,job,contract,stage,missionId};
 }
 
-test('a contracted assignment whose remaining window is shorter than its estimate goes back to its manager',()=>{
+test('a contracted assignment whose own deadline is shorter than its estimate goes back to its manager',()=>{
  const f=correctionFixture();
  assert.deepEqual(f.stage(),[],'two hours left for a thirty-minute estimate');
  const [late]=f.stage({},[f.job],f.now+1.75*f.hour);
  assert.equal(late.assignmentId,f.job.id);assert.equal(late.expired,true);assert.equal(late.expectedContractHash.length,64);
- const [project]=f.stage({projectDeadline:new Date(f.now+0.25*f.hour).toISOString()});
- assert.equal(project.expired,true,'the project deadline bounds the window too');
+ assert.equal(late.windowUnavailable,undefined,'a later contract deadline within the worker, manager and project deadlines holds the estimate');
+ const [bounded]=f.stage({projectDeadline:new Date(f.now+2.5*f.hour).toISOString(),managerDeadline:new Date(f.now+2.5*f.hour).toISOString()},[f.job],f.now+1.75*f.hour);
+ assert.equal(bounded.expired,true,'forty-five minutes within the bounds still hold the thirty-minute estimate');
+});
+
+test('an assignment that no deadline correction can admit is not offered to a management decision; its limit is named',()=>{
+ const f=correctionFixture();
+ for(const [options,what] of [[{projectDeadline:new Date(f.now+0.25*f.hour).toISOString()},'project'],
+  [{managerDeadline:new Date(f.now+0.25*f.hour).toISOString()},'manager']]){
+  const [item]=f.stage(options);
+  assert.equal(item.expired,false,'the '+what+' deadline is the binding term, which a correction cannot move');
+  assert.equal(item.windowUnavailable,true);assert.equal(item.estimateSeconds,1800);assert.equal(item.remainingSeconds,900);
+  const windows=organization.workerWindowLimits([item]);
+  assert.deepEqual(windows.offered,[]);
+  assert.ok(windows.rejection instanceof organization.ManagementCommandRejection);
+  assert.equal(windows.rejection.evidence.code,'worker_window_unavailable');
+  assert.equal(windows.rejection.message,'Worker window unavailable within its bounded authority: the compose assignment needs 1800 seconds and the worker, manager and project deadlines leave 900. No management inference was purchased.');
+ }
  f.worker.deadline=new Date(f.now+0.25*f.hour).toISOString();
- assert.equal(f.stage()[0].expired,true,'and so does the worker deadline');
+ const [worker]=f.stage();
+ assert.equal(worker.expired,false);assert.equal(worker.windowUnavailable,true,'and so is the worker deadline');
+ // Work that a correction can admit is still offered beside it; only that work is listed.
+ const other={...f.job,id:randomUUID()},otherContract={...f.contract,id:randomUUID(),target_assignment:other.id,
+  contract:{...f.smart,deadline:new Date(f.now+0.1*f.hour).toISOString()}};
+ f.worker.deadline=new Date(f.now+10*f.hour).toISOString();
+ const mixed=organization.workerResourceCorrectionStage('m1',f.missionId,'assessment',[f.worker],[f.job,other],[f.contract,{...otherContract}],f.now,[],
+  {attention:[{manager_id:'m1',assignment_id:f.job.id,reason:'returned_assignment'}]});
+ assert.deepEqual(mixed.map(s=>[s.assignmentId===other.id,s.expired,Boolean(s.windowUnavailable)]).sort(),[[false,false,false],[true,true,false]]);
+ assert.equal(organization.workerWindowLimits(mixed).rejection,null);
 });
 
 test('lifecycle work the database returns to its manager is listed with its reason, and only for that manager',()=>{

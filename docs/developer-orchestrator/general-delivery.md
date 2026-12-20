@@ -336,7 +336,10 @@ resolve exceptions, commission the next step). When one ends without a decision:
   (`standing_management_retry` for the two management stops,
   `standing_project_retry` for the others). A project without a standing
   authorization stays blocked for its owner, as before. The named stops of a
-  negative outcome (below) are resumed by the same rule.
+  negative outcome (below) are resumed differently: `management_unchanged` at
+  once when its recorded project state changes and otherwise by the same
+  rounds; every other one only when its recorded project state changes, never
+  by the rounds alone.
 
   | Stop | What stopped the project | What the resume does |
   |---|---|---|
@@ -436,31 +439,46 @@ reserved, metered, settled and recorded.
 
 | Event | Who decides | Bounded options | When nothing bounded remains | Way back |
 |---|---|---|---|---|
-| The final assessment of the verified head fails | the manager of the accepted package that carries that head | one `repair_package` of that package | named stop `repair_unavailable` | when the limit that stopped it changes |
+| The final assessment of the verified head fails | the manager of the accepted package that carries that head, in every organization shape | one `repair_package` of that package | named stop `repair_unavailable`, before any session | a change of the recorded project state, or of the limit that stopped it |
 | The deployed browser check of the verified head fails | the same manager | the same | the same | the same |
-| A targeted repair leaves the same findings | nobody: no identical repair is started | none | named stop `repair_identical_findings` (covered projects; a failure otherwise) | a change of the recorded project state |
-| A failed research, specification or assessment job with every call settled | the manager of its contract | one rerun through the governed resource amendment | named stop `lifecycle_job_failed` | a change of the recorded project state |
+| A targeted repair leaves the same findings | nobody: no identical repair is started | none | named stop `repair_identical_findings` once the manager's repair decision is recorded (covered projects; a failure otherwise); a reopened final package stops with `repair_unavailable` before any session | a change of the recorded project state |
+| A failed research, specification or assessment job with every call settled | the manager of its contract, once | one rerun through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
 | A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
-| A management session that changed nothing | the same manager, once the state changes | as before | named stop `management_unchanged` | at once on a change, otherwise after the recovery interval |
+| A management session that changed nothing | the same manager, once something changes | as before | named stop `management_unchanged` | a change of the recorded project state or an owner action; with standing authorization also the recovery interval |
 | The final verified binding is missing | nobody | none | named stop `final_binding_missing` | a change of the recorded project state |
 
-- **The failure is verified, then the package is reopened.** The project worker
-  sends the findings it saw; `project_org_reopen_verified_package` accepts them
-  only when they are exactly the failed checks of the latest completed
-  independent review (`id: evidence`), or when each one names a different
+- **The failure is verified, then the package is reopened.** The scheduler
+  reopens a failed final assessment itself, before any other decision and in
+  every organization shape (`project_org_schedule_before_director_recovery`);
+  the project worker asks for a failed deployed check. Either way the database
+  derives the findings from the stored record (`project_org_independent_failure`):
+  the failed checks of the latest completed independent review of the blocked
+  assessment of the verified head (`id: evidence`), after a development run of
+  that head under the approved scope and with no failed job; or one finding per
   approved scenario whose stored deployed result failed in
-  `deployed_acceptance_units` for the verified head and the deployed candidate
-  (a failed rendered capture is reported on the first scenario, as the check
-  reports it). The one accepted package that carries the verified head becomes
-  `rejected` with the findings and an `independentFailure` record, its manager
-  is asked, and `package_reopened_by_independent_failure` is recorded. The
-  reopen spends no cycle, attempt or usage; the same failure sent again returns
-  its record.
+  `deployed_acceptance_units` for the verified head and the deployed candidate,
+  with every scenario of every profile stored (a failed rendered capture is
+  reported on the first scenario, as the check reports it). Each finding is at
+  most 2000 characters, at most 20 of them. The one accepted package that
+  carries the verified head becomes `rejected` with the findings and an
+  `independentFailure` record, its manager is asked, and
+  `package_reopened_by_independent_failure` is recorded; the Project Director is
+  not asked about it. When no single accepted package carries the head, or a
+  deployed check the worker reports cannot be verified against its stored
+  result, nothing is reopened: the limit is recorded once
+  (`package_repair_unavailable`) and the project stops with
+  `repair_unavailable`. The reopen spends no cycle, attempt or usage; asked again
+  it returns its record.
 - **The repair fits the package.** `project_org_package_repair_availability`
-  measures what one more bounded repair needs and which limit stops it; the
-  manager's decision lists it, and when no bounded repair remains the decision
-  is refused before any inference is bought (`package_repair_unavailable`). In
+  measures what one more bounded repair needs and which limit stops it,
+  including findings identical to an earlier targeted repair; the manager's
+  decision lists it. When no bounded repair remains, the scheduler stops the
+  project with `repair_unavailable` before any management session
+  (`package_repair_unavailable`), and a decision is refused before any
+  inference is bought. `repair_package` itself does not refuse identical
+  findings: for any other package they stay with the existing rule of
+  `finish_work_project`, which starts no identical repair. In
   `repair_package`, `project_org_package_repair_capacity` lets each role
   contract admit one more assignment within the package attempt limit, and moves
   a deadline only later and only when the manager sends one
@@ -477,26 +495,47 @@ reserved, metered, settled and recorded.
   contract's terms stay as they are apart from its tokens, token estimate and
   deadline, the tokens stay within the worker's own allocation and what remains
   of it, and the deadline moves only later and stays within the worker, manager
-  and project deadlines. Until the manager decides, the project waits.
+  and project deadlines. Until the manager decides, the project waits. When the
+  rerun is used, or the job cannot be rerun, the scheduler stops the project
+  before any management session, in every shape, with `lifecycle_job_failed`
+  ("The <phase> worker failed before its result could be verified: ...");
+  the routine exception the failure opened stays with its manager.
 - **A window reopened by commissioning.** A lifecycle mission blocked only
   because its own window ran out, while its project still runs within its
   deadline (`project_org_mission_reopenable`), is reopened by the manager's next
   contract or amendment for its work: running again, with a deadline no later
   than the project deadline (`mission_window_reopened`). Window accounting is
-  unchanged. The read-only context ceiling of a running mission applies.
+  unchanged. A new contract for its work has the read-only context ceiling of a
+  running mission; an amendment keeps the contract as it was admitted.
 - **A refused job reaches its manager.** A claim refused for `SMART authority
   changed or expired`, `SMART assignment capacity exhausted`, `SMART cumulative
   token authority exhausted` or a missing manager admission flags the manager of
   its contract once per assignment, reason and contract
   (`assignment_returned_to_manager`). The manager's correction stage also takes
-  a contracted job whose remaining window (contract, worker and project
-  deadlines) is shorter than its estimate.
+  a contracted job whose remaining window is shorter than its estimate, but only
+  when the contract deadline is what binds it and a later deadline within the
+  worker, manager and project deadlines would hold the estimate. Otherwise no
+  correction could admit it: the decision is refused by name before any
+  inference runs (`worker_window_unavailable`).
 - **The same state is not decided twice.** A management session records the
-  state it decided about and the state after its decision
-  (`project_org_management_state`; `management_session_completed`). When the
-  latest session of a manager about a mission changed nothing and nothing has
-  changed since, no new session opens. Such a session counts toward the
-  two-failure bound.
+  state it decided about and, when it completes, the state after it and whether
+  it changed nothing (`project_org_management_state`;
+  `management_session_completed`). Only a committed batch of nothing but
+  `ready`, after which the recorded state is the one the session began with,
+  changed nothing; any other committed command counts as a change, whatever the
+  digest shows. The batch decides because it cannot miss a command, whatever a
+  command writes; the digest, of every record a management command writes, whole,
+  apart from per-session bookkeeping, only tells when something has changed
+  since. The manager whose latest session about the mission changed nothing is
+  skipped, its decision flag kept, until the recorded state changes, the owner
+  acts (resume, note, context, amendment, answer or approval) or, with standing
+  authorization, the recovery interval passes. Queued organization work that can
+  run still runs. When no other manager can decide and no such work remains, the
+  project stops with `management_unchanged`, and the stop names which of these
+  applies. The owner's resume of that stop is accepted whatever the state of the
+  lifecycle mission, and a completed mission whose window has since passed no
+  longer refuses a resume. Such a session is not a failure, and it does not
+  restart the two-failure count.
 - **Context limits are stated where they apply.** The read-only evidence
   ceiling (`smartContextPolicy`) is offered only for dependency-ready targets of
   a running mission or one the database would reopen; in any other lifecycle

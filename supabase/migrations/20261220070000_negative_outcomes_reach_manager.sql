@@ -11,26 +11,36 @@ begin;
 -- decisions changed nothing was asked again on every pass.
 --
 -- Now the database returns the outcome to the manager responsible for it:
--- * A failed final assessment or deployed check, verified here against the
---   stored review or deployed acceptance result, reopens the accepted package
---   that carries the verified head. Its manager decides one bounded repair
---   with the existing repair_package. The reopen spends no cycle, attempt or
---   usage. When no bounded repair remains the project stops with a named
---   block that resumes when the recorded state changes.
+-- * A failed final assessment, verified here against its stored review, is
+--   reopened by the scheduler itself, before any other decision and in every
+--   organization shape: the accepted package that carries the verified head
+--   goes back to its manager with findings derived and bounded here. A failed
+--   deployed browser check is reopened the same way from its stored
+--   acceptance units. The manager decides one bounded repair with the existing
+--   repair_package. The reopen spends no cycle, attempt or usage. When no
+--   bounded repair remains the project stops with a named block that resumes
+--   when the recorded state changes. The Project Director is not asked about
+--   an outcome its package manager decides.
 -- * repair_package admits the next assignment of the package's role contracts
 --   within what the package already authorises: at most one more assignment,
 --   within the package attempt limit; a deadline only later and never beyond
 --   the package, worker, manager or project deadline; tokens never raised.
 -- * A failed lifecycle job whose calls are all settled has one bounded rerun
---   decision, through the existing governed resource amendment.
+--   decision, through the existing governed resource amendment. Once that
+--   rerun is used, or when the job cannot be rerun, the project stops with a
+--   named block that resumes on a recorded state change; no management
+--   session is started for it.
 -- * A lifecycle mission stopped only by its own window is reopened by the
 --   manager's governed commissioning, within the project, manager and worker
 --   deadlines, with the read-only context ceiling of a running mission.
 -- * A contracted job refused for SMART authority reasons flags its manager
 --   once per assignment, reason and contract.
--- * A management session that changed nothing is not repeated for the same
---   state: the project stops with a named block that resumes at once on a
---   change and otherwise on the existing recovery interval.
+-- * A management session counts as unchanged only when its committed batch
+--   was nothing but ready and the recorded state did not change. A manager
+--   whose last session was unchanged is skipped, its decision flag kept, until
+--   the state changes, the owner acts, or (with standing authorization) the
+--   existing recovery interval passes; when no other manager can decide, the
+--   project stops with a named block that says which of these applies.
 --
 -- No limit is raised. Usage stays reserved, metered and settled as before.
 -- Every new transition is lease-fenced and recorded. Functions are patched in
@@ -60,7 +70,7 @@ end $f$;
 create or replace function public.project_org_named_stop_kind(p_detail text)
  returns text language sql immutable set search_path to 'public','pg_temp' as $function$
  select case
-  when p_detail like 'Project management made no change to the % work; the next decision waits for a change or the recovery interval.' then 'management_unchanged'
+  when p_detail like 'Project management made no change to the % work; the next decision waits for a change or %' then 'management_unchanged'
   when p_detail like 'Final package repair unavailable within its bounded authority: %' then 'repair_unavailable'
   when p_detail like 'The same acceptance failure remains after targeted repair. No identical repair was started;%' then 'repair_identical_findings'
   when p_detail like 'The % worker failed before its result could be verified: %' then 'lifecycle_job_failed'
@@ -82,10 +92,13 @@ create or replace function public.project_org_lifecycle_mission(p_project uuid)
 $function$;
 
 -- What a management decision can change, as one digest: the lifecycle
--- position and the project's own bounds, the given lifecycle mission with its
--- jobs and the settlement of their calls, packages, contracts, open
--- exceptions, organization, work, scope grants and closures. Decision flags,
--- leases, status and management sessions themselves are left out.
+-- position, the request and the project's own bounds, the given lifecycle
+-- mission with its jobs and the settlement of their calls, and every record a
+-- management command writes: packages, contracts, exceptions, organization
+-- nodes, plans, dependencies, work, scope grants and closures, each as its
+-- whole row. Per-session bookkeeping is left out: decision flags, leases and
+-- claim times, the project's status and detail, and the management sessions,
+-- their assignments, decisions and events.
 create or replace function public.project_org_management_state(p_project uuid,p_mission uuid)
  returns text language plpgsql stable security definer set search_path to 'public','pg_temp' as $function$
 declare p public.work_projects; m public.agent_missions;
@@ -95,31 +108,35 @@ begin
  select * into m from public.agent_missions where id=p_mission and project_id=p.id;
  return md5(jsonb_build_object(
   'phase',p.phase,'milestone',p.milestone_index,'head',p.verified_sha,'scope',p.approved_hash,'cycles',p.cycles,
-  'preview',p.preview->>'headSha',
+  'preview',p.preview->>'headSha','request',md5(coalesce(p.objective,'')||coalesce(p.clarifications,'')),
   'bounds',jsonb_build_array(p.deadline,p.max_cycles,p.max_missions,p.token_allowance),
   'mission',case when m.id is null then null else jsonb_build_array(m.id,m.status,m.deadline,m.detail) end,
-  'jobs',(select coalesce(jsonb_agg(jsonb_build_array(j.id,j.status,j.attempts,md5(coalesce(j.result::text,''))) order by j.id),'[]'::jsonb)
+  'jobs',(select coalesce(jsonb_agg(to_jsonb(j)-'lease'-'lease_until'-'heartbeat_at'-'available_at'-'updated_at' order by j.id),'[]'::jsonb)
    from public.mission_assignments j where j.mission_id=m.id),
   'calls',(select jsonb_build_array(count(*) filter (where mc.status<>'completed' or mc.actual_tokens is null),count(*))
    from public.mission_calls mc join public.mission_assignments j on j.id=mc.job_id where j.mission_id=m.id),
   'settlement',(select count(*) from public.benchmark_budget_calls bc join public.benchmark_budget_accounts ba on ba.id=bc.account_id
    join public.mission_assignments j on j.id=ba.developer_task_id where j.mission_id=m.id and bc.state<>'settled'),
-  'packages',(select coalesce(jsonb_agg(jsonb_build_array(w.id,w.status,w.findings,
-    (select count(*) from public.project_work_package_attempts a where a.package_id=w.id),
-    w.deadline,w.max_attempts,w.token_limit,w.ceiling_microusd) order by w.id),'[]'::jsonb)
+  'packages',(select coalesce(jsonb_agg(jsonb_build_array(to_jsonb(w),
+    (select count(*) from public.project_work_package_attempts a where a.package_id=w.id)) order by w.id),'[]'::jsonb)
    from public.project_work_packages w where w.project_id=p.id),
-  'contracts',(select coalesce(jsonb_agg(jsonb_build_array(c.id,c.max_assignments,c.token_limit,c.deadline,md5(c.contract::text),
+  'contracts',(select coalesce(jsonb_agg(jsonb_build_array(to_jsonb(c),
     (select count(*) from public.project_worker_admissions b where b.contract_id=c.id)) order by c.id),'[]'::jsonb)
    from public.project_worker_contracts c where c.project_id=p.id),
-  'exceptions',(select coalesce(jsonb_agg(jsonb_build_array(e.id,e.owner_id) order by e.id),'[]'::jsonb)
-   from public.project_organization_exceptions e where e.project_id=p.id and e.status='open'),
-  'nodes',(select coalesce(jsonb_agg(jsonb_build_array(x.id,x.status,x.tools,x.deadline,x.token_limit) order by x.id),'[]'::jsonb)
+  'exceptions',(select coalesce(jsonb_agg(to_jsonb(e) order by e.id),'[]'::jsonb)
+   from public.project_organization_exceptions e where e.project_id=p.id),
+  'nodes',(select coalesce(jsonb_agg(to_jsonb(x)-'decision_needed' order by x.id),'[]'::jsonb)
    from public.project_organization_nodes x where x.project_id=p.id),
-  'work',(select coalesce(jsonb_agg(jsonb_build_array(o.id,o.status) order by o.id),'[]'::jsonb)
+  'plans',(select coalesce(jsonb_agg(to_jsonb(l)-'updated_at' order by l.node_id),'[]'::jsonb)
+   from public.project_organization_plans l join public.project_organization_nodes x on x.id=l.node_id where x.project_id=p.id),
+  'dependencies',(select coalesce(jsonb_agg(jsonb_build_array(d.node_id,d.depends_on) order by d.node_id,d.depends_on),'[]'::jsonb)
+   from public.project_organization_dependencies d where d.project_id=p.id),
+  'work',(select coalesce(jsonb_agg(to_jsonb(o) order by o.id),'[]'::jsonb)
    from public.project_organization_work o where o.project_id=p.id),
-  'grants',(select coalesce(jsonb_agg(jsonb_build_array(g.node_id,g.scope_hash,g.paths) order by g.node_id,g.scope_hash),'[]'::jsonb)
+  'grants',(select coalesce(jsonb_agg(to_jsonb(g) order by g.node_id,g.scope_hash),'[]'::jsonb)
    from public.project_organization_scope_grants g join public.project_organization_nodes x on x.id=g.node_id where x.project_id=p.id),
-  'closures',(select count(*) from public.project_organization_closures c where c.project_id=p.id)
+  'closures',(select coalesce(jsonb_agg(to_jsonb(c) order by c.created_at,c.decision_id),'[]'::jsonb)
+   from public.project_organization_closures c where c.project_id=p.id)
  )::text);
 end $function$;
 
@@ -203,21 +220,186 @@ create or replace function public.project_org_manager_attention(p_mission uuid)
  select p_mission is not null and exists(select 1 from public.project_org_attention(p_mission))
 $function$;
 
+-- The named stop of a failed lifecycle job that no manager decides: its one
+-- bounded rerun is used or it cannot be rerun. The same text the worker
+-- writes for it; an essential clarification before scope approval still goes
+-- to the owner first.
+create or replace function public.project_org_lifecycle_job_stop(p_project uuid,p_mission uuid)
+ returns text language sql stable security definer set search_path to 'public','pg_temp' as $function$
+ select 'The '||p.phase||' worker failed before its result could be verified: '
+   ||left(coalesce(j.result->>'detail',j.detail,'Unknown coordinator failure'),1200)
+   ||'. Prior work and charges remain saved; this is not evidence that the implementation needs another coding job.'
+ from public.work_projects p
+ join public.agent_missions m on m.id=p_mission and m.project_id=p.id
+ join lateral (select x.* from public.mission_assignments x where x.mission_id=m.id and x.status='failed' and x.role<>'development'
+  order by x.created_at,x.id limit 1) j on true
+ where p.id=p_project and p.organization_version=1 and not public.project_provider_mode(p.id)
+  and m.status='blocked' and m.project_kind in ('research','specification','assessment') and m.project_kind=p.phase
+  and not (p.approved_hash is null and exists(select 1 from public.mission_assignments q where q.mission_id=m.id
+   and q.result->'clarification'->'essential'='true'::jsonb))
+  and not public.project_org_manager_attention(m.id)
+$function$;
+
+-- A failed final assessment or deployed browser check of the verified head,
+-- verified here against the stored review or deployed acceptance units, with
+-- its findings derived and bounded here, and the single accepted package that
+-- carries that head (or why there is none). Null when no such failure is
+-- recorded, or when it has already reopened its package. Read-only.
+create or replace function public.project_org_independent_failure(p_project uuid,p_source text)
+ returns jsonb language plpgsql stable security definer set search_path to 'public','pg_temp' as $function$
+declare p public.work_projects; m public.agent_missions; review public.mission_assignments; w public.project_work_packages;
+ findings jsonb; matches integer;
+begin
+ select * into p from public.work_projects where id=p_project;
+ if p.id is null or p.organization_version is distinct from 1 or p.status<>'running' or p.deadline<=now() or public.project_provider_mode(p.id)
+  or p.approved_hash is null or p.approved_hash is distinct from p.approval_hash or coalesce(p.verified_sha,'') !~ '^[a-f0-9]{40}$'
+  or p.preview->>'headSha' is distinct from p.verified_sha then return null; end if;
+ -- A failure reopens its package once; the reopened package is decided by its manager.
+ if exists(select 1 from public.project_work_packages x where x.project_id=p.id and x.status in ('rejected','repair')
+  and x.evidence->'independentFailure'->>'head'=p.verified_sha and x.evidence->'independentFailure'->>'source'=p_source
+  and (x.evidence->'independentFailure'->>'missionId') is not distinct from p.active_mission_id::text) then return null; end if;
+ if p_source='assessment_review' then
+  select * into m from public.agent_missions where id=p.active_mission_id and project_id=p.id;
+  if p.phase is distinct from 'assessment' or m.id is null or m.project_kind is distinct from 'assessment' or m.status is distinct from 'blocked'
+   or p.preview->'browserAcceptance'->>'passed' is distinct from 'true' then return null; end if;
+  -- A failed job is decided as a coordinator failure, never as a verified finding.
+  if exists(select 1 from public.mission_assignments j where j.mission_id=m.id and j.status='failed' and j.role<>'development') then return null; end if;
+  -- The development run that produced the verified head under the approved scope.
+  if not exists(select 1 from public.project_runs r where r.project_id=p.id and r.kind='development'
+   and r.milestone_index=least(p.milestone_index,jsonb_array_length(p.spec->'milestones')-1)
+   and r.outcome->>'head'=p.verified_sha and r.binding->>'scopeHash'=p.approved_hash) then return null; end if;
+  select * into review from public.mission_assignments where mission_id=m.id and role='review' and status='completed'
+   order by created_at desc,id desc limit 1;
+  if review.id is null or review.result->>'verdict' is distinct from 'changes_requested' or jsonb_typeof(review.result->'checks') is distinct from 'array' then
+   return null;
+  end if;
+  -- The failed checks as the assessment reports them, 'id: evidence', each bounded.
+  select coalesce(jsonb_agg(to_jsonb(case when length(f.t)>2000 then left(f.t,1988)||' [truncated]' else f.t end) order by f.i),'[]'::jsonb) into findings
+   from (select x.i,case when not (x.ck ? 'id') then 'undefined' when jsonb_typeof(x.ck->'id')='null' then 'null' else x.ck->>'id' end
+     ||': '||case when jsonb_typeof(x.ck->'evidence') is null or jsonb_typeof(x.ck->'evidence')='null' then 'Failed acceptance check' else x.ck->>'evidence' end t
+    from jsonb_array_elements(review.result->'checks') with ordinality x(ck,i)
+    where jsonb_typeof(x.ck)='object' and x.ck->'passed'='false'::jsonb order by x.i limit 20) f;
+ elsif p_source='deployed_browser' then
+  if p.phase is distinct from 'browser_check' or p.active_mission_id is not null
+   or coalesce(p.preview->>'deploymentId','') !~ '^[0-9]{1,18}$' or coalesce(p.preview->>'statusId','') !~ '^[0-9]{1,18}$'
+   or jsonb_typeof(p.spec->'finalContract'->'scenarios') is distinct from 'array' then return null; end if;
+  -- The stored scenario results of this check: complete, bound to the verified
+  -- head and the deployed candidate, and present for every approved scenario
+  -- in every profile the check ran in.
+  if not exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
+    and u.unit ~ '^scenario-matrix:[^:]+:[0-9]+$')
+   or exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
+    and u.unit ~ '^scenario-matrix:[^:]+:[0-9]+$'
+    and (u.status<>'complete' or u.head_sha<>p.verified_sha or u.deployment_id<>(p.preview->>'deploymentId')::bigint
+     or u.status_id<>(p.preview->>'statusId')::bigint))
+   or exists(select 1 from jsonb_array_elements(p.spec->'finalContract'->'scenarios') with ordinality s(v,i)
+    cross join (select distinct split_part(u.unit,':',2) profile from public.deployed_acceptance_units u
+     where u.project_id=p.id and u.purpose='browser_check' and u.unit ~ '^scenario-matrix:[^:]+:[0-9]+$') x
+    where not exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
+     and u.unit='scenario-matrix:'||x.profile||':'||(s.i-1)::text)) then
+   return null;
+  end if;
+  -- One finding per approved scenario whose stored result failed, naming each
+  -- profile's failure; a failed rendered visual capture is reported on the
+  -- first scenario, as the check reports it. Each finding is bounded.
+  select coalesce(jsonb_agg(to_jsonb(case when length(f.t)>2000 then left(f.t,1988)||' [truncated]' else f.t end) order by f.i),'[]'::jsonb) into findings
+   from (select s.i,(s.v->>'name')||': '||coalesce(nullif(concat_ws('; ',
+      (select string_agg(split_part(u.unit,':',2)||': '||coalesce(u.result->'check'->>'detail','Failed acceptance check'),'; ' order by u.unit)
+        from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
+         and u.unit ~ ('^scenario-matrix:[^:]+:'||(s.i-1)::text||'$')
+         and (u.result->'check'->>'name' is distinct from s.v->>'name' or u.result->'check'->'passed' is distinct from 'true'::jsonb)),
+      case when s.i=1 and exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
+        and u.unit ~ '^visual:[^:]+$' and u.status='complete' and u.head_sha=p.verified_sha
+        and u.deployment_id=(p.preview->>'deploymentId')::bigint and u.status_id=(p.preview->>'statusId')::bigint
+        and u.result->'passed'='false'::jsonb)
+       then 'Rendered visual acceptance failed: '||coalesce((select string_agg(v.t,'; ') from (
+         select split_part(u.unit,':',2)||' '||coalesce(issue->>'element','page')||': '||coalesce(issue->>'detail','') t
+          from public.deployed_acceptance_units u
+          cross join lateral jsonb_array_elements(case when jsonb_typeof(u.result->'issues')='array' then u.result->'issues' else '[]'::jsonb end) issue
+          where u.project_id=p.id and u.purpose='browser_check' and u.unit ~ '^visual:[^:]+$' and u.status='complete'
+           and u.head_sha=p.verified_sha and u.result->'passed'='false'::jsonb
+          order by u.unit limit 8) v),'the rendered capture failed') end),''),'Failed acceptance check') t
+    from jsonb_array_elements(p.spec->'finalContract'->'scenarios') with ordinality s(v,i)
+    where exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
+      and u.unit ~ ('^scenario-matrix:[^:]+:'||(s.i-1)::text||'$')
+      and (u.result->'check'->>'name' is distinct from s.v->>'name' or u.result->'check'->'passed' is distinct from 'true'::jsonb))
+     or s.i=1 and exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
+      and u.unit ~ '^visual:[^:]+$' and u.status='complete' and u.head_sha=p.verified_sha
+      and u.deployment_id=(p.preview->>'deploymentId')::bigint and u.status_id=(p.preview->>'statusId')::bigint
+      and u.result->'passed'='false'::jsonb)
+    order by s.i limit 20) f;
+ else
+  return null;
+ end if;
+ if findings is null or jsonb_array_length(findings)=0 then return null; end if;
+ select count(*) into matches from public.project_work_packages x where x.project_id=p.id and x.scope_hash=p.approved_hash
+  and x.status='accepted' and x.evidence->>'head'=p.verified_sha;
+ if matches=1 then
+  select x.* into w from public.project_work_packages x where x.project_id=p.id and x.scope_hash=p.approved_hash
+   and x.status='accepted' and x.evidence->>'head'=p.verified_sha;
+ end if;
+ return jsonb_build_object('source',p_source,'phase',p.phase,'missionId',p.active_mission_id,'head',p.verified_sha,'findings',findings,
+  'packageId',w.id,'managerId',w.manager_id,
+  'limit',case when matches<>1 then 'no single accepted package carries the verified head' end);
+end $function$;
+
+-- Whether the outcome of a stopped lifecycle mission is decided elsewhere
+-- than by the Project Director: by the manager of a package it reopened, by
+-- the manager its returned, failed or expired work waits for, or by the named
+-- stop of a failed job.
+create or replace function public.project_org_outcome_elsewhere(p_project uuid,p_mission uuid)
+ returns boolean language sql stable security definer set search_path to 'public','pg_temp' as $function$
+ select p_mission is not null and (
+  public.project_org_manager_attention(p_mission)
+  or exists(select 1 from public.project_work_packages w join public.work_projects p on p.id=w.project_id
+   where w.project_id=p_project and w.status in ('rejected','repair') and w.evidence->'independentFailure'->>'missionId'=p_mission::text
+    and w.evidence->'independentFailure'->>'head'=p.verified_sha)
+  or public.project_org_independent_failure(p_project,'assessment_review') is not null
+  or public.project_org_lifecycle_job_stop(p_project,p_mission) is not null)
+$function$;
+
 -- Whether the latest session of a manager about this lifecycle mission
 -- changed nothing and nothing has changed since, so that another session
--- would decide about the same state again. The recovery interval of the
--- named stop allows one more session.
+-- would decide about the same state again. Any owner action since, or the
+-- recovery interval of the named stop under standing authorization, allows
+-- one more session.
 create or replace function public.project_org_management_braked(p_project uuid,p_node uuid,p_previous uuid)
  returns boolean language sql stable security definer set search_path to 'public','pg_temp' as $function$
  select coalesce((select s.status='completed' and s.project_evidence->>'unchanged'='true'
    and (s.project_evidence->>'previousMissionId') is not distinct from p_previous::text
    and s.project_evidence->>'stateAfter'=public.project_org_management_state(p_project,p_previous)
-   and not exists(select 1 from public.project_events e where e.project_id=p_project and e.event='standing_project_retry'
-    and e.data->>'kind'='management_unchanged' and e.created_at>(s.project_evidence->>'completedAt')::timestamptz)
+   and not exists(select 1 from public.project_events e where e.project_id=p_project
+    and e.created_at>(s.project_evidence->>'completedAt')::timestamptz
+    and (e.event='standing_project_retry' and e.data->>'kind'='management_unchanged'
+     or e.event in ('resume','note','context','amend','answer','approve')))
   from public.agent_missions s where s.project_id=p_project and s.project_kind='management'
    and s.project_evidence->>'organizationNodeId'=p_node::text
   order by s.created_at desc,s.id desc limit 1),false)
 $function$;
+
+-- Records what a completed management session decided about: the state after
+-- its decision, and whether it changed nothing. Only a committed batch of
+-- nothing but ready, after which the recorded state is the one the session
+-- began with, is unchanged; any other committed command is a change, whatever
+-- the digest shows.
+create or replace function public.project_org_management_session_completed(p_job uuid,p_commands jsonb)
+ returns void language plpgsql security definer set search_path to 'public','pg_temp' as $function$
+declare m public.agent_missions; previous_mid uuid; state_after text; ready_only boolean; unchanged boolean;
+begin
+ select x.* into m from public.agent_missions x join public.mission_assignments j on j.mission_id=x.id where j.id=p_job;
+ if m.id is null or m.project_kind is distinct from 'management' or m.status is distinct from 'completed' then return; end if;
+ previous_mid:=case when coalesce(m.project_evidence->>'previousMissionId','') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  then (m.project_evidence->>'previousMissionId')::uuid end;
+ state_after:=public.project_org_management_state(m.project_id,previous_mid);
+ ready_only:=jsonb_typeof(p_commands)='array' and jsonb_array_length(p_commands)>0
+  and not exists(select 1 from jsonb_array_elements(p_commands) c where c->>'action' is distinct from 'ready');
+ unchanged:=ready_only and coalesce(m.project_evidence->>'stateBefore'=state_after,false);
+ update public.agent_missions set project_evidence=coalesce(project_evidence,'{}'::jsonb)||jsonb_build_object('stateAfter',state_after,
+  'unchanged',unchanged,'readyOnly',ready_only,'completedAt',clock_timestamp()) where id=m.id;
+ insert into public.project_events(project_id,event,data) values(m.project_id,'management_session_completed',jsonb_build_object('missionId',m.id,
+  'managerId',m.project_evidence->>'organizationNodeId','assignmentId',p_job,'previousMissionId',previous_mid,'unchanged',unchanged,
+  'readyOnly',ready_only,'stateAfter',state_after));
+end $function$;
 
 -- Records that a contracted assignment was refused for an authority reason
 -- and flags the manager responsible for it, once per assignment, reason and
@@ -394,14 +576,16 @@ begin
  return amended;
 end $function$;
 
--- A failed final assessment or deployed browser check, verified here against
--- the stored review or deployed acceptance result, reopens the accepted
--- package that carries the verified head for its manager. Spends no cycle,
--- attempt or usage. Called again for the same failure it returns the record.
-create or replace function public.project_org_reopen_verified_package(p_project uuid,p_lease uuid,p_findings jsonb,p_source text)
+-- Reopens, for its manager, the accepted package that carries the verified
+-- head after a failed final assessment or deployed browser check that the
+-- database verifies against the stored review or deployed acceptance units,
+-- with the findings it derives and bounds there. Spends no cycle, attempt or
+-- usage. Called again for the same failure it returns the record. When the
+-- failure cannot be verified, or no single accepted package carries the head,
+-- nothing is reopened: the limit is recorded once and returned.
+create or replace function public.project_org_reopen_verified_package(p_project uuid,p_lease uuid,p_source text)
  returns jsonb language plpgsql security definer set search_path to 'public','pg_temp' as $function$
-declare p public.work_projects; w public.project_work_packages; m public.agent_missions; review public.mission_assignments;
- expected jsonb; failed text[]; matches integer;
+declare p public.work_projects; w public.project_work_packages; f jsonb; stop text;
 begin
  perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
  select * into p from public.work_projects where id=p_project and lease=p_lease and p_lease is not null and lease_until>now()
@@ -410,116 +594,60 @@ begin
  if p.organization_version is distinct from 1 or public.project_provider_mode(p.id) then
   raise exception 'Final package repair belongs to organization projects';
  end if;
- if p.approved_hash is null or p.approved_hash is distinct from p.approval_hash or coalesce(p.verified_sha,'') !~ '^[a-f0-9]{40}$' then
-  raise exception 'Final package repair requires the approved scope and its verified head';
- end if;
- if jsonb_typeof(p_findings) is distinct from 'array' or jsonb_array_length(p_findings) not between 1 and 50
-  or exists(select 1 from jsonb_array_elements(p_findings) f where jsonb_typeof(f) is distinct from 'string' or length(f#>>'{}') not between 1 and 8000) then
-  raise exception 'Final package repair requires one to fifty recorded findings of at most 8000 characters each';
- end if;
  if p_source is null or p_source not in ('assessment_review','deployed_browser') then raise exception 'Unknown independent failure source'; end if;
  select x.* into w from public.project_work_packages x where x.project_id=p.id and x.scope_hash=p.approved_hash
   and x.status in ('rejected','repair') and x.evidence->'independentFailure'->>'head'=p.verified_sha
-  and x.evidence->'independentFailure'->>'source'=p_source and x.evidence->'independentFailure'->'findings'=p_findings
+  and x.evidence->'independentFailure'->>'source'=p_source
   and (x.evidence->'independentFailure'->>'missionId') is not distinct from p.active_mission_id::text
   order by x.created_at desc,x.id desc limit 1;
  if w.id is not null then return jsonb_build_object('reopened',true,'packageId',w.id,'managerId',w.manager_id,'recorded',true); end if;
- select count(*) into matches from public.project_work_packages x where x.project_id=p.id and x.scope_hash=p.approved_hash
-  and x.status='accepted' and x.evidence->>'head'=p.verified_sha;
- if matches<>1 then raise exception 'Final package repair unavailable: no single accepted package carries the verified head'; end if;
- select x.* into w from public.project_work_packages x where x.project_id=p.id and x.scope_hash=p.approved_hash
-  and x.status='accepted' and x.evidence->>'head'=p.verified_sha for update;
- if p_source='assessment_review' then
-  select * into m from public.agent_missions where id=p.active_mission_id and project_id=p.id;
-  if p.phase is distinct from 'assessment' or m.id is null or m.project_kind is distinct from 'assessment' or m.status is distinct from 'blocked'
-   or p.preview->'browserAcceptance'->>'passed' is distinct from 'true' or p.preview->>'headSha' is distinct from p.verified_sha then
-   raise exception 'A failed final assessment requires the blocked assessment of the verified head';
-  end if;
-  select * into review from public.mission_assignments where mission_id=m.id and role='review' and status='completed'
-   order by created_at desc,id desc limit 1;
-  if review.id is null or review.result->>'verdict' is distinct from 'changes_requested' or jsonb_typeof(review.result->'checks') is distinct from 'array' then
-   raise exception 'A failed final assessment requires its completed independent review with changes requested';
-  end if;
-  -- The failed checks exactly as the assessment reports them: 'id: evidence'.
-  select coalesce(jsonb_agg(to_jsonb(
-    case when not (x.ck ? 'id') then 'undefined' when jsonb_typeof(x.ck->'id')='null' then 'null' else x.ck->>'id' end
-    ||': '||case when jsonb_typeof(x.ck->'evidence') is null or jsonb_typeof(x.ck->'evidence')='null' then 'Failed acceptance check' else x.ck->>'evidence' end)
-   order by x.i),'[]'::jsonb) into expected
-   from jsonb_array_elements(review.result->'checks') with ordinality x(ck,i)
-   where jsonb_typeof(x.ck)='object' and x.ck->'passed'='false'::jsonb;
-  if expected is distinct from p_findings then raise exception 'Findings must be the failed checks of the recorded independent review'; end if;
- else
-  if p.phase is distinct from 'browser_check' or p.active_mission_id is not null or p.preview->>'headSha' is distinct from p.verified_sha
-   or coalesce(p.preview->>'deploymentId','') !~ '^[0-9]{1,18}$' or coalesce(p.preview->>'statusId','') !~ '^[0-9]{1,18}$'
-   or jsonb_typeof(p.spec->'finalContract'->'scenarios') is distinct from 'array' then
-   raise exception 'A failed deployed check requires the deployed candidate of the verified head';
-  end if;
-  -- The stored scenario results of this check: complete, bound to the verified
-  -- head and the deployed candidate, and present for every approved scenario
-  -- in every profile the check ran in.
-  if not exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
-    and u.unit ~ '^scenario-matrix:[^:]+:[0-9]+$')
-   or exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
-    and u.unit ~ '^scenario-matrix:[^:]+:[0-9]+$'
-    and (u.status<>'complete' or u.head_sha<>p.verified_sha or u.deployment_id<>(p.preview->>'deploymentId')::bigint
-     or u.status_id<>(p.preview->>'statusId')::bigint))
-   or exists(select 1 from jsonb_array_elements(p.spec->'finalContract'->'scenarios') with ordinality s(v,i)
-    cross join (select distinct split_part(u.unit,':',2) profile from public.deployed_acceptance_units u
-     where u.project_id=p.id and u.purpose='browser_check' and u.unit ~ '^scenario-matrix:[^:]+:[0-9]+$') x
-    where not exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
-     and u.unit='scenario-matrix:'||x.profile||':'||(s.i-1)::text)) then
-   raise exception 'A failed deployed check requires its complete stored deployed acceptance';
-  end if;
-  select coalesce(array_agg(s.v->>'name' order by s.i),'{}'::text[]) into failed
-   from jsonb_array_elements(p.spec->'finalContract'->'scenarios') with ordinality s(v,i)
-   where exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
-    and u.unit ~ ('^scenario-matrix:[^:]+:'||(s.i-1)::text||'$')
-    and (u.result->'check'->>'name' is distinct from s.v->>'name' or u.result->'check'->'passed' is distinct from 'true'::jsonb))
-    -- A failed rendered visual capture is reported on the first scenario's check.
-    or s.i=1 and exists(select 1 from public.deployed_acceptance_units u where u.project_id=p.id and u.purpose='browser_check'
-     and u.unit ~ '^visual:[^:]+$' and u.status='complete' and u.head_sha=p.verified_sha
-     and u.deployment_id=(p.preview->>'deploymentId')::bigint and u.status_id=(p.preview->>'statusId')::bigint
-     and u.result->'passed'='false'::jsonb);
-  -- Each finding names a different approved scenario whose stored result failed.
-  if jsonb_array_length(p_findings)>cardinality(failed)
-   or (select count(distinct f) from jsonb_array_elements_text(p_findings) f)<>jsonb_array_length(p_findings)
-   or exists(select 1 from jsonb_array_elements_text(p_findings) f where not exists(select 1 from unnest(failed) n where starts_with(f,n||': '))) then
-   raise exception 'Findings must be the failed checks of the stored deployed acceptance';
-  end if;
+ f:=public.project_org_independent_failure(p.id,p_source);
+ stop:=case when f is null then 'the failure could not be verified against its stored result' else f->>'limit' end;
+ if stop is null then
+  select x.* into w from public.project_work_packages x where x.id=(f->>'packageId')::uuid and x.status='accepted'
+   and x.evidence->>'head'=p.verified_sha for update;
+  if w.id is null then stop:='no single accepted package carries the verified head'; end if;
  end if;
- update public.project_work_packages set status='rejected',findings=p_findings,
+ if stop is not null then
+  if not exists(select 1 from public.project_events e where e.project_id=p.id and e.event='package_repair_unavailable'
+   and e.data->>'packageId' is null and e.data->>'limit'=stop and e.data->>'head'=p.verified_sha and e.data->>'source'=p_source
+   and (e.data->>'missionId') is not distinct from p.active_mission_id::text) then
+   insert into public.project_events(project_id,event,data) values(p.id,'package_repair_unavailable',jsonb_build_object(
+    'packageId',null,'limit',stop,'head',p.verified_sha,'source',p_source,'missionId',p.active_mission_id,
+    'findings',f->'findings','paidInference',0));
+  end if;
+  return jsonb_build_object('reopened',false,'limit',stop);
+ end if;
+ update public.project_work_packages set status='rejected',findings=f->'findings',
   evidence=coalesce(evidence,'{}'::jsonb)||jsonb_build_object('independentFailure',jsonb_build_object('source',p_source,'phase',p.phase,
-   'missionId',p.active_mission_id,'head',p.verified_sha,'findings',p_findings,'priorStatus',w.status,'at',now()))
+   'missionId',p.active_mission_id,'head',p.verified_sha,'findings',f->'findings','priorStatus',w.status,'at',now()))
   where id=w.id;
  update public.project_organization_nodes set decision_needed=true,status='active' where id=w.manager_id;
  insert into public.project_events(project_id,event,data) values(p.id,'package_reopened_by_independent_failure',jsonb_build_object(
   'packageId',w.id,'managerId',w.manager_id,'phase',p.phase,'missionId',p.active_mission_id,'head',p.verified_sha,
-  'findings',p_findings,'source',p_source,'paidInference',0));
+  'findings',f->'findings','source',p_source,'paidInference',0));
  return jsonb_build_object('reopened',true,'packageId',w.id,'managerId',w.manager_id);
 end $function$;
 
--- repair_package: identical findings after a targeted repair are refused
--- before the repair is set, and the role contracts admit the repair's
--- assignment within the package's own authority.
+-- repair_package: the role contracts admit the repair's assignment within the
+-- package's own authority. Identical findings after a targeted repair stay
+-- with the existing stop of finish_work_project, before any coding job; a
+-- reopened final package is stopped by name before its manager is asked.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_package_command(uuid,uuid,jsonb)'::regprocedure);
 begin
  if position('project_org_package_repair_capacity' in body)>0 then return; end if;
  body:=pg_temp.negative_outcome_replace(body,
 $a$ update project_work_packages set status='repair' where id=w.id;$a$,
-$r$ -- An unchanged failed repair is not permission for another repair of the same scope and milestone.
- if exists(select 1 from project_events e where e.project_id=p.id and e.event='retry' and e.data->'findings'=w.findings
-  and e.data->>'scopeHash'=p.approved_hash
-  and (e.data->>'milestoneIndex')::integer=least(p.milestone_index,jsonb_array_length(p.spec->'milestones')-1))
- then raise exception 'Bounded package repair unavailable: the same acceptance failure remains after targeted repair';end if;
- perform public.project_org_package_repair_capacity(w.id,p_job,c->'capacity');
+$r$ perform public.project_org_package_repair_capacity(w.id,p_job,c->'capacity');
  update project_work_packages set status='repair' where id=w.id;$r$,'project_package_command repair');
  execute body;
 end $patch$;
 
--- The scheduler: a reopened final package is found by its verified head when
--- no attempt row belongs to the active mission. When no bounded repair
--- remains, the project stops with a named block.
+-- The scheduler: a verified failed final assessment reopens its package here,
+-- before any other decision; a reopened final package is found by its
+-- verified head when no attempt row belongs to the active mission. When no
+-- bounded repair remains, the project stops with a named block.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule_before_director_recovery(uuid,uuid)'::regprocedure);
 begin
@@ -527,6 +655,15 @@ begin
  body:=pg_temp.negative_outcome_replace(body,
 $a$ select x.* into w from project_work_packages x join project_work_package_attempts a on a.package_id=x.id where a.mission_id=p.active_mission_id;$a$,
 $r$ select x.* into w from project_work_packages x join project_work_package_attempts a on a.package_id=x.id where a.mission_id=p.active_mission_id;
+ -- A failed final assessment, verified against its stored review, reopens the accepted package that carries the verified head.
+ if w.id is null and p.organization_version=1 and p.phase='assessment'
+  and public.project_org_independent_failure(p.id,'assessment_review') is not null then
+  r:=public.project_org_reopen_verified_package(p.id,p_lease,'assessment_review');
+  if r->>'reopened' is distinct from 'true' then
+   return jsonb_build_object('blocked','Final package repair unavailable within its bounded authority: '||coalesce(r->>'limit','no bounded repair remains')
+    ||'. Saved work, findings and usage records are retained.');
+  end if;
+ end if;
  -- A final package reopened by a verified independent failure is decided by its own manager.
  if w.id is null and p.organization_version=1 and p.phase in ('assessment','browser_check') and p.verified_sha is not null
   and not exists(select 1 from agent_missions am where am.id=p.active_mission_id and am.project_kind in ('management','organization_work')) then
@@ -566,21 +703,26 @@ $r$    -- A final package reopened by a verified independent failure carries no 
 end $patch$;
 
 -- The direct two-worker shape yields to its manager while a decision about
--- returned, failed or expired work is open.
+-- returned, failed or expired work is open, and to the scheduler while a
+-- verified failed final assessment or a failed job's named stop is due.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure);
 begin
  if position('project_org_manager_attention' in body)>0 then return; end if;
  body:=pg_temp.negative_outcome_replace(body,
 $a$    AND project_smart_pending(active_mission_id)) THEN RETURN NULL; END IF;$a$,
-$r$    AND (project_smart_pending(active_mission_id) OR public.project_org_manager_attention(active_mission_id))) THEN RETURN NULL; END IF;$r$,
+$r$    AND (project_smart_pending(active_mission_id) OR public.project_org_manager_attention(active_mission_id)
+     OR public.project_org_independent_failure(id,'assessment_review') IS NOT NULL
+     OR public.project_org_lifecycle_job_stop(id,active_mission_id) IS NOT NULL)) THEN RETURN NULL; END IF;$r$,
   'project_org_schedule direct shape');
  execute body;
 end $patch$;
 
--- The hierarchy: attention reaches the responsible manager in every lifecycle
--- phase; a session records the state it decided about; a manager whose last
--- session changed nothing is not asked again about the same state.
+-- The hierarchy: a failed job without its bounded rerun stops by name before
+-- any management session; attention reaches the responsible manager in every
+-- lifecycle phase; the Project Director is not asked about an outcome decided
+-- elsewhere; a session records the state it decided about; a manager whose
+-- last session changed nothing is skipped, its flag kept, until a change.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);
 begin
@@ -590,28 +732,36 @@ $a$ if not exists(select 1 from agent_missions where id=p.active_mission_id and 
 $r$ if not exists(select 1 from agent_missions where id=p.active_mission_id and status in ('completed','blocked')) and not project_smart_pending(p.active_mission_id) and not public.project_org_manager_attention(p.active_mission_id) then return null;end if;$r$,
   'project_org_schedule_hierarchy active mission');
  body:=pg_temp.negative_outcome_replace(body,
+$a$ previous_mid:=p.active_mission_id;$a$,
+$r$ previous_mid:=p.active_mission_id;
+ -- A failed lifecycle job whose bounded rerun is used, or that cannot be rerun, is a named stop: no management session decides it.
+ if public.project_org_lifecycle_job_stop(p.id,previous_mid) is not null then
+  return jsonb_build_object('blocked',public.project_org_lifecycle_job_stop(p.id,previous_mid));
+ end if;$r$,'project_org_schedule_hierarchy failed job');
+ body:=pg_temp.negative_outcome_replace(body,
 $a$ if p.phase='assessment' and previous_mid is not null and not exists(select 1 from project_organization_closures where project_id=p.id) then update project_organization_nodes set decision_needed=true where project_id=p.id and kind='project_director';end if;$a$,
-$a$ if p.phase='assessment' and previous_mid is not null and not exists(select 1 from project_organization_closures where project_id=p.id) then update project_organization_nodes set decision_needed=true where project_id=p.id and kind='project_director';end if;
+$r$ if p.phase='assessment' and previous_mid is not null and not exists(select 1 from project_organization_closures where project_id=p.id)
+  and not public.project_org_outcome_elsewhere(p.id,previous_mid) then update project_organization_nodes set decision_needed=true where project_id=p.id and kind='project_director';end if;
  -- The manager responsible for returned, failed or expired lifecycle work decides in every phase.
  if previous_mid is not null then
   update project_organization_nodes x set decision_needed=true where x.project_id=p.id and x.kind<>'worker' and not x.decision_needed
    and x.id in (select a.manager_id from public.project_org_attention(previous_mid) a);
- end if;$a$,'project_org_schedule_hierarchy attention');
+ end if;$r$,'project_org_schedule_hierarchy attention');
  body:=pg_temp.negative_outcome_replace(body,
-$a$ select * into n from project_organization_nodes where id=w.node_id;
- end if;$a$,
-$r$ select * into n from project_organization_nodes where id=w.node_id;
+$a$ select * into n from project_organization_nodes where project_id=p.id and kind<>'worker' and status='active' and decision_needed and deadline>now() and project_org_dependencies_ready(id)$a$,
+$r$ select * into n from project_organization_nodes where project_id=p.id and kind<>'worker' and status='active' and decision_needed and deadline>now() and project_org_dependencies_ready(id)
+ and not public.project_org_management_braked(p.id,id,previous_mid)$r$,'project_org_schedule_hierarchy brake');
+ body:=pg_temp.negative_outcome_replace(body,
+$a$ if exists(select 1 from project_organization_nodes where project_id=p.id and kind<>'worker' and status='active' and decision_needed) or exists(select 1 from project_organization_work where project_id=p.id and status='queued') then return jsonb_build_object('waiting',true,'detail','Organizations are coordinating their accepted dependencies.');end if;$a$,
+$r$ -- A manager whose last session about this work changed nothing keeps its decision flag and waits for a change.
+ -- Queued organization work that can run was dispatched above, before this stop.
+ if exists(select 1 from project_organization_nodes x where x.project_id=p.id and x.kind<>'worker' and x.status='active' and x.decision_needed
+  and x.deadline>now() and project_org_dependencies_ready(x.id) and public.project_org_management_braked(p.id,x.id,previous_mid)) then
+  return jsonb_build_object('blocked','Project management made no change to the '||coalesce(p.phase,'current')||' work; the next decision waits for a change or '
+   ||case when public.project_standing_authorization(p.id) is not null then 'the recovery interval.' else 'your resume.' end);
  end if;
- -- A manager whose last session about this work changed nothing is not asked again about the same state.
- if n.kind<>'worker' and public.project_org_management_braked(p.id,n.id,previous_mid) then
-  if exists(select 1 from project_organization_nodes x where x.project_id=p.id and x.id<>n.id and x.kind<>'worker' and x.status='active'
-   and x.decision_needed and x.deadline>now() and project_org_dependencies_ready(x.id)
-   and not public.project_org_management_braked(p.id,x.id,previous_mid)) then
-   update project_organization_nodes set decision_needed=false where id=n.id;
-   return jsonb_build_object('waiting',true,'detail','A manager whose last decision changed nothing waits for a change; another manager decides first.');
-  end if;
-  return jsonb_build_object('blocked','Project management made no change to the '||coalesce(p.phase,'current')||' work; the next decision waits for a change or the recovery interval.');
- end if;$r$,'project_org_schedule_hierarchy brake');
+ if exists(select 1 from project_organization_nodes where project_id=p.id and kind<>'worker' and status='active' and decision_needed) or exists(select 1 from project_organization_work where project_id=p.id and status='queued') then return jsonb_build_object('waiting',true,'detail','Organizations are coordinating their accepted dependencies.');end if;$r$,
+  'project_org_schedule_hierarchy braked stop');
  body:=pg_temp.negative_outcome_replace(body,
 $a$project_kind='management',project_evidence=jsonb_build_object('organizationNodeId',n.id,'previousMissionId',previous_mid),team=$a$,
 $r$project_kind='management',project_evidence=jsonb_build_object('organizationNodeId',n.id,'previousMissionId',previous_mid,'stateBefore',public.project_org_management_state(p.id,previous_mid)),team=$r$,
@@ -620,22 +770,15 @@ $r$project_kind='management',project_evidence=jsonb_build_object('organizationNo
 end $patch$;
 
 -- A completed session records the state after its decision and whether it
--- changed anything.
+-- changed anything, from the batch exactly as it was committed.
 do $patch$
-declare body text:=pg_get_functiondef('public.project_org_decide_hierarchy(uuid,uuid,jsonb)'::regprocedure);
+declare body text:=pg_get_functiondef('public.project_org_decide_before_director_recovery(uuid,uuid,jsonb)'::regprocedure);
 begin
- if position('management_session_completed' in body)>0 then return; end if;
+ if position('project_org_management_session_completed' in body)>0 then return; end if;
  body:=pg_temp.negative_outcome_replace(body,
-$a$ update agent_missions set status='completed',result='Management decisions committed' where id=mid;$a$,
-$r$ update agent_missions set status='completed',result='Management decisions committed',
-  project_evidence=coalesce(project_evidence,'{}'::jsonb)||(select jsonb_build_object('stateAfter',s.state,
-   'unchanged',coalesce(agent_missions.project_evidence->>'stateBefore'=s.state,false),'completedAt',clock_timestamp())
-   from (select public.project_org_management_state(p.id,case when coalesce(agent_missions.project_evidence->>'previousMissionId','')
-    ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (agent_missions.project_evidence->>'previousMissionId')::uuid end) state) s)
-  where id=mid;
- insert into project_events(project_id,event,data) select p.id,'management_session_completed',jsonb_build_object('missionId',x.id,
-  'managerId',n.id,'assignmentId',p_job,'previousMissionId',x.project_evidence->'previousMissionId','unchanged',x.project_evidence->'unchanged',
-  'stateAfter',x.project_evidence->'stateAfter') from agent_missions x where x.id=mid;$r$,'project_org_decide_hierarchy completion');
+$a$ update project_organization_decisions set decision=p_commands where assignment_id=p_job;$a$,
+$r$ update project_organization_decisions set decision=p_commands where assignment_id=p_job;
+ perform public.project_org_management_session_completed(p_job,p_commands);$r$,'project_org_decide_before_director_recovery completion');
  execute body;
 end $patch$;
 
@@ -786,12 +929,11 @@ $r$ if public.project_org_named_stop_kind(p.detail)=kind then
   named_changed:=named_state is null
    or named_state is distinct from public.project_org_management_state(p.id,public.project_org_lifecycle_mission(p.id));
   if kind='repair_unavailable' and not named_changed then
-   -- An unavailable bounded repair resumes when what stopped it has changed.
+   -- An unavailable bounded repair of a package also resumes when the limit that stopped it has changed.
    select e.data into named_record from public.project_events e where e.project_id=p.id and e.event='package_repair_unavailable'
     order by e.created_at desc,e.id desc limit 1;
-   named_changed:=named_record is null
-    or (named_record->>'packageId') !~ uuid_text
-    or (public.project_org_package_repair_availability((named_record->>'packageId')::uuid)->>'limit') is distinct from named_record->>'limit';
+   named_changed:=coalesce(named_record->>'packageId','') ~ uuid_text
+    and (public.project_org_package_repair_availability((named_record->>'packageId')::uuid)->>'limit') is distinct from named_record->>'limit';
   end if;
   if kind<>'management_unchanged' and not named_changed then
    return jsonb_build_object('waiting',true,'kind',kind,'reason','This stop resumes when its recorded project state changes.');
@@ -804,14 +946,16 @@ $r$ if public.project_org_named_stop_kind(p.detail)=kind then
 end $patch$;
 
 -- A completed mission whose window has passed does not make a stopped project
--- unresumable.
+-- unresumable, and the owner's resume lifts a stop of management that changed
+-- nothing whatever the lifecycle mission is.
 do $patch$
 declare body text:=pg_get_functiondef('public.control_work_project(uuid,uuid,uuid,text,text,text,uuid)'::regprocedure);
 begin
  if position('status<>''completed'' and deadline<=now()' in body)>0 then return; end if;
  body:=pg_temp.negative_outcome_replace(body,
 $a$exists(select 1 from agent_missions where id=p.active_mission_id and (status in ('blocked','stopped') or deadline<=now()))$a$,
-$r$exists(select 1 from agent_missions where id=p.active_mission_id and (status in ('blocked','stopped') or status<>'completed' and deadline<=now()))$r$,
+$r$public.project_org_named_stop_kind(p.detail) is distinct from 'management_unchanged'
+  and exists(select 1 from agent_missions where id=p.active_mission_id and (status in ('blocked','stopped') or status<>'completed' and deadline<=now()))$r$,
   'control_work_project resume');
  execute body;
 end $patch$;
@@ -823,9 +967,11 @@ begin
   'public.project_org_named_stop_kind(text)','public.project_org_lifecycle_mission(uuid)',
   'public.project_org_management_state(uuid,uuid)','public.project_org_mission_reopenable(uuid)',
   'public.project_org_lifecycle_rerun_eligible(uuid)','public.project_org_attention(uuid)',
-  'public.project_org_manager_attention(uuid)','public.project_org_management_braked(uuid,uuid,uuid)',
+  'public.project_org_manager_attention(uuid)','public.project_org_lifecycle_job_stop(uuid,uuid)',
+  'public.project_org_independent_failure(uuid,text)','public.project_org_outcome_elsewhere(uuid,uuid)',
+  'public.project_org_management_braked(uuid,uuid,uuid)','public.project_org_management_session_completed(uuid,jsonb)',
   'public.project_org_return_assignment(uuid,text)','public.project_org_package_repair_availability(uuid)',
-  'public.project_org_package_repair_capacity(uuid,uuid,jsonb)','public.project_org_reopen_verified_package(uuid,uuid,jsonb,text)'] loop
+  'public.project_org_package_repair_capacity(uuid,uuid,jsonb)','public.project_org_reopen_verified_package(uuid,uuid,text)'] loop
   execute format('revoke all on function %s from public, anon, authenticated',f);
   execute format('grant execute on function %s to service_role',f);
  end loop;

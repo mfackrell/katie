@@ -331,7 +331,7 @@ type WorkerRequestCorrection={assignmentId:string;workerId:string;contractId:str
 export type ManagerAttention={manager_id:string;assignment_id:string;reason:'returned_assignment'|'lifecycle_rerun'|'expired_window'|string};
 export function workerResourceCorrectionStage(principalId:string,previousMissionId:unknown,phase:unknown,
  nodes:ManagementNode[],evidence:ManagementRow[],contracts:ManagementRow[],now=Date.now(),requestCorrections:WorkerRequestCorrection[]=[],
- options:{attention?:ManagerAttention[];projectDeadline?:unknown}={}){
+ options:{attention?:ManagerAttention[];projectDeadline?:unknown;managerDeadline?:unknown}={}){
  if(typeof previousMissionId!=='string'||!['research','specification','assessment'].includes(String(phase)))return [];
  const attention=(options.attention??[]).filter(a=>a.manager_id===principalId);
  const localFailures=new Set([
@@ -350,18 +350,36 @@ export function workerResourceCorrectionStage(principalId:string,previousMission
    !['plan','work','compose','review','revise'].includes(String(job.role))||
    !(['queued','awaiting_approval'].includes(String(job.status))&&job.result==null||
      job.status==='failed'&&(requestCorrection||rerun||job.role==='work'&&localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail)))return [];
-  // The window that is left for one assignment: the contract, worker and
-  // project deadlines, as admission measures it, against the estimate.
-  const deadlines=[smart.deadline,worker.deadline,options.projectDeadline].map(v=>Date.parse(String(v))).filter(Number.isFinite);
-  const remainingSeconds=deadlines.length?(Math.min(...deadlines)-now)/1000:NaN;
+  // The window that is left for one assignment, as admission measures it:
+  // the contract, worker and project deadlines, against the estimate. A
+  // correction can move only the contract's own deadline, and only within the
+  // worker, manager and project deadlines.
+  const secondsLeft=(v:unknown)=>{const at=Date.parse(String(v));return Number.isFinite(at)?(at-now)/1000:NaN;};
   const estimateSeconds=Number((smart.estimate as ManagementRow|undefined)?.seconds);
-  const expired=Number.isFinite(remainingSeconds)&&(remainingSeconds<=0||Number.isSafeInteger(estimateSeconds)&&estimateSeconds>0&&remainingSeconds<estimateSeconds);
+  const needed=Number.isSafeInteger(estimateSeconds)&&estimateSeconds>0?estimateSeconds:0;
+  const contractSeconds=secondsLeft(smart.deadline);
+  const bounds=[worker.deadline,options.managerDeadline,options.projectDeadline].map(secondsLeft).filter(Number.isFinite);
+  const boundSeconds=bounds.length?Math.min(...bounds):NaN;
+  // No correction admits the job when the latest deadline it may set cannot hold the estimate.
+  const windowUnavailable=Number.isFinite(boundSeconds)&&(boundSeconds<=0||boundSeconds<needed);
+  // Expired: the contract deadline is the binding term, and a later one within the bounds holds the estimate.
+  const expired=!windowUnavailable&&Number.isFinite(contractSeconds)&&(contractSeconds<=0||contractSeconds<needed);
   const underfunded=smart.capability==='research'&&Number.isSafeInteger(smart.tokens)&&Number(smart.tokens)<=RESEARCH_TOOL_TOKENS_PER_CALL+DEFAULT_WORK_OUTPUT_TOKENS;
-  if(!expired&&!underfunded&&!requestCorrection&&!rerun&&!returned&&!windowEnded)return [];
+  if(!windowUnavailable&&!expired&&!underfunded&&!requestCorrection&&!rerun&&!returned&&!windowEnded)return [];
   return [{assignmentId:String(job.id),workerId:worker.id,contractId:String(c.id),
    expectedContractHash:createHash('sha256').update(canonical(smart)).digest('hex'),expired,underfunded,requestCorrection,
-   ...(rerun?{rerun:true}:{}),...(returned?{returned:true}:{}),...(windowEnded?{windowEnded:true}:{})}];
+   ...(rerun?{rerun:true}:{}),...(returned?{returned:true}:{}),...(windowEnded?{windowEnded:true}:{}),
+   ...(windowUnavailable?{windowUnavailable:true,role:String(job.role),estimateSeconds:needed,remainingSeconds:Math.max(0,Math.floor(boundSeconds))}:{})}];
  }).sort((a,b)=>a.assignmentId.localeCompare(b.assignmentId)).slice(0,15);
+}
+// Work whose window no correction can open is not offered to a management decision:
+// when nothing else is listed, the session ends before inference with the limit named.
+export function workerWindowLimits(stage:ReturnType<typeof workerResourceCorrectionStage>){
+ const limits=stage.filter(s=>s.windowUnavailable);
+ return {offered:stage.filter(s=>!s.windowUnavailable),limits,
+  rejection:limits.length&&limits.length===stage.length?new ManagementCommandRejection('Worker window unavailable within its bounded authority: '
+   +limits.map(s=>'the '+s.role+' assignment needs '+s.estimateSeconds+' seconds and the worker, manager and project deadlines leave '+s.remainingSeconds).join('; ')
+   +'. No management inference was purchased.','worker_window_unavailable',1,'authorize_assignment'):null};
 }
 export function workerResourceCorrectionInstruction(stage:ReturnType<typeof workerResourceCorrectionStage>){
  return '\nCURRENT DECISION: CORRECT EXISTING WORKER RESOURCES. The application has selected the applicable commissioning operation from saved execution state. Return exactly one authorize_assignment for EACH listed assignment, optionally followed by ready: '+JSON.stringify(stage)+
@@ -705,9 +723,12 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const reopenableMissionIds=!providerControlled&&typeof previousMissionId==='string'&&previousBlocked
   &&pendingMissions.some(m=>m.id===previousMissionId)&&['research','specification','assessment'].includes(String(project.phase))
   &&await rpc<boolean>('project_org_mission_reopenable',{p_mission:previousMissionId})===true?[String(previousMissionId)]:[];
- const resourceStage=!providerControlled&&!recovery&&!reopened
+ const assessedStage=!providerControlled&&!recovery&&!reopened
   ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts,Date.now(),requestCorrections,
-   {attention,projectDeadline:(projectRecord.data as ManagementRow).deadline}):[];
+   {attention,projectDeadline:(projectRecord.data as ManagementRow).deadline,managerDeadline:focused.find(n=>n.id===principalId)?.deadline}):[];
+ const windows=workerWindowLimits(assessedStage);
+ if(windows.rejection)throw windows.rejection;
+ const resourceStage=windows.offered;
  const pendingStage=!providerControlled&&!recovery&&!reopened&&!resourceStage.length
   ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings,pendingMissions):[];
  let nativePackageCapacity:NativePackageCapacity|null=null,nativePackageCheckpoint:NativePackageFailureCheckpoint|null=null;

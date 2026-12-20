@@ -61,6 +61,14 @@ export async function baseline(p: Project, providerControlled=false) {
  if(p.verified_sha&&p.baseline_sha)return p.baseline_sha;if(fullBaseline)return fullBaseline;const b = await gh.repos.getBranch({ owner, repo, branch: 'main' }); return b.data.commit.sha; }
 function bounded(text: string) { if (text.length > 12000)
     throw Error('Project milestone context exceeds its bounded input. Narrow the specification; original requirements have not been truncated.'); return text; }
+// The database verifies a failed final assessment or deployed check against its
+// stored result, derives and bounds the findings, and reopens the one accepted
+// package that carries the verified head; otherwise it names the limit.
+type IndependentFailureReopen = { reopened?: boolean; limit?: unknown; packageId?: string; managerId?: string };
+function packageRepairUnavailable(limit: unknown) {
+    return 'Final package repair unavailable within its bounded authority: ' + (typeof limit === 'string' && limit ? limit : 'no bounded repair remains')
+        + '. Saved work, findings and usage records are retained.';
+}
 
 async function advance(p: Project) {
     const providerControlled=p.organization_version===1
@@ -179,7 +187,8 @@ async function advance(p: Project) {
             // carries the verified head. Its manager decides the one bounded repair;
             // the reopen itself spends no cycle, attempt or usage.
             if (p.organization_version === 1 && !providerControlled && m.status === 'blocked' && assessmentRepair) {
-                await projectRpc('project_org_reopen_verified_package', { p_project: p.id, p_lease: p.lease, p_findings: assessmentFindings, p_source: 'assessment_review' });
+                const reopened = await projectRpc<IndependentFailureReopen | null>('project_org_reopen_verified_package', { p_project: p.id, p_lease: p.lease, p_source: 'assessment_review' });
+                if (reopened?.reopened !== true) { await finish('block', { detail: packageRepairUnavailable(reopened?.limit) }); return; }
                 await finish('wait', { detail: 'Final assessment failed; the responsible manager decides the bounded repair of the package that carries the verified head.' });
                 return;
             }
@@ -361,7 +370,8 @@ async function advance(p: Project) {
             // check against its stored acceptance units and reopens the package
             // that carries the verified head; its manager decides the bounded repair.
             if(p.organization_version===1&&!providerControlled&&failed.length){
-              await projectRpc('project_org_reopen_verified_package',{p_project:p.id,p_lease:p.lease,p_findings:failed,p_source:'deployed_browser'});
+              const reopened=await projectRpc<IndependentFailureReopen|null>('project_org_reopen_verified_package',{p_project:p.id,p_lease:p.lease,p_source:'deployed_browser'});
+              if(reopened?.reopened!==true){await finish('block',{detail:packageRepairUnavailable(reopened?.limit)});return;}
               await finish('wait',{detail:'Actual deployed browser acceptance failed; the responsible manager decides the bounded repair of the package that carries the verified head.'});
               return;
             }

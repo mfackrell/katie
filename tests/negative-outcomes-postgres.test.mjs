@@ -6,10 +6,11 @@ import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import pg from 'pg';
 
-// A negative outcome reaches the manager responsible for it. This suite runs the migration, exactly as written, in an
-// isolated PostgreSQL: the functions it changes in place are stubs that carry its anchors verbatim (two of them, the
-// claim refusal and the management failure bound, are their real release definitions), and the functions it adds run
-// on miniature tables against synthetic projects, missions, packages and contracts. No real identifiers.
+// A negative outcome reaches the manager responsible for it. This suite checks the migration's form and runs it, exactly
+// as written, in an isolated PostgreSQL: the functions it changes in place are stubs that carry its anchors verbatim
+// (two of them, the claim refusal and the management failure bound, are their real release definitions), and the
+// functions it adds run on miniature tables against synthetic projects, missions, packages and contracts. The whole
+// lifecycle on the release's own definitions is tests/negative-outcomes-lifecycle-postgres.test.mjs. No real identifiers.
 const migrationDir = new URL('../supabase/migrations/', import.meta.url);
 const files = readdirSync(migrationDir).filter(file => file.endsWith('.sql')).sort();
 const read = file => readFileSync(new URL(file, migrationDir), 'utf8');
@@ -27,18 +28,19 @@ const patches = [...sql.matchAll(/do \$patch\$\ndeclare body text:=pg_get_functi
   .map(([, name, args, marker, block]) => ({name, args, marker: unquote(marker), edits: [...block.matchAll(/negative_outcome_replace\(body,\n?\$(a|r)\$([\s\S]*?)\$\1\$,\n?\$(a|r)\$([\s\S]*?)\$\3\$,\s*'([^']*)'\)/g)]
     .map(([, , anchor, , replacement, what]) => ({anchor, replacement, what}))}));
 const RETURNS = {project_package_command: 'void', project_org_schedule_before_director_recovery: 'jsonb', finish_work_project_lifecycle: 'boolean',
-  project_org_schedule: 'jsonb', project_org_schedule_hierarchy: 'jsonb', project_org_decide_hierarchy: 'boolean', project_smart_contract: 'uuid',
+  project_org_schedule: 'jsonb', project_org_schedule_hierarchy: 'jsonb', project_org_decide_before_director_recovery: 'boolean', project_smart_contract: 'uuid',
   finish_work_project: 'boolean', project_standing_resume: 'jsonb', control_work_project: 'jsonb'};
 const REAL = ['mission_claim_refused', 'project_management_failures_since'];
 const NEW = ['project_org_named_stop_kind(text)', 'project_org_lifecycle_mission(uuid)', 'project_org_management_state(uuid,uuid)',
   'project_org_mission_reopenable(uuid)', 'project_org_lifecycle_rerun_eligible(uuid)', 'project_org_attention(uuid)', 'project_org_manager_attention(uuid)',
-  'project_org_management_braked(uuid,uuid,uuid)', 'project_org_return_assignment(uuid,text)', 'project_org_package_repair_availability(uuid)',
-  'project_org_package_repair_capacity(uuid,uuid,jsonb)', 'project_org_reopen_verified_package(uuid,uuid,jsonb,text)'];
+  'project_org_lifecycle_job_stop(uuid,uuid)', 'project_org_independent_failure(uuid,text)', 'project_org_outcome_elsewhere(uuid,uuid)',
+  'project_org_management_braked(uuid,uuid,uuid)', 'project_org_management_session_completed(uuid,jsonb)', 'project_org_return_assignment(uuid,text)',
+  'project_org_package_repair_availability(uuid)', 'project_org_package_repair_capacity(uuid,uuid,jsonb)', 'project_org_reopen_verified_package(uuid,uuid,text)'];
 const EXPIRED = 'Mission deadline reached. Inspect partial results; no new work will start.';
 let sequence = 100;
 const id = () => '60000000-0000-4000-8000-' + String(++sequence).padStart(12, '0');
 
-test('the migration patches twelve live functions at exact anchors, adds twelve server functions, and changes no table, allowance or receipt', () => {
+test('the migration patches twelve live functions at exact anchors, adds sixteen server functions, and changes no table, allowance or receipt', () => {
   assert.ok(migrationName, 'the negative outcome migration exists');
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
   assert.equal(patches.length, 12, 'twelve in-place patches');
@@ -51,11 +53,15 @@ test('the migration patches twelve live functions at exact anchors, adds twelve 
       assert.ok(p.edits.map(x => x.replacement).join('\n').includes(p.marker), p.name + ': the patch writes its marker');
     }
   }
-  assert.equal([...sql.matchAll(/create or replace function public\.([a-z_]+)\(/g)].length, 12);
+  assert.deepEqual([...sql.matchAll(/create or replace function public\.([a-z_]+\()/g)].map(m => m[1]).sort(), NEW.map(f => f.replace(/\(.*$/, '(')).sort());
+  assert.deepEqual(patches.map(p => p.name).sort(), Object.keys(RETURNS).concat(REAL).sort(), 'every function changed in place');
   assert.doesNotMatch(sql, /\b(create|alter|drop|truncate)\s+table\b/i, 'no table is created or changed');
   assert.doesNotMatch(sql, /^\s*grant\s/im, 'privileges are granted only by the loop below');
   assert.match(sql, /execute format\('revoke all on function %s from public, anon, authenticated',f\);\n\s*execute format\('grant execute on function %s to service_role',f\);/);
-  const writes = new Set([...sql.matchAll(/(?<!for )\b(insert into|update|delete from)\s+(?:public\.)?([a-z_]+)/gi)].map(m => m[2].toLowerCase()));
+  // The statements the migration adds: its own functions, and each replacement without the live statement it keeps.
+  const added = patches.reduce((text, p) => p.edits.reduce((t, e) => t.replace('$a$' + e.anchor + '$a$', '')
+    .replace(e.replacement, e.replacement.replace(e.anchor, '')), text), sql);
+  const writes = new Set([...added.matchAll(/(?<!for )\b(insert into|update|delete from)\s+(?:public\.)?([a-z_]+)/gi)].map(m => m[2].toLowerCase()));
   assert.deepEqual([...writes].sort(), ['agent_missions', 'project_events', 'project_organization_nodes', 'project_work_packages', 'project_worker_contracts']);
   assert.doesNotMatch(sql, /(update|insert into|delete from)\s+(public\.)?(benchmark_budget|mission_calls|developer_standing|[a-z_]*approval|[a-z_]*receipt|[a-z_]*reservation)/i,
     'usage, reservation, settlement, approval and receipt records are never written');
@@ -70,6 +76,7 @@ test('the migration patches twelve live functions at exact anchors, adds twelve 
 // Miniature tables with the columns these functions read and write.
 const TABLES = `
   create table work_projects(id uuid primary key, organization_version integer, status text not null default 'running', deadline timestamptz,
+    objective text, clarifications text,
     phase text, milestone_index integer not null default 0, verified_sha text, approved_hash text, approval_hash text, cycles integer not null default 0,
     max_cycles integer not null default 8, max_missions integer not null default 30, token_allowance bigint not null default 0, preview jsonb, spec jsonb,
     active_mission_id uuid, lease uuid, lease_until timestamptz, detail text, provider_trial boolean not null default false);
@@ -94,10 +101,13 @@ const TABLES = `
   create table project_organization_nodes(id uuid primary key, project_id uuid, kind text, parent_id uuid, status text not null default 'active',
     tools text[] not null default '{}', deadline timestamptz, token_limit bigint not null default 0, decision_needed boolean not null default false);
   create table project_organization_assignments(assignment_id uuid, node_id uuid);
-  create table project_organization_exceptions(id uuid primary key, project_id uuid, owner_id uuid, status text);
+  create table project_organization_exceptions(id uuid primary key, project_id uuid, owner_id uuid, status text, reason text, resolution text);
+  create table project_organization_plans(node_id uuid primary key, purpose text, updated_at timestamptz not null default clock_timestamp());
+  create table project_organization_dependencies(project_id uuid, node_id uuid, depends_on uuid);
+  create table project_runs(project_id uuid, kind text, milestone_index integer, binding jsonb, outcome jsonb);
   create table project_organization_work(id uuid primary key, project_id uuid, mission_id uuid, status text);
   create table project_organization_scope_grants(node_id uuid, scope_hash text, paths text[]);
-  create table project_organization_closures(id uuid primary key default gen_random_uuid(), project_id uuid);
+  create table project_organization_closures(decision_id uuid primary key default gen_random_uuid(), project_id uuid, created_at timestamptz not null default clock_timestamp());
   create table project_events(id bigserial primary key, project_id uuid, event text, data jsonb, created_at timestamptz not null default clock_timestamp());
   create table deployed_acceptance_units(project_id uuid, purpose text, unit text, status text, head_sha text, deployment_id bigint, status_id bigint,
     result jsonb, primary key(project_id,purpose,unit));
@@ -173,7 +183,7 @@ test('negative outcomes reach their managers within existing authority; the migr
     try { await again.query(sql); } finally { await again.end(); }
     assert.equal(await fingerprint(client), once, 'the second application changes nothing');
     const changed = once.split('\n').filter(line => !before.split('\n').includes(line));
-    assert.equal(changed.length, 24, 'twelve functions are added and twelve are changed');
+    assert.equal(changed.length, 28, 'sixteen functions are added and twelve are changed');
     for (const p of patches) {
       const body = await value(`select pg_get_functiondef(to_regprocedure($1))`, [`public.${p.name}(${p.args})`]);
       for (const e of p.edits) assert.equal(body.split(e.replacement).length - 1, 1, e.what + ' is applied once');
@@ -191,6 +201,8 @@ test('negative outcomes reach their managers within existing authority; the migr
       await q(`insert into work_projects(id,organization_version,status,deadline,phase,milestone_index,verified_sha,approved_hash,approval_hash,cycles,preview,spec,
         active_mission_id,lease,lease_until) values($1,$2,'running',now()+interval '2 days',$3,2,$4,$5,$5,$6,$7,$8,$9,$10,now()+interval '5 minutes')`,
         [p, organization, phase, head, scope, cycles, json(preview), json(spec), mission, lease]);
+      // The development run that produced the verified head under the approved scope.
+      await q(`insert into project_runs values($1,'development',1,$2,$3)`, [p, json({scopeHash: scope}), json({head})]);
       return {p, lease};
     };
     const node = async (p, kind, parent = null, deadline = "now()+interval '2 days'") => {
@@ -205,13 +217,15 @@ test('negative outcomes reach their managers within existing authority; the migr
         [j, m, role, status, result && json(result), detail]); return j;
     };
     const events = async (p, event) => (await q(`select data from project_events where project_id=$1 and event=$2 order by id`, [p, event])).rows.map(r => r.data);
-    const reopen = (p, lease, findings, source) => one(`select public.project_org_reopen_verified_package($1,$2,$3::jsonb,$4) r`, [p, lease, json(findings), source]);
+    const reopen = (p, lease, source) => one(`select public.project_org_reopen_verified_package($1,$2,$3) r`, [p, lease, source]);
+    const failure = (p, source) => value(`select public.project_org_independent_failure($1,$2)`, [p, source]);
+    const review = {verdict: 'changes_requested', checks: [{id: 'R1', passed: true, evidence: 'Moves work'},
+      {id: 'R2', passed: false, evidence: 'Reset keeps the previous position'}, {id: 'R3', passed: false}]};
 
     const assessment = id();
     const final = await project({mission: assessment});
     await q(`insert into agent_missions(id,project_id,project_kind,status,deadline) values($1,$2,'assessment','blocked',now()+interval '1 day')`, [assessment, final.p]);
-    await job(assessment, 'review', 'completed', {verdict: 'changes_requested', checks: [{id: 'R1', passed: true, evidence: 'Moves work'},
-      {id: 'R2', passed: false, evidence: 'Reset keeps the previous position'}, {id: 'R3', passed: false}]});
+    await job(assessment, 'review', 'completed', review);
     const director = await node(final.p, 'project_director');
     const pkg = id(), development = await mission(final.p, 'development', 'completed');
     await q(`insert into project_work_packages(id,project_id,manager_id,status,scope_hash,evidence,deadline) values($1,$2,$3,'accepted',$4,$5,now()+interval '2 days')`,
@@ -219,12 +233,12 @@ test('negative outcomes reach their managers within existing authority; the migr
     await q(`insert into project_work_package_attempts values($1,1,$2)`, [pkg, development]);
     const failed = ['R2: Reset keeps the previous position', 'R3: Failed acceptance check'];
 
-    await assert.rejects(reopen(final.p, id(), failed, 'assessment_review'), /Project lease required/);
-    await assert.rejects(reopen(final.p, final.lease, ['R2: something else'], 'assessment_review'), /Findings must be the failed checks of the recorded independent review/);
-    await assert.rejects(reopen(final.p, final.lease, [], 'assessment_review'), /one to fifty recorded findings/);
-    await assert.rejects(reopen(final.p, final.lease, failed, 'deployed_browser'), /A failed deployed check requires the deployed candidate/);
-    await assert.rejects(reopen(final.p, final.lease, failed, 'owner_opinion'), /Unknown independent failure source/);
-    const opened = await reopen(final.p, final.lease, failed, 'assessment_review');
+    await assert.rejects(reopen(final.p, id(), 'assessment_review'), /Project lease required/);
+    await assert.rejects(reopen(final.p, final.lease, 'owner_opinion'), /Unknown independent failure source/);
+    assert.deepEqual(await failure(final.p, 'assessment_review'), {source: 'assessment_review', phase: 'assessment', missionId: assessment, head,
+      findings: failed, packageId: pkg, managerId: director, limit: null}, 'the findings are the failed checks of the stored review, derived here');
+    assert.equal(await failure(final.p, 'deployed_browser'), null, 'an assessment is not a deployed check');
+    const opened = await reopen(final.p, final.lease, 'assessment_review');
     assert.deepEqual(opened.r, {reopened: true, packageId: pkg, managerId: director});
     const reopened = await one(`select status,findings,evidence from project_work_packages where id=$1`, [pkg]);
     assert.equal(reopened.status, 'rejected'); assert.deepEqual(reopened.findings, failed);
@@ -235,19 +249,32 @@ test('negative outcomes reach their managers within existing authority; the migr
     assert.equal((await events(final.p, 'package_reopened_by_independent_failure'))[0].paidInference, 0);
     assert.deepEqual(await one(`select cycles,(select count(*)::int from project_work_package_attempts where package_id=$2) attempts from work_projects where id=$1`, [final.p, pkg]),
       {cycles: 1, attempts: 1}, 'the reopen spends no cycle and no attempt');
-    assert.equal((await reopen(final.p, final.lease, failed, 'assessment_review')).r.recorded, true, 'the same failure returns its record');
+    assert.equal((await reopen(final.p, final.lease, 'assessment_review')).r.recorded, true, 'the same failure returns its record');
     assert.equal((await events(final.p, 'package_reopened_by_independent_failure')).length, 1);
+    assert.equal(await failure(final.p, 'assessment_review'), null, 'a failure reopens its package once');
 
-    for (const [name, change, error] of [
+    // What is not a verified failure of one accepted package reopens nothing; the limit is recorded once.
+    const UNVERIFIED = 'the failure could not be verified against its stored result';
+    for (const [name, change, outcome] of [
       ['a legacy project', p => q(`update work_projects set organization_version=null where id=$1`, [p]), /belongs to organization projects/],
       ['a provider-account trial', p => q(`update work_projects set provider_trial=true where id=$1`, [p]), /belongs to organization projects/],
-      ['no accepted package at the head', () => Promise.resolve(), /no single accepted package carries the verified head/],
+      ['no accepted package at the head', () => Promise.resolve(), 'no single accepted package carries the verified head'],
+      ['an approved review', (p, m) => q(`update mission_assignments set result=jsonb_set(result,'{verdict}','"approved"') where mission_id=$1`, [m]), UNVERIFIED],
+      ['a failed lifecycle job', (p, m) => job(m, 'compose', 'failed'), UNVERIFIED],
+      ['another head on the preview', p => q(`update work_projects set preview=jsonb_set(preview,'{headSha}',to_jsonb(repeat('e',40))) where id=$1`, [p]), UNVERIFIED],
+      ['no development run of the head', p => q(`delete from project_runs where project_id=$1`, [p]), UNVERIFIED],
+      ['a scope that is not approved', p => q(`update work_projects set approval_hash=repeat('c',64) where id=$1`, [p]), UNVERIFIED],
     ]) {
       const blocked = id(), x = await project({mission: blocked});
       await q(`insert into agent_missions(id,project_id,project_kind,status) values($1,$2,'assessment','blocked')`, [blocked, x.p]);
-      await job(blocked, 'review', 'completed', {verdict: 'changes_requested', checks: [{id: 'R2', passed: false, evidence: 'Reset keeps the previous position'}]});
-      await change(x.p);
-      await assert.rejects(reopen(x.p, x.lease, ['R2: Reset keeps the previous position'], 'assessment_review'), error, name);
+      await job(blocked, 'review', 'completed', review);
+      await change(x.p, blocked);
+      if (outcome instanceof RegExp) { await assert.rejects(reopen(x.p, x.lease, 'assessment_review'), outcome, name); continue; }
+      assert.deepEqual((await reopen(x.p, x.lease, 'assessment_review')).r, {reopened: false, limit: outcome}, name);
+      await reopen(x.p, x.lease, 'assessment_review');
+      const recorded = await events(x.p, 'package_repair_unavailable');
+      assert.equal(recorded.length, 1, name + ' is recorded once');
+      assert.equal(recorded[0].limit, outcome); assert.equal(recorded[0].packageId, null); assert.equal(recorded[0].paidInference, 0);
     }
 
     // A failed deployed browser check, verified against the stored deployed acceptance of the verified head.
@@ -257,21 +284,28 @@ test('negative outcomes reach their managers within existing authority; the migr
       [deployedPackage, deployed.p, deliveryManager, scope, json({head})]);
     const unit = (u, result, status = 'complete', headSha = head) => q(`insert into deployed_acceptance_units values($1,'browser_check',$2,$3,$4,11,12,$5)
       on conflict(project_id,purpose,unit) do update set status=excluded.status,head_sha=excluded.head_sha,result=excluded.result`, [deployed.p, u, status, headSha, json(result)]);
+    const deployedFailure = async () => (await failure(deployed.p, 'deployed_browser'))?.findings ?? null;
+    assert.equal(await deployedFailure(), null, 'no stored scenario result');
     await unit('scenario-matrix:desktop:0', {check: {name: 'Move token', passed: true, detail: 'Moved'}});
     await unit('scenario-matrix:desktop:1', {check: {name: 'Reset board', passed: false, detail: 'Expected Ready'}}, 'pending');
-    await assert.rejects(reopen(deployed.p, deployed.lease, ['Reset board: Expected Ready'], 'deployed_browser'), /complete stored deployed acceptance/);
+    assert.equal(await deployedFailure(), null, 'a result that is not complete');
     await unit('scenario-matrix:desktop:1', {check: {name: 'Reset board', passed: false, detail: 'Expected Ready'}});
     await unit('scenario-matrix:mobile:0', {check: {name: 'Move token', passed: true, detail: 'Moved'}});
-    await assert.rejects(reopen(deployed.p, deployed.lease, ['Reset board: Expected Ready'], 'deployed_browser'), /complete stored deployed acceptance/,
-      'every scenario of every profile that ran is stored');
+    assert.equal(await deployedFailure(), null, 'every scenario of every profile that ran is stored');
     await unit('scenario-matrix:mobile:1', {check: {name: 'Reset board', passed: true, detail: 'Ready'}});
-    await assert.rejects(reopen(deployed.p, deployed.lease, ['Move token: Expected Moved'], 'deployed_browser'), /failed checks of the stored deployed acceptance/,
-      'a scenario that passed everywhere is not a finding');
-    await assert.rejects(reopen(deployed.p, deployed.lease, ['Reset board: Expected Ready', 'Reset board: Expected Ready'], 'deployed_browser'), /failed checks of the stored/);
-    await unit('visual:mobile', {id: 'mobile', passed: false, issues: ['Empty controls have no visible fill']});
-    assert.equal((await reopen(deployed.p, deployed.lease, ['Move token: Rendered visual acceptance failed: mobile', 'Reset board: Expected Ready'], 'deployed_browser')).r.reopened, true,
-      'a failed rendered capture is reported on the first scenario, as the check reports it');
-    assert.equal(await value(`select status from project_work_packages where id=$1`, [deployedPackage]), 'rejected');
+    assert.deepEqual(await deployedFailure(), ['Reset board: desktop: Expected Ready'], 'one finding per failed scenario, naming each profile that failed');
+    await unit('scenario-matrix:mobile:0', {check: {name: 'Move token', passed: true, detail: 'Moved'}}, 'complete', 'e'.repeat(40));
+    assert.equal(await deployedFailure(), null, 'a result of another head');
+    await unit('scenario-matrix:mobile:0', {check: {name: 'Move token', passed: true, detail: 'Moved'}});
+    await unit('scenario-matrix:desktop:1', {check: {name: 'Reset board', passed: false, detail: 'Expected Ready. '.repeat(400)}});
+    const [long] = await deployedFailure();
+    assert.equal(long.length, 2000); assert.ok(long.endsWith(' [truncated]'), 'each finding is bounded');
+    await unit('scenario-matrix:desktop:1', {check: {name: 'Reset board', passed: false, detail: 'Expected Ready'}});
+    await unit('visual:mobile', {id: 'mobile', passed: false, issues: [{element: 'controls', detail: 'Empty controls have no visible fill'}]});
+    const deployedFindings = ['Move token: Rendered visual acceptance failed: mobile controls: Empty controls have no visible fill', 'Reset board: desktop: Expected Ready'];
+    assert.deepEqual(await deployedFailure(), deployedFindings, 'a failed rendered capture is reported on the first scenario, as the check reports it');
+    assert.equal((await reopen(deployed.p, deployed.lease, 'deployed_browser')).r.reopened, true);
+    assert.deepEqual(await one(`select status,findings from project_work_packages where id=$1`, [deployedPackage]), {status: 'rejected', findings: deployedFindings});
 
     // One bounded repair within what the package authorises.
     const worker = await node(final.p, 'worker', director);
@@ -395,16 +429,54 @@ test('negative outcomes reach their managers within existing authority; the migr
       {organizationNodeId: director, previousMissionId: assessment, unchanged: true, stateAfter: s1, completedAt: new Date().toISOString()});
     const braked = () => value(`select public.project_org_management_braked($1,$2,$3)`, [final.p, director, assessment]);
     assert.equal(await braked(), true);
+    assert.equal(await value(`select public.project_org_management_braked($1,$2,$3)`, [final.p, director, id()]), false, 'only about the same lifecycle mission');
     assert.equal(await value(`select public.project_management_failures_since($1,$2)::text`, [final.p, director]), '-infinity', 'an unchanged session counts toward the bound');
-    await q(`insert into project_events(project_id,event,data,created_at) values($1,'standing_project_retry',$2,clock_timestamp()+interval '1 second')`,
-      [final.p, json({kind: 'management_unchanged'})]);
-    assert.equal(await braked(), false, 'the recovery interval allows one more session');
-    await q(`delete from project_events where project_id=$1 and event='standing_project_retry'`, [final.p]);
+    for (const [event, data] of [['standing_project_retry', {kind: 'management_unchanged'}], ['resume', {}], ['context', {}], ['amend', {}]]) {
+      await q(`insert into project_events(project_id,event,data,created_at) values($1,$2,$3,clock_timestamp()+interval '1 second')`, [final.p, event, json(data)]);
+      assert.equal(await braked(), false, event + ' after the session allows one more session');
+      await q(`delete from project_events where project_id=$1 and event=$2`, [final.p, event]);
+      assert.equal(await braked(), true);
+    }
+    // Every record a management command writes is part of the state, whole.
+    await q(`insert into project_organization_plans(node_id,purpose) values($1,'Deliver the board')`, [director]);
+    const s2 = await state();
+    assert.notEqual(s2, s1, 'a plan');
+    await q(`update project_organization_plans set updated_at=updated_at+interval '1 minute' where node_id=$1`, [director]);
+    assert.equal(await state(), s2, 'a plan restated without change');
+    await q(`update project_organization_plans set purpose='Deliver the board and reset' where node_id=$1`, [director]);
+    assert.notEqual(await state(), s2, 'a revised plan');
+    const s3 = await state();
+    await q(`insert into project_organization_dependencies values($1,$2,$3)`, [final.p, director, director]);
+    assert.notEqual(await state(), s3, 'a dependency');
+    const s4 = await state();
+    await q(`update project_organization_nodes set decision_needed=not decision_needed where id=$1`, [director]);
+    assert.equal(await state(), s4, 'a decision flag is per-session bookkeeping');
+    await q(`update project_organization_nodes set tools=array['manage'] where id=$1`, [director]);
+    assert.notEqual(await state(), s4, 'any other node field');
+    await q(`update agent_missions set project_evidence=project_evidence||jsonb_build_object('stateAfter',$2::text) where id=$1`, [unchanged, await state()]);
     assert.equal(await braked(), true);
     await q(`update agent_missions set detail='A worker result arrived' where id=$1`, [assessment]);
-    assert.notEqual(await state(), s1); assert.equal(await braked(), false, 'a change resumes at once');
+    assert.equal(await braked(), false, 'a change resumes at once');
     await q(`update agent_missions set project_evidence=project_evidence||'{"unchanged":false}' where id=$1`, [unchanged]);
     assert.notEqual(await value(`select public.project_management_failures_since($1,$2)::text`, [final.p, director]), '-infinity', 'a session that changed something resets the bound');
+
+    // A completed session is unchanged only when its committed batch was nothing but ready and the state is the one it began with.
+    for (const [commands, expected] of [[[{action: 'ready'}], true], [[{action: 'plan', purpose: 'Deliver the board and reset'}], false], [[], false],
+      [[{action: 'ready'}, {action: 'resolve'}], false]]) {
+      const session = await mission(final.p, 'management', 'completed', null, "now()+interval '1 day'",
+        {organizationNodeId: director, previousMissionId: assessment, stateBefore: await state()});
+      const sessionJob = await job(session, 'plan', 'completed');
+      await q(`select public.project_org_management_session_completed($1,$2::jsonb)`, [sessionJob, json(commands)]);
+      const recorded = await value(`select project_evidence from agent_missions where id=$1`, [session]);
+      assert.equal(recorded.unchanged, expected, json(commands));
+      assert.equal(recorded.readyOnly, expected, json(commands));
+      assert.equal(recorded.stateAfter, await state());
+    }
+    const changedSession = await mission(final.p, 'management', 'completed', null, "now()+interval '1 day'",
+      {organizationNodeId: director, previousMissionId: assessment, stateBefore: s1});
+    await q(`select public.project_org_management_session_completed($1,'[{"action":"ready"}]'::jsonb)`, [await job(changedSession, 'plan', 'completed')]);
+    assert.equal((await value(`select project_evidence from agent_missions where id=$1`, [changedSession])).unchanged, false, 'ready after a change of state');
+    assert.equal((await events(final.p, 'management_session_completed')).length, 5);
 
     // The named stops of this release are recognised by their recorded detail.
     for (const [detail, kind] of [
