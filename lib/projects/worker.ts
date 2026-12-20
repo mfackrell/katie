@@ -23,6 +23,7 @@ import { projectRpc, projectRuns, milestoneEvidence, acceptanceBinding, getDevel
 import { projectClosure, projectImpediment, assertProjectAssessmentBinding } from './completion';
 import {runProjectRelease} from './release';
 import {resumeStandingProjects,type StandingDb} from './standing-authorization';
+import {preflightManagementContext} from './management-context-preflight';
 export async function baseline(p: Project, providerControlled=false) {
  let fullBaseline:string|null=null;
  if(!providerControlled&&p.profile==='game'){
@@ -633,9 +634,12 @@ export async function runProjectBatch() {
     // Every blocked native development task is continued under its owner decision or has one live owner
     // proposal. Deferred through then(): a failure, or a build without this upkeep, never stops the batch.
     await Promise.resolve().then(maintainDeliveryAuthorizations).catch(error=>{console.error('[Projects] Delivery authorization upkeep failed',error instanceof Error?error.message:'Unknown failure');});
-    // A covered project that a failed management session blocked returns to running after its retry delay.
-    await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb))
-      .then(rounds=>{for(const round of rounds)console.info('[Projects] Standing management retry started',{project:round.projectId,manager:round.managerId,round:round.round});})
+    // A covered project that a named stop blocked returns to running after its retry delay. The evidence stop is
+    // lifted only on this server's own measurement that the manager's evidence fits now (no model call).
+    await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,
+        request=>preflightManagementContext(request.projectId,request.managerId,false,false,undefined,request.assignmentId),
+        (message,detail)=>console.warn('[Projects] '+message,detail)))
+      .then(rounds=>{for(const round of rounds)console.info('[Projects] Standing retry started',{project:round.projectId,kind:round.kind,manager:round.managerId,round:round.round});})
       .catch(error=>{console.error('[Projects] Standing management retry failed',error instanceof Error?error.message:'Unknown failure');});
  })();try { const p = await projectRpc<Project | null>('claim_work_project'); if (!p)
     return { claimed: 0 }; try {

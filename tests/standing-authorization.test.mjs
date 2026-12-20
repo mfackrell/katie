@@ -172,14 +172,53 @@ test('the standing resume is one database call per pass; the database alone deci
     await assert.rejects(resumeStandingProjects(db({data, error: null})), /Standing management retry returned no result/);
 });
 
+test('the evidence stop is lifted only on a measurement that fits, passed back to the database for that one project', async () => {
+  const manager = '30000000-0000-4000-8000-000000000005', assignment = '30000000-0000-4000-8000-000000000006', other = '30000000-0000-4000-8000-000000000007';
+  const asked = {attest: true, kind: 'management_evidence', projectId: project, managerId: manager, missionId: other, assignmentId: assignment, round: 1};
+  const started = {resumed: true, projectId: project, kind: 'management_evidence', managerId: manager, round: 1, standingAuthorizationId: standing};
+  const run = async ({attest = [asked], measure, resume = {data: started, error: null}} = {}) => {
+    const calls = [], measured = [], reports = [];
+    const db = {rpc: async (name, args) => { calls.push([name, args]); return name === 'project_standing_resume_due' ? {data: {resumed: [], attest}, error: null} : resume; }};
+    const rounds = await resumeStandingProjects(db, measure && (async request => { measured.push(request); return measure(request); }), (message, detail) => reports.push([message, detail]));
+    return {rounds, calls, measured, reports};
+  };
+  const fits = await run({measure: async () => ({chars: 71283, inputLimit: 96000, sha256: 'x', selectedAssignments: 7})});
+  assert.deepEqual(fits.measured, [{projectId: project, managerId: manager, assignmentId: assignment}]);
+  assert.deepEqual(fits.calls, [['project_standing_resume_due', {}],
+    ['project_standing_resume', {p_project: project, p_evidence: {assignmentId: assignment, chars: 71283, inputLimit: 96000}}]], 'only the measured size and limit of that assignment are attested');
+  assert.deepEqual(fits.rounds, [started]);
+
+  const over = await run({measure: async () => { throw Error('Required management decision evidence exceeds bounded context; do not omit current contracts'); }});
+  assert.deepEqual(over.calls, [['project_standing_resume_due', {}]], 'evidence that does not fit changes nothing');
+  assert.deepEqual(over.rounds, []);
+  assert.equal(over.reports.length, 1); assert.match(over.reports[0][1].reason, /exceeds bounded context/);
+
+  for (const answer of [{chars: 96001, inputLimit: 96000}, {chars: 0, inputLimit: 96000}, {chars: 1.5, inputLimit: 96000}, {chars: 10}, null])
+    assert.deepEqual((await run({measure: async () => answer})).calls, [['project_standing_resume_due', {}]], 'a measurement that is not a fit is never attested: ' + JSON.stringify(answer));
+  for (const request of [{...asked, projectId: 'not-an-id'}, {...asked, managerId: null}, {...asked, assignmentId: undefined}, null])
+    assert.deepEqual((await run({attest: [request], measure: async () => ({chars: 1, inputLimit: 2})})).measured, [], 'a request without exact identities is not measured');
+  assert.deepEqual((await run({})).calls, [['project_standing_resume_due', {}]], 'without a measurement function nothing is attested');
+
+  const held = await run({measure: async () => ({chars: 1, inputLimit: 2}), resume: {data: {held: true, kind: 'management_evidence'}, error: null}});
+  assert.deepEqual(held.rounds, [], 'the database may still decline; that is not a started round');
+  const refused = await run({measure: async () => ({chars: 1, inputLimit: 2}), resume: {data: null, error: {message: 'permission denied'}}});
+  assert.deepEqual(refused.rounds, []); assert.match(refused.reports[0][0], /refused/);
+  const two = await run({attest: [asked, {...asked, projectId: other}], measure: async request => { if (request.projectId === project) throw Error('no fit'); return {chars: 5, inputLimit: 9}; }});
+  assert.deepEqual(two.calls.map(call => call[0]), ['project_standing_resume_due', 'project_standing_resume'], 'one project that does not fit does not hold back another');
+  assert.equal(two.calls[1][1].p_project, other);
+});
+
 test('every scheduler pass offers the standing resume, after the delivery upkeep, and a failure never stops the batch', () => {
   const worker = readFileSync(new URL('../lib/projects/worker.ts', import.meta.url), 'utf8');
   const batch = worker.slice(worker.indexOf('export async function runProjectBatch()'));
   const maintenance = batch.slice(batch.indexOf('const maintenance=(async()=>{'), batch.indexOf('})();try {'));
   const upkeep = maintenance.indexOf('await Promise.resolve().then(maintainDeliveryAuthorizations)');
-  const resume = maintenance.indexOf('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb))');
+  const resume = maintenance.indexOf('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,');
   assert.ok(upkeep > 0 && resume > upkeep, 'the resume follows the delivery upkeep inside the maintenance sequence');
-  assert.match(maintenance.slice(resume), /^[^;]*\.then\(rounds=>\{[^}]*console\.info\('\[Projects\] Standing management retry started'[\s\S]*?\.catch\(error=>\{console\.error\('\[Projects\] Standing management retry failed'/,
+  assert.ok(maintenance.slice(resume).replace(/\s+/g, ' ').startsWith('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb, ' +
+    'request=>preflightManagementContext(request.projectId,request.managerId,false,false,undefined,request.assignmentId), '),
+    'the measurement is the production evidence assembler for the failed assignment of that manager: no model call, no chosen limit');
+  assert.match(maintenance.slice(resume), /\.then\(rounds=>\{[^}]*console\.info\('\[Projects\] Standing retry started'[\s\S]*?\.catch\(error=>\{console\.error\('\[Projects\] Standing management retry failed'/,
     'each round is logged; a failure is logged and swallowed');
   assert.match(batch, /finally \{await maintenance;await release;\}/, 'the pass waits for its maintenance');
 });

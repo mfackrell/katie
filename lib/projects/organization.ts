@@ -12,10 +12,10 @@ import {PROJECT_ACCEPTANCE_IDS} from './completion';
 import type {Claim} from '@/lib/missions/types';
 import type {ModelResult} from '@/lib/missions/model';
 import type {OrchestrationChoice} from '@/lib/orchestration/routing';
-import {missionInputLimit} from '@/lib/missions/request-budget';
+import {missionInputLimit,DEFAULT_MISSION_INPUT_LIMIT} from '@/lib/missions/request-budget';
 import {RESEARCH_TOOL_TOKENS_PER_CALL,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/missions/types';
 import {canonical} from './contract';
-import {smartContractFields,smartSqlRejection,smartJsonbChars,commissioningSmartCapacity,commissioningSmartCapacityInstruction,smartPackageCapacityFields,type SmartCapacityDiagnostic} from './smart-diagnostics';
+import {smartContractFields,smartSqlRejection,smartJsonbChars,commissioningSmartCapacity,commissioningSmartCapacityInstruction,smartPackageCapacityFields,smartAssignmentCapacityFields,type SmartCapacityDiagnostic} from './smart-diagnostics';
 import {managementScope,selectManagementEvidenceIds,buildManagementDecisionContext,pendingWorkerMissionIds,type ManagementNode,type ManagementRow,type AssignmentBinding,type AssignmentStatus} from './management-context';
 import {nativePackageResourceInstruction,nativePackageRepairCommand,nativePackageLifecycleProposal,type NativePackageCapacity,type NativePackageFailureCheckpoint} from './native-package-resources';
 
@@ -550,9 +550,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   managementRowsByIds<ManagementRow>(packages.map(p=>String(p.id)),ids=>db.from('project_work_package_attempts').select('*').in('package_id',ids),['package_id','attempt']),
  ]);
  const pendingIds=pendingWorkerMissionIds(principalId,project.phase,bindings,evidence,focused,statuses);
- const evidenceMissions=project.phase==='development'&&project.approved_hash
-  ?await managementRowsByIds<ManagementRow>([...new Set(evidence.map(e=>String(e.mission_id)))],ids=>db.from('agent_missions')
-   .select('id,project_id,project_kind,status').eq('project_id',claim.mission.project_id).in('id',ids),'id'):[];
+ // Which mission each selected result belongs to, and whether that mission is
+ // finished, in every phase: the assembler decides from it what is history.
+ const evidenceMissions=await managementRowsByIds<ManagementRow>([...new Set(evidence.map(e=>String(e.mission_id)))],ids=>db.from('agent_missions')
+   .select('id,project_id,project_kind,status').eq('project_id',claim.mission.project_id).in('id',ids),'id');
  const pendingMissions=await managementRowsByIds<ManagementRow>(pendingIds,ids=>db.from('agent_missions')
   .select('id,project_id,project_kind,status,objective,project_evidence,deadline,team,repository_id')
   .eq('project_id',claim.mission.project_id).in('id',ids),'id');
@@ -610,6 +611,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   executionTeam:appointmentAgents??team,exceptions,bindings,statuses,
   evidence,evidenceMissions,plans,dependencies,scopeGrants:grants,workerContracts:workerContracts.map(c=>({...c,contractHash:createHash('sha256').update(canonical(c.contract)).digest('hex')})),
   workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,
+  currentMissionIds:typeof previousMissionId==='string'?[previousMissionId]:[],
  },missionInputLimit(claim));
  const signedPackage=typeof (claim.mission.project_evidence as ManagementRow|null)?.packageExecutionAuthorizationId==='string';
  // Native read-only evidence identifies a settled routing-only admission failure.
@@ -936,7 +938,20 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   const candidates=batch.map((c,index)=>({c,index})).filter(({c})=>['assign','authorize_assignment','commission_package'].includes(String(c.action)));
   const single=candidates.length===1?candidates[0]:null;
   const rejected=new ManagementCommandRejection(diagnostic.reason,diagnostic.code,single?single.index+1:null,single?.c.action);
-  rejected.evidence.proposalHash=proposalHash;throw rejected;
+  rejected.evidence.proposalHash=proposalHash;
+  // PostgreSQL names the rule, not the number that broke it. For one refused
+  // contract, measure the same quantities here so that the next decision can
+  // correct exactly what was over, instead of guessing again.
+  if(diagnostic.code==='smart_contract_capacity'&&single&&['assign','authorize_assignment'].includes(String(single.c.action))){
+   const target=single.c.action==='authorize_assignment'?evidence.find(e=>e.id===single.c.assignmentId):undefined;
+   const worker=single.c.action==='assign'?focused.find(n=>n.id===single.c.nodeId)
+    :focused.find(n=>bindings.some(b=>b.assignment_id===target?.id&&b.node_id===n.id));
+   const capacityFields=smartAssignmentCapacityFields(single.c.smart,{
+    contextChars:boundReadOnlyCommissioning(target,pendingMissions.find(m=>m.id===target?.mission_id),project.phase)?DEFAULT_MISSION_INPUT_LIMIT:undefined,
+    deadlines:[worker?.deadline,node.deadline,(projectRecord.data as ManagementRow).deadline]});
+   if(capacityFields.length){rejected.evidence.smartFields=capacityFields.map(f=>f.field);rejected.evidence.capacityFields=capacityFields;}
+  }
+  throw rejected;
  }
  }catch(error){
   if(error instanceof ManagementCommandRejection&&response.managementResponse){
@@ -948,6 +963,21 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   }
   throw error;
  }
+}
+
+/**
+ * Whether PostgreSQL bounds the context of this pending assignment by the read-only evidence ceiling: a queued
+ * read-only job of the running lifecycle mission of the current phase. Mirrors the rule for diagnostics only.
+ */
+export function boundReadOnlyCommissioning(job:ManagementRow|undefined,mission:ManagementRow|undefined,phase:unknown,now=Date.now()):boolean{
+ if(!job||!mission)return false;
+ const payload=(job.payload??{}) as ManagementRow;
+ return ['research','specification','assessment'].includes(String(phase))&&mission.project_kind===phase&&mission.status==='running'
+  &&typeof mission.deadline==='string'&&Date.parse(mission.deadline)>now
+  &&['queued','awaiting_approval'].includes(String(job.status))&&job.lease==null&&job.lease_until==null
+  &&!Object.prototype.hasOwnProperty.call(payload,'development_input')&&!Object.prototype.hasOwnProperty.call(payload,'reviewModelCheckpoint')
+  &&(['plan','compose','review','revise'].includes(String(job.role))
+   ||job.role==='work'&&['analysis','research','writing','repository_review'].includes(String(payload.capability)));
 }
 
 export function parseManagementCommandResponse(text:string):unknown{
