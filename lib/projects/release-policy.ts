@@ -27,9 +27,13 @@ export type ReleasePolicy = {
   /** Waiting for the production deployment of the merge commit. Where the production runtime has its deploy hook, the
    * release requests the production build of the default-branch head itself: again for the same head after
    * requestRetrySeconds, doubling up to requestRetryMaxSeconds; at once for a new head that passed its own checks; at most
-   * requestLimit times per release (the database refuses more than 1000). */
+   * requestLimit times per release (the database refuses more than 1000). A wait that needs nobody is stated after
+   * noticeSeconds of waiting. */
   production: { noticeSeconds: number; slowAfterSeconds: number; timeoutSeconds: number; requestRetrySeconds: number; requestRetryMaxSeconds: number;
-    requestLimit: number };
+    requestLimit: number;
+    /** A required check run (qualification, production migration) of a default-branch head that is still missing this
+     * long after the release first saw that head is stated as missing; until then it may still appear by itself. */
+    checkGraceSeconds: number };
   /** Closing the issue of a released project: after this long the release closes with the typed impediment instead (seconds). */
   closureTimeoutSeconds: number;
 };
@@ -48,6 +52,6 @@ export const RELEASE_POLICY: ReleasePolicy = Object.freeze({
   timeoutSeconds: Object.freeze({ requested: 6 * 3600, integrating: 2 * 3600, qualifying: 8 * 3600, preview_verified: 2 * 3600, merging: 4 * 3600,
     merged: 2 * 3600, live_verifying: 6 * 3600 }),
   production: Object.freeze({ noticeSeconds: 6 * 3600, slowAfterSeconds: 24 * 3600, timeoutSeconds: 14 * 24 * 3600,
-    requestRetrySeconds: 15 * 60, requestRetryMaxSeconds: 2 * 3600, requestLimit: 500 }),
+    requestRetrySeconds: 15 * 60, requestRetryMaxSeconds: 2 * 3600, requestLimit: 500, checkGraceSeconds: 15 * 60 }),
   closureTimeoutSeconds: 6 * 3600,
 });

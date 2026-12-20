@@ -27,15 +27,20 @@ These were given by the owner on 2026-12-20 and stay in force until the owner ch
 
 - Production must run the head of `main` for the Developer Orchestrator to accept decisions and start runs. After a
   merge to `main`, wait for `ci`, `migrate-and-deploy` and `website-reviews` on the merge commit, then deploy that
-  exact commit and read the alias back. The Vercel project gives its production domain to every production deployment
-  once it is ready (`autoAssignCustomDomains`): a dashboard redeploy, `vercel --prod` and a call of the deploy hook go
-  live without a promotion step.
-- A project release deploys production by itself. Once its merge commit is migrated, the release phase requests the
-  production build of `main` through the deploy hook held by the production runtime
-  (`PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`), only for a head that is its own merge commit or a descendant whose own
-  checks succeeded on exactly that commit (`ci` with its `gate` job, pushed or dispatched; `migrate-and-deploy`;
-  `website-reviews` where a push run exists), and not while another release verifies production live. The hook builds
-  the branch head when the build starts, so a push in those seconds is built unchecked: the release accepts a running
-  production only at a head that passed those checks. A push to `main` still never deploys (`vercel.json`).
+  exact commit through the Vercel API (an exact-SHA deployment) and read the alias back. The deploy hook is no
+  exact-commit deploy: it builds whatever the head of `main` is when the build starts. With automatic domain assignment
+  (`autoAssignCustomDomains`) every production deployment goes live once it is ready, without a promotion step: an
+  exact-SHA deployment, a call of the deploy hook by anyone who holds its URL, a dashboard redeploy, `vercel --prod`.
+- A project release has production built by itself once the hook is configured (in this order: automatic assignment
+  on, a new deploy hook of `main` stored as the sensitive production variable `PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`,
+  one production deployment; until then it asks the operator to deploy exactly the verified head). Once its merge
+  commit is migrated, the release phase requests the production build of `main` only for a head that is its own merge
+  commit or a descendant whose own checks succeeded on exactly that commit (`ci` with its `gate` job, pushed or
+  dispatched; `migrate-and-deploy`; `website-reviews` where a push run exists), not while another release merges or
+  verifies production live, and only after recording the request. The hook builds the branch head when the build
+  starts, so a push in those seconds is built unchecked and goes live at once; the release accepts a running production
+  only at a head that passed those checks. A push to `main` still never deploys (`vercel.json`). Anyone who can read the
+  Vercel project can read the hook URL; deleting or regenerating the hook revokes it (then store the new URL and deploy
+  once).
 - Schema changes go only through `supabase/migrations/` and the `migrate-and-deploy` workflow.
 - The test runner (`scripts/run-tests.mjs`) counts skipped tests as failures.

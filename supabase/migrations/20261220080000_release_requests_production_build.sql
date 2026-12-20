@@ -9,13 +9,23 @@
 --
 -- Now, where the production runtime has the deploy hook of its default branch,
 -- the release requests that production build itself (lib/projects/release.ts).
--- This records each request on the release, lease-fenced, as the project event
--- project_release_production_requested: the requested head, the outcome, the
--- provider's job reference, and how often this head and this release were
--- requested. A request is never proof that production runs the head; the proof
--- stays the production runtime itself. Impediments may name what they concern
--- (an optional key) so that a changed cause is stated again. Applying this file
--- again changes nothing.
+-- This file records, on the release and lease-fenced:
+--   - production_head: the default-branch head the release last saw while it
+--     awaited production, and when it first saw it (production_head_seen_at),
+--     as the event project_release_production_head. A missing check run of a
+--     head is judged by how long that head has been seen, not by how long the
+--     release has waited. The same head again changes nothing.
+--   - production_requested 'requesting': written BEFORE the deploy hook is
+--     called. It counts the request (per release and per head, bounded) and
+--     sets the time of the request, as the event
+--     project_release_production_requested; if it cannot be written the hook
+--     is not called. 'requested' or 'failed' then records the hook's answer to
+--     that request (the provider's job reference, or the reason) as the event
+--     project_release_production_request_result and changes no counter.
+-- A request is never proof that production runs the head; the proof stays the
+-- production runtime itself. Impediments may name what they concern (an
+-- optional key) so that a changed cause is stated again. Everything runs in one
+-- transaction, and applying this file again changes nothing.
 
 begin;
 
@@ -23,7 +33,9 @@ alter table public.project_releases
   add column if not exists production_request_head text,
   add column if not exists production_requested_at timestamptz,
   add column if not exists production_requests integer not null default 0,
-  add column if not exists production_head_requests integer not null default 0;
+  add column if not exists production_head_requests integer not null default 0,
+  add column if not exists production_head text,
+  add column if not exists production_head_seen_at timestamptz;
 
 do $constraints$
 begin
@@ -36,22 +48,35 @@ begin
       and (production_requests = 0) = (production_request_head is null)
       and (production_requests = 0) = (production_requested_at is null));
   end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.project_releases'::regclass
+                 and conname = 'project_releases_production_head_check') then
+    alter table public.project_releases add constraint project_releases_production_head_check check (
+      (production_head is null or production_head ~ '^[a-f0-9]{40}$')
+      and (production_head is null) = (production_head_seen_at is null));
+  end if;
 end $constraints$;
 
 comment on column public.project_releases.production_request_head is
   'Default-branch head whose production build this release last requested through the deploy hook of the production runtime.';
+comment on column public.project_releases.production_requested_at is
+  'When this release last requested a production build (recorded before the deploy hook is called).';
 comment on column public.project_releases.production_requests is
   'Production builds this release requested (every head); bounded.';
 comment on column public.project_releases.production_head_requests is
   'Production builds this release requested for production_request_head.';
+comment on column public.project_releases.production_head is
+  'Default-branch head the release last saw while awaiting production.';
+comment on column public.project_releases.production_head_seen_at is
+  'When the release first saw production_head; a missing check run of that head is judged from this time.';
 
--- project_release_record: the new record kind, inserted before the impediment
--- branch, and an optional key of an impediment. An impediment is stated once per
--- kind and state; one that names what it is about (its key, for example the
--- commit it concerns) is stated again when that changes, so a newer commit's
--- cause is never hidden behind an older one's text. Without a key nothing
--- changes. The anchor (the head of the impediment branch) must occur exactly
--- once; a present marker skips the patch.
+-- project_release_record: the new record kinds production_head and
+-- production_requested, inserted before the impediment branch, and an optional
+-- key of an impediment. An impediment is stated once per kind and state; one
+-- that names what it is about (its key, for example the commit and the causes
+-- it concerns) is stated again when that changes, so a changed cause is never
+-- hidden behind an earlier one's text. Without a key nothing changes. The
+-- anchor (the head of the impediment branch) must occur exactly once; a
+-- present marker skips the patch.
 do $patch$
 declare
   body text := pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure);
@@ -64,26 +89,51 @@ declare
       update project_releases set impediment = jsonb_build_object('kind', e->>'kind', 'state', r.state,
         'detail', e->'detail', 'minimumAction', e->'minimumAction', 'at', now()) where id = r.id returning * into r;$a$;
 begin
-  if position('production_requested' in body) > 0 then
+  if position('project_release_production_request_result' in body) > 0 then
     return;
   end if;
   if (length(body) - length(replace(body, anchor, ''))) / length(anchor) <> 1 then
     raise exception 'Live definition changed: project_release_record impediment branch is not present exactly once';
   end if;
-  body := replace(body, anchor, $r$  elsif p_kind = 'production_requested' then
-    -- The release requested the production build of the default-branch head (it contains the merge).
-    if r.state <> 'awaiting_production' or r.merge_sha is null or coalesce(e->>'head', '') !~ '^[a-f0-9]{40}$'
-      or coalesce(e->>'outcome', '') not in ('requested', 'failed') or r.production_requests >= 1000 then
+  body := replace(body, anchor, $r$  elsif p_kind = 'production_head' then
+    -- The default-branch head the release sees while it awaits production, and when it first saw it.
+    if r.state <> 'awaiting_production' or r.merge_sha is null or coalesce(e->>'head', '') !~ '^[a-f0-9]{40}$' then
       raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
     end if;
-    update project_releases set
-      production_head_requests = case when production_request_head = e->>'head' then production_head_requests + 1 else 1 end,
-      production_request_head = e->>'head', production_requested_at = now(), production_requests = production_requests + 1
-      where id = r.id returning * into r;
-    perform project_release_event(r, 'project_release_production_requested', jsonb_build_object(
-      'head', r.production_request_head, 'mergeSha', r.merge_sha, 'outcome', e->>'outcome',
-      'job', left(e->>'job', 64), 'jobState', left(e->>'jobState', 32), 'detail', left(e->>'detail', 300),
-      'requests', r.production_requests, 'headRequests', r.production_head_requests));
+    if r.production_head is distinct from e->>'head' then
+      update project_releases set production_head = e->>'head', production_head_seen_at = now()
+        where id = r.id returning * into r;
+      perform project_release_event(r, 'project_release_production_head', jsonb_build_object(
+        'head', r.production_head, 'mergeSha', r.merge_sha));
+    end if;
+    p_text := null;
+  elsif p_kind = 'production_requested' then
+    -- A production build of the default-branch head (it contains the merge). 'requesting' is recorded before the
+    -- deploy hook is called and counts the request; 'requested' or 'failed' records the hook's answer to it.
+    if r.state <> 'awaiting_production' or r.merge_sha is null or coalesce(e->>'head', '') !~ '^[a-f0-9]{40}$'
+      or coalesce(e->>'outcome', '') not in ('requesting', 'requested', 'failed') then
+      raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
+    end if;
+    if e->>'outcome' = 'requesting' then
+      if r.production_requests >= 1000 then
+        raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
+      end if;
+      update project_releases set
+        production_head_requests = case when production_request_head = e->>'head' then production_head_requests + 1 else 1 end,
+        production_request_head = e->>'head', production_requested_at = now(), production_requests = production_requests + 1
+        where id = r.id returning * into r;
+      perform project_release_event(r, 'project_release_production_requested', jsonb_build_object(
+        'head', r.production_request_head, 'mergeSha', r.merge_sha, 'outcome', 'requesting',
+        'requests', r.production_requests, 'headRequests', r.production_head_requests));
+    else
+      if r.production_request_head is distinct from e->>'head' or r.production_requests < 1 then
+        raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
+      end if;
+      perform project_release_event(r, 'project_release_production_request_result', jsonb_build_object(
+        'head', r.production_request_head, 'mergeSha', r.merge_sha, 'outcome', e->>'outcome',
+        'job', left(e->>'job', 64), 'jobState', left(e->>'jobState', 32), 'detail', left(e->>'detail', 300),
+        'requests', r.production_requests, 'headRequests', r.production_head_requests));
+    end if;
     p_text := null;
   elsif p_kind = 'impediment' then
     -- A stuck step is stated once per kind (and key, when it names one), visibly, instead of looping silently.
