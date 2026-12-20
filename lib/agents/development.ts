@@ -7,6 +7,7 @@ import deliveryPolicy from '@/config/delivery-policy.json';
 import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,recordLifecycleImpediment,recordDispatchRefusal} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
 import {deliveryUpkeepAction} from '@/lib/projects/delivery-upkeep';
+import {awaitsDecision,commitOnStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
 import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence} from '../../scripts/benchmark/native-wip-recovery.mjs';
@@ -671,10 +672,26 @@ export async function prepareLifecycleOwnerProposal(taskId:string):Promise<{stat
 
 export {deliveryUpkeepAction};
 
+// What the server verifies before a delivery plan is committed, for the owner's click and for a standing authorization alike.
+const standingChecks:StandingChecks&StandingRebuild={
+ evidence:async taskId=>{
+  const evidence=await authenticatedLifecycleCheckpoint(taskId).catch(error=>{throw impedimentOf(error,'checkpoint_authentication_failed');});
+  return {ownerId:evidence.snapshot.ownerId,snapshotHash:evidence.snapshot.snapshotHash,checkpointDigest:digest(evidence.checkpoint)};
+ },
+ digest:checkpoint=>digest(checkpoint),
+ release:()=>qualifiedOrdinaryDevelopmentRelease(),
+ // prepareLifecycleOwnerProposal persists its own impediment; then no proposal is live to compare.
+ rebuild:async taskId=>{
+  const prepared=await prepareLifecycleOwnerProposal(taskId).catch(failure=>{if(!(failure instanceof LifecycleImpediment))throw failure;return null;});
+  return prepared&&'offer' in prepared?prepared.offer.id:null;
+ },
+};
+
 /**
  * Per-minute upkeep of delivery authorizations. Every blocked native development task of an active project is
  * either continued under its existing owner decision (when the database calls its stop continuable) or has
- * exactly one live owner proposal, announced once in the project's conversation. Reads are cheap; at most
+ * exactly one live owner proposal. That proposal is committed at once when the owner's standing authorization
+ * covers the project; otherwise it is announced once in the project's conversation. Reads are cheap; at most
  * `upkeep.maxActionsPerPass` tasks per pass are
  * authenticated through GitHub. Failures are persisted as typed impediments and retried with a growing delay.
  */
@@ -698,6 +715,10 @@ export async function maintainDeliveryAuthorizations(){
  const approvals=await db.from('benchmark_native_spending_approvals').select('id,owner_id,task_id,project_id').in('task_id',tasks.data.map(task=>task.id))
   .is('trial_id',null).or('developer_authority.not.is.null').order('created_at',{ascending:false}).limit(1000).returns<{id:string;owner_id:string;task_id:string;project_id:string}>();
  if(approvals.error)throw Error('Delivery upkeep cannot read Developer authority');
+ // Whether a standing authorization covers the project; null when that cannot be read. An unread answer is neither
+ // "covered" nor "not covered": the pass leaves the task alone, and no impediment is bound to its state for it.
+ const coverage=(authority:{owner_id:string;project_id:string})=>standingAuthorization(db as unknown as StandingDb,authority.owner_id,authority.project_id)
+  .then(id=>id!==null,error=>{console.warn('[Delivery upkeep] Standing authorization could not be read',error instanceof Error?error.message:'Unknown failure');return null;});
  for(const task of tasks.data){
   if(summary.acted>=limits.maxActionsPerPass)break;
   const authority=approvals.data?.find(approval=>approval.task_id===task.id);
@@ -710,6 +731,18 @@ export async function maintainDeliveryAuthorizations(){
    const live=read.data;snapshotHash=live.snapshotHash;
    let action=deliveryUpkeepAction(live,process.env.VERCEL_GIT_COMMIT_SHA??null);
    if(action==='wait'){
+    if(!awaitsDecision(live))continue;
+    const covered=await coverage(authority);
+    // Coverage unknown: nothing is decided and nothing is announced in this pass.
+    if(covered===null)continue;
+    if(covered){
+     // The owner's standing authorization commits the live plan at once: nothing is announced and nothing waits.
+     if(impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))continue;
+     summary.acted++;
+     // A proposal that no longer matches the authenticated state is rebuilt there; the next pass decides the new one.
+     await commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live);
+     continue;
+    }
     // A proposal nobody was told about cannot be decided: the live one is announced once in the project's conversation.
     if(awaitsAnnouncement(live)&&!impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))
      await announceLiveProposal(db as unknown as AnnouncementDb,live);
@@ -731,7 +764,14 @@ export async function maintainDeliveryAuthorizations(){
     }
    }
    // prepareLifecycleOwnerProposal persists its own impediment.
-   await prepareLifecycleOwnerProposal(task.id).catch(error=>{if(!(error instanceof LifecycleImpediment))throw error;});
+   const prepared=await prepareLifecycleOwnerProposal(task.id).catch(error=>{if(!(error instanceof LifecycleImpediment))throw error;return null;});
+   // A covered project does not wait a pass for its own plan: the proposal just prepared is committed at once.
+   if(prepared&&'offer' in prepared&&await coverage(authority)===true){
+    const fresh=await db.rpc<LifecycleLive>('benchmark_lifecycle_live',{p_owner:authority.owner_id,p_task:task.id});
+    if(fresh.error||!fresh.data)throw new LifecycleImpediment('authority_state_unavailable',{message:databaseMessage(fresh.error).slice(0,300)});
+    snapshotHash=fresh.data.snapshotHash;
+    await commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,fresh.data);
+   }
   }catch(error){
    const impediment=impedimentOf(error,'upkeep_failed');
    await recordLifecycleImpediment({taskId:task.id,projectId:authority.project_id,impediment,snapshotHash});

@@ -10,7 +10,8 @@ const sha=text=>createHash('sha256').update(text).digest('hex');
 const plain=value=>JSON.parse(JSON.stringify(value));
 
 async function fixture(options,run){
- const {kind='management',role='work',providerControlled=false,text=rawText,checkpoint='success',responseId='resp_management',requestId='req_management'}=options;
+ const {kind='management',role='work',providerControlled=false,text=rawText,checkpoint='success',responseId='resp_management',requestId='req_management',refuse=0,input='The original objective, scope and authority are supplied.'}=options;
+ let refusals=refuse;
  const previousFetch=globalThis.fetch,previousKey=process.env.OPENAI_API_KEY;
  const requests=[],events=[],failures=[];
  const provider={name:'openai',listModels:async()=>[model]};
@@ -24,8 +25,11 @@ async function fixture(options,run){
    const address=String(url),body=JSON.parse(options.body);
    requests.push({address,body});
    assert.ok(address.startsWith('https://api.openai.com/'),'Only the explicitly mocked OpenAI SDK endpoint is permitted');
-   if(address.endsWith('/input_tokens'))return new Response(JSON.stringify({input_tokens:19}),{status:200,headers:{'content-type':'application/json'}});
+   // The provider's own refusal of a JSON-object request whose input does not name JSON: HTTP 400, type set, code null.
+   const refusal=()=>new Response(JSON.stringify({error:{message:"Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'.",type:'invalid_request_error',param:'input',code:null}}),{status:400,headers:{'content-type':'application/json'}});
+   if(address.endsWith('/input_tokens'))return refusals>0?refusal():new Response(JSON.stringify({input_tokens:19}),{status:200,headers:{'content-type':'application/json'}});
    assert.ok(address.endsWith('/responses'),'Unexpected provider endpoint');
+   if(refusals>0){refusals--;return refusal();}
    const response={...(responseId?{id:responseId}:{}),object:'response',status:'completed',service_tier:'default',model,output,usage};
    return new Response(JSON.stringify(response),{status:200,headers:{'content-type':'application/json',...(requestId?{'x-request-id':requestId}:{})}});
   };
@@ -46,9 +50,12 @@ async function fixture(options,run){
    '@/lib/providers':{getAvailableProviders:()=>[provider]},
    '@/lib/projects/organization':{executiveChoices:async choices=>choices},
    '@/lib/missions/store':{rpc},
-   '@/lib/orchestration/routing':{orchestrationChoices:async()=>[{provider,modelId:model,reasoning:'One authorized local fixture choice'},{provider:alternative,modelId:'claude-sonnet-4-6',reasoning:'Must not be purchased after a successful response'}],orchestrationFailure:async(choice,error)=>{failures.push({provider:choice.provider.name,error});return 'provider';}},
+   '@/lib/orchestration/routing':{orchestrationChoices:async()=>refuse?[{provider,modelId:model,reasoning:'First choice, refused by the provider before inference'},{provider,modelId:model+'-next',reasoning:'Next eligible choice'}]
+     :[{provider,modelId:model,reasoning:'One authorized local fixture choice'},{provider:alternative,modelId:'claude-sonnet-4-6',reasoning:'Must not be purchased after a successful response'}],
+    // A refused request is a fault of that request, not of the provider: the next choice stays eligible.
+    orchestrationFailure:async(choice,error)=>{failures.push({provider:choice.provider.name,error});return refuse?'model':'provider';}},
   });
-  await run({claim,requests,events,failures,output,run:()=>load('@/lib/missions/model').missionModel(claim,'Return the authorized management decision.','The original objective, scope and authority are supplied.','none')});
+  await run({claim,requests,events,failures,output,notice:load('@/lib/missions/json-object-input').JSON_OBJECT_INPUT_NOTICE,run:()=>load('@/lib/missions/model').missionModel(claim,'Return the authorized management decision.',input,'none')});
  }finally{
   globalThis.fetch=previousFetch;
   if(previousKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=previousKey;
@@ -62,9 +69,12 @@ test('ordinary management uses the real OpenAI SDK JSON-object transport and che
  assert.deepEqual(request.text,{format:{type:'json_object'}});
  assert.match(request.instructions,/commands/);
  assert.equal(request.store,false);
- assert.deepEqual(request.input,[{role:'user',content:'The original objective, scope and authority are supplied.'}]);
+ // The provider requires the JSON-object transport to be named in the input itself, not only in the instructions.
+ assert.deepEqual(request.input,[{role:'user',content:'The original objective, scope and authority are supplied.\n\n'+f.notice}]);
+ assert.match(request.input[0].content,/\bJSON\b/);
  const counted=f.requests.find(r=>r.address.endsWith('/input_tokens')).body;
  assert.deepEqual(counted.text,request.text);
+ assert.deepEqual(counted.input,request.input,'Token sizing and execution must share the same input');
  assert.equal(counted.instructions,request.instructions,'Token sizing and execution must share the same transport instruction');
  assert.equal(result.text,rawText.trim(),'The existing model result remains trimmed; raw bytes live in the receipt');
  const reservation=f.events.find(e=>e.name==='reserve_mission_call');
@@ -76,6 +86,26 @@ test('ordinary management uses the real OpenAI SDK JSON-object transport and che
  assert.ok(settlement>=0&&settlement<f.events.indexOf(stored),'Canonical token settlement precedes durable response capture');
  assert.equal(f.events[settlement].p_tokens,26);
  assert.equal(f.failures.length,0);
+}));
+
+test('management evidence that already names JSON is sent exactly as supplied',async()=>fixture({input:'Evidence: package.json was changed and the JSON contract holds.'},async f=>{
+ await f.run();
+ const request=f.requests.find(r=>r.address.endsWith('/responses')).body;
+ assert.deepEqual(request.input,[{role:'user',content:'Evidence: package.json was changed and the JSON contract holds.'}]);
+}));
+
+test('a request the provider refuses before inference releases its reservation and the next choice decides',async()=>fixture({refuse:1},async f=>{
+ const result=await f.run(),execution=f.requests.filter(r=>r.address.endsWith('/responses'));
+ assert.equal(execution.length,2,'the refused request is followed by exactly one purchased request');
+ assert.equal(result.text,rawText.trim());
+ assert.deepEqual(Array.from(result.attemptedModels),['openai:'+model,'openai:'+model+'-next']);
+ const reservations=f.events.filter(e=>e.name==='reserve_mission_call');
+ assert.equal(reservations.length,2);
+ const released=f.events.find(e=>e.name==='finish_mission_call'&&e.p_call===reservations[0].p_call);
+ assert.equal(released.p_tokens,0,'an HTTP 400 invalid_request_error proves generation never started: nothing stays reserved');
+ const settled=f.events.find(e=>e.name==='finish_mission_call'&&e.p_call===reservations[1].p_call);
+ assert.equal(settled.p_tokens,26);
+ assert.equal(f.events.filter(e=>e.name==='checkpoint_mission_management_response').length,1);
 }));
 
 test('semantically invalid management commands retain their unmodified paid response before decision validation',async()=>{

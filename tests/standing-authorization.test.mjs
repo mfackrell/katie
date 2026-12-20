@@ -1,0 +1,186 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {modules} from './helpers/load-project-modules.mjs';
+
+// The server side of an owner's standing authorization: when it applies, which checks precede the decision,
+// and that every doubt is a refusal. The decision itself is the database's and is pinned by its own suite.
+const {awaitsDecision, standingAuthorization, decideOnStandingAuthorization, commitOnStandingAuthorization, resumeStandingProjects, STANDING_STALE, STANDING_APPLIED_EVENT} = modules()('@/lib/projects/standing-authorization');
+const owner = '30000000-0000-4000-8000-000000000001', project = '30000000-0000-4000-8000-000000000002', task = '30000000-0000-4000-8000-000000000003';
+const standing = '30000000-0000-4000-8000-000000000004', id = 'd'.repeat(64), release = 'e'.repeat(40), hash = 'f'.repeat(64);
+const checkpoint = {checkpointSha: 'a'.repeat(40), runId: '7'};
+const live = (over = {}) => ({state: 'pending', stale: false, projectId: project, taskId: task,
+  proposal: {id, owner_id: owner, task_id: task, project_id: project, snapshot_hash: hash, checkpoint, proposal: {authorization: 'delivery-authorization-v1'}}, ...over});
+const dbOf = ({covered = standing, decided = {state: 'approved', standing: true}, fail = {}} = {}) => {
+  const calls = [];
+  return {calls, rpc: async (name, args) => {
+    calls.push([name, args]);
+    if (fail[name]) return {data: null, error: {message: fail[name]}};
+    return {data: name === 'developer_standing_authorization' ? covered : decided, error: null};
+  }};
+};
+const checksOf = (over = {}) => {
+  const seen = [];
+  return {seen,
+    evidence: async taskId => { seen.push(['evidence', taskId]); return {ownerId: owner, snapshotHash: hash, checkpointDigest: JSON.stringify(checkpoint), ...(over.evidence ?? {})}; },
+    digest: value => JSON.stringify(value),
+    release: async () => { seen.push(['release']); return 'release' in over ? over.release : release; }};
+};
+const impeded = reason => error => error?.name === 'LifecycleImpediment' && error.reason === reason;
+
+test('only a current, undecided proposal can be decided', () => {
+  assert.equal(awaitsDecision(live()), true);
+  assert.equal(awaitsDecision(live({stale: true})), false);
+  assert.equal(awaitsDecision(live({state: 'authorized'})), false);
+  assert.equal(awaitsDecision(live({state: 'none', proposal: null})), false);
+  assert.equal(awaitsDecision(live({proposal: null})), false);
+});
+
+test('a covered project has its live plan committed after the same checks as an owner approval', async () => {
+  const db = dbOf(), checks = checksOf();
+  assert.equal(await decideOnStandingAuthorization(db, checks, owner, live()), 'approved');
+  assert.deepEqual(db.calls, [
+    ['developer_standing_authorization', {p_owner: owner, p_project: project}],
+    ['developer_standing_decide', {p_task: task, p_proposal: id, p_release: release}],
+  ]);
+  assert.deepEqual(checks.seen, [['evidence', task], ['release']], 'the authenticated state and the qualified release are read before the decision');
+  assert.equal(STANDING_APPLIED_EVENT, 'lifecycle_standing_authorization_applied');
+});
+
+test('without a standing authorization nothing is checked and nothing is decided', async () => {
+  for (const covered of [null, '', 'not-an-id', 0, {}]) {
+    const db = dbOf({covered}), checks = checksOf();
+    assert.equal(await decideOnStandingAuthorization(db, checks, owner, live()), 'none');
+    assert.deepEqual(db.calls.map(call => call[0]), ['developer_standing_authorization']);
+    assert.deepEqual(checks.seen, []);
+    assert.equal(await standingAuthorization(dbOf({covered}), owner, project), null);
+  }
+  assert.equal(await standingAuthorization(dbOf(), owner, project), standing);
+});
+
+test('nothing to decide, or a proposal of another owner or task, is left alone', async () => {
+  for (const state of [live({stale: true}), live({state: 'authorized'}), live({proposal: null}),
+    live({proposal: {...live().proposal, owner_id: '30000000-0000-4000-8000-0000000000ff'}}), live({proposal: {...live().proposal, task_id: '30000000-0000-4000-8000-0000000000fe'}})]) {
+    const db = dbOf(), checks = checksOf();
+    assert.equal(await decideOnStandingAuthorization(db, checks, owner, state), 'none');
+    assert.deepEqual(db.calls, []); assert.deepEqual(checks.seen, []);
+  }
+});
+
+test('a proposal that no longer matches the authenticated state is not decided', async () => {
+  for (const evidence of [{ownerId: '30000000-0000-4000-8000-0000000000ff'}, {snapshotHash: '0'.repeat(64)}, {checkpointDigest: 'changed'}]) {
+    const db = dbOf(), checks = checksOf({evidence});
+    await assert.rejects(decideOnStandingAuthorization(db, checks, owner, live()), impeded(STANDING_STALE));
+    assert.deepEqual(db.calls.map(call => call[0]), ['developer_standing_authorization'], 'the decision is never asked for');
+    assert.deepEqual(checks.seen, [['evidence', task]]);
+  }
+});
+
+test('a release that is not the qualified one decides nothing', async () => {
+  for (const unqualified of [null, '']) {
+    const db = dbOf();
+    await assert.rejects(decideOnStandingAuthorization(db, checksOf({release: unqualified}), owner, live()), impeded('standing_release_unqualified'));
+    assert.deepEqual(db.calls.map(call => call[0]), ['developer_standing_authorization']);
+  }
+});
+
+test('a refusal of the database is an impediment, never an approval', async () => {
+  await assert.rejects(decideOnStandingAuthorization(dbOf({fail: {developer_standing_authorization: 'offline'}}), checksOf(), owner, live()), impeded('standing_authorization_unavailable'));
+  const refused = dbOf({fail: {developer_standing_decide: JSON.stringify({message: 'DELIVERY_CAPACITY_NOT_GUARANTEED: {"guaranteed":false}'})}});
+  await assert.rejects(decideOnStandingAuthorization(refused, checksOf(), owner, live()),
+    error => impeded('standing_decision_refused')(error) && error.detail.message.startsWith('DELIVERY_CAPACITY_NOT_GUARANTEED') && error.detail.proposalId === id);
+  // What the database calls stale, expired or superseded is rebuilt, exactly like a mismatch found before asking.
+  for (const code of ['DELIVERY_PROPOSAL_STALE', 'DELIVERY_PROPOSAL_EXPIRED', 'DELIVERY_PROPOSAL_SUPERSEDED'])
+    await assert.rejects(decideOnStandingAuthorization(dbOf({fail: {developer_standing_decide: JSON.stringify({message: code})}}), checksOf(), owner, live()),
+      error => impeded(STANDING_STALE)(error) && error.detail.message === code);
+  await assert.rejects(decideOnStandingAuthorization(dbOf({fail: {developer_standing_decide: 'STANDING_AUTHORIZATION_REQUIRED'}}), checksOf(), owner, live()), impeded('standing_decision_refused'));
+  for (const decided of [null, {}, {state: 'pending'}, {state: 'authorized'}, 'approved'])
+    await assert.rejects(decideOnStandingAuthorization(dbOf({decided}), checksOf(), owner, live()), impeded('standing_decision_refused'));
+  assert.equal(await decideOnStandingAuthorization(dbOf({decided: {state: 'rejected', standing: false}}), checksOf(), owner, live()), 'rejected', 'terms the owner refused stay refused');
+  await assert.rejects(decideOnStandingAuthorization(dbOf(), {...checksOf(), evidence: async () => { throw new Error('GitHub unavailable'); }}, owner, live()), /GitHub unavailable/);
+});
+
+test('a proposal that no longer matches is rebuilt once, and a rebuild that changes nothing is stated', async () => {
+  const rebuilding = (next, over = {}) => { const checks = checksOf(over); return {...checks, rebuilt: [], rebuild: async function (taskId) { this.rebuilt.push(taskId); return next; }}; };
+  // Committed at once: nothing is rebuilt.
+  const direct = rebuilding('unused');
+  assert.equal(await commitOnStandingAuthorization(dbOf(), direct, owner, live()), 'approved');
+  assert.deepEqual(direct.rebuilt, []);
+  assert.equal(await commitOnStandingAuthorization(dbOf({covered: null}), rebuilding('unused'), owner, live()), 'none');
+  // A mismatch found before asking, and one the database reports, both rebuild; the next pass decides the new proposal.
+  const before = rebuilding('1'.repeat(64), {evidence: {snapshotHash: '0'.repeat(64)}});
+  assert.equal(await commitOnStandingAuthorization(dbOf(), before, owner, live()), 'rebuilt');
+  assert.deepEqual(before.rebuilt, [task]);
+  const database = dbOf({fail: {developer_standing_decide: JSON.stringify({message: 'DELIVERY_PROPOSAL_STALE'})}});
+  assert.equal(await commitOnStandingAuthorization(database, rebuilding('1'.repeat(64)), owner, live()), 'rebuilt');
+  // No proposal could be prepared: that failure was recorded where it happened.
+  assert.equal(await commitOnStandingAuthorization(database, rebuilding(null), owner, live()), 'rebuilt');
+  // The same proposal again cannot converge by itself: a typed impediment that backs off, never a silent loop.
+  await assert.rejects(commitOnStandingAuthorization(database, rebuilding(id), owner, live()),
+    error => impeded('standing_rebuild_unchanged')(error) && error.detail.proposalId === id && error.detail.message === 'DELIVERY_PROPOSAL_STALE');
+  // Every other refusal passes through untouched and rebuilds nothing.
+  const other = rebuilding('unused', {release: null});
+  await assert.rejects(commitOnStandingAuthorization(dbOf(), other, owner, live()), impeded('standing_release_unqualified'));
+  assert.deepEqual(other.rebuilt, []);
+  const failing = {...checksOf({evidence: {snapshotHash: '0'.repeat(64)}}), rebuild: async () => { throw new Error('offer transaction unavailable'); }};
+  await assert.rejects(commitOnStandingAuthorization(dbOf(), failing, owner, live()), /offer transaction unavailable/);
+});
+
+test('the upkeep decides on a standing authorization before it would announce, and announces only without one', () => {
+  const source = readFileSync(new URL('../lib/agents/development.ts', import.meta.url), 'utf8');
+  const upkeep = source.slice(source.indexOf('export async function maintainDeliveryAuthorizations()'));
+  const wait = upkeep.slice(upkeep.indexOf("if(action==='wait'){"), upkeep.indexOf('// The same impediment on an unchanged state waits for its retry delay'));
+  const order = ['if(!awaitsDecision(live))continue;', 'const covered=await coverage(authority);', 'if(covered===null)continue;', 'if(covered){',
+    'impedimentBacksOff(', 'commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live)', 'continue;',
+    'announceLiveProposal('].map((text, index, all) => wait.indexOf(text, index ? wait.indexOf(all[index - 1]) : 0));
+  assert.ok(order.every(at => at >= 0), 'the wait branch holds every step: ' + order.join(','));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, 'in this order');
+  // Coverage that cannot be read is neither answer: the task is left alone for the pass, and nothing is recorded against its state.
+  assert.match(upkeep, /const coverage=\(authority:\{owner_id:string;project_id:string\}\)=>standingAuthorization\(db as unknown as StandingDb,authority\.owner_id,authority\.project_id\)\s*\.then\(id=>id!==null,error=>\{console\.warn\([^)]*\);return null;\}\);/);
+  assert.equal(upkeep.split('standingAuthorization(').length - 1, 1, 'the upkeep reads coverage in one place only');
+  // The checks are the ones the owner route makes: authenticated checkpoint, its digest, and the qualified ordinary release.
+  const checks = source.slice(source.indexOf('const standingChecks:StandingChecks&StandingRebuild={'), source.indexOf('* Per-minute upkeep of delivery authorizations.'));
+  assert.match(checks, /authenticatedLifecycleCheckpoint\(taskId\)/);
+  assert.match(checks, /ownerId:evidence\.snapshot\.ownerId,snapshotHash:evidence\.snapshot\.snapshotHash,checkpointDigest:digest\(evidence\.checkpoint\)/);
+  assert.match(checks, /release:\(\)=>qualifiedOrdinaryDevelopmentRelease\(\)/);
+  assert.match(checks, /rebuild:async taskId=>\{\s*const prepared=await prepareLifecycleOwnerProposal\(taskId\)/, 'a stale proposal is rebuilt by the ordinary proposal builder');
+  const route = readFileSync(new URL('../app/api/projects/lifecycle-approval/route.ts', import.meta.url), 'utf8');
+  assert.match(route, /evidence\.snapshot\.ownerId!==principal\|\|evidence\.snapshot\.snapshotHash!==saved\.data\.snapshot_hash\|\|digest\(evidence\.checkpoint\)!==digest\(saved\.data\.checkpoint\)/,
+    'the owner route still makes the same comparison');
+  // A plan the upkeep has just prepared for a covered project is committed in the same pass, from the state read again.
+  const propose = upkeep.slice(upkeep.indexOf('// prepareLifecycleOwnerProposal persists its own impediment.'), upkeep.indexOf("const impediment=impedimentOf(error,'upkeep_failed');"));
+  assert.match(propose, /const prepared=await prepareLifecycleOwnerProposal\(task\.id\)[\s\S]*if\(prepared&&'offer' in prepared&&await coverage\(authority\)===true\)\{[\s\S]*'benchmark_lifecycle_live'[\s\S]*commitOnStandingAuthorization\(db as unknown as StandingDb,standingChecks,authority\.owner_id,fresh\.data\)/);
+  // The owner's dialog has nothing to show or decide for a covered project, and its polling prepares nothing for one.
+  const get = route.slice(route.indexOf('export async function GET('), route.indexOf('export async function POST('));
+  const coveredAt = get.indexOf("if(covered&&await standingAuthorization(db as unknown as StandingDb,principal,covered))return reply({state:'none',taskId});");
+  assert.ok(coveredAt > 0, 'the status route answers "none" for a covered project');
+  for (const later of ["'developer_prepare_initial'", 'prepareRetainedNativeOwnerProposal(', 'prepareLifecycleOwnerProposal(', "?'expired':'pending'", 'reply({state,taskId,proposal:offer.proposal'])
+    assert.ok(get.indexOf(later) > coveredAt, later + ' comes only after the coverage check');
+  const dialog = readFileSync(new URL('../components/lifecycle-owner-approval.tsx', import.meta.url), 'utf8');
+  assert.match(dialog, /if\(!result\|\|result\.state==='none'\|\|/, 'and the dialog renders nothing for "none"');
+});
+
+test('the standing resume is one database call per pass; the database alone decides, and an unreadable answer is an error', async () => {
+  const round = {resumed: true, projectId: project, managerId: standing, round: 2, standingAuthorizationId: standing};
+  const calls = [];
+  const db = answer => ({rpc: async (name, args) => { calls.push([name, args]); return answer; }});
+  assert.deepEqual(await resumeStandingProjects(db({data: {resumed: [round]}, error: null})), [round]);
+  assert.deepEqual(await resumeStandingProjects(db({data: {resumed: []}, error: null})), []);
+  assert.deepEqual(calls, [['project_standing_resume_due', {}], ['project_standing_resume_due', {}]], 'no project, owner or delay is chosen here');
+  await assert.rejects(resumeStandingProjects(db({data: null, error: {message: '{"message":"permission denied for function project_standing_resume_due"}'}})), /Standing management retry unavailable: permission denied/);
+  for (const data of [null, {}, {resumed: 'yes'}])
+    await assert.rejects(resumeStandingProjects(db({data, error: null})), /Standing management retry returned no result/);
+});
+
+test('every scheduler pass offers the standing resume, after the delivery upkeep, and a failure never stops the batch', () => {
+  const worker = readFileSync(new URL('../lib/projects/worker.ts', import.meta.url), 'utf8');
+  const batch = worker.slice(worker.indexOf('export async function runProjectBatch()'));
+  const maintenance = batch.slice(batch.indexOf('const maintenance=(async()=>{'), batch.indexOf('})();try {'));
+  const upkeep = maintenance.indexOf('await Promise.resolve().then(maintainDeliveryAuthorizations)');
+  const resume = maintenance.indexOf('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb))');
+  assert.ok(upkeep > 0 && resume > upkeep, 'the resume follows the delivery upkeep inside the maintenance sequence');
+  assert.match(maintenance.slice(resume), /^[^;]*\.then\(rounds=>\{[^}]*console\.info\('\[Projects\] Standing management retry started'[\s\S]*?\.catch\(error=>\{console\.error\('\[Projects\] Standing management retry failed'/,
+    'each round is logged; a failure is logged and swallowed');
+  assert.match(batch, /finally \{await maintenance;await release;\}/, 'the pass waits for its maintenance');
+});
+

@@ -7,6 +7,7 @@ import {gameAssessmentCapacity} from '@/lib/projects/game-evidence';
 import {gameCoverageRepair} from '@/lib/projects/game-coverage-repair.mjs';
 import {GAME_RULE_CATEGORIES} from '../../scripts/project-game-rules.mjs';
 import {parseJSON,type Claim,type Assignment} from './types';
+import {jsonObjectInput} from './json-object-input';
 import {fitsMissionEnvelope,missionInputLimit,missionOutputLimit} from './request-budget';
 import {smartJsonbChars} from '@/lib/projects/smart-diagnostics';
 import type {ReviewInputCount} from '@/lib/projects/initial-review-commissioning';
@@ -44,8 +45,8 @@ export function retainedSpecificationRepairRequest(claim:Claim,jobs:Assignment[]
 }
 
 export function retainedSpecificationCountRequest(request:NonNullable<ReturnType<typeof retainedSpecificationRepairRequest>>,model:string){
- return {model,instructions:request.instruction+GAME_SPECIFICATION_EXECUTION_RULES,
-  input:[{role:'user',content:request.input}],text:{format:{type:'json_object'}}};
+ return jsonObjectInput({model,instructions:request.instruction+GAME_SPECIFICATION_EXECUTION_RULES,
+  input:[{role:'user',content:request.input}],text:{format:{type:'json_object'}}});
 }
 
 export function retainedSpecificationSmart(input:{request:NonNullable<ReturnType<typeof retainedSpecificationRepairRequest>>;

@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {authenticatedRetainedNativePackageCapacity,authenticatedRejectedRetainedNativePackageInspection,authenticatedLifecycleCheckpoint,prepareLifecycleOwnerProposal,prepareRetainedNativeOwnerProposal,qualifiedDevelopmentAmendmentRelease,qualifiedOrdinaryDevelopmentRelease} from '@/lib/agents/development';
 import {digest} from '@/lib/projects/contract';
+import {standingAuthorization,type StandingDb} from '@/lib/projects/standing-authorization';
 import config from '@/config/benchmark-715-production-qualification.json';
 export const runtime='nodejs';
 // Task 4A uses only its audited post-paid, same-task owner approval sequence.
@@ -47,8 +48,12 @@ export async function GET(request:NextRequest){
    const recent=await query.order('created_at',{ascending:false}).limit(1).returns<{task_id:string}>();
    if(recent.error)throw Error('Authority unavailable');taskId=recent.data?.[0]?.task_id??null;}
   if(!taskId||taskId===TASK4A)return reply({state:'none'});
-  const authority=await db.from('benchmark_native_spending_approvals').select('id').eq('owner_id',principal).eq('task_id',taskId).limit(1).returns<{id:string}>();
+  const authority=await db.from('benchmark_native_spending_approvals').select('id,project_id').eq('owner_id',principal).eq('task_id',taskId).limit(1).returns<{id:string;project_id:string|null}>();
   if(authority.error)throw Error('Task authority unavailable');
+  // Under the owner's standing authorization the plans of this project are committed by the server itself:
+  // there is nothing to review or decide here, and this polling prepares no proposal.
+  const covered=authority.data?.[0]?.project_id;
+  if(covered&&await standingAuthorization(db as unknown as StandingDb,principal,covered))return reply({state:'none',taskId});
   if(!authority.data?.length){
    const offer=await db.rpc<LifecycleOffer>('developer_prepare_initial',{p_owner:principal,p_task:taskId});
    if(offer.error||!offer.data)return reply({state:'evidence_required',error:'Original native authority needs verified ownership, unused native history, pricing and sufficient protected allocation.'},409);

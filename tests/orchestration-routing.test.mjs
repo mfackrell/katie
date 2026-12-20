@@ -215,6 +215,13 @@ test('bounded transport excludes incompatible agent endpoints without pinning a 
  for(const status of [408,409,500,503])assert.equal(rejectedBeforeInference({status,message:'Unknown execution'}),false);
  assert.equal(rejectedBeforeInference({status:400,message:'Unknown failure'}),false);
  assert.equal(rejectedBeforeInference(Error('404 mentioned only in an untrusted log')),false);
+ // A provider names a refused request in `type` with a null `code`; both shapes of the same refusal are recognized.
+ const refusal="400 Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'.";
+ assert.equal(rejectedBeforeInference({status:400,code:null,type:'invalid_request_error',param:'input',message:refusal,error:{message:refusal,type:'invalid_request_error',param:'input',code:null}}),true);
+ assert.equal(rejectedBeforeInference({status:400,message:refusal,error:{type:'error',error:{type:'invalid_request_error',message:refusal}}}),true);
+ assert.equal(rejectedBeforeInference({status:400,message:'Unknown failure',type:'server_error'}),false);
+ assert.equal(rejectedBeforeInference({status:400,message:'Unknown failure',error:{type:'api_error'}}),false);
+ for(const status of [408,500,503])assert.equal(rejectedBeforeInference({status,type:'invalid_request_error',message:'Unknown execution'}),false,'only an HTTP 400 carries that proof');
 });
 test('autonomous decisions and fallbacks are restricted to current provider inventories, not stale registry entries',async()=>{
  const providers=[{name:'openai',listModels:async()=>['accessible-model']},{name:'google',listModels:async()=>['models/gemini-current','models/deep-research-pro-preview']}];let seen;

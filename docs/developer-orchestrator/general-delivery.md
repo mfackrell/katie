@@ -52,6 +52,46 @@ amounts, fail closed) are unchanged.
   delivery window, any change to the organization ceiling, the expiry, and that
   the authorization covers the work through release and live verification.
 
+### Standing authorization
+
+An owner may decide once that delivery plans never wait for them. The record is
+a row in `developer_standing_authorizations` (written by a migration, read-only
+for the server, revocable with `developer_standing_revoke`).
+
+- A row that names a project covers that project. A row without a project
+  covers every project of that owner created after the row, so a general
+  authorization never restarts a project that already existed.
+- For a covered project the upkeep does not announce the live proposal. It
+  commits it at once (`lib/projects/standing-authorization.ts`): it reads the
+  authenticated checkpoint and ledger state, compares them with the proposal
+  exactly as the owner route does, requires the qualified release, and calls
+  `developer_standing_decide`. That function refuses unless a standing
+  authorization covers the project and then calls the ordinary decision
+  (`benchmark_lifecycle_decide`), so every check of section 3 applies unchanged.
+  The commit is recorded as `lifecycle_standing_authorization_applied` with the
+  authorization, the proposal and its maximum and expected cost.
+- A proposal that no longer matches the authenticated state is rebuilt and the
+  new one is decided on the next pass. Any other refusal is a typed impediment
+  with the usual retry delay.
+- Usage is metered, reserved, settled and recorded as before. The plan still
+  bounds each delivery; a new plan follows when one is used up. What ends is
+  the waiting.
+- A proposal the owner already decided is never decided again; an owner's
+  rejection stays final.
+
+### Platform maxima
+
+`developer_delivery_platform()` holds the absolute maxima. They are the largest
+values the columns behind them can hold (two thousand million tokens per account
+and per project, ten million calls, a twelve-digit organization ceiling), not a budget:
+ordinary use of a small project had reached the earlier values, and the next
+plan could then not be formed at all. A delivery is bounded by its plan, which
+the ledgers enforce call by call. `developer_validate_limits` and the project
+allowance constraint read the same maxima; `config/delivery-policy.json` keeps
+fallback copies that a test compares with the database. The price bound of the
+ledger is the exception: the ledger refuses a dearer call at admission, so a
+plan refuses it too.
+
 ## 3. The decision and guaranteed capacity
 
 - `developer_lifecycle_decide` re-derives the terms from the ledgers inside the
@@ -198,6 +238,42 @@ amounts, fail closed) are unchanged.
   why. It runs after a dispatch claim and before a proposal is sized.
 - Time spent waiting for the owner does not count against stall limits
   (`project_waiting_on_owner`, `project_owner_wait_ended_at`).
+
+### A management session that fails
+
+A management mission decides what a project does next (evaluate the package,
+resolve exceptions, commission the next step). When one ends without a decision:
+
+- **The request.** A provider accepts the JSON-object output mode only when the
+  input messages mention JSON; the output contract in the instructions does not
+  count. Every mission request that selects that mode is built through
+  `jsonObjectInput` (`lib/missions/json-object-input.ts`), which restates the
+  transport in the input unless the input already names it. Token counting and
+  inference use the same built request.
+- **The reservation.** A request the provider refuses before inference releases
+  its reservation, so the other eligible models can be admitted.
+  `rejectedBeforeInference` recognizes the refusal by HTTP status and by the
+  provider's `code` or `type` (an HTTP 400 `invalid_request_error` has a null
+  code). Timeouts, 5xx and incomplete responses keep their reservation.
+- **The retry.** `project_org_schedule_hierarchy` gives a failed session one
+  retry before it escalates (the root manager: before it blocks the project).
+  The bound counts consecutive failures: sessions that failed after the
+  manager's latest completed session (`project_management_failures_since`).
+  Failures a manager has long recovered from no longer use up the retry.
+- **The way back.** A project blocked by that bound, and covered by a standing
+  authorization, returns to running by itself: once per scheduler pass
+  `project_standing_resume_due` offers every such project to
+  `project_standing_resume`, which waits five minutes after the block for the
+  first round and twice as long for each further round, up to an hour, counted
+  since the manager last completed a session. It records
+  `standing_management_retry`, returns the project to running and changes
+  nothing else; the scheduler then retries the decision inside the same bound.
+  Evidence that does not fit the management input limit is not retried: a retry
+  cannot change it. A project without a standing authorization stays blocked
+  for its owner, as before.
+- **The mission count.** A project's approved mission count stays recorded and
+  counted. For a project covered by a standing authorization it does not stop
+  the next management decision.
 
 ## 7. Deployed acceptance
 
