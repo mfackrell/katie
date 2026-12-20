@@ -12,6 +12,7 @@ export type ManagementNode=ManagementRow&{
 };
 export type AssignmentBinding={assignment_id:string;node_id:string;created_at?:string};
 export type AssignmentStatus={id:string;status:string;updated_at?:string;mission_id?:string;job_key?:string};
+export const MANAGEMENT_EVIDENCE_OVERFLOW='Required management decision evidence exceeds bounded context; do not omit current contracts, unresolved exceptions, or necessary assignment results.';
 type Inputs={
  principalId:string;
  topology:ManagementNode[];
@@ -32,6 +33,11 @@ type Inputs={
  work:ManagementRow[];
  decisions?:ManagementRow[];
  pendingMissions?:ManagementRow[];
+ // Missions under this decision (the management session's predecessor). Their
+ // results are current whatever their status. Only a caller that states them
+ // gets the last-resort representation below; without them the assembler
+ // cannot tell history from the work being decided, and fails as before.
+ currentMissionIds?:string[];
 };
 
 function required(condition:unknown,reason:string):asserts condition{
@@ -58,6 +64,13 @@ export function pendingWorkerMissionIds(principalId:string,phase:unknown,binding
   required(typeof e.mission_id==='string'&&e.mission_id.length>0,'pending assignment mission '+String(e.id));
   return e.mission_id;
  }))].sort();
+}
+// Room kept for a SMART contract's own JSON text inside a context limit: the
+// parent objective it must copy verbatim (measured), plus its other fields.
+const SMART_CONTRACT_FIELD_CHARS=6000;
+export function smartContractTextReserve(parentObjective:unknown):number{
+ const copied=typeof parentObjective==='string'?Array.from(JSON.stringify(parentObjective)).length:0;
+ return Math.ceil((copied+SMART_CONTRACT_FIELD_CHARS)/500)*500;
 }
 function sortedLatest<T extends ManagementRow>(rows:T[]):T[]{
  return [...rows].sort((a,b)=>String(b.created_at??b.updated_at??'').localeCompare(String(a.created_at??a.updated_at??''))||String(b.id??b.assignment_id??'').localeCompare(String(a.id??a.assignment_id??'')));
@@ -276,22 +289,36 @@ function projectRejectedSpecifications(payload:ManagementRow):ManagementRow|null
   decodedSpecificationPolicy:'Only the listed rejectedSpecification fields are decoded JSON objects for this management view. Every parsed field and validation diagnostic is retained. The exact provider JSON string, including formatting, remains at the listed durable source with its raw SHA-256. This projection is not validation, approval, or worker execution input.'}:null;
 }
 
+// Exact scope approval ends the specification phases. In EVERY later phase
+// (implementation, delivery, acceptance, final assessment) the approved
+// specification is the contract and earlier drafts are history. Returning their
+// bodies to a manager after implementation is neither current nor harmless: one
+// rejected draft is larger than everything a final-assessment decision needs.
+const PREAPPROVAL_PHASES=['research','specification','approval'];
+function pastScopeApproval(project:ManagementRow):boolean{
+ return typeof project.approved_hash==='string'&&project.approved_hash===project.approval_hash
+  &&typeof project.phase==='string'&&!PREAPPROVAL_PHASES.includes(project.phase);
+}
 // After exact coding-scope approval, the approved specification is the current
 // execution contract. Prior phase bodies remain immutable in PostgreSQL; they
-// are not additional instructions for coding-package design. Keep every row,
+// are not additional instructions for later work. Keep every row,
 // diagnostic and review finding, and reference only these known specification
 // body fields after verifying their mission binding and terminal state.
 function developmentSpecificationEvidence(project:ManagementRow,rows:ManagementRow[],missions:ManagementRow[]){
- const approved=project.phase==='development'&&typeof project.approved_hash==='string'&&/^[a-f0-9]{64}$/.test(project.approved_hash)
-  &&project.approved_hash===project.approval_hash&&project.spec&&typeof project.spec==='object'&&!Array.isArray(project.spec);
+ const approved=pastScopeApproval(project)&&/^[a-f0-9]{64}$/.test(String(project.approved_hash))
+  &&project.spec&&typeof project.spec==='object'&&!Array.isArray(project.spec);
  if(!approved)return rows;
+ // The complete approved specification is embedded in this JSON only while it
+ // is being implemented. Later it is named at its durable source.
+ const embedded=project.phase==='development';
  return rows.map(row=>{
   const mission=missions.find(m=>m.id===row.mission_id&&m.project_id===project.id&&m.project_kind==='specification');
   if(!mission||mission.id===project.active_mission_id||!['completed','blocked','failed'].includes(String(mission.status))
    ||!['compose','revise'].includes(String(row.role))||!['completed','failed'].includes(String(row.status))||row.hasActiveLease||row.lease_until!=null)return row;
   const result=row.result as ManagementRow|null;if(!result||typeof result!=='object'||Array.isArray(result))return row;
   const reference=(field:string,raw:string,representation:string)=>({representation,
-   ...(representation==='approved-specification-reference'?{reference:'#/project/approvedSpecification'}:{}),
+   ...(representation!=='approved-specification-reference'?{}:embedded?{reference:'#/project/approvedSpecification'}
+    :{approvedSource:{table:'work_projects',id:project.id,column:'spec'},currentContract:'#/project/approvedContract'}),
    source:{table:'mission_assignments',id:row.id,column:'result',field},
    rawSha256:createHash('sha256').update(raw).digest('hex'),rawCharacters:raw.length,approvedScopeHash:project.approved_hash});
   let projected=result;
@@ -332,6 +359,59 @@ function managementResponseEvidence(row:ManagementRow):ManagementRow{
  }}};
 }
 
+// LAST RESORT, reached only when no lossless form fits the input limit. A stop
+// here holds the whole project until someone intervenes, and until now every
+// such stop was cleared by hand. Instead, results of work that is no longer
+// current are named by durable source, size and hash rather than repeated.
+// The assignment row, its status, detail, instruction and every small result
+// field stay. Nothing current is touched: contracts, open exceptions, pending
+// work, running or leased assignments, and every result of the active mission,
+// of a mission with pending work, of the mission under this decision and of an
+// active package attempt are always complete. If that is still not enough, the
+// original failure stands.
+const HISTORICAL_RESULT_FIELD_CHARS=1000;
+const FINISHED=new Set(['completed','failed','blocked','stopped','cancelled','canceled']);
+function referenceHistoricalResults(payload:ManagementRow,input:Inputs,limit:number,aliasedFinalContract:boolean):string|null{
+ if(!Array.isArray(input.currentMissionIds))return null;
+ const project=input.project;
+ const missions=new Map((input.evidenceMissions??[]).map(m=>[String(m.id),m]));
+ const activePackages=new Set(input.workPackages.filter(p=>!['accepted','cancelled','canceled','closed'].includes(String(p.status))).map(p=>String(p.id)));
+ const current=new Set<string>([String(project.active_mission_id??''),...input.currentMissionIds,
+  ...(input.pendingMissions??[]).map(m=>String(m.id)),
+  ...input.workPackageAttempts.filter(a=>activePackages.has(String(a.package_id))).map(a=>String(a.mission_id))]);
+ const evidence=payload.evidence as ManagementRow[];
+ const candidates:{row:number;field:string;chars:number}[]=[];
+ evidence.forEach((row,i)=>{
+  const mission=missions.get(String(row.mission_id)),result=row.result;
+  if(!mission||mission.project_id!==project.id||!FINISHED.has(String(mission.status))||current.has(String(mission.id))
+   ||!FINISHED.has(String(row.status))||row.hasActiveLease||row.lease_until!=null
+   ||!result||typeof result!=='object'||Array.isArray(result))return;
+  for(const [field,value] of Object.entries(result as ManagementRow)){
+   const chars=JSON.stringify(value??null).length;
+   if(chars>HISTORICAL_RESULT_FIELD_CHARS)candidates.push({row:i,field,chars});
+  }
+ });
+ candidates.sort((a,b)=>b.chars-a.chars||a.row-b.row||a.field.localeCompare(b.field));
+ const referenced:string[]=[];
+ let rows=evidence;
+ for(const c of candidates){
+  const row=rows[c.row],result=row.result as ManagementRow,value=result[c.field];
+  const raw=typeof value==='string'?value:canonical(value);
+  rows=rows.map((r,i)=>i!==c.row?r:{...r,result:{...result,[c.field]:{representation:'historical-result-reference',
+   source:{table:'mission_assignments',id:row.id,column:'result',field:c.field},
+   rawSha256:createHash('sha256').update(raw).digest('hex'),rawCharacters:Array.from(raw).length,
+   opening:Array.from(raw).slice(0,240).join('')}}});
+  referenced.push('#/evidence/'+c.row+'/result/'+c.field.replace(/~/g,'~0').replace(/\//g,'~1'));
+  const next={...payload,evidence:rows,historicalResultReferences:[...referenced],
+   historicalResultPolicy:'This decision context did not fit its input limit in full. Only the result fields listed in historicalResultReferences were replaced by a historical-result-reference. Each belongs to a finished assignment of a finished earlier mission and names its durable source, SHA-256, size and opening characters. That assignment row, its status, detail, instruction and every other result field are complete. Current contracts, open exceptions, pending work and all results of current missions are complete. A referenced body is not available in this turn: decide on the evidence present and do not guess what a referenced body said.'};
+  const plain=JSON.stringify(next);
+  if(plain.length<=limit)return plain;
+  const exact=JSON.stringify(compactExactManagementValues(next,aliasedFinalContract));
+  if(exact.length<=limit)return exact;
+ }
+ return null;
+}
+
 export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSION_INPUT_LIMIT):string{
  const {principalId,topology,scopedNodes,project}=input;
  const scope=managementScope(topology,principalId);
@@ -365,8 +445,7 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    c.work_id&&input.work.some(w=>w.id===c.work_id&&w.mission_id===job.mission_id)));
   const ready=dependenciesCompleted(job,input.statuses);
   const queued=['queued','awaiting_approval'].includes(String(job.status));
-  const retiredSpecification=project.phase==='development'&&typeof project.approved_hash==='string'
-   &&project.approved_hash===project.approval_hash&&job.mission_id!==project.active_mission_id
+  const retiredSpecification=pastScopeApproval(project)&&job.mission_id!==project.active_mission_id
    &&(input.evidenceMissions??[]).some(m=>m.id===job.mission_id&&m.project_id===project.id&&m.project_kind==='specification'
     &&['completed','blocked','failed'].includes(String(m.status)));
   return {assignmentId:id,status:job.status,contractIds:contracts.map(c=>c.id),dependenciesCompleted:ready,
@@ -406,6 +485,12 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    assignmentIds,
    ...(readOnlyAssignmentIds.length?{smartContextPolicy:{
     targetAssignmentIds:readOnlyAssignmentIds,boundReadOnlyLimitChars:DEFAULT_MISSION_INPUT_LIMIT,
+    // A manager cannot count the characters of the contract it is still
+    // writing. Split the limit into two numbers it can keep: a reserve for the
+    // contract's own text, and a ceiling for the inventory it declares.
+    contractTextReserveChars:smartContractTextReserve(principal.objective),
+    inventoryCeilingChars:DEFAULT_MISSION_INPUT_LIMIT-smartContractTextReserve(principal.objective),
+    sizingRule:'Keep SUM(inventory[].contextChars) at or below inventoryCeilingChars, and keep the JSON text of the contract itself (objective, deliverable, instruction, parentObjective, acceptance, inventory item names, estimate) within contractTextReserveChars. Both parts count toward boundReadOnlyLimitChars. Declaring an inventory up to the whole limit is always rejected.',
     formula:'length(SMART::jsonb::text) + SUM(inventory[].contextChars) <= boundReadOnlyLimitChars',
     applicability:'Conditional authorize_assignment ceiling only, with no package or organization-work binding. Native admission must still authenticate the active management predecessor, live matching lifecycle mission, queued unleased/unadmitted target, worker binding/hash, permitted read-only role and current roster version. This projection is not admission; otherwise the saved worker maxInputChars SMART limit applies.',
     accounting:'PostgreSQL JSONB text includes separator spaces and counts Unicode characters. Include the complete contract plus every required inventory item; do not undercount or truncate evidence. The saved worker maxInputChars raw task limit is unchanged. This evidence ceiling grants no additional tokens, spending, deadline or attempts.',
@@ -472,6 +557,8 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   ...(project.phase==='development'&&project.approved_hash===project.approval_hash&&project.approved_hash&&spec?{approvedSpecification:spec}:{}),
   approvedContract:spec?{requirements:spec.requirements,allowedPaths:spec.allowedPaths,
    finalContract:finalContractProjection,currentMilestone}:undefined};
+ const selectedEvidence=chosenIds.map(id=>{const {lease,...row}=evidenceById.get(id)!;return managementResponseEvidence({...row,hasActiveLease:Boolean(lease)});});
+ const specificationEvidence=developmentSpecificationEvidence(project,selectedEvidence,input.evidenceMissions??[]);
  const payload={
   project:currentProject,principal,
   reporting:{immediateSuperior,
@@ -507,7 +594,8 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   workerContracts:currentContracts,workPackages:activePackages,
   acceptedPackageCount:acceptedPackages.length,workPackageAttempts:attempts,work:currentWork,
   assignments:input.bindings.filter(b=>chosen.has(b.assignment_id)),
-  evidence:developmentSpecificationEvidence(project,chosenIds.map(id=>{const {lease,...row}=evidenceById.get(id)!;return managementResponseEvidence({...row,hasActiveLease:Boolean(lease)});}),input.evidenceMissions??[]),
+  evidence:specificationEvidence,
+  ...(!currentProject.approvedSpecification&&specificationEvidence.some((row,i)=>row!==selectedEvidence[i])?{specificationEvidencePolicy:'Fields marked retired-specification-reference or approved-specification-reference are specification bodies written before scope approval. Each stays at its listed durable source with its SHA-256. A retired reference marks an obsolete failed draft, not approval or resolution of its failure. An approved reference is canonically identical to the approved specification saved on the project, whose current contract is project.approvedContract in this JSON. All result diagnostics, review findings, assignment statuses, SMART contracts and exception rows remain current evidence. Do not restart or recommission pre-approval work.'}:{}),
   ...(currentProject.approvedSpecification?{specificationEvidencePolicy:'Only explicitly marked approved-specification-reference fields resolve to the complete project.approvedSpecification in this JSON; they are canonically identical to that approved specification. Retired-specification-reference marks an obsolete failed preapproval body, not approval or resolution of its failure. Exact historical body bytes remain at the listed durable source and SHA-256. All result diagnostics, review findings, assignment statuses, SMART contracts and exception rows remain current evidence. Do not restart or recommission obsolete preapproval work.'}:{}),
   historyReferences:{source:'PostgreSQL immutable assignment/decision and provider ledgers',
    byNode:counts,selectedAssignmentIds:chosenIds,
@@ -559,5 +647,7 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    if(text.length<=limit)return text;
   }
  }
- throw Error('Required management decision evidence exceeds bounded context; do not omit current contracts, unresolved exceptions, or necessary assignment results.');
+ const bounded=referenceHistoricalResults(decoded??payload,input,limit,finalContractProjection!==finalContract);
+ if(bounded)return bounded;
+ throw Error(MANAGEMENT_EVIDENCE_OVERFLOW);
 }

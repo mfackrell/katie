@@ -92,11 +92,14 @@ export async function preflightManagementContext(projectId:string,principalId:st
   }
   // SQL preserves the failed result and detail when requeuing this job.
   const evidence=preparingRetryAssignmentId?savedEvidence.map(e=>e.id===preparingRetryAssignmentId?{...e,status:'running'}:e):savedEvidence;
-  const evidenceMissions=project.phase==='development'&&project.approved_hash
-    ?await rowsByIds<ManagementRow>([...new Set(evidence.map(e=>String(e.mission_id)))],ids=>db.from('agent_missions')
-      .select('id,project_id,project_kind,status').eq('project_id',projectId).in('id',ids),'id'):[];
+  const evidenceMissions=await rowsByIds<ManagementRow>([...new Set(evidence.map(e=>String(e.mission_id)))],ids=>db.from('agent_missions')
+      .select('id,project_id,project_kind,status').eq('project_id',projectId).in('id',ids),'id');
   let inputLimit=configuredInputLimit??DEFAULT_MISSION_INPUT_LIMIT;
   let preparingCheckpointId:string|undefined;
+  // The mission under the current management decision, as the worker reads it.
+  // Unknown (an explicit diagnostic ceiling with no saved pair) stays undefined,
+  // which keeps the assembler's last resort off.
+  let currentMissionIds:string[]|undefined;
   if(configuredInputLimit===undefined||preparingRetryAssignmentId){
     const jobs=savedEvidence.filter(e=>e.mission_id===project.active_mission_id&&e.role==='work'
       &&e.agent_id===scope.principal.agent_id&&(e.payload as ManagementRow|null)?.organizationNodeId===principalId
@@ -111,6 +114,8 @@ export async function preflightManagementContext(projectId:string,principalId:st
         throw Error('Current management mission binding unavailable');
       if(preparingRetryAssignmentId&&(mission.project_evidence as ManagementRow|null)?.organizationNodeId!==principalId)
         throw Error('Failed management retry mission principal changed');
+      const managed=(mission.project_evidence as ManagementRow|null)?.previousMissionId;
+      currentMissionIds=typeof managed==='string'&&managed?[managed]:[];
       if(preparingRetryAssignmentId&&project.status==='paused'&&project.phase==='research'){
         const previous=(mission.project_evidence as ManagementRow|null)?.previousMissionId;
         if(previous!=null){
@@ -163,7 +168,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
   const context={
     principalId,topology,scopedNodes:focused,project,executionTeam:eligible??team,
     exceptions,bindings,statuses,evidence,evidenceMissions,plans,dependencies,scopeGrants:grants,
-    workerContracts:contracts,workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,
+    workerContracts:contracts,workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,currentMissionIds,
   };
   // A transaction-time deadline is not known before resume. Bound the complete
   // raw projection instead of relying on timestamp-sensitive deduplication.

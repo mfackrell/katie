@@ -260,17 +260,58 @@ resolve exceptions, commission the next step). When one ends without a decision:
   The bound counts consecutive failures: sessions that failed after the
   manager's latest completed session (`project_management_failures_since`).
   Failures a manager has long recovered from no longer use up the retry.
-- **The way back.** A project blocked by that bound, and covered by a standing
-  authorization, returns to running by itself: once per scheduler pass
-  `project_standing_resume_due` offers every such project to
-  `project_standing_resume`, which waits five minutes after the block for the
-  first round and twice as long for each further round, up to an hour, counted
-  since the manager last completed a session. It records
-  `standing_management_retry`, returns the project to running and changes
-  nothing else; the scheduler then retries the decision inside the same bound.
-  Evidence that does not fit the management input limit is not retried: a retry
-  cannot change it. A project without a standing authorization stays blocked
-  for its owner, as before.
+- **The way back.** A project covered by a standing authorization returns to
+  running by itself after the stops named below, and after no other. Once per
+  scheduler pass `project_standing_resume_due` offers every blocked covered
+  project to `project_standing_resume`, which names the stop from what stopped
+  the project, waits five minutes for the first round and twice as long for each
+  further round, up to an hour, and records the round with its name
+  (`standing_management_retry` for the two management stops,
+  `standing_project_retry` for the others). A project without a standing
+  authorization stays blocked for its owner, as before.
+
+  | Stop | What stopped the project | What the resume does |
+  |---|---|---|
+  | `management_retry_bound` | a management session failed inside its retry bound | returns the project to running; the scheduler retries inside the same bound |
+  | `management_evidence` | the manager's evidence did not fit its input limit | asks the server for a measurement first (below) |
+  | `coordination_error` | the project worker recorded a coordination error | returns the project to running |
+  | `no_progress` | the progress watchdog | returns the project to running; the watchdog starts again |
+  | `usage_over_reservation` | a call used more than it had reserved | returns the project to running while its recorded exposure is inside its recorded ceiling; above it the stop stays |
+
+- **Evidence that does not fit.** This failure is deterministic, so a blind
+  retry cannot change it. The database asks for a measurement (`attest`); the
+  server assembles the evidence the failed session would have now, with the
+  assembler a session uses and without a model call
+  (`preflightManagementContext`), and only a measurement that fits is passed
+  back. The database then makes the scheduler's own transition for a failed
+  session: the same manager decides again about the mission the session was
+  for. In every phase after scope approval the specification that the approved
+  scope replaced is carried as a short reference, and as a last resort long
+  results of finished assignments of finished missions are carried as
+  references (source, hash, size and opening); nothing current is shortened.
+- **The window of a waiting mission.** A lifecycle mission has a fixed window.
+  A project stop suspends it: at the resume the mission that was active, or the
+  one a management session was deciding about, gets back the time the stop
+  took, never past the project deadline (`mission_window_restored`). A mission
+  that had expired before the stop, or in which work failed, is not restored.
+- **A call whose outcome stayed unknown.** A call left `uncertain` keeps its
+  whole reservation and is never settled; one such call makes closure
+  impossible. For a covered project a call that has no provider receipt and no
+  ledger projection after one hour is settled at the full reservation it holds
+  (`unknown_call_settled`, receipt `settlement: reservation_retained`). Nothing
+  is released. A call with a ledger projection still needs its provider
+  receipt.
+- **The same coordination error twice.** Two identical coordination errors end
+  a project as `failed`, which nothing resumes. A covered project is stopped
+  instead, with the full text of the error, and retried as above.
+- **A refused contract says what was over.** When PostgreSQL refuses one
+  assignment contract for capacity, the server measures the same quantities
+  (contract text plus declared inventory against the context limit, estimate
+  against tokens, estimate and deadline against the time left) and records the
+  field, the value and the limit with the refusal
+  (`smartAssignmentCapacityFields`), so the next decision corrects a number
+  instead of guessing. The evidence also states how much of the context limit
+  the contract text needs (`contractTextReserveChars`, `inventoryCeilingChars`).
 - **The mission count.** A project's approved mission count stays recorded and
   counted. For a project covered by a standing authorization it does not stop
   the next management decision.

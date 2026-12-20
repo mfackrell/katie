@@ -92,16 +92,45 @@ export async function commitOnStandingAuthorization(db:StandingDb,checks:Standin
  }
 }
 
-export type StandingRound={projectId:string;managerId:string;round:number;standingAuthorizationId:string};
+export type StandingRound={projectId:string;kind?:string;managerId?:string|null;round:number;standingAuthorizationId:string};
+/** A stop that needs the server's own measurement before the database lifts it. */
+export type StandingMeasurement={projectId:string;managerId:string;assignmentId:string};
 /**
- * A covered project that a failed management session blocked returns to running by itself. The database alone
- * decides which projects and when (project_standing_resume_due: coverage, the state that blocked the project and
- * the delay of each round); this is its one call per scheduler pass. An unreadable answer is an error, not a guess.
+ * Measures, with the assembler a management session uses and without a model call, the evidence the manager's
+ * failed session would have now. Resolves to its size and limit; rejects when it does not fit.
  */
-export async function resumeStandingProjects(db:StandingDb):Promise<StandingRound[]>{
+export type StandingMeasure=(request:StandingMeasurement)=>Promise<{chars:number;inputLimit:number}>;
+type Report=(message:string,detail:Record<string,unknown>)=>void;
+
+/**
+ * A covered project that a named stop blocked returns to running by itself. The database alone decides which
+ * projects, for which stops and when (project_standing_resume_due: coverage, the stop that blocked the project
+ * and the delay of each round); this is its one call per scheduler pass. An unreadable answer is an error, not a
+ * guess.
+ *
+ * One stop is deterministic: a management session whose evidence did not fit its input limit. The database asks
+ * for a measurement first (`attest`). Only a measurement that fits is passed back, and the database then makes
+ * the scheduler's own transition; when it does not fit, or cannot be measured, nothing is changed.
+ */
+export async function resumeStandingProjects(db:StandingDb,measure?:StandingMeasure,report:Report=()=>{}):Promise<StandingRound[]>{
  const answer=await db.rpc('project_standing_resume_due',{});
  if(answer.error)throw Error('Standing management retry unavailable: '+databaseMessage(answer.error).slice(0,300));
- const resumed=(answer.data as {resumed?:unknown}|null)?.resumed;
- if(!Array.isArray(resumed))throw Error('Standing management retry returned no result');
- return resumed as StandingRound[];
+ const due=answer.data as {resumed?:unknown;attest?:unknown}|null;
+ if(!Array.isArray(due?.resumed))throw Error('Standing management retry returned no result');
+ const rounds=[...due.resumed as StandingRound[]];
+ if(!measure||!Array.isArray(due.attest))return rounds;
+ for(const asked of due.attest as Array<Record<string,unknown>>){
+  const request={projectId:String(asked?.projectId),managerId:String(asked?.managerId),assignmentId:String(asked?.assignmentId)};
+  if(!UUID.test(request.projectId)||!UUID.test(request.managerId)||!UUID.test(request.assignmentId))continue;
+  let fit:{chars:number;inputLimit:number};
+  try{fit=await measure(request);}
+  catch(error){report('Standing evidence measurement does not fit',{project:request.projectId,manager:request.managerId,reason:(error instanceof Error?error.message:'Unknown failure').slice(0,200)});continue;}
+  if(!Number.isSafeInteger(fit?.chars)||!Number.isSafeInteger(fit?.inputLimit)||fit.chars<1||fit.chars>fit.inputLimit)continue;
+  const started=await db.rpc('project_standing_resume',{p_project:request.projectId,
+   p_evidence:{assignmentId:request.assignmentId,chars:fit.chars,inputLimit:fit.inputLimit}});
+  if(started.error){report('Standing evidence retry refused',{project:request.projectId,reason:databaseMessage(started.error).slice(0,200)});continue;}
+  const round=started.data as (StandingRound&{resumed?:unknown})|null;
+  if(round?.resumed===true)rounds.push(round);
+ }
+ return rounds;
 }

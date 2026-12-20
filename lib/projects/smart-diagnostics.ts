@@ -188,3 +188,37 @@ export function smartPackageCapacityFields(command:Row,capacity:CommissioningSma
  check('package.totalEstimatedSeconds',secondsTotal,(Math.min(deadline,cutoff)-now)/1000);
  return failures;
 }
+
+/**
+ * Why PostgreSQL refused one assign or authorize_assignment contract for capacity, recomputed from the numbers of
+ * its own rule: the contract's JSON text plus its declared inventory against the context limit, the estimate
+ * against the contract's tokens, and the estimate and deadline against the time that is left. Only what this
+ * server can measure exactly is reported; an empty list leaves the refusal as it was. Admission stays PostgreSQL's.
+ */
+export function smartAssignmentCapacityFields(smart:unknown,limits:{contextChars?:number;deadlines:unknown[]},now=Date.now()):SmartCapacityDiagnostic[]{
+ const failures:SmartCapacityDiagnostic[]=[];
+ if(!object(smart))return failures;
+ const check=(field:string,actual:number,limit:number)=>{
+  if(Number.isFinite(actual)&&Number.isFinite(limit)&&actual>limit)failures.push({field,actual:Math.ceil(actual),limit:Math.floor(limit)});
+ };
+ if(Array.isArray(smart.inventory)&&typeof limits.contextChars==='number'){
+  const inventoryChars=smart.inventory.map(x=>object(x)&&/^[0-9]{1,7}$/.test(text(x.contextChars)??'')?Number(x.contextChars):NaN).reduce((sum,n)=>sum+n,0);
+  let contractChars:number;try{contractChars=smartJsonbChars(smart);}catch{contractChars=NaN;}
+  if(Number.isFinite(contractChars)&&Number.isFinite(inventoryChars)&&contractChars+inventoryChars>limits.contextChars){
+   failures.push({field:'smart.contextChars',actual:contractChars+inventoryChars,limit:limits.contextChars});
+   // The two parts the manager controls, each against what the other leaves.
+   failures.push({field:'smart.inventory[].contextChars(sum)',actual:inventoryChars,limit:Math.max(0,limits.contextChars-contractChars)});
+   failures.push({field:'smart(contract JSON text)',actual:contractChars,limit:Math.max(0,limits.contextChars-inventoryChars)});
+  }
+ }
+ const estimate=object(smart.estimate)?smart.estimate:{};
+ const attempts=positive(smart.maxAssignments),seconds=positive(estimate.seconds);
+ check('smart.estimate.tokens*maxAssignments',positive(estimate.tokens)*attempts,positive(smart.tokens));
+ const cutoffs=limits.deadlines.map(date).filter(Number.isFinite);
+ if(cutoffs.length){
+  const cutoff=Math.min(...cutoffs),end=date(smart.deadline);
+  check('smart.deadline',end,cutoff);
+  if(Number.isFinite(end))check('smart.estimate.seconds*maxAssignments',seconds*attempts,(Math.min(end,cutoff)-now)/1000);
+ }
+ return failures;
+}

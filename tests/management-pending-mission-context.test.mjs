@@ -196,8 +196,12 @@ for(const phase of ['research','specification','assessment'])test(`${phase}: pre
  assert.match(f.instruction,/assignment instruction alone is not its objective/);
  assert.match(f.instruction,/smart.parentObjective EXACTLY/);
  assert.match(f.instruction,/Resolve only your assigned open exceptions with actual completed subordinate assignment evidence/);
- const reads=f.queries.filter(q=>q.table==='agent_missions'&&q.filters.some(f=>f.op==='in'));assert.equal(reads.length,2);
+ const missionReads=f.queries.filter(q=>q.table==='agent_missions'&&q.filters.some(f=>f.op==='in'));
+ const reads=missionReads.filter(q=>q.columns.includes('objective'));assert.equal(reads.length,2);
  for(const q of reads){assert.deepEqual(JSON.parse(JSON.stringify(q.filters)),[{op:'eq',key:'project_id',value:f.projectId},{op:'in',key:'id',value:[f.mission.id]}]);}
+ // Each assembly also reads which mission every selected result belongs to: identity and status, never a body.
+ const provenance=missionReads.filter(q=>!q.columns.includes('objective'));assert.equal(provenance.length,2);
+ for(const q of provenance){assert.equal(q.columns,'id,project_id,project_kind,status');assert.deepEqual(JSON.parse(JSON.stringify(q.filters[0])),{op:'eq',key:'project_id',value:f.projectId});}
  assert.equal(JSON.stringify(f.rows),before,'Context projection must not mutate saved authority or evidence');
  assert.equal(f.modelCalls,1);assert.equal(f.rpcCalls.filter(c=>c.name==='project_org_decide').length,1);
 });
@@ -243,7 +247,9 @@ test('development work keeps its existing package context and input limits',asyn
  const f=fixture('development');f.rows.agent_missions=f.rows.agent_missions.filter(m=>m.id===f.claim.mission.id);
  await f.preflight();await f.run();
  assert.deepEqual(JSON.parse(f.input).pendingWorkerMissions,[]);
- assert.equal(f.queries.filter(q=>q.table==='agent_missions'&&q.filters.some(f=>f.op==='in')).length,0);
+ const missionReads=f.queries.filter(q=>q.table==='agent_missions'&&q.filters.some(f=>f.op==='in'));
+ assert.equal(missionReads.filter(q=>q.columns.includes('objective')).length,0,'no pending mission source is read');
+ assert.deepEqual(missionReads.map(q=>q.columns),['id,project_id,project_kind,status','id,project_id,project_kind,status'],'only the provenance of selected results is read, once per assembly');
  const budget=f.load('@/lib/missions/request-budget');assert.equal(budget.DEFAULT_MISSION_INPUT_LIMIT,48000);
  assert.equal(budget.missionInputLimit({mission:{},job:{role:'plan'}}),48000);
  assert.equal(f.mission.team[0].config.maxInputChars,16000);
