@@ -7,7 +7,18 @@ export type OrganizationApproval = {
   repository: string | null;
   deadline: string;
   limits: { codingJobs: number; missions: number; modelTokens: number };
+  /**
+   * Present when the project already holds an organization authority of this owner that a clarification left bound
+   * to an earlier objective. Confirming binds the same authority to the terms above; the database keeps its ceilings.
+   */
+  reauthorization?: { priorObjectiveHash: string };
 };
+
+/** The displayed terms the server compares, field by field, with the saved project. */
+export function organizationApprovalTerms(offer: OrganizationApproval) {
+  return {objective: offer.objective, clarifications: offer.clarifications, repositoryId: offer.repositoryId,
+    repository: offer.repository, deadline: offer.deadline, limits: offer.limits};
+}
 
 // Decimal USD input becomes integer microUSD without floating-point rounding.
 export function projectBudgetMicrousd(value: string): number | null {

@@ -79,6 +79,57 @@ for the server, revocable with `developer_standing_revoke`).
 - A proposal the owner already decided is never decided again; an owner's
   rejection stays final.
 
+### A new project on the standing authorization
+
+The first decisions of a new project are made on the same standing
+authorization, each through the function the owner's own decision uses, and
+each is recorded as a project event
+(`supabase/migrations/20261220060000_standing_project_authorization.sql`).
+Coverage is `project_standing_authorization`: an unrevoked row of an owner, and
+the project's actor and conversation bound to that owner
+(`standalone_verify_scope`). A guest, a managed agent or an unbound
+conversation is never covered.
+
+| Decision | When | Through | Recorded as |
+|---|---|---|---|
+| First terms | when the project is created (`create_work_project`) | the platform maxima instead of the column defaults: allowance `maxProjectTokens` (source `user_approved`), deadline `maxDurationSeconds` after creation; missions and coding jobs keep their defaults | `project_standing_terms_applied` |
+| Financial authority | just before the scheduler would wait for it (`project_org_schedule_hierarchy`) | `project_org_authorize`, ceiling and per-call bound at `organizationCeilingCapMicrousd` | `organization_standing_authorization_applied` |
+| Changed objective | at the same point, when a clarification changed the objective the authority is bound to | `project_org_reauthorize_objective`, ceilings unchanged (below) | the same event, decision `organization_objective_reauthorization` |
+| Scope approval | in the transaction that saves the specification (`finish_work_project_lifecycle`) | `control_work_project('approve')` on the exact saved hash, once the financial authority is current; the proposal is not published | `scope_standing_authorization_applied` |
+
+- Only an owner-level row gives a project its first terms, because the project
+  does not exist yet; the rule is the one coverage applies afterwards (created
+  at or after the row was granted).
+- A provider trial keeps its own controls. A scope without a repository, an
+  exact baseline or a deadline still ahead waits for the owner as before, and
+  questions about the requirements (`awaiting_input`) stay with the owner.
+- A decision once made is kept; a revocation stops the later ones only. Usage
+  is metered, reserved, settled and recorded by the unchanged ledgers.
+- The application asks the same question (`standingDecidesProject` in
+  `lib/projects/standing-authorization.ts`). For a covered project the replies
+  to a new project, a change proposal, a clarification, a project context and a
+  repository answer say that the standing authorization covers the approvals;
+  the project panel shows no financial, scope or spending card; and a blocked
+  project announces no spending request.
+
+### A changed objective
+
+A clarification (amend, answer, context) changes the objective the financial
+authority is bound to. `project_org_authorize` never amends an existing
+authority, and the owner's card was hidden once one existed, so the scheduler
+waited indefinitely. `project_org_reauthorize_objective` now binds the same
+authority (same owner, ceilings, per-call bound and autonomy) to the exact
+current terms: on the standing authorization as above, and otherwise when the
+owner confirms the card "Confirm the updated objective", which shows the
+current project terms and asks for no amount. It applies the checks of
+`project_org_authorize` (the owner's binding, the exact objective and displayed
+terms, no provider trial) and re-binds only a stale binding of the same owner.
+The authority and its new `organization_financial_authority` event are stamped
+together, `organization_objective_reauthorized` records the prior and the new
+objective, the earlier receipt stays, and a replay changes nothing. An
+uncovered project that the progress watchdog blocked while it waited stays
+blocked after the confirmation until its owner resumes it.
+
 ### Platform maxima
 
 `developer_delivery_platform()` holds the absolute maxima. They are the largest
@@ -87,7 +138,9 @@ and per project, ten million calls, a twelve-digit organization ceiling), not a 
 ordinary use of a small project had reached the earlier values, and the next
 plan could then not be formed at all. A delivery is bounded by its plan, which
 the ledgers enforce call by call. `developer_validate_limits` and the project
-allowance constraint read the same maxima; `config/delivery-policy.json` keeps
+allowance constraint read the same maxima, and so does the ceiling bound of
+`project_org_authorize`, which had kept an earlier, lower literal (the owner's
+card keeps its own input bounds); `config/delivery-policy.json` keeps
 fallback copies that a test compares with the database. The price bound of the
 ledger is the exception: the ledger refuses a dearer call at admission, so a
 plan refuses it too.
@@ -238,6 +291,8 @@ plan refuses it too.
   why. It runs after a dispatch claim and before a proposal is sized.
 - Time spent waiting for the owner does not count against stall limits
   (`project_waiting_on_owner`, `project_owner_wait_ended_at`).
+- A covered project does not wait for its financial authority or its scope
+  approval at all (section 2, "A new project on the standing authorization").
 
 ### A management session that fails
 

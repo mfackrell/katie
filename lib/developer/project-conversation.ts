@@ -4,6 +4,7 @@ import { projectForChat, projectRpc, type Project } from '@/lib/projects/store';
 import { projectId, projectMessage } from '@/lib/projects/contract';
 import { preflightManagementResume } from '@/lib/projects/management-context-preflight';
 import { fullBenchmarkProjectDecision } from '../../scripts/benchmark/full-project-gate.mjs';
+import { standingDecidesProject, type StandingDb } from '@/lib/projects/standing-authorization';
 /** Explicit instruction to modify Katie's own connected source, never mere
  * architecture discussion, inspection, or a quoted example. */
 export function selfCodeChangeIntent(text: string): boolean {
@@ -66,6 +67,12 @@ export function referencedProjectBrief(history:Message[]):string|null {
  return 'ORIGINAL USER BRIEF ['+identity(anchor)+']:\n'+anchor.m.content+'\n\nSAVED USER FOLLOW-UPS (in conversation order; questions are context, not permission to expand this project):\n'+followups.map(t=>'USER MESSAGE ['+identity(t)+']:\n'+t.m.content).join('\n\n');
 }
 const marker = /<!-- katie-project-status:[a-f0-9-]+:([^ ]+) -->/;
+/** Whether the owner's standing authorization decides this saved project's approvals (see standingDecidesProject).
+ * Reply wording only: the decisions are the database's. An unreadable coverage keeps the ordinary wording. */
+async function standingDecides(p: Project) {
+    try { return !!await standingDecidesProject(getSupabaseAdminClient() as unknown as StandingDb, p); }
+    catch (error) { console.error('[Projects] Standing coverage unavailable for the reply', error instanceof Error ? error.message : 'Unknown error'); return false; }
+}
 export async function handleProjectChat(input: {
     actorId: string;
     chatId: string;
@@ -105,7 +112,9 @@ export async function handleProjectChat(input: {
         });
         return reply(next,'Saved a separate change proposal using the previous project’s source and requirements. '+
             (p.status==='completed'?'The previous result remains unchanged. ':'The previous project has not been accepted as complete; its unresolved state remains recorded. ')+
-            'The new work needs its own financial authorization and exact scope approval before coding. No modification has been executed.');
+            (await standingDecides(next)
+                ?'Your standing authorization covers the new work’s approvals, so it starts without waiting for you. No modification has been executed yet.'
+                :'The new work needs its own financial authorization and exact scope approval before coding. No modification has been executed.'));
     }
     if (p && !['completed', 'stopped','failed'].includes(p.status)) {
         if(newSoftwareProject)return reply(p,'A project is already active in this chat. Start a separate chat for the new software project, or stop the current project first. No current scope was changed.');
@@ -121,6 +130,7 @@ export async function handleProjectChat(input: {
         if(factualContext){
             if(!tracked)throw Error('Durable tracking is required for project context');
             const revised=await mutate('context',{p_text:factualContext[1]});
+            if(await standingDecides(revised))return reply(revised,'Reviewed research retained. Replanning the specification using the supplied context; your standing authorization covers its scope approval.');
             return reply(revised,revised.detail ?? 'Reviewed research retained; specification and approval will be refreshed.');
         }
         const command=projectControl(text);
@@ -149,7 +159,7 @@ export async function handleProjectChat(input: {
         if(/^(?:explain|tell me|show me how|describe|compare|teach me|help me understand)\b/i.test(actionText(text)))return null;
         if(['awaiting_input','awaiting_approval'].includes(p.status)&&!p.approved_hash&&/\b[-\w.]+\/[-\w.]+\b/.test(text)){
             const selected=await repository(undefined,text);
-            if(selected){if(!tracked)throw Error('Durable tracking is required for repository selection');const simple=/^(?:please )?(?:(?:use|connect|target)(?: the)?(?: repository| repo)? )?([-\w.]+\/[-\w.]+)[.!\s]*$/i.exec(text);const n=await mutate('answer',{p_repository:selected,p_text:simple?.[1]??text});return reply(n,'I saved the connected target repository and will prepare the current scope for approval.');}
+            if(selected){if(!tracked)throw Error('Durable tracking is required for repository selection');const simple=/^(?:please )?(?:(?:use|connect|target)(?: the)?(?: repository| repo)? )?([-\w.]+\/[-\w.]+)[.!\s]*$/i.exec(text);const n=await mutate('answer',{p_repository:selected,p_text:simple?.[1]??text});return reply(n,await standingDecides(n)?'I saved the connected target repository and will prepare the current scope; your standing authorization covers its approval.':'I saved the connected target repository and will prepare the current scope for approval.');}
         }
         // The pending question is persisted in detail and published atomically.
         // Bind short choices only to that exact most-recent prompt; an interrupted
@@ -171,7 +181,9 @@ export async function handleProjectChat(input: {
         const projectReference=related||/\b(?:the|this|my) (?:game|app|website|project)\b|\b(?:edition|requirement|keyboard|multiplayer|undo|button|controls?|localStorage|reload|persistence|interface|screen|layout|component|accessibility|opponent|rules?|turns?|pieces?|dark mode)\b|^(?:please )?(?:make|change|update|keep|retain|preserve|fix) (?:it|this|that)\b/i.test(actionText(text));
         if ((projectReference || input.softwareBuildIntent===true && input.savedProjectId===p.id) && (projectModificationIntent(text) || /^(?:what|how) about\b/i.test(text) || !/^\s*(?:what|why|how|can|would|could|is|are)\b/i.test(text))) {
             if(!tracked)throw Error('Durable tracking is required for a project clarification');
-            const n=await mutate('amend',{p_text:text});return reply(n,n.detail!);
+            const n=await mutate('amend',{p_text:text});
+            if(await standingDecides(n))return reply(n,'Your project clarification is saved. I will revise the research and specification; your standing authorization covers the new scope approval. Prior work is preserved.'+(n.status==='paused'?' The project remains paused until you explicitly resume it.':''));
+            return reply(n,n.detail!);
         }
         if (start || follow)
             return reply(p, 'A Developer Orchestrator project is already active in this chat. Ask for its status, pause or stop it, or start a separate chat for a different project.');
@@ -215,6 +227,8 @@ export async function handleProjectChat(input: {
       p_objective:objective,p_repository:projectRepository,
       ...(fullTakeEleven?{p_trial:fullTrial,p_baseline:'0015bcdb8ac9ad94b7c74d1a4cd76737903b1319',p_model:'gpt-5.3-codex'}:{})
     });
+    if (await standingDecides(created))
+        return reply(created, 'I’ve delegated a persistent project to the Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and then manage implementation, independent testing, permitted repairs and preview delivery. Your standing authorization covers the project’s approvals, so none of them waits for you; I will ask here only if a requirement needs your decision. I will report the verified result here. You can close this page.');
     return reply(created, 'I’ve delegated a persistent project to the Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and request scoped coding approval. After approval, the durable project worker will manage implementation, independent testing, permitted repairs and preview delivery, then report the verified result here. You can close this page.');
 }
 async function repository(active: string | undefined, text: string) { const db = getSupabaseAdminClient(); if (active) {

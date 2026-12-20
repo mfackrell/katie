@@ -47,6 +47,32 @@ export async function standingAuthorization(db:StandingDb,owner:string,projectId
 }
 
 /**
+ * The standing authorization that covers a saved project, or null: an unrevoked authorization of the owner whose
+ * binding holds the project's actor and conversation (project_standing_authorization).
+ */
+export async function projectStandingAuthorization(db:StandingDb,projectId:string):Promise<string|null>{
+ const standing=await db.rpc('project_standing_authorization',{p_project:projectId});
+ if(standing.error)throw new LifecycleImpediment('standing_authorization_unavailable',{message:databaseMessage(standing.error).slice(0,300)});
+ return typeof standing.data==='string'&&UUID.test(standing.data)?standing.data:null;
+}
+
+/**
+ * The standing authorization under which the server itself makes a project's first decisions, or null.
+ *
+ * For a covered organization project the database gives the organization's financial authority before the
+ * scheduler would wait, binds it again to a changed objective, and approves the saved scope in the transaction
+ * that saves it, each through the owner's own decision function. Nothing about these decisions is put to the
+ * owner. A provider trial keeps its own controls, and any other project is decided by its owner, as before.
+ */
+export async function standingDecidesProject(db:StandingDb,project:{id:string;organization_version?:number|null}):Promise<string|null>{
+ if(project.organization_version!==1||!UUID.test(project.id))return null;
+ const provider=await db.rpc('project_provider_mode',{p_project:project.id});
+ if(provider.error)throw new LifecycleImpediment('standing_authorization_unavailable',{message:databaseMessage(provider.error).slice(0,300)});
+ if(provider.data!==false)return null;
+ return projectStandingAuthorization(db,project.id);
+}
+
+/**
  * Commits the live proposal on the owner's standing authorization.
  *
  * Returns 'none' when there is nothing to decide or no standing authorization covers the project (the proposal
