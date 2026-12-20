@@ -7,6 +7,7 @@ import deliveryPolicy from '@/config/delivery-policy.json';
 import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,recordLifecycleImpediment,recordDispatchRefusal} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
 import {deliveryUpkeepAction} from '@/lib/projects/delivery-upkeep';
+import {STANDING_STALE,awaitsDecision,decideOnStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb} from '@/lib/projects/standing-authorization';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
 import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence} from '../../scripts/benchmark/native-wip-recovery.mjs';
@@ -671,10 +672,21 @@ export async function prepareLifecycleOwnerProposal(taskId:string):Promise<{stat
 
 export {deliveryUpkeepAction};
 
+// What the server verifies before a delivery plan is committed, for the owner's click and for a standing authorization alike.
+const standingChecks:StandingChecks={
+ evidence:async taskId=>{
+  const evidence=await authenticatedLifecycleCheckpoint(taskId).catch(error=>{throw impedimentOf(error,'checkpoint_authentication_failed');});
+  return {ownerId:evidence.snapshot.ownerId,snapshotHash:evidence.snapshot.snapshotHash,checkpointDigest:digest(evidence.checkpoint)};
+ },
+ digest:checkpoint=>digest(checkpoint),
+ release:()=>qualifiedOrdinaryDevelopmentRelease(),
+};
+
 /**
  * Per-minute upkeep of delivery authorizations. Every blocked native development task of an active project is
  * either continued under its existing owner decision (when the database calls its stop continuable) or has
- * exactly one live owner proposal, announced once in the project's conversation. Reads are cheap; at most
+ * exactly one live owner proposal. That proposal is committed at once when the owner's standing authorization
+ * covers the project; otherwise it is announced once in the project's conversation. Reads are cheap; at most
  * `upkeep.maxActionsPerPass` tasks per pass are
  * authenticated through GitHub. Failures are persisted as typed impediments and retried with a growing delay.
  */
@@ -710,6 +722,19 @@ export async function maintainDeliveryAuthorizations(){
    const live=read.data;snapshotHash=live.snapshotHash;
    let action=deliveryUpkeepAction(live,process.env.VERCEL_GIT_COMMIT_SHA??null);
    if(action==='wait'){
+    if(!awaitsDecision(live))continue;
+    if(await standingAuthorization(db as unknown as StandingDb,authority.owner_id,authority.project_id)){
+     // The owner's standing authorization commits the live plan at once: nothing is announced and nothing waits.
+     if(impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))continue;
+     summary.acted++;
+     try{await decideOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live);}
+     catch(error){
+      // A proposal that no longer matches the authenticated state is rebuilt; the next pass decides the new one.
+      if(!(error instanceof LifecycleImpediment)||error.reason!==STANDING_STALE)throw error;
+      await prepareLifecycleOwnerProposal(task.id).catch(failure=>{if(!(failure instanceof LifecycleImpediment))throw failure;});
+     }
+     continue;
+    }
     // A proposal nobody was told about cannot be decided: the live one is announced once in the project's conversation.
     if(awaitsAnnouncement(live)&&!impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))
      await announceLiveProposal(db as unknown as AnnouncementDb,live);

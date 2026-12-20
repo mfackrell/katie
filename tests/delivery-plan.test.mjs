@@ -223,8 +223,11 @@ test('every role is priced at its assigned model for the expected cost and at th
     amend(input, i => { i.prices.native.expected.model = 'another-model'; }),
     amend(input, i => { i.prices.management.maximum.ledgerMicrousdPerMillion = '0'; }),
   ]) assert.throws(() => deliveryPlan(broken), error => error instanceof DeliveryPlanError && error.reason === 'prices_unavailable');
-  assert.throws(() => deliveryPlan(amend(input, i => { Object.assign(i.prices.native.expected, {outputMicrousdPerMillion: '90000000', ledgerMicrousdPerMillion: '90000000'}); i.prices.native.maximum.ledgerMicrousdPerMillion = '90000000'; })),
+  // A price above the maximum the database reports is refused; the maximum itself is far above any real price.
+  const dear = i => { Object.assign(i.prices.native.expected, {outputMicrousdPerMillion: '90000000', ledgerMicrousdPerMillion: '90000000'}); i.prices.native.maximum.ledgerMicrousdPerMillion = '90000000'; };
+  assert.throws(() => deliveryPlan(amend(input, i => { dear(i); i.snapshot.deliveryContext.platform = {maxLedgerMicrousdPerMillion: '28000000'}; })),
     error => error.reason === 'price_above_platform_maximum');
+  assert.equal(deliveryPlan(amend(input, dear)).basis.prices.native.maximum.ledgerMicrousdPerMillion, '90000000');
 });
 
 test('a fresh task of another kind and size is planned from documented priors and scales with its scope', () => {
@@ -254,7 +257,10 @@ test('a fresh task of another kind and size is planned from documented priors an
   // Different project, different model and price: nothing of the resumed task leaks in.
   assert.notDeepEqual(small.native.phases, deliveryPlan(resumed()).native.phases);
   // A scope no plan can cover inside the platform maxima is refused with a typed reason, never truncated silently.
-  assert.throws(() => deliveryPlan(fresh(40)), error => error instanceof DeliveryPlanError && error.reason === 'platform_maximum_exceeded');
+  const bounded = size => amend(fresh(size), i => { i.snapshot = {...i.snapshot, deliveryContext: {...(i.snapshot.deliveryContext ?? {}), platform: {maxCumulativeTokens: 10000000}}}; });
+  assert.throws(() => deliveryPlan(bounded(40)), error => error instanceof DeliveryPlanError && error.reason === 'platform_maximum_exceeded');
+  // The maxima themselves are far above ordinary use: the same scope is planned, not refused.
+  assert.ok(deliveryPlan(fresh(40)).totals.maxTokens > 10000000);
 });
 
 test('remaining phases follow the next action of the checkpoint', () => {

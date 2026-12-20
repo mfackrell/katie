@@ -52,6 +52,44 @@ amounts, fail closed) are unchanged.
   delivery window, any change to the organization ceiling, the expiry, and that
   the authorization covers the work through release and live verification.
 
+### Standing authorization
+
+An owner may decide once that delivery plans never wait for them. The record is
+a row in `developer_standing_authorizations` (written by a migration, read-only
+for the server, revocable with `developer_standing_revoke`).
+
+- A row that names a project covers that project. A row without a project
+  covers every project of that owner created after the row, so a general
+  authorization never restarts a project that already existed.
+- For a covered project the upkeep does not announce the live proposal. It
+  commits it at once (`lib/projects/standing-authorization.ts`): it reads the
+  authenticated checkpoint and ledger state, compares them with the proposal
+  exactly as the owner route does, requires the qualified release, and calls
+  `developer_standing_decide`. That function refuses unless a standing
+  authorization covers the project and then calls the ordinary decision
+  (`benchmark_lifecycle_decide`), so every check of section 3 applies unchanged.
+  The commit is recorded as `lifecycle_standing_authorization_applied` with the
+  authorization, the proposal and its maximum and expected cost.
+- A proposal that no longer matches the authenticated state is rebuilt and the
+  new one is decided on the next pass. Any other refusal is a typed impediment
+  with the usual retry delay.
+- Usage is metered, reserved, settled and recorded as before. The plan still
+  bounds each delivery; a new plan follows when one is used up. What ends is
+  the waiting.
+- A proposal the owner already decided is never decided again; an owner's
+  rejection stays final.
+
+### Platform maxima
+
+`developer_delivery_platform()` holds the absolute maxima. They are the largest
+values the columns behind them can hold (two thousand million tokens per account
+and per project, ten million calls, twelve-digit money amounts), not a budget:
+ordinary use of a small project had reached the earlier values, and the next
+plan could then not be formed at all. A delivery is bounded by its plan, which
+the ledgers enforce call by call. `developer_validate_limits` and the project
+allowance constraint read the same maxima; `config/delivery-policy.json` keeps
+fallback copies that a test compares with the database.
+
 ## 3. The decision and guaranteed capacity
 
 - `developer_lifecycle_decide` re-derives the terms from the ledgers inside the

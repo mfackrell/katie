@@ -85,7 +85,10 @@ test('the database accepts the estimator plan and refuses tampered plans', {time
     client = new pg.Client({host: '127.0.0.1', port, user: 'postgres', database: 'postgres'});
     await client.connect();
     const state = source(deliveryMigrations[0]), terms = source(deliveryMigrations[1]);
-    await client.query(functionDefinition(state, 'developer_delivery_platform'));
+    // The platform maxima are the newest definition any migration gives them.
+    const platformSource = readdirSync(migrationDir).filter(name => name.endsWith('.sql')).sort().map(source)
+      .filter(sql => sql.includes('create or replace function public.developer_delivery_platform(')).at(-1);
+    await client.query(functionDefinition(platformSource, 'developer_delivery_platform'));
     for (const name of ['developer_delivery_integer', 'developer_delivery_money', 'developer_delivery_absent', 'developer_delivery_stage',
       'developer_delivery_plan_check', 'developer_delivery_covers']) await client.query(functionDefinition(terms, name));
     const platform = (await client.query('select public.developer_delivery_platform() p')).rows[0].p;

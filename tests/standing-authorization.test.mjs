@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {modules} from './helpers/load-project-modules.mjs';
+
+// The server side of an owner's standing authorization: when it applies, which checks precede the decision,
+// and that every doubt is a refusal. The decision itself is the database's and is pinned by its own suite.
+const {awaitsDecision, standingAuthorization, decideOnStandingAuthorization, STANDING_STALE, STANDING_APPLIED_EVENT} = modules()('@/lib/projects/standing-authorization');
+const owner = '30000000-0000-4000-8000-000000000001', project = '30000000-0000-4000-8000-000000000002', task = '30000000-0000-4000-8000-000000000003';
+const standing = '30000000-0000-4000-8000-000000000004', id = 'd'.repeat(64), release = 'e'.repeat(40), hash = 'f'.repeat(64);
+const checkpoint = {checkpointSha: 'a'.repeat(40), runId: '7'};
+const live = (over = {}) => ({state: 'pending', stale: false, projectId: project, taskId: task,
+  proposal: {id, owner_id: owner, task_id: task, project_id: project, snapshot_hash: hash, checkpoint, proposal: {authorization: 'delivery-authorization-v1'}}, ...over});
+const dbOf = ({covered = standing, decided = {state: 'approved', standing: true}, fail = {}} = {}) => {
+  const calls = [];
+  return {calls, rpc: async (name, args) => {
+    calls.push([name, args]);
+    if (fail[name]) return {data: null, error: {message: fail[name]}};
+    return {data: name === 'developer_standing_authorization' ? covered : decided, error: null};
+  }};
+};
+const checksOf = (over = {}) => {
+  const seen = [];
+  return {seen,
+    evidence: async taskId => { seen.push(['evidence', taskId]); return {ownerId: owner, snapshotHash: hash, checkpointDigest: JSON.stringify(checkpoint), ...(over.evidence ?? {})}; },
+    digest: value => JSON.stringify(value),
+    release: async () => { seen.push(['release']); return 'release' in over ? over.release : release; }};
+};
+const impeded = reason => error => error?.name === 'LifecycleImpediment' && error.reason === reason;
+
+test('only a current, undecided proposal can be decided', () => {
+  assert.equal(awaitsDecision(live()), true);
+  assert.equal(awaitsDecision(live({stale: true})), false);
+  assert.equal(awaitsDecision(live({state: 'authorized'})), false);
+  assert.equal(awaitsDecision(live({state: 'none', proposal: null})), false);
+  assert.equal(awaitsDecision(live({proposal: null})), false);
+});
+
+test('a covered project has its live plan committed after the same checks as an owner approval', async () => {
+  const db = dbOf(), checks = checksOf();
+  assert.equal(await decideOnStandingAuthorization(db, checks, owner, live()), 'approved');
+  assert.deepEqual(db.calls, [
+    ['developer_standing_authorization', {p_owner: owner, p_project: project}],
+    ['developer_standing_decide', {p_task: task, p_proposal: id, p_release: release}],
+  ]);
+  assert.deepEqual(checks.seen, [['evidence', task], ['release']], 'the authenticated state and the qualified release are read before the decision');
+  assert.equal(STANDING_APPLIED_EVENT, 'lifecycle_standing_authorization_applied');
+});
+
+test('without a standing authorization nothing is checked and nothing is decided', async () => {
+  for (const covered of [null, '', 'not-an-id', 0, {}]) {
+    const db = dbOf({covered}), checks = checksOf();
+    assert.equal(await decideOnStandingAuthorization(db, checks, owner, live()), 'none');
+    assert.deepEqual(db.calls.map(call => call[0]), ['developer_standing_authorization']);
+    assert.deepEqual(checks.seen, []);
+    assert.equal(await standingAuthorization(dbOf({covered}), owner, project), null);
+  }
+  assert.equal(await standingAuthorization(dbOf(), owner, project), standing);
+});
+
+test('nothing to decide, or a proposal of another owner or task, is left alone', async () => {
+  for (const state of [live({stale: true}), live({state: 'authorized'}), live({proposal: null}),
+    live({proposal: {...live().proposal, owner_id: '30000000-0000-4000-8000-0000000000ff'}}), live({proposal: {...live().proposal, task_id: '30000000-0000-4000-8000-0000000000fe'}})]) {
+    const db = dbOf(), checks = checksOf();
+    assert.equal(await decideOnStandingAuthorization(db, checks, owner, state), 'none');
+    assert.deepEqual(db.calls, []); assert.deepEqual(checks.seen, []);
+  }
+});
+
+test('a proposal that no longer matches the authenticated state is not decided', async () => {
+  for (const evidence of [{ownerId: '30000000-0000-4000-8000-0000000000ff'}, {snapshotHash: '0'.repeat(64)}, {checkpointDigest: 'changed'}]) {
+    const db = dbOf(), checks = checksOf({evidence});
+    await assert.rejects(decideOnStandingAuthorization(db, checks, owner, live()), impeded(STANDING_STALE));
+    assert.deepEqual(db.calls.map(call => call[0]), ['developer_standing_authorization'], 'the decision is never asked for');
+    assert.deepEqual(checks.seen, [['evidence', task]]);
+  }
+});
+
+test('a release that is not the qualified one decides nothing', async () => {
+  for (const unqualified of [null, '']) {
+    const db = dbOf();
+    await assert.rejects(decideOnStandingAuthorization(db, checksOf({release: unqualified}), owner, live()), impeded('standing_release_unqualified'));
+    assert.deepEqual(db.calls.map(call => call[0]), ['developer_standing_authorization']);
+  }
+});
+
+test('a refusal of the database is an impediment, never an approval', async () => {
+  await assert.rejects(decideOnStandingAuthorization(dbOf({fail: {developer_standing_authorization: 'offline'}}), checksOf(), owner, live()), impeded('standing_authorization_unavailable'));
+  const refused = dbOf({fail: {developer_standing_decide: JSON.stringify({message: 'DELIVERY_PROPOSAL_STALE'})}});
+  await assert.rejects(decideOnStandingAuthorization(refused, checksOf(), owner, live()),
+    error => impeded('standing_decision_refused')(error) && error.detail.message === 'DELIVERY_PROPOSAL_STALE' && error.detail.proposalId === id);
+  for (const decided of [null, {}, {state: 'pending'}, {state: 'authorized'}, 'approved'])
+    await assert.rejects(decideOnStandingAuthorization(dbOf({decided}), checksOf(), owner, live()), impeded('standing_decision_refused'));
+  assert.equal(await decideOnStandingAuthorization(dbOf({decided: {state: 'rejected', standing: false}}), checksOf(), owner, live()), 'rejected', 'terms the owner refused stay refused');
+  await assert.rejects(decideOnStandingAuthorization(dbOf(), {...checksOf(), evidence: async () => { throw new Error('GitHub unavailable'); }}, owner, live()), /GitHub unavailable/);
+});
+
+test('the upkeep decides on a standing authorization before it would announce, and announces only without one', () => {
+  const source = readFileSync(new URL('../lib/agents/development.ts', import.meta.url), 'utf8');
+  const upkeep = source.slice(source.indexOf('export async function maintainDeliveryAuthorizations()'));
+  const wait = upkeep.slice(upkeep.indexOf("if(action==='wait'){"), upkeep.indexOf('// The same impediment on an unchanged state waits for its retry delay'));
+  const order = ['if(!awaitsDecision(live))continue;', 'standingAuthorization(db as unknown as StandingDb,authority.owner_id,authority.project_id)',
+    'impedimentBacksOff(', 'decideOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live)', 'error.reason!==STANDING_STALE', 'prepareLifecycleOwnerProposal(task.id)',
+    'announceLiveProposal('].map(text => wait.indexOf(text));
+  assert.ok(order.every(at => at >= 0), 'the wait branch holds every step: ' + order.join(','));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, 'in this order');
+  // The checks are the ones the owner route makes: authenticated checkpoint, its digest, and the qualified ordinary release.
+  const checks = source.slice(source.indexOf('const standingChecks:StandingChecks={'), source.indexOf('* Per-minute upkeep of delivery authorizations.'));
+  assert.match(checks, /authenticatedLifecycleCheckpoint\(taskId\)/);
+  assert.match(checks, /ownerId:evidence\.snapshot\.ownerId,snapshotHash:evidence\.snapshot\.snapshotHash,checkpointDigest:digest\(evidence\.checkpoint\)/);
+  assert.match(checks, /release:\(\)=>qualifiedOrdinaryDevelopmentRelease\(\)/);
+  const route = readFileSync(new URL('../app/api/projects/lifecycle-approval/route.ts', import.meta.url), 'utf8');
+  assert.match(route, /evidence\.snapshot\.ownerId!==principal\|\|evidence\.snapshot\.snapshotHash!==saved\.data\.snapshot_hash\|\|digest\(evidence\.checkpoint\)!==digest\(saved\.data\.checkpoint\)/,
+    'the owner route still makes the same comparison');
+});
