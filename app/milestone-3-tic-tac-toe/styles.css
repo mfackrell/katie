@@ -2,7 +2,7 @@
   min-height: 100dvh;
   display: grid;
   gap: 0.75rem;
-  align-content: center;
+  align-content: start;
   justify-items: center;
   padding: max(0.35rem, env(safe-area-inset-top)) 1rem max(0.6rem, env(safe-area-inset-bottom));
   box-sizing: border-box;
@@ -57,6 +57,8 @@
 #board button {
   width: 100%;
   aspect-ratio: 1;
+  min-width: 44px;
+  min-height: 44px;
   font-size: clamp(1.5rem, 7vmin, 2.2rem);
   line-height: 1;
   border: 1px solid currentColor;
