@@ -1,57 +1,145 @@
-"use client";
+'use client';
 
-import {useState} from "react";
-import {newGame, playMove, type Game} from "@/lib/milestone-3-tic-tac-toe/game";
+import { useEffect, useRef, useState } from 'react';
+import './styles.css';
+import { chooseAiMove } from '@/lib/milestone-3-tic-tac-toe/ai';
+import {
+  createInitialState,
+  type GameAction,
+  type GameState,
+  transition,
+} from '@/lib/milestone-3-tic-tac-toe/engine';
 
-export default function TicTacToePage() {
-  const [game, setGame] = useState<Game>(newGame);
-  const ended = game.winner !== null;
-  const status = game.winner === "draw"
-    ? "It's a draw!"
-    : game.winner
-      ? `${game.winner} wins!`
-      : `${game.current}'s turn`;
+type GameMode = 'two-player' | 'vs-ai';
+
+const AI_DELAY_MS = 120;
+
+function statusText(state: GameState): string {
+  return state.status;
+}
+
+function applyAction(state: GameState, action: GameAction): GameState {
+  return transition(state, action);
+}
+
+export default function Milestone3TicTacToePage() {
+  const [mode, setMode] = useState<GameMode>('two-player');
+  const [state, setState] = useState<GameState>(createInitialState);
+  const pendingAiTimeoutRef = useRef<number | null>(null);
+
+  const clearPendingAi = () => {
+    if (pendingAiTimeoutRef.current !== null) {
+      window.clearTimeout(pendingAiTimeoutRef.current);
+      pendingAiTimeoutRef.current = null;
+    }
+  };
+
+  const resetGame = () => {
+    clearPendingAi();
+    setState(createInitialState());
+  };
+
+  const switchMode = (nextMode: GameMode) => {
+    clearPendingAi();
+    setMode(nextMode);
+    setState(createInitialState());
+  };
+
+  const handleCellClick = (index: number) => {
+    setState((current) => {
+      if (current.result !== 'in_progress') {
+        return current;
+      }
+
+      if (mode === 'vs-ai' && current.currentPlayer === 'O') {
+        return current;
+      }
+
+      return applyAction(current, { type: 'play', index });
+    });
+  };
+
+  useEffect(() => {
+    clearPendingAi();
+
+    if (mode !== 'vs-ai') {
+      return;
+    }
+
+    if (state.currentPlayer !== 'O' || state.result !== 'in_progress') {
+      return;
+    }
+
+    const selectedMove = chooseAiMove(state);
+
+    if (selectedMove === null) {
+      return;
+    }
+
+    pendingAiTimeoutRef.current = window.setTimeout(() => {
+      setState((current) => {
+        if (current.currentPlayer !== 'O' || current.result !== 'in_progress') {
+          return current;
+        }
+
+        return applyAction(current, { type: 'play', index: selectedMove });
+      });
+      pendingAiTimeoutRef.current = null;
+    }, AI_DELAY_MS);
+
+    return () => {
+      clearPendingAi();
+    };
+  }, [mode, state]);
+
+  const status = statusText(state);
 
   return (
-    <main className="flex min-h-[75vh] items-center justify-center px-4 py-10">
-      <section className="w-full max-w-md rounded-3xl border border-white/15 bg-slate-900/80 p-6 text-center shadow-2xl sm:p-9" aria-label="Two-player tic-tac-toe">
-        <p className="text-xs font-semibold uppercase tracking-[0.28em] text-sky-300">Two players · One device</p>
-        <h1 className="mt-3 text-3xl font-bold tracking-tight text-white sm:text-4xl">Tic-Tac-Toe</h1>
-        <p className="mt-4 text-xl font-semibold text-slate-100" role="status" aria-live="polite">{status}</p>
-        <div className="mx-auto mt-7 grid w-full max-w-[350px] grid-cols-3 gap-2.5" role="group" aria-label="Game board">
-          {game.board.map((cell, index) => {
-            const winningCell = game.winningLine?.includes(index) ?? false;
-            return (
-              <button
-                key={index}
-                type="button"
-                aria-label={`Row ${Math.floor(index / 3) + 1}, column ${index % 3 + 1}: ${cell ?? "empty"}`}
-                disabled={ended || cell !== null}
-                onClick={() => setGame(previous => playMove(previous, index))}
-                className={`aspect-square min-w-0 rounded-xl border text-5xl font-bold transition-colors focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-sky-400 sm:text-6xl ${
-                  winningCell
-                    ? "border-emerald-300 bg-emerald-700 text-white"
-                    : cell === "X"
-                      ? "border-slate-600 bg-slate-800 text-sky-300"
-                      : cell === "O"
-                        ? "border-slate-600 bg-slate-800 text-amber-300"
-                        : "border-slate-600 bg-slate-800 text-white hover:border-sky-400 hover:bg-slate-700"
-                } disabled:cursor-default`}
-              >
-                {cell}
-              </button>
-            );
-          })}
-        </div>
+    <main className="ttt-page">
+      <h1>Tic-Tac-Toe</h1>
+
+      <div className="ttt-mode-controls" role="group" aria-label="Game mode">
         <button
+          id="mode-two-player"
           type="button"
-          onClick={() => setGame(newGame())}
-          className="mt-8 rounded-xl bg-sky-400 px-6 py-3 font-bold text-slate-950 transition-colors hover:bg-sky-300 focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          className={mode === 'two-player' ? 'active' : ''}
+          onClick={() => switchMode('two-player')}
+          aria-pressed={mode === 'two-player'}
         >
-          New game
+          Two Player
         </button>
-        <p className="mt-5 text-sm text-slate-400">Take turns placing X and O. First to get three in a row wins.</p>
-      </section>
+        <button
+          id="mode-vs-ai"
+          type="button"
+          className={mode === 'vs-ai' ? 'active' : ''}
+          onClick={() => switchMode('vs-ai')}
+          aria-pressed={mode === 'vs-ai'}
+        >
+          Vs AI
+        </button>
+      </div>
+
+      <p id="status" aria-live="polite">
+        {status}
+      </p>
+
+      <div id="board" role="grid" aria-label="Tic-tac-toe board">
+        {state.board.map((cell, index) => (
+          <button
+            key={index}
+            type="button"
+            data-cell={index}
+            aria-label={`Cell ${index}`}
+            onClick={() => handleCellClick(index)}
+          >
+            {cell}
+          </button>
+        ))}
+      </div>
+
+      <button id="new-game" type="button" onClick={resetGame}>
+        New Game
+      </button>
     </main>
   );
 }

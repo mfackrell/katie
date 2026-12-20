@@ -1,30 +1,95 @@
-export type Player = "X" | "O";
-export type Cell = Player | null;
-export type Winner = Player | "draw" | null;
-export type Game = {board: Cell[]; current: Player; winner: Winner; winningLine: readonly number[] | null};
+export type Player = 'X' | 'O';
+export type Cell = Player | '';
 
-export const WINNING_LINES: readonly (readonly number[])[] = [
-  [0,1,2], [3,4,5], [6,7,8],
-  [0,3,6], [1,4,7], [2,5,8],
-  [0,4,8], [2,4,6],
+export type GameState = {
+  board: Cell[];
+  currentPlayer: Player;
+  status: "X's turn" | "O's turn" | 'X wins' | 'O wins' | 'Draw';
+  winner: Player | null;
+  isDraw: boolean;
+  isTerminal: boolean;
+};
+
+const WIN_LINES: number[][] = [
+  [0, 1, 2],
+  [3, 4, 5],
+  [6, 7, 8],
+  [0, 3, 6],
+  [1, 4, 7],
+  [2, 5, 8],
+  [0, 4, 8],
+  [2, 4, 6],
 ];
 
-export function newGame(): Game {
-  return {board: Array<Cell>(9).fill(null), current: "X", winner: null, winningLine: null};
+export function createInitialGameState(): GameState {
+  return {
+    board: Array.from({ length: 9 }, () => ''),
+    currentPlayer: 'X',
+    status: "X's turn",
+    winner: null,
+    isDraw: false,
+    isTerminal: false,
+  };
 }
 
-export function playMove(game: Game, index: number): Game {
-  if (!Number.isInteger(index) || index < 0 || index > 8 || game.winner || game.board[index]) return game;
+function getWinner(board: Cell[]): Player | null {
+  for (const [a, b, c] of WIN_LINES) {
+    const marker = board[a];
+    if (marker !== '' && marker === board[b] && marker === board[c]) {
+      return marker;
+    }
+  }
 
-  const board = [...game.board];
-  board[index] = game.current;
-  const winningLine = WINNING_LINES.find(line => line.every(i => board[i] === game.current)) ?? null;
-  const winner: Winner = winningLine ? game.current : board.every(Boolean) ? "draw" : null;
+  return null;
+}
 
+export function playMove(state: GameState, cellIndex: number): GameState {
+  if (state.isTerminal) {
+    return state;
+  }
+
+  if (cellIndex < 0 || cellIndex > 8) {
+    return state;
+  }
+
+  if (state.board[cellIndex] !== '') {
+    return state;
+  }
+
+  const board = [...state.board];
+  board[cellIndex] = state.currentPlayer;
+
+  const winner = getWinner(board);
+  if (winner) {
+    return {
+      board,
+      currentPlayer: state.currentPlayer,
+      status: `${winner} wins`,
+      winner,
+      isDraw: false,
+      isTerminal: true,
+    };
+  }
+
+  const isDraw = board.every((cell) => cell !== '');
+  if (isDraw) {
+    return {
+      board,
+      currentPlayer: state.currentPlayer,
+      status: 'Draw',
+      winner: null,
+      isDraw: true,
+      isTerminal: true,
+    };
+  }
+
+  const nextPlayer: Player = state.currentPlayer === 'X' ? 'O' : 'X';
   return {
     board,
-    current: winner ? game.current : game.current === "X" ? "O" : "X",
-    winner,
-    winningLine,
+    currentPlayer: nextPlayer,
+    status: `${nextPlayer}'s turn`,
+    winner: null,
+    isDraw: false,
+    isTerminal: false,
   };
 }

@@ -1,0 +1,101 @@
+.ttt-page {
+  min-height: 100dvh;
+  display: grid;
+  gap: 0.75rem;
+  align-content: start;
+  justify-items: center;
+  padding: max(0.35rem, env(safe-area-inset-top)) 1rem max(0.6rem, env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  grid-template-rows: auto auto auto auto auto;
+  overflow: auto;
+}
+
+.ttt-page h1 {
+  margin: 0;
+}
+
+.ttt-mode-controls {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.ttt-mode-controls button,
+#new-game,
+#board button {
+  font: inherit;
+}
+
+.ttt-mode-controls button,
+#new-game {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  background: Canvas;
+}
+
+.ttt-mode-controls button.active {
+  font-weight: 700;
+}
+
+#status {
+  margin: 0;
+  min-height: 1.5em;
+}
+
+#board {
+  width: min(80vmin, 320px);
+  aspect-ratio: 1;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.4rem;
+  align-self: start;
+}
+
+#board button {
+  width: 100%;
+  aspect-ratio: 1;
+  min-width: 44px;
+  min-height: 44px;
+  font-size: clamp(1.5rem, 7vmin, 2.2rem);
+  line-height: 1;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  background: Canvas;
+}
+
+@media (max-width: 430px) {
+  .ttt-page {
+    gap: 0.6rem;
+    padding-top: max(0.35rem, env(safe-area-inset-top));
+    padding-bottom: max(0.6rem, env(safe-area-inset-bottom));
+  }
+
+  #board {
+    width: min(76vmin, 300px);
+    gap: 0.35rem;
+  }
+
+  #board button {
+    font-size: clamp(1.35rem, 6.2vmin, 2rem);
+  }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .ttt-page {
+    padding-top: max(0.3rem, env(safe-area-inset-top));
+    gap: 0.5rem;
+    grid-template-rows: auto auto auto auto auto;
+  }
+
+  #board {
+    width: min(50vh, 260px);
+    gap: 0.4rem;
+  }
+
+  #board button {
+    font-size: clamp(1.5rem, 6vh, 2.2rem);
+  }
+}
