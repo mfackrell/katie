@@ -276,8 +276,18 @@ resolve exceptions, commission the next step). When one ends without a decision:
   | `management_evidence` | the manager's evidence did not fit its input limit | asks the server for a measurement first (below) |
   | `coordination_error` | the project worker recorded a coordination error | returns the project to running |
   | `no_progress` | the progress watchdog | returns the project to running; the watchdog starts again |
-  | `usage_over_reservation` | a call used more than it had reserved | returns the project to running while its recorded exposure is inside its recorded ceiling; above it the stop stays |
+  | `usage_over_reservation` | a call used more than it had reserved while the project was running | returns the project to running while its recorded exposure is inside its recorded ceiling; above it the stop stays |
 
+- **A usage stop records what it replaced.** The settlement of a call stops
+  its project whatever the project was doing, also a project its owner had
+  paused or stopped, or one that had failed. The settlement now records what it
+  replaced (`usage_stop` with the previous status and detail, once per stop).
+  The resume acts only when that record says the project was running, and
+  counts its delay and the time given back to the waiting mission from the
+  record. When the record says the settlement replaced an earlier stop, that
+  stop is put back (`usage_stop_lifted`) and is decided by its own rule;
+  nothing is started by the usage rule. A usage stop that replaced a paused,
+  stopped or failed project, or one without a record, stays for the owner.
 - **Evidence that does not fit.** This failure is deterministic, so a blind
   retry cannot change it. The database asks for a measurement (`attest`); the
   server assembles the evidence the failed session would have now, with the
@@ -297,10 +307,11 @@ resolve exceptions, commission the next step). When one ends without a decision:
 - **A call whose outcome stayed unknown.** A call left `uncertain` keeps its
   whole reservation and is never settled; one such call makes closure
   impossible. For a covered project a call that has no provider receipt and no
-  ledger projection after one hour is settled at the full reservation it holds
-  (`unknown_call_settled`, receipt `settlement: reservation_retained`). Nothing
-  is released. A call with a ledger projection still needs its provider
-  receipt.
+  ledger projection after one hour is settled at the full reservation it holds.
+  The call's receipt stays empty, because a receipt is proof of a provider
+  response and there is none; the settlement and its basis are a project event
+  (`unknown_call_settled`, `settlement: reservation_retained`). Nothing is
+  released. A call with a ledger projection still needs its provider receipt.
 - **The same coordination error twice.** Two identical coordination errors end
   a project as `failed`, which nothing resumes. A covered project is stopped
   instead, with the full text of the error, and retried as above.

@@ -29,6 +29,7 @@ const ERROR_CLAUSE = "if p.repeated_errors>=1 then terminal_failure:=true;action
 const BOUND = 'Project management cannot achieve its objective within bounded retry authority';
 const EVIDENCE = 'Management evidence could not be prepared within its existing input limit. Saved work and unused inference authority are preserved.';
 const USAGE = 'Actual provider usage exceeded reserved authority; receipt preserved for reconciliation.';
+const USAGE_CLAUSE = " update work_projects set status='blocked',detail='" + USAGE + "' where id=pid;";
 const WATCHDOG = "No new completed artifact or external execution transition for 00:45:00 in assessment. Work is blocked; saved results and charges are retained.";
 const COORDINATION = 'Project coordination error: Error; Closure evidence or financial position changed';
 const EXPIRED = 'Mission deadline reached. Inspect partial results; no new work will start.';
@@ -40,7 +41,9 @@ test('the migration names every stop it resumes and changes no allowance, ceilin
   assert.ok(baseName && migrationName && migrationName > baseName, 'the recovery migration follows the one it extends');
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
   assert.ok(sql.includes('$old$' + ERROR_CLAUSE + '$old$'), 'the repeated-error rule is changed at its exact clause');
-  assert.equal(sql.split('raise exception').length - 1, 1, 'a finish function without exactly that clause is left unchanged');
+  assert.ok(sql.includes('$old$' + USAGE_CLAUSE + '$old$'), 'the usage stop is changed at its exact statement');
+  assert.ok(sql.includes("$new$||anchor);"), 'and that statement itself is kept: when the stop is set, and what it stops, is unchanged');
+  assert.equal(sql.split('raise exception').length - 1, 2, 'a function without exactly its clause is left unchanged and the migration stops');
   const grants = [...sql.matchAll(/^\s*grant\s+([^;]+);/gim)].map(match => match[1].replace(/\s+/g, ' ').trim());
   assert.deepEqual(grants.sort(), [
     'execute on function public.project_restore_mission_window(uuid,uuid,timestamptz) to service_role',
@@ -52,6 +55,7 @@ test('the migration names every stop it resumes and changes no allowance, ceilin
   const writes = [...new Set([...sql.matchAll(/^\s*(insert into|update|delete from)\s+([a-z_.]+)/gim)].map(match => match[1].toLowerCase() + ' ' + match[2]))];
   assert.deepEqual(writes.sort(), ['insert into public.project_events', 'update public.agent_missions', 'update public.mission_calls',
     'update public.project_organization_nodes', 'update public.work_projects']);
+  assert.match(sql, /\$new\$ insert into project_events\(project_id,event,data\) select stopped\.id,'usage_stop',/, 'the usage stop gains a record and nothing else');
   for (const update of sql.match(/update public\.work_projects set[^;]+;/g))
     assert.doesNotMatch(update, /token_allowance|max_missions|max_cycles|deadline=|ceiling|approved_hash|approval_hash|spec=/, 'no allowance, limit, deadline or scope of the project is changed: ' + update);
   for (const update of sql.match(/update public\.agent_missions set[^;]+;/g))
@@ -148,6 +152,17 @@ test('named stops return a covered project to work; unknown stops, uncovered pro
        update work_projects set lease=null,lease_until=null where id=p.id;
        return true;
       end $function$;
+      -- The settlement of a call in miniature, with the statement the migration changes, verbatim.
+      create function public.project_org_call_settlement() returns trigger language plpgsql security definer set search_path to 'public' as $function$
+      declare pid uuid;total numeric;begin
+       select m.project_id into pid from mission_assignments j join agent_missions m on m.id=j.mission_id where j.id=new.job_id;
+       select coalesce(sum(c.organization_exposure_microusd),0) into total from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=pid and c.id<>new.id;
+       total:=total+coalesce(new.organization_exposure_microusd,0);
+       if total>(select ceiling_microusd from project_organization_authority where project_id=pid) or new.actual_tokens>new.reserved_tokens then
+${USAGE_CLAUSE}
+       end if;return new;
+      end $function$;
+      create trigger project_org_call_settle before update on mission_calls for each row execute function public.project_org_call_settlement();
       insert into standalone_owner_bindings values('${owner}','${actor}','${chat}');
     `);
     await client.query(read(baseName));
@@ -349,17 +364,68 @@ test('named stops return a covered project to work; unknown stops, uncovered pro
     assert.ok(Math.abs(((await mission(deciding.lifecycle)).deadline - Date.now()) / 60000 - 20) < 2, 'so has the mission a management session is deciding about');
     assert.equal((await events(deciding, 'standing_project_retry'))[0].missionWindow.missionId, deciding.lifecycle);
     assert.deepEqual(await state(deciding).then(s => [s.status, s.active_mission_id]), ['running', decision.m], 'the session that was deciding stays the active mission');
-    const usage = await project({ceiling: 1000}); await cover(usage);
-    const usageJob = id(), usageCall = id();
-    await client.query("insert into mission_assignments(id,mission_id,role,status) values($1,$2,'compose','completed')", [usageJob, usage.lifecycle]);
-    await client.query("insert into mission_calls(id,job_id,status,reserved_tokens,actual_tokens,organization_exposure_microusd,created_at) values($1,$2,'completed',10,12,900,clock_timestamp()-interval '6 minutes')", [usageCall, usageJob]);
-    await stop(usage, USAGE, 6, {event: null});
+    // A usage stop is set by the settlement of a call, whatever the project was doing. It records what it replaced
+    // and is resumed only when that was a running project, counted from the moment the stop was set.
+    const settleOver = async (target, {reserved = 10, actual = 12, exposure = 900} = {}) => {
+      const job = id(), call = id();
+      await client.query("insert into mission_assignments(id,mission_id,role,status) values($1,$2,'compose','completed')", [job, target.lifecycle]);
+      await client.query("insert into mission_calls(id,job_id,status,reserved_tokens,organization_exposure_microusd,created_at) values($1,$2,'reserved',$3,$4,clock_timestamp()-interval '40 minutes')", [call, job, reserved, exposure]);
+      await client.query("update mission_calls set status='completed',actual_tokens=$2 where id=$1", [call, actual]);
+      return call;
+    };
+    const age = (target, event, minutes) => client.query('update project_events set created_at=clock_timestamp()-make_interval(mins=>$3) where project_id=$1 and event=$2', [target.p, event, minutes]);
+    const usage = await project({ceiling: 1000, lifecycleMinutes: 20}); await cover(usage);
+    await client.query("update work_projects set status='running',detail='Working',active_mission_id=$2 where id=$1", [usage.p, usage.lifecycle]);
+    const overCall = await settleOver(usage);
+    assert.deepEqual(await state(usage).then(s => [s.status, s.detail]), ['blocked', USAGE], 'the settlement stops the project exactly as before');
+    assert.deepEqual(await events(usage, 'usage_stop'), [{callId: overCall, previousStatus: 'running', previousDetail: 'Working', reservedTokens: 10, actualTokens: 12}], 'and records what it replaced');
+    assert.deepEqual(await resume(usage).then(r => [r.waiting, r.kind, r.round]), [true, 'usage_over_reservation', 1], 'the delay counts from the stop, not from the call that was made forty minutes earlier');
+    await age(usage, 'usage_stop', 6);
+    await settleOver(usage, {exposure: 50});
+    assert.equal((await events(usage, 'usage_stop')).length, 1, 'a second call over its reservation during the same stop adds no second record');
+    const usageWindow = (await mission(usage.lifecycle)).deadline;
     assert.deepEqual(await resume(usage).then(r => [r.resumed, r.kind]), [true, 'usage_over_reservation'], 'one call over its reservation, inside the recorded ceiling');
-    await stop(usage, USAGE, 6, {event: null});
-    await client.query("update mission_calls set organization_exposure_microusd=1001,created_at=clock_timestamp()-interval '3 hours' where id=$1", [usageCall]);
+    assert.ok(Math.abs(((await mission(usage.lifecycle)).deadline - usageWindow) / 60000 - 6) < 1, 'the waiting mission gets back the six minutes the stop took, not the forty since the call');
+    assert.ok(Math.abs((Date.now() - Date.parse((await events(usage, 'standing_project_retry')).at(-1).blockedAt)) / 60000 - 6) < 1, 'and the round records when the stop was set');
+    await settleOver(usage, {exposure: 200});
+    await age(usage, 'usage_stop', 12);
     assert.deepEqual(await resume(usage).then(r => [r.held, r.kind]), [true, 'usage_over_reservation'], 'above the recorded ceiling the stop stays');
     assert.equal((await state(usage)).status, 'blocked');
     assert.equal(await value('select ceiling_microusd::int from project_organization_authority where project_id=$1', [usage.p]), 1000, 'the ceiling is never changed here');
+    for (const [status, detail] of [['paused', 'Paused by the owner'], ['stopped', 'Stopped by the owner'], ['failed', 'Project coordination failed']]) {
+      const other = await project(); await cover(other);
+      await client.query('update work_projects set status=$2,detail=$3 where id=$1', [other.p, status, detail]);
+      await settleOver(other); await age(other, 'usage_stop', 180);
+      assert.deepEqual(await state(other).then(s => [s.status, s.detail]), ['blocked', USAGE], 'the settlement stops a ' + status + ' project too, as before');
+      assert.equal((await events(other, 'usage_stop'))[0].previousStatus, status);
+      assert.equal(await resume(other), null, 'a usage stop that replaced a ' + status + ' project is not resumed');
+      assert.deepEqual(await state(other).then(s => [s.status, s.detail, s.rounds]), ['blocked', USAGE, 0]);
+    }
+    // A usage stop that replaced an earlier stop puts that stop back; the earlier stop is decided by its own rule.
+    const over = await project({ceiling: 1000}); await cover(over);
+    await stop(over, 'Project coordination error: Error; over', 30);
+    await settleOver(over);
+    assert.deepEqual(await state(over).then(s => [s.status, s.detail]), ['blocked', USAGE]);
+    assert.deepEqual(await resume(over).then(r => [r.waiting, r.kind]), [true, 'usage_over_reservation'], 'after its own delay');
+    await age(over, 'usage_stop', 6);
+    assert.deepEqual(await resume(over).then(r => [r.restored, r.kind]), [true, 'usage_over_reservation']);
+    assert.deepEqual(await state(over).then(s => [s.status, s.detail, s.rounds]), ['blocked', 'Project coordination error: Error; over', 0], 'the earlier stop is back and nothing was started');
+    assert.deepEqual(await events(over, 'usage_stop_lifted').then(rows => rows.map(row => row.restoredDetail)), ['Project coordination error: Error; over']);
+    assert.deepEqual(await resume(over).then(r => [r.resumed, r.kind]), [true, 'coordination_error'], 'and is resumed by its own rule');
+    const overUnknown = await project({ceiling: 1000}); await cover(overUnknown);
+    await stop(overUnknown, 'Verification is required before continuation', 30);
+    await settleOver(overUnknown); await age(overUnknown, 'usage_stop', 6);
+    assert.equal((await resume(overUnknown)).restored, true);
+    assert.equal(await resume(overUnknown), null, 'an earlier stop that is not named stays, with its own text');
+    assert.deepEqual(await state(overUnknown).then(s => [s.status, s.detail, s.rounds]), ['blocked', 'Verification is required before continuation', 0]);
+    const overHeld = await project({ceiling: 1000}); await cover(overHeld);
+    await stop(overHeld, 'Project coordination error: Error; held', 30);
+    await settleOver(overHeld, {exposure: 1200}); await age(overHeld, 'usage_stop', 6);
+    assert.deepEqual(await resume(overHeld).then(r => [r.held, r.kind]), [true, 'usage_over_reservation'], 'above the recorded ceiling the usage stop stays over the earlier one');
+    assert.deepEqual(await state(overHeld).then(s => [s.status, s.detail]), ['blocked', USAGE]);
+    const unrecorded = await project(); await cover(unrecorded);
+    await stop(unrecorded, USAGE, 180, {event: null});
+    assert.equal(await resume(unrecorded), null, 'a usage stop without a record of what it replaced is left alone');
 
     // ---- 6. a call whose outcome stayed unknown ----------------------------------------------------------------
     const call = async (target, options = {}) => {
@@ -382,10 +448,10 @@ test('named stops return a covered project to work; unknown stops, uncovered pro
     assert.deepEqual(pass.settled, [unknownCall], 'only a call of a covered project, unknown for an hour, without receipt or ledger projection');
     const done = await callRow(unknownCall);
     assert.deepEqual([done.status, done.actual_tokens, done.reserved_tokens, done.exposure], ['completed', 46439, 46439, 650146], 'settled at the reservation it already held; its exposure is unchanged');
-    assert.deepEqual([done.provider_receipt.settlement, done.provider_receipt.reservedTokens, done.provider_receipt.costBasis],
-      ['reservation_retained', 46439, 'reservation; no observed usage and no invoiced cost'], 'and marked as a settlement without observed usage');
+    assert.equal(done.provider_receipt, null, 'the receipt stays empty: there is no provider response to prove');
     assert.deepEqual(await mission(settled.lifecycle).then(m => [m.actual_tokens, m.reserved_tokens]), [7316 + 46439, 53755], 'the mission records it as used; nothing is released');
-    assert.deepEqual(await events(settled, 'unknown_call_settled').then(rows => rows.map(row => [row.callId, row.reservedTokens])), [[unknownCall, 46439]]);
+    assert.deepEqual(await events(settled, 'unknown_call_settled').then(rows => rows.map(row => [row.callId, row.reservedTokens, row.settlement, /no provider receipt exists/.test(row.basis)])),
+      [[unknownCall, 46439, 'reservation_retained', true]], 'the settlement and its basis are a project event');
     assert.deepEqual([await callRow(recent), await callRow(receipted), await callRow(projected), await callRow(completed), await callRow(strangersCall)], untouched);
     assert.deepEqual((await value('select public.project_standing_resume_due() r')).settled, [], 'settling is done once');
     assert.deepEqual(await value('select public.project_settle_unknown_calls($1) r', [strangerProject.p]), {settled: []}, 'a project without a standing authorization is not settled');

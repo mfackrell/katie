@@ -28,7 +28,8 @@ begin;
 --    project closure impossible. Under a standing authorization, a call that
 --    has no provider receipt and no ledger projection after one hour is settled
 --    at its full reservation. Nothing is released and nothing is charged that
---    was not already charged; the settlement is marked as such and recorded.
+--    was not already charged. The call's receipt stays empty, because there is
+--    none; the settlement and its basis are recorded as a project event.
 --
 -- 4. THE SAME COORDINATION ERROR TWICE. Two identical coordination errors set a
 --    project to 'failed', which nothing can resume. For a covered project the
@@ -38,6 +39,14 @@ begin;
 -- The resume now names the stop it acts on and records that name. A stop it
 -- does not know is left alone. No allowance, ceiling, approval or reservation
 -- is created or changed, and the project deadline is never moved.
+--
+-- One stop is set by the settlement of a call, whatever the project was doing
+-- at that moment: a call that used more than it had reserved. It overwrites a
+-- project its owner had paused or stopped just as it overwrites a running one,
+-- and it wrote no record. That stop now records what it replaced. It is
+-- resumed only when it replaced a running project. When it replaced an
+-- earlier stop, that stop is put back and decided by its own rule. A project
+-- its owner had paused or stopped, or one that had failed, is never started.
 
 -- Under a standing authorization, settles the calls of a project whose provider
 -- outcome has stayed unknown for an hour, at the reservation they already hold.
@@ -59,16 +68,14 @@ begin
   order by call.created_at,call.id
   for update of call
  loop
-  update public.mission_calls set actual_tokens=c.reserved_tokens,status='completed',
-   provider_receipt=jsonb_build_object('version',1,'settlement','reservation_retained',
-    'reason','The provider outcome of this call stayed unknown. It is settled at the full reservation it already held; no usage was reported.',
-    'reservedTokens',c.reserved_tokens,'unknownSince',c.created_at,'settledAt',clock_timestamp(),
-    'standingAuthorizationId',standing,'costBasis','reservation; no observed usage and no invoiced cost')
-   where id=c.id;
+  -- The receipt of a call is proof of a provider response. There is none, so
+  -- it stays empty; the basis of the settlement is recorded as a project event.
+  update public.mission_calls set actual_tokens=c.reserved_tokens,status='completed' where id=c.id;
   update public.agent_missions set actual_tokens=actual_tokens+c.reserved_tokens where id=c.mission_id;
   insert into public.project_events(project_id,event,data) values(p_project,'unknown_call_settled',jsonb_build_object(
    'callId',c.id,'missionId',c.mission_id,'model',c.model,'reservedTokens',c.reserved_tokens,
-   'unknownSince',c.created_at,'standingAuthorizationId',standing));
+   'unknownSince',c.created_at,'standingAuthorizationId',standing,'settlement','reservation_retained',
+   'basis','The provider outcome of this call stayed unknown. It is settled at the full reservation it already held. No usage was reported and no provider receipt exists.'));
   settled:=settled||jsonb_build_array(c.id);
  end loop;
  return jsonb_build_object('settled',settled);
@@ -120,6 +127,22 @@ begin
  end if;
 end $patch$;
 
+-- The settlement of a call stops its project when the call used more than it
+-- had reserved, or the recorded ceiling is passed. When the stop is set, and
+-- what it stops, is unchanged; it now records what it replaced. Changed in
+-- place at its one statement.
+do $patch$
+declare body text; anchor text;
+begin
+ body:=pg_get_functiondef('public.project_org_call_settlement()'::regprocedure);
+ if position('''usage_stop''' in body)=0 then
+  anchor:=$old$ update work_projects set status='blocked',detail='Actual provider usage exceeded reserved authority; receipt preserved for reconciliation.' where id=pid;$old$;
+  if (length(body)-length(replace(body,anchor,'')))/length(anchor)<>1 then raise exception 'Unexpected usage stop statement'; end if;
+  body:=replace(body,anchor,$new$ insert into project_events(project_id,event,data) select stopped.id,'usage_stop',jsonb_build_object('callId',new.id,'previousStatus',stopped.status,'previousDetail',stopped.detail,'reservedTokens',new.reserved_tokens,'actualTokens',new.actual_tokens) from work_projects stopped where stopped.id=pid and not (stopped.status='blocked' and stopped.detail is not distinct from 'Actual provider usage exceeded reserved authority; receipt preserved for reconciliation.');$new$||anchor);
+  execute body;
+ end if;
+end $patch$;
+
 -- Returns a blocked project that is covered by a standing authorization to
 -- running, for the stops named below and no other, after a delay that doubles
 -- with every round (five minutes up to one hour).
@@ -131,7 +154,9 @@ end $patch$;
 --  coordination_error      the project worker recorded a coordination error
 --  no_progress             the progress watchdog stopped the project
 --  usage_over_reservation  a call used more than it had reserved; resumed only
---                          while the project stays inside its recorded ceiling
+--                          when the stop's own record shows that it replaced a
+--                          running project, and only while the project stays
+--                          inside its recorded ceiling
 --
 -- Returns null when it does not apply, the time it waits for, a request for the
 -- measurement ({"attest":true,...}), or the round it started.
@@ -140,6 +165,7 @@ create or replace function public.project_standing_resume(p_project uuid,p_evide
  returns jsonb language plpgsql security definer set search_path to 'public','pg_temp' as $function$
 declare p public.work_projects; m public.agent_missions; standing uuid; kind text; node uuid; job uuid; target uuid;
  since timestamptz; stopped timestamptz; rounds integer; due timestamptz; note text; exposure numeric; ceiling numeric; restored jsonb;
+ usage_at timestamptz; usage_before text; usage_detail text;
  uuid_text constant text:='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
  evidence_stop constant text:='Management evidence could not be prepared within its existing input limit. Saved work and unused inference authority are preserved.';
  bound_stop constant text:='Project management cannot achieve its objective within bounded retry authority';
@@ -151,7 +177,12 @@ begin
  select * into m from public.agent_missions where id=p.active_mission_id and project_id=p.id;
 
  -- What stopped the project. A stop that is not named here is not resumed.
- if p.detail=usage_stop then kind:='usage_over_reservation';
+ if p.detail=usage_stop then
+  -- Set by the settlement of a call, whatever the project was doing. Its own
+  -- record says what it replaced; without that record it is left alone.
+  select e.created_at,e.data->>'previousStatus',e.data->>'previousDetail' into usage_at,usage_before,usage_detail from public.project_events e
+   where e.project_id=p.id and e.event='usage_stop' order by e.created_at desc,e.id desc limit 1;
+  if usage_before='running' or usage_before='blocked' and usage_detail is not null then kind:='usage_over_reservation'; end if;
  elsif p.detail like 'Project coordination error: %' or p.detail='Project coordination failed' then kind:='coordination_error';
  elsif p.detail like 'No new completed artifact or external execution transition for %' then kind:='no_progress';
  elsif m.id is not null and p.detail in (evidence_stop,bound_stop) then
@@ -183,12 +214,7 @@ begin
    where e.project_id=p.id and e.event in ('child','advance','preview','browser','retry','complete');
   select count(*) into rounds from public.project_events e
    where e.project_id=p.id and e.event='standing_project_retry' and e.data->>'kind'=kind and e.created_at>since;
-  if kind='usage_over_reservation' then
-   -- This stop is set by the settlement of a call and writes no event.
-   select coalesce(max(call.created_at),p.updated_at) into stopped from public.mission_calls call
-    join public.mission_assignments call_job on call_job.id=call.job_id
-    join public.agent_missions call_mission on call_mission.id=call_job.mission_id
-    where call_mission.project_id=p.id;
+  if kind='usage_over_reservation' then stopped:=usage_at;
   else
    select coalesce(max(e.created_at),p.updated_at) into stopped from public.project_events e
     where e.project_id=p.id and e.event in ('block','error');
@@ -208,6 +234,14 @@ begin
    where account.developer_project_id=p.id and paid.legacy_mission_call_id is null);
   select a.ceiling_microusd into ceiling from public.project_organization_authority a where a.project_id=p.id;
   if ceiling is null or exposure>ceiling then return jsonb_build_object('held',true,'kind',kind,'reason','recorded exposure is above the recorded ceiling'); end if;
+  if usage_before='blocked' then
+   -- The settlement replaced an earlier stop. That stop is put back and is
+   -- decided by its own rule; nothing is started here.
+   update public.work_projects set detail=usage_detail where id=p.id;
+   insert into public.project_events(project_id,event,data) values(p.id,'usage_stop_lifted',jsonb_build_object(
+    'restoredDetail',usage_detail,'usageStopAt',usage_at,'standingAuthorizationId',standing));
+   return jsonb_build_object('restored',true,'kind',kind,'projectId',p.id);
+  end if;
  end if;
 
  if kind='management_evidence' then
