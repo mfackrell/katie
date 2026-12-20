@@ -134,6 +134,11 @@ async function advance(p: Project) {
                 }
             }
             const failedCoordinator=current.jobs.find(j=>j.status==='failed'&&j.role!=='development');
+            // In organization projects the responsible manager first decides a
+            // failed job's one bounded rerun; the project waits for that decision.
+            if(failedCoordinator&&p.organization_version===1&&!providerControlled&&await projectRpc<boolean>('project_org_manager_attention',{p_mission:m.id})){
+                await finish('wait',{detail:'A failed '+p.phase+' assignment waits for its responsible manager\'s bounded decision.'});return;
+            }
             if(failedCoordinator){await finish('block',{detail:'The '+p.phase+' worker failed before its result could be verified: '+String(failedCoordinator.result?.detail??failedCoordinator.detail??'Unknown coordinator failure')+'. Prior work and charges remain saved; this is not evidence that the implementation needs another coding job.'});return;}
             const reviews = current.jobs.filter(j => j.role === 'review');
             const findings = reviews.flatMap(j => {
@@ -169,6 +174,15 @@ async function advance(p: Project) {
                 p.preview?.browserAcceptance?.passed && p.preview.headSha === p.verified_sha &&
                 assessmentReview?.result?.verdict === 'changes_requested' && assessmentFindings.length);
             const repairFindings = assessmentRepair ? assessmentFindings : findings;
+            // In organization projects the database verifies the failed final
+            // assessment against its recorded review and reopens the package that
+            // carries the verified head. Its manager decides the one bounded repair;
+            // the reopen itself spends no cycle, attempt or usage.
+            if (p.organization_version === 1 && !providerControlled && m.status === 'blocked' && assessmentRepair) {
+                await projectRpc('project_org_reopen_verified_package', { p_project: p.id, p_lease: p.lease, p_findings: assessmentFindings, p_source: 'assessment_review' });
+                await finish('wait', { detail: 'Final assessment failed; the responsible manager decides the bounded repair of the package that carries the verified head.' });
+                return;
+            }
             // Never turn a blocked research/specification/review coordination failure
             // into another coding job. Only a failed development deliverable with
             // actionable reviewer findings is eligible for one targeted repair.
@@ -179,6 +193,14 @@ async function advance(p: Project) {
                 return;
             }
             if(!providerControlled&&m.status==='blocked'&&p.phase==='research'&&await projectRpc<boolean>('recover_project_research',{p_id:p.id,p_lease:p.lease}))return;
+            // A lifecycle mission stopped only by its own window waits for its
+            // manager's governed commissioning, which may reopen it within the
+            // project, manager and worker deadlines.
+            if(p.organization_version===1&&!providerControlled&&m.status==='blocked'
+                &&await projectRpc<boolean>('project_org_mission_reopenable',{p_mission:m.id})
+                &&await projectRpc<boolean>('project_org_manager_attention',{p_mission:m.id})){
+                await finish('wait',{detail:'The '+p.phase+' window ended; its responsible manager decides whether to reopen it within the project deadline.'});return;
+            }
             await finish('block', { detail: 'A project milestone is blocked: ' + (notes || m.detail || m.status) });
             return;
         }
@@ -263,7 +285,11 @@ async function advance(p: Project) {
         }
         if (p.phase === 'assessment') {
             const finalRun = [...runs].reverse().find(r => r.kind === 'development' && r.outcome?.head === p.verified_sha);
-            if (!finalRun?.binding || typeof finalRun.outcome?.taskId !== 'string') throw Error('Final verified task binding is missing');
+            if (!finalRun?.binding || typeof finalRun.outcome?.taskId !== 'string') {
+                // A named stop of a covered project: it resumes when the recorded state changes.
+                if (p.organization_version === 1) { await finish('block', { detail: 'Final verified task binding is missing; completion and repair wait until the verified binding is restored.' }); return; }
+                throw Error('Final verified task binding is missing');
+            }
             try { assertProjectAssessmentBinding(p, m, finalRun.outcome.taskId); }
             catch {
                 await finish('block', { detail: 'Final assessment is not bound to the accepted task, candidate and approved contract. Saved engineering remains available; completion is withheld.' });
@@ -272,7 +298,9 @@ async function advance(p: Project) {
             const live = await developmentPreview(await readTask(finalRun.outcome.taskId), acceptanceBinding(finalRun.binding));
             if (!live || live.headSha !== p.verified_sha) { await finish('wait', { detail: 'Final preview evidence is not currently verified; completion is withheld.' }); return; }
             const url = new URL(p.spec!.finalContract.path, live.url).href;
-            if(!p.preview?.browserAcceptance?.passed)throw Error('Actual deployed browser evidence is required before completion');
+            // Completion needs passing deployed browser evidence of this candidate.
+            // Without it the deployed check runs again; no repair, cycle or attempt is spent.
+            if(!p.preview?.browserAcceptance?.passed){await finish('preview',{...live,url});return;}
             if(live.deploymentId!==p.preview.deploymentId||live.statusId!==p.preview.statusId||url!==p.preview.url){await finish('preview',{...live,url});return;}
             const visualAuthorization=(m.project_evidence as {acceptedAssessmentAuthorizationId?:unknown}|null)?.acceptedAssessmentAuthorizationId;
             const assessmentReview=visualAuthorization?current.jobs.find(job=>job.role==='review'&&job.job_key==='review'&&job.status==='completed'&&job.result?.verdict==='pass'):undefined;
@@ -327,7 +355,16 @@ async function advance(p: Project) {
             }
             const result=progress.result;
             if(result.passed){await finish('browser',result);return;}
-            const failures=result.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail).join('\n');
+            const failed=result.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail);
+            const failures=failed.join('\n');
+            // In organization projects the database verifies the failed deployed
+            // check against its stored acceptance units and reopens the package
+            // that carries the verified head; its manager decides the bounded repair.
+            if(p.organization_version===1&&!providerControlled&&failed.length){
+              await projectRpc('project_org_reopen_verified_package',{p_project:p.id,p_lease:p.lease,p_findings:failed,p_source:'deployed_browser'});
+              await finish('wait',{detail:'Actual deployed browser acceptance failed; the responsible manager decides the bounded repair of the package that carries the verified head.'});
+              return;
+            }
             const attempts=runs.filter(r=>r.kind==='development'&&r.milestone_index===p.spec!.milestones.length-1).length;
             await finish(!providerControlled&&p.cycles<p.max_cycles&&attempts<2?'retry':'block',{detail:'Actual deployed browser acceptance failed. Repair the unmet original requirements: '+failures,findings:result.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail)});
         }catch(error){if(error instanceof PreviewAccessUnavailable){await finish('block',{detail:error.message,impediment:projectImpediment(p,error.message,[`Attempted approved acceptance against ${p.preview.url}.`],`Restore access to the approved preview ${p.preview.url} through the existing authenticated connection.`)});return;}throw error;}

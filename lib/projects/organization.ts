@@ -15,7 +15,7 @@ import type {OrchestrationChoice} from '@/lib/orchestration/routing';
 import {missionInputLimit,DEFAULT_MISSION_INPUT_LIMIT} from '@/lib/missions/request-budget';
 import {RESEARCH_TOOL_TOKENS_PER_CALL,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/missions/types';
 import {canonical} from './contract';
-import {smartContractFields,smartSqlRejection,smartJsonbChars,commissioningSmartCapacity,commissioningSmartCapacityInstruction,smartPackageCapacityFields,smartAssignmentCapacityFields,type SmartCapacityDiagnostic} from './smart-diagnostics';
+import {smartContractFields,smartSqlRejection,smartJsonbChars,commissioningSmartCapacity,commissioningSmartCapacityInstruction,smartPackageCapacityFields,smartAssignmentCapacityFields,packageRepairCapacityFields,type PackageRepairAvailability,type SmartCapacityDiagnostic} from './smart-diagnostics';
 import {managementScope,selectManagementEvidenceIds,buildManagementDecisionContext,pendingWorkerMissionIds,type ManagementNode,type ManagementRow,type AssignmentBinding,type AssignmentStatus} from './management-context';
 import {nativePackageResourceInstruction,nativePackageRepairCommand,nativePackageLifecycleProposal,type NativePackageCapacity,type NativePackageFailureCheckpoint} from './native-package-resources';
 
@@ -70,7 +70,7 @@ export async function executiveChoices(choices:OrchestrationChoice[]):Promise<Or
 }
 export const MANAGEMENT_INSTRUCTION=`You are a management-only agent in a persistent software organization. Return ONLY a JSON array of management commands. Never write code, perform research, run tests, or substitute your own technical output for execution workers. Managers manage; workers execute.
 Native research reserves ${RESEARCH_TOOL_TOKENS_PER_CALL} tokens per permitted search call (one to four calls) and ${DEFAULT_WORK_OUTPUT_TOKENS} output tokens, PLUS actual input and routing. Research SMART estimates and token limits must cover that complete workload within existing delegated authority. Do not commission a contract below that execution floor; use analysis only when supplied evidence actually suffices, never to relabel required live research.
-For an existing unexecuted ordinary lifecycle assignment, authorize_assignment may correct resources by including expectedContractHash on the command equal to the supplied current contractHash. Copy the complete saved contract, changing only tokens, estimate.tokens and deadline. Preserve instruction, capability, scope, acceptance and all other fields. The corrected limits must fit the worker's existing delegation including its other contracts and future review. Substantive paid execution or external dispatch cannot use this correction. A native-verified routing-only request denial is corrected deterministically by the application, preserving every paid routing receipt. Do not create replacement assignments or repeat the planning stage.
+For an existing unexecuted ordinary lifecycle assignment, authorize_assignment may correct resources by including expectedContractHash on the command equal to the supplied current contractHash. Copy the complete saved contract, changing only tokens, estimate.tokens and deadline. Preserve instruction, capability, scope, acceptance and all other fields. The corrected limits must fit the worker's existing delegation including its other contracts and future review. Substantive paid execution or external dispatch cannot use this correction. A native-verified routing-only request denial is corrected deterministically by the application, preserving every paid routing receipt. The same correction runs a failed lifecycle assignment once more when the application lists it for a rerun (every call settled, offered once), corrects a contracted assignment that admission returned to you, and reopens a lifecycle mission stopped only by its own window within the project, manager and worker deadlines. Do not create replacement assignments or repeat the planning stage.
 Use saved rejection field paths to correct the next contract against the supplied schema and exact parent objective; never repeat an unchanged rejected proposal. An owned open exception requires a substantive corrective decision, authenticated resolution or escalation. A ready-only response cannot dispose of it.
 Interpret the original owner objective. Define goals, architecture responsibilities and measurable acceptance. For a bounded objective covered by one approved milestone and its full final contract, the Project Director may directly appoint one developer with analysis/development authority and one distinct analysis-capable reviewer without development authority. The developer also composes; those two workers perform research, specification and assessment under separate SMART contracts. Functional Directors (kind manager) are optional when separate functional responsibilities justify them. Functional Directors commission subordinate directors, managers or workers. Managers organize workstreams and commission managers, supervisors or workers. Supervisors commission only individual workers. All leadership levels remain management-only; workers cannot delegate. Appoint only needed organizations; there is no predetermined count or depth. Establish purpose and direction before commissioning work. Independent QA must remain separate from development. Use the supplied existing execution team where appropriate through reuseAgentId. Reuse does not change worker permissions.
 Before assigning any worker, decompose the objective until it is suitable for one agent. SMART admission requires one objective, one deliverable, explicit inventory (coding requires exact files, never directories or wildcards), measurable acceptance with verification evidence, the exact parentObjective, current capabilities, deadline, token cap and bounded assignment attempts. Sizing is an uncertain management estimate, not proof that the worker will succeed. Record workload/context inventory, estimation rationale and uncertainty. Oversized work must be decomposed; never inflate estimates or invent evidence. Auto-generated planning/revision assignments without a separately authorized contract fail closed.
@@ -86,7 +86,7 @@ authorize_assignment: {action:"authorize_assignment",assignmentId:directWorkerAs
 assign: {action:"assign",nodeId:directWorkerUUID,capability:"analysis"|"research"|"writing"|"repository_review",smart:SingleWorkerContract}. Delegate technical research/design work to your direct worker through the existing mission worker. Commission coding packages bound to existing approved milestones. A Project Director may directly commission only a single package whose milestone contract covers the full approved final contract; use justified subordinate management for multiple packages. Managers never execute the delegated technical work themselves.
 commission_package: {action:"commission_package",workerId:directWorkerUUID,writerId:directWorkerUUID,reviewerId:distinctDirectWorkerUUID,milestoneIndex:integer,objective,deliverables:["artifact"],interfaces:["interface"],acceptance:["measurable criterion"],dependencies:[earlierPackageUUID],paths:["delegated/path/"],tokens:integer,ceilingMicrousd:integer,deadline:ISO8601,maxAttempts:integer,tasks:{development:SingleWorkerContract,compose:SingleWorkerContract,review:SingleWorkerContract}}. Immediate management owner only. Choose your own workers; technical composition and review also belong to workers. Packages execute approved milestones in cumulative order; scope and resources must fit the original envelope and your delegation. Preserve protected lifecycle reserves. Package budgets cover all attempts, not a fresh allowance per repair.
 evaluate_package: {action:"evaluate_package",packageId,assignmentId,accepted:boolean,checks:[{criterion:"exact package criterion",passed:true,assignmentId,evaluation}],findings:["actionable defect"]}. Only the responsible manager evaluates the latest terminal attempt against the original package. Rejection preserves artifacts and charges. Acceptance permits milestone progression, not component or project closure.
-repair_package: {action:"repair_package",packageId}. Commission a bounded correction of your rejected package, retaining its original contract, scope, worker, financial usage and attempt history. Routine corrections stay local.
+repair_package: {action:"repair_package",packageId,capacity?:{"role":{expectedContractHash,deadline}}}. Commission a bounded correction of your rejected package, retaining its original contract, scope, worker, financial usage and attempt history. Its role contracts admit the repair assignment within the package's own attempt limit; when a role's window cannot hold one more assignment, capacity sets a later deadline for that role contract, no later than the package, worker, manager and project deadlines. Tokens, cost and attempts are never raised. A final package reopened by a failed assessment or deployed browser check is repaired the same way. Routine corrections stay local.
 dependency: {action:"dependency",nodeId:directChildUUID,dependsOn:directChildUUID}.
 exception: {action:"exception",reason:"routine"|"authority"|"scope"|"resources"|"dependency"|"security"|"objective",detail}. Routine problems stay in your organization. Escalate only insufficient authority, material changes, cross-organization dependencies, policy boundaries or inability to achieve objectives.
 resolve: {action:"resolve",exceptionId,assignmentId,evidence}. Resolve only your assigned open exceptions with actual completed subordinate assignment evidence. Historical open exceptions do not prohibit lawful implementation work to obtain that evidence. Never treat management activity as technical completion, or resolve with a failed assignment or an invented ID.
@@ -281,13 +281,59 @@ export function signedPackageDecisionInstruction(stage:ReturnType<typeof signedP
  return prefix+'The only substantive command available now is repair_package: {action:"repair_package",packageId:'+JSON.stringify(stage.packageId)+'}. The prior rejection is already recorded. Commission only the bounded correction of this same package, with the original SMART scope, workers, findings and attempt history intact. Do not change the saved findings or assert acceptance.';
 }
 
+// A failed final assessment or deployed browser check reopened the accepted
+// package that carries the verified head. Its manager decides the one bounded
+// repair; nothing else is decided in that session.
+export function reopenedPackageStage(principalId:string,project:ManagementRow,packages:ManagementRow[]){
+ if(!['assessment','browser_check'].includes(String(project.phase))||typeof project.verified_sha!=='string')return null;
+ const failure=(p:ManagementRow)=>(p.evidence as ManagementRow|null|undefined)?.independentFailure as ManagementRow|undefined;
+ const owned=packages.filter(p=>p.manager_id===principalId&&p.status==='rejected'&&p.scope_hash===project.approved_hash
+  &&failure(p)?.head===project.verified_sha);
+ if(owned.length!==1||typeof owned[0].id!=='string')return null;
+ const f=failure(owned[0])!;
+ return {packageId:owned[0].id,source:String(f.source),findings:Array.isArray(f.findings)?f.findings.filter((x):x is string=>typeof x==='string'):[]};
+}
+export function reopenedPackageInstruction(stage:NonNullable<ReturnType<typeof reopenedPackageStage>>,availability:PackageRepairAvailability){
+ const roles=availability.contracts.map(c=>({role:c.role,contractHash:c.contractHash,deadline:c.deadline,latestDeadline:c.latestDeadline,
+  estimateSeconds:c.estimateSeconds,remainingSeconds:c.remainingSeconds,deadlineRequired:c.deadlineRequired,admissions:c.admissions,
+  assignmentLimit:c.assignmentLimit,packageAttemptLimit:c.packageAttemptLimit}));
+ return '\nCURRENT DECISION: BOUNDED REPAIR OF THE REOPENED FINAL PACKAGE. The '+(stage.source==='deployed_browser'?'deployed browser check':'final independent assessment')
+  +' of the verified head failed, and the database verified these findings against its stored result: '+JSON.stringify(stage.findings)
+  +'. The package that carries that head is reopened for you: '+JSON.stringify({packageId:stage.packageId,attempts:availability.attempts,attemptLimit:availability.attemptLimit,roles})
+  +'. Return exactly one repair_package {action:"repair_package",packageId:'+JSON.stringify(stage.packageId)+'}, optionally followed by ready. Its role contracts admit the repair assignment within what the package already authorises: one more assignment within the package attempt limit, with tokens and cost unchanged. Where a role has deadlineRequired true its window is too short for one more assignment; add capacity:{"<role>":{expectedContractHash:"<listed contractHash>",deadline:"ISO8601"}} with a deadline no earlier than the current one and no later than its latestDeadline. No other command is available in this turn. The repair keeps the original scope, workers, findings and attempt history; the database checks every limit again.';
+}
+export function assertReopenedPackageCommands(stage:NonNullable<ReturnType<typeof reopenedPackageStage>>,availability:PackageRepairAvailability,batch:ManagementRow[]){
+ const reject=(reason:string,index:number|null=null,action:unknown=null):never=>{throw new ManagementCommandRejection(reason,'reopened_package_stage',index,action);};
+ const repairs=batch.filter(c=>c.action==='repair_package');
+ if(repairs.length!==1||batch.some((c,i)=>c.action!=='repair_package'&&!(c.action==='ready'&&i===batch.length-1)))
+  reject('This decision must contain exactly one repair_package for the reopened package, optionally followed by ready');
+ const c=repairs[0],index=batch.indexOf(c)+1;
+ if(c.packageId!==stage.packageId||Object.keys(c).some(k=>!['action','packageId','capacity'].includes(k)))
+  reject('repair_package must name the reopened package and may carry only capacity',index,'repair_package');
+ if(c.capacity===undefined)return;
+ const capacity=c.capacity as ManagementRow;
+ if(!capacity||typeof capacity!=='object'||Array.isArray(capacity)||!Object.keys(capacity).length)reject('capacity must name role contracts of the package',index,'repair_package');
+ for(const [role,value] of Object.entries(capacity)){
+  const contract=availability.contracts.find(x=>x.role===role),v=value as ManagementRow;
+  if(!contract||!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!=='deadline,expectedContractHash'
+   ||v.expectedContractHash!==contract.contractHash||typeof v.deadline!=='string'||!Number.isFinite(Date.parse(v.deadline)))
+   reject('capacity.'+role+' must carry the listed contractHash as expectedContractHash and an ISO8601 deadline',index,'repair_package');
+ }
+}
+
 // Select the applicable operation from saved state before asking management to
 // size resources. Resolving historical exceptions cannot make blocked work run.
 type WorkerRequestCorrection={assignmentId:string;workerId:string;contractId:string;expectedContractHash:string;
  resources:{tokens:number;estimatedTokens:number;deadline:string}};
+// Work that waits for its manager's decision (project_org_attention): a
+// refused contracted assignment returned to its manager, a failed job with its
+// one bounded rerun, and unexecuted work of a mission stopped by its window.
+export type ManagerAttention={manager_id:string;assignment_id:string;reason:'returned_assignment'|'lifecycle_rerun'|'expired_window'|string};
 export function workerResourceCorrectionStage(principalId:string,previousMissionId:unknown,phase:unknown,
- nodes:ManagementNode[],evidence:ManagementRow[],contracts:ManagementRow[],now=Date.now(),requestCorrections:WorkerRequestCorrection[]=[]){
+ nodes:ManagementNode[],evidence:ManagementRow[],contracts:ManagementRow[],now=Date.now(),requestCorrections:WorkerRequestCorrection[]=[],
+ options:{attention?:ManagerAttention[];projectDeadline?:unknown}={}){
  if(typeof previousMissionId!=='string'||!['research','specification','assessment'].includes(String(phase)))return [];
+ const attention=(options.attention??[]).filter(a=>a.manager_id===principalId);
  const localFailures=new Set([
   'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Verified authorized management model and pricing required"}',
   'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART cumulative token authority exhausted"}',
@@ -297,19 +343,29 @@ export function workerResourceCorrectionStage(principalId:string,previousMission
   const job=evidence.find(e=>e.id===c.target_assignment&&e.mission_id===previousMissionId&&e.agent_id===worker?.agent_id);
   const smart=c.contract as ManagementRow|undefined;
   const requestCorrection=requestCorrections.find(r=>r.assignmentId===job?.id&&r.workerId===worker?.id&&r.contractId===c.id&&r.expectedContractHash===createHash('sha256').update(canonical(smart)).digest('hex'));
+  const reasons=new Set(attention.filter(a=>a.assignment_id===job?.id).map(a=>a.reason));
+  // The one rerun belongs to a failed job; a returned or window-stopped job is still unexecuted.
+  const rerun=reasons.has('lifecycle_rerun')&&job?.status==='failed',returned=reasons.has('returned_assignment'),windowEnded=reasons.has('expired_window');
   if(!worker||c.manager_id!==principalId||c.package_id||c.work_id||!smart||!job||job.lease||job.lease_until||
    !['plan','work','compose','review','revise'].includes(String(job.role))||
    !(['queued','awaiting_approval'].includes(String(job.status))&&job.result==null||
-     job.status==='failed'&&(requestCorrection||job.role==='work'&&localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail)))return [];
-  const expired=Number.isFinite(Date.parse(String(smart.deadline)))&&Date.parse(String(smart.deadline))<=now;
+     job.status==='failed'&&(requestCorrection||rerun||job.role==='work'&&localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail)))return [];
+  // The window that is left for one assignment: the contract, worker and
+  // project deadlines, as admission measures it, against the estimate.
+  const deadlines=[smart.deadline,worker.deadline,options.projectDeadline].map(v=>Date.parse(String(v))).filter(Number.isFinite);
+  const remainingSeconds=deadlines.length?(Math.min(...deadlines)-now)/1000:NaN;
+  const estimateSeconds=Number((smart.estimate as ManagementRow|undefined)?.seconds);
+  const expired=Number.isFinite(remainingSeconds)&&(remainingSeconds<=0||Number.isSafeInteger(estimateSeconds)&&estimateSeconds>0&&remainingSeconds<estimateSeconds);
   const underfunded=smart.capability==='research'&&Number.isSafeInteger(smart.tokens)&&Number(smart.tokens)<=RESEARCH_TOOL_TOKENS_PER_CALL+DEFAULT_WORK_OUTPUT_TOKENS;
-  if(!expired&&!underfunded&&!requestCorrection)return [];
+  if(!expired&&!underfunded&&!requestCorrection&&!rerun&&!returned&&!windowEnded)return [];
   return [{assignmentId:String(job.id),workerId:worker.id,contractId:String(c.id),
-   expectedContractHash:createHash('sha256').update(canonical(smart)).digest('hex'),expired,underfunded,requestCorrection}];
+   expectedContractHash:createHash('sha256').update(canonical(smart)).digest('hex'),expired,underfunded,requestCorrection,
+   ...(rerun?{rerun:true}:{}),...(returned?{returned:true}:{}),...(windowEnded?{windowEnded:true}:{})}];
  }).sort((a,b)=>a.assignmentId.localeCompare(b.assignmentId)).slice(0,15);
 }
 export function workerResourceCorrectionInstruction(stage:ReturnType<typeof workerResourceCorrectionStage>){
  return '\nCURRENT DECISION: CORRECT EXISTING WORKER RESOURCES. The application has selected the applicable commissioning operation from saved execution state. Return exactly one authorize_assignment for EACH listed assignment, optionally followed by ready: '+JSON.stringify(stage)+
+  (stage.some(s=>s.rerun||s.returned||s.windowEnded)?'. rerun: the assignment failed after its own retries with every call settled; this correction runs it once more on the same admission and is offered only once. returned: admission refused the assignment for its SMART authority; correct what expired or ran out. windowEnded: the lifecycle mission stopped only because its window ended; a live deadline within the worker, manager and project deadlines reopens it':'')+
   '. Use the compact resource proposal {action:"authorize_assignment",assignmentId:"listed UUID",expectedContractHash:"listed hash",resources:{tokens:positiveInteger,estimatedTokens:positiveInteger,deadline:"ISO8601"}}. Do not repeat the SMART contract: the application copies its exact saved fields and changes only tokens, estimate.tokens and deadline to your proposed values. Size the real input, routing, required research and output within the current worker allocation, its other contracts and future independent review; choose a live deadline within the existing worker, manager and project deadlines. These are existing assignments, not new work. No resolve, escalate, exception, plan, appointments, new assignments, scope changes or completion commands are available in this turn. The completed plan belongs to an unfinished mission and cannot close an exception. Historical exceptions remain open while their workers produce actual evidence. Native lease, owner authorization, cumulative budgets and unchanged-work checks still govern admission.';
 }
 function retainedSpecificationSeed(job:ManagementRow,evidence:ManagementRow[],missions:ManagementRow[]):boolean{
@@ -612,6 +668,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   evidence,evidenceMissions,plans,dependencies,scopeGrants:grants,workerContracts:workerContracts.map(c=>({...c,contractHash:createHash('sha256').update(canonical(c.contract)).digest('hex')})),
   workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,
   currentMissionIds:typeof previousMissionId==='string'?[previousMissionId]:[],
+  reopenableMissionIds,
  },missionInputLimit(claim));
  const signedPackage=typeof (claim.mission.project_evidence as ManagementRow|null)?.packageExecutionAuthorizationId==='string';
  // Native read-only evidence identifies a settled routing-only admission failure.
@@ -623,9 +680,35 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    if(correction)requestCorrections.push(correction);
   }
  }
- const resourceStage=!providerControlled&&!recovery
-  ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts,Date.now(),requestCorrections):[];
- const pendingStage=!providerControlled&&!recovery&&!resourceStage.length
+ // A final package reopened by a verified failed assessment or deployed check:
+ // its manager decides only its bounded repair, within what it already authorises.
+ const reopened=!providerControlled&&!recovery&&!signedCommissioning&&!signedPackage
+  ?reopenedPackageStage(principalId,projectRecord.data as ManagementRow,packages):null;
+ const repairAvailability=reopened?await rpc<PackageRepairAvailability|null>('project_org_package_repair_availability',{p_package:reopened.packageId}):null;
+ if(reopened&&repairAvailability?.available!==true){
+  const rejected=new ManagementCommandRejection('Final package repair unavailable within its bounded authority: '+(repairAvailability?.limit??'no bounded repair remains')+'. No management inference was purchased.','package_repair_unavailable',1,'repair_package');
+  rejected.evidence.capacityFields=packageRepairCapacityFields(repairAvailability);throw rejected;
+ }
+ // Lifecycle work that waits for this manager: a refused assignment returned
+ // to it, a failed job with its one rerun, or work of a mission stopped only by
+ // its own window. The database decides each; the stage only lists them.
+ // Asked only when the saved state can hold such work: the mission is blocked,
+ // or one of its jobs failed or waits with a contract.
+ const previousJobs=typeof previousMissionId==='string'?evidence.filter(e=>e.mission_id===previousMissionId):[];
+ const previousBlocked=[...pendingMissions,...evidenceMissions].some(m=>m.id===previousMissionId&&m.status==='blocked');
+ const lifecycleDecision=!providerControlled&&!recovery&&!reopened&&typeof previousMissionId==='string'
+  &&['research','specification','assessment'].includes(String(project.phase))
+  &&(previousBlocked||previousJobs.some(e=>e.status==='failed'
+   ||['queued','awaiting_approval'].includes(String(e.status))&&workerContracts.some(c=>c.target_assignment===e.id)));
+ const attentionRows=lifecycleDecision?await rpc<ManagerAttention[]|null>('project_org_attention',{p_mission:previousMissionId}):null;
+ const attention=Array.isArray(attentionRows)?attentionRows.filter(a=>a&&a.manager_id===principalId):[];
+ const reopenableMissionIds=!providerControlled&&typeof previousMissionId==='string'&&previousBlocked
+  &&pendingMissions.some(m=>m.id===previousMissionId)&&['research','specification','assessment'].includes(String(project.phase))
+  &&await rpc<boolean>('project_org_mission_reopenable',{p_mission:previousMissionId})===true?[String(previousMissionId)]:[];
+ const resourceStage=!providerControlled&&!recovery&&!reopened
+  ?workerResourceCorrectionStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,workerContracts,Date.now(),requestCorrections,
+   {attention,projectDeadline:(projectRecord.data as ManagementRow).deadline}):[];
+ const pendingStage=!providerControlled&&!recovery&&!reopened&&!resourceStage.length
   ?pendingWorkerCommissioningStage(principalId,(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId,project.phase,focused,evidence,statuses,workerContracts,bindings,pendingMissions):[];
  let nativePackageCapacity:NativePackageCapacity|null=null,nativePackageCheckpoint:NativePackageFailureCheckpoint|null=null;
  if(!providerControlled&&!recovery&&!signedCommissioning&&!signedPackage&&project.phase==='development'&&typeof previousMissionId==='string'){
@@ -819,6 +902,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  }
  let decisionInstruction=instruction;
  if(nativePackageCapacity&&nativePackageCheckpoint)decisionInstruction+=nativePackageResourceInstruction(nativePackageCapacity,nativePackageCheckpoint);
+ else if(reopened&&repairAvailability)decisionInstruction+=reopenedPackageInstruction(reopened,repairAvailability);
  else if(resourceStage.length)decisionInstruction+=workerResourceCorrectionInstruction(resourceStage);
  else if(pendingStage.length)decisionInstruction+=pendingWorkerCommissioningInstruction(pendingStage);
  if(signedPackage){
@@ -861,6 +945,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  if(nativePackageCapacity&&nativePackageCheckpoint){
   try{nativePackageRepairCommand(nativePackageCapacity,nativePackageCheckpoint,batch);}
   catch(error){const rejected=new ManagementCommandRejection(error instanceof Error?error.message:'Explicit native package resources required','native_package_resources',1,'repair_package');rejected.evidence.proposalHash=proposalHash;throw rejected;}
+ }
+ if(reopened&&repairAvailability){
+  try{assertReopenedPackageCommands(reopened,repairAvailability,batch);}
+  catch(error){if(error instanceof ManagementCommandRejection)error.evidence.proposalHash=proposalHash;throw error;}
  }
  if(resourceStage.length){
   try{batch=expandWorkerResourceCorrections(resourceStage,batch,workerContracts);commands=batch;}
@@ -946,10 +1034,21 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    const target=single.c.action==='authorize_assignment'?evidence.find(e=>e.id===single.c.assignmentId):undefined;
    const worker=single.c.action==='assign'?focused.find(n=>n.id===single.c.nodeId)
     :focused.find(n=>bindings.some(b=>b.assignment_id===target?.id&&b.node_id===n.id));
+   // The same limit order as PostgreSQL: the read-only evidence ceiling where
+   // it applies, otherwise the worker's saved input limit.
+   const config=[...roleTeam,...team].find(a=>a.id===worker?.agent_id)?.config as ManagementRow|undefined;
+   const workerChars=Number.isSafeInteger(Number(config?.maxInputChars))&&Number(config?.maxInputChars)>0?Number(config?.maxInputChars):16000;
    const capacityFields=smartAssignmentCapacityFields(single.c.smart,{
-    contextChars:boundReadOnlyCommissioning(target,pendingMissions.find(m=>m.id===target?.mission_id),project.phase)?DEFAULT_MISSION_INPUT_LIMIT:undefined,
+    contextChars:boundReadOnlyCommissioning(target,pendingMissions.find(m=>m.id===target?.mission_id),project.phase,Date.now(),reopenableMissionIds.includes(String(target?.mission_id)))?DEFAULT_MISSION_INPUT_LIMIT:workerChars,
     deadlines:[worker?.deadline,node.deadline,(projectRecord.data as ManagementRow).deadline]});
    if(capacityFields.length){rejected.evidence.smartFields=capacityFields.map(f=>f.field);rejected.evidence.capacityFields=capacityFields;}
+  }
+  // A package whose role contracts cannot admit one more bounded repair names the numbers that stopped it.
+  if(diagnostic.code==='package_repair_capacity'){
+   const repair=batch.find(c=>c.action==='repair_package');
+   const availability=typeof repair?.packageId==='string'?await rpc<PackageRepairAvailability|null>('project_org_package_repair_availability',{p_package:repair.packageId}):null;
+   const capacityFields=packageRepairCapacityFields(availability,repair?.capacity);
+   rejected.evidence.capacityFields=capacityFields;if(capacityFields.length)rejected.evidence.smartFields=capacityFields.map(f=>f.field);
   }
   throw rejected;
  }
@@ -967,13 +1066,15 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
 
 /**
  * Whether PostgreSQL bounds the context of this pending assignment by the read-only evidence ceiling: a queued
- * read-only job of the running lifecycle mission of the current phase. Mirrors the rule for diagnostics only.
+ * read-only job of the running lifecycle mission of the current phase, or of one stopped only by its own window.
+ * Mirrors the rule for diagnostics only.
  */
-export function boundReadOnlyCommissioning(job:ManagementRow|undefined,mission:ManagementRow|undefined,phase:unknown,now=Date.now()):boolean{
+export function boundReadOnlyCommissioning(job:ManagementRow|undefined,mission:ManagementRow|undefined,phase:unknown,now=Date.now(),reopenable=false):boolean{
  if(!job||!mission)return false;
  const payload=(job.payload??{}) as ManagementRow;
- return ['research','specification','assessment'].includes(String(phase))&&mission.project_kind===phase&&mission.status==='running'
-  &&typeof mission.deadline==='string'&&Date.parse(mission.deadline)>now
+ // A mission stopped only by its own window (project_org_mission_reopenable) keeps the ceiling of a running one.
+ return ['research','specification','assessment'].includes(String(phase))&&mission.project_kind===phase
+  &&(mission.status==='running'&&typeof mission.deadline==='string'&&Date.parse(mission.deadline)>now||reopenable&&mission.status==='blocked')
   &&['queued','awaiting_approval'].includes(String(job.status))&&job.lease==null&&job.lease_until==null
   &&!Object.prototype.hasOwnProperty.call(payload,'development_input')&&!Object.prototype.hasOwnProperty.call(payload,'reviewModelCheckpoint')
   &&(['plan','compose','review','revise'].includes(String(job.role))

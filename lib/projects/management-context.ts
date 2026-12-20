@@ -38,6 +38,9 @@ type Inputs={
  // gets the last-resort representation below; without them the assembler
  // cannot tell history from the work being decided, and fails as before.
  currentMissionIds?:string[];
+ // Lifecycle missions stopped only by their own window (project_org_mission_reopenable):
+ // the manager's governed commissioning reopens them with a running mission's ceiling.
+ reopenableMissionIds?:string[];
 };
 
 function required(condition:unknown,reason:string):asserts condition{
@@ -472,7 +475,7 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   const teamIds=team.map(agent=>agent.id);
   required(assignmentIds.every(assignmentId=>teamIds.includes(evidenceById.get(assignmentId)?.agent_id)),
    'pending mission worker roster '+id);
-  const readOnlyAssignmentIds=assignmentIds.filter(assignmentId=>{
+  const readOnlyCandidates=assignmentIds.filter(assignmentId=>{
    const job=evidenceById.get(assignmentId)!;
    const payload=job.payload as ManagementRow|null|undefined;
    return !Object.prototype.hasOwnProperty.call(payload??{},'development_input')&&
@@ -480,9 +483,25 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
     (['plan','compose','review','revise'].includes(String(job.role))||
      job.role==='work'&&['analysis','research','writing','repository_review'].includes(String(payload?.capability)));
   });
+  // The read-only evidence ceiling is offered where PostgreSQL applies it: to a
+  // dependency-ready target of a running mission, or of one stopped only by its
+  // own window (the database checks the window again at admission). A target
+  // whose dependencies are not completed is not commissioned in this decision.
+  // In any other mission every new contract is sized against the worker's
+  // saved input limit, and the context says so.
+  const live=m.status==='running'||m.status==='blocked'&&(input.reopenableMissionIds??[]).includes(id);
+  const readOnlyAssignmentIds=live?readOnlyCandidates.filter(assignmentId=>dependenciesCompleted(evidenceById.get(assignmentId)!,input.statuses)):[];
+  const applicableContextLimits=live?[]:readOnlyCandidates.map(assignmentId=>{
+   const agentId=evidenceById.get(assignmentId)?.agent_id;
+   const config=(input.executionTeam.find(agent=>agent.id===agentId)??team.find(agent=>agent.id===agentId))?.config as ManagementRow|undefined;
+   const saved=Number(config?.maxInputChars);
+   return {assignmentId,limitChars:Number.isSafeInteger(saved)&&saved>0?saved:16000,
+    reason:'The mission is not running within its window, so the worker\'s saved input limit applies to a new contract.'};
+  });
   return {id,phase:m.project_kind,status:m.status,deadline:m.deadline,objective:m.objective,
    repositoryId:m.repository_id,teamIds,projectEvidence:m.project_evidence,
    assignmentIds,
+   ...(applicableContextLimits.length?{applicableContextLimits}:{}),
    ...(readOnlyAssignmentIds.length?{smartContextPolicy:{
     targetAssignmentIds:readOnlyAssignmentIds,boundReadOnlyLimitChars:DEFAULT_MISSION_INPUT_LIMIT,
     // A manager cannot count the characters of the contract it is still
