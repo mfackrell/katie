@@ -42,7 +42,7 @@ function load(entry) {
   };
   return req(entry);
 }
-const {advanceProjectRelease, releaseProductionOrigin, releaseOwnRepository, releaseProductionHook} = load('@/lib/projects/release');
+const {advanceProjectRelease, releaseProductionOrigin, releaseOwnRepository, releaseProductionHook, projectReleaseDeps} = load('@/lib/projects/release');
 const {RELEASE_POLICY} = load('@/lib/projects/release-policy');
 
 const KEY = randomBytes(32).toString('hex');
@@ -66,7 +66,8 @@ function world(options = {}) {
       pr_number: null, qualification_run_id: null, qualification_conclusion: null, merge_sha: null, migration_run_id: null, production_url: null,
       production_commit: null, live_acceptance: null, acceptance_attempts: 0, impediment: null, issue_comment_id: null, issue_closed_at: null,
       published_at: null, closed_at: null, lease: null, state_since: new Date(clock).toISOString(), qualifying_at: null, merging_at: null,
-      awaiting_production_at: null, released_at: null, failure_reason: null},
+      awaiting_production_at: null, released_at: null, failure_reason: null,
+      production_request_head: null, production_requested_at: null, production_requests: 0, production_head_requests: 0},
   };
   const iso = () => new Date(clock).toISOString();
   const branchOf = attempt => 'release/' + PROJECT.replaceAll('-', '').slice(0, 8) + '-' + VERIFIED.slice(0, 12) + (attempt > 1 ? '-r' + attempt : '');
@@ -79,7 +80,10 @@ function world(options = {}) {
     if (name === 'project_release_yield') return true;
     assert.equal(a.p_lease, row().lease, 'every mutation carries the lease');
     const e = a.p_evidence ?? {};
-    if (a.p_text) w.published.push(a.p_text);
+    const current = row().impediment;
+    const repeated = name === 'project_release_record' && a.p_kind === 'impediment' && current?.kind === e.kind && current?.state === row().state
+      && current?.key === e.key;
+    if (a.p_text && !repeated) w.published.push(a.p_text);
     if (name === 'project_release_transition') {
       assert.equal(order.indexOf(a.p_to), order.indexOf(row().state) + 1, 'monotonic ' + row().state + ' -> ' + a.p_to);
       const base = {state: a.p_to, state_since: iso(), impediment: null};
@@ -101,7 +105,11 @@ function world(options = {}) {
       if (k === 'qualification') return set({qualification_run_id: e.runId, qualification_conclusion: 'success'});
       if (k === 'merge') return set({merge_sha: e.mergeSha});
       if (k === 'acceptance_attempt') return set({acceptance_attempts: row().acceptance_attempts + 1});
-      if (k === 'impediment') return set({impediment: {kind: e.kind, state: row().state}});
+      if (k === 'impediment') {
+        assert.ok(e.key === undefined || /^[a-z0-9]{1,64}$/.test(e.key), 'an impediment key is short and plain');
+        return repeated ? {...row()} : set({impediment: {kind: e.kind, state: row().state, ...e.key === undefined ? {} : {key: e.key}, detail: e.detail,
+          minimumAction: e.minimumAction}});
+      }
       if (k === 'dispatch') return set({dispatch_nonce: e.nonce, dispatch_count: row().dispatch_count + 1, dispatched_at: iso()});
       if (k === 'issue_commented') return set({issue_comment_id: e.commentId});
       if (k === 'issue_closed') return set({issue_closed_at: iso()});
@@ -157,6 +165,7 @@ function world(options = {}) {
         const later = head_sha && w.mainRuns[head_sha]?.[workflow_id];
         if (later) return {data: {workflow_runs: later.map(({jobs, ...extra}) => {
           const run = runOf({path: '.github/workflows/' + workflow_id, event: 'push', head_branch: 'main', head_sha, ...extra});
+          if (extra.repo) { run.repository = {full_name: extra.repo}; run.head_repository = {full_name: extra.repo}; }
           if (jobs) w.runJobs.set(run.id, jobs);
           return run;
         }).reverse()}};
@@ -189,8 +198,9 @@ function world(options = {}) {
     project: async () => ({id: PROJECT, status: 'completed', verified_sha: VERIFIED, result: 'Completed result.', spec: {name: 'Widgets feature', finalContract: CONTRACT}}),
     archiveJson: zip => w.receiptFor(w.releaseRuns.find(run => run.id === Number(Buffer.from(zip).toString()))),
     immutableUrl: raw => raw,
+    liveReleases: async (repository, exceptId) => { assert.equal(repository, REPO); assert.equal(exceptId, w.row.id); return w.liveOthers ?? 0; },
     productionDeploy: async hook => {
-      w.hookCalls.push({hook, at: clock});
+      w.hookCalls.push({hook, at: clock, head: w.head});
       if (w.hookRefuses) throw Error('The deploy hook answered HTTP 500');
       return {id: 'job-' + w.hookCalls.length, state: 'PENDING'};
     },
@@ -261,8 +271,15 @@ test('release: completed + authorized project goes to production only through ev
   w.env.VERCEL_GIT_COMMIT_SHA = INTEGRATION; w.head = LATER;
   await w.tick();
   assert.equal(w.row.state, 'awaiting_production');
-  // The operator deployed the default-branch head, which contains the merge.
+  // The operator deployed the default-branch head, which contains the merge, before its own checks ran: not the release.
   w.env.VERCEL_GIT_COMMIT_SHA = LATER;
+  await w.tick();
+  assert.equal(w.row.state, 'awaiting_production');
+  assert.equal(w.row.impediment?.kind, 'production_head_unverified');
+  assert.match(w.published.at(-1), /no qualification run of d{40} exists/);
+  // Its qualification (with the gate job of that commit) and production migration succeeded: now it is the release.
+  w.mainRuns[LATER] = {'ci.yml': [{status: 'completed', conclusion: 'success', jobs: [{name: 'gate', status: 'completed', conclusion: 'success', head_sha: LATER}]}],
+    'migrate.yml': [{status: 'completed', conclusion: 'success'}]};
   await w.tick();
   assert.equal(w.row.state, 'live_verifying');
   assert.equal(w.row.production_commit, LATER);
@@ -586,4 +603,170 @@ test('release: the deploy hook is never used for a default-branch head that does
   w.env.VERCEL_GIT_COMMIT_SHA = MOVED;
   await w.tick();
   assert.equal(w.row.state, 'awaiting_production');
+});
+
+const HOOK = 'https://hooks.example.com/v1/integrations/deploy/prj_abc/k3y';
+const passedGate = head => [{name: 'gate', status: 'completed', conclusion: 'success', head_sha: head}];
+const checked = head => ({'ci.yml': [{status: 'completed', conclusion: 'success', jobs: passedGate(head)}], 'migrate.yml': [{status: 'completed', conclusion: 'success'}]});
+// A release with the hook that requested its own merge once and now sees the default branch at LATER.
+async function requestedThenMoved() {
+  const w = world({env: {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK}});
+  await toAwaitingProduction(w);
+  await w.tick();
+  assert.equal(w.hookCalls.length, 1);
+  w.head = LATER;
+  return w;
+}
+
+test('release: a build that went live is the release only once its own commit passed its checks (a push raced the request)', async () => {
+  const w = await requestedThenMoved();
+  // The hook built the newer head that was pushed in the seconds after the request; it has no checks yet.
+  w.env.VERCEL_GIT_COMMIT_SHA = LATER;
+  await w.tick();
+  assert.equal(w.row.state, 'awaiting_production');
+  assert.equal(w.hookCalls.length, 1, 'what production runs is never requested again');
+  assert.equal(w.row.impediment, null, 'checks that may still come are not stated before the notice period');
+  w.advance(RELEASE_POLICY.production.noticeSeconds);
+  await w.tick();
+  assert.equal(w.row.impediment?.kind, 'production_head_unverified');
+  assert.match(w.published.at(-1), new RegExp(`Production runs ${LATER}.*not verified: no qualification run of ${LATER} exists`));
+  // Its checks ran and passed after all: the release continues on it.
+  w.mainRuns[LATER] = checked(LATER);
+  await w.tick();
+  assert.equal(w.row.state, 'live_verifying');
+  assert.equal(w.row.production_commit, LATER);
+});
+
+test('release: a pending head is stated as pending, and a later failure of it is stated again, never hidden', async () => {
+  const w = await requestedThenMoved();
+  w.mainRuns[LATER] = {'ci.yml': [{status: 'in_progress', conclusion: null}], 'migrate.yml': [{status: 'completed', conclusion: 'success'}]};
+  await w.tick();
+  assert.equal(w.row.impediment, null);
+  w.advance(RELEASE_POLICY.production.noticeSeconds);
+  await w.tick();
+  assert.equal(w.row.impediment?.kind, 'production_head_pending');
+  assert.match(w.published.at(-1), /No action is needed/);
+  const stated = w.published.length;
+  w.mainRuns[LATER]['ci.yml'] = [{status: 'completed', conclusion: 'failure', jobs: passedGate(LATER)}];
+  await w.tick();
+  assert.equal(w.published.length, stated + 1, 'the failure replaces the pending statement');
+  assert.equal(w.row.impediment?.kind, 'production_head_unverified');
+  assert.match(w.published.at(-1), /concluded failure/);
+  assert.doesNotMatch(w.published.at(-1), /No action is needed/);
+  assert.equal(w.hookCalls.length, 1);
+});
+
+test('release: the qualification counts from a push to the default branch or a dispatched full run; other runs do not', async () => {
+  for (const [name, ci, requested] of [
+    ['a dispatched full qualification on a release branch (a release merge pushes no workflow)', {event: 'workflow_dispatch', head_branch: 'release/other-1'}, true],
+    ['a pull request run', {event: 'pull_request', head_branch: 'feature'}, false],
+    ['a push to another branch', {event: 'push', head_branch: 'feature'}, false],
+    ['a run of another repository', {event: 'workflow_dispatch', head_branch: 'release/other-1', repo: 'someone/widgets'}, false],
+  ]) {
+    const w = await requestedThenMoved();
+    w.mainRuns[LATER] = {'ci.yml': [{status: 'completed', conclusion: 'success', jobs: passedGate(LATER), ...ci}],
+      'migrate.yml': [{status: 'completed', conclusion: 'success', event: 'workflow_dispatch'}]};
+    await w.tick();
+    assert.equal(w.hookCalls.length, requested ? 2 : 1, name);
+    if (requested) assert.equal(w.hookCalls[1].head, LATER, name);
+  }
+  // A gate job of another commit, or a migration run of another branch, is no check of this head either.
+  const gate = await requestedThenMoved();
+  gate.mainRuns[LATER] = {'ci.yml': [{status: 'completed', conclusion: 'success', jobs: passedGate(MOVED)}], 'migrate.yml': [{status: 'completed', conclusion: 'success'}]};
+  await gate.tick();
+  assert.equal(gate.hookCalls.length, 1);
+  assert.equal(gate.row.impediment?.kind, 'production_head_unverified');
+  const branch = await requestedThenMoved();
+  branch.mainRuns[LATER] = {'ci.yml': [{status: 'completed', conclusion: 'success', jobs: passedGate(LATER)}],
+    'migrate.yml': [{status: 'completed', conclusion: 'success', event: 'workflow_dispatch', head_branch: 'feature'}]};
+  await branch.tick();
+  assert.equal(branch.hookCalls.length, 1);
+});
+
+test('release: the website reviews of a push count where they exist', async () => {
+  for (const [website, requested, kind] of [[[{status: 'in_progress', conclusion: null}], false, null], [[{status: 'completed', conclusion: 'failure'}], false,
+    'production_head_unverified'], [[{status: 'completed', conclusion: 'failure'}, {status: 'completed', conclusion: 'success'}], true, null]]) {
+    const w = await requestedThenMoved();
+    w.mainRuns[LATER] = {...checked(LATER), 'website-reviews.yml': website};
+    await w.tick();
+    assert.equal(w.hookCalls.length, requested ? 2 : 1, JSON.stringify(website));
+    assert.equal(w.row.impediment?.kind ?? null, kind);
+  }
+});
+
+test('release: no build is requested while another release verifies production live, or when the head moved since it was checked', async () => {
+  const w = world({env: {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK}});
+  await toAwaitingProduction(w);
+  w.liveOthers = 1;
+  await w.tick();
+  await w.tick();
+  assert.equal(w.hookCalls.length, 0, 'a new production build would end the other release\'s live verification');
+  w.liveOthers = 0;
+  // The default branch moves between the check and the request: nothing is sent; the new head is checked next.
+  const getRef = w.gh.git.getRef;
+  let reads = 0;
+  w.gh.git.getRef = async args => { reads++; if (reads === 2) w.head = LATER; return getRef(args); };
+  const result = await w.tick();
+  assert.equal(w.hookCalls.length, 0);
+  assert.equal(result.action, 'advanced');
+  // It moves right after the request: the request is recorded with what happened.
+  w.head = INTEGRATION; reads = 0;
+  w.gh.git.getRef = async args => { reads++; const ref = await getRef(args); if (reads === 2) w.head = LATER; return ref; };
+  await w.tick();
+  assert.equal(w.hookCalls.length, 1);
+  assert.equal(w.productionRequests.at(-1).head, INTEGRATION);
+  assert.match(w.productionRequests.at(-1).detail, new RegExp(`moved to ${LATER} while the build of ${INTEGRATION} was requested`));
+});
+
+test('release: a hook that keeps refusing is stated once, not alternately with a pending build, and an accepted request replaces it', async () => {
+  const w = world({env: {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK}});
+  await toAwaitingProduction(w);
+  w.hookRefuses = true;
+  const stated = w.published.length;
+  for (const end = w.clock() + 24 * 3600e3; w.clock() < end;) await w.tick();
+  const texts = w.published.slice(stated);
+  assert.ok(w.hookCalls.length >= 12, 'refused requests are retried by themselves');
+  assert.equal(texts.length, 1, 'one statement for one cause: ' + texts.map(text => text.slice(0, 60)).join(' | '));
+  assert.match(texts[0], /could not be requested: The deploy hook answered HTTP 500/);
+  w.hookRefuses = false;
+  w.advance(RELEASE_POLICY.production.requestRetryMaxSeconds);
+  await w.tick();
+  assert.equal(w.row.impediment?.kind, 'production_build_pending');
+  assert.match(w.published.at(-1), /most recently now/);
+});
+
+test('release: the hook is not used before the migration that counts its requests, nor beyond the request limit', async () => {
+  const before = world({env: {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK}});
+  for (const column of ['production_request_head', 'production_requested_at', 'production_requests', 'production_head_requests']) delete before.row[column];
+  await toAwaitingProduction(before);
+  before.advance(RELEASE_POLICY.production.noticeSeconds + 1);
+  await before.tick();
+  assert.equal(before.hookCalls.length, 0);
+  assert.equal(before.row.impediment?.kind, 'production_deployment_pending');
+  const limit = world({env: {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK}});
+  await toAwaitingProduction(limit);
+  Object.assign(limit.row, {production_request_head: INTEGRATION, production_requested_at: new Date(limit.clock() - 3600e3).toISOString(),
+    production_requests: RELEASE_POLICY.production.requestLimit, production_head_requests: 3});
+  await limit.tick();
+  assert.equal(limit.hookCalls.length, 0);
+  assert.equal(limit.row.impediment?.kind, 'production_request_limit');
+  assert.ok(RELEASE_POLICY.production.requestLimit < 1000, 'the release stops below the bound the database enforces');
+});
+
+test('release: the real deploy hook call reports the job and never puts the hook URL into an error', async () => {
+  const deps = projectReleaseDeps(Date.now()), original = globalThis.fetch;
+  try {
+    const calls = [];
+    globalThis.fetch = async (url, init) => { calls.push({url, init}); return new Response(JSON.stringify({job: {id: 'j'.repeat(80), state: 'PENDING'}}), {status: 201}); };
+    assert.deepEqual(await deps.productionDeploy(HOOK), {id: 'j'.repeat(64), state: 'PENDING'});
+    assert.equal(calls[0].url, HOOK);
+    assert.equal(calls[0].init.method, 'POST');
+    assert.equal(calls[0].init.redirect, 'error', 'a redirect is never followed to another host');
+    globalThis.fetch = async () => new Response('not json', {status: 200});
+    assert.deepEqual(await deps.productionDeploy(HOOK), {id: null, state: null});
+    globalThis.fetch = async () => new Response('gone', {status: 404});
+    await assert.rejects(deps.productionDeploy(HOOK), error => error.message === 'The deploy hook answered HTTP 404');
+    globalThis.fetch = async url => { throw new TypeError('fetch failed for ' + url); };
+    await assert.rejects(deps.productionDeploy(HOOK), error => !error.message.includes('k3y') && /could not be reached/.test(error.message));
+  } finally { globalThis.fetch = original; }
 });

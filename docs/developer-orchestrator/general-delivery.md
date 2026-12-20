@@ -703,28 +703,45 @@ reserved, metered, settled and recorded.
   `project_release_awaiting_production` and, where the production runtime
   holds the deploy hook of the default branch
   (`PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`, an https URL without
-  credentials, query or port), requests the production build of the default
-  branch's head (`project_release_production_requested`, with the provider's
-  job reference). The hook builds the head of the branch, not a chosen commit,
-  so a build is requested only for a head that is the release's own merge
-  commit (qualified in full and migrated before this state) or a descendant
-  of it whose own `ci` run, with its passed `gate` job, and production
-  migration run succeeded on exactly that commit. A head that does not
-  contain the merge is never requested (`production_head_unverified`).
+  credentials, query, port or fragment), requests the production build of
+  the default branch's head (`project_release_production_requested`, with the
+  provider's job reference). The hook builds the head of the branch, not a
+  chosen commit, so a build is requested only for a verified head: the
+  release's own merge commit (qualified in full and migrated before this
+  state), or a descendant of it whose own checks on exactly that commit
+  succeeded. Those are the qualification workflow (a push run on the default
+  branch, or a dispatched full run on any branch of the repository, which is
+  how another release's merge is qualified) with its passed `gate` job of
+  that commit, the production migration on the default branch, and the
+  website reviews where a push run of them exists. The newest run of each
+  decides. A head that does not contain the merge is never verified.
+- Checks that are still running are waited for and stated after six hours
+  (`production_head_pending`); failed or missing checks are stated at once
+  (`production_head_unverified`), with the commit as the impediment's key,
+  so a newer commit's cause replaces an older one's.
 - The same head is requested again after 15 minutes, the interval doubling up
-  to 2 hours (`RELEASE_POLICY.production`); a new head is requested at once.
-  A refused request is recorded and stated (`production_request_failed`) and
-  requested again by itself; after six hours without production the wait is
-  stated as `production_build_pending`. The counters are kept by the
-  database (`project_releases.production_requests`,
-  `production_head_requests`); the hook URL appears in no record or text.
+  to 2 hours (`RELEASE_POLICY.production`); a new verified head is requested
+  at once. No request is sent while another release of the repository
+  verifies production live (a new build would end that verification), or
+  when the head moved since it was checked; a move right after the request is
+  recorded with it. A refused request is stated once
+  (`production_request_failed`) and requested again by itself; an accepted
+  one replaces that statement. After six hours without production the wait is
+  stated as `production_build_pending`. The database keeps the counters
+  (`project_releases.production_requests`, `production_head_requests`) and
+  bounds them; the release stops requesting at `requestLimit`
+  (`production_request_limit`) and before the migration that adds the
+  counters. The hook URL appears in no record, text or error.
 - A request is never proof. The release continues once the running
-  production server reports a commit that is the default-branch head and
-  contains the merge, verifies the live page with the browser engine, and
-  closes the originating issue with a link to the release. The Vercel project
-  assigns its production domain to a production build once it is ready
-  (`autoAssignCustomDomains`), so a requested build goes live by itself; a
-  push to the default branch still never deploys (`vercel.json`).
+  production server reports a commit that is the default-branch head,
+  contains the merge and is verified as above, however it was deployed: a
+  push in the seconds before the provider starts the requested build is
+  built unchecked, and waits for its own checks. It then verifies the live
+  page with the browser engine and closes the originating issue with a link
+  to the release. The Vercel project assigns its production domain to every
+  production deployment once it is ready (`autoAssignCustomDomains`), so a
+  requested build goes live by itself; a push to the default branch still
+  never deploys (`vercel.json`).
 - Without a valid hook in the production runtime the release asks whoever
   operates production to deploy the head (`production_deployment_pending`),
   as before.

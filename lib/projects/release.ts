@@ -15,10 +15,11 @@
 // observation is re-validated here before it becomes state. The server holds
 // no credential that chooses what is deployed: where the production runtime
 // has the deploy hook of its default branch, it requests the production build
-// of that branch's head (the head contains the merge commit); otherwise it asks
-// whoever operates production to deploy. The only proof that production runs it
-// is this code itself: it runs as production (VERCEL_ENV=production) at a commit
-// that equals the default-branch head and is, or contains, the merge commit.
+// of that branch's head once that head is verified (the merge commit itself, or
+// a descendant whose own checks succeeded); otherwise it asks whoever operates
+// production to deploy. The only proof that production runs it is this code
+// itself: it runs as production (VERCEL_ENV=production) at a commit that equals
+// the default-branch head, is or contains the merge commit, and is verified.
 // A request, a build status or a deployment record is never taken as that proof.
 //
 // A release failure is typed and terminal for the release; it never changes
@@ -52,7 +53,7 @@ export type ReleaseRow = {
   merge_sha: string | null; migration_run_id: number | null;
   production_url: string | null; production_commit: string | null;
   live_acceptance: {url?: string; checkedAt?: string; checks?: unknown[]} | null; acceptance_attempts: number;
-  impediment: {kind?: string; state?: string} | null;
+  impediment: {kind?: string; state?: string; key?: string} | null;
   issue_comment_id: number | null; issue_closed_at: string | null; published_at: string | null; closed_at: string | null;
   lease: string; state_since: string; qualifying_at: string | null; merging_at: string | null; awaiting_production_at: string | null;
   released_at: string | null;
@@ -116,6 +117,8 @@ export type ReleaseDeps = {
   immutableUrl(raw: unknown): string | null;
   /** Requests the production build of the default-branch head through the configured deploy hook; throws when the hook refuses. */
   productionDeploy(hook: string): Promise<{id: string | null; state: string | null}>;
+  /** How many other releases of the repository verify production live now (a new production build would end their verification). */
+  liveReleases(repository: string, exceptId: string): Promise<number>;
   env: Record<string, string | undefined>;
   now(): number;
   nonce(): string;
@@ -143,6 +146,8 @@ const runUrl = (row: ReleaseRow, run: {id: number; html_url?: string}) => run.ht
 const vercel = (login: string | undefined) => login?.toLowerCase() === 'vercel[bot]';
 // The required check of the qualification workflow; a draft run names it differently and never counts.
 const QUALIFICATION_GATE_JOB = 'gate';
+// The website reviews of a push to the default branch (a subset of the qualification, compiled strictly).
+const RELEASE_WEBSITE_WORKFLOW = 'website-reviews.yml';
 const SHA = /^[a-f0-9]{40}$/;
 
 // What a person can do about a typed stop. General wording per reason family.
@@ -202,11 +207,13 @@ class Ctx {
     this.row = {...this.row, state: 'failed'};
     return 0;
   }
-  // Stated once per kind and state (the database deduplicates); the release keeps waiting.
-  async impediment(kind: string, detail: string, action: string) {
-    if (this.row.impediment?.kind === kind && this.row.impediment?.state === this.row.state) return;
+  // Stated once per kind and state, and per key when it names what it concerns (for example a commit), so a changed
+  // cause is stated again (the database deduplicates the same way); the release keeps waiting.
+  async impediment(kind: string, detail: string, action: string, key?: string) {
+    if (this.row.impediment?.kind === kind && this.row.impediment?.state === this.row.state && this.row.impediment?.key === key) return;
     const text = projectReleaseWaiting(await this.facts(), kind, detail, action);
-    await this.record('impediment', {kind, detail: detail.slice(0, 900), minimumAction: action.slice(0, 700)}, text.slice(0, 12000));
+    await this.record('impediment', {kind, detail: detail.slice(0, 900), minimumAction: action.slice(0, 700), ...key === undefined ? {} : {key}},
+      text.slice(0, 12000));
   }
   // The default branch moved (or the integration became unusable) before the merge: start a fresh attempt.
   async reintegrate(reason: string, evidence: Record<string, unknown>): Promise<number> {
@@ -647,11 +654,14 @@ async function merged(ctx: Ctx): Promise<number> {
   return ctx.policy.pollSeconds.production;
 }
 
-// Waits until production runs the default-branch head that contains the merge.
-// With the deploy hook of the production runtime, the release requests that
-// production build itself; otherwise whoever operates production deploys. The
-// proof is this runtime: it runs as production (checked before any claim) at a
-// commit that is the default-branch head and is, or contains, the merge commit.
+// Waits until production runs a verified default-branch head that contains the
+// merge. With the deploy hook of the production runtime, the release requests
+// that production build itself; otherwise whoever operates production deploys.
+// The proof is this runtime: it runs as production (checked before any claim) at
+// a commit that is the default-branch head, is or contains the merge commit, and
+// is verified (headChecked): the merge itself, or a descendant whose own checks
+// succeeded. A deployed commit whose checks did not succeed is never taken as
+// the release, however it was deployed.
 async function awaitingProduction(ctx: Ctx): Promise<number> {
   const r = ctx.row, waited = elapsed(r.awaiting_production_at ?? r.state_since, ctx.now), production = ctx.policy.production;
   const delay = waited > production.slowAfterSeconds ? ctx.policy.pollSeconds.productionSlow : ctx.policy.pollSeconds.production;
@@ -661,84 +671,136 @@ async function awaitingProduction(ctx: Ctx): Promise<number> {
       'Configure PROJECT_RELEASE_PRODUCTION_ORIGIN (or the provider production URL) and the provider repository variables for the production runtime.');
     return ctx.policy.pollSeconds.error;
   }
-  const head = (await ctx.gh.git.getRef({...ctx.repo, ref: 'heads/' + r.default_branch})).data.object.sha;
-  const running = SHA.test(runtime) && runtime === head && await contains(ctx, r.merge_sha!, runtime);
-  if (!running) {
-    const hook = releaseProductionHook(ctx.deps.env);
-    if (hook) return requestProduction(ctx, hook, head, runtime, waited, delay);
-    if (waited > production.noticeSeconds)
-      await ctx.impediment('production_deployment_pending',
-        `Production runs ${SHA.test(runtime) ? runtime : 'an unknown commit'}; the default-branch head is ${head}. Production must run ${r.merge_sha} (or the default-branch head that contains it).`,
-        `Deploy exactly the default-branch head of ${r.repository} (${head}) to production. Until then owner approvals and native dispatch pause; the release continues by itself.`);
-    return delay;
+  const head = await defaultHead(ctx);
+  if (SHA.test(runtime) && runtime === head && await contains(ctx, r.merge_sha!, runtime)) {
+    const check = await headChecked(ctx, runtime, waited);
+    if (check.verified) {
+      await ctx.transition('live_verifying', {environment: 'production', url: origin + '/', commitSha: r.merge_sha, runtimeCommit: runtime, defaultHead: head,
+        containsMerge: true, deploymentId: ctx.deps.env.VERCEL_DEPLOYMENT_ID ?? null});
+      return 0;
+    }
+    if (check.state === 'pending' && waited <= production.noticeSeconds) return Math.min(delay, ctx.policy.pollSeconds.production);
+    await ctx.impediment(check.state === 'pending' ? 'production_head_pending' : 'production_head_unverified',
+      `Production runs ${runtime}, the default-branch head, which contains the merge ${r.merge_sha} but is not verified: ${check.detail}.`,
+      check.state === 'pending' ? 'No action is needed: the release continues once those runs of that exact commit succeeded.' : check.action, runtime);
+    return check.state === 'pending' ? Math.min(delay, ctx.policy.pollSeconds.production) : delay;
   }
-  await ctx.transition('live_verifying', {environment: 'production', url: origin + '/', commitSha: r.merge_sha, runtimeCommit: runtime, defaultHead: head,
-    containsMerge: true, deploymentId: ctx.deps.env.VERCEL_DEPLOYMENT_ID ?? null});
-  return 0;
+  const hook = releaseProductionHook(ctx.deps.env);
+  // Before its migration (the request counters absent) or at its bound, the release does not use the hook.
+  if (hook && typeof r.production_requests === 'number' && r.production_requests < production.requestLimit)
+    return requestProduction(ctx, hook, head, runtime, waited, delay);
+  if (hook && typeof r.production_requests === 'number')
+    await ctx.impediment('production_request_limit', `The release requested the production build ${r.production_requests} times and requests it no more.`,
+      `Deploy exactly the default-branch head of ${r.repository} (${head}) to production once its qualification and production migration succeeded; the release continues by itself.`);
+  else if (waited > production.noticeSeconds)
+    await ctx.impediment('production_deployment_pending',
+      `Production runs ${SHA.test(runtime) ? runtime : 'an unknown commit'}; the default-branch head is ${head}. Production must run ${r.merge_sha} (or the default-branch head that contains it).`,
+      `Deploy exactly the default-branch head of ${r.repository} (${head}) to production. Until then owner approvals and native dispatch pause; the release continues by itself.`);
+  return delay;
 }
 
-// Whether the release may request the production build of this default-branch
-// head. The hook builds the head of the branch, not a chosen commit, so the head
-// must be one this release can stand behind: its own merge commit (qualified in
-// full and migrated before this state), or a descendant of it whose own `ci` run
-// (with its passed gate job) and production migration run on exactly that commit
-// succeeded. A head that does not contain the merge is never requested.
-type HeadCheck = {verified: true} | {verified: false; pending: boolean; detail: string};
-async function headVerified(ctx: Ctx, head: string): Promise<HeadCheck> {
+const defaultHead = async (ctx: Ctx) => (await ctx.gh.git.getRef({...ctx.repo, ref: 'heads/' + ctx.row.default_branch})).data.object.sha;
+
+// Whether a default-branch head is one this release may deploy, or accept as
+// deployed. The hook builds the head of the branch, not a chosen commit, so
+// the head must be the release's own merge commit (qualified in full and
+// migrated before this state) or a descendant of it whose own checks on exactly
+// that commit succeeded: the qualification workflow (a push run on the default
+// branch, or a dispatched full qualification on any branch of this repository)
+// with its passed gate job, the production migration on the default branch,
+// and the website reviews where a push run of them exists (a release's merge is
+// pushed by its workflow and starts none). The newest run of each decides. A
+// head that does not contain the merge is never verified.
+type HeadCheck = {verified: true} | {verified: false; state: 'pending' | 'unverified'; detail: string; action: string};
+async function headChecked(ctx: Ctx, head: string, waited: number): Promise<HeadCheck> {
   const r = ctx.row;
   if (head === r.merge_sha) return {verified: true};
-  if (!await contains(ctx, r.merge_sha!, head)) return {verified: false, pending: false, detail: `it does not contain the merge commit ${r.merge_sha}`};
-  const newest = async (workflow: string) => {
-    const {data} = await ctx.gh.actions.listWorkflowRuns({...ctx.repo, workflow_id: workflow, branch: r.default_branch!, head_sha: head, per_page: 30});
-    return data.workflow_runs.filter(run => run.head_sha === head && run.head_branch === r.default_branch && run.path === workflowPath(workflow)
-      && ['push', 'workflow_dispatch'].includes(run.event) && run.repository?.full_name === r.repository).sort((a, b) => b.id - a.id)[0] ?? null;
+  const correct = `Correct the default branch of ${r.repository}: the release deploys a head that contains ${r.merge_sha} and passed its own qualification and production migration, and continues once production runs it.`;
+  if (!await contains(ctx, r.merge_sha!, head))
+    return {verified: false, state: 'unverified', detail: `${head} does not contain the merge commit ${r.merge_sha}`, action: correct};
+  const ours = (run: WorkflowRun) => run.head_sha === head && run.repository?.full_name === r.repository
+    && (run.head_repository == null || run.head_repository.full_name === r.repository);
+  const newest = async (workflow: string, accept: (run: WorkflowRun) => boolean) => {
+    const {data} = await ctx.gh.actions.listWorkflowRuns({...ctx.repo, workflow_id: workflow, head_sha: head, per_page: 50});
+    return data.workflow_runs.filter(run => ours(run) && run.path === workflowPath(workflow) && accept(run)).sort((a, b) => b.id - a.id)[0] ?? null;
   };
-  const runs = [['qualification', await newest(RELEASE_QUALIFICATION_WORKFLOW)], ['production migration', await newest(RELEASE_MIGRATION_WORKFLOW)]] as const;
-  for (const [name, run] of runs) {
-    if (!run) return {verified: false, pending: true, detail: `no ${name} run of it exists yet`};
-    if (run.status !== 'completed') return {verified: false, pending: true, detail: `its ${name} run ${runUrl(r, run)} has not finished`};
-    if (run.conclusion !== 'success') return {verified: false, pending: false, detail: `its ${name} run ${runUrl(r, run)} concluded ${run.conclusion ?? 'without success'}`};
+  const onDefault = (run: WorkflowRun) => run.head_branch === r.default_branch;
+  const checks: [string, WorkflowRun | null, boolean][] = [
+    ['qualification', await newest(RELEASE_QUALIFICATION_WORKFLOW, run => run.event === 'workflow_dispatch' || (run.event === 'push' && onDefault(run))), true],
+    ['production migration', await newest(RELEASE_MIGRATION_WORKFLOW, run => ['push', 'workflow_dispatch'].includes(run.event) && onDefault(run)), true],
+    ['website review', await newest(RELEASE_WEBSITE_WORKFLOW, run => run.event === 'push' && onDefault(run)), false],
+  ];
+  for (const [name, run, required] of checks) {
+    if (!run) {
+      if (!required) continue;
+      // Runs appear within minutes of a push; one still missing after the notice period will not appear by itself.
+      if (waited <= ctx.policy.production.noticeSeconds) return {verified: false, state: 'pending', detail: `no ${name} run of ${head} exists yet`, action: ''};
+      return {verified: false, state: 'unverified', detail: `no ${name} run of ${head} exists`,
+        action: `Run the ${name} workflow for exactly ${head} (a dispatched run on any branch at that commit counts for the qualification); the release continues once it succeeded.`};
+    }
+    if (run.status !== 'completed') return {verified: false, state: 'pending', detail: `its ${name} run ${runUrl(r, run)} has not finished (${run.status ?? 'pending'})`,
+      action: ''};
+    if (run.conclusion !== 'success')
+      return {verified: false, state: 'unverified', detail: `its ${name} run ${runUrl(r, run)} concluded ${run.conclusion ?? 'without success'}`, action: correct};
   }
-  const qualification = runs[0][1]!;
+  const qualification = checks[0][1]!;
   const {data: jobs} = await ctx.gh.actions.listJobsForWorkflowRun({...ctx.repo, run_id: qualification.id, per_page: 100, filter: 'latest'});
   const gate = jobs.jobs.filter(job => job.name === QUALIFICATION_GATE_JOB);
   if (gate.length !== 1 || gate[0].status !== 'completed' || gate[0].conclusion !== 'success' || (gate[0].head_sha !== undefined && gate[0].head_sha !== head))
-    return {verified: false, pending: false, detail: `its qualification run ${runUrl(r, qualification)} has no passed "${QUALIFICATION_GATE_JOB}" job`};
+    return {verified: false, state: 'unverified', detail: `its qualification run ${runUrl(r, qualification)} has no passed "${QUALIFICATION_GATE_JOB}" job of that commit`,
+      action: correct};
   return {verified: true};
 }
 
 // Requests the production build of the default-branch head through the deploy
 // hook: at once for a verified head not requested yet, again for the same head
-// after the retry interval (doubling up to its maximum). Every request is
-// recorded, a refused one also as an impediment; an unverified head is stated
-// and not requested. The release keeps waiting for the proof either way.
+// after the retry interval (doubling up to its maximum). A request waits while
+// another release of the repository verifies production live (a new build
+// would end that verification), and is not sent when the head moved since it
+// was checked. Every request is recorded, a refused one also stated; the
+// release keeps waiting for the proof either way. The hook builds the head when
+// the provider starts the build: a push in the seconds before that is built
+// unchecked, and is not accepted as this release until its own checks succeeded.
 async function requestProduction(ctx: Ctx, hook: string, head: string, runtime: string, waited: number, delay: number): Promise<number> {
-  const r = ctx.row, production = ctx.policy.production;
+  const r = ctx.row, production = ctx.policy.production, poll = Math.min(delay, ctx.policy.pollSeconds.production);
   const sameHead = r.production_request_head === head, count = sameHead ? r.production_head_requests ?? 0 : 0;
   const retry = Math.min(production.requestRetrySeconds * 2 ** Math.max(0, count - 1), production.requestRetryMaxSeconds);
-  if (!sameHead || !r.production_requested_at || elapsed(r.production_requested_at, ctx.now) >= retry) {
-    const check = await headVerified(ctx, head);
-    if (!check.verified) {
-      if (!check.pending || waited > production.noticeSeconds)
-        await ctx.impediment('production_head_unverified',
-          `The production build of the default-branch head ${head} is not requested: ${check.detail}. Production runs ${SHA.test(runtime) ? runtime : 'an unknown commit'}.`,
-          check.pending ? 'No action is needed: the build is requested once the qualification and the production migration of that exact commit succeeded.'
-            : `Correct the default branch of ${r.repository}: the release requests the production build of a head that contains ${r.merge_sha} and passed its qualification and production migration, and continues once production runs it.`);
-      return check.pending ? Math.min(delay, ctx.policy.pollSeconds.production) : delay;
-    }
-    let job: {id: string | null; state: string | null} | null = null, detail: string | null = null;
-    try { job = await ctx.deps.productionDeploy(hook); } catch (error) { detail = short(error); }
-    await ctx.record('production_requested', {head, outcome: detail ? 'failed' : 'requested', job: job?.id ?? null, jobState: job?.state ?? null,
-      detail});
-    if (detail) await ctx.impediment('production_request_failed', `The production build of ${head} could not be requested: ${detail}`,
-      'Restore the deploy hook of the production runtime (PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK); the release requests the build again by itself.');
-    return Math.min(delay, ctx.policy.pollSeconds.production);
+  const refused = r.impediment?.kind === 'production_request_failed' && r.impediment?.state === r.state;
+  const running = SHA.test(runtime) ? runtime : 'an unknown commit';
+  if (sameHead && r.production_requested_at && elapsed(r.production_requested_at, ctx.now) < retry) {
+    // The last request of this head was refused: that statement stays until a request is accepted.
+    if (waited > production.noticeSeconds && !refused)
+      await ctx.impediment('production_build_pending',
+        `Production runs ${running}; the default-branch head is ${head}. Its production build was requested ${count} time${count === 1 ? '' : 's'}, most recently at ${r.production_requested_at}.`,
+        `If the production builds of ${r.repository} fail, or are not given the production domain (for example after a rollback at the hosting provider), correct that there; the release requests the build of the default-branch head again by itself and continues once production runs it.`,
+        head);
+    return delay;
   }
-  if (waited > production.noticeSeconds)
+  const check = await headChecked(ctx, head, waited);
+  if (!check.verified) {
+    if (check.state === 'unverified' || waited > production.noticeSeconds)
+      await ctx.impediment(check.state === 'pending' ? 'production_head_pending' : 'production_head_unverified',
+        `The production build of the default-branch head ${head} is not requested: ${check.detail}. Production runs ${running}.`,
+        check.state === 'pending' ? 'No action is needed: the build is requested once those runs of that exact commit succeeded.' : check.action, head);
+    return check.state === 'pending' ? poll : delay;
+  }
+  if (await ctx.deps.liveReleases(r.repository, r.id) > 0) return poll;
+  if (await defaultHead(ctx) !== head) return ctx.policy.pollSeconds.busy;
+  let job: {id: string | null; state: string | null} | null = null, detail: string | null = null;
+  try { job = await ctx.deps.productionDeploy(hook); } catch (error) { detail = short(error); }
+  const after = await defaultHead(ctx).catch(() => null);
+  const moved = !detail && after && after !== head ? `The default branch moved to ${after} while the build of ${head} was requested.` : null;
+  await ctx.record('production_requested', {head, outcome: detail ? 'failed' : 'requested', job: job?.id ?? null, jobState: job?.state ?? null,
+    detail: detail ?? moved});
+  if (detail)
+    await ctx.impediment('production_request_failed', `The production build of ${head} could not be requested: ${detail}`,
+      'Restore the deploy hook of the production runtime (PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK); the release requests the build again by itself.', head);
+  else if (refused)
+    // An accepted request replaces the statement of the refused one.
     await ctx.impediment('production_build_pending',
-      `Production runs ${SHA.test(runtime) ? runtime : 'an unknown commit'}; the default-branch head is ${head}. Its production build was requested ${count} time${count === 1 ? '' : 's'}, most recently at ${r.production_requested_at}.`,
-      `If the production builds of ${r.repository} fail, correct them at the hosting provider; the release requests the build of the default-branch head again by itself and continues once production runs it.`);
-  return delay;
+      `Production runs ${running}; the default-branch head is ${head}. Its production build was requested ${ctx.row.production_head_requests ?? 1} times, most recently now.`,
+      `No action is needed unless the build fails at the hosting provider; the release continues once production runs ${head}.`, head);
+  return poll;
 }
 
 async function liveVerifying(ctx: Ctx): Promise<number> {
@@ -879,9 +941,17 @@ export function projectReleaseDeps(startedAt: number): ReleaseDeps {
       {store: acceptanceStore(), deadline: startedAt + RELEASE_POLICY.acceptanceStartBudgetMs + DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs})),
     archiveJson: (zip, entryName) => completionJson(zip, entryName),
     immutableUrl: raw => immutablePreviewUrl(raw),
+    async liveReleases(repository: string, exceptId: string) {
+      const {data, error} = await getSupabaseAdminClient().from('project_releases').select('id').eq('repository', repository)
+        .eq('state', 'live_verifying').limit(20).returns<{id: string}>();
+      if (error) throw Error('Release state lookup failed: ' + error.message.slice(0, 200));
+      return (data ?? []).filter(row => row.id !== exceptId).length;
+    },
     async productionDeploy(hook: string) {
       // The hook URL is a credential: it never appears in an error, a record or a log.
-      const response = await fetch(hook, {method: 'POST', signal: AbortSignal.timeout(15000)});
+      let response: Response;
+      try { response = await fetch(hook, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000)}); }
+      catch (error) { throw Error('The deploy hook could not be reached (' + (error instanceof Error ? error.name : 'error') + ')'); }
       if (!response.ok) throw Error('The deploy hook answered HTTP ' + response.status);
       const body = await response.json().catch(() => null) as {job?: {id?: unknown; state?: unknown}} | null;
       return {id: typeof body?.job?.id === 'string' ? body.job.id.slice(0, 64) : null,

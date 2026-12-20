@@ -27,13 +27,15 @@ These were given by the owner on 2026-12-20 and stay in force until the owner ch
 
 - Production must run the head of `main` for the Developer Orchestrator to accept decisions and start runs. After a
   merge to `main`, wait for `ci`, `migrate-and-deploy` and `website-reviews` on the merge commit, then deploy that
-  exact commit and promote it.
+  exact commit and read the alias back. The Vercel project gives its production domain to every production deployment
+  once it is ready (`autoAssignCustomDomains`): a dashboard redeploy, `vercel --prod` and a call of the deploy hook go
+  live without a promotion step.
 - A project release deploys production by itself. Once its merge commit is migrated, the release phase requests the
   production build of `main` through the deploy hook held by the production runtime
-  (`PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`), and only for a head that is its own merge commit or a descendant whose
-  `ci` (with its `gate` job) and `migrate-and-deploy` runs succeeded on exactly that commit. The Vercel project assigns
-  the production domain to a production build once it is ready (`autoAssignCustomDomains`). The proof stays the
-  running production server reporting the head. A push to `main` still never deploys (`vercel.json`), and a merge that
-  is not a project release is still deployed as described above.
+  (`PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`), only for a head that is its own merge commit or a descendant whose own
+  checks succeeded on exactly that commit (`ci` with its `gate` job, pushed or dispatched; `migrate-and-deploy`;
+  `website-reviews` where a push run exists), and not while another release verifies production live. The hook builds
+  the branch head when the build starts, so a push in those seconds is built unchecked: the release accepts a running
+  production only at a head that passed those checks. A push to `main` still never deploys (`vercel.json`).
 - Schema changes go only through `supabase/migrations/` and the `migrate-and-deploy` workflow.
 - The test runner (`scripts/run-tests.mjs`) counts skipped tests as failures.

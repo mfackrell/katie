@@ -163,6 +163,32 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
     // The deployed server cannot write the counters directly, and a request is no proof: the state is unchanged.
     await assert.rejects(asService(db, `update project_releases set production_requests = 0 where id = $1`, [id]), /permission denied/);
     assert.equal((await one(db, 'select state from project_releases where id = $1', [id])).state, 'awaiting_production');
+    // The deployed server (service_role) records requests through the function; the bound is enforced by the database.
+    assert.equal((await asService(db, "select (project_release_record($1, $2, $3, $4, null)->>'production_requests')::int as n", [id, lease, 'production_requested',
+      {head: LATER, outcome: 'requested'}])).rows[0].n, 4);
+    await db.query('update project_releases set production_requests = 1000 where id = $1', [id]);
+    await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: LATER, outcome: 'requested'}], /EVIDENCE_INVALID/);
+    await db.query('update project_releases set production_requests = 3 where id = $1', [id]);
+
+    // An impediment is stated once per kind and state; one with a key (what it concerns) is stated again when the key changes.
+    const impediment = async () => (await one(db, 'select impediment from project_releases where id = $1', [id])).impediment;
+    const statements = async () => Number((await one(db, `select count(*) as n from project_events where project_id = $1 and event = 'project_release_impediment'`, [project])).n);
+    const stated = await statements();
+    await record('impediment', {kind: 'production_head_pending', detail: 'checks of d', minimumAction: 'none', key: LATER});
+    assert.deepEqual([(await impediment()).kind, (await impediment()).key, (await impediment()).state], ['production_head_pending', LATER, 'awaiting_production']);
+    await record('impediment', {kind: 'production_head_pending', detail: 'checks of d again', minimumAction: 'none', key: LATER});
+    assert.equal(await statements(), stated + 1, 'the same kind, state and key is stated once');
+    await record('impediment', {kind: 'production_head_pending', detail: 'checks of c', minimumAction: 'none', key: INTEGRATION});
+    assert.equal(await statements(), stated + 2, 'a changed key is stated again');
+    assert.equal((await impediment()).detail, 'checks of c');
+    await record('impediment', {kind: 'production_build_pending', detail: 'pending', minimumAction: 'none'});
+    assert.equal('key' in await impediment(), false, 'an impediment without a key keeps its earlier shape');
+    await record('impediment', {kind: 'production_build_pending', detail: 'pending again', minimumAction: 'none'});
+    assert.equal(await statements(), stated + 3);
+    assert.equal(((await asService(db, "select project_release_record($1, $2, $3, $4, null)->'impediment' as i", [id, lease, 'impediment',
+      {kind: 'production_head_unverified', detail: 'x', minimumAction: 'y', key: LATER}])).rows[0].i).key, LATER);
+    for (const key of ['', 'UPPER', 'x'.repeat(65), 'a b', null, 7])
+      await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'impediment', {kind: 'production_head_pending', key}], /EVIDENCE_INVALID/);
 
     // Production proof: the runtime commit must be the default-branch head and be (or contain) the merge.
     const live = {environment: 'production', url: 'https://widgets.example.com/', commitSha: INTEGRATION};

@@ -13,7 +13,9 @@
 -- project_release_production_requested: the requested head, the outcome, the
 -- provider's job reference, and how often this head and this release were
 -- requested. A request is never proof that production runs the head; the proof
--- stays the production runtime itself. Applying this file again changes nothing.
+-- stays the production runtime itself. Impediments may name what they concern
+-- (an optional key) so that a changed cause is stated again. Applying this file
+-- again changes nothing.
 
 begin;
 
@@ -44,11 +46,23 @@ comment on column public.project_releases.production_head_requests is
   'Production builds this release requested for production_request_head.';
 
 -- project_release_record: the new record kind, inserted before the impediment
--- branch. The anchor must occur exactly once; a present marker skips the patch.
+-- branch, and an optional key of an impediment. An impediment is stated once per
+-- kind and state; one that names what it is about (its key, for example the
+-- commit it concerns) is stated again when that changes, so a newer commit's
+-- cause is never hidden behind an older one's text. Without a key nothing
+-- changes. The anchor (the head of the impediment branch) must occur exactly
+-- once; a present marker skips the patch.
 do $patch$
 declare
   body text := pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure);
-  anchor text := $a$  elsif p_kind = 'impediment' then$a$;
+  anchor text := $a$  elsif p_kind = 'impediment' then
+    -- A stuck step is stated once per kind, visibly, instead of looping silently.
+    if coalesce(e->>'kind', '') !~ '^[a-z][a-z0-9_]{2,63}$' then
+      raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
+    end if;
+    if r.impediment->>'kind' is distinct from e->>'kind' or r.impediment->>'state' is distinct from r.state then
+      update project_releases set impediment = jsonb_build_object('kind', e->>'kind', 'state', r.state,
+        'detail', e->'detail', 'minimumAction', e->'minimumAction', 'at', now()) where id = r.id returning * into r;$a$;
 begin
   if position('production_requested' in body) > 0 then
     return;
@@ -71,7 +85,17 @@ begin
       'job', left(e->>'job', 64), 'jobState', left(e->>'jobState', 32), 'detail', left(e->>'detail', 300),
       'requests', r.production_requests, 'headRequests', r.production_head_requests));
     p_text := null;
-$r$ || anchor);
+  elsif p_kind = 'impediment' then
+    -- A stuck step is stated once per kind (and key, when it names one), visibly, instead of looping silently.
+    if coalesce(e->>'kind', '') !~ '^[a-z][a-z0-9_]{2,63}$'
+      or (e ? 'key' and (jsonb_typeof(e->'key') <> 'string' or e->>'key' !~ '^[a-z0-9]{1,64}$')) then
+      raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
+    end if;
+    if r.impediment->>'kind' is distinct from e->>'kind' or r.impediment->>'state' is distinct from r.state
+      or r.impediment->>'key' is distinct from e->>'key' then
+      update project_releases set impediment = jsonb_build_object('kind', e->>'kind', 'state', r.state,
+        'detail', e->'detail', 'minimumAction', e->'minimumAction', 'at', now())
+        || case when e ? 'key' then jsonb_build_object('key', e->>'key') else '{}'::jsonb end where id = r.id returning * into r;$r$);
   execute body;
 end $patch$;
 
