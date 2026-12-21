@@ -18,8 +18,10 @@ test("strict config: no overspend, overflow, overlap, >3/week, invalid date, or 
   ]) assert.equal(validConfig(bad),false);
 });
 test("draft requires self-authored personality shape and reference; locked roles not writable",()=>{
-  const cmd={action:"configure_trial",commandId:uuid,config,charter:"owner charter",personality:'{"voice":"candor"}',selfAuthoredEvidenceRef:"verified:test"};
+  const cmd={action:"configure_trial",commandId:uuid,config,charter:"owner charter",personality:"# Katie, sandbox personality layer, v1\n\nSynthetic fixture only.\n",selfAuthoredEvidenceRef:"verified:test"};
   assert(parseCommand(cmd));assert.equal(parseCommand({...cmd,personality:'{"charter":"rewrite"}'}),null);
+  assert.equal(parseCommand({...cmd,personality:'{"voice":"candor"}'}),null);
+  assert.equal(parseCommand({...cmd,personality:"# Katie, sandbox personality layer, v1\n\n  \n"}),null);
   assert.equal(parseCommand({...cmd,personality:'{"voice":["new"]}'}),null);
   assert.equal(parseCommand({...cmd,selfAuthoredEvidenceRef:""}),null);
   assert.equal(parseCommand({...cmd,productionCredential:"not allowed"}),null);

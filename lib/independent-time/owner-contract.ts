@@ -65,20 +65,12 @@ function validExactUtf8Text(text:unknown,maxBytes:number):text is string {
 }
 function validPersonality(text: unknown): text is string {
   if (!validExactUtf8Text(text,12000)) return false;
-  // Original Katie-authored Markdown v1 is sent as the exact original string,
-  // not parsed into a lossy schema. Control independently verifies reviewer
-  // evidence against the exact bytes before a draft can be registered.
-  if(text.startsWith("# Katie, sandbox personality layer, v1\n")) {
-    return new TextEncoder().encode(JSON.stringify({markdown:text})).byteLength<=11999 &&
-      text.endsWith("\n") && text.trim().length>"# Katie, sandbox personality layer, v1".length;
-  }
-  // Retain strict legacy JSON only for previously reviewed QA records.
-  let value: unknown;
-  try { value=JSON.parse(text); } catch { return false; }
-  if (!obj(value) || !Object.keys(value).length) return false;
-  const fields=["name","selfDescription","voice","interests","approach","sessionOrganization","principles","uncertainty"];
-  return Object.entries(value).every(([key, entry]) => fields.includes(key) &&
-    bounded(entry,4000));
+  // Production accepts the exact original Katie-authored Markdown v1 only.
+  // The receiver independently verifies the raw bytes and evidence before
+  // draft registration. Legacy structured fixtures are not owner inputs.
+  const header="# Katie, sandbox personality layer, v1\n";
+  return text.startsWith(header) && text.endsWith("\n") && !!text.slice(header.length).trim() &&
+    new TextEncoder().encode(JSON.stringify({markdown:text})).byteLength<=11999;
 }
 export function parseCommand(v: unknown): OwnerCommand | null {
   if (!obj(v) || !uuid(v.commandId) || typeof v.action !== "string") return null;

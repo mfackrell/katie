@@ -79,7 +79,7 @@ function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boo
     <label className={label}>Scheduled sessions (one UTC ISO timestamp per line)<textarea className={field} name="schedule" rows={5} required/></label>
     <label className={label}>Original owner-approved charter file (exact UTF-8)<input className={field} type="file" name="charterFile" accept=".md,.txt,text/markdown,text/plain"/></label>
     <label className={label}>Or paste the original charter, preserving its final newline<textarea className={field} name="charter" rows={6} maxLength={24000}/></label>
-    <label className={label}>Katie's original self-authored personality file (exact UTF-8 Markdown)<input className={field} type="file" name="personalityFile" accept=".md,.txt,.json,text/markdown,text/plain,application/json"/></label>
+    <label className={label}>Katie's original self-authored personality file (exact UTF-8 Markdown)<input className={field} type="file" name="personalityFile" accept=".md,.txt,text/markdown,text/plain"/></label>
     <label className={label}>Or paste the original personality, preserving its final newline<textarea className={field} name="personality" rows={6} maxLength={12000}/></label>
     {inputError&&<p role="alert" className="text-sm text-red-300">{inputError}</p>}
     <label className={label}>Reference to independent evidence of self-authorship<input className={field} name="provenance" maxLength={512} required/></label>
