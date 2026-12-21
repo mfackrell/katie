@@ -14,7 +14,7 @@ On 2026-11-18, the linked Vercel project's **auto-assign custom production domai
 
 This setting prevents **automatic custom-production-domain assignment**, but cannot by itself block a privileged administrator from manually promoting a different deployment. A production retest is permitted only while the release operator actively controls that remaining privilege.
 
-Since December 20, 2026 this setting is turned on for the release phase; see "December 20, 2026" below for what that means for this protocol.
+Since December 20, 2026 the release phase needs this setting on once its deploy hook is configured; see "December 20, 2026" below for when it may be turned on and what that means for this protocol.
 
 ## November 20, 2026: observed Git-production alias drift and durable correction
 
@@ -44,9 +44,12 @@ the same coordination and cannot be fenced by repository configuration alone.
 
 ## December 20, 2026: automatic domain assignment turned on
 
-The setting recorded above is turned on (`autoAssignCustomDomains=true`) as the first step of configuring the release
+The setting recorded above is turned on (`autoAssignCustomDomains=true`) as the third step of configuring the release
 phase's deploy hook (`docs/deployment.md`, "Deployment authority"), so that the production builds the Developer
-Orchestrator's release phase requests go live by themselves. Read the setting back from the Vercel project before
+Orchestrator's release phase requests go live by themselves. It is turned on only after every earlier deploy hook of
+the project was deleted and a new hook was stored: with the setting on, any request to a hook whose URL was ever copied
+puts the head of `main` live without the release's checks. If the setting is found on while an earlier hook still
+exists, delete that hook at once. Read the setting and the project's deploy hooks back from the Vercel project before
 relying on either state.
 
 With the setting on, the control recorded above no longer holds, and the protocol below changes:
@@ -55,13 +58,13 @@ With the setting on, the control recorded above no longer holds, and the protoco
   the release phase, any call of the deploy hook by anyone who holds its URL, a dashboard redeploy, `vercel --prod`,
   and an exact-SHA deployment. No PROMOTE step is left to hold back: creating a production deployment promotes it.
 - Steps 2 and 4 therefore freeze every way a production deployment is created, not only manual promotion. The release
-  phase must not be able to request a build: delete or regenerate the deploy hook in Vercel for the duration (a removed
-  variable reaches the runtime only with the next production deployment), or run the protocol only while no project
-  release awaits production. No dashboard redeploy and no `vercel --prod` either. The `vercel.json` fence still stops
-  Git pushes.
+  phase must not be able to request a build: delete the deploy hook in Vercel for the duration (a removed variable
+  reaches the runtime only with the next production deployment; afterwards configure a new hook in the order of
+  `docs/deployment.md`), or run the protocol only while no project release awaits production. No dashboard redeploy and
+  no `vercel --prod` either. The `vercel.json` fence still stops Git pushes.
 - Alternatively, turn the setting off for the duration and promote by hand as below. Meanwhile each request of the
-  release phase is another staged production build that does not go live. Turn the setting on again afterwards and
-  read it back.
+  release phase is another staged production build that does not go live. Turn the setting on again afterwards, only
+  while no deploy hook other than the configured one exists, and read it back.
 - If these ways cannot all be frozen and reverified, do **not** claim production release qualification.
 
 ## Mandatory operator serialization

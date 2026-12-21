@@ -993,8 +993,14 @@ test('release: a refused request is stated by what it means, once per head and c
     if (cls === 'gone') {
       assert.match(refused.detail, /The hosting provider refuses this deploy hook: it was deleted, regenerated or is wrong\./, name);
       assert.ok(refused.action.startsWith(`Deploy exactly the default-branch head of ${REPO} (${INTEGRATION}) to production, which completes this release.`), name);
-      assert.match(refused.action, /create a deploy hook of the default branch and store its URL as the production variable PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK/, name);
-      assert.match(refused.action, /a changed variable reaches the release phase only with the next production deployment/, name);
+      // Only a new hook is stored, and only once every hook left at the provider is gone: with automatic domain
+      // assignment any of them puts the default-branch head live without the release's checks.
+      assert.equal(refused.action, `Deploy exactly the default-branch head of ${REPO} (${INTEGRATION}) to production, which completes this release. `
+        + 'For later releases, delete every deploy hook left at the hosting provider (with automatic domain assignment each one puts the '
+        + "default-branch head live without the release's checks), then create a new deploy hook of the default branch and store only its "
+        + 'URL as the production variable PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK; a changed variable reaches the release phase only with '
+        + 'the next production deployment.', name);
+      assert.ok(refused.action.length <= 700, name);
     } else {
       assert.match(refused.detail, /The hosting provider or the network did not answer\./, name);
       assert.ok(refused.action.startsWith('No action is needed: the release requests the build again by itself in about 15 minutes.'), name);

@@ -755,9 +755,10 @@ reserved, metered, settled and recorded.
   and by what the refusal means. Gone (HTTP 4xx other than 408 and 429): the
   hosting provider refuses this hook (deleted, regenerated or wrong); deploy
   exactly the default-branch head to production, which completes this release,
-  and for later releases create a deploy hook of the default branch and store
-  its URL as the production variable (a changed variable reaches the release
-  phase only with the next production deployment). Down (no answer, a timeout,
+  and for later releases delete every deploy hook left at the hosting provider,
+  then create a new deploy hook of the default branch and store only its URL
+  as the production variable (a changed variable reaches the release phase
+  only with the next production deployment). Down (no answer, a timeout,
   408, 429 or 5xx): no action is needed, the release requests again by itself;
   if the provider stays unavailable, deploy exactly that head. Neither is
   stated again on its own retries, and while a requested build is awaited a
@@ -799,18 +800,35 @@ reserved, metered, settled and recorded.
   (section 8). After any other merge to the default branch, deploy that exact
   commit through the Vercel API (an exact-SHA deployment; the hook cannot pin
   a commit).
-- The hook is configured in this order, and until all three steps are done
-  the release behaves as without a hook: first turn on automatic domain
-  assignment for the Vercel project (`autoAssignCustomDomains=true`; with it
-  off, each requested build stays staged); then create a new deploy hook of
-  the default branch and store only its URL as the sensitive production
-  variable `PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`; then make one production
-  deployment, which carries the variable to the runtime.
+- The hook is configured in this order, and until all four steps are done
+  the release behaves as without a hook. First delete every existing deploy
+  hook of the Vercel project, whatever its name or branch: a hook that existed
+  before may have been copied wherever its URL was ever shown. Then create a
+  new deploy hook of the default branch and store only its URL as the
+  sensitive production variable `PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`
+  (never a hook that existed before the first step). Then turn on automatic
+  domain assignment for the Vercel project (`autoAssignCustomDomains=true`)
+  and read it back. Then make one production deployment, which carries the
+  variable to the runtime; the runtime has the variable only from that
+  deployment on, so the release requests no build before assignment is on.
+  Never turn automatic assignment on while a deploy hook created before the
+  first step still exists; if it is found on while one exists, delete that
+  hook at once.
 - Anyone who can read the Vercel project (its dashboard, API tokens, connected
   agents) can read the hook URL and, with automatic assignment, put the
   default branch's current head live without any of the release's checks.
-  Deleting or regenerating the hook in Vercel revokes it at once; then store
-  the new URL and deploy once.
+  Deleting the hook in Vercel revokes it at once. To replace it, delete every
+  deploy hook of the project, create a new one of the default branch, store
+  only its URL and deploy once.
+- A new migration must sort after every migration of the default branch when
+  it merges: the production migration audit refuses for good every unapplied
+  file that sorts at or before the newest applied one, and with it every later
+  production migration, so every later default-branch head stays unverified
+  and project releases stop at their migration. `ci` checks the order against
+  the default branch, and for a merge group also against the groups queued
+  before it (`scripts/check-migration-order.mjs`); check it again against a
+  freshly fetched default branch right before merging a change that adds a
+  migration.
 - A rollback at Vercel pauses automatic assignment until a deployment is
   promoted again. Meanwhile each request of the release is another staged
   production build (every 15 minutes, doubling to 2 hours), and the release

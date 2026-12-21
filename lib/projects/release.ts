@@ -930,12 +930,14 @@ async function requestProduction(ctx: Ctx, hook: string, w: Wait): Promise<numbe
   await ctx.record('production_requested', {head, outcome: 'failed', job: null, jobState: null, detail: reason});
   const deploy = `deploy exactly the default-branch head of ${r.repository} (${head}) to production`;
   // Gone: the provider refuses this hook (deleted, regenerated or wrong), so a person deploys the head; a new hook reaches
-  // this runtime only with the next production deployment. Down: the provider or the network did not answer (no answer,
-  // a timeout, 408, 429 or 5xx); the release asks again by itself. Either way it keeps requesting on its retry interval.
+  // this runtime only with the next production deployment. Every hook left at the provider goes first: with automatic
+  // domain assignment each one puts the default-branch head live without these checks. Down: the provider or the
+  // network did not answer (no answer, a timeout, 408, 429 or 5xx); the release asks again by itself. Either way it keeps
+  // requesting on its retry interval.
   if (answer.status !== null && answer.status >= 400 && answer.status < 500 && answer.status !== 408 && answer.status !== 429)
     await ctx.impediment('production_request_failed',
       `The production build of ${head} could not be requested: ${reason}. The hosting provider refuses this deploy hook: it was deleted, regenerated or is wrong.`,
-      `${deploy[0].toUpperCase()}${deploy.slice(1)}, which completes this release. For later releases, create a deploy hook of the default branch and store its URL as the production variable PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK; a changed variable reaches the release phase only with the next production deployment.`,
+      `${deploy[0].toUpperCase()}${deploy.slice(1)}, which completes this release. For later releases, delete every deploy hook left at the hosting provider (with automatic domain assignment each one puts the default-branch head live without the release's checks), then create a new deploy hook of the default branch and store only its URL as the production variable PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK; a changed variable reaches the release phase only with the next production deployment.`,
       head + 'gone');
   else
     await ctx.impediment('production_request_failed',

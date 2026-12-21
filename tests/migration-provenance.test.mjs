@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {execFileSync,spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {dirname,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {classifyMigrationHistory} from '../scripts/audit-migration-authority.mjs';
+import {migrationFiles,migrationOrderErrors} from '../scripts/check-migration-order.mjs';
 
 const manifest=JSON.parse(readFileSync(new URL('../scripts/migration-provenance.json',import.meta.url),'utf8'));
 const a=manifest.accounting;
@@ -69,4 +74,151 @@ test('runner uses the same full audit before any historical replay or migration 
  const gate=runner.indexOf('if(plan.errors.length)',audit),pending=runner.indexOf('for(const file of plan.pending)',gate),apply=runner.indexOf('const apply = spawnSync',pending);
  assert.ok(audit>=0&&gate>audit&&pending>gate&&apply>pending);
  assert.doesNotMatch(runner,/UPDATE\s+(?:public\.)?schema_migrations|DELETE\s+FROM\s+(?:public\.)?schema_migrations/i);
+});
+
+// --- the order of migrations across changes -------------------------------------------------------------------------
+// The audit refuses for good an unapplied file that sorts at or before the newest applied one, and then applies none.
+// The pre-merge check asks the same audit what it would refuse once a change has merged, with the migrations of the
+// default branch as the applied ones, so two changes that each add a migration cannot merge in the refused order.
+const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+// Production once every committed migration ran: native history for the mapped files, the reconciled accounting row,
+// and a ledger row with its own checksum for every other file.
+function migratedProduction(){
+ const dir=new URL('../supabase/migrations/',import.meta.url);
+ const files=new Map(readdirSync(dir).filter(x=>x.endsWith('.sql')).sort().map(x=>[x,digest(readFileSync(new URL(x,dir)))]));
+ const native=new Set(manifest.native.map(x=>x.filename)),f=make();
+ f.expected=new Map(files);
+ for(const [filename,checksum] of files)if(!native.has(filename)&&filename!==a.filename)f.custom.push({filename,checksum,applied_at:'2026-12-01T00:00:00.000000+00:00'});
+ return {f,files};
+}
+test('the pre-merge order check refuses exactly what the production audit refuses once the change has merged',()=>{
+ const {f,files}=migratedProduction();
+ assert.deepEqual(plan(f).errors,[]);assert.deepEqual(plan(f).pending,[]);
+ assert.deepEqual(migrationOrderErrors(files,files),[]);
+ const newest=[...files.keys()].sort().at(-1),shift=d=>String(BigInt(newest.slice(0,newest.indexOf('_')))+d)+'_merged_later.sql';
+ const earlier=shift(-1n),later=shift(1n);
+ const after=change=>{const g=migratedProduction().f,head=new Map(files);for(const [name,bytes] of change){g.expected.set(name,bytes);head.set(name,bytes);}return {audit:plan(g),check:migrationOrderErrors(files,head)};};
+ // A new file named before the newest applied one: refused by both, and nothing would be applied.
+ const refused=after([[earlier,'c'.repeat(64)],[later,'d'.repeat(64)]]);
+ assert.deepEqual(refused.audit.errors,['Unproven historical migration; do not replay: '+earlier]);
+ assert.deepEqual(refused.check,refused.audit.errors);
+ // A new file named after it: pending for the audit, accepted by the check.
+ const accepted=after([[later,'d'.repeat(64)]]);
+ assert.deepEqual([accepted.audit.errors,accepted.audit.pending,accepted.check],[[],[later],[]]);
+ // A changed migration of the default branch: refused by both.
+ const changed=after([[newest,'e'.repeat(64)]]);
+ assert.deepEqual(changed.audit.errors,['Historical migration checksum mismatch: '+newest]);
+ assert.deepEqual(changed.check,changed.audit.errors);
+});
+const gitEnv={...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0',GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',
+ GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
+const git=(cwd,...args)=>execFileSync('git',['-c','commit.gpgsign=false',...args],{cwd,encoding:'utf8',env:gitEnv,stdio:['ignore','pipe','pipe']}).trim();
+const checkOrder=(cwd,...refs)=>{
+ const run=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/check-migration-order.mjs',import.meta.url)),...refs],{cwd,encoding:'utf8',env:gitEnv});
+ let errors=null;try{errors=JSON.parse(run.stdout).errors;}catch{}
+ return {status:run.status,errors,stderr:run.stderr};
+};
+test('two changes that each add a migration can merge only in an order the production audit accepts',()=>{
+ const repo=mkdtempSync(join(tmpdir(),'migration-order-'));
+ try{
+  const commit=(branch,from,files)=>{
+   git(repo,'checkout','-q','-b',branch,from);
+   for(const [path,content] of Object.entries(files)){
+    if(content===null)rmSync(join(repo,path));
+    else{mkdirSync(dirname(join(repo,path)),{recursive:true});writeFileSync(join(repo,path),content);}
+   }
+   git(repo,'add','-A');git(repo,'commit','-q','-m',branch);
+   return git(repo,'rev-parse','HEAD');
+  };
+  git(repo,'init','-q','-b','trunk');
+  git(repo,'commit','-q','--allow-empty','-m','root');
+  const base=commit('base','trunk',{'supabase/migrations/20260101000000_first.sql':'select 1;\n','supabase/migrations/20260102060000_second.sql':'select 2;\n',
+   'supabase/migrations/notes.md':'not a migration\n','supabase/migrations/archive/20260109000000_nested.sql':'select 9;\n','README.md':'readme\n'});
+  const earlier=commit('earlier',base,{'supabase/migrations/20260102070000_earlier.sql':'select 7;\n'});
+  const later=commit('later',base,{'supabase/migrations/20260102080000_later.sql':'select 8;\n'});
+  // Only the .sql files directly in the directory count, as for the runner, each with its object id.
+  assert.deepEqual([...migrationFiles(later,repo).keys()],['20260101000000_first.sql','20260102060000_second.sql','20260102080000_later.sql']);
+  assert.deepEqual(migrationFiles(earlier,repo).get('20260101000000_first.sql'),git(repo,'rev-parse',base+':supabase/migrations/20260101000000_first.sql'));
+  const unproven='Unproven historical migration; do not replay: 20260102070000_earlier.sql';
+  // The later-named change merged first: the earlier-named one is refused, alone or merged, until it is renamed.
+  assert.equal(checkOrder(repo,later,earlier).status,1);
+  assert.deepEqual(checkOrder(repo,later,earlier).errors,[unproven]);
+  assert.match(checkOrder(repo,later,earlier).stderr,/rename each new file so that it sorts after the newest migration of /);
+  git(repo,'checkout','-q','later');git(repo,'merge','-q','--no-ff','-m','merge earlier','earlier');
+  const merged=git(repo,'rev-parse','HEAD');
+  assert.deepEqual(checkOrder(repo,later,merged).errors,[unproven]);
+  assert.deepEqual([checkOrder(repo,later).status,checkOrder(repo,later).errors],[1,[unproven]],'the head defaults to the checkout');
+  assert.deepEqual(checkOrder(join(repo,'supabase'),later,merged).errors,[unproven],'the same from a subdirectory');
+  const renamed=commit('renamed',earlier,{'supabase/migrations/20260102070000_earlier.sql':null,'supabase/migrations/20260102090000_earlier.sql':'select 7;\n'});
+  assert.deepEqual([checkOrder(repo,later,renamed).status,checkOrder(repo,later,renamed).errors],[0,[]]);
+  // The earlier-named change merged first: the later-named one applies after it.
+  assert.deepEqual([checkOrder(repo,earlier,later).status,checkOrder(repo,earlier,later).errors],[0,[]]);
+  assert.deepEqual([checkOrder(repo,base,earlier).status,checkOrder(repo,base,later).status],[0,0]);
+  // A changed migration of the base is refused; a removed one stays historical, as for the audit.
+  const changed=commit('changed',later,{'supabase/migrations/20260102060000_second.sql':'select 22;\n'});
+  assert.deepEqual([checkOrder(repo,later,changed).status,checkOrder(repo,later,changed).errors],[1,['Historical migration checksum mismatch: 20260102060000_second.sql']]);
+  const removed=commit('removed',later,{'supabase/migrations/20260101000000_first.sql':null});
+  assert.deepEqual([checkOrder(repo,later,removed).status,checkOrder(repo,later,removed).errors],[0,[]]);
+  // A base that cannot be read is refused, never passed.
+  const missing=checkOrder(repo,'origin/trunk','HEAD');
+  assert.deepEqual([missing.status,missing.errors],[1,null]);
+  assert.match(missing.stderr,/Cannot read the migrations of origin\/trunk/);
+  for(const refs of [[],[later,earlier,'extra']]){
+   const misuse=checkOrder(repo,...refs);
+   assert.deepEqual([misuse.status,misuse.errors],[1,null]);
+   assert.match(misuse.stderr,/^Usage: node scripts\/check-migration-order\.mjs <base> \[<head>\]/);
+  }
+ }finally{rmSync(repo,{recursive:true,force:true});}
+});
+test('ci refuses, before it plans, a commit whose migrations the production audit would refuse once merged',()=>{
+ const ci=readFileSync(new URL('../.github/workflows/ci.yml',import.meta.url),'utf8');
+ const job=ci.slice(ci.indexOf('\n  plan:\n'),ci.indexOf('\n  regression:\n'));
+ const head='      - name: Refuse migrations the production audit would refuse after the merge\n        env:\n'
+  +'          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n'
+  +'          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}\n        run: |\n';
+ const at=job.indexOf(head),step=job.slice(at+head.length,job.indexOf('\n      - ',at)+1);
+ assert.ok(at>0&&at<job.indexOf('run: node scripts/ci/qualify.mjs plan'),'the step runs before the planner');
+ const script=step.split('\n').filter(Boolean).map(line=>{assert.match(line,/^ {10}\S/);return line.slice(10);}).join('\n')+'\n';
+ assert.match(job,/fetch-depth: 0/);
+ assert.doesNotMatch(job,/continue-on-error|if: /);
+ assert.match(ci,/\n  gate:\n[\s\S]*?needs: \[plan, /);
+ // The step's script, run as ci runs it from the checkout, on a repository where two changes each add a migration.
+ const repo=mkdtempSync(join(tmpdir(),'migration-order-ci-'));
+ try{
+  const commit=(from,path,content)=>{
+   git(repo,'checkout','-q','--detach',from);
+   mkdirSync(dirname(join(repo,path)),{recursive:true});writeFileSync(join(repo,path),content);
+   git(repo,'add','-A');git(repo,'commit','-q','-m',path);
+   return git(repo,'rev-parse','HEAD');
+  };
+  const merge=(onto,change)=>{git(repo,'checkout','-q','--detach',onto);git(repo,'merge','-q','--no-ff','-m','merge',change);return git(repo,'rev-parse','HEAD');};
+  git(repo,'init','-q','-b','trunk');
+  git(repo,'commit','-q','--allow-empty','-m','root');
+  const base=commit('trunk','supabase/migrations/20260102060000_second.sql','select 2;\n');
+  const earlier=commit(base,'supabase/migrations/20260102070000_earlier.sql','select 7;\n');
+  const later=commit(base,'supabase/migrations/20260102080000_later.sql','select 8;\n');
+  const run=(defaultBranch,checkout,mergeGroupBase='')=>{
+   git(repo,'update-ref','refs/remotes/origin/trunk',defaultBranch);
+   git(repo,'checkout','-q','--detach',checkout);
+   const result=spawnSync('bash',['-c',script],{cwd:fileURLToPath(new URL('..',import.meta.url)),encoding:'utf8',
+    env:{...gitEnv,GIT_DIR:join(repo,'.git'),PATH:dirname(process.execPath)+':'+process.env.PATH,DEFAULT_BRANCH:'trunk',MERGE_GROUP_BASE:mergeGroupBase}});
+   return [result.status,result.stdout+result.stderr];
+  };
+  const unproven=/"Unproven historical migration; do not replay: 20260102070000_earlier\.sql"/;
+  // A pull request is refused once the default branch holds a later-named migration, and accepted before.
+  const pull=run(later,merge(later,earlier));
+  assert.equal(pull[0],1);assert.match(pull[1],unproven);
+  assert.deepEqual([run(base,merge(base,earlier))[0],run(base,merge(base,later))[0]],[0,0]);
+  // A merge group is also checked against its parent commit: queued after a group that adds a later-named
+  // migration, it is refused although the default branch does not hold that migration yet.
+  const laterGroup=merge(base,later),earlierAfterLater=merge(laterGroup,earlier);
+  assert.equal(run(base,earlierAfterLater)[0],0,'the default branch alone does not hold the later-named migration');
+  const queued=run(base,earlierAfterLater,laterGroup);
+  assert.equal(queued[0],1);assert.match(queued[1],unproven);
+  const earlierGroup=merge(base,earlier),laterAfterEarlier=merge(earlierGroup,later);
+  assert.equal(run(base,laterAfterEarlier,earlierGroup)[0],0);
+  // A parent that cannot be read is refused, never passed.
+  const unreadable=run(base,laterAfterEarlier,'0'.repeat(40));
+  assert.equal(unreadable[0],1);assert.match(unreadable[1],/Cannot read the migrations of 0{40}/);
+ }finally{rmSync(repo,{recursive:true,force:true});}
 });
