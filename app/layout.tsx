@@ -3,6 +3,7 @@ import "./globals.css";
 import "katex/dist/katex.min.css";
 import { ApplicationShell } from "@/components/application-shell";
 import { ChatSessionGate } from "@/components/chat-session-gate";
+import { bridgeConfig } from "@/lib/independent-time/owner-signing";
 
 export const metadata: Metadata = {
   title: "Katie",
@@ -24,7 +25,7 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark">
       <body>
-        <ApplicationShell legacy={process.env.KATIE_WORKSPACE_UI === "legacy"}>
+        <ApplicationShell legacy={process.env.KATIE_WORKSPACE_UI === "legacy"} independentTimeEnabled={Boolean(bridgeConfig())}>
           <ChatSessionGate>{children}</ChatSessionGate>
         </ApplicationShell>
       </body>

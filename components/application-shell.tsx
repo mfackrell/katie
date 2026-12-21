@@ -12,9 +12,11 @@ const destinations = [
 export function ApplicationShell({
   children,
   legacy = false,
+  independentTimeEnabled = false,
 }: {
   children: React.ReactNode;
   legacy?: boolean;
+  independentTimeEnabled?: boolean;
 }) {
   const path = usePathname(),
     [open, setOpen] = useState(false),
@@ -145,7 +147,7 @@ export function ApplicationShell({
         Search Katie…
       </Link>
       <nav aria-label="Main navigation" className="space-y-2">
-        {destinations.map(([href, label, icon]) => {
+        {(independentTimeEnabled ? [...destinations, ["/independent-time", "Independent Time", "◷"]] : destinations).map(([href, label, icon]) => {
           const active = href === "/" ? path === "/" : path.startsWith(href);
           return (
             <Link
