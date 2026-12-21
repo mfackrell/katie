@@ -1,9 +1,9 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { ChangeEvent,FormEvent } from "react";
 import { SelfToolsOwnerSession } from "@/components/self-tools-owner-session";
 import { browserOwnerAuth, ownerConversationHeaders } from "@/lib/tools/browser-owner-session";
-import { parseCommand,parseRecords,parseSnapshot,parseReceipt,parseUsd,RECORD_SECTIONS,type OwnerCommand,type RecordEntry,type RecordsPage,type RecordSection,type Snapshot,type TrialConfig } from "@/lib/independent-time/owner-contract";
+import { parseCommand,parseRecords,parseSnapshot,parseReceipt,parseUsd,parseApprovedDraftSetup,draftSetupFields,RECORD_SECTIONS,type OwnerCommand,type RecordEntry,type RecordsPage,type RecordSection,type Snapshot,type TrialConfig } from "@/lib/independent-time/owner-contract";
 
 const control="rounded-lg border border-white/15 px-3 py-2 text-sm hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed";
 const field="block w-full rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-sm";
@@ -38,9 +38,30 @@ async function exactUtf8Field(values:FormData,key:string,labelText:string,maxByt
   return raw;
 }
 function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boolean}){
-  const [inputError,setInputError]=useState(""),[reading,setReading]=useState(false);
+  const [inputError,setInputError]=useState(""),[reading,setReading]=useState(false),[importStatus,setImportStatus]=useState("");
   const mounted=useRef(true),pendingFile=useRef(false);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  async function importSetup(event:ChangeEvent<HTMLInputElement>){
+    const input=event.currentTarget,file=input.files?.[0],form=input.form;
+    input.value="";
+    if(!file||!form||pendingFile.current||busy)return;
+    setInputError("");setImportStatus("");
+    if(file.size>65536){setInputError("Approved setup exceeds its byte limit.");return;}
+    pendingFile.current=true;setReading(true);
+    try{
+      const raw=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer());
+      const setup=await parseApprovedDraftSetup(raw);
+      if(!setup)throw Error("Setup does not match the exact approved trial, charter, personality and provenance.");
+      if(!mounted.current||!form.isConnected)return;
+      const values=Object.entries(draftSetupFields(setup)).map(([name,value])=>({el:form.elements.namedItem(name),value}));
+      const uploads=[form.elements.namedItem("charterFile"),form.elements.namedItem("personalityFile")];
+      if(!values.every(({el})=>el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)||!uploads.every(el=>el instanceof HTMLInputElement))throw Error("Draft form is unavailable.");
+      for(const {el,value} of values)if(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)el.value=value;
+      for(const el of uploads)if(el instanceof HTMLInputElement)el.value="";
+      setImportStatus("Exact approved setup verified and loaded. Review the form, then create the inactive draft.");
+    }catch(error){if(mounted.current)setInputError(error instanceof Error?error.message:"Unable to import the approved setup.");}
+    finally{pendingFile.current=false;if(mounted.current)setReading(false);}
+  }
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();if(pendingFile.current||busy)return;setInputError("");
     const v=new FormData(event.currentTarget);
@@ -61,7 +82,10 @@ function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boo
     };
     onCreate({commandId:crypto.randomUUID(),action:"configure_trial",config,charter,personality,selfAuthoredEvidenceRef:formString(v,"provenance")});
   }
-  return <form onSubmit={submit} className="space-y-4">
+  return <form onSubmit={submit} className="space-y-4" onInput={()=>{if(importStatus)setImportStatus("");}}>
+    <fieldset disabled={busy||reading} className="contents">
+    <label className={label}>Load the approved trial setup file (optional)<input className={field} type="file" accept=".json,application/json" onChange={importSetup}/></label>
+    {importStatus&&<p role="status" className="text-sm text-emerald-300">{importStatus}</p>}
     <div className="grid gap-4 sm:grid-cols-2">
       <label className={label}>Trial start (UTC ISO timestamp)<input className={field} name="startsAt" placeholder="YYYY-MM-DDTHH:mm:ssZ" required/></label>
       <label className={label}>Trial expiration (UTC ISO timestamp)<input className={field} name="expiresAt" placeholder="YYYY-MM-DDTHH:mm:ssZ" required/></label>
@@ -84,6 +108,7 @@ function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boo
     {inputError&&<p role="alert" className="text-sm text-red-300">{inputError}</p>}
     <label className={label}>Reference to independent evidence of self-authorship<input className={field} name="provenance" maxLength={512} required/></label>
     <button className={control} disabled={busy||reading} type="submit">Create inactive draft</button>
+    </fieldset>
     <p className="text-xs text-zinc-400">Creating a draft does not activate sessions, approve expenditures, or start the runner.</p>
   </form>;
 }
@@ -172,7 +197,7 @@ export function IndependentTimeOwner({mutationsEnabled=false,activationEnabled=f
   async function submit(input:OwnerCommand){
     const emergency=input.action==="emergency_stop";
     if(stopping||(!emergency&&(busy||stale||unknown)))return;
-    if(input.action==="activate_trial"&&!activationEnabled){setStatus("Trial activation is locked pending release acceptance.");return;}
+    if(input.action==="activate_trial"&&(!activationEnabled||trial?.budgetDebitedMicrousd===undefined||trial?.invoicePendingCount===undefined)){setStatus("Trial activation is locked pending verified release and accounting.");return;}
     if(!emergency&&!mutationsEnabled){setStatus("Owner changes are locked during read-only commissioning.");return;}
     const command=parseCommand(input);
     if(!command){setStatus("Invalid configuration, command, schedule, personality, or limits. Check all required fields.");return;}
@@ -198,6 +223,7 @@ export function IndependentTimeOwner({mutationsEnabled=false,activationEnabled=f
     void submit({action,commandId:crypto.randomUUID(),trialId:trial.id,expectedRevision:trial.revision,reason:action==="emergency_stop"?"Owner emergency stop":reason.trim()});
   }
   const blocked=busy||unknown||stale;
+  const activationAccountingReady=trial?.budgetDebitedMicrousd!==undefined&&trial?.invoicePendingCount!==undefined;
   return <div className="space-y-6">
     <SelfToolsOwnerSession recoverySignInRequired/>
     <div className="flex flex-wrap items-center gap-3">
@@ -217,17 +243,24 @@ export function IndependentTimeOwner({mutationsEnabled=false,activationEnabled=f
         <dl className="grid grid-cols-2 gap-3 lg:grid-cols-3">
           {[
             ["Configured budget",money(trial.config.budgetMicrousd)],["Owner-approved budget",trial.approvedBudgetMicrousd===null?"Not authorized":money(trial.approvedBudgetMicrousd)],
-            ["Posted spend",money(trial.postedMicrousd)],["Reserved",money(trial.reservedMicrousd)],["Unresolved",money(trial.unresolvedMicrousd)],["Remaining",money(trial.remainingMicrousd)],
-            ["Expires",stamp(trial.config.expiresAt)],["Scheduled sessions",String(trial.config.scheduledAt.length)],["Per-session ceiling",money(trial.config.sessionBudgetMicrousd)],
+            ["Posted charges (actual receipts)",money(trial.postedMicrousd)],["Reserved",money(trial.reservedMicrousd)],["Unresolved",money(trial.unresolvedMicrousd)],
+            ["Conservative sandbox debit",trial.budgetDebitedMicrousd===undefined?"Not available":money(trial.budgetDebitedMicrousd)],
+            ["Sandbox invoices pending",trial.invoicePendingCount===undefined?"Not available":String(trial.invoicePendingCount)],
+            ["Remaining",activationAccountingReady?money(trial.remainingMicrousd):"Not available (legacy accounting)"],
+            ["Starts",stamp(trial.config.startsAt)],["Expires",stamp(trial.config.expiresAt)],["Scheduled sessions",String(trial.config.scheduledAt.length)+" of "+trial.config.maxScheduledSessions],["Per-session ceiling",money(trial.config.sessionBudgetMicrousd)],
             ["Session duration",trial.config.maxDurationSeconds+" sec"],["Trial tokens",String(trial.config.maxTrialTokens)],["Session tokens",String(trial.config.maxSessionTokens)],
-            ["Tool calls/session",String(trial.config.maxSessionToolCalls)],["Active session",trial.activeSessionId??"None"],["Personality version",trial.activePersonalityVersionId??"Not available"]
+            ["Tool calls/session",String(trial.config.maxSessionToolCalls)],["Artifact storage ceiling",trial.config.maxArtifactBytes+" bytes"],
+            ["Restored context ceiling",trial.config.maxContextBytes+" bytes"],["Maximum execution step",trial.config.maxStepSeconds+" sec"],
+            ["Active session",trial.activeSessionId??"None"],["Personality version",trial.activePersonalityVersionId??"Not available"]
           ].map(([name,value])=><div key={name} className="min-w-0"><dt className="text-xs text-zinc-500">{name}</dt><dd className="mt-1 text-sm break-all">{value}</dd></div>)}
         </dl>
         {trial.state==="draft"&&!activationEnabled&&<p role="status" className="rounded-lg border border-amber-400/25 p-3 text-sm text-amber-100">Trial activation remains locked pending independent release acceptance. Draft configuration does not authorize execution.</p>}
         {trial.state==="draft"&&activationEnabled&&<div className="rounded-lg border border-white/10 p-4 space-y-3">
-          <p className="text-sm">Activation authorizes the exact verified configuration and aggregate ceiling of {money(trial.config.budgetMicrousd)}. No approval is implied by creating or viewing a draft.</p>
-          <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={approval} onChange={e=>setApproval(e.target.checked)} disabled={blocked}/>I explicitly approve this exact trial budget and schedule.</label>
-          <button type="button" className={control} disabled={blocked||!approval} onClick={()=>void submit({action:"activate_trial",commandId:crypto.randomUUID(),trialId:trial.id,expectedRevision:trial.revision,approvedBudgetMicrousd:trial.config.budgetMicrousd,configSha256:trial.configSha256,authorization:"APPROVE TRIAL"})}>Authorize and activate</button>
+          <p className="text-sm">Activation authorizes the exact verified configuration and aggregate ceiling of {money(trial.config.budgetMicrousd)}. No approval is implied by creating or viewing a draft. Conservative sandbox debits reduce the budget at the authorized bound, not at an assumed invoice amount.</p>
+          <p className="text-xs text-zinc-400 break-all">Configuration SHA-256: {trial.configSha256}</p>
+          {!activationAccountingReady&&<p role="alert" className="text-sm text-red-300">Activation unavailable: the current accounting snapshot does not verify conservative budget debits.</p>}
+          <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={approval} onChange={e=>setApproval(e.target.checked)} disabled={blocked||!activationAccountingReady}/>I explicitly approve this exact trial budget and schedule.</label>
+          <button type="button" className={control} disabled={blocked||!activationAccountingReady||!approval} onClick={()=>void submit({action:"activate_trial",commandId:crypto.randomUUID(),trialId:trial.id,expectedRevision:trial.revision,approvedBudgetMicrousd:trial.config.budgetMicrousd,configSha256:trial.configSha256,authorization:"APPROVE TRIAL"})}>Authorize and activate</button>
         </div>}
         {mutationsEnabled&&<><label className={label}>Owner operational reason<input className={field} value={reason} onChange={e=>setReason(e.target.value)} maxLength={1000}/></label>
         <div className="flex flex-wrap gap-3">
