@@ -1,13 +1,15 @@
 -- The release this change patches, as the negative-outcome scenarios execute it: the tables and functions that
--- the scheduler, management decisions, package and contract commands, the finish and resume functions and the
--- owner's project controls run for these scenarios, exactly as the production migrations through
+-- the scheduler, management decisions, package and contract commands, the claim and admission of an assignment, the
+-- admission of a model call with the capacity it measures, the finish and resume functions and the owner's project
+-- controls run for these scenarios, exactly as the production migrations through
 -- 20261220060000_standing_project_authorization define them. Captured from a database built by those migrations;
 -- no rows, no grants. Three kinds of objects are left out: conversation tables, foreign keys to tables outside this
--- set, and triggers whose functions are outside it. The one branch of the owner's project controls that reads a
--- conversation is kept as defined; these scenarios never reach it. Five functions are stand-ins, marked where they
--- are defined: two release definitions without their conversation check, the status post, and two recoveries that
--- return their release answer for every state these scenarios build and refuse any other. The functions these
--- definitions name but the scenarios never call refuse to run.
+-- set, and triggers whose functions are outside it, among them the package, native-ledger and projection checks of a
+-- model call, which pass every lifecycle call these scenarios make. The one branch of the owner's project controls
+-- that reads a conversation is kept as defined; these scenarios never reach it. Five functions are stand-ins, marked
+-- where they are defined: two release definitions without their conversation check, the status post, and two
+-- recoveries that return their release answer for every state these scenarios build and refuse any other. The
+-- functions these definitions name but the scenarios never call refuse to run.
 -- Regenerate it only from a database built by the migrations it names.
 set check_function_bodies = off;
 
@@ -43,6 +45,66 @@ begin
  end if;
  return new;
 end $function$;
+
+CREATE OR REPLACE FUNCTION public.benchmark_effective_mission_allowance(p_mission uuid, p_continuation uuid)
+ RETURNS bigint
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+ select coalesce((developer_current_mission_authority(p_mission)->'developer_authority'->'limits'->>
+  case when (select project_kind from agent_missions where id=p_mission)='assessment' then 'assessmentTokens' else 'developmentTokens' end)::bigint,
+  benchmark_effective_mission_allowance_benchmark(p_mission,p_continuation))
+$function$;
+
+CREATE OR REPLACE FUNCTION public.benchmark_effective_mission_allowance_benchmark(p_mission uuid, p_continuation uuid)
+ RETURNS bigint
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public'
+AS $function$
+ select coalesce((select a.development_limit from benchmark_development_resource_amendments a
+ join benchmark_full_continuations c on c.id=a.continuation_id
+ where a.mission_id=m.id and a.continuation_id=p_continuation and a.deadline=c.deadline and a.plan_hash=c.plan_hash
+ and c.plan->>'resourceAmendment'='true' and benchmark_development_renewal_matches(m.id,c.id)),m.token_allowance)
+ from agent_missions m where m.id=p_mission;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.benchmark_effective_mission_call_limit(p_mission uuid, p_continuation uuid)
+ RETURNS integer
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+ select coalesce((developer_current_mission_authority(p_mission)->'developer_authority'->'limits'->>
+  case when (select project_kind from agent_missions where id=p_mission)='assessment' then 'assessmentCalls' else 'developmentCalls' end)::integer,
+  benchmark_effective_mission_call_limit_benchmark(p_mission,p_continuation))
+$function$;
+
+CREATE OR REPLACE FUNCTION public.benchmark_effective_mission_call_limit_benchmark(p_mission uuid, p_continuation uuid)
+ RETURNS integer
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public'
+AS $function$
+ select coalesce((select a.call_limit from benchmark_development_resource_amendments a
+ join benchmark_full_continuations c on c.id=a.continuation_id
+ where a.mission_id=m.id and a.continuation_id=p_continuation and a.deadline=c.deadline and a.plan_hash=c.plan_hash
+ and c.plan->>'resourceAmendment'='true' and benchmark_development_renewal_matches(m.id,c.id)),m.max_calls)
+ from agent_missions m where m.id=p_mission;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.benchmark_effective_mission_continuation(p_mission uuid)
+ RETURNS uuid
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public'
+AS $function$
+ select coalesce((select r.continuation_id from benchmark_development_renewals r
+ where r.mission_id=m.id and benchmark_development_renewal_matches(m.id,r.continuation_id)
+ order by r.created_at desc limit 1),nullif(m.project_evidence->>'benchmarkContinuationId','')::uuid)
+ from agent_missions m where m.id=p_mission;
+$function$;
 
 CREATE OR REPLACE FUNCTION public.benchmark_effective_mission_deadline(p_mission uuid)
  RETURNS timestamp with time zone
@@ -1539,6 +1601,48 @@ begin
  return new;
 end $function$;
 
+CREATE OR REPLACE FUNCTION public.mission_call_capacity(p_id uuid, p_lease uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+declare j mission_assignments;m agent_missions;remaining bigint;parent_remaining bigint;shared_remaining bigint;
+begin
+ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ select * into j from mission_assignments where id=p_id;
+ if not found then return jsonb_build_object('authorized',false,'remainingTokens',0,'callsRemaining',0,'routingCallsRemaining',0);end if;
+ select * into m from agent_missions where id=j.mission_id;
+ if m.status not in ('running','awaiting_approval') or benchmark_effective_mission_deadline(m.id)<=now() or j.status<>'running' or p_lease is null or j.lease is distinct from p_lease or j.lease_until is null or j.lease_until<=now() then return jsonb_build_object('authorized',false,'remainingTokens',0,'callsRemaining',0,'routingCallsRemaining',0);end if;
+ remaining:=benchmark_effective_mission_allowance(m.id,benchmark_effective_mission_continuation(m.id))-greatest(m.reserved_tokens,m.actual_tokens);
+ if m.project_id is not null then
+  select benchmark_effective_project_cap(p.id)-(select coalesce(sum(greatest(a.reserved_tokens,a.actual_tokens)),0) from agent_missions a where a.project_id=p.id) into parent_remaining from work_projects p where p.id=m.project_id and p.status='running' and p.active_mission_id=m.id and p.deadline>now();
+  if not found then return jsonb_build_object('authorized',false,'remainingTokens',0,'callsRemaining',0,'routingCallsRemaining',0);end if;
+  remaining:=least(remaining,parent_remaining);
+ end if;
+
+ shared_remaining:=remaining;
+ if exists(select 1 from work_projects p where p.id=m.project_id and p.organization_version=1) and m.project_kind<>'management' then
+  select least(remaining,c.token_limit-coalesce((select sum(case when mc.status='completed' and mc.actual_tokens=0 then 0 else greatest(mc.reserved_tokens,coalesce(mc.actual_tokens,0)) end)
+    from mission_calls mc join project_worker_admissions a on a.assignment_id=mc.job_id where a.contract_id=c.id),0)
+   -coalesce((select sum(greatest(bc.reserved_tokens,coalesce(bc.actual_tokens,0))) from benchmark_budget_calls bc
+    join benchmark_budget_accounts ba on ba.id=bc.account_id join project_worker_admissions a on a.assignment_id=ba.developer_task_id
+    where a.contract_id=c.id and bc.legacy_mission_call_id is null),0)) into remaining
+  from project_worker_admissions admission join project_worker_contracts c on c.id=admission.contract_id
+  where admission.assignment_id=j.id;
+  remaining:=coalesce(remaining,0);
+ end if;
+
+ if exists(select 1 from work_projects p where p.id=m.project_id and p.organization_version=1)
+  and not project_provider_mode(m.project_id) then
+  select least(remaining,project_org_remaining_tokens(n.id)) into remaining
+   from project_organization_assignments binding join project_organization_nodes n on n.id=binding.node_id
+   where binding.assignment_id=j.id and n.project_id=m.project_id and n.agent_id=j.agent_id;
+  remaining:=coalesce(remaining,0);
+ end if;
+ return jsonb_build_object('authorized',true,'remainingTokens',greatest(0,remaining),'sharedRemainingTokens',greatest(0,shared_remaining),'callsRemaining',greatest(0,benchmark_effective_mission_call_limit(m.id,benchmark_effective_mission_continuation(m.id))-m.calls),'routingCallsRemaining',greatest(0,benchmark_effective_mission_call_limit(m.id,benchmark_effective_mission_continuation(m.id))*3-m.routing_calls));
+end $function$;
+
 CREATE OR REPLACE FUNCTION public.mission_claim_refused(p_job uuid, p_reason text)
  RETURNS boolean
  LANGUAGE plpgsql
@@ -2011,6 +2115,160 @@ declare n project_organization_nodes; begin
  update project_organization_nodes set status='active',evidence=null where id in (with recursive ancestors(id,parent_id) as(select n.id,n.parent_id union all select x.id,x.parent_id from project_organization_nodes x join ancestors a on x.id=a.parent_id) select id from ancestors);
  insert into project_organization_assignments values(new.id,n.id,encode(sha256(convert_to(project_canonical(n.acceptance),'UTF8')),'hex'),now()) on conflict do nothing;
  end if;return new;
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.project_org_call_guard()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare n project_organization_nodes; used bigint; authority project_organization_authority; price model_registry; exposure numeric; total numeric; manager boolean; begin
+ select x.* into n from project_organization_assignments b join project_organization_nodes x on x.id=b.node_id where b.assignment_id=new.job_id;
+ if n.id is null then return new;end if;
+ manager:=n.kind<>'worker';
+ if manager and (exists(select 1 from mission_assignments j where j.id=new.job_id and j.payload ? 'deterministicPackageCommissioning')
+  or exists(select 1 from project_events e join agent_missions m on m.project_id=e.project_id
+   join mission_assignments j on j.mission_id=m.id where j.id=new.job_id and m.project_kind='management'
+    and m.created_at>=e.created_at and e.event='resume' and e.data->>'recovery'='deterministic-package-commissioning'
+    and not exists(select 1 from project_work_packages package where package.project_id=e.project_id))) then
+  raise exception 'Deterministic package commissioning cannot purchase inference';
+ end if;
+
+ IF manager AND project_org_initial_development_scope(n.project_id,(SELECT mission_id FROM mission_assignments WHERE id=new.job_id)) IS NOT NULL
+ THEN RAISE EXCEPTION 'Deterministic initial developer scope grant cannot purchase management inference';END IF;
+
+ IF manager AND project_org_completed_specification_handoff(n.project_id,(SELECT mission_id FROM mission_assignments WHERE id=new.job_id)) IS NOT NULL
+ THEN RAISE EXCEPTION 'Deterministic completed specification handoff cannot purchase management inference';END IF;
+
+ IF manager AND EXISTS(SELECT 1 FROM mission_assignments manager_job JOIN agent_missions manager_mission ON manager_mission.id=manager_job.mission_id
+  JOIN agent_missions saved ON saved.id::text=manager_mission.project_evidence->>'previousMissionId'
+  JOIN work_projects p ON p.id=saved.project_id
+  WHERE manager_job.id=new.job_id AND manager_mission.project_kind='management' AND manager_mission.project_id=p.id
+   AND p.phase='specification' AND NOT project_provider_mode(p.id) AND EXISTS(
+SELECT 1 FROM mission_assignments target
+ JOIN project_organization_assignments binding ON binding.assignment_id=target.id
+ JOIN project_organization_nodes worker ON worker.id=binding.node_id
+ JOIN mission_assignments candidate ON candidate.mission_id=target.mission_id AND candidate.job_key='compose' AND candidate.role='compose'
+ JOIN mission_assignments first_review ON first_review.mission_id=target.mission_id AND first_review.job_key='review' AND first_review.role='review'
+ WHERE target.mission_id=saved.id AND saved.project_id=p.id AND saved.project_kind='specification' AND saved.status='running' AND saved.deadline>now()
+  AND saved.project_evidence->>'projectProfile'='game' AND saved.project_evidence#>>'{specificationBudget,version}'='1'
+  AND position(E'\nExecutive source handoff: use the verified source reports supplied in projectEvidence.executiveSources.' in saved.objective)=0
+  AND NOT (saved.objective ~* '(^|[^a-z0-9_])audit([^a-z0-9_]|$)' AND saved.objective ~* '(^|[^a-z0-9_])(workflow|operational|assignment histor|execution record)')
+  AND CASE WHEN jsonb_typeof(saved.project_evidence#>'{specificationRecovery,priorReviews}')='array'
+   THEN jsonb_array_length(saved.project_evidence#>'{specificationRecovery,priorReviews}')=0 ELSE true END
+  AND target.status='queued' AND target.attempts=0 AND target.result IS NULL AND target.lease IS NULL AND target.lease_until IS NULL
+  AND target.payload='{}'::jsonb AND worker.project_id=p.id AND worker.parent_id=n.id
+  AND worker.kind='worker' AND worker.status='active' AND worker.deadline>now() AND 'analysis'=ANY(worker.tools)
+  AND worker.agent_id=target.agent_id AND binding.contract_hash=encode(sha256(convert_to(project_canonical(worker.acceptance),'UTF8')),'hex')
+  AND NOT EXISTS(SELECT 1 FROM project_worker_contracts WHERE target_assignment=target.id)
+  AND NOT EXISTS(SELECT 1 FROM project_worker_admissions WHERE assignment_id=target.id)
+  AND NOT EXISTS(SELECT 1 FROM mission_calls WHERE job_id=target.id)
+  AND candidate.status='completed' AND candidate.agent_id<>first_review.agent_id
+  AND candidate.result#>>'{specificationNormalization,operation}'='canonical-validation-and-contract-expansion'
+  AND candidate.result#>>'{specificationNormalization,expandedHash}'=encode(sha256(convert_to(candidate.result->>'text','UTF8')),'hex')
+  AND candidate.result#>'{specificationNormalization,independentReviewRequired}'='true'::jsonb
+  AND EXISTS(SELECT 1 FROM project_worker_admissions WHERE assignment_id=candidate.id)
+  AND first_review.status='completed' AND first_review.dependencies=ARRAY['compose']::text[]
+  AND first_review.result->>'verdict'='changes_requested' AND jsonb_typeof(first_review.result->'findings')='array'
+  AND first_review.result#>'{clarification,essential}' IS DISTINCT FROM 'true'::jsonb
+  AND jsonb_array_length(CASE WHEN jsonb_typeof(first_review.result->'findings')='array' THEN first_review.result->'findings' ELSE '[]'::jsonb END)>0
+  AND jsonb_array_length(CASE WHEN jsonb_typeof(first_review.result->'checks')='array' THEN first_review.result->'checks' ELSE '[]'::jsonb END)=6
+  AND NOT EXISTS(SELECT 1 FROM unnest(ARRAY['requirement:assigned-outcome','criterion:1','criterion:2','overall-objective','factual-support','prior-findings']) expected(id)
+   WHERE (SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(first_review.result->'checks')='array' THEN first_review.result->'checks' ELSE '[]'::jsonb END) check_row
+    WHERE check_row->>'id'=expected.id AND jsonb_typeof(check_row->'passed')='boolean' AND jsonb_typeof(check_row->'evidence')='string')<>1)
+  AND EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(first_review.result->'checks')='array' THEN first_review.result->'checks' ELSE '[]'::jsonb END) check_row WHERE check_row->'passed'='false'::jsonb)
+  AND (SELECT count(*) FROM mission_assignments stage WHERE stage.mission_id=saved.id AND stage.job_key IN ('compose','review','revision','review_again'))=4
+  AND EXISTS(SELECT 1 FROM mission_assignments second_review WHERE second_review.mission_id=saved.id AND second_review.job_key='review_again'
+   AND second_review.role='review' AND second_review.agent_id=first_review.agent_id AND second_review.dependencies=ARRAY['revision']::text[])
+
+  AND EXISTS(SELECT 1 FROM project_worker_admissions WHERE assignment_id=first_review.id)
+  AND EXISTS(SELECT 1 FROM mission_calls call WHERE call.job_id=first_review.id AND call.status='completed' AND call.actual_tokens>0
+   AND call.provider_receipt->>'version'='1' AND call.provider_receipt#>>'{receipt,operation}'='execution'
+   AND call.provider_receipt#>>'{receipt,responseStatus}'='completed' AND length(call.provider_receipt#>>'{receipt,id}')>0
+   AND length(call.provider_receipt#>>'{receipt,requestId}')>0)
+  AND (
+   target.role='revise' AND target.job_key='revision' AND target.dependencies=ARRAY['review']::text[] AND target.agent_id=candidate.agent_id
+   OR target.role='review' AND target.job_key='review_again' AND target.dependencies=ARRAY['revision']::text[]
+    AND target.agent_id=first_review.agent_id AND NOT 'development'=ANY(worker.tools)
+    AND EXISTS(SELECT 1 FROM mission_assignments revision JOIN project_worker_admissions admission ON admission.assignment_id=revision.id
+     WHERE revision.mission_id=saved.id AND revision.role='revise' AND revision.job_key='revision' AND revision.status='completed'
+      AND revision.agent_id=candidate.agent_id AND revision.dependencies=ARRAY['review']::text[]
+      AND revision.result#>>'{specificationNormalization,operation}'='canonical-validation-and-contract-expansion'
+      AND revision.result#>>'{specificationNormalization,expandedHash}'=encode(sha256(convert_to(revision.result->>'text','UTF8')),'hex')
+      AND revision.result#>'{specificationNormalization,independentReviewRequired}'='true'::jsonb)))) THEN
+  RAISE EXCEPTION 'Deterministic specification correction commissioning cannot purchase management inference';
+ END IF;
+
+ if manager and exists(select 1 from mission_assignments manager_job join agent_missions manager_mission on manager_mission.id=manager_job.mission_id
+  join agent_missions saved on saved.id::text=manager_mission.project_evidence->>'previousMissionId'
+  join work_projects p on p.id=saved.project_id join mission_assignments review on review.mission_id=saved.id
+  join project_organization_assignments binding on binding.assignment_id=review.id join project_organization_nodes worker on worker.id=binding.node_id
+  where manager_job.id=new.job_id and manager_mission.project_kind='management' and manager_mission.project_id=p.id
+   and p.phase='specification' and not project_provider_mode(p.id) and saved.project_kind='specification' and saved.status='running'
+   and saved.project_evidence->>'projectProfile'='game' and saved.project_evidence#>>'{specificationBudget,version}'='1'
+   and position(E'\nExecutive source handoff: use the verified source reports supplied in projectEvidence.executiveSources.' in saved.objective)=0
+   and not (saved.objective ~* '(^|[^a-z0-9_])audit([^a-z0-9_]|$)'
+    and saved.objective ~* '(^|[^a-z0-9_])(workflow|operational|assignment histor|execution record)')
+   and case when jsonb_typeof(saved.project_evidence#>'{specificationRecovery,priorReviews}')='array'
+    then jsonb_array_length(saved.project_evidence#>'{specificationRecovery,priorReviews}')=0 else true end
+   and review.role='review' and review.job_key='review' and review.status='queued' and review.attempts=0 and review.result is null
+   and review.dependencies=array['compose']::text[] and worker.parent_id=n.id and worker.agent_id=review.agent_id
+   and worker.kind='worker' and 'analysis'=any(worker.tools) and not 'development'=any(worker.tools)
+   and not exists(select 1 from project_worker_contracts where target_assignment=review.id)
+   and not exists(select 1 from mission_assignments where mission_id=saved.id and (role='revise' or role='review' and id<>review.id))
+   and exists(select 1 from mission_assignments candidate join project_worker_admissions admission on admission.assignment_id=candidate.id
+    where candidate.mission_id=saved.id and candidate.role='compose' and candidate.job_key='compose' and candidate.status='completed'
+     and candidate.agent_id<>review.agent_id and candidate.result#>>'{specificationNormalization,expandedHash}'=encode(sha256(convert_to(candidate.result->>'text','UTF8')),'hex')
+     and candidate.result#>'{specificationNormalization,independentReviewRequired}'='true'::jsonb)) then
+  raise exception 'Deterministic initial specification review cannot purchase management inference';
+ end if;
+
+ if manager and (exists(select 1 from mission_assignments j where j.id=new.job_id and j.payload ? 'deterministicSpecificationCommissioning')
+  or exists(select 1 from project_events e join agent_missions m on m.project_id=e.project_id
+   join mission_assignments j on j.mission_id=m.id join mission_assignments target on target.id::text=e.data->>'assignmentId'
+   where j.id=new.job_id and m.project_kind='management' and m.created_at>=e.created_at and e.event='resume'
+    and e.data->>'recovery'='deterministic-specification-commissioning'
+    and e.data->>'checkpointMissionId'=m.project_evidence->>'previousMissionId'
+    and target.status='queued' and target.attempts=0
+    and not exists(select 1 from project_worker_contracts where target_assignment=target.id))) then
+  raise exception 'Deterministic specification commissioning cannot purchase inference';
+ end if;
+
+ if manager and (exists(select 1 from mission_assignments j where j.id=new.job_id
+  and j.payload ? 'deterministicReviewCommissioning')
+  or exists(select 1 from project_events e where e.project_id=n.project_id and e.event='resume'
+   and e.data->>'recovery'='deterministic-review-commissioning' and e.data->>'assignmentId'=new.job_id::text)) then
+  raise exception 'Deterministic reviewer commissioning cannot purchase inference';
+ end if;
+
+ if not exists(select 1 from work_projects p join mission_assignments j on j.mission_id=p.active_mission_id where p.id=n.project_id and j.id=new.job_id and p.status='running' and p.deadline>now() and p.organization_version=1) then raise exception 'Active project authority required';end if;
+ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ select * into authority from project_organization_authority where project_id=n.project_id;
+ if strpos(new.model,':')>0 then
+ select * into price from model_registry where provider_name=split_part(new.model,':',1) and model_id=substr(new.model,strpos(new.model,':')+1);
+ else
+ -- The existing native OpenAI adapter records its approved model without a
+ -- provider prefix. Admit that spelling only with its actual account binding.
+ select r.* into price from model_registry r where r.provider_name='openai' and r.model_id=new.model and not manager
+ and exists(select 1 from mission_assignments j join benchmark_mission_bindings b on b.mission_id=j.mission_id join benchmark_native_spending_approvals a on a.account_id=b.account_id where j.id=new.job_id and a.project_id=n.project_id and a.model=new.model and a.revoked_at is null and a.deadline>now());
+ end if;
+ if authority.project_id is null or price.model_id is null or price.pricing_status<>'verified' or price.pricing_verified_at is null or price.pricing_verified_at<now()-interval '24 hours' or price.pricing_verified_at>now() or price.pricing_input_per_1m is null or price.pricing_output_per_1m is null
+ or (manager and (price.provider_name not in ('openai','anthropic') or price.reasoning_tier is distinct from 'high' or price.capability_status is distinct from 'verified' or price.capability_verified_at is null or price.capability_verified_at<now()-interval '24 hours' or price.capability_verified_at>now() or not price.is_active or price.routing_eligibility is distinct from 'verified'))
+ then raise exception 'Verified authorized management model and pricing required';end if;
+ exposure:=new.reserved_tokens*greatest(price.pricing_input_per_1m,price.pricing_output_per_1m);
+ select coalesce(sum(c.organization_exposure_microusd),0) into total from mission_calls c join mission_assignments j on j.id=c.job_id join agent_missions m on m.id=j.mission_id where m.project_id=n.project_id;
+ total:=total+(select coalesce(sum(e.exposure_microusd),0) from benchmark_dollar_exposures e join benchmark_budget_calls c on c.id=e.call_id join benchmark_budget_accounts a on a.id=c.account_id where a.developer_project_id=n.project_id and c.legacy_mission_call_id is null);
+ if exposure>authority.per_call_microusd or total+exposure>authority.ceiling_microusd then raise exception 'Organization monetary ceiling exceeded';end if;
+ new.organization_exposure_microusd:=exposure;
+ new.organization_unit_microusd:=greatest(price.pricing_input_per_1m,price.pricing_output_per_1m);
+ loop
+ select coalesce(sum(case when c.status='completed' and c.actual_tokens=0 then 0 else greatest(c.reserved_tokens,coalesce(c.actual_tokens,0)) end),0) into used from mission_calls c join project_organization_assignments b on b.assignment_id=c.job_id
+ where b.node_id in (with recursive tree(id) as (select n.id union all select x.id from project_organization_nodes x join tree on x.parent_id=tree.id) select id from tree);
+ used:=used+(select coalesce(sum(greatest(c.reserved_tokens,coalesce(c.actual_tokens,0))),0) from benchmark_budget_calls c join benchmark_budget_accounts a on a.id=c.account_id join mission_assignments j on j.id=a.developer_task_id where a.developer_project_id=n.project_id and c.legacy_mission_call_id is null and j.agent_id in(with recursive tree(id,agent_id) as(select n.id,n.agent_id union all select x.id,x.agent_id from project_organization_nodes x join tree on x.parent_id=tree.id) select agent_id from tree));
+ if used+new.reserved_tokens>n.token_limit or n.deadline<=now() or n.status<>'active' then raise exception 'Delegated resource authority exhausted';end if;
+ exit when n.parent_id is null;select * into n from project_organization_nodes where id=n.parent_id;
+ end loop;return new;
 end $function$;
 
 CREATE OR REPLACE FUNCTION public.project_org_change_allowed(p_node uuid, p_project uuid, p_parent uuid, p_old_deadline timestamp with time zone, p_deadline timestamp with time zone, p_old_tools text[], p_tools text[])
@@ -2960,6 +3218,87 @@ begin
  then raise exception 'Token allocation amendment requires its exact authenticated immutable receipt';end if;
  return new;
 end $function$;
+
+CREATE OR REPLACE FUNCTION public.project_org_initial_development_scope(p_project uuid, p_manager uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE p work_projects; manager agent_missions; job mission_assignments; n project_organization_nodes;
+ coder project_organization_nodes; reviewer project_organization_nodes; authority project_organization_authority;
+ parent_scope project_organization_scope_grants;
+BEGIN
+ SELECT * INTO p FROM work_projects WHERE id=p_project;
+ SELECT * INTO manager FROM agent_missions WHERE id=p_manager AND project_id=p.id;
+ SELECT * INTO job FROM mission_assignments WHERE mission_id=manager.id;
+ SELECT node.* INTO n FROM project_organization_nodes node JOIN project_organization_assignments binding ON binding.node_id=node.id
+  WHERE binding.assignment_id=job.id AND binding.contract_hash=encode(sha256(convert_to(project_canonical(node.acceptance),'UTF8')),'hex');
+ SELECT * INTO authority FROM project_organization_authority WHERE project_id=p.id;
+ SELECT * INTO parent_scope FROM project_organization_scope_grants WHERE node_id=n.id AND scope_hash=p.approved_hash AND parent_id IS NULL;
+ SELECT * INTO coder FROM project_organization_nodes WHERE project_id=p.id AND parent_id=n.id AND kind='worker' AND 'development'=ANY(tools);
+ SELECT * INTO reviewer FROM project_organization_nodes WHERE project_id=p.id AND parent_id=n.id AND kind='worker' AND NOT 'development'=ANY(tools);
+ IF NOT coalesce((p.organization_version=1 AND p.phase='development' AND p.status IN ('running','blocked','paused')
+  AND p.active_mission_id=manager.id AND p.cycles=0 AND p.milestone_index=0 AND p.verified_sha IS NULL
+  AND p.repository_id IS NOT NULL AND p.baseline_sha~'^[a-f0-9]{40}$' AND p.deadline>now()
+  AND p.approved_hash IS NOT NULL AND p.approved_hash=p.approval_hash
+  AND p.approved_hash=encode(sha256(convert_to(project_canonical(jsonb_build_object('objective',p.objective,'clarifications',p.clarifications,
+   'spec',p.spec,'repository',p.repository_id,'repository_name',p.repository_full_name,'baseline',p.baseline_sha,
+   'max_cycles',p.max_cycles,'max_missions',p.max_missions,'token_allowance',p.token_allowance,'deadline',p.deadline)),'UTF8')),'hex')
+  AND EXISTS(SELECT 1 FROM repo_sync_runs repository WHERE repository.id=p.repository_id AND repository.repository_full_name=p.repository_full_name)
+  AND EXISTS(SELECT 1 FROM project_events approval WHERE approval.project_id=p.id AND approval.event='approve'
+   AND approval.data->>'approval_hash'=p.approved_hash AND approval.data->>'previous_status'='awaiting_approval'
+   AND approval.created_at>=authority.created_at AND approval.created_at<=manager.created_at)
+  AND jsonb_typeof(p.spec->'milestones')='array' AND jsonb_array_length(p.spec->'milestones')=1
+  AND p.spec->'finalContract' IS NOT NULL AND p.spec->'finalContract'<>'null'::jsonb AND p.spec#>'{milestones,0,contract}'=p.spec->'finalContract'
+  AND jsonb_typeof(p.spec->'allowedPaths')='array' AND jsonb_array_length(p.spec->'allowedPaths')>0
+  AND cardinality(parent_scope.paths)>0 AND parent_scope.paths=ARRAY(SELECT jsonb_array_elements_text(p.spec->'allowedPaths'))
+  AND manager.project_kind='management' AND manager.project_evidence->>'organizationNodeId'=n.id::text
+  AND manager.project_evidence->>'previousMissionId' IS NULL AND manager.deadline>now() AND manager.deadline<=p.deadline
+  AND manager.calls=0 AND manager.routing_calls=0 AND manager.actual_tokens=0 AND manager.reserved_tokens=0 AND manager.result IS NULL
+  AND (project_management_context_preparation_failed(manager.id) AND job.attempts=1 AND p.status IN ('blocked','paused') AND p.lease IS NULL AND p.lease_until IS NULL
+   OR p.status='running' AND manager.status='running' AND job.status IN ('queued','running') AND job.attempts BETWEEN 0 AND 2)
+  AND (SELECT count(*) FROM mission_assignments WHERE mission_id=manager.id)=1
+  AND job.role='work' AND job.agent_id=n.agent_id AND job.payload=jsonb_build_object('organizationNodeId',n.id)
+  AND n.project_id=p.id AND n.kind='project_director' AND n.parent_id IS NULL AND n.status='active' AND n.deadline>now()
+  AND array['manage','development','analysis']::text[]<@n.tools
+  AND EXISTS(SELECT 1 FROM project_organization_plans plan WHERE plan.node_id=n.id
+   AND plan.objective_hash=encode(sha256(convert_to(p.objective||p.clarifications,'UTF8')),'hex') AND plan.organizations='[]'::jsonb)
+  AND EXISTS(SELECT 1 FROM managed_agents a JOIN LATERAL jsonb_array_elements(manager.team) member ON member->>'id'=a.id::text
+   WHERE a.id=n.agent_id AND NOT a.archived AND member->'config'=a.config AND (member->>'version')::integer=a.version)
+  AND authority.autonomous_execution AND authority.ceiling_microusd>0 AND authority.per_call_microusd>0
+  AND authority.per_call_microusd<=authority.ceiling_microusd AND standalone_authorize_scope(authority.owner_id,p.actor_id,p.chat_id)
+  AND authority.objective_hash=encode(sha256(convert_to(p.objective||p.clarifications,'UTF8')),'hex')
+  AND EXISTS(SELECT 1 FROM project_events e WHERE e.project_id=p.id AND e.event='organization_financial_authority' AND e.created_at=authority.created_at
+   AND e.data=jsonb_build_object('owner',authority.owner_id,'objectiveHash',authority.objective_hash,'ceilingMicrousd',authority.ceiling_microusd,
+    'perCallMicrousd',authority.per_call_microusd,'autonomousExecution',true,'terms',jsonb_build_object('objective',p.objective,'clarifications',p.clarifications,
+     'repositoryId',p.repository_id,'repository',e.data#>'{terms,repository}','deadline',e.data#>>'{terms,deadline}',
+     'limits',jsonb_build_object('codingJobs',p.max_cycles,'missions',p.max_missions,'modelTokens',p.token_allowance)))
+   AND (e.data#>'{terms,repository}'='null'::jsonb OR e.data#>>'{terms,repository}'=p.repository_full_name)
+   AND (e.data#>>'{terms,deadline}')::timestamptz=p.deadline)
+  AND (SELECT count(*) FROM project_organization_nodes WHERE project_id=p.id)=3
+  AND coder.id<>reviewer.id AND coder.agent_id<>reviewer.agent_id AND coder.status='active' AND reviewer.status='active'
+  AND coder.deadline>now() AND reviewer.deadline>now() AND 'analysis'=ANY(coder.tools) AND 'analysis'=ANY(reviewer.tools)
+  -- Committed immediate appointments are execution authority; the project's
+  -- original default roster need not contain subsequently appointed workers.
+  AND EXISTS(SELECT 1 FROM managed_agents WHERE id=coder.agent_id AND NOT archived AND config->>'development'='true')
+  AND EXISTS(SELECT 1 FROM managed_agents WHERE id=reviewer.agent_id AND NOT archived)
+  AND NOT EXISTS(SELECT 1 FROM project_organization_scope_grants WHERE node_id=coder.id)
+  AND NOT EXISTS(SELECT 1 FROM project_work_packages WHERE project_id=p.id)
+  AND NOT EXISTS(SELECT 1 FROM project_organization_work WHERE project_id=p.id AND status IN ('queued','running'))
+  AND NOT EXISTS(SELECT 1 FROM mission_calls WHERE job_id=job.id)
+  AND NOT EXISTS(SELECT 1 FROM project_organization_decisions WHERE assignment_id=job.id)
+  AND NOT EXISTS(SELECT 1 FROM project_worker_contracts WHERE decision_assignment=job.id)
+  AND NOT EXISTS(SELECT 1 FROM mission_assignments j JOIN agent_missions m ON m.id=j.mission_id WHERE m.project_id=p.id AND j.id<>job.id
+   AND (j.lease IS NOT NULL OR j.lease_until IS NOT NULL OR j.status IN ('running','waiting_external')))
+  AND NOT EXISTS(SELECT 1 FROM mission_calls c JOIN mission_assignments j ON j.id=c.job_id JOIN agent_missions m ON m.id=j.mission_id
+   WHERE m.project_id=p.id AND (c.status<>'completed' OR c.actual_tokens IS NULL OR c.organization_exposure_microusd IS NULL))
+  AND NOT EXISTS(SELECT 1 FROM agent_tasks task JOIN mission_assignments j ON j.id=task.id JOIN agent_missions m ON m.id=j.mission_id WHERE m.project_id=p.id)
+  AND NOT EXISTS(SELECT 1 FROM benchmark_budget_accounts WHERE developer_project_id=p.id)
+  AND NOT project_provider_mode(p.id) AND NOT project_provider_request_pending(p.id)
+ ),false) THEN RETURN NULL;END IF;
+ RETURN jsonb_build_object('projectId',p.id,'managerMissionId',manager.id,'principalId',n.id,'workerId',coder.id,'scopeHash',p.approved_hash,'paths',parent_scope.paths);
+END $function$;
 
 CREATE OR REPLACE FUNCTION public.project_org_invalidate_submission()
  RETURNS trigger
@@ -4246,6 +4585,21 @@ begin
  return new;
 end $function$;
 
+CREATE OR REPLACE FUNCTION public.project_smart_call_guard()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare job uuid;begin
+ if tg_table_name='mission_calls' then job:=new.job_id;
+ else select developer_task_id into job from benchmark_budget_accounts where id=new.account_id;
+ -- Linked native reservations are already charged by mission admission.
+ if new.legacy_mission_call_id is not null then select job_id into job from mission_calls where id=new.legacy_mission_call_id;perform project_smart_admit(job);return new;end if;
+ end if;
+ perform project_smart_admit(job,new.reserved_tokens);return new;
+end $function$;
+
 CREATE OR REPLACE FUNCTION public.project_smart_contract(p_job uuid, p_lease uuid, p_worker uuid, p_role text, c jsonb, p_package uuid DEFAULT NULL::uuid, p_work uuid DEFAULT NULL::uuid, p_target uuid DEFAULT NULL::uuid)
  RETURNS uuid
  LANGUAGE plpgsql
@@ -5052,6 +5406,33 @@ CREATE TABLE public.benchmark_development_renewals (
     receipt jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+CREATE TABLE public.benchmark_development_resource_amendments (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    project_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    mission_id uuid NOT NULL,
+    successor_id uuid,
+    old_grant_id uuid,
+    renewal_id uuid NOT NULL,
+    approval_id uuid NOT NULL,
+    continuation_id uuid NOT NULL,
+    failed_run bigint NOT NULL,
+    receipt jsonb NOT NULL,
+    release_sha text NOT NULL,
+    runtime_version text NOT NULL,
+    development_limit integer NOT NULL,
+    call_limit integer NOT NULL,
+    deadline timestamp with time zone NOT NULL,
+    plan_hash text NOT NULL,
+    source_snapshot jsonb NOT NULL,
+    source_snapshot_hash text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    capacity_renewal boolean DEFAULT false NOT NULL,
+    lifecycle_proposal_id text,
+    CONSTRAINT benchmark_amendment_limits CHECK ((((lifecycle_proposal_id IS NULL) AND (successor_id IS NOT NULL) AND (old_grant_id IS NOT NULL) AND ((capacity_renewal AND (development_limit = 448279) AND (call_limit = 32)) OR ((NOT capacity_renewal) AND (development_limit = ANY (ARRAY[170000, 373279])) AND (call_limit = 24)))) OR ((lifecycle_proposal_id IS NOT NULL) AND (development_limit > 0) AND (call_limit > 0)))),
+    CONSTRAINT benchmark_development_resource_amendments_release_sha_check CHECK ((release_sha ~ '^[a-f0-9]{40}$'::text)),
+    CONSTRAINT benchmark_development_resource_amendments_runtime_version_check CHECK ((runtime_version = 'provider-input-count-v1'::text))
+);
 CREATE TABLE public.benchmark_dollar_exposures (
     call_id uuid NOT NULL,
     account_id uuid NOT NULL,
@@ -5246,6 +5627,40 @@ CREATE TABLE public.mission_calls (
     provider_receipt jsonb,
     CONSTRAINT mission_calls_status_check CHECK ((status = ANY (ARRAY['reserved'::text, 'completed'::text, 'uncertain'::text]))),
     CONSTRAINT project_mission_cost_binding CHECK ((((project_continuation_id IS NULL) AND (project_reserved_microusd IS NULL) AND (project_pricing_evidence IS NULL)) OR ((project_continuation_id IS NOT NULL) AND (project_reserved_microusd > (0)::numeric) AND (jsonb_typeof(project_pricing_evidence) = 'object'::text))))
+);
+CREATE TABLE public.model_registry (
+    provider_name text NOT NULL,
+    model_id text NOT NULL,
+    normalized_model_id text NOT NULL,
+    discovered_at timestamp with time zone DEFAULT now() NOT NULL,
+    first_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    discovery_status text DEFAULT 'discovered'::text NOT NULL,
+    pricing_status text DEFAULT 'missing'::text NOT NULL,
+    capability_status text DEFAULT 'missing'::text NOT NULL,
+    routing_eligibility text DEFAULT 'manual_override_only'::text NOT NULL,
+    confidence_score numeric DEFAULT 0 NOT NULL,
+    confidence_tier text DEFAULT 'low'::text NOT NULL,
+    source_metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
+    pricing_input_per_1m numeric,
+    pricing_output_per_1m numeric,
+    supports_text boolean,
+    supports_vision boolean,
+    supports_web_search boolean,
+    supports_image_generation boolean,
+    supports_video boolean,
+    reasoning_tier text,
+    speed_tier text,
+    cost_tier text,
+    capability_verified_at timestamp with time zone,
+    pricing_verified_at timestamp with time zone,
+    verification_updated_at timestamp with time zone,
+    failure_reason text,
+    exception_count integer DEFAULT 0 NOT NULL,
+    last_exception_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 CREATE TABLE public.project_coding_capacity_receipts (
     project_id uuid NOT NULL,
@@ -6109,7 +6524,6 @@ create or replace function public.project_org_coding_capacity_assignment(uuid,bo
 create or replace function public.project_org_coding_capacity_final_roles_valid(uuid) returns boolean language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_coding_capacity_final_roles_valid'; end $f$;
 create or replace function public.project_org_coding_capacity_live(uuid) returns boolean language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_coding_capacity_live'; end $f$;
 create or replace function public.project_org_dependencies_cyclic(uuid) returns boolean language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_dependencies_cyclic'; end $f$;
-create or replace function public.project_org_initial_development_scope(uuid,uuid) returns jsonb language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_initial_development_scope'; end $f$;
 create or replace function public.project_org_management_archive_retry(uuid,uuid) returns jsonb language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_management_archive_retry'; end $f$;
 create or replace function public.project_org_management_resume_release(uuid,text) returns boolean language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_management_resume_release'; end $f$;
 create or replace function public.project_org_native_dispatch_wait(uuid,uuid) returns jsonb language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_native_dispatch_wait'; end $f$;
@@ -6164,6 +6578,20 @@ ALTER TABLE ONLY public.benchmark_development_renewals
     ADD CONSTRAINT benchmark_development_renewals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.benchmark_development_renewals
     ADD CONSTRAINT benchmark_development_renewals_previous_approval_id_key UNIQUE (previous_approval_id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendm_lifecycle_proposal_id_key UNIQUE (lifecycle_proposal_id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_approval_id_key UNIQUE (approval_id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_continuation_id_key UNIQUE (continuation_id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_old_grant_id_key UNIQUE (old_grant_id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_renewal_id_key UNIQUE (renewal_id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_successor_id_key UNIQUE (successor_id);
 ALTER TABLE ONLY public.benchmark_dollar_exposures
     ADD CONSTRAINT benchmark_dollar_exposures_pkey PRIMARY KEY (call_id);
 ALTER TABLE ONLY public.benchmark_execution_grants
@@ -6214,6 +6642,8 @@ ALTER TABLE ONLY public.mission_assignments
     ADD CONSTRAINT mission_assignments_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.mission_calls
     ADD CONSTRAINT mission_calls_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.model_registry
+    ADD CONSTRAINT model_registry_pkey PRIMARY KEY (provider_name, normalized_model_id);
 ALTER TABLE ONLY public.project_coding_capacity_receipts
     ADD CONSTRAINT project_coding_capacity_receipts_authorization_id_key UNIQUE (authorization_id);
 ALTER TABLE ONLY public.project_coding_capacity_receipts
@@ -6363,6 +6793,8 @@ ALTER TABLE ONLY public.work_projects
 CREATE INDEX agent_missions_repo ON public.agent_missions USING btree (repository_id);
 CREATE INDEX agent_tasks_actor ON public.agent_tasks USING btree (actor_id);
 CREATE INDEX agent_tasks_agent_status ON public.agent_tasks USING btree (agent_id, status);
+CREATE UNIQUE INDEX benchmark_one_capacity_renewal ON public.benchmark_development_resource_amendments USING btree (project_id) WHERE (capacity_renewal AND (lifecycle_proposal_id IS NULL));
+CREATE UNIQUE INDEX benchmark_original_resource_amendment ON public.benchmark_development_resource_amendments USING btree (project_id) WHERE ((NOT capacity_renewal) AND (lifecycle_proposal_id IS NULL));
 CREATE UNIQUE INDEX benchmark_active_native_task_approval ON public.benchmark_native_spending_approvals USING btree (trial_id, task_id) WHERE ((task_id IS NOT NULL) AND (consumed_at IS NULL) AND (revoked_at IS NULL));
 CREATE UNIQUE INDEX benchmark_budget_accounts_trial_unique ON public.benchmark_budget_accounts USING btree (trial_id) WHERE (trial_id IS NOT NULL);
 CREATE UNIQUE INDEX benchmark_continuation_original_account ON public.benchmark_full_continuations USING btree (account_id) WHERE (previous_continuation_id IS NULL);
@@ -6387,6 +6819,8 @@ CREATE INDEX mission_assignment_claim ON public.mission_assignments USING btree 
 CREATE INDEX mission_assignment_mission ON public.mission_assignments USING btree (mission_id);
 CREATE INDEX mission_calls_job ON public.mission_calls USING btree (job_id);
 CREATE INDEX mission_calls_project_continuation ON public.mission_calls USING btree (project_continuation_id);
+CREATE INDEX model_registry_provider_active_idx ON public.model_registry USING btree (provider_name, is_active);
+CREATE INDEX model_registry_routing_idx ON public.model_registry USING btree (routing_eligibility, confidence_tier);
 CREATE UNIQUE INDEX native_pregrant_one_transport ON public.project_events USING btree (((data ->> 'approvalId'::text))) WHERE (event = 'native_pregrant_transport_claimed'::text);
 CREATE UNIQUE INDEX one_executive_actor ON public.actors USING btree (actor_kind) WHERE (actor_kind = 'executive'::text);
 CREATE UNIQUE INDEX project_approved_management_one_resume ON public.project_events USING btree (project_id, ((data ->> 'sourceAssignmentId'::text))) WHERE ((event = 'resume'::text) AND ((data ->> 'recovery'::text) = 'approved-management-retry'::text));
@@ -6462,6 +6896,22 @@ ALTER TABLE ONLY public.benchmark_development_renewals
     ADD CONSTRAINT benchmark_development_renewals_previous_approval_id_fkey FOREIGN KEY (previous_approval_id) REFERENCES public.benchmark_native_spending_approvals(id);
 ALTER TABLE ONLY public.benchmark_development_renewals
     ADD CONSTRAINT benchmark_development_renewals_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.agent_tasks(id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amend_lifecycle_proposal_id_fkey FOREIGN KEY (lifecycle_proposal_id) REFERENCES public.benchmark_lifecycle_proposals(id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_approval_id_fkey FOREIGN KEY (approval_id) REFERENCES public.benchmark_native_spending_approvals(id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_continuation_id_fkey FOREIGN KEY (continuation_id) REFERENCES public.benchmark_full_continuations(id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_mission_id_fkey FOREIGN KEY (mission_id) REFERENCES public.agent_missions(id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_old_grant_id_fkey FOREIGN KEY (old_grant_id) REFERENCES public.benchmark_execution_grants(id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.work_projects(id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_renewal_id_fkey FOREIGN KEY (renewal_id) REFERENCES public.benchmark_development_renewals(id);
+ALTER TABLE ONLY public.benchmark_development_resource_amendments
+    ADD CONSTRAINT benchmark_development_resource_amendments_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.agent_tasks(id);
 ALTER TABLE ONLY public.benchmark_dollar_exposures
     ADD CONSTRAINT benchmark_dollar_exposures_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.benchmark_budget_accounts(id);
 ALTER TABLE ONLY public.benchmark_dollar_exposures
@@ -6766,6 +7216,7 @@ CREATE TRIGGER project_followup_event_guard BEFORE INSERT OR DELETE OR UPDATE ON
 CREATE TRIGGER project_followup_insert_guard BEFORE INSERT OR UPDATE ON public.work_projects FOR EACH ROW EXECUTE FUNCTION public.project_followup_insert_guard();
 CREATE TRIGGER project_org_assignment_guard BEFORE INSERT OR UPDATE ON public.mission_assignments FOR EACH ROW EXECUTE FUNCTION public.project_org_execution_guard();
 CREATE TRIGGER project_org_bind AFTER INSERT OR UPDATE OF agent_id, role, payload ON public.mission_assignments FOR EACH ROW EXECUTE FUNCTION public.project_org_bind_assignment();
+CREATE TRIGGER project_org_call_admission BEFORE INSERT ON public.mission_calls FOR EACH ROW EXECUTE FUNCTION public.project_org_call_guard();
 CREATE TRIGGER project_org_close BEFORE UPDATE OF status ON public.work_projects FOR EACH ROW EXECUTE FUNCTION public.project_org_closure_guard();
 CREATE TRIGGER project_org_immutable BEFORE DELETE OR UPDATE ON public.project_organization_nodes FOR EACH ROW EXECUTE FUNCTION public.project_org_identity_guard();
 CREATE TRIGGER project_org_mission_execution AFTER INSERT OR UPDATE OF project_id, project_kind ON public.agent_missions FOR EACH ROW EXECUTE FUNCTION public.project_org_mission_binding();
@@ -6777,8 +7228,10 @@ CREATE TRIGGER project_org_version BEFORE UPDATE ON public.work_projects FOR EAC
 CREATE TRIGGER project_provider_scope BEFORE UPDATE ON public.work_projects FOR EACH ROW EXECUTE FUNCTION public.project_provider_scope_guard();
 CREATE TRIGGER project_review_settlement_consumption_guard BEFORE INSERT OR DELETE OR UPDATE ON public.project_events FOR EACH ROW EXECUTE FUNCTION public.project_review_settlement_consumption_guard();
 CREATE TRIGGER project_smart_assignment AFTER INSERT OR UPDATE ON public.mission_assignments FOR EACH ROW EXECUTE FUNCTION public.project_smart_assignment_guard();
+CREATE TRIGGER project_smart_call BEFORE INSERT ON public.mission_calls FOR EACH ROW EXECUTE FUNCTION public.project_smart_call_guard();
 CREATE TRIGGER project_smart_metadata BEFORE UPDATE ON public.mission_assignments FOR EACH ROW EXECUTE FUNCTION public.project_smart_metadata_guard();
 CREATE TRIGGER project_smart_mission AFTER UPDATE ON public.agent_missions FOR EACH ROW EXECUTE FUNCTION public.project_smart_mission_guard();
+CREATE TRIGGER project_smart_native_call BEFORE INSERT ON public.benchmark_budget_calls FOR EACH ROW EXECUTE FUNCTION public.project_smart_call_guard();
 CREATE TRIGGER visual_correction_evidence_guard BEFORE INSERT OR DELETE OR UPDATE ON public.project_events FOR EACH ROW EXECUTE FUNCTION public.project_org_visual_correction_evidence_guard();
 
 reset check_function_bodies;

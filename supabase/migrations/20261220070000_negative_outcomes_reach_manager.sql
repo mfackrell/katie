@@ -40,26 +40,32 @@ begin;
 --   manager's governed commissioning, within the project, manager and worker
 --   deadlines, with the read-only context ceiling of a running mission.
 -- * Lifecycle work that waits for its manager's decision (a rerun, a
---   correction, a window to reopen or a returned assignment) needs its
---   reporting line active: the decision and the work it admits are bounded by
---   the remaining authority of the work's worker, its manager and every node
---   above them, and the manager's context lists only the work of active
---   workers. When a node of that line was already accepted (the manager, the
---   worker it certified, or a director above), the line is reactivated within
---   the work's deadlines, as the release reactivates a line for a new
---   contract: its accepted nodes become active, and they and its active nodes
---   lose their acceptance evidence and component submissions, so each parent
---   accepts the component again only after a new submission; the manager is
---   asked and the reactivated line is recorded. A line with no accepted node
---   is left as it is.
--- * Work whose assignment no deadline within the worker, manager and project
---   deadlines can hold is not offered to a manager: when nothing else can be
---   decided, the project stops with a named block before any session, and
---   resumes when the recorded state changes.
+--   correction, a window to reopen or a returned assignment), and contracted
+--   lifecycle work yet to run, need their reporting line active: the work's
+--   worker, its manager and every node above them. Every call of the work and
+--   every amendment of its contract is admitted only while each node of that
+--   line is active and within its own deadline, and the manager's context
+--   lists only the work of active workers. When a node of that line was
+--   already accepted (the manager, the worker it certified, or a director
+--   above), the line is reactivated within the work's deadlines, as the
+--   release reactivates a line for a new contract: its accepted nodes become
+--   active, and they and its active nodes lose their acceptance evidence and
+--   component submissions, so each parent accepts the component again only
+--   after a new submission; the reactivated line is recorded. Work that waits
+--   for a decision is reactivated by the scheduler, which asks its manager;
+--   work yet to run is reactivated by its own claim, before its admission, and
+--   nobody is asked. A line with no accepted node is left as it is.
+-- * Work whose assignment no deadline within its reporting line and the
+--   project can hold, a node past its own deadline included, is not offered to
+--   a manager and its line is not reactivated: when nothing else can be
+--   decided or run, the project stops with a named block before any session,
+--   and resumes when the recorded state changes.
 -- * A manager whose management sessions failed twice is not asked again by
 --   this release's attention: the release's own escalation to its parent is
---   decided first, and the direct shape stops within its bounded retry
---   authority as before.
+--   decided first, also while the lifecycle mission still runs, and the
+--   manager's work yet to run waits for that decision before its line is
+--   reactivated; the direct shape stops within its bounded retry authority as
+--   before.
 -- * A contracted job refused for SMART authority reasons flags its manager
 --   once per assignment, reason and contract.
 -- * A management session counts as unchanged only when its committed batch
@@ -236,13 +242,54 @@ create or replace function public.project_org_resource_correction_eligible(p_job
   where j.id=p_job),false)
 $function$;
 
+-- Why no deadline can hold a piece of lifecycle work, or null when one can:
+-- the latest deadline any decision about it may set is the earliest deadline
+-- of its reporting line (its worker, the manager responsible for it and every
+-- node above them) and of the project, since every call of the work and every
+-- amendment of its contract is admitted only while each node of that line is
+-- within its own deadline. It must hold the contract's estimate for one
+-- assignment; a new contract chooses its own.
+create or replace function public.project_org_work_window(p_job uuid,p_contract uuid,p_worker uuid,p_manager uuid)
+ returns text language sql stable security definer set search_path to 'public','pg_temp' as $function$
+ with recursive line(id) as (select x.id from (values(p_worker),(p_manager)) x(id) where x.id is not null
+   union select n.parent_id from line l join public.project_organization_nodes n on n.id=l.id where n.parent_id is not null),
+  b as (select j.role,
+    least((select min(n.deadline) from line l join public.project_organization_nodes n on n.id=l.id),p.deadline) latest,
+    case when coalesce(c.contract->'estimate'->>'seconds','') ~ '^[1-9][0-9]{0,8}$' then (c.contract->'estimate'->>'seconds')::bigint else 0 end needed
+   from public.mission_assignments j
+   join public.agent_missions m on m.id=j.mission_id
+   join public.work_projects p on p.id=m.project_id
+   left join public.project_worker_contracts c on c.id=p_contract
+   where j.id=p_job)
+ select case when b.latest<=now() or extract(epoch from b.latest-now())<b.needed then
+   'the '||b.role||' assignment needs '||b.needed||' seconds and the deadlines of its reporting line and of the project leave '
+   ||floor(greatest(extract(epoch from b.latest-now()),0))::bigint end
+ from b
+$function$;
+
+-- Whether the management sessions of a manager failed twice, as the release
+-- counts them when it escalates the manager to its parent: failed sessions
+-- since the bound restarted, a session whose evidence could not be prepared
+-- not counted outside a provider-account trial, and one failure after a
+-- recorded recovery resume of the given mission.
+create or replace function public.project_org_manager_exhausted(p_project uuid,p_manager uuid,p_mission uuid)
+ returns boolean language sql stable security definer set search_path to 'public','pg_temp' as $function$
+ select (select count(*) from public.agent_missions s where s.project_id=p_project and s.project_kind='management'
+    and s.project_evidence->>'organizationNodeId'=p_manager::text and s.status in ('blocked','stopped')
+    and s.created_at>public.project_management_failures_since(p_project,p_manager)
+    and (public.project_provider_mode(p_project) or not public.project_management_context_preparation_failed(s.id))
+    and s.created_at>=coalesce(r.at,'-infinity'::timestamptz))>=case when r.at is null then 2 else 1 end
+ from (select max(e.created_at) at from public.project_events e where e.project_id=p_project and e.event='resume'
+   and e.data->>'recovery'='unstarted-research-commissioning' and e.data->>'managerId'=p_manager::text
+   and e.data->>'checkpointMissionId'=p_mission::text) r
+$function$;
+
 -- Work of one lifecycle mission that waits for a manager's decision, with
 -- that manager: a refused contracted assignment until the manager's next
 -- session, a failed job with its one rerun available or its resource
 -- correction, and unexecuted work of a mission stopped only by its own window.
--- window_limit names why no deadline within the worker, manager and project
--- deadlines can hold the assignment's estimate, as the management stage and
--- the governed amendment measure it; such work is offered to nobody.
+-- window_limit names why no deadline within its reporting line and the
+-- project can hold the assignment's estimate; such work is offered to nobody.
 -- exhausted: the manager's management sessions failed twice since its last
 -- session that completed a change (once after a recorded recovery resume of
 -- this mission), the bound at which the release escalates to the manager's
@@ -282,33 +329,108 @@ create or replace function public.project_org_attention_detail(p_mission uuid)
     and coalesce(c.manager_id,w.parent_id) is not null and public.project_org_mission_reopenable(p_mission)
  )
  select distinct x.manager_id,x.assignment_id,x.reason,
-  case when b.latest<=now() or extract(epoch from b.latest-now())<b.needed then
-   'the '||j.role||' assignment needs '||b.needed||' seconds and the worker, manager and project deadlines leave '
-   ||floor(greatest(extract(epoch from b.latest-now()),0))::bigint end,
-  -- As the release counts them: failed sessions since the bound restarted, a
-  -- session whose evidence could not be prepared not counted outside a
-  -- provider-account trial, and one failure after a recorded recovery resume.
-  (select count(*) from public.agent_missions s where s.project_id=p.id and s.project_kind='management'
-    and s.project_evidence->>'organizationNodeId'=x.manager_id::text and s.status in ('blocked','stopped')
-    and s.created_at>public.project_management_failures_since(p.id,x.manager_id)
-    and (public.project_provider_mode(p.id) or not public.project_management_context_preparation_failed(s.id))
-    and s.created_at>=coalesce(r.at,'-infinity'::timestamptz))>=case when r.at is null then 2 else 1 end
+  -- The work's worker: the worker of its contract, or the worker node its assignment is bound to.
+  public.project_org_work_window(j.id,c.id,coalesce(c.worker_id,(select a.node_id from public.project_organization_assignments a
+    join public.project_organization_nodes w on w.id=a.node_id and w.kind='worker' where a.assignment_id=j.id order by a.node_id limit 1)),x.manager_id),
+  public.project_org_manager_exhausted(m.project_id,x.manager_id,p_mission)
  from candidate x
  join public.mission_assignments j on j.id=x.assignment_id
  join public.agent_missions m on m.id=j.mission_id
- join public.work_projects p on p.id=m.project_id
  left join public.project_worker_contracts c on c.id=x.contract_id
- cross join lateral (select
-   -- The latest deadline any correction may set: the worker's, its manager's and the project's.
-   least((select w.deadline from public.project_organization_nodes w where w.kind='worker'
-     and w.id=coalesce(c.worker_id,(select a.node_id from public.project_organization_assignments a where a.assignment_id=j.id limit 1))),
-    (select g.deadline from public.project_organization_nodes g where g.id=x.manager_id),p.deadline) latest,
-   -- The contract's estimate for one assignment; a new contract chooses its own.
-   case when coalesce(c.contract->'estimate'->>'seconds','') ~ '^[1-9][0-9]{0,8}$' then (c.contract->'estimate'->>'seconds')::bigint else 0 end needed) b
- cross join lateral (select max(e.created_at) at from public.project_events e where e.project_id=p.id and e.event='resume'
-   and e.data->>'recovery'='unstarted-research-commissioning' and e.data->>'managerId'=x.manager_id::text
-   and e.data->>'checkpointMissionId'=p_mission::text) r
 $function$;
+
+-- Contracted lifecycle work whose reporting line has an accepted node, as it
+-- stands for its claim: the manager of its contract, its worker, why no
+-- deadline can hold it, whether its manager's sessions failed twice, and
+-- whether the parent the release escalates such a manager to is active with
+-- its decision open. Its reporting line is its worker, the manager of its
+-- contract and every node above them, the line project_org_schedule_hierarchy
+-- reactivates for listed work. Read-only.
+create or replace function public.project_org_line_hold(p_job uuid)
+ returns table(manager_id uuid,worker_id uuid,window_limit text,exhausted boolean,escalated boolean)
+ language sql stable security definer set search_path to 'public','pg_temp' as $function$
+ with recursive target as (
+  select j.id,j.mission_id,p.id project_id,c.id contract_id,c.manager_id,coalesce(
+    (select b.node_id from public.project_organization_assignments b join public.project_organization_nodes bound on bound.id=b.node_id
+      and bound.kind='worker' and bound.project_id=p.id where b.assignment_id=j.id order by b.node_id limit 1),c.worker_id) worker_id
+  from public.mission_assignments j
+  join public.agent_missions m on m.id=j.mission_id
+  join public.work_projects p on p.id=m.project_id
+  join lateral (select x.id,x.manager_id,x.worker_id from public.project_worker_contracts x where x.target_assignment=j.id
+    and x.project_id=p.id and x.package_id is null and x.work_id is null order by x.id limit 1) c on true
+  where j.id=p_job and j.role in ('plan','work','compose','review','revise')
+   and m.project_kind in ('research','specification','assessment') and m.project_kind=p.phase
+   and p.organization_version=1 and not public.project_provider_mode(p.id)),
+ line(id) as (select s.id from target t cross join lateral (values(t.manager_id),(t.worker_id)) s(id) where s.id is not null
+  union select x.parent_id from line l join public.project_organization_nodes x on x.id=l.id where x.parent_id is not null)
+ select t.manager_id,t.worker_id,public.project_org_work_window(t.id,t.contract_id,t.worker_id,t.manager_id),
+  public.project_org_manager_exhausted(t.project_id,t.manager_id,t.mission_id),
+  exists(select 1 from public.project_organization_nodes x join public.project_organization_nodes g on g.id=x.parent_id
+   where x.id=t.manager_id and g.status='active' and g.decision_needed)
+ from target t
+ where exists(select 1 from line l join public.project_organization_nodes x on x.id=l.id where x.status='accepted')
+$function$;
+
+-- Contracted work yet to run of a running lifecycle mission whose reporting
+-- line has an accepted node.
+create or replace function public.project_org_held_work(p_mission uuid)
+ returns table(manager_id uuid,assignment_id uuid,worker_id uuid,window_limit text,exhausted boolean,escalated boolean)
+ language sql stable security definer set search_path to 'public','pg_temp' as $function$
+ select h.manager_id,j.id,h.worker_id,h.window_limit,h.exhausted,h.escalated
+ from public.mission_assignments j
+ join public.agent_missions m on m.id=j.mission_id and m.status='running'
+ join public.work_projects p on p.id=m.project_id and p.active_mission_id=m.id
+ cross join lateral public.project_org_line_hold(j.id) h
+ where j.mission_id=p_mission and j.status in ('queued','waiting_external') and j.lease is null
+$function$;
+
+-- The claim of contracted lifecycle work whose reporting line has an accepted
+-- node. Such work cannot run: each of its calls, and every amendment of its
+-- contract, is admitted only while every node of the line is active. So its
+-- claim reactivates the line before the work is admitted, as
+-- project_org_schedule_hierarchy reactivates the line of listed work and under
+-- the same mission-state lock: each node of the line that is accepted, or
+-- active with acceptance evidence or a component submission, becomes active
+-- without them, so each parent accepts its component again only after a new
+-- submission, and the reactivated line is recorded. Nobody is asked: the work
+-- is admitted by its contract, and its outcome reaches its manager as the
+-- release reports every outcome. This runs inside the claim's admission, so a
+-- refused admission leaves the line as it was. A line no deadline can hold,
+-- and the line of a manager whose sessions failed twice while the parent the
+-- release escalated it to is active with its decision open, are not
+-- reactivated: the claim is refused, and the scheduler stops the project by
+-- name or serves that parent first. A parent that is itself accepted cannot
+-- be asked, so the claim does not wait for it: the line is reactivated, that
+-- parent with it, which keeps its decision.
+create or replace function public.project_org_claim_line(p_job uuid)
+ returns void language plpgsql security definer set search_path to 'public','pg_temp' as $function$
+declare h record; j public.mission_assignments; project uuid;
+begin
+ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ select * into h from public.project_org_line_hold(p_job);
+ if not found then return; end if;
+ if h.window_limit is not null then
+  raise exception 'Worker window unavailable within its bounded authority: %',h.window_limit;
+ end if;
+ if h.exhausted and h.escalated then
+  raise exception 'Lifecycle work waits for the decision of the parent its manager''s failed sessions were escalated to';
+ end if;
+ select * into j from public.mission_assignments where id=p_job;
+ select m.project_id into project from public.agent_missions m where m.id=j.mission_id;
+ with recursive line(node_id) as (select s.id from (values(h.manager_id),(h.worker_id)) s(id) where s.id is not null
+   union select x.parent_id from line l join public.project_organization_nodes x on x.id=l.node_id and x.project_id=project
+    where x.parent_id is not null),
+  reach as (select distinct l.node_id from line l join public.project_organization_nodes x on x.id=l.node_id
+   where x.status='accepted' or x.status='active' and (x.evidence is not null or x.completion_submission is not null)),
+  reactivated as (update public.project_organization_nodes x set status='active',evidence=null
+   from public.project_organization_nodes was where was.id=x.id and x.project_id=project and x.id in (select r.node_id from reach r)
+   returning x.id,x.kind,x.depth,was.status prior_status,was.completion_submission is not null submission_cleared)
+ insert into public.project_events(project_id,event,data) select project,'organization_reporting_line_reactivated',jsonb_build_object(
+  'managerId',h.manager_id,'missionId',j.mission_id,
+  'work',jsonb_build_array(jsonb_build_object('assignmentId',j.id,'reason','claimed_assignment','workerId',h.worker_id)),
+  'nodes',(select coalesce(jsonb_agg(jsonb_build_object('nodeId',r.id,'kind',r.kind,'priorStatus',r.prior_status,
+    'submissionCleared',r.submission_cleared) order by r.depth desc,r.id),'[]'::jsonb) from reactivated r),'paidInference',0);
+end $function$;
 
 -- The work a manager may decide in its session: everything above that a
 -- deadline can hold.
@@ -346,12 +468,15 @@ create or replace function public.project_org_lifecycle_job_stop(p_project uuid,
   and not exists(select 1 from public.project_org_attention(m.id))
 $function$;
 
--- The named stop of a stopped lifecycle mission that no manager can decide,
--- before any management session: its waiting work has no window any deadline
--- within the worker, manager and project deadlines can hold, or a failed job
--- has neither its rerun nor a correction left. While any of its work can be
--- decided, by its manager or, after the manager's sessions failed twice, by
--- the parent the release escalated to, there is no stop.
+-- The named stop of a lifecycle mission that no manager can decide, before
+-- any management session. A stopped mission stops so when its waiting work has
+-- no window any deadline within its reporting line and the project can hold,
+-- or a failed job has neither its rerun nor a correction left; a running
+-- mission when its contracted work yet to run on a line with an accepted node
+-- has no such window, no assignment of it runs, and none of its work on such
+-- a line can still run. While any of its work can be decided, by its manager
+-- or, after the manager's sessions failed twice, by the parent the release
+-- escalated to, there is no stop.
 create or replace function public.project_org_lifecycle_stop(p_project uuid,p_mission uuid)
  returns text language sql stable security definer set search_path to 'public','pg_temp' as $function$
  select coalesce((select 'Worker window unavailable within its bounded authority: '
@@ -359,9 +484,13 @@ create or replace function public.project_org_lifecycle_stop(p_project uuid,p_mi
     ||'. No management session was started; saved work and usage records are retained.'
    from public.work_projects p
    join public.agent_missions m on m.id=p_mission and m.project_id=p.id
-   cross join lateral public.project_org_attention_detail(m.id) a
+   cross join lateral (select d.window_limit from public.project_org_attention_detail(m.id) d
+    union all select h.window_limit from public.project_org_held_work(m.id) h) a
    where p.id=p_project and p.organization_version=1 and not public.project_provider_mode(p.id)
-    and m.status='blocked' and m.project_kind in ('research','specification','assessment') and m.project_kind=p.phase
+    and (m.status='blocked' or m.status='running'
+     and not exists(select 1 from public.mission_assignments r where r.mission_id=m.id and r.status='running')
+     and not exists(select 1 from public.project_org_held_work(m.id) h where h.window_limit is null))
+    and m.project_kind in ('research','specification','assessment') and m.project_kind=p.phase
     and not (p.approved_hash is null and exists(select 1 from public.mission_assignments q where q.mission_id=m.id
      and q.result->'clarification'->'essential'='true'::jsonb))
     and not exists(select 1 from public.project_org_attention(m.id))
@@ -472,10 +601,11 @@ begin
   'limit',case when matches<>1 then 'no single accepted package carries the verified head' end);
 end $function$;
 
--- Whether the outcome of a stopped lifecycle mission is decided elsewhere
--- than by the Project Director: by the manager of a package it reopened, by
--- the manager its returned, failed or expired work waits for, or by the named
--- stop of work no manager can decide.
+-- Whether the outcome of a lifecycle mission is decided elsewhere than by the
+-- Project Director: by the manager of a package it reopened, by the manager
+-- its returned, failed or expired work waits for, by the parent the release
+-- escalated the manager of its work yet to run to, or by the named stop of
+-- work no manager can decide.
 create or replace function public.project_org_outcome_elsewhere(p_project uuid,p_mission uuid)
  returns boolean language sql stable security definer set search_path to 'public','pg_temp' as $function$
  select p_mission is not null and (
@@ -484,6 +614,7 @@ create or replace function public.project_org_outcome_elsewhere(p_project uuid,p
    where w.project_id=p_project and w.status in ('rejected','repair') and w.evidence->'independentFailure'->>'missionId'=p_mission::text
     and w.evidence->'independentFailure'->>'head'=p.verified_sha)
   or public.project_org_independent_failure(p_project,'assessment_review') is not null
+  or exists(select 1 from public.project_org_held_work(p_mission) h where h.window_limit is null and h.exhausted and h.escalated)
   or public.project_org_lifecycle_stop(p_project,p_mission) is not null)
 $function$;
 
@@ -846,8 +977,8 @@ end $patch$;
 
 -- The direct two-worker shape yields to its manager while a decision about
 -- returned, failed or expired work is open, and to the scheduler while a
--- verified failed final assessment or the named stop of a stopped lifecycle
--- mission is due.
+-- verified failed final assessment or the named stop of a lifecycle mission is
+-- due.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure);
 begin
@@ -861,22 +992,26 @@ $r$    AND (project_smart_pending(active_mission_id) OR public.project_org_manag
  execute body;
 end $patch$;
 
--- The hierarchy: a stopped lifecycle mission that no manager can decide stops
--- by name before any management session; attention reaches the responsible
--- manager in every lifecycle phase, and reactivates, with a recorded event,
--- the reporting line of the work when a node of it was already accepted; a
--- manager whose sessions failed twice is not asked, so that the release's
--- escalation to its parent is served; the Project Director is not asked about
--- an outcome decided elsewhere; a session records the state it decided about;
--- a manager whose last session changed nothing is skipped, its flag kept,
--- until a change.
+-- The hierarchy: a lifecycle mission that no manager can decide stops by name
+-- before any management session, a running one when its work yet to run has
+-- no window; attention reaches the responsible manager in every lifecycle
+-- phase, and reactivates, with a recorded event, the reporting line of the
+-- work when a node of it was already accepted; a manager whose sessions failed
+-- twice is not asked, so that the release's escalation to its parent is
+-- served, also while the lifecycle mission runs; the Project Director is not
+-- asked about an outcome decided elsewhere; a session records the state it
+-- decided about; a manager whose last session changed nothing is skipped, its
+-- flag kept, until a change.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);
 begin
  if position('project_org_management_braked' in body)>0 then return; end if;
  body:=pg_temp.negative_outcome_replace(body,
 $a$ if not exists(select 1 from agent_missions where id=p.active_mission_id and status in ('completed','blocked')) and not project_smart_pending(p.active_mission_id) then return null;end if;$a$,
-$r$ if not exists(select 1 from agent_missions where id=p.active_mission_id and status in ('completed','blocked')) and not project_smart_pending(p.active_mission_id) and not public.project_org_manager_attention(p.active_mission_id) then return null;end if;$r$,
+$r$ if not exists(select 1 from agent_missions where id=p.active_mission_id and status in ('completed','blocked')) and not project_smart_pending(p.active_mission_id) and not public.project_org_manager_attention(p.active_mission_id)
+  -- A running mission is decided here too when its work yet to run on an accepted line stops by name, or waits for the parent the release escalated its manager to.
+  and public.project_org_lifecycle_stop(p.id,p.active_mission_id) is null
+  and not exists(select 1 from public.project_org_held_work(p.active_mission_id) h where h.window_limit is null and h.exhausted and h.escalated) then return null;end if;$r$,
   'project_org_schedule_hierarchy active mission');
  body:=pg_temp.negative_outcome_replace(body,
 $a$ previous_mid:=p.active_mission_id;$a$,
@@ -1059,6 +1194,22 @@ $r$ if m.project_id is not null and reason in ('SMART authority changed or expir
  execute body;
 end $patch$;
 
+-- The admission of every claimed assignment: contracted lifecycle work yet to
+-- run on a reporting line with an accepted node has that line reactivated
+-- first, within the same claim, or is refused when no deadline can hold it or
+-- when its manager's failed sessions wait for the parent's decision. Both
+-- claim functions set an assignment running only through this trigger.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_smart_assignment_guard()'::regprocedure);
+begin
+ if position('project_org_claim_line' in body)>0 then return; end if;
+ body:=pg_temp.negative_outcome_replace(body,
+$a$ then perform project_smart_admit(new.id);end if;$a$,
+$r$ then perform public.project_org_claim_line(new.id);perform project_smart_admit(new.id);end if;$r$,
+  'project_smart_assignment_guard claim');
+ execute body;
+end $patch$;
+
 -- Identical findings after a targeted repair: a named block for a covered
 -- organization project, a failure otherwise. A named block records the state
 -- it stopped at, so that a change resumes it.
@@ -1147,7 +1298,9 @@ begin
   'public.project_org_named_stop_kind(text)','public.project_org_lifecycle_mission(uuid)',
   'public.project_org_management_state(uuid,uuid)','public.project_org_mission_reopenable(uuid)',
   'public.project_org_lifecycle_rerun_eligible(uuid)','public.project_org_resource_correction_eligible(uuid)',
-  'public.project_org_attention_detail(uuid)','public.project_org_attention(uuid)',
+  'public.project_org_work_window(uuid,uuid,uuid,uuid)','public.project_org_manager_exhausted(uuid,uuid,uuid)',
+  'public.project_org_attention_detail(uuid)','public.project_org_line_hold(uuid)','public.project_org_held_work(uuid)',
+  'public.project_org_claim_line(uuid)','public.project_org_attention(uuid)',
   'public.project_org_manager_attention(uuid)','public.project_org_lifecycle_job_stop(uuid,uuid)',
   'public.project_org_lifecycle_stop(uuid,uuid)',
   'public.project_org_independent_failure(uuid,text)','public.project_org_outcome_elsewhere(uuid,uuid)',

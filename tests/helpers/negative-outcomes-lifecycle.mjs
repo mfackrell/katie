@@ -12,7 +12,8 @@ export const one = async (db, sql, args = []) => (await db.query(sql, args)).row
 export const scalar = async (db, sql, args = []) => { const row = await one(db, sql, args); return row ? Object.values(row)[0] : undefined; };
 
 // Two template databases: the release ('released') and the release with the migration applied ('patched').
-// Every scenario runs on its own copy of one of them.
+// Every scenario runs on its own copy of one of them. Scenarios run one at a time, so the connection to the previous
+// copy is closed before the next copy is made.
 export async function startRelease() {
   const cluster = await startCluster('negative-outcomes-lifecycle-');
   try {
@@ -26,11 +27,13 @@ export async function startRelease() {
       await db.query(readFileSync(SCENARIOS, 'utf8'));
       await db.end();
     }
-    let copies = 0;
+    let copies = 0, current = null;
     const fresh = async (template = 'patched') => {
+      await current?.end();
       const name = 'scenario_' + (++copies);
       await admin.query('create database ' + name + ' template ' + template);
-      return cluster.connect(name);
+      current = await cluster.connect(name);
+      return current;
     };
     return {fresh, stop: cluster.stop};
   } catch (error) { await cluster.stop(); throw error; }
@@ -134,6 +137,18 @@ export async function acceptOrganization(db, ids) {
 // The remaining authority of a node's whole reporting line, which bounds every call of its work and every amendment
 // of its contracts.
 export const remaining = (db, id) => scalar(db, 'select public.project_org_remaining_tokens($1) r', [id]).then(Number);
+
+// lib/missions/request-budget.ts: the refusal of a model request at admission, from mission_call_capacity as it reads
+// it on this database.
+export async function admissionDenial(db, claim, requestedTokens, diagnostic) {
+  const {modules} = await import('./load-project-modules.mjs');
+  const rpc = async (name, args) => {
+    if (name !== 'mission_call_capacity') throw new Error('Unexpected call: ' + name);
+    return scalar(db, 'select public.mission_call_capacity($1,$2) c', [args.p_id, args.p_lease]);
+  };
+  const budget = modules({'@/lib/missions/store': {rpc}})('@/lib/missions/request-budget');
+  return budget.explainAdmissionDenial(claim, requestedTokens, diagnostic).then(() => null, error => error);
+}
 
 // lib/projects/organization.ts: what executeManagementClaim offers the manager of the running management session,
 // read from this database as it reads it: the manager's scope (itself, its parent and its direct reports), the
@@ -270,6 +285,38 @@ export async function projectWorker(db) {
 
 // lib/missions/worker.ts: the next admitted assignment, under the release it runs.
 export const claimAssignment = db => scalar(db, "select public.claim_mission_work_release_epoch('fixture-release',1,'fixture-deployment') c");
+
+// lib/missions/model.ts reserves each model call of a running assignment before it sends it. The row that reservation
+// writes is admitted or refused by the release's own guards of a call: project_org_call_guard (the active project, a
+// model the registry verified within the guard's interval, and the remaining authority of every node of the work's
+// reporting line) and project_smart_call_guard (the remainder of the work's contract). The registry lists the model as
+// verified, with rates that add no exposure. Returns the call; a refusal is the guard's own error.
+export async function reserveCall(db, claim, model, tokens) {
+  const [provider, id] = model.split(':');
+  await stored(db, `insert into public.model_registry(provider_name,model_id,normalized_model_id,pricing_status,pricing_verified_at,
+    pricing_input_per_1m,pricing_output_per_1m) values($1,$2,$2,'verified',now(),0,0)
+    on conflict (provider_name,normalized_model_id) do update set pricing_verified_at=excluded.pricing_verified_at`, [provider, id]);
+  return scalar(db, 'insert into public.mission_calls(id,job_id,lease,model,reserved_tokens) values(gen_random_uuid(),$1,$2,$3,$4) returning id',
+    [claim.job.id, claim.job.lease, model, tokens]);
+}
+
+// finish_mission_call with the provider's receipt: the call is settled at its actual usage.
+export const settleCall = (db, call, tokens, operation) => stored(db, `update public.mission_calls set status='completed',actual_tokens=$2,
+  provider_receipt=jsonb_build_object('version','1','receipt',jsonb_build_object('operation',$3::text,'id','fixture-'||$3||'-call',
+   'provider',split_part(model,':',1),'model',split_part(model,':',2),'usage',jsonb_build_object('total_tokens',$2::integer))) where id=$1`,
+[call, tokens, operation]);
+
+// What the running assignment may still reserve, as explainAdmissionDenial reads it.
+export const capacity = (db, claim) => scalar(db, 'select public.mission_call_capacity($1,$2) c', [claim.job.id, claim.job.lease]);
+
+// lib/missions/worker.ts commits a completed assignment, and its mission once each of its assignments is complete,
+// as commit_mission_work records them.
+export async function completeJob(db, claim, result) {
+  await db.query(`update public.mission_assignments set status='completed',lease=null,lease_until=null,result=$2::jsonb,detail='Reviewed',
+    updated_at=clock_timestamp() where id=$1 and lease=$3`, [claim.job.id, JSON.stringify(result), claim.job.lease]);
+  await db.query(`update public.agent_missions m set status='completed' where m.id=$1
+    and not exists(select 1 from public.mission_assignments j where j.mission_id=m.id and j.status<>'completed')`, [claim.mission.id]);
+}
 
 // A management session's committed batch, decided by the node the session belongs to.
 export async function decide(db, commands) {

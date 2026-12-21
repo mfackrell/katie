@@ -29,23 +29,25 @@ const patches = [...sql.matchAll(/do \$patch\$\ndeclare body text:=pg_get_functi
     .map(([, , anchor, , replacement, what]) => ({anchor, replacement, what}))}));
 const RETURNS = {project_package_command: 'void', project_org_schedule_before_director_recovery: 'jsonb', finish_work_project_lifecycle: 'boolean',
   project_org_schedule: 'jsonb', project_org_schedule_hierarchy: 'jsonb', project_org_decide_before_director_recovery: 'boolean', project_smart_contract: 'uuid',
-  finish_work_project: 'boolean', project_standing_resume: 'jsonb', control_work_project: 'jsonb'};
+  finish_work_project: 'boolean', project_standing_resume: 'jsonb', control_work_project: 'jsonb', project_smart_assignment_guard: 'trigger'};
 const REAL = ['mission_claim_refused', 'project_management_failures_since'];
 const NEW = ['project_org_named_stop_kind(text)', 'project_org_lifecycle_mission(uuid)', 'project_org_management_state(uuid,uuid)',
   'project_org_mission_reopenable(uuid)', 'project_org_lifecycle_rerun_eligible(uuid)', 'project_org_attention(uuid)', 'project_org_manager_attention(uuid)',
   'project_org_lifecycle_job_stop(uuid,uuid)', 'project_org_independent_failure(uuid,text)', 'project_org_outcome_elsewhere(uuid,uuid)',
   'project_org_management_braked(uuid,uuid,uuid)', 'project_org_management_session_completed(uuid,jsonb)', 'project_org_return_assignment(uuid,text)',
   'project_org_package_repair_availability(uuid)', 'project_org_package_repair_capacity(uuid,uuid,jsonb)', 'project_org_reopen_verified_package(uuid,uuid,text)',
-  'project_org_resource_correction_eligible(uuid)', 'project_org_attention_detail(uuid)', 'project_org_lifecycle_stop(uuid,uuid)'];
+  'project_org_resource_correction_eligible(uuid)', 'project_org_attention_detail(uuid)', 'project_org_lifecycle_stop(uuid,uuid)',
+  'project_org_work_window(uuid,uuid,uuid,uuid)', 'project_org_manager_exhausted(uuid,uuid,uuid)', 'project_org_line_hold(uuid)',
+  'project_org_held_work(uuid)', 'project_org_claim_line(uuid)'];
 const EXPIRED = 'Mission deadline reached. Inspect partial results; no new work will start.';
 let sequence = 100;
 const id = () => '60000000-0000-4000-8000-' + String(++sequence).padStart(12, '0');
 
-test('the migration patches twelve live functions at exact anchors, adds nineteen server functions, and changes no table, allowance or receipt', () => {
+test('the migration patches thirteen live functions at exact anchors, adds twenty-four server functions, and changes no table, allowance or receipt', () => {
   assert.ok(migrationName, 'the negative outcome migration exists');
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
-  assert.equal(patches.length, 12, 'twelve in-place patches');
-  assert.equal(new Set(patches.map(p => p.name)).size, 12);
+  assert.equal(patches.length, 13, 'thirteen in-place patches');
+  assert.equal(new Set(patches.map(p => p.name)).size, 13);
   for (const p of patches) {
     assert.ok(p.edits.length >= 1, p.name + ' has an anchor');
     for (const e of p.edits) {
@@ -190,7 +192,7 @@ test('negative outcomes reach their managers within existing authority; the migr
     try { await again.query(sql); } finally { await again.end(); }
     assert.equal(await fingerprint(client), once, 'the second application changes nothing');
     const changed = once.split('\n').filter(line => !before.split('\n').includes(line));
-    assert.equal(changed.length, 31, 'nineteen functions are added and twelve are changed');
+    assert.equal(changed.length, 37, 'twenty-four functions are added and thirteen are changed');
     for (const p of patches) {
       const body = await value(`select pg_get_functiondef(to_regprocedure($1))`, [`public.${p.name}(${p.args})`]);
       for (const e of p.edits) assert.equal(body.split(e.replacement).length - 1, 1, e.what + ' is applied once');
@@ -407,13 +409,13 @@ test('negative outcomes reach their managers within existing authority; the migr
     }
     await q(`update mission_assignments set detail='Provider request timed out' where id=$1`, [compose]);
     assert.equal(await eligible(), true);
-    // Work no deadline within the worker, manager and project deadlines can hold is offered to nobody, and names why.
+    // Work no deadline within its reporting line and the project can hold is offered to nobody, and names why.
     const detail = async m => (await q(`select manager_id,assignment_id,reason,window_limit,exhausted from public.project_org_attention_detail($1) order by reason`, [m])).rows;
     const lifecycleStop = m => value(`select public.project_org_lifecycle_stop($1,$2)`, [lifecycle.p, m]);
     assert.equal(await lifecycleStop(research), null, 'its manager decides it');
     await q(`update project_organization_nodes set deadline=now()+interval '30 seconds' where id=$1`, [manager]);
     const [limited] = await detail(research);
-    assert.match(limited.window_limit, /^the compose assignment needs 60 seconds and the worker, manager and project deadlines leave (29|30)$/);
+    assert.match(limited.window_limit, /^the compose assignment needs 60 seconds and the deadlines of its reporting line and of the project leave (29|30)$/);
     assert.deepEqual(await attention(research), [], 'offered to nobody');
     assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), false);
     assert.equal(await lifecycleStop(research), 'Worker window unavailable within its bounded authority: ' + limited.window_limit
@@ -553,7 +555,7 @@ test('negative outcomes reach their managers within existing authority; the migr
     assert.deepEqual(await attention(spec1), [{manager_id: specManager, assignment_id: queued, reason: 'expired_window'}]);
     assert.equal(await windowStop(), null, 'while any of its work can be decided');
     await q(`update mission_assignments set status='completed' where id=$1`, [queued]);
-    assert.match(await windowStop(), /^Worker window unavailable within its bounded authority: the review assignment needs 7200 seconds and the worker, manager and project deadlines leave 3[0-9]{3}\. No management session was started; saved work and usage records are retained\.$/);
+    assert.match(await windowStop(), /^Worker window unavailable within its bounded authority: the review assignment needs 7200 seconds and the deadlines of its reporting line and of the project leave 3[0-9]{3}\. No management session was started; saved work and usage records are retained\.$/);
     await q(`update mission_assignments set status='queued' where id=$1`, [queued]);
     await q(`delete from project_worker_contracts where target_assignment=$1`, [distant]);
     await q(`delete from mission_assignments where id=$1`, [distant]);
@@ -653,7 +655,7 @@ test('negative outcomes reach their managers within existing authority; the migr
       ['The same acceptance failure remains after targeted repair. No identical repair was started; saved work, findings and usage records are retained.', 'repair_identical_findings'],
       ['The research worker failed before its result could be verified: Provider request timed out', 'lifecycle_job_failed'],
       ['Final verified task binding is missing; completion and repair wait until the verified binding is restored.', 'final_binding_missing'],
-      ['Worker window unavailable within its bounded authority: the review assignment needs 900 seconds and the worker, manager and project deadlines leave 299. No management session was started; saved work and usage records are retained.', 'window_unavailable'],
+      ['Worker window unavailable within its bounded authority: the review assignment needs 900 seconds and the deadlines of its reporting line and of the project leave 299. No management session was started; saved work and usage records are retained.', 'window_unavailable'],
       ['Worker window unavailable within its bounded authority. No management inference was purchased.', null],
       ['The same acceptance failure remains after targeted repair. Execution failed; no identical repair was started.', null],
       ['Approved project mission limit reached', null],

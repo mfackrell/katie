@@ -445,9 +445,10 @@ reserved, metered, settled and recorded.
 | A failed research, specification or assessment job with every call settled | the manager of its contract, once | one rerun through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
 | A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
-| Lifecycle work whose assignment no deadline within the worker, manager and project deadlines can hold | nobody: it is offered to no manager | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
+| Lifecycle work whose assignment no deadline within its reporting line (its worker, its manager and every node above them, a node past its own deadline included) and the project can hold | nobody: it is offered to no manager, work yet to run is not claimed, and its line is not reactivated | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
 | A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
-| A lifecycle outcome above that a manager decides, while a node of the work's reporting line (its worker, its manager or a node above them) was already accepted | that manager, once the line is reactivated within the work's deadlines (`organization_reporting_line_reactivated`) | as for an active line | as for an active line | as for an active line |
+| A lifecycle outcome above that a manager decides, while a node of the work's reporting line (its worker, its manager or a node above them) was already accepted | that manager, once the scheduler reactivates the line within the work's deadlines (`organization_reporting_line_reactivated`) | as for an active line | as for an active line | as for an active line |
+| Contracted lifecycle work yet to run, while a node of its reporting line was already accepted | nobody: its claim reactivates the line before admitting it (`organization_reporting_line_reactivated`, reason `claimed_assignment`), and the work runs within its contract | its contract | named stop `window_unavailable` when no deadline can hold it; while its manager's sessions have failed twice and the parent the release escalated to is active with its decision open, the claim waits for that decision | a change of the recorded project state; the parent's decision |
 | A management session that changed nothing | the same manager, once something changes | as before | named stop `management_unchanged` | a change of the recorded project state or an owner action; with standing authorization also the recovery interval |
 | The final verified binding is missing | nobody | none | named stop `final_binding_missing` | a change of the recorded project state |
 
@@ -534,45 +535,90 @@ reserved, metered, settled and recorded.
   when the contract deadline is what binds it and a later deadline within the
   worker, manager and project deadlines would hold the estimate. Otherwise no
   correction could admit it, and the database does not offer the work to any
-  manager (`project_org_attention_detail` names the window that is missing,
-  measured as the correction stage measures it: the contract's estimate for
-  one assignment against the earliest of the worker, manager and project
-  deadlines). When nothing else of the stopped lifecycle mission can be
+  manager (`project_org_attention_detail` names the window that is missing:
+  the contract's estimate for one assignment against the earliest deadline of
+  the work's reporting line, its worker, its manager and every node above
+  them, and of the project, since every call of the work is refused once any
+  node of that line is past its own deadline; `project_org_work_window`
+  measures it). When nothing else of the stopped lifecycle mission can be
   decided, the scheduler stops the project before any management session, in
   every shape, with `window_unavailable` ("Worker window unavailable within its
   bounded authority: ..."), and the stop resumes when the recorded project state
-  changes. A decision that still lists such work is refused by name before any
-  inference runs (`worker_window_unavailable`).
+  changes. Contracted work yet to run on a line with an accepted node is
+  measured the same way when it is claimed: its claim is refused with the same
+  reason, and once nothing of the running mission runs or can run, the project
+  stops the same way. A decision that still lists such work is refused by name
+  before any inference runs (`worker_window_unavailable`).
 - **An accepted reporting line is reactivated.** Certify and
   `submit_component` accept a component only when every node that reports to
   it, every dependency and every package in it is accepted; they do not check
   its lifecycle work. So a manager can accept its workers, and a parent the
   manager's component, while lifecycle work of one of those workers is still
-  open or yet to run. The manager's decision about that work, and the work it
-  admits, are bounded by the remaining authority of the work's whole reporting
-  line, the worker, its manager and every node above them
+  open or yet to run. The manager's decision about that work, and every call of
+  the work, are bounded by the remaining authority of the work's whole
+  reporting line, the worker, its manager and every node above them
   (`project_org_remaining_tokens` leaves nothing while any of them is not
-  active), and the manager's context lists only the work of active workers.
-  When such work waits for the manager's decision (a rerun, a resource
-  correction, a window to reopen or a returned assignment), a deadline within
-  the worker, manager and project deadlines can hold it and a node of its line
-  is accepted, the scheduler reactivates that line, as the release reactivates
-  a line for a new contract: each node of it that is accepted, or active with
-  acceptance evidence or a component submission, becomes active without them,
-  while the component's other workers stay accepted. It then asks the
-  manager and records `organization_reporting_line_reactivated` (the manager,
-  the mission, the work with its reason and worker, and each reactivated node
-  with its kind, prior status and whether a submission was cleared). Each
-  parent above accepts its component again only after a new submission, and
-  whether it does is its own decision. In the direct shape the line is the
+  active or is past its own deadline), and the manager's context lists only
+  the work of active workers.
+  Such a line is reactivated as the release reactivates a line for a new
+  contract: each node of it that is accepted, or active with acceptance
+  evidence or a component submission, becomes active without them, while the
+  component's other workers stay accepted, and
+  `organization_reporting_line_reactivated` records the manager, the mission,
+  the work with its reason and worker, and each reactivated node with its kind,
+  prior status and whether a submission was cleared. Both places that do this
+  hold the mission-state lock that every claim takes first:
+  - When the work waits for the manager's decision (a rerun, a resource
+    correction, a window to reopen or a returned assignment), the scheduler
+    reactivates the line, records the work with that reason, and asks the
+    manager.
+  - When contracted work yet to run is claimed, the claim reactivates the line
+    before the work is admitted (`project_org_claim_line`, which the release's
+    admission of every claimed assignment, `project_smart_assignment_guard`,
+    runs before `project_smart_admit`), and records the work with the reason
+    `claimed_assignment`. Nobody is asked: the work is admitted by its
+    contract, with what remains of it, runs within it, and its outcome reaches
+    its manager as every outcome does. Every claim of an assignment passes
+    through that admission. The reactivation is part of the claim, so a claim
+    refused for any other reason leaves the line as it was. Without it the
+    release would admit the claim of an accepted worker and then refuse every
+    call of the work with nothing remaining, and the job would stop the
+    project with `lifecycle_job_failed`.
+
+  Each parent above accepts its component again only after a new submission,
+  and whether it does is its own decision. In the direct shape the line is the
   worker and the Project Director. A line with no accepted node is left as it
   is: the manager is only flagged, so a component submission its parent has
   yet to decide stays. A line accepted again while its work still waits is
-  reactivated again; this is bounded by the work's deadlines, not by a count,
-  since work that no deadline can hold, such as the work of a manager past its
-  own deadline, is offered to nobody under the window rule above, and its line
-  stays as it is. A manager whose sessions failed twice is not reactivated
-  either; its parent decides first.
+  reactivated again; this is bounded by the work's deadlines, not by a count.
+  Neither place reactivates a line that no deadline within it and the project
+  can hold, such as a line with the manager or a node above it past its own
+  deadline: listed work is offered to nobody, work yet to run is not claimed
+  ("Worker window unavailable within its bounded authority: ..." is recorded
+  with the refused claim), and the project stops by name under the window rule
+  above. A manager whose sessions failed twice is not reactivated either: its
+  parent decides first, also while the lifecycle mission still runs, and the
+  claim of the manager's work yet to run is refused while that parent is active
+  with its decision open ("Lifecycle work waits for the decision of the parent
+  its manager's failed sessions were escalated to"); the release offers a
+  refused claim again after its usual interval, and once the parent has
+  decided, the claim reactivates the line and the work runs. A parent that is
+  itself accepted cannot be asked, so the claim does not wait for it: it
+  reactivates the line, that parent with it, which keeps the decision.
+  Whichever node of the line is accepted, the claim reactivates the line.
+  Work of a mission that has stopped is not claimed: the mission stops by what
+  stopped it, for example a failed job that can be neither rerun nor corrected.
+
+  A parent whose decision was asked for a component submission that a
+  reactivation then clears keeps that request. In the research, specification
+  and assessment phases the scheduler serves a deeper manager before its
+  parent once the Project Director's plan is ready, and the manager is asked
+  again when the work's outcome arrives, so when the manager submits its
+  component again the parent's session decides that new submission. When the
+  manager's sessions do not submit it again, the parent has one session for
+  the cleared submission, in which nothing of it is left to decide; that
+  session ends as any session does, and one that changed nothing is not
+  repeated (`management_unchanged` below).
 - **Two failed sessions go to the parent.** A manager whose management sessions
   failed twice (once, after a recorded recovery resume of the mission) since
   its last completed session that changed something, or since the standing
@@ -580,7 +626,10 @@ reserved, metered, settled and recorded.
   work (`exhausted` in `project_org_attention_detail`): the release's own
   escalation, an exception owned by the manager's parent, is decided first.
   The work stays listed for the manager (`project_org_attention`), so the
-  scheduler does not stop the project by name while the parent decides. When
+  scheduler does not stop the project by name while the parent decides. The
+  manager's work yet to run on a line with an accepted node waits for the same
+  decision, and the scheduler serves that parent while the lifecycle mission
+  still runs. When
   no manager is left to ask after the parent's decision, for example once the
   parent escalates the exception to the owner, the project worker's lifecycle
   branch stops a failed job with `lifecycle_job_failed` ("The <phase> worker
