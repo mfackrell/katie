@@ -423,8 +423,8 @@ test('negative outcomes reach their managers within existing authority; the migr
     await q(`update work_projects set deadline=now()+interval '30 seconds' where id=$1`, [lifecycle.p]);
     assert.match((await detail(research))[0].window_limit, /^the compose assignment needs 60 seconds/, 'nor the project deadline');
     await q(`update work_projects set deadline=now()+interval '2 days' where id=$1`, [lifecycle.p]);
-    // A manager whose sessions failed twice is not asked again by this attention; its work stays listed for the
-    // parent the release escalates to, and is no named stop.
+    // A manager whose sessions failed twice is not asked again by this attention; its work stays listed, so the
+    // scheduler's lifecycle stop does not apply while the parent the release escalates to decides.
     const session = (status, node = manager) => mission(lifecycle.p, 'management', status, null, "now()+interval '1 day'", {organizationNodeId: node});
     const failedSessions = [await session('blocked'), await session('running')];
     assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), true, 'a session still running is no failure');
@@ -483,6 +483,38 @@ test('negative outcomes reach their managers within existing authority; the migr
       values($1,$2,$3,$4,$4,'work',$5,1,20000,now()+interval '1 day')`, [id(), lifecycle.p, sources, manager, json({estimate: {seconds: 60, tokens: 15000}})]);
     const localSmart = () => value(`select public.project_org_resource_correction_eligible($1)`, [sources]);
     assert.equal(await localSmart(), true);
+    // Each guard holds on its own: an organization project that runs within its deadline outside a provider-account
+    // trial, a stopped mission of its current lifecycle phase that is not stopped for good, and a lifecycle role.
+    for (const [what, change, restore] of [
+      ['a provider-account trial', [`update work_projects set provider_trial=true where id=$1`], [`update work_projects set provider_trial=false where id=$1`]],
+      ['a legacy project', [`update work_projects set organization_version=null where id=$1`], [`update work_projects set organization_version=1 where id=$1`]],
+      ['a blocked project', [`update work_projects set status='blocked' where id=$1`], [`update work_projects set status='running' where id=$1`]],
+      ['a project past its deadline', [`update work_projects set deadline=now()-interval '1 minute' where id=$1`],
+        [`update work_projects set deadline=now()+interval '2 days' where id=$1`]],
+      ['a mission of another phase', [`update work_projects set phase='specification' where id=$1`], [`update work_projects set phase='research' where id=$1`]],
+      ['a mission that is no lifecycle phase', [`update work_projects set phase='development' where id=$1`,
+        `update agent_missions set project_kind='development' where project_id=$1 and id=$2`],
+      [`update work_projects set phase='research' where id=$1`, `update agent_missions set project_kind='research' where project_id=$1 and id=$2`]],
+      ['a stopped mission', [`update agent_missions set status='stopped' where project_id=$1 and id=$2`],
+        [`update agent_missions set status='blocked' where project_id=$1 and id=$2`]],
+      ['a completed mission', [`update agent_missions set status='completed' where project_id=$1 and id=$2`],
+        [`update agent_missions set status='blocked' where project_id=$1 and id=$2`]],
+    ]) {
+      for (const statement of change) await q(statement, statement.includes('$2') ? [lifecycle.p, research] : [lifecycle.p]);
+      assert.equal(await localSmart(), false, 'not for ' + what);
+      for (const statement of restore) await q(statement, statement.includes('$2') ? [lifecycle.p, research] : [lifecycle.p]);
+      assert.equal(await localSmart(), true, what + ' restored');
+    }
+    // A request refused at admission is corrected only for a lifecycle role, never for a coding job.
+    const coding = await job(research, 'development', 'failed', {admissionDenied: true}, 'No eligible model request fits the remaining mission allowance.');
+    await q(`insert into project_worker_contracts(id,project_id,target_assignment,manager_id,worker_id,role,contract,max_assignments,token_limit,deadline)
+      values($1,$2,$3,$4,$4,'development',$5,1,20000,now()+interval '1 day')`, [id(), lifecycle.p, coding, manager, json({estimate: {seconds: 60, tokens: 15000}})]);
+    const codingCorrected = () => value(`select public.project_org_resource_correction_eligible($1)`, [coding]);
+    assert.equal(await codingCorrected(), false, 'not for a development job');
+    await q(`update mission_assignments set role='review' where id=$1`, [coding]);
+    assert.equal(await codingCorrected(), true, 'a lifecycle role refused at admission is corrected');
+    await q(`delete from mission_assignments where id=$1`, [coding]);
+    await q(`delete from project_worker_contracts where target_assignment=$1`, [coding]);
     await q(`insert into mission_calls(job_id,status,reserved_tokens,actual_tokens) values($1,'completed',1000,800)`, [sources]);
     assert.equal(await localSmart(), false, 'only before any call');
     await q(`delete from mission_calls where job_id=$1`, [sources]);

@@ -447,6 +447,7 @@ reserved, metered, settled and recorded.
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
 | Lifecycle work whose assignment no deadline within the worker, manager and project deadlines can hold | nobody: it is offered to no manager | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
 | A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
+| A lifecycle outcome above that a manager decides, while that manager's own work was already accepted | that manager, reactivated within its own deadline (`organization_manager_reactivated`) | as for an active manager | as for an active manager | as for an active manager |
 | A management session that changed nothing | the same manager, once something changes | as before | named stop `management_unchanged` | a change of the recorded project state or an owner action; with standing authorization also the recovery interval |
 | The final verified binding is missing | nobody | none | named stop `final_binding_missing` | a change of the recorded project state |
 
@@ -537,15 +538,40 @@ reserved, metered, settled and recorded.
   bounded authority: ..."), and the stop resumes when the recorded project state
   changes. A decision that still lists such work is refused by name before any
   inference runs (`worker_window_unavailable`).
+- **An accepted manager is reactivated.** A parent can accept a manager's
+  component while lifecycle work the manager is responsible for is still open
+  or yet to run: acceptance checks the component's packages, not its lifecycle
+  work. When such work waits for the manager's decision (a rerun, a resource
+  correction, a window to reopen or a returned assignment) and a deadline
+  within the worker, manager and project deadlines can hold it, the scheduler
+  reactivates the manager and asks it, as a reopened package returns to its
+  manager, and records `organization_manager_reactivated` (the manager, its
+  prior status, the mission and the work). Its completion submission is
+  cleared, as for every reactivated node, so its parent accepts it again only
+  after a new submission. An active manager is only flagged, so a component
+  submission its parent has yet to decide stays. A manager past its own
+  deadline is not reactivated: its work is offered to nobody, under the window
+  rule above. A manager whose sessions failed twice is not reactivated either;
+  its parent decides first.
 - **Two failed sessions go to the parent.** A manager whose management sessions
   failed twice (once, after a recorded recovery resume of the mission) since
   its last completed session that changed something, or since the standing
   authorization last retried its management, is not asked again about this
   work (`exhausted` in `project_org_attention_detail`): the release's own
   escalation, an exception owned by the manager's parent, is decided first.
-  The work stays listed for the manager's next session, so it is no named
-  stop. In the direct shape the Project Director has no parent, and the
-  release stops the project within its bounded retry authority as before.
+  The work stays listed for the manager (`project_org_attention`), so the
+  scheduler does not stop the project by name while the parent decides. When
+  no manager is left to ask after the parent's decision, for example once the
+  parent escalates the exception to the owner, the project worker's lifecycle
+  branch stops a failed job with `lifecycle_job_failed` ("The <phase> worker
+  failed before its result could be verified: ..."), which resumes when the
+  recorded project state changes; a mission stopped by its own window takes the
+  release's path for a blocked milestone (in research the research recovery
+  first, then "A project milestone is blocked: ..."). In the assessment phase
+  the Project Director also decides the assessment itself, and a decision that
+  changes nothing stops with `management_unchanged`. In the direct shape the
+  Project Director has no parent, and the release stops the project within its
+  bounded retry authority as before.
 - **The same state is not decided twice.** A management session records the
   state it decided about and, when it completes, the state after it and whether
   it changed nothing (`project_org_management_state`;

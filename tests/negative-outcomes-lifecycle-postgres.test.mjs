@@ -2,19 +2,19 @@ import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   startRelease, seed, stored, tick, claimAssignment, decide, elapse, resume, failJob, failSession, project, pkg, node, events, sessions,
-  contract, contractHash, one, scalar,
+  contract, contractHash, one, scalar, projectWorker,
 } from './helpers/negative-outcomes-lifecycle.mjs';
 
 // A negative outcome of an organization project must reach the manager responsible for it, in every shape:
 // a failed final assessment or deployed browser check, a failed lifecycle job (rerun once, or corrected when its own
 // resources stopped it), a lifecycle window that ran out or that no deadline can hold, a contracted job refused at
-// admission, a management session that changed nothing, and a manager whose sessions failed twice. This suite runs the
-// release's own definitions (tests/fixtures/negative-outcomes-release.sql) with
-// 20261220070000_negative_outcomes_reach_manager.sql applied exactly as written, and drives each outcome
+// admission, a management session that changed nothing, a manager whose own work was already accepted, and a manager
+// whose sessions failed twice. This suite runs the release's own definitions (tests/fixtures/negative-outcomes-release.sql)
+// with 20261220070000_negative_outcomes_reach_manager.sql applied exactly as written, and drives each outcome
 // through the worker's own calls: the scheduler, the management decision, the contract and package commands,
-// the claim, finish_work_project, the owner's controls and the standing resume. Each runs in the direct shape
-// (a Project Director with two workers) and in a hierarchy (a Project Director, a manager, two workers).
-// Synthetic projects only.
+// the claim, finish_work_project, the owner's controls and the standing resume; one drives lib/projects/worker.ts
+// itself. Each runs in the direct shape (a Project Director with two workers) and in a hierarchy (a Project
+// Director, a manager, two workers). Synthetic projects only.
 const SHAPES = ['direct', 'hierarchy'];
 const NAMED_WAIT = 'This stop resumes when its recorded project state changes.';
 const UNAVAILABLE = 'Final package repair unavailable within its bounded authority: ';
@@ -208,6 +208,7 @@ for (const shape of SHAPES) {
     assert.equal(first.action, 'wait');
     assert.equal(first.schedule.nodeId, ids.manager, 'the manager of the contract decides the rerun');
     if (shape === 'hierarchy') assert.equal((await node(db, ids.root)).decision_needed, false);
+    assert.deepEqual(await events(db, ids.project, 'organization_manager_reactivated'), [], 'an active manager is asked without a reactivation');
 
     await decide(db, [await amendment(db, ids.lifecycle.contract, ids.lifecycle.review)]);
     const [rerun] = (await events(db, ids.project, 'worker_resource_amended')).filter(e => e.data.kind === 'lifecycle-rerun-v1');
@@ -589,6 +590,12 @@ async function measuredCorrection(db, correction) {
     smart: {...saved, tokens: r.tokens, deadline: r.deadline, estimate: {...saved.estimate, tokens: r.estimatedTokens}}};
 }
 
+// A manager's component submission, and its parent's acceptance of it as the accept command records it: the node is
+// accepted, its decision flag cleared and the submission it accepted kept.
+const SUBMISSION = {leaderId: 'fixture-leader', decisionId: 'fixture-decision', subtreeHash: 'fixture-subtree'};
+const acceptManager = (db, manager) => stored(db,
+  "update public.project_organization_nodes set status='accepted',decision_needed=false,completion_submission=$2 where id=$1", [manager, SUBMISSION]);
+
 // A project in research, before any approved scope, with one contracted research assignment of the reviewer.
 async function researchWork(db, ids) {
   const mission = await scalar(db, 'select gen_random_uuid() id'), job = await scalar(db, 'select gen_random_uuid() id');
@@ -798,6 +805,80 @@ for (const shape of SHAPES) {
   });
 }
 
+// Only a node below the Project Director is accepted, by its parent, and a parent can accept a manager's component
+// while lifecycle work of that manager is still open: acceptance checks the component's packages, not its lifecycle
+// contracts. When that work waits for the manager's decision, the manager is reactivated and asked, as a reopened
+// package returns to its manager, and the reactivation is recorded. The submission its parent accepted is cleared,
+// so the parent accepts it again only after a new submission.
+for (const [what, state, reason] of [['rerun', 'failed', 'lifecycle_rerun'], ['resource correction', 'pending', 'resource_correction'],
+  ['window to reopen', 'expired_window', 'expired_window'], ['returned assignment', 'refused', 'returned_assignment']]) {
+  test(`lifecycle work that waits for a manager whose own work was accepted reactivates that manager, who decides its ${what}`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape: 'hierarchy', state: state === 'failed' ? 'pending' : state});
+    await acceptManager(db, ids.manager);
+    let decision = null;
+    if (state === 'failed') {
+      assert.equal((await claimAssignment(db)).job.id, ids.lifecycle.review, 'the contracted review runs after its manager was accepted');
+      await failJob(db, ids.lifecycle.review, ids.lifecycle.mission, ids.lifecycle.failure);
+    }
+    if (state === 'pending') decision = await measuredCorrection(db, await refusedAtAdmission(db, ids));
+    if (state === 'refused') {
+      assert.equal((await tick(db)).action, 'lifecycle');
+      assert.equal(await claimAssignment(db), null, 'the refused assignment returns to its manager');
+    }
+    assert.equal((await node(db, ids.manager)).status, 'accepted');
+    assert.deepEqual(await attentionOf(db, ids.lifecycle.mission), [{manager_id: ids.manager, assignment_id: ids.lifecycle.review, reason}]);
+
+    const first = await tick(db);
+    assert.equal(first.action, 'wait');
+    assert.equal(first.schedule.nodeId, ids.manager, 'the manager responsible for the work is asked');
+    const reactivated = await node(db, ids.manager);
+    assert.deepEqual([reactivated.status, reactivated.completion_submission], ['active', null], 'its parent accepts it again only after a new submission');
+    assert.deepEqual((await events(db, ids.project, 'organization_manager_reactivated')).map(e => e.data), [{managerId: ids.manager,
+      priorStatus: 'accepted', missionId: ids.lifecycle.mission, work: [{assignmentId: ids.lifecycle.review, reason}], paidInference: 0}]);
+    assert.equal((await node(db, ids.root)).decision_needed, false, 'the Project Director is not asked');
+
+    await decide(db, [decision ?? await amendment(db, ids.lifecycle.contract, ids.lifecycle.review)]);
+    assert.equal((await jobState(db, ids.lifecycle.review)).status, 'queued');
+    assert.equal((await missionState(db, ids.lifecycle.mission)).status, 'running');
+    assert.equal((await tick(db)).action, 'lifecycle');
+    assert.equal((await claimAssignment(db)).job.id, ids.lifecycle.review, 'the work its manager decided runs');
+    assert.equal((await events(db, ids.project, 'organization_manager_reactivated')).length, 1, 'reactivated once');
+    assert.equal((await sessions(db, ids)).length, 1);
+  });
+}
+
+test('lifecycle work of an accepted manager whose own deadline has passed is offered to nobody and stops by name', async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: 'failed'});
+  await acceptManager(db, ids.manager);
+  await stored(db, "update public.project_organization_nodes set deadline=now()-interval '1 minute' where id=$1", [ids.manager]);
+  const first = await tick(db);
+  assert.equal(first.action, 'block');
+  assert.match(first.detail, WINDOW_STOP);
+  assert.equal((await sessions(db, ids)).length, 0, 'nobody is asked');
+  const n = await node(db, ids.manager);
+  assert.deepEqual([n.status, n.completion_submission], ['accepted', SUBMISSION], 'a manager past its own deadline is not reactivated');
+  assert.equal((await events(db, ids.project, 'organization_manager_reactivated')).length, 0);
+  const [block] = await events(db, ids.project, 'block');
+  assert.equal(block.data.namedStop, 'window_unavailable');
+  assert.deepEqual(await resume(db, ids.project), {waiting: true, kind: 'window_unavailable', reason: NAMED_WAIT});
+});
+
+// An active manager asked about lifecycle work is only flagged: the component submission its parent has yet to decide
+// stays, and no reactivation is recorded.
+test('an active manager asked about lifecycle work keeps the component submission its parent has yet to decide', async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: 'failed'});
+  await stored(db, 'update public.project_organization_nodes set decision_needed=false,completion_submission=$2 where id=$1', [ids.manager, SUBMISSION]);
+  const first = await tick(db);
+  assert.equal(first.action, 'wait');
+  assert.equal(first.schedule.nodeId, ids.manager, 'the manager of the contract decides the rerun');
+  const n = await node(db, ids.manager);
+  assert.deepEqual([n.status, n.completion_submission], ['active', SUBMISSION]);
+  assert.deepEqual(await events(db, ids.project, 'organization_manager_reactivated'), []);
+});
+
 test('without the change a contracted job refused at model-request admission also reaches the manager of its contract', async () => {
   const db = await release.fresh('released');
   const ids = await seed(db, {shape: 'hierarchy', state: 'pending'});
@@ -834,6 +915,70 @@ for (const state of ['expired_window', 'failed']) test(`a manager whose sessions
   assert.equal(fifth.action, 'block', 'a decision that changed nothing is not repeated');
   assert.equal(fifth.detail, UNCHANGED + 'the recovery interval.');
   assert.deepEqual((await sessions(db, ids)).map(s => s.project_evidence.organizationNodeId), [ids.manager, ids.manager, ids.root, ids.root]);
+});
+
+test("a manager whose sessions failed twice is not reactivated when its own work is accepted; its parent decides the release's escalation", async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: 'failed'});
+  for (const round of [1, 2]) {
+    assert.equal((await tick(db)).schedule.nodeId, ids.manager, 'session ' + round + ' belongs to the manager');
+    await failSession(db);
+    assert.equal((await tick(db)).action, 'wait');
+  }
+  await acceptManager(db, ids.manager);
+  const third = await tick(db);
+  assert.equal(third.schedule.nodeId, ids.root, 'the parent the release escalated to decides');
+  const n = await node(db, ids.manager);
+  assert.deepEqual([n.status, n.completion_submission], ['accepted', SUBMISSION]);
+  assert.equal((await events(db, ids.project, 'organization_manager_reactivated')).length, 0);
+});
+
+// lib/projects/worker.ts itself: after a research job failed, its manager's sessions fail twice, the parent the release
+// escalated to sends the exception on to the owner, and nobody is left to ask, so the worker's lifecycle branch stops
+// the failed job by name. The stop resumes only when the recorded state changes.
+test("a failed research job whose manager's sessions failed twice stops by name in the project worker once its parent escalates to the owner", async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: null});
+  const work = await researchWork(db, ids);
+  const failure = 'The research result failed its own schema check after its retries.';
+  assert.equal((await claimAssignment(db)).job.id, work.job);
+  await failJob(db, work.job, work.mission, failure, {detail: failure, diagnostic: {stage: 'work', errorType: 'Error', acceptedIssue: false}});
+  assert.deepEqual(await attentionOf(db, work.mission), [{manager_id: ids.manager, assignment_id: work.job, reason: 'lifecycle_rerun'}]);
+  const worker = await projectWorker(db);
+  const scheduled = pass => pass.calls.find(c => c.name === 'project_org_schedule').result;
+  for (const round of [1, 2]) {
+    const asked = await worker.pass();
+    assert.deepEqual(asked.result, {claimed: 1, status: 'processed'});
+    assert.equal(scheduled(asked).nodeId, ids.manager, 'session ' + round + ' belongs to the manager');
+    await failSession(db);
+    assert.equal(scheduled(await worker.pass()).waiting, true, 'the failed session ' + round + ' is recorded');
+  }
+  const [exception] = (await db.query("select id,owner_id from public.project_organization_exceptions where project_id=$1 and reason='objective'", [ids.project])).rows;
+  assert.equal(exception.owner_id, ids.root, "the release escalates to the manager's parent");
+  assert.equal(await scalar(db, 'select public.project_org_manager_attention($1) a', [work.mission]), false, 'the manager is not asked again');
+  assert.equal(scheduled(await worker.pass()).nodeId, ids.root, 'the parent decides first');
+  await decide(db, [{action: 'escalate', exceptionId: exception.id}]);
+  assert.equal(await scalar(db, 'select status from public.project_organization_exceptions where id=$1', [exception.id]), 'owner_required');
+
+  // Nobody is left to ask: the scheduler leaves the stopped mission to the worker, whose lifecycle branch stops it.
+  const stop = await worker.pass();
+  assert.deepEqual(stop.result, {claimed: 1, status: 'processed'});
+  assert.deepEqual(stop.calls.map(c => c.name), ['claim_work_project', 'project_provider_mode', 'project_org_schedule', 'project_org_manager_attention',
+    'finish_work_project']);
+  assert.equal(scheduled(stop), null);
+  assert.deepEqual(stop.calls[3].args, {p_mission: work.mission});
+  assert.equal(stop.calls[3].result, false);
+  const detail = 'The research worker failed before its result could be verified: ' + failure + JOB_STOP_END;
+  assert.equal(stop.calls[4].args.p_action, 'block');
+  assert.equal(stop.calls[4].args.p_data.detail, detail);
+  const p = await project(db, ids.project);
+  assert.equal(p.status, 'blocked');
+  assert.equal(p.detail, detail);
+  assert.equal((await events(db, ids.project, 'block')).at(-1).data.namedStop, 'lifecycle_job_failed');
+  assert.deepEqual(await resume(db, ids.project), {waiting: true, kind: 'lifecycle_job_failed', reason: NAMED_WAIT});
+  await elapse(db, ids.project, 70);
+  assert.deepEqual(await resume(db, ids.project), {waiting: true, kind: 'lifecycle_job_failed', reason: NAMED_WAIT}, 'no recovery interval repeats it');
+  assert.deepEqual((await sessions(db, ids)).map(s => s.project_evidence.organizationNodeId), [ids.manager, ids.manager, ids.root]);
 });
 
 test('in the direct shape a manager whose sessions failed twice stops the project within its bounded retry authority', async () => {
@@ -896,6 +1041,17 @@ test("work that no deadline can hold does not ask its manager while another mana
   assert.equal(first.schedule.nodeId, ids.manager, 'the manager whose work a deadline can hold is asked');
   assert.equal((await node(db, second.manager)).decision_needed, false, 'the manager whose work no deadline can hold is not');
   assert.deepEqual((await sessions(db, ids)).map(s => s.project_evidence.organizationNodeId), [ids.manager]);
+});
+
+test("an accepted manager whose work no deadline can hold is not reactivated while another manager's work of the same mission is decided", async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: 'expired_window'});
+  const second = await secondManagerWork(db, ids);
+  await acceptManager(db, second.manager);
+  assert.equal((await tick(db)).schedule.nodeId, ids.manager);
+  const n = await node(db, second.manager);
+  assert.deepEqual([n.status, n.decision_needed, n.completion_submission], ['accepted', false, SUBMISSION]);
+  assert.deepEqual(await events(db, ids.project, 'organization_manager_reactivated'), []);
 });
 
 // Every limit of one bounded repair is checked before any session: the repair that cannot run stops by name.

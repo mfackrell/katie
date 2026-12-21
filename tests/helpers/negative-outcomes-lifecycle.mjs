@@ -98,6 +98,52 @@ export async function tick(db) {
   return {claimed: true, schedule, action, detail};
 }
 
+// lib/projects/worker.ts itself: runProjectBatch(), as the cron runs it, on this database. The worker's own project
+// calls go to PostgreSQL, in its order, and are recorded with their results; its maintenance and every other call get
+// the inert answers of tests/project-worker-negative-outcomes.test.mjs.
+const WORKER_CALLS = new Set(['claim_work_project', 'project_provider_mode', 'project_org_schedule', 'project_org_manager_attention',
+  'project_org_mission_reopenable', 'finish_work_project']);
+export async function projectWorker(db) {
+  const {modules} = await import('./load-project-modules.mjs');
+  const calls = [];
+  const rpc = async (name, args = {}) => {
+    if (!WORKER_CALLS.has(name)) return name === 'project_dispatch_recovery_candidates' ? [] : null;
+    const names = Object.keys(args);
+    if (names.some(key => !/^p_[a-z_]+$/.test(key))) throw new Error('Unexpected argument of ' + name);
+    const result = await scalar(db, `select public.${name}(${names.map((key, i) => key + '=>$' + (i + 1)).join(',')}) r`,
+      names.map(key => args[key] !== null && typeof args[key] === 'object' ? JSON.stringify(args[key]) : args[key]));
+    calls.push({name, args: structuredClone(args), result});
+    return result;
+  };
+  const query = {select() { return this; }, eq() { return this; }, neq() { return this; }, not() { return this; }, in() { return this; },
+    is() { return this; }, lt() { return this; }, gt() { return this; }, order() { return this; }, range() { return this; },
+    limit: async () => ({data: [], error: null}), maybeSingle: async () => ({data: null, error: null}), single: async () => ({data: null, error: null}),
+    then(ok) { return Promise.resolve({data: [], error: null}).then(ok); }};
+  const development = modules()('@/lib/agents/development');
+  const {runProjectBatch} = modules({
+    '@/lib/projects/store': {projectRpc: rpc, milestoneEvidence: async () => [],
+      projectRuns: id => scalar(db, "select coalesce(jsonb_agg(to_jsonb(r) order by r.ordinal),'[]'::jsonb) runs from public.project_runs r where r.project_id=$1", [id]),
+      acceptanceBinding: c => ({projectId: c.projectId, contractHash: c.contractHash, scenarioNames: c.contract.scenarios.map(s => s.name)})},
+    '@/lib/data/supabase/admin': {getSupabaseAdminClient: () => ({from: () => Object.create(query)})},
+    '@/lib/missions/store': {readMission: async id => ({
+      mission: await scalar(db, 'select to_jsonb(m) mission from public.agent_missions m where m.id=$1', [id]),
+      jobs: await scalar(db, "select coalesce(jsonb_agg(to_jsonb(j) order by j.created_at,j.id),'[]'::jsonb) jobs from public.mission_assignments j where j.mission_id=$1", [id])})},
+    '@/lib/agents/store': {readTask: async taskId => ({id: taskId})},
+    '@/lib/agents/development': {dispatchOwnerRenewedNativeDevelopment: async () => false, recoverUnusedNativeStartup: async () => false,
+      projectAcceptanceSchema: development.projectAcceptanceSchema, developmentPreview: async () => null, maintainDeliveryAuthorizations: async () => {}},
+    '@/lib/projects/organization': {organizationProjectEvidence: async () => ({})},
+    '@/lib/projects/preview': {advanceDeployedPreview: async () => null, verifyDeployedPreview: async () => { throw new Error('not used'); },
+      PreviewAccessUnavailable: class extends Error {}},
+  })('@/lib/projects/worker');
+  // One pass of the batch: what it returned and the project calls it made.
+  const pass = async () => {
+    const from = calls.length, quiet = [console.error, console.warn, console.info];
+    console.error = console.warn = console.info = () => {};
+    try { return {result: await runProjectBatch(), calls: calls.slice(from)}; } finally { [console.error, console.warn, console.info] = quiet; }
+  };
+  return {pass};
+}
+
 // lib/missions/worker.ts: the next admitted assignment, under the release it runs.
 export const claimAssignment = db => scalar(db, "select public.claim_mission_work_release_epoch('fixture-release',1,'fixture-deployment') c");
 

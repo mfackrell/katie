@@ -37,6 +37,11 @@ begin;
 -- * A lifecycle mission stopped only by its own window is reopened by the
 --   manager's governed commissioning, within the project, manager and worker
 --   deadlines, with the read-only context ceiling of a running mission.
+-- * A manager whose own work was already accepted, while lifecycle work it is
+--   responsible for waits for its decision (a rerun, a correction, a window to
+--   reopen or a returned assignment), is reactivated to decide it within its
+--   own deadline, as a reopened package returns to its manager; the
+--   reactivation is recorded.
 -- * Work whose assignment no deadline within the worker, manager and project
 --   deadlines can hold is not offered to a manager: when nothing else can be
 --   decided, the project stops with a named block before any session, and
@@ -835,11 +840,12 @@ end $patch$;
 
 -- The hierarchy: a stopped lifecycle mission that no manager can decide stops
 -- by name before any management session; attention reaches the responsible
--- manager in every lifecycle phase, except a manager whose sessions failed
--- twice, so that the release's escalation to its parent is served; the
--- Project Director is not asked about an outcome decided elsewhere; a session
--- records the state it decided about; a manager whose last session changed
--- nothing is skipped, its flag kept, until a change.
+-- manager in every lifecycle phase, and reactivates, with a recorded event, a
+-- manager whose own work was already accepted; a manager whose sessions failed
+-- twice is not asked, so that the release's escalation to its parent is
+-- served; the Project Director is not asked about an outcome decided
+-- elsewhere; a session records the state it decided about; a manager whose
+-- last session changed nothing is skipped, its flag kept, until a change.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);
 begin
@@ -861,9 +867,22 @@ $r$ if p.phase='assessment' and previous_mid is not null and not exists(select 1
   and not public.project_org_outcome_elsewhere(p.id,previous_mid) then update project_organization_nodes set decision_needed=true where project_id=p.id and kind='project_director';end if;
  -- The manager responsible for returned, failed or expired lifecycle work decides in every phase,
  -- unless its sessions failed twice: then the parent the release escalated to decides first.
+ -- An active manager is only flagged, so a component submission its parent has yet to decide is kept;
+ -- one whose own work was already accepted is reactivated to decide it, as a reopened package returns
+ -- to its manager, and the reactivation is recorded; work its deadline cannot hold is offered to nobody.
  if previous_mid is not null then
-  update project_organization_nodes x set decision_needed=true where x.project_id=p.id and x.kind<>'worker' and not x.decision_needed
-   and x.id in (select a.manager_id from public.project_org_attention_detail(previous_mid) a where a.window_limit is null and not a.exhausted);
+  with a as (select d.manager_id,d.assignment_id,d.reason from public.project_org_attention_detail(previous_mid) d
+   where d.window_limit is null and not d.exhausted),
+  flagged as (update project_organization_nodes x set decision_needed=true where x.project_id=p.id and x.kind<>'worker'
+   and x.status='active' and not x.decision_needed and x.id in (select a.manager_id from a)),
+  reactivated as (update project_organization_nodes x set decision_needed=true,status='active' from project_organization_nodes was
+   where was.id=x.id and x.project_id=p.id and x.kind<>'worker' and x.status<>'active' and x.id in (select a.manager_id from a)
+   returning x.id,was.status)
+  insert into project_events(project_id,event,data) select p.id,'organization_manager_reactivated',jsonb_build_object(
+   'managerId',r.id,'priorStatus',r.status,'missionId',previous_mid,
+   'work',(select jsonb_agg(jsonb_build_object('assignmentId',a.assignment_id,'reason',a.reason) order by a.reason,a.assignment_id)
+    from a where a.manager_id=r.id),'paidInference',0)
+  from reactivated r;
  end if;$r$,'project_org_schedule_hierarchy attention');
  body:=pg_temp.negative_outcome_replace(body,
 $a$ select * into n from project_organization_nodes where project_id=p.id and kind<>'worker' and status='active' and decision_needed and deadline>now() and project_org_dependencies_ready(id)$a$,
