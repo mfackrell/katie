@@ -28,11 +28,14 @@ test("exact Markdown v1 raw UTF-8 and final LF survive owner command and wire se
   // Synthetic fixture: never substitute this text for Katie-authored content,
   // or embed the actual private source conversation in production Git.
   const md="# Katie, sandbox personality layer, v1\n\n## Synthetic byte test\nÉ and 🧪; trailing spaces  \n";
-  const cmd={action:"configure_trial",commandId:uuid,config,charter:"owner charter",personality:md,selfAuthoredEvidenceRef:"fixture:byte-test"};
+  const charter="# Synthetic proof-bound charter\n\nPreserve trailing spaces  \n";
+  const cmd={action:"configure_trial",commandId:uuid,config,charter,personality:md,selfAuthoredEvidenceRef:"fixture:byte-test"};
   const accepted=parseCommand(JSON.parse(JSON.stringify(cmd)));
-  assert(accepted);assert.equal(accepted.personality,md);
+  assert(accepted);assert.equal(accepted.personality,md);assert.equal(accepted.charter,charter);
   assert.deepEqual(Buffer.from(accepted.personality),Buffer.from(md));
+  assert.deepEqual(Buffer.from(accepted.charter),Buffer.from(charter));
   assert.equal(createHash("sha256").update(accepted.personality).digest("hex"),createHash("sha256").update(md).digest("hex"));
+  for(const invalidCharter of ["", "  ", charter.replaceAll("\n","\r\n"),charter+"\0",charter+"\uD800","é".repeat(12001)])assert.equal(parseCommand({...cmd,charter:invalidCharter}),null);
   for(const bad of [md.trimEnd(),md.replaceAll("\n","\r\n"),md+"\u0000\n",md+"\uD800\n",md+"é".repeat(6001)+"\n","# Katie, sandbox personality layer, v1\n"+"\n".repeat(7000)+"Text\n","plain arbitrary text\n"])assert.equal(parseCommand({...cmd,personality:bad}),null);
 });
 test("activation must bind exact budget and configuration digest plus explicit approval; no arbitrary actions",()=>{

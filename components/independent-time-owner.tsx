@@ -21,6 +21,22 @@ async function api(path:string, options:RequestInit={}) {
   if(!response.ok) throw Object.assign(new Error((response.status===401||response.status===403)?"Verified owner session required.":response.status===409?"Control state changed. Refresh before proceeding.":response.status===503?"Control plane unavailable or outcome unconfirmed.":"Control plane rejected this operation."),{status:response.status});
   return response.json() as Promise<unknown>;
 }
+// File input is preferred for original proof-bound bytes. Textarea content is
+// sent untrimmed, including its final LF. Decode strictly and retain a BOM if
+// one exists so an unexpected BOM cannot silently change the evidence digest.
+async function exactUtf8Field(values:FormData,key:string,labelText:string,maxBytes:number):Promise<string>{
+  const selected=values.get(key+"File");
+  let raw=String(values.get(key)??"");
+  if(selected instanceof File&&selected.size>0){
+    if(raw.length)throw Error("Provide either the "+labelText+" file or pasted text, not both.");
+    if(selected.size>maxBytes)throw Error("The "+labelText+" exceeds its byte limit.");
+    try{raw=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await selected.arrayBuffer());}
+    catch{throw Error("The "+labelText+" file must be valid UTF-8.");}
+  }
+  if(!raw.length)throw Error("Provide the "+labelText+".");
+  if(new TextEncoder().encode(raw).byteLength>maxBytes)throw Error("The "+labelText+" exceeds its byte limit.");
+  return raw;
+}
 function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boolean}){
   const [inputError,setInputError]=useState(""),[reading,setReading]=useState(false);
   const mounted=useRef(true),pendingFile=useRef(false);
@@ -28,18 +44,14 @@ function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boo
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();if(pendingFile.current||busy)return;setInputError("");
     const v=new FormData(event.currentTarget);
-    const supplied=v.get("personalityFile");
-    let personality=String(v.get("personality")??"");
-    if(supplied instanceof File&&supplied.size>0){
-      if(personality.length){setInputError("Provide either the original file or pasted text, not both.");return;}
-      if(supplied.size>12000){setInputError("The original personality exceeds the byte limit.");return;}
-      pendingFile.current=true;setReading(true);
-      try{personality=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await supplied.arrayBuffer());}
-      catch{if(mounted.current)setInputError("The original file must be valid UTF-8.");return;}
-      finally{pendingFile.current=false;if(mounted.current)setReading(false);}
-      if(!mounted.current)return;
-    }
-    if(!personality){setInputError("Provide Katie’s original self-authored personality.");return;}
+    pendingFile.current=true;setReading(true);
+    let charter:string,personality:string;
+    try{
+      charter=await exactUtf8Field(v,"charter","owner-approved charter",24000);
+      personality=await exactUtf8Field(v,"personality","Katie’s original personality",12000);
+    }catch(error){if(mounted.current)setInputError(error instanceof Error?error.message:"Unable to read original files.");return;}
+    finally{pendingFile.current=false;if(mounted.current)setReading(false);}
+    if(!mounted.current)return;
     const config:TrialConfig={
       startsAt:formString(v,"startsAt"),expiresAt:formString(v,"expiresAt"),scheduledAt:scheduleValues(formString(v,"schedule")),
       budgetMicrousd:parseUsd(formString(v,"budget"))??0,sessionBudgetMicrousd:parseUsd(formString(v,"sessionBudget"))??0,
@@ -47,7 +59,7 @@ function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boo
       maxTrialTokens:Number(formString(v,"trialTokens")),maxSessionTokens:Number(formString(v,"tokens")),maxSessionToolCalls:Number(formString(v,"calls")),
       maxArtifactBytes:Number(formString(v,"bytes")),maxContextBytes:Number(formString(v,"contextBytes")),maxStepSeconds:Number(formString(v,"stepSeconds"))
     };
-    onCreate({commandId:crypto.randomUUID(),action:"configure_trial",config,charter:formString(v,"charter"),personality,selfAuthoredEvidenceRef:formString(v,"provenance")});
+    onCreate({commandId:crypto.randomUUID(),action:"configure_trial",config,charter,personality,selfAuthoredEvidenceRef:formString(v,"provenance")});
   }
   return <form onSubmit={submit} className="space-y-4">
     <div className="grid gap-4 sm:grid-cols-2">
@@ -65,7 +77,8 @@ function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boo
       <label className={label}>Maximum execution step (seconds)<input className={field} name="stepSeconds" type="number" min={1} max={55} step={1} required/></label>
     </div>
     <label className={label}>Scheduled sessions (one UTC ISO timestamp per line)<textarea className={field} name="schedule" rows={5} required/></label>
-    <label className={label}>Owner-locked charter<textarea className={field} name="charter" rows={6} maxLength={24000} required/></label>
+    <label className={label}>Original owner-approved charter file (exact UTF-8)<input className={field} type="file" name="charterFile" accept=".md,.txt,text/markdown,text/plain"/></label>
+    <label className={label}>Or paste the original charter, preserving its final newline<textarea className={field} name="charter" rows={6} maxLength={24000}/></label>
     <label className={label}>Katie's original self-authored personality file (exact UTF-8 Markdown)<input className={field} type="file" name="personalityFile" accept=".md,.txt,.json,text/markdown,text/plain,application/json"/></label>
     <label className={label}>Or paste the original personality, preserving its final newline<textarea className={field} name="personality" rows={6} maxLength={12000}/></label>
     {inputError&&<p role="alert" className="text-sm text-red-300">{inputError}</p>}

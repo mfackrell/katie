@@ -58,16 +58,19 @@ export function validConfig(v: unknown): v is TrialConfig {
   return v.scheduledAt.every((s, i, a) => Date.parse(s) >= start && Date.parse(s) + durationMillis <= end &&
     (i === 0 || Date.parse(s) >= Date.parse(a[i - 1]) + durationMillis));
 }
+function validExactUtf8Text(text:unknown,maxBytes:number):text is string {
+  return bounded(text,maxBytes) && text.trim().length>0 && new TextEncoder().encode(text).byteLength<=maxBytes &&
+    !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(text) &&
+    !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+}
 function validPersonality(text: unknown): text is string {
-  if (!bounded(text,12000) || new TextEncoder().encode(text).byteLength>12000) return false;
+  if (!validExactUtf8Text(text,12000)) return false;
   // Original Katie-authored Markdown v1 is sent as the exact original string,
   // not parsed into a lossy schema. Control independently verifies reviewer
   // evidence against the exact bytes before a draft can be registered.
   if(text.startsWith("# Katie, sandbox personality layer, v1\n")) {
     return new TextEncoder().encode(JSON.stringify({markdown:text})).byteLength<=11999 &&
-      text.endsWith("\n") && text.trim().length>"# Katie, sandbox personality layer, v1".length &&
-      !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(text) &&
-      !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+      text.endsWith("\n") && text.trim().length>"# Katie, sandbox personality layer, v1".length;
   }
   // Retain strict legacy JSON only for previously reviewed QA records.
   let value: unknown;
@@ -80,7 +83,7 @@ function validPersonality(text: unknown): text is string {
 export function parseCommand(v: unknown): OwnerCommand | null {
   if (!obj(v) || !uuid(v.commandId) || typeof v.action !== "string") return null;
   if (v.action === "configure_trial") return exact(v,["commandId","action","config","charter","personality","selfAuthoredEvidenceRef"]) &&
-    validConfig(v.config) && bounded(v.charter,24000) && validPersonality(v.personality) &&
+    validConfig(v.config) && validExactUtf8Text(v.charter,24000) && validPersonality(v.personality) &&
     bounded(v.selfAuthoredEvidenceRef,512) ? v as unknown as OwnerCommand : null;
   if (!uuid(v.trialId) || !id(v.expectedRevision)) return null;
   if (v.action === "activate_trial") return exact(v,["commandId","action","trialId","expectedRevision","approvedBudgetMicrousd","configSha256","authorization"]) &&
