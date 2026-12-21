@@ -132,7 +132,10 @@ test('duplicate keys, rounded numbers and alternate number spellings remain opaq
  }
 });
 test('decoded drafts and existing positional exception tables reconstruct together without dangling generated pointers',()=>{
- const input=fixture();input.pendingMissions[0].project_evidence.source='Non-redundant retained source '+'x'.repeat(44000);
+ // Sized so that the bounded context needs both the decoded drafts and the
+ // exception table. The blocked mission states its workers' saved input limit,
+ // which is shorter than the read-only ceiling policy of a running mission.
+ const input=fixture();input.pendingMissions[0].project_evidence.source='Non-redundant retained source '+'x'.repeat(45000);
  input.exceptions=Array.from({length:35},(_,i)=>({...input.exceptions[0],id:'required-exception-'+i,
   detail:'Distinct unresolved exception '+i+': preserve the paid source and its validation failure. '+'Required unique evidence '+i+' '.repeat(20)}));
  let result=assertProjection(input);

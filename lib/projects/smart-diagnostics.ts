@@ -63,7 +63,39 @@ export function smartSqlRejection(error:unknown):{code:string;reason:string}|nul
   'Explicit SMART scope required':'smart_contract_scope',
   'SMART requires an explicit bounded file inventory within worker scope':'smart_contract_scope',
  };
- const code=Object.prototype.hasOwnProperty.call(reasons,payload.message)?reasons[payload.message]:null;return code?{code,reason:payload.message}:null;
+ const code=Object.prototype.hasOwnProperty.call(reasons,payload.message)?reasons[payload.message]:null;if(code)return {code,reason:payload.message};
+ // repair_package names the package limit that refused one more bounded repair.
+ if(/^Bounded package repair unavailable(: .{1,400})?$/.test(payload.message))return {code:'package_repair_capacity',reason:payload.message};
+ return null;
+}
+
+/** What one more bounded repair of a package needs, as PostgreSQL measures it (project_org_package_repair_availability). */
+export type PackageRepairAvailability={packageId:string;managerId:string;available:boolean;limit:string|null;attempts:number;attemptLimit:number;
+ contracts:Array<{role:string;contractId:string;contractHash:string;admissions:number;assignmentLimit:number;packageAttemptLimit:number;
+  estimateSeconds:number;remainingSeconds:number;deadline:string;latestDeadline:string;deadlineRequired:boolean;
+  estimateTokens:number;usedTokens:number;tokenLimit:number}>};
+/**
+ * Why a package's role contracts cannot admit one more bounded repair, with the numbers of the rule that refused it:
+ * the execution window against the estimate (and a requested deadline against its bounds), the cumulative tokens
+ * against the contract, and the assignments against the package attempt limit. Deadlines are epoch milliseconds.
+ */
+export function packageRepairCapacityFields(availability:PackageRepairAvailability|null|undefined,capacity?:unknown,now=Date.now()):SmartCapacityDiagnostic[]{
+ const failures:SmartCapacityDiagnostic[]=[];
+ const check=(field:string,actual:number,limit:number)=>{
+  if(Number.isFinite(actual)&&Number.isFinite(limit)&&actual>limit)failures.push({field,actual:Math.ceil(actual),limit:Math.floor(limit)});
+ };
+ const requested=object(capacity)?capacity:{};
+ for(const c of availability?.contracts??[]){
+  const request=object(requested[c.role])?requested[c.role] as Row:null;
+  const current=Date.parse(c.deadline),latest=Date.parse(c.latestDeadline),wanted=request?date(request.deadline):NaN;
+  if(request){check('capacity.'+c.role+'.deadline',wanted,latest);check('capacity.'+c.role+'.deadline(not earlier)',current,wanted);}
+  const end=Math.min(Number.isFinite(wanted)?wanted:current,latest);
+  check(c.role+'.estimate.seconds',Number(c.estimateSeconds),(end-now)/1000);
+  if(!Number.isFinite(wanted))check(c.role+'.estimate.seconds(latest window)',Number(c.estimateSeconds),(latest-now)/1000);
+  check(c.role+'.usedTokens+estimate.tokens',Number(c.usedTokens)+Number(c.estimateTokens),Number(c.tokenLimit));
+  if(Number(c.admissions)>=Number(c.assignmentLimit))check(c.role+'.maxAssignments',Number(c.admissions)+1,Number(c.packageAttemptLimit));
+ }
+ return failures;
 }
 
 

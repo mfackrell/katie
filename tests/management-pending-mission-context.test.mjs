@@ -15,7 +15,7 @@ function fixture(phase='research'){
  const binding={assignment_id:assignment.id,node_id:developer.id,created_at:'2026-11-29T16:00:00Z'};
  const project={id:projectId,objective:'Fix the demonstrated visual defect and add the requested feature',team:team.map(a=>a.id),phase,deadline};
  const rows={work_projects:[project],project_organization_nodes:[principal,developer,reviewer],managed_agents:team,agent_missions:[mission],mission_assignments:[assignment],project_organization_assignments:[binding]};
- const queries=[],rpcCalls=[];let modelCalls=0,seenInput,seenInstruction;
+ const queries=[],rpcCalls=[],rpcResults={};let modelCalls=0,seenInput,seenInstruction;
  const db={from(table){const filters=[];let columns='*',single=false,range;
   const q={select(value){columns=value;return q;},eq(key,value){filters.push({op:'eq',key,value});return q;},in(key,value){filters.push({op:'in',key,value});return q;},single(){single=true;return q;},order(){return q;},range(from,to){range=[from,to];return q;},then(ok){
    queries.push({table,columns,filters});
@@ -24,7 +24,7 @@ function fixture(phase='research'){
    if(columns!=='*')data=data.map(row=>Object.fromEntries(columns.split(',').filter(key=>key in row).map(key=>[key,row[key]])));
    return Promise.resolve({data:single?data[0]??null:data,error:null}).then(ok);
   }};return q;}};
- const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{rpcCalls.push({name,args});return name==='project_provider_mode'?false:true;}}});
+ const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{rpcCalls.push({name,args});return name in rpcResults?rpcResults[name]:name==='project_provider_mode'?false:true;}}});
  const claim={mission:{id:randomUUID(),project_id:projectId,project_kind:'management',project_evidence:{organizationNodeId:principal.id},objective:'Manage this project.',calls:0},job:{id:randomUUID(),agent_id:principal.agent_id,role:'work',status:'running',instruction:'Manage the current project.',dependencies:[],lease:randomUUID(),payload:{organizationNodeId:principal.id}}};
  claim.job.mission_id=claim.mission.id;project.active_mission_id=claim.mission.id;
  rows.agent_missions.push(claim.mission);rows.mission_assignments.push(claim.job);
@@ -34,7 +34,7 @@ function fixture(phase='research'){
   const smart={objective:'Inspect the retained source',deliverable:'Bounded source findings',instruction:assignment.instruction,parentObjective:principal.objective,capability:'analysis',acceptance:[{criterion:'Source inspected',evidence:'Source references'}],inventory:[{item:'Saved mission source',contextChars:1000}],estimate:{basis:'declared_inventory',rationale:'Bounded source inspection',uncertainty:'Source findings',tokens:1000,seconds:60},tokens:5000,maxAssignments:1,paths:[],deadline};
   return {text:JSON.stringify(instruction.includes('CURRENT DECISION: COMMISSION PENDING WORK')?[{action:'authorize_assignment',assignmentId:assignment.id,smart}]:[{action:'ready'}])};
  });
- return {projectId,principal,developer,reviewer,project,mission,assignment,binding,rows,queries,rpcCalls,load,run,preflight,claim,get modelCalls(){return modelCalls;},get input(){return seenInput;},get instruction(){return seenInstruction;}};
+ return {projectId,principal,developer,reviewer,project,mission,assignment,binding,rows,queries,rpcCalls,rpcResults,load,run,preflight,claim,get modelCalls(){return modelCalls;},get input(){return seenInput;},get instruction(){return seenInstruction;}};
 }
 
 function retryFixture(oldDetail='An earlier management operation failed; its evidence remains required.'){
@@ -173,7 +173,8 @@ test('management preflight derives scoped runtime capacity while unrelated diagn
 });
 
 for(const phase of ['research','specification','assessment'])test(`${phase}: preflight and runtime use the same complete bound mission context before coding scope exists`,async()=>{
- const f=fixture(phase),before=JSON.stringify(f.rows);
+ // The read-only evidence ceiling applies to a running lifecycle mission.
+ const f=fixture(phase);f.mission.status='running';const before=JSON.stringify(f.rows);
  const preflight=await f.preflight();assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.length,0);
  await f.run();
  assert.equal(preflight.sha256,createHash('sha256').update(f.input).digest('hex'));
@@ -261,7 +262,7 @@ for(const [role,payload,permitted] of [
  ['development',{},false],['work',{capability:'development'},false],['work',{},false],
  ['plan',{development_input:null},false],['review',{reviewModelCheckpoint:{}},false],
 ])test(`48k policy is conditional and restricted to read-only target role=${role}, payload=${JSON.stringify(payload)}`,async()=>{
- const f=fixture();f.assignment.role=role;f.assignment.payload=payload;
+ const f=fixture();f.mission.status='running';f.assignment.role=role;f.assignment.payload=payload;
  const preflight=await f.preflight();await f.run();
  assert.equal(preflight.sha256,createHash('sha256').update(f.input).digest('hex'));
  const pending=JSON.parse(f.input).pendingWorkerMissions[0];
@@ -269,6 +270,48 @@ for(const [role,payload,permitted] of [
  if(permitted){assert.deepEqual(pending.smartContextPolicy.targetAssignmentIds,[f.assignment.id]);assert.equal(pending.smartContextPolicy.boundReadOnlyLimitChars,48000);}
  else assert.equal(JSON.stringify(pending).includes('48000'),false);
  assert.equal(f.mission.team[0].config.maxInputChars,16000);
+});
+
+test('a blocked lifecycle mission outside its window offers no read-only ceiling and states the worker limit',async()=>{
+ const f=fixture();
+ const preflight=await f.preflight();await f.run();
+ assert.equal(preflight.sha256,createHash('sha256').update(f.input).digest('hex'));
+ const pending=JSON.parse(f.input).pendingWorkerMissions[0];
+ assert.equal(pending.status,'blocked');assert.equal(pending.smartContextPolicy,undefined);
+ assert.deepEqual(pending.applicableContextLimits.map(l=>[l.assignmentId,l.limitChars]),[[f.assignment.id,16000]]);
+ assert.match(pending.applicableContextLimits[0].reason,/not running within its window/);
+ assert.equal(JSON.stringify(pending).includes('48000'),false);
+ assert.equal(f.rpcCalls.some(c=>c.name==='project_org_mission_reopenable'),false,'no managed mission, nothing to ask');
+});
+
+for(const reopenable of [true,false])test(`a blocked lifecycle mission ${reopenable?'stopped only by its own window keeps':'the database does not reopen gets no'} read-only ceiling, in preflight and runtime alike`,async()=>{
+ const f=fixture();f.project.status='running';f.claim.mission.project_evidence.previousMissionId=f.mission.id;
+ f.rpcResults.project_org_mission_reopenable=reopenable;f.rpcResults.project_org_attention=[];
+ const preflight=await f.preflight();
+ assert.deepEqual(f.rpcCalls,[{name:'project_org_mission_reopenable',args:{p_mission:f.mission.id}}]);
+ await f.run();
+ assert.equal(preflight.sha256,createHash('sha256').update(f.input).digest('hex'));
+ assert.equal(f.rpcCalls.filter(c=>c.name==='project_org_mission_reopenable').length,2);
+ const pending=JSON.parse(f.input).pendingWorkerMissions[0];
+ if(reopenable){
+  assert.deepEqual(pending.smartContextPolicy.targetAssignmentIds,[f.assignment.id]);
+  assert.equal(pending.smartContextPolicy.boundReadOnlyLimitChars,48000);assert.equal(pending.applicableContextLimits,undefined);
+ }else{
+  assert.equal(pending.smartContextPolicy,undefined);
+  assert.deepEqual(pending.applicableContextLimits.map(l=>[l.assignmentId,l.limitChars]),[[f.assignment.id,16000]]);
+ }
+});
+
+test('only dependency-ready targets of a running mission are offered the read-only ceiling',async()=>{
+ const f=fixture();f.mission.status='running';
+ const waiting={...f.assignment,id:randomUUID(),agent_id:f.reviewer.agent_id,role:'review',dependencies:['composition']};
+ f.rows.mission_assignments.push(waiting);f.rows.project_organization_assignments.push({assignment_id:waiting.id,node_id:f.reviewer.id});
+ const preflight=await f.preflight();await f.run();
+ assert.equal(preflight.sha256,createHash('sha256').update(f.input).digest('hex'));
+ const pending=JSON.parse(f.input).pendingWorkerMissions[0];
+ assert.deepEqual(pending.assignmentIds.sort(),[f.assignment.id,waiting.id].sort());
+ assert.deepEqual(pending.smartContextPolicy.targetAssignmentIds,[f.assignment.id]);
+ assert.equal(pending.applicableContextLimits,undefined);
 });
 
 test('continuation-bound manager preflight uses the same signed ceiling as runtime and preserves package fallback',async()=>{

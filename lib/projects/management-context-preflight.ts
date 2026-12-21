@@ -153,6 +153,13 @@ export async function preflightManagementContext(projectId:string,principalId:st
   // during the owner's pause. Only status and deadline affect this projection;
   // queued jobs, full source, prior results and authority stay exactly as saved.
   const pendingMissions=restoreClock?savedPendingMissions.map(m=>m===restoreClock?{...m,status:'running'}:m):savedPendingMissions;
+  // As the worker reads it: a blocked current mission stopped only by its own
+  // window keeps the evidence ceiling of a running one. The database decides,
+  // and only for a running project; a paused one has nothing to reopen.
+  const reopenableMissionIds:string[]=[];
+  for(const id of project.status==='running'?currentMissionIds??[]:[])
+    if(pendingMissions.some(m=>m.id===id&&m.status==='blocked')&&await rpc<boolean>('project_org_mission_reopenable',{p_mission:id})===true)
+      reopenableMissionIds.push(id);
   const exceptions=[...owned,...origin].filter((e,i,a)=>a.findIndex(v=>v.id===e.id)===i);
   const eligible=commissioningAppointment?eligibleCommissioningAgents(topology,team):null;
   if(eligible)requireCommissioningAgentPair(eligible);
@@ -169,6 +176,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
     principalId,topology,scopedNodes:focused,project,executionTeam:eligible??team,
     exceptions,bindings,statuses,evidence,evidenceMissions,plans,dependencies,scopeGrants:grants,
     workerContracts:contracts,workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,currentMissionIds,
+    reopenableMissionIds,
   };
   // A transaction-time deadline is not known before resume. Bound the complete
   // raw projection instead of relying on timestamp-sensitive deduplication.
