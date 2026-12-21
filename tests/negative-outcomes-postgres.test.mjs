@@ -546,6 +546,10 @@ test('negative outcomes reach their managers within existing authority; the migr
     assert.equal(await reopenable(), false, 'only a window that has ended');
     await q(`update agent_missions set deadline=now()-interval '1 minute' where id=$1`, [spec1]);
     assert.deepEqual(await attention(spec1), [{manager_id: specManager, assignment_id: queued, reason: 'expired_window'}]);
+    // Its unexecuted work, as an amendment authorizes it: queued, or awaiting approval.
+    await q(`update mission_assignments set status='awaiting_approval' where id=$1`, [queued]);
+    assert.deepEqual(await attention(spec1), [{manager_id: specManager, assignment_id: queued, reason: 'expired_window'}], 'awaiting approval');
+    await q(`update mission_assignments set status='queued' where id=$1`, [queued]);
     // Work no deadline can hold is offered to nobody; while other work of the mission can be decided there is no stop.
     const distant = await job(spec1, 'review', 'queued');
     await q(`insert into project_worker_contracts(id,project_id,target_assignment,manager_id,worker_id,role,contract,max_assignments,token_limit,deadline)
@@ -583,7 +587,19 @@ test('negative outcomes reach their managers within existing authority; the migr
     assert.equal(returned.length, 1, 'once per assignment, reason and contract');
     assert.equal(returned[0].managerId, manager); assert.equal(returned[0].contractId, planContract); assert.equal(returned[0].paidInference, 0);
     assert.equal(await value(`select decision_needed from project_organization_nodes where id=$1`, [manager]), true);
+    // Every authority refusal of the release's SMART admission returns it, each once.
+    const authority = ['SMART authority changed or expired', 'SMART assignment capacity exhausted', 'SMART cumulative token authority exhausted',
+      'Immediate manager SMART admission required before worker execution'];
+    for (const reason of authority.slice(1)) {
+      assert.equal(await value(`select public.mission_claim_refused($1,$2)`, [plan, reason]), true);
+      assert.equal(await value(`select public.mission_claim_refused($1,$2)`, [plan, reason]), true);
+    }
+    assert.deepEqual((await events(lifecycle.p, 'assignment_returned_to_manager')).map(e => e.reason), authority);
     assert.deepEqual(await attention(refusedMission), [{manager_id: manager, assignment_id: plan, reason: 'returned_assignment'}]);
+    // Returned work yet to run, as the claim takes it up: queued, or waiting externally between its steps.
+    await q(`update mission_assignments set status='waiting_external' where id=$1`, [plan]);
+    assert.deepEqual(await attention(refusedMission), [{manager_id: manager, assignment_id: plan, reason: 'returned_assignment'}], 'waiting externally');
+    await q(`update mission_assignments set status='queued' where id=$1`, [plan]);
     await q(`update project_worker_contracts set contract=contract||'{"deadline":"later"}' where id=$1`, [planContract]);
     assert.deepEqual(await attention(refusedMission), [], 'a contract changed since the return is decided as it is now');
     await q(`update project_worker_contracts set contract=contract-'deadline' where id=$1`, [planContract]);
@@ -601,7 +617,8 @@ test('negative outcomes reach their managers within existing authority; the migr
     assert.equal(await braked(), true);
     assert.equal(await value(`select public.project_org_management_braked($1,$2,$3)`, [final.p, director, id()]), false, 'only about the same lifecycle mission');
     assert.equal(await value(`select public.project_management_failures_since($1,$2)::text`, [final.p, director]), '-infinity', 'an unchanged session counts toward the bound');
-    for (const [event, data] of [['standing_project_retry', {kind: 'management_unchanged'}], ['resume', {}], ['context', {}], ['amend', {}]]) {
+    // Any owner action since the session, or the recovery interval of the named stop, allows one more session.
+    for (const [event, data] of [['standing_project_retry', {kind: 'management_unchanged'}], ...['resume', 'note', 'context', 'amend', 'answer', 'approve'].map(e => [e, {}])]) {
       await q(`insert into project_events(project_id,event,data,created_at) values($1,$2,$3,clock_timestamp()+interval '1 second')`, [final.p, event, json(data)]);
       assert.equal(await braked(), false, event + ' after the session allows one more session');
       await q(`delete from project_events where project_id=$1 and event=$2`, [final.p, event]);
