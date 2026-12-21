@@ -793,13 +793,13 @@ const moot = (ctx: Ctx, head: string) => PERSON_KINDS.has(currentImpediment(ctx)
 const outageGap = (policy: ReleasePolicy) =>
   policy.production.requestRetryMaxSeconds + Math.max(policy.pollSeconds.production, policy.pollSeconds.productionSlow);
 // How long no request of the hook was accepted in its current outage (its start is set only while the last answer is
-// 'down', so 0 otherwise): from the start of the outage until now while its last request is recent enough for the next
-// one to continue it, otherwise until that request. Past the notice period it is the outage statement that holds,
-// whichever head the default branch is at.
+// 'down', so 0 otherwise): from the start of the outage until now, but never past one outage's gap after its last
+// request, the latest time at which the next request still continues it. So the measure never becomes shorter while
+// the outage lasts, and every rule that reads it agrees with what was stated: once past the notice period it is the
+// outage statement that holds, whichever head the default branch is at, and the next request continues that outage.
 function outageSeconds(ctx: Ctx): number {
-  const r = ctx.row;
-  const end = elapsed(r.production_requested_at, ctx.now) > outageGap(ctx.policy) ? Date.parse(r.production_requested_at!) : ctx.now;
-  return elapsed(r.production_unanswered_since, end);
+  const r = ctx.row, last = r.production_requested_at ? Date.parse(r.production_requested_at) : ctx.now;
+  return elapsed(r.production_unanswered_since, Math.min(ctx.now, last + outageGap(ctx.policy) * 1000));
 }
 const unaccepted = (ctx: Ctx) => `No request of the deploy hook was accepted since ${ctx.row.production_unanswered_since}`;
 const KEEPS = 'the release keeps requesting the build by itself';
@@ -819,6 +819,14 @@ type HeadCheck = {verified: true} | {verified: false; pending: Cause[]; blocked:
 const stillRunning = (check: {pending: Cause[]}) => 'still running or not yet started: ' + check.pending.map(cause => cause.detail).join('; ');
 // Run statuses before a run starts: another run of its concurrency group, a runner or an approval of its environment holds it.
 const NOT_STARTED = ['queued', 'pending', 'requested', 'waiting'];
+// The action that corrects a default-branch head this release may not deploy: a corrected head, which the release
+// requests itself (`deploysItself`) or someone deploys once its own checks succeeded.
+const correction = (ctx: Ctx, deploysItself: boolean) => deploysItself
+  ? `Correct the default branch of ${ctx.row.repository}: the release requests the build of a head that contains ${ctx.row.merge_sha} once ${succeeded("that head's")}, and continues once production runs it.`
+  : `Correct the default branch of ${ctx.row.repository}, then deploy exactly that corrected head to production once ${succeeded('its')}; the release continues once production runs it.`;
+// A default-branch head that does not contain the merge is never verified: the default branch is to be corrected.
+const mergeless = (ctx: Ctx, head: string, deploysItself: boolean): Extract<HeadCheck, {verified: false}> => ({verified: false, pending: [],
+  blocked: [{id: 'nomerge', detail: `${head} does not contain the merge commit ${ctx.row.merge_sha}`, action: null}], correct: correction(ctx, deploysItself)});
 
 // Whether a default-branch head is one this release may deploy, or accept as
 // deployed. The hook builds the head of the branch, not a chosen commit, so
@@ -843,11 +851,8 @@ const NOT_STARTED = ['queued', 'pending', 'requested', 'waiting'];
 async function headChecked(ctx: Ctx, head: string, seenFor: number, deploysItself: boolean): Promise<HeadCheck> {
   const r = ctx.row, policy = ctx.policy;
   if (head === r.merge_sha) return {verified: true};
-  const correct = deploysItself
-    ? `Correct the default branch of ${r.repository}: the release requests the build of a head that contains ${r.merge_sha} once ${succeeded("that head's")}, and continues once production runs it.`
-    : `Correct the default branch of ${r.repository}, then deploy exactly that corrected head to production once ${succeeded('its')}; the release continues once production runs it.`;
-  if (!await contains(ctx, r.merge_sha!, head))
-    return {verified: false, pending: [], blocked: [{id: 'nomerge', detail: `${head} does not contain the merge commit ${r.merge_sha}`, action: null}], correct};
+  if (!await contains(ctx, r.merge_sha!, head)) return mergeless(ctx, head, deploysItself);
+  const correct = correction(ctx, deploysItself);
   const ours = (run: WorkflowRun) => run.head_sha === head && run.repository?.full_name === r.repository
     && (run.head_repository == null || run.head_repository.full_name === r.repository);
   const newest = async (workflow: string, accept: (run: WorkflowRun) => boolean) => {
@@ -951,8 +956,9 @@ async function waiting(ctx: Ctx, w: Wait, check: HeadCheck | null, detail: strin
 }
 
 // Asks whoever operates production to deploy exactly the default-branch head: once its own checks succeeded, while they
-// still run or where they were not looked at (check null). Keyed by the head, so a new head is stated again. The proof
-// is production running exactly that head, so that is the commit the detail names, not the merge it contains.
+// still run or where only its containment of the merge was looked at (check null, while another release comes first).
+// Every caller knows that the head contains the merge, as the detail says. Keyed by the head, so a new head is stated
+// again. The proof is production running exactly that head, so that is the commit the detail names, not the merge.
 async function deployRequest(ctx: Ctx, w: Wait, check: HeadCheck | null, why = '') {
   const r = ctx.row, verified = check?.verified === true;
   const state = !check ? w.head : check.verified ? `${w.head}, which is verified` : `${w.head}, whose checks are ${stillRunning(check)}`;
@@ -1003,27 +1009,31 @@ async function awaitOperator(ctx: Ctx, w: Wait): Promise<number> {
 // requested), then the hook's answer, which the release keeps. A hook the
 // provider refuses (gone) is stated at once; until a request is accepted no
 // later statement says that the release requests the build itself (each asks a
-// person to deploy), while the release keeps requesting on its retry interval
-// (a restored hook is found). A request that is not accepted without the hook
-// being refused (down: no answer, a timeout, 408, 429 or 5xx) is stated only
-// once no request was accepted for the notice period: one statement for the
-// outage, however many heads are pushed. An outage is a run of such requests
-// none further apart than the longest retry interval and the slowest
-// production poll (outageGap); after a longer gap, such a request starts a new
-// outage, unless the outage had lasted the notice period by then: that one
-// ends only with an accepted request or a refused hook. After a request that
-// was not accepted, a wait is stated by the next request, which knows how it
-// went. A statement that needs a person and stands (see stands) is not
-// replaced by one that says no action is needed; one about another head (moot)
-// is replaced at once by what holds for this head (see waiting), during an
-// outage that lasted the notice period by the outage. The release keeps waiting
-// for the proof either way. The hook builds the head when the provider starts
-// the build: a push in the seconds before that is built unchecked (and, with
-// automatic domain assignment, goes live), and is not accepted as this release
-// until its own checks succeeded.
+// person to deploy a head that contains the merge, which is checked first also
+// while another release comes first, or to correct the default branch), while
+// the release keeps requesting on its retry interval (a restored hook is
+// found). A request that is not accepted without the hook being refused (down:
+// no answer, a timeout, 408, 429 or 5xx) is stated only once no request was
+// accepted for the notice period: one statement for the outage, however many
+// heads are pushed. An outage is a run of such requests none further apart
+// than the longest retry interval and the slowest production poll (outageGap).
+// It is measured until now, but never past that gap after its last request, so
+// a stated outage is never measured shorter later. After a longer gap, such a
+// request starts a new outage, unless the outage had lasted the notice period
+// by the end of that gap: that one ends only with an accepted request or a
+// refused hook. After a request that was not accepted, a wait is stated by the
+// next request, which knows how it went. A statement that needs a person and
+// stands (see stands) is not replaced by one that says no action is needed; one
+// about another head (moot) is replaced at once by what holds for this head
+// (see waiting), during an outage that lasted the notice period by the outage.
+// The release keeps waiting for the proof either way. The hook builds the head
+// when the provider starts the build: a push in the seconds before that is
+// built unchecked (and, with automatic domain assignment, goes live), and is
+// not accepted as this release until its own checks succeeded.
 async function requestProduction(ctx: Ctx, hook: string, w: Wait): Promise<number> {
   const r = ctx.row, production = ctx.policy.production, {head} = w, gone = hookRefused(ctx);
   const sameHead = r.production_request_head === head, count = sameHead ? r.production_head_requests ?? 0 : 0;
+  const unrequested = `The production build of the default-branch head ${head} is not requested (production runs ${w.running})`;
   if (sameHead && r.production_requested_at && elapsed(r.production_requested_at, ctx.now) < retryAfter(production, count)) {
     // A requested build is awaited (the head was verified when it was requested).
     await waiting(ctx, w, {verified: true}, `Production runs ${w.running}; the default-branch head is ${head}. Its production build was requested ${times(count)}, most recently at ${
@@ -1035,6 +1045,12 @@ async function requestProduction(ctx: Ctx, hook: string, w: Wait): Promise<numbe
     ?? siblings.find(other => other.production_request_head === head && Boolean(other.production_requested_at)
       && elapsed(other.production_requested_at, ctx.now) < production.requestRetrySeconds);
   if (sibling) {
+    // While the hook is refused, the wait asks a person to deploy this head and says that it contains the merge: that is
+    // checked first, and a head without the merge is to be corrected, as when no other release comes first.
+    if (gone && !await contains(ctx, r.merge_sha!, head)) {
+      await unverified(ctx, head, mergeless(ctx, head, false), unrequested);
+      return w.delay;
+    }
     await waiting(ctx, w, null, `Production runs ${w.running}; the default-branch head is ${head}. ${sibling.state === 'merging'
       ? `Another release of ${r.repository} is merging (its merge may land before its production migration ran)`
       : sibling.state === 'live_verifying' ? `Another release of ${r.repository} verifies production live (a new production build would end that verification)`
@@ -1045,7 +1061,7 @@ async function requestProduction(ctx: Ctx, hook: string, w: Wait): Promise<numbe
   const check = await headChecked(ctx, head, w.seenFor, !gone);
   if (!check.verified) {
     if (check.blocked.length) {
-      await unverified(ctx, head, check, `The production build of the default-branch head ${head} is not requested (production runs ${w.running})`);
+      await unverified(ctx, head, check, unrequested);
       return w.delay;
     }
     await waiting(ctx, w, check, `Production runs ${w.running}; the production build of the default-branch head ${head} is not requested yet: its checks are ${stillRunning(check)}.`,
@@ -1054,9 +1070,9 @@ async function requestProduction(ctx: Ctx, hook: string, w: Wait): Promise<numbe
   }
   if (await defaultHead(ctx) !== head) return ctx.policy.pollSeconds.busy;
   // An outage is a run of requests that were not accepted, none further apart than outageGap: after a longer gap, one
-  // that is not accepted starts a new outage, unless the outage had lasted the notice period by then (that one ends only
-  // with an accepted request or a refused hook). Only now, before this request is recorded, is the time of the previous
-  // one known.
+  // that is not accepted starts a new outage, unless the outage had lasted the notice period by the end of that gap
+  // (outageSeconds): it may have been stated by then, and it ends only with an accepted request or a refused hook. Only
+  // now, before this request is recorded, is the time of the previous one known.
   const restart = elapsed(ctx.row.production_requested_at, ctx.now) > outageGap(ctx.policy) && outageSeconds(ctx) <= production.noticeSeconds;
   // The request is counted before the hook is called: an unrecorded request is never sent.
   await ctx.record('production_requested', {head, outcome: 'requesting'});

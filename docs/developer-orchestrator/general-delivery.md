@@ -761,7 +761,8 @@ reserved, metered, settled and recorded.
   or verifies production live (a new build would end that verification), or
   while another release requested the same head less than 15 minutes ago. The
   other releases are looked at before the head, so their fast-forward and
-  migration are never judged in between.
+  migration are never judged in between; while the hook is refused, only
+  whether the head contains the merge is looked at then.
 - Each request is recorded before the hook is called (`production_requested`
   with the outcome `requesting`, event `project_release_production_requested`),
   which counts it per head and per release; if that record fails, nothing is
@@ -791,7 +792,9 @@ reserved, metered, settled and recorded.
   a head to correct is stated with the action to correct the branch and then
   deploy exactly the corrected head once its own checks succeeded, and a new
   head is stated at once as `production_deployment_pending` (deploy exactly
-  that head once its own checks succeeded). Down (no answer, a timeout, 408,
+  that head once its own checks succeeded). So it is while another release
+  comes first, once the release found that the head contains the merge; a
+  head without it is a head to correct. Down (no answer, a timeout, 408,
   429 or 5xx): the request was not accepted; recorded, not stated by itself;
   the release requests again by itself. Only when no request was accepted for
   six hours (`noticeSeconds`, counted from `production_unanswered_since`) is
@@ -800,14 +803,17 @@ reserved, metered, settled and recorded.
   and the action to deploy exactly the default-branch head once its own
   checks succeeded. An outage is a run of such requests none further apart
   than the longest retry interval and the slowest production poll (2 hours
-  and 10 minutes, `requestRetryMaxSeconds` and `pollSeconds.productionSlow`):
-  after a longer gap without a request (while the head's checks failed, or
-  another release merged), the next request that is not accepted starts a new
-  outage (the release records it with `restart`), unless the outage had
-  lasted six hours by its last request: that outage was stated, and it ends
-  only when a request is accepted or the hook is refused. The detail says
-  what happened: the HTTP status the provider answered, or that the request
-  got no answer (the provider may still have started a build).
+  and 10 minutes, `requestRetryMaxSeconds` and `pollSeconds.productionSlow`).
+  It is measured until now, but never past that gap after its last request,
+  so its measure never becomes shorter and a stated outage is never taken
+  back: after a longer gap without a request (while the head's checks failed,
+  or another release merged), the next request that is not accepted starts a
+  new outage (the release records it with `restart`) only if the outage had
+  not lasted six hours by the end of that gap; otherwise that request
+  continues it, and it ends only when a request is accepted or the hook is
+  refused. The detail says what happened: the HTTP status the provider
+  answered, or that the request got no answer (the provider may still have
+  started a build).
 - A statement that needs a person (a head to correct or to deploy, a refused
   hook or one whose requests were not accepted, the request limit) is not
   replaced by one that says no action is needed until what it asked for is

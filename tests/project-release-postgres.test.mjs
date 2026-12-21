@@ -412,6 +412,36 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
       assert.equal(await definition(), before, 'nothing was patched');
     } finally { await earlier.end(); }
 
+    // So is the previous version, which keeps the last answer and production_unanswered_since but handles no restart (a
+    // down answer always continues the outage): this version's patch with its restart handling taken out, as it was.
+    await db.query('create database previous');
+    const previous = await connect('previous');
+    try {
+      await previous.query(FIXTURES.replace(/create role [^;]+;\s*/g, ''));
+      await previous.query(MIGRATION);
+      await previous.query(PRODUCTION_REQUEST);
+      const definition = async () => (await previous.query(`select pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure) as d`)).rows[0].d;
+      let shape = await definition();
+      for (const [now, then] of [
+        [` keeps it as the last answer. A 'down' answer continues the current\n    -- outage, or starts a new one with restart (true only): the release decides that from the time of the previous\n    -- request, which 'requesting' has replaced by now.\n`,
+          ' keeps it as the last answer.\n'],
+        [`if r.production_requests >= 1000 or e ? 'restart' then`, 'if r.production_requests >= 1000 then'],
+        [`or (e->>'outcome' = 'requested' and e ? 'refusal')\n        or (e ? 'restart' and (e->'restart' is distinct from 'true'::jsonb or e->>'refusal' is distinct from 'down')) then`,
+          `or (e->>'outcome' = 'requested' and e ? 'refusal') then`],
+        [`then case when e ? 'restart' then now() else coalesce(production_unanswered_since, now()) end end`, 'then coalesce(production_unanswered_since, now()) end'],
+      ]) {
+        assert.equal(shape.split(now).length, 2, now);
+        shape = shape.replace(now, then);
+      }
+      await previous.query(shape);
+      const before = await definition();
+      assert.deepEqual(['production_requested', 'project_release_production_request_result', 'production_unanswered_since', 'restart'].map(name => before.includes(name)),
+        [true, true, true, false]);
+      await assert.rejects(previous.query(PRODUCTION_REQUEST), /Live definition changed: project_release_record holds an earlier unreleased version of this patch/);
+      await previous.query('rollback');
+      assert.equal(await definition(), before, 'nothing was patched');
+    } finally { await previous.end(); }
+
     // So is the first such version, which records production_requested but has neither the result event nor the last
     // answer: a branch of that kind inserted before the impediment branch, as it was.
     await db.query('create database original');

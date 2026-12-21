@@ -35,9 +35,14 @@
 -- A request is never proof that production runs the head; the proof stays the
 -- production runtime itself. Impediments may name what they concern (an
 -- optional key) so that a changed cause is stated again. Everything runs in one
--- transaction, and applying this file again changes nothing. A database that
--- holds an earlier, unreleased version of this file's patch (any that records
--- production_requested) is refused.
+-- transaction. A database that holds this version of the patch (its handling
+-- of restart) is skipped, so applying this file again changes nothing. A
+-- database that holds an earlier, unreleased version of it is refused, and
+-- nothing changes: every earlier version records production_requested, which
+-- the released definition never names, and none handles restart. They are the
+-- first versions (with only the event project_release_production_requested),
+-- the versions with the result event project_release_production_request_result,
+-- and the version that also keeps production_unanswered_since.
 
 begin;
 
@@ -100,14 +105,17 @@ comment on column public.project_releases.production_unanswered_since is
 -- that names what it is about (its key, for example the commit and the causes
 -- it concerns) is stated again when that changes, so a changed cause is never
 -- hidden behind an earlier one's text. Without a key nothing changes. The
--- anchor (the head of the impediment branch) must occur exactly once; the
--- marker of this version (production_unanswered_since) skips the patch, and an
--- earlier, unreleased version without it is refused: every one records
--- production_requested (the first one with the event of that name, the later
--- ones with the result event), which the released definition never names.
+-- anchor (the head of the impediment branch) must occur exactly once. This
+-- version's own handling of restart (a down answer marked restart starts a new
+-- outage) skips the patch; no earlier version has it. An earlier, unreleased
+-- version is refused: every one records production_requested (the first ones
+-- with the event of that name, the later ones with the result event, the last
+-- of them with production_unanswered_since as well), which the released
+-- definition never names.
 do $patch$
 declare
   body text := pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure);
+  restart text := $m$then case when e ? 'restart' then now() else coalesce(production_unanswered_since, now()) end end$m$;
   anchor text := $a$  elsif p_kind = 'impediment' then
     -- A stuck step is stated once per kind, visibly, instead of looping silently.
     if coalesce(e->>'kind', '') !~ '^[a-z][a-z0-9_]{2,63}$' then
@@ -117,10 +125,11 @@ declare
       update project_releases set impediment = jsonb_build_object('kind', e->>'kind', 'state', r.state,
         'detail', e->'detail', 'minimumAction', e->'minimumAction', 'at', now()) where id = r.id returning * into r;$a$;
 begin
-  if position('production_unanswered_since' in body) > 0 then
+  if position(restart in body) > 0 then
     return;
   end if;
-  if position('project_release_production_request_result' in body) > 0 or position('production_requested' in body) > 0 then
+  if position('production_unanswered_since' in body) > 0 or position('project_release_production_request_result' in body) > 0
+    or position('production_requested' in body) > 0 then
     raise exception 'Live definition changed: project_release_record holds an earlier unreleased version of this patch';
   end if;
   if (length(body) - length(replace(body, anchor, ''))) / length(anchor) <> 1 then

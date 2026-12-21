@@ -149,6 +149,11 @@ test('the pre-merge order check reads the manifest of each commit and refuses an
   ['a changed digest',m=>{m.native[0].sha256='0'.repeat(64);},['Mapped historical repository bytes changed: '+first,'Historical native migration provenance mismatch: '+first]],
   ['a changed accounting record',m=>{m.accounting.recordedSha256='0'.repeat(64);},['Historical migration checksum mismatch: '+a.filename]],
   ['a changed accounting catalog',m=>{m.accounting.catalog[0].body_sha='0'.repeat(64);},['Historical migration checksum mismatch: '+a.filename]],
+  ['a changed accounting applied time',m=>{m.accounting.appliedAt='2026-11-20T00:00:00.000000+00:00';},['Historical migration checksum mismatch: '+a.filename]],
+  ['a changed accounting filename',m=>{m.accounting.filename=a.filename.replace('.sql','_renamed.sql');},['Historical migration checksum mismatch: '+a.filename]],
+  ['a changed accounting invariant',m=>{m.accounting.invariants[Object.keys(a.invariants)[0]]=false;},['Historical migration checksum mismatch: '+a.filename]],
+  ['accounting bytes said to be recovered',m=>{m.accounting.historicalBytesRecovered=true;},['Historical migration checksum mismatch: '+a.filename]],
+  ['a recorded digest that is not the accounting file\'s',m=>{m.accounting.repositorySha256='1'.repeat(64);},['Historical migration checksum mismatch: '+a.filename]],
  ]){
   const result=edit(change);
   assert.deepEqual(result.audit,errors,name);
@@ -167,6 +172,9 @@ test('the pre-merge order check reads the manifest of each commit and refuses an
  const recorded=structuredClone(manifest);recorded.accounting.repositorySha256='1'.repeat(64);
  const r=migratedProduction().f;r.expected.set(a.filename,'1'.repeat(64));
  assert.deepEqual([classifyMigrationHistory(r.expected,r.custom,r.native,recorded,r.catalog,r.invariants).errors,migrationOrderErrors(files,rewritten,manifest,recorded)],[[],[]]);
+ // Without its new digest recorded, the rewritten accounting file is refused by both.
+ const unrecorded=classifyMigrationHistory(r.expected,r.custom,r.native,manifest,null,null).errors;
+ assert.deepEqual([unrecorded,migrationOrderErrors(files,rewritten,manifest,manifest)],[['Historical migration checksum mismatch: '+a.filename],unrecorded]);
 });
 const gitEnv={...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0',GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',
  GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
@@ -331,8 +339,13 @@ test('every description of the order check says what it enforces and what it doe
  for(const covered of ['It emulates production from `base`, which the audit accepted: the native history that the provenance manifest of `base` (`scripts/migration-provenance.json` as committed there) describes',
   'The audit then reads the migrations and the manifest of `head`, as it does after the merge.',
   'an entry dropped while its file stays ("Unproven historical migration; do not replay")',
-  'an entry whose version, name or digest changed ("Historical native migration provenance mismatch")',
-  'or a changed accounting record ("Historical migration checksum mismatch")',
+  'a changed migration of `base` other than the accounting file,',
+  'or an entry whose version, name or digest changed ("Historical native migration provenance mismatch")',
+  'It refuses an accounting record of `head` that no longer matches production\'s ledger row, the accounting file of `head` or the reconciled catalog '
+   +'and invariants ("Historical migration checksum mismatch"): a changed recorded checksum, applied time, filename, catalog or invariant (or '
+   +'`historicalBytesRecovered`), or an accounting file whose digest is not the one recorded.',
+  'A rewrite of the accounting file whose new digest the manifest of `head` records is accepted by both the check and the audit, because the audit '
+   +'reconciles it by that manifest.',
   'A commit whose manifest cannot be read is refused.'])
   assert.ok(authority.includes(covered),covered);
 });

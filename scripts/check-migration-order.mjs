@@ -16,13 +16,19 @@
 // branch is applied or the audit has already failed. The audit then reads, as
 // it does after the merge, the migrations of `head` and the manifest of
 // `head`. So it refuses a new file that sorts at or before the newest
-// migration of `base`, a migration of `base` whose bytes `head` changed, a
-// pinned migration that `head` removed ("Mapped historical repository file
-// missing"), and a manifest of `head` that no longer describes that native
-// history: an entry dropped while its file stays, an entry whose version, name
-// or digest changed, or a changed accounting record. A removed migration that
-// is not pinned stays historical, as for the audit. A commit whose manifest
-// cannot be read fails closed.
+// migration of `base`, a migration of `base` other than the accounting file
+// whose bytes `head` changed, a pinned migration that `head` removed ("Mapped
+// historical repository file missing"), a manifest of `head` that no longer
+// describes that native history (an entry dropped while its file stays, an
+// entry whose version, name or digest changed), and an accounting record of
+// `head` that no longer matches production's ledger row, the accounting file
+// of `head` or the reconciled catalog and invariants: a changed recorded
+// checksum, applied time, filename, catalog or invariant (or
+// historicalBytesRecovered), or an accounting file whose digest is not the one
+// recorded. A rewrite of the accounting file whose new digest the manifest of
+// `head` records is accepted, as by the audit, which reconciles it by that
+// manifest. A removed migration that is not pinned stays historical, as for
+// the audit. A commit whose manifest cannot be read fails closed.
 //
 // Usage: node scripts/check-migration-order.mjs <base> [<head>]
 // ci runs it against the default branch as fetched at the start of the run, so
