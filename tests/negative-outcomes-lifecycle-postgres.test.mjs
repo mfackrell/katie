@@ -1,13 +1,14 @@
 import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  startRelease, seed, stored, tick, claimAssignment, decide, elapse, resume, failJob, project, pkg, node, events, sessions,
+  startRelease, seed, stored, tick, claimAssignment, decide, elapse, resume, failJob, failSession, project, pkg, node, events, sessions,
   contract, contractHash, one, scalar,
 } from './helpers/negative-outcomes-lifecycle.mjs';
 
 // A negative outcome of an organization project must reach the manager responsible for it, in every shape:
-// a failed final assessment or deployed browser check, a failed lifecycle job, a lifecycle window that ran out,
-// a contracted job refused at admission, and a management session that changed nothing. This suite runs the
+// a failed final assessment or deployed browser check, a failed lifecycle job (rerun once, or corrected when its own
+// resources stopped it), a lifecycle window that ran out or that no deadline can hold, a contracted job refused at
+// admission, a management session that changed nothing, and a manager whose sessions failed twice. This suite runs the
 // release's own definitions (tests/fixtures/negative-outcomes-release.sql) with
 // 20261220070000_negative_outcomes_reach_manager.sql applied exactly as written, and drives each outcome
 // through the worker's own calls: the scheduler, the management decision, the contract and package commands,
@@ -37,10 +38,10 @@ const roleContracts = async (db, ids) => (await db.query('select * from public.p
 // The direct two-worker shape is the scheduler's own predicate, not the number of nodes alone.
 const directShape = (db, ids) => scalar(db, 'select public.project_org_direct_package_evidence($1) is not null d', [ids.project]);
 // The same contract, with a later deadline within its bounds: the manager's governed amendment.
-async function amendment(db, contractId, assignmentId, hours = 2) {
+async function amendment(db, contractId, assignmentId, hours = 2, change = {}) {
   const c = await contract(db, contractId);
   return {action: 'authorize_assignment', assignmentId, expectedContractHash: await contractHash(db, c.contract),
-    smart: {...c.contract, deadline: new Date(Date.now() + hours * 3600e3).toISOString()}};
+    smart: {...c.contract, deadline: new Date(Date.now() + hours * 3600e3).toISOString(), ...change}};
 }
 
 for (const shape of SHAPES) {
@@ -551,4 +552,588 @@ test('without the change a failed lifecycle job that cannot be rerun starts a ma
   assert.equal(first.action, 'wait');
   assert.equal(first.schedule.nodeId, ids.manager, 'the owner of the failure exception is asked although nothing can be repaired');
   assert.equal((await sessions(db, ids)).length, 1);
+});
+
+// A failed job that the existing resource correction repairs goes to the manager of its contract, never to a named
+// stop: a model request refused at admission with its measured shortfall, and a research job stopped locally by its
+// own SMART token authority.
+const DENIED = 'No eligible model request fits the remaining mission allowance. Saved work and all usage are preserved.';
+const LOCAL_SMART = 'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART cumulative token authority exhausted"}';
+const WINDOW_STOP = /^Worker window unavailable within its bounded authority: the review assignment needs 900 seconds and the worker, manager and project deadlines leave \d+\. No management session was started; saved work and usage records are retained\.$/;
+const jobState = (db, id) => one(db, 'select status,attempts,detail from public.mission_assignments where id=$1', [id]);
+const missionState = (db, id) => one(db, 'select status,detail from public.agent_missions where id=$1', [id]);
+const attentionOf = async (db, mission) => (await db.query('select manager_id,assignment_id,reason from public.project_org_attention($1) order by reason', [mission])).rows;
+
+// lib/missions/worker.ts for a contracted review refused at model-request admission: the claim admits it, one routing
+// call is reserved and settled with its provider receipt, and the request that follows does not fit what remains.
+async function refusedAtAdmission(db, ids) {
+  const claim = await claimAssignment(db);
+  assert.equal(claim.job.id, ids.lifecycle.review, 'the claim admits the contracted review');
+  await stored(db, `insert into public.mission_calls(id,job_id,lease,model,reserved_tokens,actual_tokens,status,created_at,organization_exposure_microusd,provider_receipt)
+    values(gen_random_uuid(),$1,$2,'fixture:routing',3994,1820,'completed',now(),0,jsonb_build_object('version','1','receipt',
+     jsonb_build_object('operation','routing','id','fixture-routing-call','provider','fixture','model','routing','usage',jsonb_build_object('total_tokens',1820))))`,
+  [claim.job.id, claim.job.lease]);
+  const requested = 50000, remaining = 40000 - 3994;
+  await failJob(db, ids.lifecycle.review, ids.lifecycle.mission, DENIED, {admissionDenied: true,
+    admissionReason: `Model request requires ${requested} reserved tokens; ${remaining} remain in the authorized allowance.`,
+    requestedTokens: requested, remainingTokens: remaining, attemptedModels: ['fixture:execution'], detail: DENIED,
+    diagnostic: {stage: 'review', errorType: 'MissionModelFailure', acceptedIssue: false}});
+  return scalar(db, 'select public.project_worker_request_correction($1) c', [ids.lifecycle.review]);
+}
+
+// organization.ts decides a measured shortfall without inference; expandWorkerResourceCorrections copies the saved
+// contract and changes only tokens, estimate.tokens and deadline.
+async function measuredCorrection(db, correction) {
+  const saved = (await contract(db, correction.contractId)).contract, r = correction.resources;
+  return {action: 'authorize_assignment', assignmentId: correction.assignmentId, expectedContractHash: correction.expectedContractHash,
+    smart: {...saved, tokens: r.tokens, deadline: r.deadline, estimate: {...saved.estimate, tokens: r.estimatedTokens}}};
+}
+
+// A project in research, before any approved scope, with one contracted research assignment of the reviewer.
+async function researchWork(db, ids) {
+  const mission = await scalar(db, 'select gen_random_uuid() id'), job = await scalar(db, 'select gen_random_uuid() id');
+  const instruction = 'Research primary evidence for the approved game rules.', deadline = new Date(Date.now() + 3600e3).toISOString();
+  const smart = {capability: 'research', objective: 'Research the game rules', instruction, deliverable: 'Cited rule evidence',
+    acceptance: [{criterion: 'Every rule is cited', evidence: 'One source per rule'}], paths: [], inventory: [{item: 'Rule sources', contextChars: 2000}],
+    parentObjective: ids.managerObjective, estimate: {basis: 'declared_inventory', tokens: 15000, seconds: 900, rationale: 'One bounded search.', uncertainty: 'Low.'},
+    tokens: 20000, deadline, maxAssignments: 1};
+  await db.query('begin');
+  try {
+    await db.query('set local session_replication_role=replica');
+    await db.query(`update public.work_projects set phase='research',approved_hash=null,approval_hash=null,verified_sha=null,preview=null,spec=null,
+      milestone_index=0,active_mission_id=$2 where id=$1`, [ids.project, mission]);
+    await db.query(`insert into public.agent_missions(id,objective,team,status,token_allowance,deadline,project_id,project_kind,created_at)
+      values($1,'Research the game',(select jsonb_agg(to_jsonb(a)) from public.managed_agents a where a.id=$3),'running',60000,now()+interval '1 hour',$2,'research',
+       now()-interval '10 minutes')`, [mission, ids.project, ids.agents.reviewer]);
+    await db.query(`insert into public.mission_assignments(id,mission_id,job_key,role,agent_id,instruction,payload,dependencies,status,attempts,created_at)
+      values($1,$2,'sources','work',$3,$4,'{"capability":"research"}','{}','queued',0,now()-interval '5 minutes')`, [job, mission, ids.agents.reviewer, instruction]);
+    await db.query(`insert into public.project_organization_assignments(assignment_id,node_id,contract_hash)
+      select $1,n.id,encode(sha256(convert_to(public.project_canonical(n.acceptance),'UTF8')),'hex') from public.project_organization_nodes n where n.id=$2`,
+    [job, ids.reviewer]);
+    await db.query(`insert into public.project_worker_contracts(project_id,manager_id,worker_id,decision_assignment,target_assignment,role,contract,scope_hash,
+      parent_hash,agent_version,token_limit,deadline,max_assignments) values($1,$2,$3,$4,$5,'work',$6,null,encode(sha256(convert_to($7::text,'UTF8')),'hex'),1,20000,$8,1)`,
+    [ids.project, ids.manager, ids.reviewer, ids.decisionJob, job, JSON.stringify(smart), ids.managerObjective, deadline]);
+    await db.query('commit');
+  } catch (error) { await db.query('rollback'); throw error; }
+  return {mission, job, contract: (await one(db, 'select id from public.project_worker_contracts where target_assignment=$1', [job])).id};
+}
+
+for (const shape of SHAPES) {
+  test(`a contracted job refused at model-request admission is corrected by the manager of its contract with the measured shortfall (${shape})`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape, state: 'pending'});
+    const correction = await refusedAtAdmission(db, ids);
+    const saved = await contract(db, ids.lifecycle.contract);
+    assert.deepEqual(correction.resources, {tokens: 57988, estimatedTokens: 50000, deadline: saved.contract.deadline},
+      'the settled routing usage is kept and the refused request is reserved');
+    assert.deepEqual(await attentionOf(db, ids.lifecycle.mission), [{manager_id: ids.manager, assignment_id: ids.lifecycle.review, reason: 'resource_correction'}]);
+    const first = await tick(db);
+    assert.equal(first.action, 'wait', 'no named stop: the correction is its manager\'s decision');
+    assert.equal(first.schedule.nodeId, ids.manager, 'the manager of the contract decides it');
+    if (shape === 'hierarchy') assert.equal((await node(db, ids.root)).decision_needed, false, 'the Project Director is not asked');
+
+    await decide(db, [await measuredCorrection(db, correction)]);
+    const amended = await events(db, ids.project, 'worker_resource_amended');
+    assert.equal(amended.length, 1);
+    assert.equal(amended[0].data.kind, undefined, 'a resource correction, not the one rerun');
+    assert.equal(amended[0].data.paidInference, 0);
+    assert.equal(Number((await contract(db, ids.lifecycle.contract)).token_limit), 57988);
+    assert.equal((await jobState(db, ids.lifecycle.review)).status, 'queued');
+    assert.equal((await missionState(db, ids.lifecycle.mission)).status, 'running');
+    assert.equal((await tick(db)).action, 'lifecycle');
+    const claim = await claimAssignment(db);
+    assert.equal(claim.job.id, ids.lifecycle.review, 'the corrected review runs again under its amended contract');
+    assert.equal(claim.job.attempts, 2);
+    assert.equal((await sessions(db, ids)).length, 1);
+  });
+
+  test(`a research job stopped locally by its own SMART token authority is corrected by the manager of its contract (${shape})`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape, state: null});
+    const work = await researchWork(db, ids);
+    assert.equal((await claimAssignment(db)).job.id, work.job, 'the claim admits the contracted research');
+    await failJob(db, work.job, work.mission, LOCAL_SMART, {detail: LOCAL_SMART, diagnostic: {stage: 'work', errorType: 'Error', acceptedIssue: false}});
+    assert.deepEqual(await attentionOf(db, work.mission), [{manager_id: ids.manager, assignment_id: work.job, reason: 'resource_correction'}]);
+    const first = await tick(db);
+    assert.equal(first.action, 'wait');
+    assert.equal(first.schedule.nodeId, ids.manager);
+
+    // The manager's sized proposal: only tokens and the token estimate change.
+    const saved = await contract(db, work.contract);
+    await decide(db, [{action: 'authorize_assignment', assignmentId: work.job, expectedContractHash: await contractHash(db, saved.contract),
+      smart: {...saved.contract, tokens: 45000, estimate: {...saved.contract.estimate, tokens: 40000}}}]);
+    assert.equal(Number((await contract(db, work.contract)).token_limit), 45000);
+    assert.equal((await jobState(db, work.job)).status, 'queued');
+    assert.equal((await missionState(db, work.mission)).status, 'running');
+    assert.equal((await tick(db)).action, 'lifecycle');
+    assert.equal((await claimAssignment(db)).job.id, work.job);
+  });
+
+  test(`a lifecycle window that no deadline within the worker, manager and project deadlines can hold stops by name before any session (${shape})`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape, state: 'expired_window'});
+    // A worker's own deadline is never amended: this window cannot hold the review's estimate. The mission's own
+    // window ended well before the project stops.
+    await stored(db, "update public.project_organization_nodes set deadline=now()+interval '5 minutes' where id=$1", [ids.reviewer]);
+    await stored(db, "update public.agent_missions set created_at=now()-interval '4 hours',deadline=now()-interval '2 hours' where id=$1", [ids.lifecycle.mission]);
+    const first = await tick(db);
+    assert.equal(first.action, 'block');
+    assert.match(first.detail, WINDOW_STOP);
+    assert.equal((await sessions(db, ids)).length, 0, 'no management session is started for work no deadline can hold');
+    assert.equal((await node(db, ids.manager)).decision_needed, false, 'its manager is not asked');
+    if (shape === 'hierarchy') assert.equal((await node(db, ids.root)).decision_needed, false, 'nor the Project Director');
+    const [block] = await events(db, ids.project, 'block');
+    assert.equal(block.data.namedStop, 'window_unavailable');
+    assert.deepEqual(await resume(db, ids.project), {waiting: true, kind: 'window_unavailable', reason: NAMED_WAIT});
+    await elapse(db, ids.project, 70);
+    assert.deepEqual(await resume(db, ids.project), {waiting: true, kind: 'window_unavailable', reason: NAMED_WAIT}, 'no recovery interval repeats it');
+
+    // The recorded state changes: the worker's window holds the estimate again, and its manager decides.
+    await stored(db, "update public.project_organization_nodes set deadline=now()+interval '10 hours' where id=$1", [ids.reviewer]);
+    assert.equal((await resume(db, ids.project)).resumed, true);
+    const next = await tick(db);
+    assert.equal(next.schedule.nodeId, ids.manager);
+    assert.equal((await sessions(db, ids)).length, 1);
+  });
+
+  test(`a failed job whose one rerun no deadline can hold stops by name before any session (${shape})`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape, state: 'failed'});
+    await stored(db, "update public.project_organization_nodes set deadline=now()+interval '5 minutes' where id=$1", [ids.reviewer]);
+    const first = await tick(db);
+    assert.equal(first.action, 'block');
+    assert.match(first.detail, WINDOW_STOP);
+    assert.equal((await sessions(db, ids)).length, 0);
+    assert.deepEqual(await attentionOf(db, ids.lifecycle.mission), [], 'the rerun is offered to nobody');
+    assert.deepEqual(await resume(db, ids.project), {waiting: true, kind: 'window_unavailable', reason: NAMED_WAIT});
+  });
+
+  test(`a failed lifecycle job whose settled calls are on the ledger is rerun once by its manager (${shape})`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape, state: 'failed'});
+    await stored(db, `insert into public.mission_calls(id,job_id,lease,model,reserved_tokens,actual_tokens,status)
+      values(gen_random_uuid(),$1,gen_random_uuid(),'fixture:model',4000,3500,'completed')`, [ids.lifecycle.review]);
+    assert.equal((await tick(db)).schedule.nodeId, ids.manager);
+    await decide(db, [await amendment(db, ids.lifecycle.contract, ids.lifecycle.review)]);
+    assert.equal((await jobState(db, ids.lifecycle.review)).status, 'queued');
+    assert.equal((await events(db, ids.project, 'worker_resource_amended')).filter(e => e.data.kind === 'lifecycle-rerun-v1').length, 1);
+    assert.equal((await tick(db)).action, 'lifecycle');
+    assert.equal((await claimAssignment(db)).job.id, ids.lifecycle.review);
+  });
+
+  for (const [what, change] of [['objective', {objective: 'Review something else entirely'}],
+    ['acceptance', {acceptance: [{criterion: 'Only one scenario is checked', evidence: 'One check'}]}]]) {
+    test(`a rerun amendment that changes the assignment's ${what} is refused and changes nothing (${shape})`, async () => {
+      const db = await release.fresh();
+      const ids = await seed(db, {shape, state: 'failed'});
+      assert.equal((await tick(db)).schedule.nodeId, ids.manager);
+      const before = await contract(db, ids.lifecycle.contract), recorded = (await events(db, ids.project)).length;
+      await assert.rejects(decide(db, [await amendment(db, ids.lifecycle.contract, ids.lifecycle.review, 2, change)]),
+        /Resource amendment requires unchanged unexecuted assignment and exact prior contract/);
+      assert.deepEqual(await contract(db, ids.lifecycle.contract), before);
+      assert.equal((await jobState(db, ids.lifecycle.review)).status, 'failed');
+      assert.equal((await events(db, ids.project)).length, recorded);
+    });
+  }
+
+  test(`a failed job with an unsettled call stops by name, and its settlement resumes it for the manager's rerun (${shape})`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape, state: 'failed'});
+    const call = await scalar(db, 'select gen_random_uuid() id');
+    await stored(db, `insert into public.mission_calls(id,job_id,lease,model,reserved_tokens,status) values($1,$2,gen_random_uuid(),'fixture:model',4000,'reserved')`,
+      [call, ids.lifecycle.review]);
+    const first = await tick(db);
+    assert.equal(first.action, 'block');
+    assert.equal(first.detail, JOB_STOP + ids.lifecycle.failure + JOB_STOP_END);
+    assert.deepEqual(await resume(db, ids.project), {waiting: true, kind: 'lifecycle_job_failed', reason: NAMED_WAIT});
+    await stored(db, "update public.mission_calls set status='completed',actual_tokens=3500 where id=$1", [call]);
+    const resumed = await resume(db, ids.project);
+    assert.equal(resumed.resumed, true, 'the settlement is a change of the recorded state');
+    assert.equal((await tick(db)).schedule.nodeId, ids.manager, 'and the settled job has its one rerun');
+  });
+
+  test(`unsettled package usage stops a final repair by name, and its settlement resumes it for the package manager (${shape})`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape});
+    const account = await scalar(db, 'select gen_random_uuid() id');
+    await stored(db, `insert into public.benchmark_budget_accounts(id,arm,owner_actor_id,cap_tokens,developer_task_id,developer_project_id)
+      values($1,'developer',$2,100000,$3,$4)`, [account, ids.actor, ids.developmentJob, ids.project]);
+    await stored(db, "insert into public.benchmark_budget_calls(account_id,request_key,model,reserved_tokens,state) values($1,'fixture-call','fixture:model',1000,'reserved')", [account]);
+    const first = await tick(db);
+    assert.equal(first.action, 'block');
+    assert.equal(first.detail, UNAVAILABLE + 'package usage is not yet settled' + RETAINED);
+    assert.equal((await sessions(db, ids)).length, 0);
+    assert.deepEqual(await resume(db, ids.project), {waiting: true, kind: 'repair_unavailable', reason: NAMED_WAIT});
+    // The settlement belongs to the package's development run, not to the lifecycle mission the state records.
+    await stored(db, "update public.benchmark_budget_calls set state='settled',actual_tokens=800 where account_id=$1", [account]);
+    const resumed = await resume(db, ids.project);
+    assert.equal(resumed.resumed, true, 'the limit that stopped it changed');
+    assert.equal((await tick(db)).schedule.nodeId, ids.manager);
+  });
+
+  test(`a reopen returns its package to a manager whose own work was accepted, and that manager is asked (${shape})`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape});
+    await stored(db, "update public.project_organization_nodes set status='accepted' where id=$1", [ids.manager]);
+    const first = await tick(db);
+    assert.equal((await pkg(db, ids.package)).status, 'rejected');
+    assert.equal((await node(db, ids.manager)).status, 'active');
+    assert.equal(first.schedule.nodeId, ids.manager);
+  });
+
+  test(`after an inconclusive session about a package reopened by a deployed check, the package manager is asked again once the owner acts (${shape})`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape, state: null});
+    await stored(db, 'select public.fixture_failed_deployed_check($1)', [ids]);
+    const claim = await scalar(db, 'select public.claim_work_project() c');
+    assert.equal(await scalar(db, 'select public.project_org_schedule($1,$2) r', [claim.id, claim.lease]), null);
+    assert.equal((await scalar(db, "select public.project_org_reopen_verified_package($1,$2,'deployed_browser') r", [claim.id, claim.lease])).reopened, true);
+    await db.query('select public.finish_work_project($1,$2,$3,$4)', [claim.id, claim.lease, 'wait', {detail: DEPLOYED_WAIT}]);
+    assert.equal((await tick(db)).schedule.nodeId, ids.manager);
+    await decide(db, [{action: 'ready'}]);
+    assert.equal((await pkg(db, ids.package)).status, 'rejected', 'the session decided nothing');
+    await stored(db, "insert into public.project_events(project_id,event,data,created_at) values($1,'note','{}'::jsonb,clock_timestamp()+interval '1 second')", [ids.project]);
+    const third = await tick(db);
+    assert.equal(third.schedule.nodeId, ids.manager, 'the reopened package flags its manager again');
+  });
+}
+
+test('without the change a contracted job refused at model-request admission also reaches the manager of its contract', async () => {
+  const db = await release.fresh('released');
+  const ids = await seed(db, {shape: 'hierarchy', state: 'pending'});
+  const correction = await refusedAtAdmission(db, ids);
+  const first = await tick(db);
+  assert.equal(first.schedule.nodeId, ids.manager, 'the release corrects it through its manager');
+  await decide(db, [await measuredCorrection(db, correction)]);
+  assert.equal((await jobState(db, ids.lifecycle.review)).status, 'queued');
+});
+
+for (const state of ['expired_window', 'failed']) test(`a manager whose sessions about lifecycle work failed twice is not asked again; the Project Director decides the release's escalation (${state})`, async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state});
+  for (const round of [1, 2]) {
+    assert.equal((await tick(db)).schedule.nodeId, ids.manager, 'session ' + round + ' belongs to the manager');
+    await failSession(db);
+    assert.equal((await tick(db)).action, 'wait', 'the failed session ' + round + ' is recorded');
+  }
+  const escalated = (await db.query("select owner_id,origin_id,detail from public.project_organization_exceptions where project_id=$1 and reason='objective'", [ids.project])).rows;
+  assert.deepEqual(escalated, [{owner_id: ids.root, origin_id: ids.manager, detail: 'Management session failed twice; saved decisions and charges retained.'}]);
+  assert.deepEqual((await attentionOf(db, ids.lifecycle.mission)).map(a => a.manager_id), [ids.manager], 'the work is still the manager\'s to decide');
+  assert.equal(await scalar(db, 'select public.project_org_manager_attention($1) a', [ids.lifecycle.mission]), false, 'but it does not ask the manager again');
+  const third = await tick(db);
+  assert.equal(third.schedule.nodeId, ids.root, 'the parent the release escalated to decides');
+  assert.equal((await node(db, ids.manager)).decision_needed, false);
+  const [exception] = (await db.query("select id from public.project_organization_exceptions where project_id=$1 and reason='objective'", [ids.project])).rows;
+  await decide(db, [{action: 'escalate', exceptionId: exception.id}]);
+  assert.equal(await scalar(db, 'select status from public.project_organization_exceptions where id=$1', [exception.id]), 'owner_required');
+  // The Project Director decides the assessment itself; the manager is still not asked.
+  const fourth = await tick(db);
+  assert.equal(fourth.schedule.nodeId, ids.root);
+  await decide(db, [{action: 'ready'}]);
+  const fifth = await tick(db);
+  assert.equal(fifth.action, 'block', 'a decision that changed nothing is not repeated');
+  assert.equal(fifth.detail, UNCHANGED + 'the recovery interval.');
+  assert.deepEqual((await sessions(db, ids)).map(s => s.project_evidence.organizationNodeId), [ids.manager, ids.manager, ids.root, ids.root]);
+});
+
+test('in the direct shape a manager whose sessions failed twice stops the project within its bounded retry authority', async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'direct', state: 'expired_window'});
+  assert.equal((await tick(db)).schedule.nodeId, ids.manager);
+  await failSession(db);
+  assert.equal((await tick(db)).action, 'wait');
+  assert.equal((await tick(db)).schedule.nodeId, ids.manager);
+  await failSession(db);
+  const stopped = await tick(db);
+  assert.equal(stopped.action, 'block');
+  assert.equal(stopped.detail, 'Project management cannot achieve its objective within bounded retry authority');
+  assert.equal((await sessions(db, ids)).length, 2);
+});
+
+// A second manager of the hierarchy whose worker's own window cannot hold its share of the same stopped mission.
+async function secondManagerWork(db, ids) {
+  const [manager, worker, job, managerAgent, workerAgent] = (await db.query('select gen_random_uuid() id from generate_series(1,5)')).rows.map(r => r.id);
+  await db.query('begin');
+  try {
+    await db.query('set local session_replication_role=replica');
+    for (const [agent, name] of [[managerAgent, 'Second Manager'], [workerAgent, 'Second Reviewer']]) {
+      const actor = await scalar(db, 'select gen_random_uuid() id');
+      await db.query("insert into public.actors(id,name,system_prompt) values($1,$2,'Fixture agent.')", [actor, 'Fixture ' + name]);
+      await db.query(`insert into public.managed_agents(id,actor_id,config) values($1,$2,jsonb_build_object('name',$3::text,'instructions','Fixture agent.',
+        'research',false,'attachments',false,'development',false,'maxActiveTasks',2,'maxInputChars',16000,'reviewMode','adaptive'))`, [agent, actor, name]);
+    }
+    await db.query(`insert into public.project_organization_nodes(id,project_id,parent_id,agent_id,kind,area,name,objective,acceptance,tools,token_limit,deadline,
+      depth,decision_needed,status,management_level)
+      values($1,$3,$4,$5,'manager','independent_qa','Second Manager',$7,jsonb_build_array('The second review is accepted'),
+       array['manage','analysis','repository_review'],3000000,now()+interval '10 hours',1,false,'active','functional_director'),
+      ($2,$3,$1,$6,'worker','independent_qa','Second Reviewer','Review the delivered game again',jsonb_build_array('The second review is independent'),
+       array['analysis','research','repository_review'],1000000,now()+interval '5 minutes',2,false,'active','worker')`,
+    [manager, worker, ids.project, ids.root, managerAgent, workerAgent, ids.managerObjective]);
+    await db.query(`insert into public.mission_assignments(id,mission_id,job_key,role,agent_id,instruction,dependencies,status,attempts,created_at)
+      select $2,mission_id,'review_second',role,$3,instruction,dependencies,status,attempts,created_at from public.mission_assignments where id=$1`,
+    [ids.lifecycle.review, job, workerAgent]);
+    await db.query(`insert into public.project_organization_assignments(assignment_id,node_id,contract_hash)
+      select $1,n.id,encode(sha256(convert_to(public.project_canonical(n.acceptance),'UTF8')),'hex') from public.project_organization_nodes n where n.id=$2`, [job, worker]);
+    await db.query(`insert into public.project_worker_contracts(project_id,manager_id,worker_id,decision_assignment,target_assignment,role,contract,scope_hash,
+      parent_hash,agent_version,token_limit,deadline,max_assignments)
+      select project_id,$2,$3,decision_assignment,$4,role,contract,scope_hash,parent_hash,agent_version,token_limit,deadline,max_assignments
+      from public.project_worker_contracts where id=$1`, [ids.lifecycle.contract, manager, worker, job]);
+    await db.query('commit');
+  } catch (error) { await db.query('rollback'); throw error; }
+  return {manager, worker, job};
+}
+
+test("work that no deadline can hold does not ask its manager while another manager's work of the same mission can be decided", async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: 'expired_window'});
+  const second = await secondManagerWork(db, ids);
+  const detail = (await db.query(`select manager_id,window_limit is null holdable from public.project_org_attention_detail($1)
+    order by window_limit is null desc`, [ids.lifecycle.mission])).rows;
+  assert.deepEqual(detail, [{manager_id: ids.manager, holdable: true}, {manager_id: second.manager, holdable: false}]);
+  assert.equal(await scalar(db, 'select public.project_org_lifecycle_stop($1,$2) s', [ids.project, ids.lifecycle.mission]), null,
+    'work of the mission can still be decided');
+  const first = await tick(db);
+  assert.equal(first.schedule.nodeId, ids.manager, 'the manager whose work a deadline can hold is asked');
+  assert.equal((await node(db, second.manager)).decision_needed, false, 'the manager whose work no deadline can hold is not');
+  assert.deepEqual((await sessions(db, ids)).map(s => s.project_evidence.organizationNodeId), [ids.manager]);
+});
+
+// Every limit of one bounded repair is checked before any session: the repair that cannot run stops by name.
+const LIMITS = [
+  ['the package usage limit is reached', async (db, ids) => {
+    await stored(db, 'update public.project_work_packages set token_limit=60001 where id=$1', [ids.package]);
+    await stored(db, `insert into public.mission_calls(id,job_id,lease,model,reserved_tokens,actual_tokens,status)
+      values(gen_random_uuid(),$1,gen_random_uuid(),'fixture:model',70000,70000,'completed')`, [ids.developmentJob]);
+  }],
+  ['the package deadline has passed', (db, ids) => stored(db, "update public.project_work_packages set deadline=now()-interval '1 minute' where id=$1", [ids.package])],
+  ['the project repair cycle limit is reached', (db, ids) => stored(db, 'update public.work_projects set max_cycles=cycles where id=$1', [ids.project])],
+  ["the responsible manager's deadline has passed", (db, ids) => stored(db, "update public.project_organization_nodes set deadline=now()-interval '1 minute' where id=$1", [ids.manager])],
+  ['the development contract reached the package attempt limit', async (db, ids) => {
+    await stored(db, 'update public.project_work_packages set max_attempts=2 where id=$1', [ids.package]);
+    await stored(db, `insert into public.project_worker_admissions(assignment_id,contract_id,fingerprint)
+      select gen_random_uuid(),id,'fixture-earlier-assignment' from public.project_worker_contracts where package_id=$1 and role='development'`, [ids.package]);
+  }],
+];
+for (const [limit, setup] of LIMITS) {
+  test(`a final assessment failure whose repair exceeds what its package authorises stops by name before any session: ${limit}`, async () => {
+    const db = await release.fresh();
+    const ids = await seed(db, {shape: 'hierarchy'});
+    await setup(db, ids);
+    const first = await tick(db);
+    assert.equal(first.action, 'block');
+    assert.equal(first.detail, UNAVAILABLE + limit + RETAINED);
+    assert.equal((await sessions(db, ids)).length, 0);
+    assert.equal((await scalar(db, 'select public.project_org_package_repair_availability($1) a', [ids.package])).limit, limit);
+  });
+}
+
+test('a package that is not awaiting a repair decision has no bounded repair', async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy'});
+  const a = await scalar(db, 'select public.project_org_package_repair_availability($1) a', [ids.package]);
+  assert.equal(a.available, false);
+  assert.equal(a.limit, 'the package is not awaiting a repair decision');
+});
+
+test("a repair whose capacity deadline is earlier than its contract's own is refused and changes nothing", async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy'});
+  await tick(db);
+  const before = await roleContracts(db, ids);
+  const earlier = new Date(Date.now() + 5 * 3600e3).toISOString();
+  const capacity = {};
+  for (const c of before) capacity[c.role] = {deadline: earlier, expectedContractHash: await contractHash(db, c.contract)};
+  await assert.rejects(decide(db, [{action: 'repair_package', packageId: ids.package, capacity}]),
+    /Bounded package repair unavailable: the development capacity deadline must match the current contract and lie between/);
+  assert.equal((await pkg(db, ids.package)).status, 'rejected');
+  assert.deepEqual(await roleContracts(db, ids), before);
+});
+
+test('a repair whose role contract has used its assignments up to the package attempt limit is refused at the decision and changes nothing', async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy'});
+  assert.equal((await tick(db)).schedule.nodeId, ids.manager);
+  // An earlier assignment of the development contract was admitted while the manager was deciding.
+  await stored(db, 'update public.project_work_packages set max_attempts=2 where id=$1', [ids.package]);
+  await stored(db, `insert into public.project_worker_admissions(assignment_id,contract_id,fingerprint)
+    select gen_random_uuid(),id,'fixture-earlier-assignment' from public.project_worker_contracts where package_id=$1 and role='development'`, [ids.package]);
+  const before = await roleContracts(db, ids);
+  await assert.rejects(decide(db, [{action: 'repair_package', packageId: ids.package}]),
+    /Bounded package repair unavailable: the development contract reached the package attempt limit/);
+  assert.equal((await pkg(db, ids.package)).status, 'rejected');
+  assert.deepEqual(await roleContracts(db, ids), before);
+});
+
+test('a package job refused for its SMART authority returns to the manager of the package role contract it runs under', async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: null});
+  const job = await scalar(db, 'select gen_random_uuid() id');
+  await stored(db, `insert into public.mission_assignments(id,mission_id,job_key,role,agent_id,instruction,payload,status,attempts)
+    values($1,$2,'development_retry','development',$3,'Repair the approved package.','{}','queued',0)`, [job, ids.developmentMission, ids.agents.developer]);
+  assert.equal(await scalar(db, "select public.mission_claim_refused($1,'SMART assignment capacity exhausted') r", [job]), true);
+  const returned = await events(db, ids.project, 'assignment_returned_to_manager');
+  assert.equal(returned.length, 1);
+  const development = await one(db, "select id from public.project_worker_contracts where package_id=$1 and role='development'", [ids.package]);
+  assert.equal(returned[0].data.contractId, development.id);
+  assert.equal(returned[0].data.managerId, ids.manager);
+  assert.equal(returned[0].data.reason, 'SMART assignment capacity exhausted');
+  assert.equal((await node(db, ids.manager)).decision_needed, true);
+});
+
+test("an uncontracted job refused for want of its manager's SMART admission returns to the manager of its worker", async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: 'refused', contracted: false});
+  assert.equal(await scalar(db, "select public.mission_claim_refused($1,'Immediate manager SMART admission required before worker execution') r", [ids.lifecycle.review]), true);
+  const returned = await events(db, ids.project, 'assignment_returned_to_manager');
+  assert.equal(returned.length, 1);
+  assert.equal(returned[0].data.managerId, ids.manager, "the worker's own manager");
+  assert.equal(returned[0].data.contractId, null);
+  assert.equal((await node(db, ids.manager)).decision_needed, true);
+});
+
+test('an error while returning a refused assignment to its manager never blocks the claim queue', async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: 'refused'});
+  await db.query(`create function public.fixture_failed_return() returns trigger language plpgsql as $f$ begin
+    if new.event='assignment_returned_to_manager' then raise exception 'Forced failure of the return'; end if; return new; end $f$`);
+  await db.query('create trigger fixture_failed_return before insert on public.project_events for each row execute function public.fixture_failed_return()');
+  assert.equal((await tick(db)).action, 'lifecycle');
+  assert.equal(await claimAssignment(db), null, 'the refused assignment is set aside without an error');
+  const job = await one(db, 'select status,available_at>now() later from public.mission_assignments where id=$1', [ids.lifecycle.review]);
+  assert.deepEqual(job, {status: 'queued', later: true}, 'and offered again later');
+  assert.equal((await events(db, ids.project, 'assignment_admission_refused')).length, 1);
+  assert.equal((await events(db, ids.project, 'assignment_returned_to_manager')).length, 0);
+});
+
+test("a new contract for another stopped mission's work does not reopen that mission", async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: 'expired_window', contracted: false});
+  assert.equal((await tick(db)).schedule.nodeId, ids.manager);
+  // Another assessment mission of the project, stopped by its own window, with unexecuted work of the same worker.
+  const other = await scalar(db, 'select gen_random_uuid() id'), job = await scalar(db, 'select gen_random_uuid() id');
+  const instruction = 'Review the earlier assessment against every approved scenario.';
+  await stored(db, `insert into public.agent_missions(id,objective,team,status,token_allowance,deadline,detail,project_id,project_kind,created_at)
+    select $1,'Assess the earlier game',team,'blocked',60000,now()-interval '5 minutes',detail,project_id,'assessment',now()-interval '2 hours'
+    from public.agent_missions where id=$2`, [other, ids.lifecycle.mission]);
+  await stored(db, `insert into public.mission_assignments(id,mission_id,job_key,role,agent_id,instruction,dependencies,status,attempts)
+    values($1,$2,'review','review',$3,$4,'{}','queued',0)`, [job, other, ids.agents.reviewer, instruction]);
+  await stored(db, `insert into public.project_organization_assignments(assignment_id,node_id,contract_hash)
+    select $1,n.id,encode(sha256(convert_to(public.project_canonical(n.acceptance),'UTF8')),'hex') from public.project_organization_nodes n where n.id=$2`, [job, ids.reviewer]);
+  assert.equal(await scalar(db, 'select public.project_org_mission_reopenable($1) r', [other]), true);
+  const smart = {capability: 'analysis', objective: 'Review the earlier assessment of the game', instruction,
+    deliverable: 'A review verdict with one check per approved scenario',
+    acceptance: [{criterion: 'Every approved scenario is checked', evidence: 'One check per scenario'}], paths: [],
+    inventory: [{item: 'The earlier assessment', contextChars: 2000}], parentObjective: ids.managerObjective,
+    estimate: {basis: 'declared_inventory', tokens: 20000, seconds: 900, rationale: 'One bounded review.', uncertainty: 'Low.'},
+    tokens: 40000, deadline: new Date(Date.now() + 2 * 3600e3).toISOString(), maxAssignments: 1};
+  await decide(db, [{action: 'authorize_assignment', assignmentId: job, smart}]);
+  assert.ok(await one(db, 'select id from public.project_worker_contracts where target_assignment=$1', [job]), 'the contract is recorded');
+  assert.deepEqual(await missionState(db, other), {status: 'blocked', detail: 'Mission deadline reached. Inspect partial results; no new work will start.'},
+    'only the mission the session decides about is reopened by its contracts');
+  assert.equal((await events(db, ids.project, 'mission_window_reopened')).length, 0);
+});
+
+test("an uncovered project's owner cannot resume a failed job's named stop while its lifecycle mission is stopped", async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', covered: false, state: 'failed', contracted: false});
+  const first = await tick(db);
+  assert.equal(first.action, 'block');
+  assert.equal(first.detail, JOB_STOP + ids.lifecycle.failure + JOB_STOP_END);
+  await assert.rejects(db.query("select public.control_work_project($1,$2,$3,'resume')", [ids.project, ids.actor, ids.chat]), /This milestone is blocked or expired/);
+});
+
+test("identical findings after a targeted repair stay a terminal failure for an uncovered project", async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', covered: false, state: null});
+  const findings = ['The board fits a narrow screen: The board is clipped at 390px width'];
+  await stored(db, "update public.work_projects set phase='development',milestone_index=0,verified_sha=null,preview=null,active_mission_id=$2 where id=$1",
+    [ids.project, ids.developmentMission]);
+  await stored(db, `update public.project_work_packages set status='rejected',findings=$2,
+    evidence=jsonb_build_object('assignmentId',evidence->'assignmentId','result',evidence->'result','decisionAssignment',evidence->'decisionAssignment') where id=$1`,
+  [ids.package, JSON.stringify(findings)]);
+  await stored(db, `insert into public.project_events(project_id,event,data,created_at) values($1,'retry',
+    jsonb_build_object('findings',$2::jsonb,'scopeHash',$3::text,'milestoneIndex',0,'detail','Targeted repair'),now()-interval '2 hours')`,
+  [ids.project, JSON.stringify(findings), ids.scope]);
+  assert.equal((await tick(db)).schedule.nodeId, ids.manager);
+  await decide(db, [{action: 'repair_package', packageId: ids.package}]);
+  await tick(db);
+  const p = await project(db, ids.project);
+  assert.equal(p.status, 'failed');
+  assert.equal(p.detail, 'The same acceptance failure remains after targeted repair. Execution failed; no identical repair was started.');
+  assert.equal((await events(db, ids.project)).some(e => e.data?.namedStop), false, 'a terminal failure records no named stop');
+});
+
+test('a repeated error that ends an uncovered project records no named stop, whatever its detail', async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', covered: false, state: null});
+  const detail = 'Worker window unavailable within its bounded authority: the review assignment needs 900 seconds and the worker, manager and project deadlines leave 0. No management session was started; saved work and usage records are retained.';
+  for (const round of [1, 2]) {
+    const claim = await scalar(db, 'select public.claim_work_project() c');
+    assert.equal(claim?.id, ids.project, 'claimed for error ' + round);
+    await db.query('select public.finish_work_project($1,$2,$3,$4)', [claim.id, claim.lease, 'error', {detail}]);
+  }
+  const p = await project(db, ids.project);
+  assert.equal(p.status, 'failed');
+  assert.equal(p.detail, detail);
+  assert.equal((await events(db, ids.project)).some(e => e.data?.namedStop || e.data?.cause?.namedStop), false, 'a terminal failure records no named stop');
+});
+
+// What a management decision can change is part of the recorded state, each record whole: a change of any of them
+// resumes a named stop, and a session about it is never braked as unchanged.
+test('every component of the recorded management state changes the state when it changes', async () => {
+  const db = await release.fresh();
+  const ids = await seed(db, {shape: 'hierarchy', state: 'failed'});
+  const state = () => scalar(db, 'select public.project_org_management_state($1,$2) s', [ids.project, ids.lifecycle.mission]);
+  const base = await state();
+  assert.equal(await state(), base, 'the same state, the same digest');
+  const account = `insert into public.benchmark_budget_accounts(id,arm,owner_actor_id,cap_tokens,developer_task_id,developer_project_id)
+    select '7a000000-0000-4000-8000-000000000001','developer',actor_id,1000,:review,id from public.work_projects where id=:project`;
+  const changes = [
+    ['phase', "update public.work_projects set phase='research' where id=:project"],
+    ['milestone', 'update public.work_projects set milestone_index=milestone_index+1 where id=:project'],
+    ['head', "update public.work_projects set verified_sha=repeat('cd',20) where id=:project"],
+    ['scope', "update public.work_projects set approved_hash=repeat('0',64) where id=:project"],
+    ['cycles', 'update public.work_projects set cycles=cycles+1 where id=:project'],
+    ['preview', "update public.work_projects set preview=jsonb_set(preview,'{headSha}','\"other\"') where id=:project"],
+    ['request', "update public.work_projects set clarifications='Use the larger board.' where id=:project"],
+    ['bounds: deadline', "update public.work_projects set deadline=deadline+interval '1 hour' where id=:project"],
+    ['bounds: cycle limit', 'update public.work_projects set max_cycles=max_cycles-1 where id=:project'],
+    ['bounds: mission limit', 'update public.work_projects set max_missions=max_missions+1 where id=:project'],
+    ['bounds: tokens', 'update public.work_projects set token_allowance=token_allowance+1 where id=:project'],
+    ['mission', "update public.agent_missions set detail='Inspect the saved review.' where id=:mission"],
+    ['jobs', "update public.mission_assignments set detail='Provider outcome reconciled.' where id=:review"],
+    ['calls', "insert into public.mission_calls(id,job_id,lease,model,reserved_tokens,actual_tokens,status) values(gen_random_uuid(),:review,gen_random_uuid(),'fixture:model',10,10,'completed')"],
+    ['settlement', [account, "insert into public.benchmark_budget_calls(account_id,request_key,model,reserved_tokens,state) values('7a000000-0000-4000-8000-000000000001','fixture-call','fixture:model',10,'reserved')"]],
+    ['packages', "update public.project_work_packages set findings='[\"A finding\"]' where project_id=:project"],
+    ['package attempts', "insert into public.project_work_package_attempts(package_id,attempt,mission_id,base_sha) select id,2,:mission,repeat('12',20) from public.project_work_packages where project_id=:project"],
+    ['contracts', 'update public.project_worker_contracts set token_limit=token_limit+1 where target_assignment=:review'],
+    ['contract admissions', "insert into public.project_worker_admissions(assignment_id,contract_id,fingerprint) select gen_random_uuid(),id,'fixture' from public.project_worker_contracts where target_assignment=:review"],
+    ['exceptions', "insert into public.project_organization_exceptions(project_id,origin_id,owner_id,reason,detail) select :project,id,parent_id,'routine','A recorded exception' from public.project_organization_nodes where project_id=:project and kind='worker' limit 1"],
+    ['nodes', "update public.project_organization_nodes set deadline=deadline+interval '1 hour' where project_id=:project and kind='worker'"],
+    ['plans', "update public.project_organization_plans set purpose='Deliver the larger board' where node_id in (select id from public.project_organization_nodes where project_id=:project)"],
+    ['dependencies', "insert into public.project_organization_dependencies(project_id,node_id,depends_on) select :project,a.id,b.id from public.project_organization_nodes a,public.project_organization_nodes b where a.project_id=:project and b.project_id=:project and a.kind='worker' and b.kind='worker' and a.id<>b.id limit 1"],
+    ['work', "insert into public.project_organization_work(project_id,node_id,decision_id,capability,instruction,status) select :project,n.id,d.id,'analysis','Analyse the game.','queued' from public.project_organization_nodes n,public.project_organization_decisions d where n.project_id=:project and n.kind='worker' and d.project_id=:project limit 1"],
+    ['scope grants', "insert into public.project_organization_scope_grants(node_id,scope_hash,paths) select id,repeat('0',64),array['app/demo/'] from public.project_organization_nodes where project_id=:project and kind='worker' limit 1"],
+    ['closures', "insert into public.project_organization_closures(project_id,director_id,decision_id,scope_hash,head_sha,receipt) select :project,id,gen_random_uuid(),repeat('0',64),repeat('ab',20),'{}' from public.project_organization_nodes where project_id=:project and kind='project_director'"],
+  ];
+  for (const [component, change] of changes) {
+    await db.query('begin');
+    try {
+      await db.query('set local session_replication_role=replica');
+      for (const statement of [change].flat()) {
+        const names = [], text = statement.replace(/:(project|mission|review)\b/g, (_, name) => {
+          if (!names.includes(name)) names.push(name);
+          return '$' + (names.indexOf(name) + 1) + '::uuid';
+        });
+        await db.query(text, names.map(name => ({project: ids.project, mission: ids.lifecycle.mission, review: ids.lifecycle.review})[name]))
+          .catch(error => { throw new Error(component + ': ' + error.message); });
+      }
+      assert.notEqual(await state(), base, component);
+    } finally { await db.query('rollback'); }
+  }
+  assert.equal(await state(), base);
+  // Per-session bookkeeping is not part of it.
+  await stored(db, 'update public.project_organization_nodes set decision_needed=not decision_needed where project_id=$1', [ids.project]);
+  await stored(db, "update public.mission_assignments set available_at=now()+interval '5 minutes' where id=$1", [ids.lifecycle.review]);
+  assert.equal(await state(), base, 'decision flags and offer times are bookkeeping');
 });

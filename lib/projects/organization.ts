@@ -327,8 +327,9 @@ type WorkerRequestCorrection={assignmentId:string;workerId:string;contractId:str
  resources:{tokens:number;estimatedTokens:number;deadline:string}};
 // Work that waits for its manager's decision (project_org_attention): a
 // refused contracted assignment returned to its manager, a failed job with its
-// one bounded rerun, and unexecuted work of a mission stopped by its window.
-export type ManagerAttention={manager_id:string;assignment_id:string;reason:'returned_assignment'|'lifecycle_rerun'|'expired_window'|string};
+// one bounded rerun or its resource correction, and unexecuted work of a
+// mission stopped by its window. Work no deadline can hold is never listed.
+export type ManagerAttention={manager_id:string;assignment_id:string;reason:'returned_assignment'|'lifecycle_rerun'|'resource_correction'|'expired_window'|string};
 export function workerResourceCorrectionStage(principalId:string,previousMissionId:unknown,phase:unknown,
  nodes:ManagementNode[],evidence:ManagementRow[],contracts:ManagementRow[],now=Date.now(),requestCorrections:WorkerRequestCorrection[]=[],
  options:{attention?:ManagerAttention[];projectDeadline?:unknown;managerDeadline?:unknown}={}){
@@ -344,12 +345,13 @@ export function workerResourceCorrectionStage(principalId:string,previousMission
   const smart=c.contract as ManagementRow|undefined;
   const requestCorrection=requestCorrections.find(r=>r.assignmentId===job?.id&&r.workerId===worker?.id&&r.contractId===c.id&&r.expectedContractHash===createHash('sha256').update(canonical(smart)).digest('hex'));
   const reasons=new Set(attention.filter(a=>a.assignment_id===job?.id).map(a=>a.reason));
-  // The one rerun belongs to a failed job; a returned or window-stopped job is still unexecuted.
+  // The one rerun and a resource correction belong to a failed job; a returned or window-stopped job is still unexecuted.
   const rerun=reasons.has('lifecycle_rerun')&&job?.status==='failed',returned=reasons.has('returned_assignment'),windowEnded=reasons.has('expired_window');
+  const corrected=reasons.has('resource_correction')&&job?.status==='failed';
   if(!worker||c.manager_id!==principalId||c.package_id||c.work_id||!smart||!job||job.lease||job.lease_until||
    !['plan','work','compose','review','revise'].includes(String(job.role))||
    !(['queued','awaiting_approval'].includes(String(job.status))&&job.result==null||
-     job.status==='failed'&&(requestCorrection||rerun||job.role==='work'&&localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail)))return [];
+     job.status==='failed'&&(requestCorrection||rerun||corrected||job.role==='work'&&localFailures.has(String(job.detail))&&(job.result as ManagementRow|undefined)?.detail===job.detail)))return [];
   // The window that is left for one assignment, as admission measures it:
   // the contract, worker and project deadlines, against the estimate. A
   // correction can move only the contract's own deadline, and only within the
@@ -365,10 +367,10 @@ export function workerResourceCorrectionStage(principalId:string,previousMission
   // Expired: the contract deadline is the binding term, and a later one within the bounds holds the estimate.
   const expired=!windowUnavailable&&Number.isFinite(contractSeconds)&&(contractSeconds<=0||contractSeconds<needed);
   const underfunded=smart.capability==='research'&&Number.isSafeInteger(smart.tokens)&&Number(smart.tokens)<=RESEARCH_TOOL_TOKENS_PER_CALL+DEFAULT_WORK_OUTPUT_TOKENS;
-  if(!windowUnavailable&&!expired&&!underfunded&&!requestCorrection&&!rerun&&!returned&&!windowEnded)return [];
+  if(!windowUnavailable&&!expired&&!underfunded&&!requestCorrection&&!rerun&&!corrected&&!returned&&!windowEnded)return [];
   return [{assignmentId:String(job.id),workerId:worker.id,contractId:String(c.id),
    expectedContractHash:createHash('sha256').update(canonical(smart)).digest('hex'),expired,underfunded,requestCorrection,
-   ...(rerun?{rerun:true}:{}),...(returned?{returned:true}:{}),...(windowEnded?{windowEnded:true}:{}),
+   ...(rerun?{rerun:true}:{}),...(corrected?{corrected:true}:{}),...(returned?{returned:true}:{}),...(windowEnded?{windowEnded:true}:{}),
    ...(windowUnavailable?{windowUnavailable:true,role:String(job.role),estimateSeconds:needed,remainingSeconds:Math.max(0,Math.floor(boundSeconds))}:{})}];
  }).sort((a,b)=>a.assignmentId.localeCompare(b.assignmentId)).slice(0,15);
 }
@@ -383,7 +385,7 @@ export function workerWindowLimits(stage:ReturnType<typeof workerResourceCorrect
 }
 export function workerResourceCorrectionInstruction(stage:ReturnType<typeof workerResourceCorrectionStage>){
  return '\nCURRENT DECISION: CORRECT EXISTING WORKER RESOURCES. The application has selected the applicable commissioning operation from saved execution state. Return exactly one authorize_assignment for EACH listed assignment, optionally followed by ready: '+JSON.stringify(stage)+
-  (stage.some(s=>s.rerun||s.returned||s.windowEnded)?'. rerun: the assignment failed after its own retries with every call settled; this correction runs it once more on the same admission and is offered only once. returned: admission refused the assignment for its SMART authority; correct what expired or ran out. windowEnded: the lifecycle mission stopped only because its window ended; a live deadline within the worker, manager and project deadlines reopens it':'')+
+  (stage.some(s=>s.rerun||s.corrected||s.returned||s.windowEnded)?'. rerun: the assignment failed after its own retries with every call settled; this correction runs it once more on the same admission and is offered only once. corrected: the assignment stopped on its own SMART resources before any provider output; size the tokens and deadline it needs. returned: admission refused the assignment for its SMART authority; correct what expired or ran out. windowEnded: the lifecycle mission stopped only because its window ended; a live deadline within the worker, manager and project deadlines reopens it':'')+
   '. Use the compact resource proposal {action:"authorize_assignment",assignmentId:"listed UUID",expectedContractHash:"listed hash",resources:{tokens:positiveInteger,estimatedTokens:positiveInteger,deadline:"ISO8601"}}. Do not repeat the SMART contract: the application copies its exact saved fields and changes only tokens, estimate.tokens and deadline to your proposed values. Size the real input, routing, required research and output within the current worker allocation, its other contracts and future independent review; choose a live deadline within the existing worker, manager and project deadlines. These are existing assignments, not new work. No resolve, escalate, exception, plan, appointments, new assignments, scope changes or completion commands are available in this turn. The completed plan belongs to an unfinished mission and cannot close an exception. Historical exceptions remain open while their workers produce actual evidence. Native lease, owner authorization, cumulative budgets and unchanged-work checks still govern admission.';
 }
 function retainedSpecificationSeed(job:ManagementRow,evidence:ManagementRow[],missions:ManagementRow[]):boolean{

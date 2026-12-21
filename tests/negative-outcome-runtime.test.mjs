@@ -141,6 +141,20 @@ test('lifecycle work the database returns to its manager is listed with its reas
  assert.deepEqual(f.stage({attention:[{manager_id:'m1',assignment_id:f.job.id,reason:'lifecycle_rerun'}]}),[],'a rerun applies to a failed job only');
 });
 
+test('a failed job the database returns for its resource correction is listed for sizing, and only while it is failed',()=>{
+ const f=correctionFixture();
+ const detail='Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART cumulative token authority exhausted"}';
+ const failed={...f.job,role:'work',status:'failed',result:{detail},detail};
+ f.contract.contract={...f.smart,capability:'research',tokens:20000};
+ assert.deepEqual(f.stage({},[failed]),[],'a local failure whose contract is neither expired nor underfunded is not listed on its own');
+ const [corrected]=f.stage({attention:[{manager_id:'m1',assignment_id:failed.id,reason:'resource_correction'}]},[failed]);
+ assert.equal(corrected.assignmentId,failed.id);assert.equal(corrected.corrected,true);assert.equal(corrected.rerun,undefined);
+ assert.equal(corrected.expired,false);assert.equal(corrected.requestCorrection,undefined);
+ assert.match(organization.workerResourceCorrectionInstruction([corrected]),/corrected: the assignment stopped on its own SMART resources before any provider output/);
+ assert.deepEqual(f.stage({attention:[{manager_id:'m1',assignment_id:f.job.id,reason:'resource_correction'}]}),[],'a correction applies to a failed job only');
+ assert.deepEqual(f.stage({attention:[{manager_id:'m2',assignment_id:failed.id,reason:'resource_correction'}]},[failed]),[],'only for the manager of its contract');
+});
+
 test('the read-only evidence ceiling of a lifecycle mission applies while it runs or when only its own window stopped it',()=>{
  const job={role:'compose',status:'queued',payload:{},lease:null,lease_until:null};
  const running={status:'running',project_kind:'assessment',deadline:new Date(Date.now()+3600e3).toISOString()};

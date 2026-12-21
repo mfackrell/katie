@@ -61,10 +61,23 @@ export async function seed(db, {shape, covered = true, state = 'failed_review', 
 }
 
 // A running lifecycle job fails and its mission stops, through the release's own triggers: the failure is
-// recorded as an exception of the worker's manager, who is flagged.
-export async function failJob(db, job, mission, detail) {
-  await db.query("update public.mission_assignments set status='failed',lease=null,lease_until=null,result=jsonb_build_object('detail',$2::text),detail=$2 where id=$1", [job, detail]);
+// recorded as an exception of the worker's manager, who is flagged. The result is what the worker commits.
+export async function failJob(db, job, mission, detail, result = {detail}) {
+  await db.query(`update public.mission_assignments set status='failed',lease=null,lease_until=null,result=$3::jsonb,detail=$2,
+    updated_at=clock_timestamp() where id=$1`, [job, detail, JSON.stringify(result)]);
   await db.query("update public.agent_missions set status='blocked',detail='An assignment exhausted recovery attempts.' where id=$1", [mission]);
+}
+
+// lib/missions/worker.ts for a management session whose command batch was refused before any decision was
+// committed: the assignment fails and its session stops, as commit_mission_work records it.
+export async function failSession(db, detail = 'Worker window unavailable within its bounded authority. No management inference was purchased.') {
+  const claim = await claimAssignment(db);
+  if (!claim) throw new Error('No management assignment was offered');
+  if (claim.mission.project_kind !== 'management') throw new Error('The next assignment is not a management session: ' + claim.job.job_key);
+  await db.query(`update public.mission_assignments set status='failed',lease=null,lease_until=null,detail=$2,
+    result=jsonb_build_object('detail',$2::text,'managementCommandRejection',jsonb_build_object('code','fixture_rejection')) where id=$1`, [claim.job.id, detail]);
+  await db.query("update public.agent_missions set status='blocked',detail=$2 where id=$1", [claim.mission.id, detail]);
+  return {node: claim.mission.project_evidence?.organizationNodeId, mission: claim.mission.id};
 }
 
 // lib/projects/worker.ts advance() for an organization project: the scheduler first; then handled, blocked or

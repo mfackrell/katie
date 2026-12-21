@@ -35,12 +35,13 @@ const NEW = ['project_org_named_stop_kind(text)', 'project_org_lifecycle_mission
   'project_org_mission_reopenable(uuid)', 'project_org_lifecycle_rerun_eligible(uuid)', 'project_org_attention(uuid)', 'project_org_manager_attention(uuid)',
   'project_org_lifecycle_job_stop(uuid,uuid)', 'project_org_independent_failure(uuid,text)', 'project_org_outcome_elsewhere(uuid,uuid)',
   'project_org_management_braked(uuid,uuid,uuid)', 'project_org_management_session_completed(uuid,jsonb)', 'project_org_return_assignment(uuid,text)',
-  'project_org_package_repair_availability(uuid)', 'project_org_package_repair_capacity(uuid,uuid,jsonb)', 'project_org_reopen_verified_package(uuid,uuid,text)'];
+  'project_org_package_repair_availability(uuid)', 'project_org_package_repair_capacity(uuid,uuid,jsonb)', 'project_org_reopen_verified_package(uuid,uuid,text)',
+  'project_org_resource_correction_eligible(uuid)', 'project_org_attention_detail(uuid)', 'project_org_lifecycle_stop(uuid,uuid)'];
 const EXPIRED = 'Mission deadline reached. Inspect partial results; no new work will start.';
 let sequence = 100;
 const id = () => '60000000-0000-4000-8000-' + String(++sequence).padStart(12, '0');
 
-test('the migration patches twelve live functions at exact anchors, adds sixteen server functions, and changes no table, allowance or receipt', () => {
+test('the migration patches twelve live functions at exact anchors, adds nineteen server functions, and changes no table, allowance or receipt', () => {
   assert.ok(migrationName, 'the negative outcome migration exists');
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
   assert.equal(patches.length, 12, 'twelve in-place patches');
@@ -121,7 +122,12 @@ const TABLES = `
   create function public.project_org_package_completion_limit(p_project uuid,p_key text,p_original integer) returns integer language sql stable as $function$
    select p_original $function$;
   create function public.project_package_usage(p_package uuid) returns jsonb language sql stable as $function$
-   select jsonb_build_object('tokens',0,'cost',0) $function$;`;
+   select jsonb_build_object('tokens',0,'cost',0) $function$;
+  create function public.project_worker_request_correction(p_target uuid) returns jsonb language sql stable as $function$
+   select case when (select result->>'admissionDenied' from public.mission_assignments where id=p_target)='true'
+    then jsonb_build_object('assignmentId',p_target) end $function$;
+  create function public.project_management_context_preparation_failed(p_mission uuid) returns boolean language sql stable as $function$
+   select coalesce((select project_evidence->>'contextPreparationFailed'='true' from public.agent_missions where id=p_mission),false) $function$;`;
 
 // The functions this migration changes in place: stubs whose bodies carry each live anchor once, inside a comment,
 // and the two real release definitions whose patched behaviour is exercised below.
@@ -183,7 +189,7 @@ test('negative outcomes reach their managers within existing authority; the migr
     try { await again.query(sql); } finally { await again.end(); }
     assert.equal(await fingerprint(client), once, 'the second application changes nothing');
     const changed = once.split('\n').filter(line => !before.split('\n').includes(line));
-    assert.equal(changed.length, 28, 'sixteen functions are added and twelve are changed');
+    assert.equal(changed.length, 31, 'nineteen functions are added and twelve are changed');
     for (const p of patches) {
       const body = await value(`select pg_get_functiondef(to_regprocedure($1))`, [`public.${p.name}(${p.args})`]);
       for (const e of p.edits) assert.equal(body.split(e.replacement).length - 1, 1, e.what + ' is applied once');
@@ -264,6 +270,13 @@ test('negative outcomes reach their managers within existing authority; the migr
       ['another head on the preview', p => q(`update work_projects set preview=jsonb_set(preview,'{headSha}',to_jsonb(repeat('e',40))) where id=$1`, [p]), UNVERIFIED],
       ['no development run of the head', p => q(`delete from project_runs where project_id=$1`, [p]), UNVERIFIED],
       ['a scope that is not approved', p => q(`update work_projects set approval_hash=repeat('c',64) where id=$1`, [p]), UNVERIFIED],
+      ['a preview whose browser acceptance did not pass', p => q(`update work_projects set preview=preview-'browserAcceptance' where id=$1`, [p]), UNVERIFIED],
+      ['two accepted packages carry the head', async p => {
+        for (let n = 0; n < 2; n++) await q(`insert into project_work_packages(id,project_id,manager_id,status,scope_hash,evidence,deadline) values($1,$2,$3,'accepted',$4,$5,now()+interval '2 days')`,
+          [id(), p, director, scope, json({head})]);
+        const f = await failure(p, 'assessment_review');
+        assert.deepEqual([f.packageId, f.managerId, f.limit], [null, null, 'no single accepted package carries the verified head'], 'no package is chosen among several');
+      }, 'no single accepted package carries the verified head'],
     ]) {
       const blocked = id(), x = await project({mission: blocked});
       await q(`insert into agent_missions(id,project_id,project_kind,status) values($1,$2,'assessment','blocked')`, [blocked, x.p]);
@@ -276,6 +289,13 @@ test('negative outcomes reach their managers within existing authority; the migr
       assert.equal(recorded.length, 1, name + ' is recorded once');
       assert.equal(recorded[0].limit, outcome); assert.equal(recorded[0].packageId, null); assert.equal(recorded[0].paidInference, 0);
     }
+
+    // At most twenty findings, in the order the review records its checks.
+    const many = id(), crowded = await project({mission: many});
+    await q(`insert into agent_missions(id,project_id,project_kind,status) values($1,$2,'assessment','blocked')`, [many, crowded.p]);
+    await job(many, 'review', 'completed', {verdict: 'changes_requested', checks: Array.from({length: 25}, (_, i) => ({id: 'C' + (i + 1), passed: false, evidence: 'Check ' + (i + 1) + ' failed'}))});
+    const bounded = (await failure(crowded.p, 'assessment_review')).findings;
+    assert.equal(bounded.length, 20); assert.equal(bounded[0], 'C1: Check 1 failed'); assert.equal(bounded[19], 'C20: Check 20 failed');
 
     // A failed deployed browser check, verified against the stored deployed acceptance of the verified head.
     const deployed = await project({phase: 'browser_check', preview: {headSha: head, deploymentId: 11, statusId: 12}});
@@ -370,6 +390,10 @@ test('negative outcomes reach their managers within existing authority; the migr
     const eligible = () => value(`select public.project_org_lifecycle_rerun_eligible($1)`, [compose]);
     const attention = async m => (await q(`select manager_id,assignment_id,reason from public.project_org_attention($1) order by reason`, [m])).rows;
     assert.equal(await eligible(), true);
+    await q(`delete from project_worker_admissions where assignment_id=$1`, [compose]);
+    assert.equal(await eligible(), false, 'only a job its contract admitted');
+    await q(`insert into project_worker_admissions(contract_id,assignment_id) values($1,$2)`, [composeContract, compose]);
+    assert.equal(await eligible(), true);
     assert.deepEqual(await attention(research), [{manager_id: manager, assignment_id: compose, reason: 'lifecycle_rerun'}]);
     assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), true);
     await q(`insert into mission_calls(job_id,status,reserved_tokens) values($1,'reserved',1000)`, [compose]);
@@ -381,8 +405,97 @@ test('negative outcomes reach their managers within existing authority; the migr
     }
     await q(`update mission_assignments set detail='Provider request timed out' where id=$1`, [compose]);
     assert.equal(await eligible(), true);
+    // Work no deadline within the worker, manager and project deadlines can hold is offered to nobody, and names why.
+    const detail = async m => (await q(`select manager_id,assignment_id,reason,window_limit,exhausted from public.project_org_attention_detail($1) order by reason`, [m])).rows;
+    const lifecycleStop = m => value(`select public.project_org_lifecycle_stop($1,$2)`, [lifecycle.p, m]);
+    assert.equal(await lifecycleStop(research), null, 'its manager decides it');
+    await q(`update project_organization_nodes set deadline=now()+interval '30 seconds' where id=$1`, [manager]);
+    const [limited] = await detail(research);
+    assert.match(limited.window_limit, /^the compose assignment needs 60 seconds and the worker, manager and project deadlines leave (29|30)$/);
+    assert.deepEqual(await attention(research), [], 'offered to nobody');
+    assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), false);
+    assert.equal(await lifecycleStop(research), 'Worker window unavailable within its bounded authority: ' + limited.window_limit
+      + '. No management session was started; saved work and usage records are retained.');
+    assert.equal(await value(`select public.project_org_named_stop_kind($1)`, [await lifecycleStop(research)]), 'window_unavailable');
+    assert.equal(await value(`select public.project_org_outcome_elsewhere($1,$2)`, [lifecycle.p, research]), true,
+      'its named stop decides it, not the Project Director');
+    await q(`update project_organization_nodes set deadline=now()+interval '2 days' where id=$1`, [manager]);
+    await q(`update work_projects set deadline=now()+interval '30 seconds' where id=$1`, [lifecycle.p]);
+    assert.match((await detail(research))[0].window_limit, /^the compose assignment needs 60 seconds/, 'nor the project deadline');
+    await q(`update work_projects set deadline=now()+interval '2 days' where id=$1`, [lifecycle.p]);
+    // A manager whose sessions failed twice is not asked again by this attention; its work stays listed for the
+    // parent the release escalates to, and is no named stop.
+    const session = (status, node = manager) => mission(lifecycle.p, 'management', status, null, "now()+interval '1 day'", {organizationNodeId: node});
+    const failedSessions = [await session('blocked'), await session('running')];
+    assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), true, 'a session still running is no failure');
+    await q(`update agent_missions set status='stopped' where id=$1`, [failedSessions[1]]);
+    assert.deepEqual((await detail(research)).map(a => [a.reason, a.window_limit, a.exhausted]), [['lifecycle_rerun', null, true]]);
+    assert.deepEqual(await attention(research), [{manager_id: manager, assignment_id: compose, reason: 'lifecycle_rerun'}]);
+    assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), false);
+    assert.equal(await lifecycleStop(research), null);
+    await q(`update agent_missions set project_evidence=project_evidence||'{"contextPreparationFailed":true}' where id=$1`, [failedSessions[1]]);
+    assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), true, 'a session whose evidence could not be prepared is no failure');
+    await q(`update agent_missions set project_evidence=project_evidence-'contextPreparationFailed' where id=$1`, [failedSessions[1]]);
+    await q(`update work_projects set provider_trial=true where id=$1`, [lifecycle.p]);
+    assert.equal((await detail(research)).length, 0, 'a provider-account trial has no lifecycle rerun');
+    await q(`update work_projects set provider_trial=false where id=$1`, [lifecycle.p]);
+    await q(`insert into project_events(project_id,event,data) values($1,'resume',$2)`,
+      [lifecycle.p, json({recovery: 'unstarted-research-commissioning', managerId: manager, checkpointMissionId: research})]);
+    assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), true, 'only failures after the recovery resume count');
+    await q(`update agent_missions set created_at=clock_timestamp() where id=$1`, [failedSessions[0]]);
+    assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), false, 'after a recovery resume one failure is the bound');
+    await q(`delete from project_events where project_id=$1 and event='resume'`, [lifecycle.p]);
+    assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), false);
+    const completedSession = await session('completed');
+    assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), true, 'a later completed session restarts the bound');
+    await q(`delete from agent_missions where id=any($1::uuid[])`, [[...failedSessions, completedSession]]);
+    const otherManager = await node(lifecycle.p, 'manager', manager);
+    const otherSessions = [await session('blocked', otherManager), await session('stopped', otherManager)];
+    assert.equal(await value(`select public.project_org_manager_attention($1)`, [research]), true, 'only its own sessions count');
+    await q(`delete from agent_missions where id=any($1::uuid[])`, [otherSessions]);
+    await q(`delete from project_organization_nodes where id=$1`, [otherManager]);
     await q(`insert into project_events(project_id,event,data) values($1,'worker_resource_amended',$2)`, [lifecycle.p, json({kind: 'lifecycle-rerun-v1', assignmentId: compose})]);
     assert.equal(await eligible(), false, 'one rerun per assignment');
+    assert.deepEqual(await attention(research), []);
+    assert.equal(await lifecycleStop(research), 'The research worker failed before its result could be verified: Provider request timed out'
+      + '. Prior work and charges remain saved; this is not evidence that the implementation needs another coding job.', 'its rerun is used');
+    await q(`update agent_missions set status='running' where id=$1`, [research]);
+    assert.equal(await lifecycleStop(research), null, 'only a stopped mission');
+    await q(`update agent_missions set status='blocked' where id=$1`, [research]);
+    const question = await job(research, 'plan', 'completed', {clarification: {essential: true, question: 'Which board size?'}});
+    await q(`update work_projects set approved_hash=null where id=$1`, [lifecycle.p]);
+    assert.equal(await lifecycleStop(research), null, 'an essential clarification before scope approval goes to the owner first');
+    await q(`update work_projects set approved_hash=$2 where id=$1`, [lifecycle.p, scope]);
+    assert.notEqual(await lifecycleStop(research), null);
+    await q(`delete from mission_assignments where id=$1`, [question]);
+
+    // A failed job that the existing resource correction repairs goes to the manager of its contract: a request
+    // refused at admission with its measured shortfall, or a research job stopped by its own SMART authority before any call.
+    const corrected = () => value(`select public.project_org_resource_correction_eligible($1)`, [compose]);
+    assert.equal(await corrected(), false, 'a provider failure is not a resource shortfall');
+    await q(`update mission_assignments set result='{"admissionDenied":true}' where id=$1`, [compose]);
+    assert.equal(await corrected(), true);
+    assert.deepEqual(await attention(research), [{manager_id: manager, assignment_id: compose, reason: 'resource_correction'}]);
+    assert.equal(await lifecycleStop(research), null);
+    const SMART = 'Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART cumulative token authority exhausted"}';
+    const sources = await job(research, 'work', 'failed', {detail: SMART}, SMART);
+    await q(`insert into project_worker_contracts(id,project_id,target_assignment,manager_id,worker_id,role,contract,max_assignments,token_limit,deadline)
+      values($1,$2,$3,$4,$4,'work',$5,1,20000,now()+interval '1 day')`, [id(), lifecycle.p, sources, manager, json({estimate: {seconds: 60, tokens: 15000}})]);
+    const localSmart = () => value(`select public.project_org_resource_correction_eligible($1)`, [sources]);
+    assert.equal(await localSmart(), true);
+    await q(`insert into mission_calls(job_id,status,reserved_tokens,actual_tokens) values($1,'completed',1000,800)`, [sources]);
+    assert.equal(await localSmart(), false, 'only before any call');
+    await q(`delete from mission_calls where job_id=$1`, [sources]);
+    await q(`update mission_assignments set result='{"detail":"SMART cumulative token authority exhausted"}' where id=$1`, [sources]);
+    assert.equal(await localSmart(), false, 'only the exact local failure the worker records');
+    await q(`update mission_assignments set result=$2,role='compose' where id=$1`, [sources, json({detail: SMART})]);
+    assert.equal(await localSmart(), false, 'only for its own work assignment');
+    await q(`update mission_assignments set role='work' where id=$1`, [sources]);
+    await q(`update project_worker_contracts set package_id=$2 where target_assignment=$1`, [sources, id()]);
+    assert.equal(await localSmart(), false, 'a package contract is repaired by its package');
+    await q(`delete from mission_assignments where id=$1`, [sources]);
+    await q(`delete from project_worker_contracts where target_assignment=$1`, [sources]);
+    await q(`update mission_assignments set result=$2 where id=$1`, [compose, json({detail: 'Provider request timed out'})]);
     assert.deepEqual(await attention(research), []);
 
     // A lifecycle mission stopped only by its own window, with unexecuted work, waits for its manager.
@@ -393,7 +506,24 @@ test('negative outcomes reach their managers within existing authority; the migr
     await q(`insert into project_organization_assignments values($1,$2)`, [queued, specWorker]);
     const reopenable = () => value(`select public.project_org_mission_reopenable($1)`, [spec1]);
     assert.equal(await reopenable(), true);
+    await q(`update agent_missions set deadline=now()+interval '1 hour' where id=$1`, [spec1]);
+    assert.equal(await reopenable(), false, 'only a window that has ended');
+    await q(`update agent_missions set deadline=now()-interval '1 minute' where id=$1`, [spec1]);
     assert.deepEqual(await attention(spec1), [{manager_id: specManager, assignment_id: queued, reason: 'expired_window'}]);
+    // Work no deadline can hold is offered to nobody; while other work of the mission can be decided there is no stop.
+    const distant = await job(spec1, 'review', 'queued');
+    await q(`insert into project_worker_contracts(id,project_id,target_assignment,manager_id,worker_id,role,contract,max_assignments,token_limit,deadline)
+      values($1,$2,$3,$4,$5,'review',$6,1,5000,now()-interval '1 minute')`, [id(), windowed.p, distant, specManager, specWorker, json({estimate: {seconds: 7200, tokens: 1000}})]);
+    await q(`update project_organization_nodes set deadline=now()+interval '1 hour' where id=$1`, [specWorker]);
+    const windowStop = () => value(`select public.project_org_lifecycle_stop($1,$2)`, [windowed.p, spec1]);
+    assert.deepEqual(await attention(spec1), [{manager_id: specManager, assignment_id: queued, reason: 'expired_window'}]);
+    assert.equal(await windowStop(), null, 'while any of its work can be decided');
+    await q(`update mission_assignments set status='completed' where id=$1`, [queued]);
+    assert.match(await windowStop(), /^Worker window unavailable within its bounded authority: the review assignment needs 7200 seconds and the worker, manager and project deadlines leave 3[0-9]{3}\. No management session was started; saved work and usage records are retained\.$/);
+    await q(`update mission_assignments set status='queued' where id=$1`, [queued]);
+    await q(`delete from project_worker_contracts where target_assignment=$1`, [distant]);
+    await q(`delete from mission_assignments where id=$1`, [distant]);
+    await q(`update project_organization_nodes set deadline=now()+interval '2 days' where id=$1`, [specWorker]);
     const failedJob = await job(spec1, 'plan', 'failed');
     assert.equal(await reopenable(), false, 'a failed job is decided by its rerun, not by a reopen');
     await q(`delete from mission_assignments where id=$1`, [failedJob]);
@@ -417,6 +547,10 @@ test('negative outcomes reach their managers within existing authority; the migr
     assert.equal(returned.length, 1, 'once per assignment, reason and contract');
     assert.equal(returned[0].managerId, manager); assert.equal(returned[0].contractId, planContract); assert.equal(returned[0].paidInference, 0);
     assert.equal(await value(`select decision_needed from project_organization_nodes where id=$1`, [manager]), true);
+    assert.deepEqual(await attention(refusedMission), [{manager_id: manager, assignment_id: plan, reason: 'returned_assignment'}]);
+    await q(`update project_worker_contracts set contract=contract||'{"deadline":"later"}' where id=$1`, [planContract]);
+    assert.deepEqual(await attention(refusedMission), [], 'a contract changed since the return is decided as it is now');
+    await q(`update project_worker_contracts set contract=contract-'deadline' where id=$1`, [planContract]);
     assert.deepEqual(await attention(refusedMission), [{manager_id: manager, assignment_id: plan, reason: 'returned_assignment'}]);
     await mission(lifecycle.p, 'management', 'running', null, "now()+interval '1 day'", {organizationNodeId: manager});
     assert.deepEqual(await attention(refusedMission), [], 'the manager\'s next session takes it up');
@@ -485,10 +619,21 @@ test('negative outcomes reach their managers within existing authority; the migr
       ['The same acceptance failure remains after targeted repair. No identical repair was started; saved work, findings and usage records are retained.', 'repair_identical_findings'],
       ['The research worker failed before its result could be verified: Provider request timed out', 'lifecycle_job_failed'],
       ['Final verified task binding is missing; completion and repair wait until the verified binding is restored.', 'final_binding_missing'],
+      ['Worker window unavailable within its bounded authority: the review assignment needs 900 seconds and the worker, manager and project deadlines leave 299. No management session was started; saved work and usage records are retained.', 'window_unavailable'],
+      ['Worker window unavailable within its bounded authority. No management inference was purchased.', null],
       ['The same acceptance failure remains after targeted repair. Execution failed; no identical repair was started.', null],
       ['Approved project mission limit reached', null],
     ]) assert.equal(await value(`select public.project_org_named_stop_kind($1)`, [detail]), kind, detail);
     assert.equal(await value(`select public.project_org_lifecycle_mission($1)`, [final.p]), assessment);
+    // A management or organization session stands for the lifecycle mission it decides about.
+    const deciding = await mission(final.p, 'management', 'running', null, "now()+interval '1 day'", {organizationNodeId: director, previousMissionId: assessment});
+    await q(`update work_projects set active_mission_id=$2 where id=$1`, [final.p, deciding]);
+    assert.equal(await value(`select public.project_org_lifecycle_mission($1)`, [final.p]), assessment);
+    await q(`update agent_missions set project_kind='organization_work' where id=$1`, [deciding]);
+    assert.equal(await value(`select public.project_org_lifecycle_mission($1)`, [final.p]), assessment);
+    await q(`update agent_missions set project_evidence='{"previousMissionId":"not a mission"}' where id=$1`, [deciding]);
+    assert.equal(await value(`select public.project_org_lifecycle_mission($1)`, [final.p]), null);
+    await q(`update work_projects set active_mission_id=$2 where id=$1`, [final.p, assessment]);
   } finally {
     if (other) await other.end().catch(() => {});
     if (client) await client.end().catch(() => {});

@@ -443,7 +443,9 @@ reserved, metered, settled and recorded.
 | The deployed browser check of the verified head fails | the same manager | the same | the same | the same |
 | A targeted repair leaves the same findings | nobody: no identical repair is started | none | named stop `repair_identical_findings` once the manager's repair decision is recorded (covered projects; a failure otherwise); a reopened final package stops with `repair_unavailable` before any session | a change of the recorded project state |
 | A failed research, specification or assessment job with every call settled | the manager of its contract, once | one rerun through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
+| A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
+| Lifecycle work whose assignment no deadline within the worker, manager and project deadlines can hold | nobody: it is offered to no manager | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
 | A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
 | A management session that changed nothing | the same manager, once something changes | as before | named stop `management_unchanged` | a change of the recorded project state or an owner action; with standing authorization also the recovery interval |
 | The final verified binding is missing | nobody | none | named stop `final_binding_missing` | a change of the recorded project state |
@@ -496,10 +498,20 @@ reserved, metered, settled and recorded.
   deadline, the tokens stay within the worker's own allocation and what remains
   of it, and the deadline moves only later and stays within the worker, manager
   and project deadlines. Until the manager decides, the project waits. When the
-  rerun is used, or the job cannot be rerun, the scheduler stops the project
-  before any management session, in every shape, with `lifecycle_job_failed`
-  ("The <phase> worker failed before its result could be verified: ...");
-  the routine exception the failure opened stays with its manager.
+  rerun is used, or the job can be neither rerun nor corrected, the scheduler
+  stops the project before any management session, in every shape, with
+  `lifecycle_job_failed` ("The <phase> worker failed before its result could be
+  verified: ..."); the routine exception the failure opened stays with its
+  manager.
+- **A correction of the job's own resources.** A failed contracted lifecycle
+  job that the existing resource correction repairs is not a rerun and not a
+  stop: a model request refused at admission whose measured shortfall
+  `project_worker_request_correction` proposes, or a research `work` job that
+  stopped before any call on exactly its own SMART token authority or on an
+  unverified management model (`project_org_resource_correction_eligible`).
+  The manager of its contract is asked (`resource_correction`), and its
+  correction goes through the same governed resource amendment and its checks;
+  the measured shortfall is decided without inference.
 - **A window reopened by commissioning.** A lifecycle mission blocked only
   because its own window ran out, while its project still runs within its
   deadline (`project_org_mission_reopenable`), is reopened by the manager's next
@@ -515,8 +527,25 @@ reserved, metered, settled and recorded.
   a contracted job whose remaining window is shorter than its estimate, but only
   when the contract deadline is what binds it and a later deadline within the
   worker, manager and project deadlines would hold the estimate. Otherwise no
-  correction could admit it: the decision is refused by name before any
+  correction could admit it, and the database does not offer the work to any
+  manager (`project_org_attention_detail` names the window that is missing,
+  measured as the correction stage measures it: the contract's estimate for
+  one assignment against the earliest of the worker, manager and project
+  deadlines). When nothing else of the stopped lifecycle mission can be
+  decided, the scheduler stops the project before any management session, in
+  every shape, with `window_unavailable` ("Worker window unavailable within its
+  bounded authority: ..."), and the stop resumes when the recorded project state
+  changes. A decision that still lists such work is refused by name before any
   inference runs (`worker_window_unavailable`).
+- **Two failed sessions go to the parent.** A manager whose management sessions
+  failed twice (once, after a recorded recovery resume of the mission) since
+  its last completed session that changed something, or since the standing
+  authorization last retried its management, is not asked again about this
+  work (`exhausted` in `project_org_attention_detail`): the release's own
+  escalation, an exception owned by the manager's parent, is decided first.
+  The work stays listed for the manager's next session, so it is no named
+  stop. In the direct shape the Project Director has no parent, and the
+  release stops the project within its bounded retry authority as before.
 - **The same state is not decided twice.** A management session records the
   state it decided about and, when it completes, the state after it and whether
   it changed nothing (`project_org_management_state`;
