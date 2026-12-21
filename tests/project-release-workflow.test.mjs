@@ -167,7 +167,7 @@ test('the Vercel fence still holds: main never deploys by itself and release bra
   const {NODE_TEST_CONTEXT: _context, ...env} = process.env;
   const fence = spawnSync(process.execPath, ['--test', 'tests/vercel-main-release-fence.test.mjs'], {encoding: 'utf8', env});
   assert.equal(fence.status, 0, fence.stdout + fence.stderr);
-  assert.match(fence.stdout, /# pass 2\b/);
+  assert.match(fence.stdout, /# pass 3\b/);
   assert.match(fence.stdout, /# fail 0\b/);
 });
 
