@@ -23,14 +23,16 @@
 // exactly that verified head. While it waits, a cause that needs a person is
 // stated at once and again when it changes, and is not replaced by a statement
 // that needs nobody until it is moot; once the default branch moved on from
-// the head it is about, the new head's situation is stated at once. A wait
-// that needs nobody is stated once, after a notice period, and a hook whose
-// requests were not accepted for that period is stated as needing a person.
-// Every action fits the project note whole. The only proof that production
-// runs it is this code itself: it runs as production (VERCEL_ENV=production)
-// at a commit that equals the default-branch head, is or contains the merge
-// commit, and is verified. A request, a build status or a deployment record is
-// never taken as that proof.
+// the head it is about, the new head's situation is stated at once (during an
+// outage of the hook that lasted the notice period, that outage). A wait that
+// needs nobody is stated once, after a notice period, and a hook whose requests
+// were not accepted for that period is stated as needing a person; that outage
+// ends only with an accepted request or a refused hook. Every action fits the
+// project note whole. The only proof that production runs it is this code
+// itself: it runs as production (VERCEL_ENV=production) at a commit that
+// equals the default-branch head, is or contains the merge commit, and is
+// verified. A request, a build status or a deployment record is never taken as
+// that proof.
 //
 // A release failure is typed and terminal for the release; it never changes
 // the project's completed status or its verified evidence. Nothing in this
@@ -782,8 +784,32 @@ function stands(ctx: Ctx, head: string): boolean {
 }
 // Whether the current statement asks a person to act about another head than the default-branch head `head`: then
 // it is moot, and the situation of `head` is stated at once in its place, not after the notice period. The statement
-// made then is about `head` or needs nobody, so the same head never makes another one this way.
+// made then is about `head`, is the outage (which stands for every head) or needs nobody, so the same head never makes
+// another one this way.
 const moot = (ctx: Ctx, head: string) => PERSON_KINDS.has(currentImpediment(ctx) ?? '') && !stands(ctx, head);
+
+// The longest time between two requests of one outage of the hook: the longest retry interval and the slowest
+// production poll (policy values).
+const outageGap = (policy: ReleasePolicy) =>
+  policy.production.requestRetryMaxSeconds + Math.max(policy.pollSeconds.production, policy.pollSeconds.productionSlow);
+// How long no request of the hook was accepted in its current outage (its start is set only while the last answer is
+// 'down', so 0 otherwise): from the start of the outage until now while its last request is recent enough for the next
+// one to continue it, otherwise until that request. Past the notice period it is the outage statement that holds,
+// whichever head the default branch is at.
+function outageSeconds(ctx: Ctx): number {
+  const r = ctx.row;
+  const end = elapsed(r.production_requested_at, ctx.now) > outageGap(ctx.policy) ? Date.parse(r.production_requested_at!) : ctx.now;
+  return elapsed(r.production_unanswered_since, end);
+}
+const unaccepted = (ctx: Ctx) => `No request of the deploy hook was accepted since ${ctx.row.production_unanswered_since}`;
+const KEEPS = 'the release keeps requesting the build by itself';
+// An outage of the hook that lasted the notice period: it needs a person, and it is keyed by the outage rather than a
+// head, so it stands whichever heads the outage spans. Its action names no commit; the detail says what was the case.
+async function outage(ctx: Ctx, detail: string) {
+  await ctx.impediment('production_request_failed', detail,
+    `Deploy exactly the default-branch head of ${ctx.row.repository} to production once ${succeeded('its')}; the release continues once production runs it.`,
+    'down');
+}
 
 // One cause that keeps a default-branch head from being this release, with a stable id built from what it is about
 // (it keys the statement), and what moves the release on: a required action, or null where the default branch is to be
@@ -909,6 +935,21 @@ async function pending(ctx: Ctx, detail: string, next: string) {
     `No action is needed: ${next}. If production builds of ${ctx.row.repository} fail, or are not given the production domain (for example after a rollback at the hosting provider), correct that there.`);
 }
 
+// What is stated while the release waits before it requests the head (its requested build is awaited, another release
+// comes first, or the head's checks still run): `detail` says what the wait is, `next` what follows it. A statement
+// that stands stays. While the hook is refused, a person is asked to deploy the head. In place of a moot statement, what
+// holds for this head is stated at once: the outage, once no request was accepted for the notice period, otherwise the
+// wait. The wait is stated after the notice period too, unless the last request was not accepted: the next request then
+// states it and says how that went.
+async function waiting(ctx: Ctx, w: Wait, check: HeadCheck | null, detail: string, next: string) {
+  const r = ctx.row, production = ctx.policy.production;
+  if (stands(ctx, w.head)) return;
+  if (hookRefused(ctx)) await deployRequest(ctx, w, check, REFUSED);
+  else if (moot(ctx, w.head) && outageSeconds(ctx) > production.noticeSeconds)
+    await outage(ctx, `${unaccepted(ctx)}; the last request, for ${r.production_request_head}, was at ${r.production_requested_at}, and ${KEEPS}. ${detail}`);
+  else if ((w.waited > production.noticeSeconds && r.production_request_outcome !== 'down') || moot(ctx, w.head)) await pending(ctx, detail, next);
+}
+
 // Asks whoever operates production to deploy exactly the default-branch head: once its own checks succeeded, while they
 // still run or where they were not looked at (check null). Keyed by the head, so a new head is stated again. The proof
 // is production running exactly that head, so that is the commit the detail names, not the merge it contains.
@@ -968,28 +1009,25 @@ async function awaitOperator(ctx: Ctx, w: Wait): Promise<number> {
 // once no request was accepted for the notice period: one statement for the
 // outage, however many heads are pushed. An outage is a run of such requests
 // none further apart than the longest retry interval and the slowest
-// production poll; after a longer gap, such a request starts a new outage.
-// After a request that was not accepted, a wait is stated by the next request,
-// which knows how it went. A statement that needs a person and stands (see
-// stands) is not replaced by one that says no action is needed; one about
-// another head (moot) is replaced at once by what holds for this head. The
-// release keeps waiting for the proof either way. The hook builds the head when
-// the provider starts the build: a push in the seconds before that is built
-// unchecked (and, with automatic domain assignment, goes live), and is not
-// accepted as this release until its own checks succeeded.
+// production poll (outageGap); after a longer gap, such a request starts a new
+// outage, unless the outage had lasted the notice period by then: that one
+// ends only with an accepted request or a refused hook. After a request that
+// was not accepted, a wait is stated by the next request, which knows how it
+// went. A statement that needs a person and stands (see stands) is not
+// replaced by one that says no action is needed; one about another head (moot)
+// is replaced at once by what holds for this head (see waiting), during an
+// outage that lasted the notice period by the outage. The release keeps waiting
+// for the proof either way. The hook builds the head when the provider starts
+// the build: a push in the seconds before that is built unchecked (and, with
+// automatic domain assignment, goes live), and is not accepted as this release
+// until its own checks succeeded.
 async function requestProduction(ctx: Ctx, hook: string, w: Wait): Promise<number> {
   const r = ctx.row, production = ctx.policy.production, {head} = w, gone = hookRefused(ctx);
   const sameHead = r.production_request_head === head, count = sameHead ? r.production_head_requests ?? 0 : 0;
-  // After a request that was not accepted, a wait is stated by the next request, which knows how it went; a moot
-  // statement is replaced at once all the same.
-  const unanswered = r.production_request_outcome === 'down';
   if (sameHead && r.production_requested_at && elapsed(r.production_requested_at, ctx.now) < retryAfter(production, count)) {
     // A requested build is awaited (the head was verified when it was requested).
-    if (stands(ctx, head)) return w.delay;
-    if (gone) await deployRequest(ctx, w, {verified: true}, REFUSED);
-    else if ((w.waited > production.noticeSeconds && !unanswered) || moot(ctx, head))
-      await pending(ctx, `Production runs ${w.running}; the default-branch head is ${head}. Its production build was requested ${times(count)}, most recently at ${
-        r.production_requested_at}${unanswered ? ', and that request was not accepted' : ''}.`, REQUESTS);
+    await waiting(ctx, w, {verified: true}, `Production runs ${w.running}; the default-branch head is ${head}. Its production build was requested ${times(count)}, most recently at ${
+      r.production_requested_at}${r.production_request_outcome === 'down' ? ', and that request was not accepted' : ''}.`, REQUESTS);
     return w.delay;
   }
   const siblings = await ctx.deps.siblingReleases(r.repository, r.id);
@@ -997,14 +1035,11 @@ async function requestProduction(ctx: Ctx, hook: string, w: Wait): Promise<numbe
     ?? siblings.find(other => other.production_request_head === head && Boolean(other.production_requested_at)
       && elapsed(other.production_requested_at, ctx.now) < production.requestRetrySeconds);
   if (sibling) {
-    if (stands(ctx, head)) return w.poll;
-    if (gone) await deployRequest(ctx, w, null, REFUSED);
-    else if ((w.waited > production.noticeSeconds && !unanswered) || moot(ctx, head))
-      await pending(ctx, `Production runs ${w.running}; the default-branch head is ${head}. ${sibling.state === 'merging'
-        ? `Another release of ${r.repository} is merging (its merge may land before its production migration ran)`
-        : sibling.state === 'live_verifying' ? `Another release of ${r.repository} verifies production live (a new production build would end that verification)`
-        : `Another release of ${r.repository} requested the production build of this head at ${sibling.production_requested_at}`}, so this release requests it later.`,
-        REQUESTS);
+    await waiting(ctx, w, null, `Production runs ${w.running}; the default-branch head is ${head}. ${sibling.state === 'merging'
+      ? `Another release of ${r.repository} is merging (its merge may land before its production migration ran)`
+      : sibling.state === 'live_verifying' ? `Another release of ${r.repository} verifies production live (a new production build would end that verification)`
+      : `Another release of ${r.repository} requested the production build of this head at ${sibling.production_requested_at}`}, so this release requests it later.`,
+      REQUESTS);
     return w.poll;
   }
   const check = await headChecked(ctx, head, w.seenFor, !gone);
@@ -1013,19 +1048,16 @@ async function requestProduction(ctx: Ctx, hook: string, w: Wait): Promise<numbe
       await unverified(ctx, head, check, `The production build of the default-branch head ${head} is not requested (production runs ${w.running})`);
       return w.delay;
     }
-    if (stands(ctx, head)) return w.poll;
-    if (gone) await deployRequest(ctx, w, check, REFUSED);
-    else if ((w.waited > production.noticeSeconds && !unanswered) || moot(ctx, head))
-      await pending(ctx, `Production runs ${w.running}; the production build of the default-branch head ${head} is not requested yet: its checks are ${stillRunning(check)}.`,
-        CHECKS);
+    await waiting(ctx, w, check, `Production runs ${w.running}; the production build of the default-branch head ${head} is not requested yet: its checks are ${stillRunning(check)}.`,
+      CHECKS);
     return w.poll;
   }
   if (await defaultHead(ctx) !== head) return ctx.policy.pollSeconds.busy;
-  // An outage is a run of requests that were not accepted, none further apart than the longest retry interval and the
-  // slowest production poll: after a longer gap, one that is not accepted starts a new outage. Only now, before this
-  // request is recorded, is the time of the previous one known.
-  const restart = elapsed(ctx.row.production_requested_at, ctx.now)
-    > production.requestRetryMaxSeconds + Math.max(ctx.policy.pollSeconds.production, ctx.policy.pollSeconds.productionSlow);
+  // An outage is a run of requests that were not accepted, none further apart than outageGap: after a longer gap, one
+  // that is not accepted starts a new outage, unless the outage had lasted the notice period by then (that one ends only
+  // with an accepted request or a refused hook). Only now, before this request is recorded, is the time of the previous
+  // one known.
+  const restart = elapsed(ctx.row.production_requested_at, ctx.now) > outageGap(ctx.policy) && outageSeconds(ctx) <= production.noticeSeconds;
   // The request is counted before the hook is called: an unrecorded request is never sent.
   await ctx.record('production_requested', {head, outcome: 'requesting'});
   let answer: ProductionDeploy;
@@ -1057,12 +1089,9 @@ async function requestProduction(ctx: Ctx, hook: string, w: Wait): Promise<numbe
       `The production build of ${head} could not be requested: ${how}; it was deleted, regenerated or is wrong, so the release cannot request the build itself.`,
       `Deploy exactly the default-branch head of ${r.repository} (${head}) to production, which completes this release. For later releases, create a new deploy hook of the default branch, store only its URL as the production variable PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK (it reaches the release phase with the next production deployment), and have a person delete every other deploy hook of the project.`,
       head + 'gone');
-  else if (elapsed(ctx.row.production_unanswered_since, ctx.now) > production.noticeSeconds)
+  else if (outageSeconds(ctx) > production.noticeSeconds)
     // No request was accepted for the notice period: one statement for the outage, whichever heads it spans.
-    await ctx.impediment('production_request_failed',
-      `The production build of the default-branch head ${head} could not be requested: ${how}. No request of the deploy hook was accepted since ${ctx.row.production_unanswered_since}; the release keeps requesting the build by itself.`,
-      `Deploy exactly the default-branch head of ${r.repository} to production once ${succeeded('its')}; the release continues once production runs it.`,
-      'down');
+    await outage(ctx, `The production build of the default-branch head ${head} could not be requested: ${how}. ${unaccepted(ctx)}; ${KEEPS}.`);
   else if (!stands(ctx, head) && (w.waited > production.noticeSeconds || moot(ctx, head)))
     await pending(ctx, `Production runs ${w.running}; the default-branch head is ${head}. Its production build was requested ${times(ctx.row.production_head_requests ?? 1)}, most recently now, and that request was not accepted: ${how}.`,
       REQUESTS);

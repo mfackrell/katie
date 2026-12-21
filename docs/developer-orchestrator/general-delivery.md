@@ -803,9 +803,11 @@ reserved, metered, settled and recorded.
   and 10 minutes, `requestRetryMaxSeconds` and `pollSeconds.productionSlow`):
   after a longer gap without a request (while the head's checks failed, or
   another release merged), the next request that is not accepted starts a new
-  outage (the release records it with `restart`). The detail says what
-  happened: the HTTP status the provider answered, or that the request got no
-  answer (the provider may still have started a build).
+  outage (the release records it with `restart`), unless the outage had
+  lasted six hours by its last request: that outage was stated, and it ends
+  only when a request is accepted or the hook is refused. The detail says
+  what happened: the HTTP status the provider answered, or that the request
+  got no answer (the provider may still have started a build).
 - A statement that needs a person (a head to correct or to deploy, a refused
   hook or one whose requests were not accepted, the request limit) is not
   replaced by one that says no action is needed until what it asked for is
@@ -813,8 +815,10 @@ reserved, metered, settled and recorded.
   request was accepted. Once the default-branch head moved on from the head
   it is about, what holds for the new head is stated at once in its place, not
   after the notice period: the wait (or, while the hook is refused or without
-  a hook, the request to deploy exactly that head). That replacement is made
-  at most once per move; a head that does not move is not stated again.
+  a hook, the request to deploy exactly that head; during an outage that
+  lasted six hours, that outage, whose detail names the head and the time of
+  the last request, and then what the release waits for). That replacement is
+  made at most once per move; a head that does not move is not stated again.
 - A wait that needs nobody is one kind without a key, `production_pending`,
   stated after six hours of waiting: while checks run, while a requested build
   is awaited, and while the release waits for another release. After a

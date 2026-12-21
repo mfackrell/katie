@@ -89,6 +89,9 @@ function world(options = {}) {
     // hook call ('requesting') and the recorded answers ('requested' / 'failed'), the hook calls, and the sibling releases.
     statements: [], headRecords: [], requesting: [], productionRequests: [], hookCalls: [], hookRefuses: false, hookAnswer: null, hookThrows: null,
     failRequesting: false, siblings: [],
+    // Every call the release store refused as the database would (or that the release must never make): the release
+    // only logs such an error, so each tick fails the test when it made one.
+    refused: [],
     row: {id: randomUUID(), project_id: PROJECT, verified_sha: VERIFIED, task_id: randomUUID(), issue_number: 41, repository: options.repository ?? REPO,
       development_run_id: 9001, scope_prefixes: ['app/feature/'], contract_hash: digest(CONTRACT), state: 'requested', attempt: 1, dispatch_phase: null,
       dispatch_nonce: null, dispatch_count: 0, dispatched_at: null, default_branch: null, base_sha: null, integration_branch: null, integration_sha: null,
@@ -104,7 +107,9 @@ function world(options = {}) {
   const row = () => w.row;
   const set = (patch) => { Object.assign(w.row, patch); return {...w.row}; };
   const order = ['requested', 'integrating', 'qualifying', 'preview_verified', 'merging', 'merged', 'awaiting_production', 'live_verifying', 'released'];
-  w.rpc = async (name, a) => {
+  // What the database raises for a call it refuses.
+  const refuse = (code = 'PROJECT_RELEASE_EVIDENCE_INVALID') => Object.assign(Error(code), {refusal: true});
+  const store = async (name, a) => {
     w.events.push(name + (a.p_to ? ':' + a.p_to : a.p_kind ? ':' + a.p_kind : ''));
     if (name === 'project_release_claim') return row().closed_at || row().state === 'failed' ? null : set({lease: randomUUID()});
     if (name === 'project_release_yield') return true;
@@ -148,7 +153,7 @@ function world(options = {}) {
       if (k === 'issue_closed') return set({issue_closed_at: iso()});
       if (k === 'published') return set({published_at: iso(), closed_at: iso()});
       // Before the migration that adds them, the database knows neither kind.
-      if ((k === 'production_head' || k === 'production_requested') && !('production_requests' in row())) throw Error('PROJECT_RELEASE_EVIDENCE_INVALID');
+      if ((k === 'production_head' || k === 'production_requested') && !('production_requests' in row())) throw refuse();
       if (k === 'production_head') {
         assert.equal(row().state, 'awaiting_production'); assert.ok(row().merge_sha); assert.match(e.head, /^[a-f0-9]{40}$/);
         if (row().production_head === e.head) return {...row()};
@@ -156,24 +161,29 @@ function world(options = {}) {
         return set({production_head: e.head, production_head_seen_at: iso()});
       }
       if (k === 'production_requested') {
-        assert.equal(row().state, 'awaiting_production'); assert.match(e.head, /^[a-f0-9]{40}$/); assert.ok(['requesting', 'requested', 'failed'].includes(e.outcome));
-        if (e.outcome === 'requesting') {
+        // As the database (supabase/migrations/20261220080000_release_requests_production_build.sql), on the evidence as
+        // it receives it (JSON): what it refuses is refused here, the same way. A request ('requesting') carries no
+        // restart; an answer belongs to the request of its head; a refusal carries its class ('gone' or 'down'), an
+        // accepted request none; restart is only ever true, and only with a 'down' answer.
+        const j = JSON.parse(JSON.stringify(e));
+        if (row().state !== 'awaiting_production' || !row().merge_sha || !/^[a-f0-9]{40}$/.test(j.head ?? '')
+          || !['requesting', 'requested', 'failed'].includes(j.outcome)) throw refuse();
+        if (j.outcome === 'requesting') {
+          if (row().production_requests >= 1000 || 'restart' in j) throw refuse();
           if (w.failRequesting) throw Error('Release state operation failed: the database is unavailable');
-          assert.ok(row().production_requests < 1000);
           w.requesting.push({...e, at: clock});
           const same = row().production_request_head === e.head;
           return set({production_request_head: e.head, production_requested_at: iso(), production_requests: row().production_requests + 1,
             production_head_requests: same ? row().production_head_requests + 1 : 1});
         }
-        assert.equal(row().production_request_head, e.head, 'an answer belongs to the request of its head'); assert.ok(row().production_requests >= 1);
-        // As the database: a refusal carries its class, an accepted request none; the last answer is kept, and since when
-        // no request was accepted (set by the first 'down' answer of an outage, kept by later ones, cleared by any other
-        // answer). A 'down' answer after a gap starts a new outage (restart, only ever true and only with 'down').
-        if (e.outcome === 'failed') assert.ok(['gone', 'down'].includes(e.refusal), 'a refusal is classed'); else assert.equal('refusal' in e, false);
-        if ('restart' in e) assert.deepEqual([e.restart, e.outcome, e.refusal], [true, 'failed', 'down'], 'a restart belongs to a down answer');
+        if (row().production_request_head !== j.head || row().production_requests < 1
+          || (j.outcome === 'failed' && !['gone', 'down'].includes(j.refusal)) || (j.outcome === 'requested' && 'refusal' in j)
+          || ('restart' in j && (j.restart !== true || j.refusal !== 'down'))) throw refuse();
+        // The last answer is kept, and since when no request was accepted: set by the first 'down' answer of an outage,
+        // kept by later ones, set anew by one with restart, cleared by any other answer.
         w.productionRequests.push(e);
-        return set({production_request_outcome: e.outcome === 'requested' ? 'requested' : e.refusal,
-          production_unanswered_since: e.outcome === 'failed' && e.refusal === 'down' ? e.restart ? iso() : row().production_unanswered_since ?? iso() : null});
+        return set({production_request_outcome: j.outcome === 'requested' ? 'requested' : j.refusal,
+          production_unanswered_since: j.outcome === 'failed' && j.refusal === 'down' ? j.restart ? iso() : row().production_unanswered_since ?? iso() : null});
       }
     }
     if (name === 'project_release_fail') return set({state: 'failed', failure_reason: a.p_reason, closed_at: iso()});
@@ -182,7 +192,13 @@ function world(options = {}) {
       return set({state: 'requested', attempt: row().attempt + 1, state_since: iso(), base_sha: null, integration_sha: null, integration_branch: null,
         pr_number: null, qualification_run_id: null, dispatch_nonce: null, dispatch_count: 0});
     }
-    throw Error('unexpected rpc ' + name);
+    throw refuse('unexpected rpc ' + name);
+  };
+  w.rpc = async (name, a) => {
+    try { return await store(name, a); } catch (error) {
+      if (error.refusal || error instanceof assert.AssertionError) w.refused.push(`${name}:${a.p_kind ?? a.p_to ?? ''} ${error.message.split('\n')[0]}`);
+      throw error;
+    }
   };
   const tree = {tb: {app: ['tree', 'ab']}, ti: {app: ['tree', 'ai']}, tv: {app: ['tree', 'av']}, ab: {feature: ['tree', 'old'], other: ['blob', 'x']},
     ai: {feature: ['tree', 'F'], other: ['blob', 'x']}, av: {feature: ['tree', 'F']}};
@@ -281,7 +297,12 @@ function world(options = {}) {
     },
     ...overrides.deps,
   });
-  w.tick = async (overrides) => { const result = await advanceProjectRelease(w.deps(overrides)); w.advance(60); return result; };
+  w.tick = async (overrides) => {
+    const result = await advanceProjectRelease(w.deps(overrides));
+    w.advance(60);
+    assert.deepEqual(w.refused.splice(0), [], 'the release store refused no call of this tick');
+    return result;
+  };
   w.until = async (state, limit = 12, overrides) => { for (let i = 0; i < limit && w.row.state !== state; i++) await w.tick(overrides); assert.equal(w.row.state, state); };
   return w;
 }
@@ -2062,16 +2083,26 @@ test('release: a statement that asks a person to act about an earlier head is re
     w.head = NEWER;
     w.mainRuns[NEWER] = RUNNING();
     await w.tick();
-    // At once: what holds for the new head, which needs nobody while its checks run.
-    assert.deepEqual(current(w), ['production_pending', undefined], String(pushAt));
-    assert.equal(w.row.impediment.minimumAction, checksPending(REPO), String(pushAt));
+    // At once: what holds for the new head. While its checks run that needs nobody, unless no request was accepted for
+    // the notice period by then: then it is that outage, which names the last request and no request of the new head.
+    if (pushAt) {
+      assert.ok(Date.parse(w.row.production_unanswered_since) + RELEASE_POLICY.production.noticeSeconds * 1000 < w.clock());
+      assert.deepEqual(current(w), ['production_request_failed', 'down']);
+      assert.equal(w.row.impediment.minimumAction, outageAction(REPO));
+      assert.ok(w.row.impediment.detail.startsWith(`No request of the deploy hook was accepted since ${w.row.production_unanswered_since}; the last request, `
+        + `for ${INTEGRATION}, was at ${w.row.production_requested_at}, and the release keeps requesting the build by itself. Production runs ${BASE}; the `
+        + `production build of the default-branch head ${NEWER} is not requested yet: its checks are still running or not yet started: `), w.row.impediment.detail);
+    } else {
+      assert.deepEqual(current(w), ['production_pending', undefined]);
+      assert.equal(w.row.impediment.minimumAction, checksPending(REPO));
+    }
     for (let i = 0; i < 40; i++) await w.tick();
     w.mainRuns[NEWER] = checked(NEWER);
     for (let i = 0; i < 30; i++) await w.tick();
     assert.ok(w.hookCalls.some(call => call.head === NEWER), String(pushAt));
-    // Nothing more while the head stays, but an outage that lasted the notice period by then.
+    // Nothing more while the head stays: after the notice period the requests of the new head are the same outage.
     assert.deepEqual(w.statements.slice(before).map(statement => [statement.kind, statement.key]),
-      [['production_pending', undefined], ...pushAt ? [['production_request_failed', 'down']] : []], String(pushAt));
+      [pushAt ? ['production_request_failed', 'down'] : ['production_pending', undefined]], String(pushAt));
   }
 
   // Without a hook: the release asked to deploy a head; the default branch moves on to a head whose checks run.
@@ -2225,6 +2256,9 @@ test('release: an outage is a run of requests that are not accepted without a lo
   assert.ok(w.statements.at(-1).at - Date.parse(start) > RELEASE_POLICY.production.noticeSeconds * 1000);
   assert.ok(w.productionRequests.length - from >= 4);
   assert.deepEqual(w.productionRequests.slice(from).filter(answer => 'restart' in answer), []);
+  // Only the answer carries restart; a request never does (the database refuses it, and the release could then never
+  // request the build again).
+  assert.deepEqual(w.requesting.map(request => Object.keys(request).sort().join()), w.requesting.map(() => 'at,head,outcome'));
   // The gap: longer than the longest retry interval and the slowest production poll (both policy values), not one second less.
   for (const policy of [undefined, {production: {...RELEASE_POLICY.production, requestRetryMaxSeconds: 3 * 3600},
     pollSeconds: {...RELEASE_POLICY.pollSeconds, production: 1200, productionSlow: 900}}]) {
@@ -2240,6 +2274,7 @@ test('release: an outage is a run of requests that are not accepted without a lo
       await g.tick({policy});
       assert.equal(g.hookCalls.length, 2, `${gap} ${late}`);
       assert.equal('restart' in g.productionRequests.at(-1), restarted, `${gap} ${late}`);
+      assert.deepEqual(g.requesting.map(request => Object.keys(request).sort().join()), ['at,head,outcome', 'at,head,outcome'], `${gap} ${late}`);
       assert.equal(g.row.production_unanswered_since, restarted ? new Date(requested + (gap + late) * 1000).toISOString() : since, `${gap} ${late}`);
     }
   }
@@ -2443,14 +2478,16 @@ test('release: the description of the release phase says when a statement is rep
   for (const sentence of [
     // A statement about an earlier head.
     'Once the default-branch head moved on from the head it is about, what holds for the new head is stated at once in its place, not after the notice '
-      + 'period: the wait (or, while the hook is refused or without a hook, the request to deploy exactly that head). That replacement is made at most once '
-      + 'per move; a head that does not move is not stated again.',
+      + 'period: the wait (or, while the hook is refused or without a hook, the request to deploy exactly that head; during an outage that lasted six hours, '
+      + 'that outage, whose detail names the head and the time of the last request, and then what the release waits for). That replacement is made at most '
+      + 'once per move; a head that does not move is not stated again.',
     // An outage.
     'Down (no answer, a timeout, 408, 429 or 5xx): the request was not accepted; recorded, not stated by itself; the release requests again by itself. '
       + 'Only when no request was accepted for six hours (`noticeSeconds`, counted from `production_unanswered_since`) is it stated',
     'An outage is a run of such requests none further apart than the longest retry interval and the slowest production poll (2 hours and 10 minutes, '
       + "`requestRetryMaxSeconds` and `pollSeconds.productionSlow`): after a longer gap without a request (while the head's checks failed, or another "
-      + 'release merged), the next request that is not accepted starts a new outage (the release records it with `restart`).',
+      + 'release merged), the next request that is not accepted starts a new outage (the release records it with `restart`), unless the outage had lasted '
+      + 'six hours by its last request: that outage was stated, and it ends only when a request is accepted or the hook is refused.',
     'since when no request was accepted (`production_unanswered_since`, the start of the current outage).',
     // A run that is run again.
     'after its latest attempt started (a run that is run again keeps its id and creation time, and its start time is set anew)',
@@ -2463,4 +2500,178 @@ test('release: the description of the release phase says when a statement is rep
   ]) assert.ok(section.includes(sentence), sentence);
   // After an HTTP status, no request is said to be unanswered.
   assert.doesNotMatch(section, /(?:was|were) not answered|no request was answered|answered no request/);
+});
+
+test('release: during an outage that lasted the notice period a statement about an earlier head is replaced by that outage, which a gap does not end', async () => {
+  // How the outage names the last request when it is stated without one (in place of a statement about an earlier head).
+  const named = w => `No request of the deploy hook was accepted since ${w.row.production_unanswered_since}; the last request, for `
+    + `${w.row.production_request_head}, was at ${w.row.production_requested_at}, and the release keeps requesting the build by itself. `;
+  // The provider accepts no request: the outage is stated once it lasted the notice period. A head whose qualification
+  // failed is then stated in its place.
+  const displaced = async () => {
+    const w = hooked();
+    await toAwaitingProduction(w);
+    w.hookAnswer = {ok: false, status: 503, reason: 'The deploy hook answered HTTP 503'};
+    for (const end = w.clock() + 9 * 3600e3; w.clock() < end && w.row.impediment?.key !== 'down';) await w.tick();
+    assert.deepEqual(current(w), ['production_request_failed', 'down']);
+    w.head = LATER;
+    w.mainRuns[LATER] = failedQualification(LATER);
+    await w.tick();
+    assert.equal(w.row.impediment?.kind, 'production_head_unverified');
+    return w;
+  };
+  // The default branch then moves on: to a head whose checks run, to a head while another release merges, or back to the
+  // head whose build was just requested.
+  for (const move of ['checks', 'sibling', 'back']) {
+    const w = await displaced(), since = w.row.production_unanswered_since, before = w.statements.length, calls = w.hookCalls.length;
+    if (move === 'back') w.head = INTEGRATION;
+    else {
+      w.head = NEWER;
+      w.mainRuns[NEWER] = move === 'checks' ? RUNNING() : checked(NEWER);
+      if (move === 'sibling') w.siblings = [{id: randomUUID(), state: 'merging', production_request_head: null, production_requested_at: null}];
+    }
+    await w.tick();
+    // At once, and as needing a person: the outage, never a wait that says no action is needed. No request was made, so
+    // the detail names the last one and no request of the new head.
+    assert.equal(w.hookCalls.length, calls, move);
+    assert.deepEqual(current(w), ['production_request_failed', 'down'], move);
+    assert.equal(w.row.impediment.minimumAction, outageAction(REPO), move);
+    const wait = {
+      checks: `Production runs ${BASE}; the production build of the default-branch head ${NEWER} is not requested yet: its checks are still running or not yet `
+        + 'started: ',
+      sibling: `Production runs ${BASE}; the default-branch head is ${NEWER}. Another release of ${REPO} is merging (its merge may land before its production `
+        + 'migration ran), so this release requests it later.',
+      back: `Production runs ${BASE}; the default-branch head is ${INTEGRATION}. Its production build was requested ${w.row.production_head_requests} times, most `
+        + `recently at ${w.row.production_requested_at}, and that request was not accepted.`,
+    }[move];
+    assert.ok(w.row.impediment.detail.startsWith(named(w) + wait), move + ': ' + w.row.impediment.detail);
+    // Then nothing more: the requests that follow, not accepted either, are the same outage, whichever head they are of.
+    w.siblings = [];
+    w.mainRuns[NEWER] = checked(NEWER);
+    for (let i = 0; i < 180; i++) await w.tick();
+    assert.ok(w.hookCalls.length > calls, move);
+    assert.deepEqual(w.statements.slice(before).map(statement => [statement.kind, statement.key]), [['production_request_failed', 'down']], move);
+    assert.equal(w.row.production_unanswered_since, since, move);
+  }
+
+  // A single request that was not accepted, then none for longer than an outage allows between two (the head failed its
+  // checks): no outage lasted the notice period, so a head whose checks run is a wait that needs nobody.
+  const d = hooked();
+  await toAwaitingProduction(d);
+  d.hookAnswer = {ok: false, status: 503, reason: 'The deploy hook answered HTTP 503'};
+  await d.tick();
+  d.head = LATER;
+  d.mainRuns[LATER] = failedQualification(LATER);
+  for (const end = d.clock() + 8 * 3600e3; d.clock() < end;) await d.tick();
+  assert.deepEqual([d.hookCalls.length, d.row.production_request_outcome, d.row.impediment?.kind], [1, 'down', 'production_head_unverified']);
+  d.head = NEWER;
+  d.mainRuns[NEWER] = RUNNING();
+  await d.tick();
+  assert.deepEqual(current(d), ['production_pending', undefined]);
+  assert.equal(d.row.impediment.minimumAction, checksPending(REPO));
+
+  // An outage that lasted the notice period, then no request for longer than an outage allows between two: that outage
+  // has not ended. A head whose checks run is stated as that outage at once; the first request of a verified head, not
+  // accepted either, continues it (no new start), and states it in place of the statement about the earlier head.
+  const gap = RELEASE_POLICY.production.requestRetryMaxSeconds + Math.max(RELEASE_POLICY.pollSeconds.production, RELEASE_POLICY.pollSeconds.productionSlow);
+  for (const verified of [false, true]) {
+    const e = await displaced(), since = e.row.production_unanswered_since;
+    for (const end = e.clock() + (gap + 600) * 1000; e.clock() < end;) await e.tick();
+    assert.ok(e.clock() - Date.parse(e.row.production_requested_at) > gap * 1000);
+    const before = e.statements.length, calls = e.hookCalls.length;
+    e.head = NEWER;
+    e.mainRuns[NEWER] = verified ? checked(NEWER) : RUNNING();
+    await e.tick();
+    if (!verified) {
+      assert.equal(e.hookCalls.length, calls);
+      assert.deepEqual(current(e), ['production_request_failed', 'down']);
+      assert.ok(e.row.impediment.detail.startsWith(named(e)), e.row.impediment.detail);
+      e.mainRuns[NEWER] = checked(NEWER);
+      await e.tick();
+    }
+    assert.deepEqual([e.hookCalls.length, e.hookCalls.at(-1).head], [calls + 1, NEWER], String(verified));
+    assert.deepEqual([e.productionRequests.at(-1).refusal, 'restart' in e.productionRequests.at(-1), e.row.production_unanswered_since], ['down', false, since],
+      String(verified));
+    assert.deepEqual(current(e), ['production_request_failed', 'down'], String(verified));
+    if (verified) assert.equal(e.row.impediment.detail, `The production build of the default-branch head ${NEWER} could not be requested: the hosting provider `
+      + `answered HTTP 503. No request of the deploy hook was accepted since ${since}; the release keeps requesting the build by itself.`);
+    assert.equal(e.statements.length, before + 1, String(verified));
+  }
+});
+
+test('release: an outage replaces a statement about an earlier head only once it lasted longer than the notice period, measured until its last request once that is longer ago than one outage spans; only such an outage is not restarted by a gap', async () => {
+  const notice = RELEASE_POLICY.production.noticeSeconds;
+  const gap = RELEASE_POLICY.production.requestRetryMaxSeconds + Math.max(RELEASE_POLICY.pollSeconds.production, RELEASE_POLICY.pollSeconds.productionSlow);
+  // An outage that starts with the release's first request: the provider answers no request (503), which the release
+  // repeats at its retry interval.
+  const outage = async () => {
+    const w = hooked();
+    await toAwaitingProduction(w);
+    w.hookAnswer = {ok: false, status: 503, reason: 'The deploy hook answered HTTP 503'};
+    await w.tick();
+    return {w, start: Date.parse(w.row.production_unanswered_since)};
+  };
+  // Ticks until the next tick is exactly at `time`.
+  const at = async (w, time) => {
+    while (w.clock() + 60e3 <= time) await w.tick();
+    w.advance((time - w.clock()) / 1000);
+    assert.equal(w.clock(), time);
+  };
+  // Its requests go on until a head whose qualification failed is pushed shortly before the notice period ends.
+  const displaced = async () => {
+    const {w, start} = await outage();
+    await at(w, start + (notice - 600) * 1000);
+    const last = Date.parse(w.row.production_requested_at);
+    w.head = LATER;
+    w.mainRuns[LATER] = failedQualification(LATER);
+    await w.tick();
+    assert.deepEqual([w.row.impediment?.kind, Date.parse(w.row.production_requested_at)], ['production_head_unverified', last]);
+    return {w, start, last};
+  };
+
+  // The default branch moves on to a head whose checks run, exactly when the outage lasted the notice period (no request
+  // since its last one, which is within one outage of then): that is a wait; a minute later it is the outage.
+  for (const late of [0, 60]) {
+    const {w, start, last} = await displaced();
+    assert.ok(start + notice * 1000 - last <= gap * 1000);
+    await at(w, start + (notice + late) * 1000);
+    w.head = NEWER;
+    w.mainRuns[NEWER] = RUNNING();
+    await w.tick();
+    assert.deepEqual(current(w), late ? ['production_request_failed', 'down'] : ['production_pending', undefined], `late ${late}`);
+  }
+
+  // It moves on exactly one outage's gap after the last request, or a minute later: the outage then lasts until now, and
+  // has lasted the notice period; after a longer gap it lasted only until that request, short of it.
+  for (const late of [0, 60]) {
+    const {w, start, last} = await displaced();
+    assert.ok(last - start < notice * 1000 && last + gap * 1000 - start > notice * 1000);
+    await at(w, last + (gap + late) * 1000);
+    w.head = NEWER;
+    w.mainRuns[NEWER] = RUNNING();
+    await w.tick();
+    assert.deepEqual(current(w), late ? ['production_pending', undefined] : ['production_request_failed', 'down'], `late ${late}`);
+  }
+
+  // A verified head is requested exactly when the outage lasted the notice period, or a minute later (then the outage is
+  // stated); after a longer gap than one outage spans, the next request that is not accepted starts a new outage only in
+  // the first case.
+  for (const late of [0, 60]) {
+    const {w, start} = await outage();
+    await at(w, start + (notice + late) * 1000);
+    w.head = NEWER;
+    w.mainRuns[NEWER] = checked(NEWER);
+    await w.tick();
+    const last = start + (notice + late) * 1000;
+    assert.deepEqual([w.hookCalls.at(-1).head, Date.parse(w.row.production_requested_at)], [NEWER, last]);
+    assert.equal(current(w)[0] === 'production_request_failed', Boolean(late), `late ${late}`);
+    w.head = LATER;
+    w.mainRuns[LATER] = failedQualification(LATER);
+    await at(w, last + (gap + 60) * 1000);
+    w.head = NEWER;
+    await w.tick();
+    assert.deepEqual([w.hookCalls.at(-1).head, w.hookCalls.at(-1).at], [NEWER, last + (gap + 60) * 1000]);
+    assert.deepEqual(['restart' in w.productionRequests.at(-1), w.row.production_unanswered_since],
+      late ? [false, new Date(start).toISOString()] : [true, new Date(last + (gap + 60) * 1000).toISOString()], `late ${late}`);
+  }
 });

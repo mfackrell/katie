@@ -1,5 +1,6 @@
-// The SQL guards of the general project release phase on a real PostgreSQL.
-// The exact migration file is loaded (twice: it must be re-runnable); only the
+// The SQL guards of the general project release phase on a real PostgreSQL,
+// and the release phase itself (lib/projects/release.ts) against them. The
+// exact migration file is loaded (twice: it must be re-runnable); only the
 // pre-existing tables and functions it reads are minimal fixtures.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,9 +8,10 @@ import {mkdtempSync, readFileSync, rmSync, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {createServer} from 'node:net';
 import pg from 'pg';
+import {modules} from './helpers/load-project-modules.mjs';
 
 const MIGRATION = readFileSync('supabase/migrations/20261218200000_project_release_phase.sql', 'utf8');
 // The release requests the production build of the default-branch head (a later migration patching project_release_record).
@@ -436,4 +438,198 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
         and column_name in ('production_requests', 'production_request_outcome', 'production_unanswered_since')`)).rows[0].n, 0, 'nor any column added');
     } finally { await original.end(); }
   } finally { await stop(); }
+});
+
+// The release phase itself, transpiled as it is with its policy, against the same SQL: every record, statement and
+// transition it makes while it requests the production build must be one this database accepts, so no shape of its
+// evidence rests on a fake store alone. Only GitHub, the deploy hook and the clock are scripted; time passes by moving
+// the release's own times back, which the database does not fence.
+test('project release phase on PostgreSQL: the database accepts what the release records while it requests the production build', {timeout: 120000}, async () => {
+  const load = modules({
+    '@/lib/data/supabase/admin': {getSupabaseAdminClient() { throw Error('no Supabase client in this test'); }},
+    '@/lib/agents/development': {completionJson() { throw Error('unused'); }, immutablePreviewUrl: raw => raw},
+    '@/lib/projects/preview': {verifyDeployedPreview() { throw Error('unused'); }, advanceDeployedPreview() { throw Error('unused'); },
+      advanceDeployedProduction() { throw Error('unused'); }, PreviewAccessUnavailable: class extends Error {}},
+    '@/lib/projects/contract': {digest: value => createHash('sha256').update(JSON.stringify(value)).digest('hex')},
+    '@octokit/rest': {Octokit: class {}},
+  });
+  const {advanceProjectRelease} = load('@/lib/projects/release'), {RELEASE_POLICY: policy} = load('@/lib/projects/release-policy');
+  const NEWER = sha('f'), HOOK = 'https://deploy-hook.example.com/hook', ORIGIN = 'https://widgets.example.com';
+  // The longest time between two requests of one outage of the hook (the longest retry interval and the slowest poll).
+  const gap = policy.production.requestRetryMaxSeconds + Math.max(policy.pollSeconds.production, policy.pollSeconds.productionSlow);
+  const {db, connect, stop} = await cluster();
+  let service = null;
+  try {
+    await db.query(FIXTURES);
+    await db.query(MIGRATION);
+    await db.query(PRODUCTION_REQUEST);
+    const project = await seed(db);
+    // The steps up to the merge, as the first test takes them; the release takes it from there.
+    const {id, lease} = (await one(db, 'select project_release_claim(120) as c')).c;
+    const step = (to, evidence) => db.query('select project_release_transition($1, $2, $3, $4, null)', [id, lease, to, evidence]);
+    const record = (kind, evidence) => db.query('select project_release_record($1, $2, $3, $4, null)', [id, lease, kind, evidence]);
+    await step('integrating', {nonce: '1'.repeat(32)});
+    await step('qualifying', {baseSha: BASE, integrationSha: INTEGRATION, integrationBranch: 'release/' + project.replaceAll('-', '').slice(0, 8) + '-' + VERIFIED.slice(0, 12),
+      prNumber: 5, defaultBranch: 'main'});
+    await record('qualification', {runId: 3, conclusion: 'success', headSha: INTEGRATION});
+    const acceptance = {passed: true, headSha: INTEGRATION, projectId: project, contractHash: CONTRACT, deploymentId: 7, statusId: 8, url: 'https://x-abcdefghi-t.vercel.app/feature'};
+    await step('preview_verified', {deploymentId: 7, statusId: 8, url: acceptance.url, acceptance});
+    await step('merging', {nonce: '2'.repeat(32), expectedHead: INTEGRATION, expectedBase: BASE});
+    await record('merge', {mergeSha: INTEGRATION});
+    await step('merged', {mergeSha: INTEGRATION, migrationRunId: 4, migrationConclusion: 'success'});
+    await db.query('select project_release_yield($1, $2, 0)', [id, lease]);
+
+    // The deployed server's view: the service role (which, as on Supabase, is not subject to row level security) calls
+    // the functions by name, as the database client does.
+    await db.query('alter role service_role bypassrls');
+    service = await connect('postgres');
+    await service.query('set role service_role');
+    const refused = [];
+    const rpc = async (name, args) => {
+      const names = Object.keys(args);
+      try {
+        return (await service.query(`select public.${name}(${names.map((key, i) => `${key} => $${i + 1}`).join(', ')}) as r`, names.map(key => args[key]))).rows[0].r;
+      } catch (error) {
+        refused.push(`${name} ${args.p_kind ?? args.p_to ?? ''}: ${error.message}`);
+        throw error;
+      }
+    };
+    let head = INTEGRATION, answer = {ok: false, status: 503, reason: 'The deploy hook answered HTTP 503'}, calls = 0;
+    const runs = new Map();
+    const run = (runId, workflow, commit, conclusion) => ({id: runId, status: 'completed', conclusion, event: 'push', path: '.github/workflows/' + workflow,
+      head_sha: commit, head_branch: 'main', created_at: new Date().toISOString(), repository: {full_name: 'acme/widgets'}, head_repository: {full_name: 'acme/widgets'}});
+    const github = {
+      repos: {
+        async get() { return {data: {default_branch: 'main'}}; },
+        async compareCommitsWithBasehead({basehead}) {
+          assert.equal(basehead.split('...')[0], INTEGRATION);
+          return {data: {status: 'ahead', behind_by: 0}};
+        },
+      },
+      git: {async getRef({ref}) { assert.equal(ref, 'heads/main'); return {data: {object: {sha: head}}}; }},
+      actions: {
+        async listWorkflowRuns({workflow_id: workflow, head_sha: commit}) { return {data: {workflow_runs: runs.get(commit)?.[workflow] ?? []}}; },
+        async listJobsForWorkflowRun() { return {data: {jobs: [{name: 'gate', status: 'completed', conclusion: 'success'}]}}; },
+      },
+    };
+    const env = {VERCEL_ENV: 'production', PROJECT_RELEASE_PRODUCTION_ORIGIN: ORIGIN, VERCEL_GIT_REPO_OWNER: 'acme', VERCEL_GIT_REPO_SLUG: 'widgets',
+      VERCEL_GIT_COMMIT_SHA: BASE, PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK};
+    const deps = {
+      rpc, github: () => github, project: async () => null,
+      acceptance: async () => { throw Error('unused'); }, liveAcceptance: async () => { throw Error('unused'); },
+      archiveJson: () => { throw Error('unused'); }, immutableUrl: raw => raw,
+      async productionDeploy(url) { assert.equal(url, HOOK); calls++; return answer; },
+      async siblingReleases(repository, exceptId) {
+        return (await service.query(`select coalesce(jsonb_agg(jsonb_build_object('id', id, 'state', state, 'production_request_head', production_request_head,
+          'production_requested_at', production_requested_at)), '[]') as rows from project_releases
+          where repository = $1 and state in ('merging', 'live_verifying', 'awaiting_production') and id <> $2`, [repository, exceptId])).rows[0].rows;
+      },
+      env, now: () => Date.now(), nonce: () => randomUUID().replaceAll('-', ''), policy, startedAt: Date.now(),
+    };
+    // One tick of the release: nothing it calls is refused and its step does not fail (the release would only log that).
+    const tick = async () => {
+      const errors = [], log = console.error;
+      console.error = (...args) => errors.push(args.map(arg => typeof arg === 'string' ? arg : JSON.stringify(arg)).join(' '));
+      let result;
+      try { result = await advanceProjectRelease(deps); } finally { console.error = log; }
+      assert.deepEqual([...refused.splice(0), ...errors], [], 'the database accepted every call of this tick and the step did not fail');
+      assert.equal(result.claimed, 1);
+      await db.query('update project_releases set next_check_at = now() where id = $1', [id]);
+      return result;
+    };
+    const advance = seconds => db.query(`update project_releases set state_since = state_since - $2::int * interval '1 second',
+      awaiting_production_at = awaiting_production_at - $2::int * interval '1 second', production_head_seen_at = production_head_seen_at - $2::int * interval '1 second',
+      production_requested_at = production_requested_at - $2::int * interval '1 second',
+      production_unanswered_since = production_unanswered_since - $2::int * interval '1 second' where id = $1`, [id, Math.ceil(seconds)]);
+    const row = async () => (await service.query('select to_jsonb(r) as r from project_releases r where id = $1', [id])).rows[0].r;
+    const statements = async () => Number((await one(db, `select count(*) as n from project_events where project_id = $1 and event = 'project_release_impediment'`, [project])).n);
+    const retry = r => Math.min(policy.production.requestRetrySeconds * 2 ** Math.max(0, r.production_head_requests - 1), policy.production.requestRetryMaxSeconds);
+
+    // The merge is recorded: the release waits for production and requests the build itself (its own repository, a usable hook).
+    assert.equal((await tick()).state, 'awaiting_production');
+    // The default-branch head is the merge: its build is requested; the hook does not accept it (503), which is recorded, not stated.
+    await tick();
+    let r = await row();
+    assert.deepEqual([r.production_head, r.production_request_head, r.production_requests, r.production_request_outcome, r.impediment, calls],
+      [INTEGRATION, INTEGRATION, 1, 'down', null, 1]);
+
+    // After a longer gap than one outage spans, the next request that is not accepted starts a new outage: the request is
+    // recorded as every request is (so the hook is called), and its answer marks the restart.
+    await advance(gap + 60);
+    const earlier = (await row()).production_unanswered_since;
+    await tick();
+    r = await row();
+    assert.deepEqual([r.production_requests, r.production_request_outcome, calls], [2, 'down', 2]);
+    assert.ok(Date.parse(r.production_unanswered_since) - Date.parse(earlier) >= gap * 1000, 'a new outage starts with this answer');
+
+    // Requests at the retry interval, none further apart than one outage spans, are not accepted; once that lasted the
+    // notice period, the outage is stated, keyed by itself, whichever head it spans.
+    for (let n = 0; n < 20 && r.impediment?.kind !== 'production_request_failed'; n++) {
+      await advance(retry(r));
+      await tick();
+      r = await row();
+    }
+    assert.deepEqual([r.impediment?.kind, r.impediment?.key], ['production_request_failed', 'down']);
+    assert.equal(r.impediment.detail, `The production build of the default-branch head ${INTEGRATION} could not be requested: the hosting provider answered HTTP 503. `
+      + `No request of the deploy hook was accepted since ${r.production_unanswered_since}; the release keeps requesting the build by itself.`);
+    assert.ok(Date.parse(r.production_requested_at) - Date.parse(r.production_unanswered_since) > policy.production.noticeSeconds * 1000);
+
+    // A gap does not end an outage that lasted the notice period: the next request continues it, and the statement stands.
+    await advance(gap + 60);
+    const outage = (await row()).production_unanswered_since, stated = await statements(), requested = calls;
+    await tick();
+    r = await row();
+    assert.deepEqual([r.production_unanswered_since, r.impediment.kind, r.impediment.key, await statements(), calls], [outage, 'production_request_failed', 'down', stated, requested + 1]);
+
+    // The default branch moves to a head whose qualification failed: that head is stated, keyed by it.
+    head = LATER;
+    runs.set(LATER, {'ci.yml': [run(11, 'ci.yml', LATER, 'failure')], 'migrate.yml': [run(12, 'migrate.yml', LATER, 'success')]});
+    await advance(60);
+    await tick();
+    r = await row();
+    assert.deepEqual([r.impediment.kind, r.impediment.key.slice(0, 40), calls], ['production_head_unverified', LATER, requested + 1]);
+    // It moves on to a head whose checks still run: during the outage, which lasted the notice period, the outage is
+    // stated in place of the moot statement at once, naming the last request (of another head) and its time.
+    head = NEWER;
+    await advance(60);
+    await tick();
+    r = await row();
+    assert.deepEqual([r.impediment.kind, r.impediment.key, r.production_head, calls], ['production_request_failed', 'down', NEWER, requested + 1]);
+    assert.ok(r.impediment.detail.startsWith(`No request of the deploy hook was accepted since ${r.production_unanswered_since}; the last request, for ${INTEGRATION}, `
+      + `was at ${r.production_requested_at}, and the release keeps requesting the build by itself. Production runs ${BASE}; the production build of the `
+      + `default-branch head ${NEWER} is not requested yet: its checks are still running or not yet started: no qualification run of ${NEWER} exists yet`), r.impediment.detail);
+    assert.equal(r.impediment.minimumAction, `Deploy exactly the default-branch head of acme/widgets to production once its own qualification (ci.yml with its gate job), `
+      + 'production migration (migrate.yml) and website review (website-reviews.yml, where a push run of it exists) succeeded; the release continues once production runs it.');
+
+    // Its checks succeeded: its build is requested at once; the provider refuses the hook (404), which ends the outage
+    // and is stated keyed by the head.
+    runs.set(NEWER, {'ci.yml': [run(21, 'ci.yml', NEWER, 'success')], 'migrate.yml': [run(22, 'migrate.yml', NEWER, 'success')]});
+    answer = {ok: false, status: 404, reason: 'The deploy hook answered HTTP 404'};
+    await advance(60);
+    await tick();
+    r = await row();
+    assert.deepEqual([r.production_request_head, r.production_head_requests, r.production_request_outcome, r.production_unanswered_since, r.impediment.kind,
+      r.impediment.key, calls], [NEWER, 1, 'gone', null, 'production_request_failed', NEWER + 'gone', requested + 2]);
+    // At the next retry the hook accepts the request: what was stated is resolved at once.
+    answer = {ok: true, id: 'job-1', state: 'PENDING'};
+    await advance(retry(r));
+    await tick();
+    r = await row();
+    assert.deepEqual([r.production_request_outcome, r.production_unanswered_since, r.impediment.kind, calls], ['requested', null, 'production_pending', requested + 3]);
+
+    // Production runs that head, which contains the merge and is verified: the release goes on to verify production live.
+    env.VERCEL_GIT_COMMIT_SHA = NEWER;
+    await advance(60);
+    assert.equal((await tick()).state, 'live_verifying');
+    r = await row();
+    assert.deepEqual([r.state, r.production_commit, r.production_url], ['live_verifying', NEWER, ORIGIN + '/']);
+    // Every request was recorded before the hook was called, and every answer after it.
+    const events = async name => (await db.query('select data from project_events where project_id = $1 and event = $2 order by id', [project, name])).rows.map(e => e.data);
+    const requests = await events('project_release_production_requested'), answers = await events('project_release_production_request_result');
+    assert.deepEqual([requests.length, answers.length], [calls, calls]);
+    assert.deepEqual(answers.map(a => a.refusal ?? a.outcome).slice(-3), ['down', 'gone', 'requested']);
+  } finally {
+    await service?.end().catch(() => {});
+    await stop();
+  }
 });
