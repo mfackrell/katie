@@ -170,7 +170,7 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
     // Production build requests: 'requesting' is recorded before the hook is called and counts the request (per head and per
     // release); 'requested' or 'failed' records the hook's answer to that request, changes no counter and is kept as the
     // last answer: requested, or the class of the refusal ('gone': the provider refused the hook itself; 'down': no answer,
-    // a timeout, 408, 429 or 5xx), with since when no request was answered.
+    // a timeout, 408, 429 or 5xx), with since when no request was accepted.
     await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, randomUUID(), 'production_requested', {head: INTEGRATION, outcome: 'requesting'}], /LEASE_LOST/);
     for (const bad of [{head: 'main', outcome: 'requesting'}, {head: INTEGRATION, outcome: 'deployed'}, {outcome: 'requesting'}, {head: INTEGRATION}])
       await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', bad], /EVIDENCE_INVALID/);
@@ -200,11 +200,11 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
     assert.deepEqual([c.h, c.n, c.k], [INTEGRATION, 2, 2]);
     const outage = await answered();
     assert.equal(outage.o, 'down');
-    assert.ok(outage.s, 'the first request not answered sets since when');
+    assert.ok(outage.s, 'the first request not accepted sets since when');
     await db.query('select pg_sleep(0.02)');
     await record('production_requested', {head: LATER, outcome: 'requesting'});
     await record('production_requested', {head: LATER, outcome: 'failed', refusal: 'down', detail: 'The deploy hook could not be reached (TimeoutError)'});
-    assert.deepEqual(await answered(), outage, 'a further request not answered, also of another head, keeps since when');
+    assert.deepEqual(await answered(), outage, 'a further request not accepted, also of another head, keeps since when');
     await record('production_requested', {head: LATER, outcome: 'requesting'});
     await record('production_requested', {head: LATER, outcome: 'failed', refusal: 'gone', detail: 'The deploy hook answered HTTP 404'});
     assert.deepEqual(await answered(), {o: 'gone', s: null}, 'a refused hook is an answer');
@@ -229,7 +229,7 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
         [LATER, 'failed', 'down', null, null, 3, 1, INTEGRATION], [LATER, 'failed', 'gone', null, null, 4, 2, INTEGRATION],
         [LATER, 'failed', 'down', null, null, 5, 3, INTEGRATION], [LATER, 'requested', null, 'job-3', 'PENDING', 6, 4, INTEGRATION]]);
     const since = answers.map(d => d.unansweredSince);
-    assert.deepEqual(since.map(s => s === null), [true, false, false, true, false, true], 'each answer carries since when no request was answered');
+    assert.deepEqual(since.map(s => s === null), [true, false, false, true, false, true], 'each answer carries since when no request was accepted');
     assert.equal(since[2], since[1], 'one outage, one start');
     assert.notEqual(since[4], since[1]);
     assert.equal(answers[1].detail.length, 300, 'a refusal detail is bounded');
@@ -262,7 +262,7 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
       'production_requests = 0, production_head_requests = 0, production_request_outcome = null, production_requested_at = null',
       'production_requests = 0, production_head_requests = 0, production_request_outcome = null, production_request_head = null'])
       await rejects(db, `update project_releases set ${bad} where id = $1`, [id], /project_releases_production_request_check/);
-    // The last answer is one of three and follows a request; since when no request was answered is set exactly while the
+    // The last answer is one of three and follows a request; since when no request was accepted is set exactly while the
     // last answer is 'down'.
     for (const bad of [`production_request_outcome = 'deployed'`, `production_request_outcome = 'failed'`,
       'production_requests = 0, production_head_requests = 0, production_request_head = null, production_requested_at = null',
@@ -270,6 +270,42 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
       'production_request_outcome = null, production_unanswered_since = now()', `production_request_outcome = 'down'`])
       await rejects(db, `update project_releases set ${bad} where id = $1`, [id], /project_releases_production_outcome_check/);
     await db.query(`update project_releases set production_request_outcome = 'down', production_unanswered_since = now() where id = $1`, [id]);
+    await db.query('update project_releases set production_request_outcome = null, production_unanswered_since = null where id = $1', [id]);
+    await db.query('update project_releases set production_requests = 3, production_head_requests = 1 where id = $1', [id]);
+    // A down answer that the release marks as the start of a new outage (restart: the previous request was longer ago than
+    // its policy allows within one) starts it now; without restart it continues the outage. Restart is true only, and
+    // only with a down answer.
+    await record('production_requested', {head: LATER, outcome: 'requesting'});
+    await record('production_requested', {head: LATER, outcome: 'failed', refusal: 'down', detail: 'The deploy hook answered HTTP 503'});
+    const begun = await answered();
+    assert.equal(begun.o, 'down');
+    await db.query('select pg_sleep(0.02)');
+    await record('production_requested', {head: LATER, outcome: 'requesting'});
+    await record('production_requested', {head: LATER, outcome: 'failed', refusal: 'down', detail: 'The deploy hook answered HTTP 503'});
+    assert.deepEqual(await answered(), begun, 'without restart the outage continues');
+    await db.query('select pg_sleep(0.02)');
+    await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: LATER, outcome: 'requesting', restart: true}],
+      /EVIDENCE_INVALID/);
+    await record('production_requested', {head: LATER, outcome: 'requesting'});
+    for (const bad of [{outcome: 'failed', refusal: 'down', restart: false}, {outcome: 'failed', refusal: 'down', restart: 'true'},
+      {outcome: 'failed', refusal: 'down', restart: null}, {outcome: 'failed', refusal: 'down', restart: 1}, {outcome: 'failed', refusal: 'gone', restart: true},
+      {outcome: 'requested', restart: true}, {outcome: 'failed', restart: true}])
+      await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: LATER, ...bad}], /EVIDENCE_INVALID/);
+    assert.deepEqual(await answered(), begun, 'a refused record changes nothing');
+    await db.query('select pg_sleep(0.02)');
+    await record('production_requested', {head: LATER, outcome: 'failed', refusal: 'down', restart: true, detail: 'The deploy hook answered HTTP 502'});
+    const restarted = await answered();
+    assert.equal(restarted.o, 'down');
+    assert.ok(restarted.s > begun.s, 'a new outage starts now');
+    // Now: when the answer is recorded, as for the first down answer, not when its request was.
+    const {production_requested_at: requestedAt} = await one(db, 'select production_requested_at from project_releases where id = $1', [id]);
+    assert.ok(restarted.s > requestedAt, 'the new outage starts when its first answer is recorded');
+    const result = (await events('project_release_production_request_result')).at(-1);
+    assert.deepEqual([result.outcome, result.refusal, new Date(result.unansweredSince).getTime()], ['failed', 'down', restarted.s.getTime()]);
+    await db.query('select pg_sleep(0.02)');
+    await record('production_requested', {head: LATER, outcome: 'requesting'});
+    await record('production_requested', {head: LATER, outcome: 'failed', refusal: 'down', detail: 'The deploy hook answered HTTP 503'});
+    assert.deepEqual(await answered(), restarted, 'and continues from then');
     await db.query('update project_releases set production_request_outcome = null, production_unanswered_since = null where id = $1', [id]);
     await db.query('update project_releases set production_requests = 3, production_head_requests = 1 where id = $1', [id]);
     // Neither kind publishes a text.
@@ -300,6 +336,20 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
       {kind: 'production_request_failed', detail: 'x', minimumAction: 'y', key: LATER + 'gone'}])).rows[0].i).key, LATER + 'gone');
     for (const key of ['', 'UPPER', 'x'.repeat(65), 'a b', null, 7])
       await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'impediment', {kind: 'production_head_unverified', key}], /EVIDENCE_INVALID/);
+    // The project note holds the longest action the release states whole: for the longest repository name (39 + 1 + 100
+    // characters), every required action of a head (as tests/project-release-state.test.mjs pins it, at most 600
+    // characters); the note keeps 600.
+    const note = async () => (await one(db, 'select detail from work_projects where id = $1', [project])).detail;
+    const longest = `All of these are required: (1) Run the qualification workflow (ci.yml) for exactly ${LATER} (a push run on the default branch or a `
+      + 'dispatched run on any branch); (2) Run the production migration workflow (migrate.yml) on the default branch at exactly that commit; (3) '
+      + `Approve, cancel or rerun what holds the website review run https://github.com/${'o'.repeat(39)}/${'r'.repeat(100)}/actions/runs/12345678901; the `
+      + 'release continues once all of them succeeded.';
+    assert.equal(longest.length, 594);
+    for (const [action, kept] of [[longest, longest], ['a'.repeat(600), 'a'.repeat(600)], ['b'.repeat(601), 'b'.repeat(600)]]) {
+      await record('impediment', {kind: 'production_head_unverified', detail: 'checks of d', minimumAction: action, key: LATER + action.length.toString(16).padStart(16, '0')});
+      assert.equal(await note(), 'Release waiting (production_head_unverified): ' + kept, String(action.length));
+      assert.equal((await impediment()).minimumAction, action, 'the record keeps the action whole');
+    }
 
     // Production proof: the runtime commit must be the default-branch head and be (or contain) the merge.
     const live = {environment: 'production', url: 'https://widgets.example.com/', commitSha: INTEGRATION};
@@ -359,5 +409,31 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
       await earlier.query('rollback');
       assert.equal(await definition(), before, 'nothing was patched');
     } finally { await earlier.end(); }
+
+    // So is the first such version, which records production_requested but has neither the result event nor the last
+    // answer: a branch of that kind inserted before the impediment branch, as it was.
+    await db.query('create database original');
+    const original = await connect('original');
+    try {
+      await original.query(FIXTURES.replace(/create role [^;]+;\s*/g, ''));
+      await original.query(MIGRATION);
+      await original.query(`do $d$ begin execute replace(pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure),
+        $b$  elsif p_kind = 'impediment' then$b$, $b$  elsif p_kind = 'production_requested' then
+    if r.state <> 'awaiting_production' or coalesce(e->>'head', '') !~ '^[a-f0-9]{40}$' then
+      raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
+    end if;
+    perform project_release_event(r, 'project_release_production_requested', jsonb_build_object('head', e->>'head', 'mergeSha', r.merge_sha));
+    p_text := null;
+  elsif p_kind = 'impediment' then$b$); end $d$`);
+      const definition = async () => (await original.query(`select pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure) as d`)).rows[0].d;
+      const before = await definition();
+      assert.deepEqual(['production_requested', 'project_release_production_request_result', 'production_unanswered_since'].map(name => before.includes(name)),
+        [true, false, false]);
+      await assert.rejects(original.query(PRODUCTION_REQUEST), /Live definition changed: project_release_record holds an earlier unreleased version of this patch/);
+      await original.query('rollback');
+      assert.equal(await definition(), before, 'nothing was patched');
+      assert.equal((await original.query(`select count(*)::int as n from information_schema.columns where table_name = 'project_releases'
+        and column_name in ('production_requests', 'production_request_outcome', 'production_unanswered_since')`)).rows[0].n, 0, 'nor any column added');
+    } finally { await original.end(); }
   } finally { await stop(); }
 });

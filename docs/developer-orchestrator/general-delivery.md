@@ -728,18 +728,26 @@ reserved, metered, settled and recorded.
   after that grace (run `ci.yml` for exactly that commit, or the production
   migration workflow on the default branch at exactly that commit); a run that
   has not started (queued, pending, requested or waiting) more than 30 minutes
-  (`impedimentAfterSeconds`) after it was created: another run of its
-  concurrency group, a runner or an approval of its environment holds it
-  (approve, cancel or rerun what holds it). A run in progress stays pending:
-  its job timeouts end it. Blocked causes are stated at once as
-  `production_head_unverified`, with the pending ones named as still
-  running. Where a blocked cause needs the default branch corrected (a head
-  without the merge, a failed run, a qualification without its `gate` job),
-  the action is that correction alone; otherwise every required action is
-  listed, closed once by what follows ("the release continues once all of
+  (`impedimentAfterSeconds`) after its latest attempt started (a run that is
+  run again keeps its id and creation time, and its start time is set anew):
+  another run of its concurrency group, a runner or an approval of its
+  environment holds it (approve, cancel or rerun what holds it). A run in
+  progress stays pending: its job timeouts end it. Blocked causes are stated
+  at once as `production_head_unverified`, with the pending ones named as
+  still running. Where a blocked cause needs the default branch corrected (a
+  head without the merge, a failed run, a qualification without its `gate`
+  job), the action is that correction alone; otherwise every required action
+  is listed, closed once by what follows ("the release continues once all of
   them succeeded"). Its key is the commit and its blocked causes, so a newer
   commit, or a changed cause on the same commit (a failed qualification
   passed on a rerun, then the migration failed), is stated again.
+- Every action fits the project note whole (`Release waiting (<kind>): `
+  and at most 600 characters of the action), also for the longest
+  repository name GitHub allows: several runs that have not started are one
+  action that names the first by its URL and the others by their ids, and a
+  list of required actions names the commit once ("that commit" after it).
+  The detail names each run by its URL, as far as its own bound of 900
+  characters allows.
 - Every statement that asks a person to deploy a head, or says when the
   release requests one, names all of that head's own checks: its
   qualification (`ci.yml` with its `gate` job), its production migration
@@ -761,8 +769,8 @@ reserved, metered, settled and recorded.
   provider's job reference, or `failed` with the reason and its class, `gone`
   or `down`; event `project_release_production_request_result`), and the
   release keeps the last answer (`project_releases.production_request_outcome`)
-  and since when no request was answered (`production_unanswered_since`). The
-  head is read again before
+  and since when no request was accepted (`production_unanswered_since`, the
+  start of the current outage). The head is read again before
   the call (nothing is sent if it moved) and after it (a move is recorded with
   the answer). The same head is requested again after 15 minutes, the interval
   doubling up to 2 hours (`RELEASE_POLICY.production`); a new verified head is
@@ -784,22 +792,33 @@ reserved, metered, settled and recorded.
   deploy exactly the corrected head once its own checks succeeded, and a new
   head is stated at once as `production_deployment_pending` (deploy exactly
   that head once its own checks succeeded). Down (no answer, a timeout, 408,
-  429 or 5xx): recorded, not stated by itself; the release requests again by
-  itself. Only when no request was answered for six hours
-  (`noticeSeconds`, counted from `production_unanswered_since`) is it stated,
-  as `production_request_failed` keyed `down`: once per outage however many
-  heads are pushed, with the current head only in the detail, and the action
-  to deploy exactly the default-branch head once its own checks succeeded.
-  The detail says what happened: the provider's HTTP status, or that the
-  request got no answer (the provider may still have started a build).
+  429 or 5xx): the request was not accepted; recorded, not stated by itself;
+  the release requests again by itself. Only when no request was accepted for
+  six hours (`noticeSeconds`, counted from `production_unanswered_since`) is
+  it stated, as `production_request_failed` keyed `down`: once per outage
+  however many heads are pushed, with the current head only in the detail,
+  and the action to deploy exactly the default-branch head once its own
+  checks succeeded. An outage is a run of such requests none further apart
+  than the longest retry interval and the slowest production poll (2 hours
+  and 10 minutes, `requestRetryMaxSeconds` and `pollSeconds.productionSlow`):
+  after a longer gap without a request (while the head's checks failed, or
+  another release merged), the next request that is not accepted starts a new
+  outage (the release records it with `restart`). The detail says what
+  happened: the HTTP status the provider answered, or that the request got no
+  answer (the provider may still have started a build).
 - A statement that needs a person (a head to correct or to deploy, a refused
-  or unanswered hook, the request limit) is not replaced by one that says no
-  action is needed until what it asked for is moot: the head it is about is no
-  longer the default-branch head, or a request was accepted.
+  hook or one whose requests were not accepted, the request limit) is not
+  replaced by one that says no action is needed until what it asked for is
+  moot: the head it is about is no longer the default-branch head, or a
+  request was accepted. Once the default-branch head moved on from the head
+  it is about, what holds for the new head is stated at once in its place, not
+  after the notice period: the wait (or, while the hook is refused or without
+  a hook, the request to deploy exactly that head). That replacement is made
+  at most once per move; a head that does not move is not stated again.
 - A wait that needs nobody is one kind without a key, `production_pending`,
   stated after six hours of waiting: while checks run, while a requested build
   is awaited, and while the release waits for another release. After a
-  request that was not answered, the wait is stated by the next request,
+  request that was not accepted, the wait is stated by the next request,
   whose detail says how that request went. Its action names no
   commit, so it stays true when the default branch moves; commits are named
   only in its detail, which says what was the case. Repeated pushes and
@@ -824,8 +843,11 @@ reserved, metered, settled and recorded.
   head once its own checks succeeded). Otherwise it asks to deploy exactly the
   default-branch head (`production_deployment_pending`, keyed by the head;
   while that head's checks still run, once they succeeded): after six hours,
-  or at once when it replaces a statement that asked for a correction. At the
-  limit the same is stated at once as `production_request_limit`.
+  or at once when it replaces a statement that asked for a correction or one
+  about an earlier head. Its detail names the commit production must run:
+  exactly that head (which contains the merge), or the merge itself while it
+  is the head. At the limit the same is stated at once as
+  `production_request_limit`.
 - Only the server's own repository can be released this way.
 
 ## Operator notes

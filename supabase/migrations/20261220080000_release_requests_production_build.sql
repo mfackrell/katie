@@ -25,15 +25,19 @@
 --     and changes no counter. The release keeps the last answer
 --     (production_request_outcome: requested, or a refusal that is 'gone', the
 --     hook itself refused, or 'down', no answer, a timeout, 408, 429 or 5xx) and
---     since when no request was answered (production_unanswered_since, set by
---     the first 'down' answer after any other answer), so that a refused hook
---     is never stated as a release that deploys by itself, and a provider that
---     does not answer is stated only once it stayed so for the notice period.
+--     since when no request was accepted (production_unanswered_since: the
+--     start of the current outage, set by the first 'down' answer after any
+--     other answer, or by a 'down' answer that the release marks as a new
+--     outage with restart, after a gap between requests longer than its
+--     policy allows), so that a refused hook is never stated as a release that
+--     deploys by itself, and requests that are not accepted are stated only
+--     once that lasted for the notice period.
 -- A request is never proof that production runs the head; the proof stays the
 -- production runtime itself. Impediments may name what they concern (an
 -- optional key) so that a changed cause is stated again. Everything runs in one
 -- transaction, and applying this file again changes nothing. A database that
--- holds an earlier, unreleased version of this file's patch is refused.
+-- holds an earlier, unreleased version of this file's patch (any that records
+-- production_requested) is refused.
 
 begin;
 
@@ -88,7 +92,7 @@ comment on column public.project_releases.production_head_seen_at is
 comment on column public.project_releases.production_request_outcome is
   'Last answer of the deploy hook: requested, gone (the provider refused the hook itself) or down (no answer, a timeout, 408, 429 or 5xx); null before any answer.';
 comment on column public.project_releases.production_unanswered_since is
-  'Time of the first down answer of the deploy hook since its last other answer (requested or gone); null unless the last answer is down.';
+  'Start of the current outage of the deploy hook: the first down answer since its last other answer (requested or gone), or a later down answer that the release marked as a new outage (restart) after a gap between requests; null unless the last answer is down.';
 
 -- project_release_record: the new record kinds production_head and
 -- production_requested, inserted before the impediment branch, and an optional
@@ -97,8 +101,10 @@ comment on column public.project_releases.production_unanswered_since is
 -- it concerns) is stated again when that changes, so a changed cause is never
 -- hidden behind an earlier one's text. Without a key nothing changes. The
 -- anchor (the head of the impediment branch) must occur exactly once; the
--- marker of this version (production_unanswered_since) skips the patch, and the
--- result event of an earlier, unreleased version without it is refused.
+-- marker of this version (production_unanswered_since) skips the patch, and an
+-- earlier, unreleased version without it is refused: every one records
+-- production_requested (the first one with the event of that name, the later
+-- ones with the result event), which the released definition never names.
 do $patch$
 declare
   body text := pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure);
@@ -114,7 +120,7 @@ begin
   if position('production_unanswered_since' in body) > 0 then
     return;
   end if;
-  if position('project_release_production_request_result' in body) > 0 then
+  if position('project_release_production_request_result' in body) > 0 or position('production_requested' in body) > 0 then
     raise exception 'Live definition changed: project_release_record holds an earlier unreleased version of this patch';
   end if;
   if (length(body) - length(replace(body, anchor, ''))) / length(anchor) <> 1 then
@@ -135,13 +141,15 @@ begin
   elsif p_kind = 'production_requested' then
     -- A production build of the default-branch head (it contains the merge). 'requesting' is recorded before the
     -- deploy hook is called and counts the request; 'requested' or 'failed' (with the class of the refusal: 'gone' or
-    -- 'down') records the hook's answer to it and keeps it as the last answer.
+    -- 'down') records the hook's answer to it and keeps it as the last answer. A 'down' answer continues the current
+    -- outage, or starts a new one with restart (true only): the release decides that from the time of the previous
+    -- request, which 'requesting' has replaced by now.
     if r.state <> 'awaiting_production' or r.merge_sha is null or coalesce(e->>'head', '') !~ '^[a-f0-9]{40}$'
       or coalesce(e->>'outcome', '') not in ('requesting', 'requested', 'failed') then
       raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
     end if;
     if e->>'outcome' = 'requesting' then
-      if r.production_requests >= 1000 then
+      if r.production_requests >= 1000 or e ? 'restart' then
         raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
       end if;
       update project_releases set
@@ -154,13 +162,14 @@ begin
     else
       if r.production_request_head is distinct from e->>'head' or r.production_requests < 1
         or (e->>'outcome' = 'failed' and coalesce(e->>'refusal', '') not in ('gone', 'down'))
-        or (e->>'outcome' = 'requested' and e ? 'refusal') then
+        or (e->>'outcome' = 'requested' and e ? 'refusal')
+        or (e ? 'restart' and (e->'restart' is distinct from 'true'::jsonb or e->>'refusal' is distinct from 'down')) then
         raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
       end if;
       update project_releases set
         production_request_outcome = case when e->>'outcome' = 'requested' then 'requested' else e->>'refusal' end,
         production_unanswered_since = case when e->>'outcome' = 'failed' and e->>'refusal' = 'down'
-          then coalesce(production_unanswered_since, now()) end
+          then case when e ? 'restart' then now() else coalesce(production_unanswered_since, now()) end end
         where id = r.id returning * into r;
       perform project_release_event(r, 'project_release_production_request_result', jsonb_build_object(
         'head', r.production_request_head, 'mergeSha', r.merge_sha, 'outcome', e->>'outcome', 'refusal', e->>'refusal',

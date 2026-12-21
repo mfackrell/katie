@@ -68,11 +68,13 @@ const operatorCorrect = repository => `Correct the default branch of ${repositor
 const hookCorrect = (repository, merge) => `Correct the default branch of ${repository}: the release requests the build of a head that contains ${merge} `
   + `${once("that head's")}, and continues once production runs it.`;
 const checksPending = repository => `No action is needed: the release requests the build of the default-branch head ${once('its')}, and continues once `
-  + `production runs a verified default-branch head that contains the merge. If production builds of ${repository} fail, or are not given the `
-  + 'production domain (for example after a rollback at the hosting provider), correct that there.';
-const timeoutAction = (repository, merge) => `Deploy exactly the default-branch head of ${repository} to production once it contains the merge ${merge} `
-  + `and ${succeeded('its')}; the operator can then retry this release, which resumes at awaiting production and continues once `
-  + 'production runs that head. With a usable deploy hook, the retried release requests that head again by itself.';
+  + `production runs it. If production builds of ${repository} fail, or are not given the production domain (for example after a rollback at the `
+  + 'hosting provider), correct that there.';
+const timeoutAction = (repository, merge) => `Deploy exactly the default-branch head of ${repository} to production once it contains ${merge} `
+  + `and ${succeeded('its')}; the operator can then retry this release, which resumes at awaiting production, requests that head itself with a `
+  + 'usable deploy hook, and continues once production runs it.';
+// Longest text the project note holds of an action: 'Release waiting (<kind>): ' || left(minimumAction, 600).
+const NOTE_ACTION = 600;
 
 function world(options = {}) {
   let clock = Date.parse('2026-12-18T10:00:00Z'), runId = 100;
@@ -165,11 +167,13 @@ function world(options = {}) {
         }
         assert.equal(row().production_request_head, e.head, 'an answer belongs to the request of its head'); assert.ok(row().production_requests >= 1);
         // As the database: a refusal carries its class, an accepted request none; the last answer is kept, and since when
-        // no request was answered (set by the first 'down' answer, kept by later ones, cleared by any other answer).
+        // no request was accepted (set by the first 'down' answer of an outage, kept by later ones, cleared by any other
+        // answer). A 'down' answer after a gap starts a new outage (restart, only ever true and only with 'down').
         if (e.outcome === 'failed') assert.ok(['gone', 'down'].includes(e.refusal), 'a refusal is classed'); else assert.equal('refusal' in e, false);
+        if ('restart' in e) assert.deepEqual([e.restart, e.outcome, e.refusal], [true, 'failed', 'down'], 'a restart belongs to a down answer');
         w.productionRequests.push(e);
         return set({production_request_outcome: e.outcome === 'requested' ? 'requested' : e.refusal,
-          production_unanswered_since: e.outcome === 'failed' && e.refusal === 'down' ? row().production_unanswered_since ?? iso() : null});
+          production_unanswered_since: e.outcome === 'failed' && e.refusal === 'down' ? e.restart ? iso() : row().production_unanswered_since ?? iso() : null});
       }
     }
     if (name === 'project_release_fail') return set({state: 'failed', failure_reason: a.p_reason, closed_at: iso()});
@@ -345,9 +349,9 @@ test('release: completed + authorized project goes to production only through ev
   assert.equal(w.row.impediment?.kind, 'production_head_unverified');
   assert.match(w.published.at(-1), /no qualification run of d{40} exists/);
   // Both runs are required: listed as such, closed once by what follows.
-  assert.equal(w.row.impediment.minimumAction, `All of these are required: (1) Run the qualification workflow (ci.yml) for exactly ${LATER}: a push run on the `
-    + `default branch or a dispatched run on any branch counts; (2) Run the production migration workflow (migrate.yml) on the default branch at exactly `
-    + `${LATER}; the release continues once all of them succeeded.`);
+  assert.equal(w.row.impediment.minimumAction, `All of these are required: (1) Run the qualification workflow (ci.yml) for exactly ${LATER} (a push run on `
+    + 'the default branch or a dispatched run on any branch); (2) Run the production migration workflow (migrate.yml) on the default branch at exactly '
+    + 'that commit; the release continues once all of them succeeded.');
   // Its qualification (with the gate job of that commit) and production migration succeeded: now it is the release.
   w.mainRuns[LATER] = {'ci.yml': [{status: 'completed', conclusion: 'success', jobs: [{name: 'gate', status: 'completed', conclusion: 'success', head_sha: LATER}]}],
     'migrate.yml': [{status: 'completed', conclusion: 'success'}]};
@@ -1043,6 +1047,8 @@ test('release: a refused request is stated by what it means: a refused hook at o
     [404, 'The deploy hook answered HTTP 404', 'gone', 'the hosting provider refused this deploy hook (HTTP 404)'],
     [403, 'The deploy hook answered HTTP 403', 'gone', 'the hosting provider refused this deploy hook (HTTP 403)'],
     [400, 'The deploy hook answered HTTP 400', 'gone', 'the hosting provider refused this deploy hook (HTTP 400)'],
+    // Any 4xx but 408 and 429 refuses the hook itself, also one that is not a standard status.
+    [499, 'The deploy hook answered HTTP 499', 'gone', 'the hosting provider refused this deploy hook (HTTP 499)'],
     [null, 'The deploy hook could not be reached (TimeoutError)', 'down', 'the request got no answer (TimeoutError); the provider may still have started a build', 'TimeoutError'],
     [null, 'The deploy hook could not be reached (TypeError)', 'down', 'the request got no answer (TypeError); the provider may still have started a build'],
     [503, 'The deploy hook answered HTTP 503', 'down', 'the hosting provider answered HTTP 503'],
@@ -1075,7 +1081,7 @@ test('release: a refused request is stated by what it means: a refused hook at o
         ['production_request_failed', NEWER + 'gone', goneAction(REPO, NEWER)], name);
       continue;
     }
-    // Not answered: nothing is stated while no request was answered for less than the notice period, however often it
+    // Not accepted: nothing is stated while no request was accepted for less than the notice period, however often it
     // is requested again.
     assert.deepEqual(statements, [], name);
     assert.ok(w.row.production_unanswered_since, name);
@@ -1087,7 +1093,7 @@ test('release: a refused request is stated by what it means: a refused hook at o
     assert.deepEqual([outage?.kind, outage?.key], ['production_request_failed', 'down'], name);
     assert.ok(outage.at - Date.parse(w.row.production_unanswered_since) > RELEASE_POLICY.production.noticeSeconds * 1000, name);
     assert.equal(outage.detail, `The production build of the default-branch head ${INTEGRATION} could not be requested: ${how}. No request of the `
-      + `deploy hook was answered since ${w.row.production_unanswered_since}; the release keeps requesting the build by itself.`, name);
+      + `deploy hook was accepted since ${w.row.production_unanswered_since}; the release keeps requesting the build by itself.`, name);
     assert.equal(outage.action, outageAction(REPO), name);
     // The next head, refused the same way, is the same outage: not stated again.
     w.head = NEWER;
@@ -1096,14 +1102,14 @@ test('release: a refused request is stated by what it means: a refused hook at o
     assert.equal(w.hookCalls.at(-1).head, NEWER, name);
     assert.equal(w.statements.length, stated + 1, name);
   }
-  // The longest repository name keeps the whole action within its bound.
+  // The longest repository name keeps the whole action within what the project note holds.
   const long = awaitingWorld(LONG_REPO, {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK});
   long.hookAnswer = {ok: false, status: 410, reason: 'The deploy hook answered HTTP 410'};
   await long.tick();
   const [refused] = long.statements;
   assert.deepEqual([refused.kind, refused.action], ['production_request_failed', goneAction(LONG_REPO, INTEGRATION)]);
-  assert.ok(refused.action.length <= 700, String(refused.action.length));
-  assert.ok(outageAction(LONG_REPO).length <= 700);
+  assert.ok(refused.action.length <= NOTE_ACTION, String(refused.action.length));
+  assert.ok(outageAction(LONG_REPO).length <= NOTE_ACTION);
 });
 
 test('release: a hook that keeps refusing is stated once, not alternately with a pending build, and an accepted request replaces it', async () => {
@@ -1115,7 +1121,7 @@ test('release: a hook that keeps refusing is stated once, not alternately with a
   const texts = w.published.slice(stated);
   assert.ok(w.hookCalls.length >= 12, 'refused requests are retried by themselves');
   assert.equal(texts.length, 1, 'one statement for one cause: ' + texts.map(text => text.slice(0, 60)).join(' | '));
-  assert.match(texts[0], /could not be requested: the hosting provider answered HTTP 500\. No request of the deploy hook was answered since /);
+  assert.match(texts[0], /could not be requested: the hosting provider answered HTTP 500\. No request of the deploy hook was accepted since /);
   assert.deepEqual([w.row.impediment?.kind, w.row.impediment?.key], ['production_request_failed', 'down']);
   w.hookRefuses = false;
   w.advance(RELEASE_POLICY.production.requestRetryMaxSeconds);
@@ -1502,33 +1508,49 @@ test('release: several causes on one head give one consistent action', async () 
   const waiting = o.statements.at(-1);
   assert.match(waiting.detail, /concluded failure; its production migration run \S+ waits for an approval of the production environment\.$/);
   assert.equal(waiting.action, operatorCorrect(REPO));
-  // Only required runs, for the longest repository name and three causes: all listed as required and closed once, within the bound.
+  // Only required runs, for the longest repository name and three causes: all listed as required and closed once, the
+  // head named once, within what the project note holds.
   const long = awaitingWorld(LONG_REPO, {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK});
   long.head = LATER;
   const url = id => `https://github.com/${LONG_REPO}/actions/runs/${id}`;
-  long.mainRuns[LATER] = {'website-reviews.yml': [{status: 'queued', conclusion: null, repo: LONG_REPO, html_url: url(12345678901)}]};
+  long.mainRuns[LATER] = {'website-reviews.yml': [{id: 12345678901, status: 'queued', conclusion: null, repo: LONG_REPO, html_url: url(12345678901)}]};
   await long.tick();
   long.advance(Math.max(RELEASE_POLICY.production.checkGraceSeconds, RELEASE_POLICY.impedimentAfterSeconds));
   await long.tick();
   const three = long.statements.at(-1);
-  assert.equal(three.action, `All of these are required: (1) Run the qualification workflow (ci.yml) for exactly ${LATER}: a push run on the default branch `
-    + `or a dispatched run on any branch counts; (2) Run the production migration workflow (migrate.yml) on the default branch at exactly ${LATER}; `
-    + `(3) Approve, cancel or rerun the run that holds the website review run ${url(12345678901)}; the release continues once all of them succeeded.`);
-  assert.ok(three.action.length <= 700, String(three.action.length));
-  // Three runs that have not started are one action with their URLs, also within the bound.
+  assert.equal(three.action, `All of these are required: (1) Run the qualification workflow (ci.yml) for exactly ${LATER} (a push run on the default `
+    + 'branch or a dispatched run on any branch); (2) Run the production migration workflow (migrate.yml) on the default branch at exactly that commit; '
+    + `(3) Approve, cancel or rerun what holds the website review run ${url(12345678901)}; the release continues once all of them succeeded.`);
+  assert.ok(three.action.length <= NOTE_ACTION, String(three.action.length));
+  // Three runs that have not started are one action that names the first by its URL and the others by their ids (the
+  // detail names their URLs, up to its own bound), also within that bound.
   const held = awaitingWorld(LONG_REPO, {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK});
   held.head = LATER;
-  held.mainRuns[LATER] = {'ci.yml': [{status: 'queued', conclusion: null, repo: LONG_REPO, html_url: url(12345678902)}],
-    'migrate.yml': [{status: 'waiting', conclusion: null, repo: LONG_REPO, html_url: url(12345678903)}],
-    'website-reviews.yml': [{status: 'pending', conclusion: null, repo: LONG_REPO, html_url: url(12345678904)}]};
+  held.mainRuns[LATER] = {'ci.yml': [{id: 12345678902, status: 'queued', conclusion: null, repo: LONG_REPO, html_url: url(12345678902)}],
+    'migrate.yml': [{id: 12345678903, status: 'waiting', conclusion: null, repo: LONG_REPO, html_url: url(12345678903)}],
+    'website-reviews.yml': [{id: 12345678904, status: 'pending', conclusion: null, repo: LONG_REPO, html_url: url(12345678904)}]};
   await held.tick();
   held.advance(RELEASE_POLICY.impedimentAfterSeconds);
   await held.tick();
   const runs = held.statements.at(-1);
-  assert.equal(runs.action, `Approve, cancel or rerun what holds each of these runs: ${url(12345678902)}, ${url(12345678903)}, ${url(12345678904)}; `
-    + 'the release continues once all of them succeeded.');
-  assert.ok(runs.action.length <= 700, String(runs.action.length));
-  assert.equal(held.hookCalls.length + long.hookCalls.length, 0);
+  assert.equal(runs.action, `Approve, cancel or rerun what holds each of these runs: ${url(12345678902)} and runs 12345678903 and 12345678904 of the `
+    + 'same repository; the release continues once all of them succeeded.');
+  assert.ok(runs.action.length <= NOTE_ACTION, String(runs.action.length));
+  assert.ok(runs.detail.includes(url(12345678902)) && runs.detail.includes(url(12345678903)), runs.detail);
+  // A required run missing and two runs that have not started: the head named once, the later run by its id.
+  const mixed = awaitingWorld(LONG_REPO, {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK});
+  mixed.head = LATER;
+  mixed.mainRuns[LATER] = {'migrate.yml': [{id: 12345678905, status: 'queued', conclusion: null, repo: LONG_REPO, html_url: url(12345678905)}],
+    'website-reviews.yml': [{id: 12345678906, status: 'waiting', conclusion: null, repo: LONG_REPO, html_url: url(12345678906)}]};
+  await mixed.tick();
+  mixed.advance(Math.max(RELEASE_POLICY.production.checkGraceSeconds, RELEASE_POLICY.impedimentAfterSeconds));
+  await mixed.tick();
+  const two = mixed.statements.at(-1);
+  assert.equal(two.action, `All of these are required: (1) Run the qualification workflow (ci.yml) for exactly ${LATER} (a push run on the default `
+    + `branch or a dispatched run on any branch); (2) Approve, cancel or rerun what holds each of these runs: ${url(12345678905)} and run 12345678906 of `
+    + 'the same repository; the release continues once all of them succeeded.');
+  assert.ok(two.action.length <= NOTE_ACTION, String(two.action.length));
+  assert.equal(held.hookCalls.length + long.hookCalls.length + mixed.hookCalls.length, 0);
 });
 
 test('release: a provider that does not answer is stated once per outage, however many heads are pushed', async () => {
@@ -1541,7 +1563,7 @@ test('release: a provider that does not answer is stated once per outage, howeve
   const waiting = w.statements.at(-1);
   assert.equal(waiting.kind, 'production_pending');
   assert.equal(waiting.detail, `Production runs ${BASE}; the default-branch head is ${INTEGRATION}. Its production build was requested 1 time, most recently `
-    + 'now, and that request was not answered: the hosting provider answered HTTP 503.');
+    + 'now, and that request was not accepted: the hosting provider answered HTTP 503.');
   assert.doesNotMatch(waiting.detail, /the provider or the network did not answer/);
   const from = w.statements.length;
   for (const head of PUSHED) {
@@ -1572,7 +1594,7 @@ test('release: a provider that does not answer is stated once per outage, howeve
   for (let i = 0; i < 5 && !t.statements.length; i++) await t.tick();
   assert.equal(t.hookCalls.length, 2);
   assert.equal(t.statements.at(-1)?.kind, 'production_pending');
-  assert.match(t.statements.at(-1).detail, /that request was not answered: the request got no answer \(TimeoutError\); the provider may still have started a build\.$/);
+  assert.match(t.statements.at(-1).detail, /that request was not accepted: the request got no answer \(TimeoutError\); the provider may still have started a build\.$/);
   // So too while another release merges or the checks of a new head run: those waits are not stated without how the
   // last request went; the next request states it.
   for (const wait of ['sibling', 'checks']) {
@@ -1593,7 +1615,7 @@ test('release: a provider that does not answer is stated once per outage, howeve
     for (let i = 0; i < 40 && !u.statements.length; i++) await u.tick();
     assert.equal(u.hookCalls.length, 2, wait);
     assert.equal(u.statements.at(-1)?.kind, 'production_pending', wait);
-    assert.match(u.statements.at(-1).detail, /, and that request was not answered: the hosting provider answered HTTP 503\.$/, wait);
+    assert.match(u.statements.at(-1).detail, /, and that request was not accepted: the hosting provider answered HTTP 503\.$/, wait);
   }
 });
 
@@ -1609,7 +1631,7 @@ test('release: a required run that has not started is waited for only so long, t
     assert.match(held?.detail ?? '', new RegExp(`its production migration run (\\S+) has not started since \\S+ \\(${status}\\): another run of its `
       + 'concurrency group, a runner, or an approval of the production environment can hold it\\.$'), status);
     const url = /production migration run (\S+) has not started/.exec(held.detail)[1];
-    assert.equal(held.action, `Approve, cancel or rerun the run that holds the production migration run ${url}; the release continues once it succeeded.`, status);
+    assert.equal(held.action, `Approve, cancel or rerun what holds the production migration run ${url}; the release continues once it succeeded.`, status);
     assert.equal(w.hookCalls.length, 1, status);
   }
   // A run in progress ends by itself (its job timeouts end it): pending however long it runs.
@@ -1790,7 +1812,7 @@ test('release: only a statement that asks a person to act stands; a failing step
   await o.tick();
   assert.equal(o.hookCalls.length, 1);
   assert.equal(o.row.impediment?.kind, 'production_pending');
-  // A refused hook's statement stands when the next request is not answered: nothing has shown that the hook works.
+  // A refused hook's statement stands when the next request is not accepted: nothing has shown that the hook works.
   const g = hooked();
   await toAwaitingProduction(g);
   g.advance(RELEASE_POLICY.production.noticeSeconds + 1);
@@ -1829,7 +1851,7 @@ test('release: what is said of a request and of production is exact (a thrown ca
     assert.deepEqual([w.row.impediment?.kind, w.row.impediment?.key], ['production_request_failed', 'down'], how);
     assert.match(w.row.impediment.detail, new RegExp(`could not be requested: ${how.replace(/[()]/g, '\\$&')}\\. No request`), how);
   }
-  // An outage is stated only once more than the notice period passed since no request was answered: a request of a new
+  // An outage is stated only once more than the notice period passed since no request was accepted: a request of a new
   // head at exactly that time is not one yet.
   const o = hooked();
   await toAwaitingProduction(o);
@@ -1985,7 +2007,7 @@ test('release: a head whose website review alone is still to succeed is neither 
   assert.deepEqual([t.row.state, t.row.failure_reason], ['failed', 'production_deployment_timeout']);
   assert.ok(t.published.at(-1).endsWith(`Minimum action: ${timeoutAction(REPO, INTEGRATION)}`));
 
-  // For the longest repository name, every one of these actions is stored and published whole, within its bound.
+  // For the longest repository name, every one of these actions is stored and published whole, within what the project note holds.
   const whole = [], stated = (w, action) => whole.push([w.statements.at(-1).action, w.published.at(-1), action]);
   for (const withHook of [false, true]) {
     const long = awaitingWorld(LONG_REPO, withHook ? {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK} : {});
@@ -2007,7 +2029,7 @@ test('release: a head whose website review alone is still to succeed is neither 
   stated(limited, limitAction(LONG_REPO, LATER));
   assert.equal(whole.length, 5);
   for (const [stored, published, action] of whole) {
-    assert.ok(action.length <= 700, String(action.length));
+    assert.ok(action.length <= NOTE_ACTION, String(action.length));
     assert.equal(stored, action);
     assert.ok(published.includes(`Minimum action: ${action}\n\n`), action.slice(0, 80));
   }
@@ -2015,9 +2037,390 @@ test('release: a head whose website review alone is still to succeed is neither 
   expired.advance(RELEASE_POLICY.production.timeoutSeconds + 1);
   await expired.tick();
   assert.equal(expired.row.failure_reason, 'production_deployment_timeout');
-  assert.ok(timeoutAction(LONG_REPO, INTEGRATION).length <= 700);
+  assert.ok(timeoutAction(LONG_REPO, INTEGRATION).length <= NOTE_ACTION);
   assert.ok(expired.published.at(-1).endsWith(`Minimum action: ${timeoutAction(LONG_REPO, INTEGRATION)}`));
-  assert.ok(outageAction(LONG_REPO).length <= 700);
+  assert.ok(outageAction(LONG_REPO).length <= NOTE_ACTION);
+});
+
+// Runs of the given workflows as runs of `repository`; the current statement as its kind and key.
+const runsOf = (repository, runs) => Object.fromEntries(Object.entries(runs).map(([file, list]) => [file, list.map(run => ({...run, repo: repository}))]));
+const current = w => [w.row.impediment?.kind, w.row.impediment?.key];
+const RUNNING = () => ({'ci.yml': [{status: 'in_progress', conclusion: null}], 'migrate.yml': [{status: 'in_progress', conclusion: null}]});
+const REFUSED = 'The hosting provider refused the deploy hook at the last request, so the release cannot request the build itself.';
+
+test('release: a statement that asks a person to act about an earlier head is replaced at once when the default branch moved on, once per move', async () => {
+  // The hook was refused, the next requests get no answer, then a head is pushed (within the notice period and after it).
+  for (const pushAt of [0, RELEASE_POLICY.production.noticeSeconds]) {
+    const w = hooked();
+    await toAwaitingProduction(w);
+    w.hookAnswer = {ok: false, status: 404, reason: 'The deploy hook answered HTTP 404'};
+    await w.tick();
+    w.hookAnswer = {ok: false, status: null, reason: 'The deploy hook could not be reached (TimeoutError)', error: 'TimeoutError'};
+    for (const end = w.clock() + (pushAt + 1200) * 1000; w.clock() < end;) await w.tick();
+    assert.deepEqual([w.row.production_request_outcome, ...current(w)], ['down', 'production_request_failed', INTEGRATION + 'gone'], String(pushAt));
+    const before = w.statements.length;
+    w.head = NEWER;
+    w.mainRuns[NEWER] = RUNNING();
+    await w.tick();
+    // At once: what holds for the new head, which needs nobody while its checks run.
+    assert.deepEqual(current(w), ['production_pending', undefined], String(pushAt));
+    assert.equal(w.row.impediment.minimumAction, checksPending(REPO), String(pushAt));
+    for (let i = 0; i < 40; i++) await w.tick();
+    w.mainRuns[NEWER] = checked(NEWER);
+    for (let i = 0; i < 30; i++) await w.tick();
+    assert.ok(w.hookCalls.some(call => call.head === NEWER), String(pushAt));
+    // Nothing more while the head stays, but an outage that lasted the notice period by then.
+    assert.deepEqual(w.statements.slice(before).map(statement => [statement.kind, statement.key]),
+      [['production_pending', undefined], ...pushAt ? [['production_request_failed', 'down']] : []], String(pushAt));
+  }
+
+  // Without a hook: the release asked to deploy a head; the default branch moves on to a head whose checks run.
+  const o = world();
+  await toAwaitingProduction(o);
+  o.head = LATER;
+  o.mainRuns[LATER] = {'ci.yml': [{status: 'completed', conclusion: 'success', jobs: passedGate(LATER)}], 'migrate.yml': [{status: 'waiting', conclusion: null}]};
+  for (let i = 0; i < 40; i++) await o.tick();
+  assert.equal(o.row.impediment?.kind, 'production_head_unverified');
+  Object.assign(o.mainRuns[LATER]['migrate.yml'][0], {status: 'completed', conclusion: 'success'});
+  await o.tick();
+  assert.deepEqual(current(o), ['production_deployment_pending', LATER]);
+  const asked = o.statements.length;
+  o.head = NEWER;
+  o.mainRuns[NEWER] = RUNNING();
+  await o.tick();
+  assert.deepEqual(current(o), ['production_deployment_pending', NEWER]);
+  assert.equal(o.row.impediment.minimumAction, deployAction(REPO, NEWER));
+  assert.ok(o.row.impediment.detail.endsWith(` Production must run exactly the default-branch head ${NEWER} (it contains the merge ${INTEGRATION}).`),
+    o.row.impediment.detail);
+  for (let i = 0; i < 30; i++) await o.tick();
+  o.mainRuns[NEWER] = checked(NEWER);
+  for (let i = 0; i < 30; i++) await o.tick();
+  assert.equal(o.statements.length, asked + 1, 'one statement for one move');
+
+  // With a usable hook: a head without runs was to be corrected; the default branch moves on to a head whose checks run.
+  const h = await requestedThenMoved();
+  for (let i = 0; i < 20; i++) await h.tick();
+  assert.equal(h.row.impediment?.kind, 'production_head_unverified');
+  assert.equal(h.row.impediment.key.slice(0, 40), LATER);
+  const stated = h.statements.length;
+  h.head = NEWER;
+  h.mainRuns[NEWER] = RUNNING();
+  await h.tick();
+  assert.deepEqual(current(h), ['production_pending', undefined]);
+  assert.equal(h.row.impediment.minimumAction, checksPending(REPO));
+  for (let i = 0; i < 40; i++) await h.tick();
+  h.mainRuns[NEWER] = checked(NEWER);
+  for (let i = 0; i < 5; i++) await h.tick();
+  assert.equal(h.hookCalls.at(-1).head, NEWER);
+  assert.equal(h.statements.length, stated + 1, 'one statement for one move');
+
+  // Production runs the new head while its checks run: nobody needs to act, said at once.
+  const p = world();
+  await toAwaitingProduction(p);
+  p.head = LATER;
+  p.mainRuns[LATER] = failedQualification(LATER);
+  await p.tick();
+  assert.equal(p.row.impediment?.kind, 'production_head_unverified');
+  p.head = NEWER;
+  p.env.VERCEL_GIT_COMMIT_SHA = NEWER;
+  p.mainRuns[NEWER] = RUNNING();
+  await p.tick();
+  assert.deepEqual(current(p), ['production_pending', undefined]);
+  assert.match(p.row.impediment.detail, new RegExp(`^Production runs ${NEWER}, the default-branch head, which contains the merge ${INTEGRATION}; its checks are `));
+  const quiet = p.statements.length;
+  for (let i = 0; i < 10; i++) await p.tick();
+  assert.equal(p.statements.length, quiet);
+
+  // The head moves back to the one whose build was just requested: the wait for that build, with how that request went.
+  for (const answer of [null, {ok: false, status: 503, reason: 'The deploy hook answered HTTP 503'}]) {
+    const b = hooked();
+    await toAwaitingProduction(b);
+    b.hookAnswer = answer;
+    await b.tick();
+    b.hookAnswer = null;
+    b.head = LATER;
+    b.mainRuns[LATER] = failedQualification(LATER);
+    await b.tick();
+    assert.equal(b.row.impediment?.kind, 'production_head_unverified');
+    b.head = INTEGRATION;
+    await b.tick();
+    assert.equal(b.hookCalls.length, 1, 'awaited within the retry interval');
+    assert.deepEqual(current(b), ['production_pending', undefined]);
+    assert.match(b.row.impediment.detail, new RegExp(`the default-branch head is ${INTEGRATION}\\. Its production build was requested 1 time, most recently at \\S+${
+      answer ? ', and that request was not accepted' : ''}\\.$`));
+  }
+  // The same after a refused hook: the request to deploy that head, with the refusal.
+  const n = hooked();
+  await toAwaitingProduction(n);
+  n.hookAnswer = {ok: false, status: 404, reason: 'The deploy hook answered HTTP 404'};
+  await n.tick();
+  n.head = LATER;
+  n.mainRuns[LATER] = failedQualification(LATER);
+  await n.tick();
+  assert.equal(n.row.impediment?.kind, 'production_head_unverified');
+  n.head = INTEGRATION;
+  await n.tick();
+  assert.equal(n.hookCalls.length, 1, 'awaited within the retry interval');
+  assert.deepEqual(current(n), ['production_deployment_pending', INTEGRATION]);
+  assert.equal(n.row.impediment.detail, `Production runs ${BASE}; the default-branch head is ${INTEGRATION}, which is verified. ${REFUSED} Production must run exactly `
+    + `${INTEGRATION}.`);
+
+  // The head moves on to one whose checks already succeeded, and its first request is not accepted either: what holds
+  // for that head, at once (the outage has not lasted the notice period).
+  const v = hooked();
+  await toAwaitingProduction(v);
+  v.hookAnswer = {ok: false, status: 404, reason: 'The deploy hook answered HTTP 404'};
+  await v.tick();
+  v.hookAnswer = {ok: false, status: 503, reason: 'The deploy hook answered HTTP 503'};
+  v.advance(RELEASE_POLICY.production.requestRetrySeconds);
+  await v.tick();
+  assert.deepEqual([v.hookCalls.length, v.row.production_request_outcome, ...current(v)], [2, 'down', 'production_request_failed', INTEGRATION + 'gone']);
+  v.head = NEWER;
+  v.mainRuns[NEWER] = checked(NEWER);
+  await v.tick();
+  assert.deepEqual([v.hookCalls.length, v.hookCalls.at(-1).head], [3, NEWER]);
+  assert.deepEqual(current(v), ['production_pending', undefined]);
+  assert.match(v.row.impediment.detail, /most recently now, and that request was not accepted: the hosting provider answered HTTP 503\.$/);
+
+  // While another release merges: the wait for it, at once.
+  const s = await requestedThenMoved();
+  s.mainRuns[LATER] = failedQualification(LATER);
+  await s.tick();
+  s.siblings = [{id: randomUUID(), state: 'merging', production_request_head: null, production_requested_at: null}];
+  s.head = NEWER;
+  await s.tick();
+  assert.deepEqual(current(s), ['production_pending', undefined]);
+  assert.match(s.row.impediment.detail, /Another release of acme\/widgets is merging/);
+  const waiting = s.statements.length;
+  for (let i = 0; i < 5; i++) await s.tick();
+  assert.equal(s.statements.length, waiting);
+});
+
+test('release: an outage is a run of requests that are not accepted without a longer gap than the retry interval allows; after one it starts anew', async () => {
+  // A request gets no answer; the head then fails its checks for eight hours, so nothing is requested; a corrected
+  // head's first request is not accepted either. That is a new outage: nobody is asked to act yet.
+  const w = hooked();
+  await toAwaitingProduction(w);
+  w.hookAnswer = {ok: false, status: null, reason: 'The deploy hook could not be reached (TimeoutError)', error: 'TimeoutError'};
+  await w.tick();
+  assert.ok(w.row.production_unanswered_since);
+  w.hookAnswer = null;
+  w.head = LATER;
+  w.mainRuns[LATER] = failedQualification(LATER);
+  for (const end = w.clock() + 8 * 3600e3; w.clock() < end;) await w.tick();
+  assert.equal(w.hookCalls.length, 1);
+  w.head = NEWER;
+  w.mainRuns[NEWER] = checked(NEWER);
+  w.hookAnswer = {ok: false, status: 502, reason: 'The deploy hook answered HTTP 502'};
+  const start = new Date(w.clock()).toISOString();
+  await w.tick();
+  assert.deepEqual([w.hookCalls.at(-1).head, w.productionRequests.at(-1).restart, w.row.production_unanswered_since], [NEWER, true, start]);
+  assert.deepEqual(current(w), ['production_pending', undefined]);
+  assert.match(w.row.impediment.detail, /most recently now, and that request was not accepted: the hosting provider answered HTTP 502\.$/);
+  // It is stated once its requests, none further apart than that, span the notice period.
+  const from = w.productionRequests.length;
+  for (const end = w.clock() + 9 * 3600e3; w.clock() < end && w.row.impediment?.key !== 'down';) await w.tick();
+  assert.deepEqual(current(w), ['production_request_failed', 'down']);
+  assert.equal(w.row.production_unanswered_since, start);
+  assert.ok(w.statements.at(-1).at - Date.parse(start) > RELEASE_POLICY.production.noticeSeconds * 1000);
+  assert.ok(w.productionRequests.length - from >= 4);
+  assert.deepEqual(w.productionRequests.slice(from).filter(answer => 'restart' in answer), []);
+  // The gap: longer than the longest retry interval and the slowest production poll (both policy values), not one second less.
+  for (const policy of [undefined, {production: {...RELEASE_POLICY.production, requestRetryMaxSeconds: 3 * 3600},
+    pollSeconds: {...RELEASE_POLICY.pollSeconds, production: 1200, productionSlow: 900}}]) {
+    const values = {...RELEASE_POLICY, ...policy};
+    const gap = values.production.requestRetryMaxSeconds + Math.max(values.pollSeconds.production, values.pollSeconds.productionSlow);
+    for (const [late, restarted] of [[0, false], [1, true]]) {
+      const g = hooked();
+      await toAwaitingProduction(g);
+      g.hookAnswer = {ok: false, status: 503, reason: 'The deploy hook answered HTTP 503'};
+      await g.tick({policy});
+      const since = g.row.production_unanswered_since, requested = Date.parse(g.row.production_requested_at);
+      g.advance((requested + (gap + late) * 1000 - g.clock()) / 1000);
+      await g.tick({policy});
+      assert.equal(g.hookCalls.length, 2, `${gap} ${late}`);
+      assert.equal('restart' in g.productionRequests.at(-1), restarted, `${gap} ${late}`);
+      assert.equal(g.row.production_unanswered_since, restarted ? new Date(requested + (gap + late) * 1000).toISOString() : since, `${gap} ${late}`);
+    }
+  }
+  // A refused hook after such a gap starts no outage: its answer is recorded without restart, and stated at once.
+  const r = hooked();
+  await toAwaitingProduction(r);
+  r.hookAnswer = {ok: false, status: 503, reason: 'The deploy hook answered HTTP 503'};
+  await r.tick();
+  const gap = RELEASE_POLICY.production.requestRetryMaxSeconds + Math.max(RELEASE_POLICY.pollSeconds.production, RELEASE_POLICY.pollSeconds.productionSlow);
+  r.advance((Date.parse(r.row.production_requested_at) + (gap + 1) * 1000 - r.clock()) / 1000);
+  r.hookAnswer = {ok: false, status: 404, reason: 'The deploy hook answered HTTP 404'};
+  await r.tick();
+  assert.equal(r.hookCalls.length, 2);
+  assert.deepEqual([r.productionRequests.at(-1).refusal, 'restart' in r.productionRequests.at(-1), r.row.production_unanswered_since], ['gone', false, null]);
+  assert.deepEqual(current(r), ['production_request_failed', INTEGRATION + 'gone']);
+});
+
+test('release: a required run that is run again is measured from the start of its new attempt', async () => {
+  // GitHub keeps the id and the creation time of a run that is run again, and sets its start time anew.
+  for (const make of [requestedThenMoved, async () => { const w = world(); await toAwaitingProduction(w); w.head = LATER; return w; }]) {
+    const w = await make();
+    const created = new Date(w.clock() - 2 * 24 * 3600e3).toISOString(), started = new Date(w.clock()).toISOString();
+    w.mainRuns[LATER] = {'ci.yml': [{status: 'completed', conclusion: 'success', jobs: passedGate(LATER)}],
+      'migrate.yml': [{status: 'queued', conclusion: null, created_at: created, run_started_at: started}]};
+    await w.tick();
+    w.advance(RELEASE_POLICY.impedimentAfterSeconds - 60);
+    await w.tick();
+    assert.deepEqual(unverifiedStatements(w), [], 'not held until impedimentAfterSeconds after its new start');
+    await w.tick();
+    const [held] = unverifiedStatements(w);
+    assert.match(held?.detail ?? '', new RegExp(`its production migration run \\S+ has not started since ${started} \\(queued\\): another run`));
+  }
+});
+
+test('release: a request to deploy names exactly the commit that production must run', async () => {
+  // Without a hook, the merge itself; then the default-branch head it moved on to, which contains the merge.
+  const o = world();
+  await toAwaitingProduction(o);
+  o.advance(RELEASE_POLICY.production.noticeSeconds + 1);
+  await o.tick();
+  assert.deepEqual(current(o), ['production_deployment_pending', INTEGRATION]);
+  assert.equal(o.row.impediment.detail, `Production runs ${BASE}; the default-branch head is ${INTEGRATION}, which is verified. Production must run `
+    + `exactly ${INTEGRATION}.`);
+  o.head = LATER;
+  o.mainRuns[LATER] = checked(LATER);
+  await o.tick();
+  assert.deepEqual(current(o), ['production_deployment_pending', LATER]);
+  assert.equal(o.row.impediment.detail, `Production runs ${BASE}; the default-branch head is ${LATER}, which is verified. Production must run exactly `
+    + `the default-branch head ${LATER} (it contains the merge ${INTEGRATION}).`);
+  // A refused hook: the merge, whose build it requested; then, while another release merges, the head it moved on to.
+  const g = hooked();
+  await toAwaitingProduction(g);
+  g.hookAnswer = {ok: false, status: 404, reason: 'The deploy hook answered HTTP 404'};
+  await g.tick();
+  g.row.impediment = null;
+  await g.tick();
+  assert.deepEqual(current(g), ['production_deployment_pending', INTEGRATION]);
+  assert.equal(g.row.impediment.detail, `Production runs ${BASE}; the default-branch head is ${INTEGRATION}, which is verified. ${REFUSED} Production must `
+    + `run exactly ${INTEGRATION}.`);
+  g.siblings = [{id: randomUUID(), state: 'merging', production_request_head: null, production_requested_at: null}];
+  g.head = LATER;
+  await g.tick();
+  assert.deepEqual(current(g), ['production_deployment_pending', LATER]);
+  assert.equal(g.row.impediment.detail, `Production runs ${BASE}; the default-branch head is ${LATER}. ${REFUSED} Production must run exactly the `
+    + `default-branch head ${LATER} (it contains the merge ${INTEGRATION}).`);
+  assert.equal(g.row.impediment.minimumAction, deployAction(REPO, LATER));
+  // And while that head's checks run.
+  g.siblings = [];
+  g.head = NEWER;
+  g.mainRuns[NEWER] = RUNNING();
+  await g.tick();
+  assert.deepEqual(current(g), ['production_deployment_pending', NEWER]);
+  assert.ok(g.row.impediment.detail.endsWith(`. ${REFUSED} Production must run exactly the default-branch head ${NEWER} (it contains the merge ${INTEGRATION}).`),
+    g.row.impediment.detail);
+  assert.equal(g.hookCalls.length, 1);
+});
+
+test('release: an accepted request is recorded and resolves what was stated even when the head cannot be read again after it', async () => {
+  const w = hooked();
+  await toAwaitingProduction(w);
+  w.hookAnswer = {ok: false, status: 404, reason: 'The deploy hook answered HTTP 404'};
+  await w.tick();
+  assert.deepEqual(current(w), ['production_request_failed', INTEGRATION + 'gone']);
+  w.hookAnswer = null;
+  w.advance(RELEASE_POLICY.production.requestRetrySeconds);
+  // Every read of the head before the call succeeds; the one after it fails.
+  const getRef = w.gh.git.getRef, calls = w.hookCalls.length, from = w.events.length;
+  w.gh.git.getRef = async args => { if (w.hookCalls.length > calls) throw Object.assign(Error('Server Error'), {status: 502}); return getRef(args); };
+  await w.tick();
+  w.gh.git.getRef = getRef;
+  assert.equal(w.hookCalls.length, calls + 1);
+  assert.equal(w.events.slice(from).filter(event => event === 'project_release_record:production_requested').length, 2, 'the request and its answer');
+  assert.deepEqual([w.productionRequests.at(-1).outcome, w.productionRequests.at(-1).detail, w.row.production_request_outcome], ['requested', null, 'requested']);
+  assert.deepEqual(current(w), ['production_pending', undefined]);
+  assert.match(w.row.impediment.detail, /Its production build was requested \(2 times, most recently now\)\.$/);
+});
+
+test('release: every action stated while awaiting production fits the project note whole for the longest repository name', async () => {
+  const hook = {PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK: HOOK}, url = id => `https://github.com/${LONG_REPO}/actions/runs/${id}`;
+  const actions = new Map();
+  const keep = (name, w, kind) => {
+    const statement = w.statements.at(-1);
+    assert.equal(statement?.kind, kind, name);
+    actions.set(name, [statement.action, w.published.at(-1)]);
+  };
+  // Two required runs missing and one that has not started; three that have not started; one missing and two that have not started.
+  for (const [name, runs] of [
+    ['all required', {'website-reviews.yml': [{id: 12345678901, status: 'queued', conclusion: null, html_url: url(12345678901)}]}],
+    ['three held', {'ci.yml': [{id: 12345678902, status: 'queued', conclusion: null, html_url: url(12345678902)}],
+      'migrate.yml': [{id: 12345678903, status: 'waiting', conclusion: null, html_url: url(12345678903)}],
+      'website-reviews.yml': [{id: 12345678904, status: 'pending', conclusion: null, html_url: url(12345678904)}]}],
+    ['one missing, two held', {'migrate.yml': [{id: 12345678905, status: 'queued', conclusion: null, html_url: url(12345678905)}],
+      'website-reviews.yml': [{id: 12345678906, status: 'waiting', conclusion: null, html_url: url(12345678906)}]}]]) {
+    const w = awaitingWorld(LONG_REPO, hook);
+    w.head = LATER;
+    w.mainRuns[LATER] = runsOf(LONG_REPO, runs);
+    await w.tick();
+    w.advance(Math.max(RELEASE_POLICY.production.checkGraceSeconds, RELEASE_POLICY.impedimentAfterSeconds));
+    await w.tick();
+    keep(name, w, 'production_head_unverified');
+  }
+  // A head to correct, with and without a hook.
+  for (const [name, env] of [['correct, hook', hook], ['correct, no hook', {}]]) {
+    const w = awaitingWorld(LONG_REPO, env);
+    w.head = LATER;
+    w.mainRuns[LATER] = runsOf(LONG_REPO, failedQualification(LATER));
+    await w.tick();
+    keep(name, w, 'production_head_unverified');
+  }
+  // Checks still running past the notice period (CHECKS); a head to deploy without a hook; the request limit.
+  for (const [name, env, kind, setup] of [['checks', hook, 'production_pending'], ['deploy', {}, 'production_deployment_pending'],
+    ['limit', hook, 'production_request_limit', w => { w.row.production_requests = RELEASE_POLICY.production.requestLimit; }]]) {
+    const w = awaitingWorld(LONG_REPO, env);
+    setup?.(w);
+    w.advance(RELEASE_POLICY.production.noticeSeconds + 1);
+    w.head = LATER;
+    w.mainRuns[LATER] = runsOf(LONG_REPO, RUNNING());
+    await w.tick();
+    keep(name, w, kind);
+  }
+  // A refused hook, a head to deploy while it is refused, and an outage.
+  const gone = awaitingWorld(LONG_REPO, hook);
+  gone.hookAnswer = {ok: false, status: 404, reason: 'The deploy hook answered HTTP 404'};
+  await gone.tick();
+  keep('gone', gone, 'production_request_failed');
+  gone.head = LATER;
+  gone.mainRuns[LATER] = runsOf(LONG_REPO, RUNNING());
+  await gone.tick();
+  keep('deploy, refused', gone, 'production_deployment_pending');
+  const down = awaitingWorld(LONG_REPO, hook);
+  down.hookAnswer = {ok: false, status: 503, reason: 'The deploy hook answered HTTP 503'};
+  for (const end = down.clock() + 9 * 3600e3; down.clock() < end && down.row.impediment?.key !== 'down';) await down.tick();
+  keep('outage', down, 'production_request_failed');
+  // Waits that need nobody: another release merging, a requested build, production running a head whose checks run.
+  const sibling = awaitingWorld(LONG_REPO, hook);
+  sibling.advance(RELEASE_POLICY.production.noticeSeconds + 1);
+  sibling.siblings = [{id: randomUUID(), state: 'merging', production_request_head: null, production_requested_at: null}];
+  await sibling.tick();
+  keep('sibling', sibling, 'production_pending');
+  const awaited = awaitingWorld(LONG_REPO, hook);
+  awaited.row.awaiting_production_at = new Date(awaited.clock() - (RELEASE_POLICY.production.noticeSeconds + 1) * 1000).toISOString();
+  await awaited.tick();
+  await awaited.tick();
+  keep('requested', awaited, 'production_pending');
+  const runs = awaitingWorld(LONG_REPO, {...hook, VERCEL_GIT_COMMIT_SHA: LATER});
+  runs.advance(RELEASE_POLICY.production.noticeSeconds + 1);
+  runs.head = LATER;
+  runs.mainRuns[LATER] = runsOf(LONG_REPO, RUNNING());
+  await runs.tick();
+  keep('production runs it', runs, 'production_pending');
+  // The production timeout.
+  const expired = awaitingWorld(LONG_REPO);
+  expired.advance(RELEASE_POLICY.production.timeoutSeconds + 1);
+  await expired.tick();
+  assert.equal(expired.row.failure_reason, 'production_deployment_timeout');
+  actions.set('timeout', [timeoutAction(LONG_REPO, INTEGRATION), expired.published.at(-1) + '\n\n']);
+  assert.equal(actions.size, 15);
+  for (const [name, [action, published]] of actions) {
+    assert.ok(action.length <= NOTE_ACTION, `${name}: ${action.length}`);
+    assert.ok(published.includes(`Minimum action: ${action}\n\n`), name);
+  }
 });
 
 test('release: the description of the release phase names every check of a head where it says when a head is deployed or requested', () => {
@@ -2033,4 +2436,31 @@ test('release: the description of the release phase names every check of a head 
     /with the action to correct the branch and then deploy exactly the corrected head once its own checks succeeded\)\. Otherwise it asks to deploy exactly the default-branch head \(`production_deployment_pending`, keyed by the head; while that head's checks still run, once they succeeded\)/])
     assert.match(section, condition);
   assert.doesNotMatch(section, /qualification and (?:the )?production migration succeeded/);
+});
+
+test('release: the description of the release phase says when a statement is replaced, when an outage starts anew, from when a run is measured, and that every action fits the project note', () => {
+  const section = readFileSync('docs/developer-orchestrator/general-delivery.md', 'utf8').split('\n## 8. Release\n')[1].split('\n## ')[0].replace(/\s+/g, ' ');
+  for (const sentence of [
+    // A statement about an earlier head.
+    'Once the default-branch head moved on from the head it is about, what holds for the new head is stated at once in its place, not after the notice '
+      + 'period: the wait (or, while the hook is refused or without a hook, the request to deploy exactly that head). That replacement is made at most once '
+      + 'per move; a head that does not move is not stated again.',
+    // An outage.
+    'Down (no answer, a timeout, 408, 429 or 5xx): the request was not accepted; recorded, not stated by itself; the release requests again by itself. '
+      + 'Only when no request was accepted for six hours (`noticeSeconds`, counted from `production_unanswered_since`) is it stated',
+    'An outage is a run of such requests none further apart than the longest retry interval and the slowest production poll (2 hours and 10 minutes, '
+      + "`requestRetryMaxSeconds` and `pollSeconds.productionSlow`): after a longer gap without a request (while the head's checks failed, or another "
+      + 'release merged), the next request that is not accepted starts a new outage (the release records it with `restart`).',
+    'since when no request was accepted (`production_unanswered_since`, the start of the current outage).',
+    // A run that is run again.
+    'after its latest attempt started (a run that is run again keeps its id and creation time, and its start time is set anew)',
+    // The project note.
+    'Every action fits the project note whole (`Release waiting (<kind>): ` and at most 600 characters of the action), also for the longest repository '
+      + 'name GitHub allows: several runs that have not started are one action that names the first by its URL and the others by their ids, and a list of '
+      + 'required actions names the commit once ("that commit" after it). The detail names each run by its URL, as far as its own bound of 900 characters allows.',
+    // The commit production must run.
+    'Its detail names the commit production must run: exactly that head (which contains the merge), or the merge itself while it is the head.',
+  ]) assert.ok(section.includes(sentence), sentence);
+  // After an HTTP status, no request is said to be unanswered.
+  assert.doesNotMatch(section, /(?:was|were) not answered|no request was answered|answered no request/);
 });
