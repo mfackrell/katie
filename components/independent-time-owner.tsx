@@ -79,7 +79,7 @@ function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boo
     <label className={label}>Scheduled sessions (one UTC ISO timestamp per line)<textarea className={field} name="schedule" rows={5} required/></label>
     <label className={label}>Original owner-approved charter file (exact UTF-8)<input className={field} type="file" name="charterFile" accept=".md,.txt,text/markdown,text/plain"/></label>
     <label className={label}>Or paste the original charter, preserving its final newline<textarea className={field} name="charter" rows={6} maxLength={24000}/></label>
-    <label className={label}>Katie's original self-authored personality file (exact UTF-8 Markdown)<input className={field} type="file" name="personalityFile" accept=".md,.txt,text/markdown,text/plain"/></label>
+    <label className={label}>Katie&apos;s original self-authored personality file (exact UTF-8 Markdown)<input className={field} type="file" name="personalityFile" accept=".md,.txt,text/markdown,text/plain"/></label>
     <label className={label}>Or paste the original personality, preserving its final newline<textarea className={field} name="personality" rows={6} maxLength={12000}/></label>
     {inputError&&<p role="alert" className="text-sm text-red-300">{inputError}</p>}
     <label className={label}>Reference to independent evidence of self-authorship<input className={field} name="provenance" maxLength={512} required/></label>
@@ -105,6 +105,8 @@ export function IndependentTimeOwner({mutationsEnabled=false,activationEnabled=f
   const [rollback,setRollback]=useState("");
   const generation=useRef(0),snapshotRequest=useRef(0),recordRequest=useRef(0),commandRequest=useRef(0);
   const [stopping,setStopping]=useState(false);
+  // Deliberately increment the latest request epoch, not the effect's old value.
+  const invalidateGeneration=useCallback(()=>{++generation.current;},[]);
   const clearPrivateState=useCallback(()=>{
     ++generation.current;++snapshotRequest.current;++recordRequest.current;++commandRequest.current;
     setSnapshot(null);setRecords(null);setLeft(null);setRight(null);setRollback("");setApproval(false);setReason("");setSchedule("");
@@ -160,8 +162,8 @@ export function IndependentTimeOwner({mutationsEnabled=false,activationEnabled=f
         if(session)scheduleRefresh();else setStatus("Verified owner session required.");
       }
     }).data.subscription;
-    return()=>{active=false;if(timer!==undefined)window.clearTimeout(timer);++generation.current;window.removeEventListener("katie-owner-session-changed",listener);subscription?.unsubscribe();};
-  },[refresh,clearPrivateState]);
+    return()=>{active=false;if(timer!==undefined)window.clearTimeout(timer);invalidateGeneration();window.removeEventListener("katie-owner-session-changed",listener);subscription?.unsubscribe();};
+  },[refresh,clearPrivateState,invalidateGeneration]);
   const trial=snapshot?.trial??null;
   useEffect(()=>{
     ++recordRequest.current;setRecords(null);setLeft(null);setRight(null);setRollback("");setRecordBusy(false);
