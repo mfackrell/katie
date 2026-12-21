@@ -75,7 +75,7 @@ test('the deploy hook is configured with a new hook, the others deleted by a per
   const turnOn=configuration.findIndex(([name])=>name==='turn on automatic assignment and read it back');
   assert.doesNotMatch(text.slice(0,found[turnOn]),/turn (?:on automatic|automatic (?:domain )?assignment on)/i,path);
   assert.match(text,/deleting a hook revokes every copy of its URL/i,path);
-  // The order of bcc86412 (every hook deleted first, by whoever configures) and its invariant are gone.
+  // The earlier order (every hook deleted first, by whoever configures) and its invariant are gone.
   assert.doesNotMatch(text,/delete every existing deploy hook|first delete every|created before the first step/i,path);
   assert.doesNotMatch(text,/first turn on automatic|automatic assignment on, a new deploy hook/i,path);
   assert.doesNotMatch(text,/(?:deleting|delete) or regenerat/i,path+': regenerating is no revocation step');
