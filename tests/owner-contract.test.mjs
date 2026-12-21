@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash,createHmac} from "node:crypto";
-import {validConfig,parseCommand,parseSnapshot,parseRecords,parseReceipt,parseUsd} from "../lib/independent-time/owner-contract.ts";
+import {validConfig,parseCommand,parseSnapshot,parseRecords,parseReceipt,parseUsd,parseDraftSetup,parseApprovedDraftSetup,draftSetupFields} from "../lib/independent-time/owner-contract.ts";
 import {bridgeConfig,signOwnerRequest} from "../lib/independent-time/owner-signing.ts";
 const uuid="22222222-2222-4222-8222-222222222222",trialId="11111111-1111-4111-8111-111111111111",digest="9".repeat(64);
 const config={startsAt:"2027-01-01T00:00:00Z",expiresAt:"2027-01-29T00:00:00Z",scheduledAt:["2027-01-02T00:00:00Z","2027-01-04T00:00:00Z"],budgetMicrousd:100000000,sessionBudgetMicrousd:8000000,maxDurationSeconds:3600,maxScheduledSessions:12,maxTrialTokens:100000, maxSessionTokens:10000,maxSessionToolCalls:20,maxArtifactBytes:200000,maxContextBytes:20000,maxStepSeconds:40};
@@ -70,4 +70,31 @@ test("feature and configuration fail closed; HMAC binds origin, time, nonce, end
   const expected=createHmac("sha256",Buffer.from(key,"base64url")).update(["katie-independent-time-owner-v1",c.origin,"POST",path,String(time/1000),nonce,digest].join("\n")).digest("hex");
   assert.equal(h["x-it-owner-signature"],expected);
   assert.notEqual(h["x-it-owner-signature"],signOwnerRequest(c,"POST",path,'{"x":2}',time,nonce)["x-it-owner-signature"]);
+});
+
+test("new debit is distinct from actual posted and unresolved, both fields required and remaining verified exactly",()=>{
+ const trial={...snapshot.trial,state:"active",approvedBudgetMicrousd:100000000,postedMicrousd:84,reservedMicrousd:920,unresolvedMicrousd:44,budgetDebitedMicrousd:2842,invoicePendingCount:1,remainingMicrousd:99996110};
+ const accepted=parseSnapshot({...snapshot,trial});assert(accepted);assert.equal(accepted.trial.postedMicrousd,84);assert.equal(accepted.trial.budgetDebitedMicrousd,2842);assert.equal(accepted.trial.invoicePendingCount,1);
+ for(const change of [{budgetDebitedMicrousd:null},{invoicePendingCount:null},{invoicePendingCount:-1},{budgetDebitedMicrousd:-1},{invoicePendingCount:1.5},{remainingMicrousd:99998952},{postedMicrousd:2926},{budgetDebitedMicrousd:Infinity}])assert.equal(parseSnapshot({...snapshot,trial:{...trial,...change}}),null);
+ for(const field of ["budgetDebitedMicrousd","invoicePendingCount"]){const incomplete={...trial};delete incomplete[field];assert.equal(parseSnapshot({...snapshot,trial:incomplete}),null);}
+ const legacy=parseSnapshot(snapshot);assert(legacy);assert.equal(legacy.trial.budgetDebitedMicrousd,undefined);assert.equal(legacy.trial.invoicePendingCount,undefined);
+ const zero={...trial,postedMicrousd:Number.MAX_SAFE_INTEGER,reservedMicrousd:Number.MAX_SAFE_INTEGER,unresolvedMicrousd:Number.MAX_SAFE_INTEGER,remainingMicrousd:0};assert(parseSnapshot({...snapshot,trial:zero}));
+});
+
+test("offline setup parser accepts only exact data shape and fills visible form values, never a command",async()=>{
+  const charter="# Synthetic charter\n\nAccented é and trailing spaces  \n",personality="# Katie, sandbox personality layer, v1\n\nSynthetic private-free fixture 🧪.\n";
+  const setup={version:1,config:{...config,sessionBudgetMicrousd:8330001},charter,personality,selfAuthoredEvidenceRef:"fixture:offline"};
+  const parsed=parseDraftSetup(JSON.stringify(setup));assert.deepEqual(parsed,setup);
+  const fields=draftSetupFields(parsed);assert.equal(fields.startsAt,config.startsAt);assert.equal(fields.schedule,config.scheduledAt.join("\n"));
+  assert.equal(fields.budget,"100.000000");assert.equal(fields.sessionBudget,"8.330001");assert.equal(parseUsd(fields.sessionBudget),8330001);
+  assert.equal(fields.charter,charter);assert.equal(fields.personality,personality);assert.equal(fields.provenance,setup.selfAuthoredEvidenceRef);
+  assert.equal(Object.keys(fields).length,16);assert(!("action" in fields));assert(!("commandId" in fields));assert(!("authorization" in fields));
+  const rebuilt=parseCommand({action:"configure_trial",commandId:uuid,config:parsed.config,charter:fields.charter,personality:fields.personality,selfAuthoredEvidenceRef:fields.provenance});assert(rebuilt);
+  const malformed=[{...setup,version:2},{...setup,action:"activate_trial"},{...setup,commandId:uuid},{...setup,authorization:"APPROVE TRIAL"},{...setup,credential:"x"},{...setup,config:{...setup.config,ownerId:uuid}},{...setup,charter:charter+"\0"},{...setup,personality:personality.trimEnd()},{...setup,config:{...setup.config,scheduledAt:["2027-01-02T00:00:00Z","2027-01-02T00:00:00Z"]}}];
+  for(const bad of malformed)assert.equal(parseDraftSetup(JSON.stringify(bad)),null);
+  for(const raw of ["", "{", "[]", "\uFEFF"+JSON.stringify(setup)," ".repeat(65537)])assert.equal(parseDraftSetup(raw),null);
+  assert.equal(await parseApprovedDraftSetup(JSON.stringify(setup)),null);
+  // The actual private-free Git fixture is deliberately not the approved source.
+  // Even an exact evidence label cannot spoof the three independently pinned byte digests.
+  assert.equal(await parseApprovedDraftSetup(JSON.stringify({...setup,selfAuthoredEvidenceRef:"katie-independent-time-bootstrap:e3ec132c-c944-55a7-a0a0-a4ca8950cdaa"})),null);
 });

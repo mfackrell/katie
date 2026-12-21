@@ -22,7 +22,7 @@ export type Snapshot = {
   version: 1; observedAt: string;
   trial: null | { id: string; state: TrialState; revision: string; configSha256: string; config: TrialConfig;
     approvedBudgetMicrousd: number | null; postedMicrousd: number; reservedMicrousd: number;
-    unresolvedMicrousd: number; remainingMicrousd: number; activeSessionId: string | null;
+    unresolvedMicrousd: number; budgetDebitedMicrousd?: number; invoicePendingCount?: number; remainingMicrousd: number; activeSessionId: string | null;
     activePersonalityVersionId: string | null; };
 };
 export type RecordEntry = { id: string; observedAt: string; title: string; status?: string; detail?: string; content?: string; };
@@ -72,6 +72,41 @@ function validPersonality(text: unknown): text is string {
   return text.startsWith(header) && text.endsWith("\n") && !!text.slice(header.length).trim() &&
     new TextEncoder().encode(JSON.stringify({markdown:text})).byteLength<=11999;
 }
+// Offline owner setup import: no action, command identifier, credential or network
+// capability is accepted. Only the exact independently approved setup is imported.
+export type DraftSetup = {version: 1; config: TrialConfig; charter: string; personality: string; selfAuthoredEvidenceRef: string};
+export function parseDraftSetup(raw: string): DraftSetup | null {
+  if (typeof raw !== "string" || raw.length > 65536 || new TextEncoder().encode(raw).byteLength > 65536) return null;
+  let v: unknown;
+  try{v=JSON.parse(raw);}catch{return null;}
+  if (!obj(v) || !exact(v,["version","config","charter","personality","selfAuthoredEvidenceRef"]) || v.version !== 1 || !validConfig(v.config) ||
+      !validExactUtf8Text(v.charter,24000) || !validPersonality(v.personality) || !bounded(v.selfAuthoredEvidenceRef,512)) return null;
+  return v as unknown as DraftSetup;
+}
+async function textDigest(text: string): Promise<string> {
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,"0")).join("");
+}
+export async function parseApprovedDraftSetup(raw: string): Promise<DraftSetup | null> {
+  const setup=parseDraftSetup(raw);
+  if(!setup || setup.selfAuthoredEvidenceRef!=="katie-independent-time-bootstrap:e3ec132c-c944-55a7-a0a0-a4ca8950cdaa")return null;
+  const c=setup.config;
+  const canonicalConfig=JSON.stringify(Object.fromEntries(Object.keys(c).sort().map(k=>[k,c[k as keyof TrialConfig]])));
+  const [configHash,charterHash,personalityHash]=await Promise.all([textDigest(canonicalConfig),textDigest(setup.charter),textDigest(setup.personality)]);
+  return configHash==="7a78159d0137910802378551d45c705fbb30c06fddec12cc65971aeecd788227" &&
+    charterHash==="c710f5454d82cdc3253689513f310a708cb106e5f654158160441b21e52e8ced" &&
+    personalityHash==="18ed94f193d4fa581785dc48305fcda578f63534eed887a1be75e92881d767b3" ? setup:null;
+}
+// A complete form fill, not a command. Integer micros become exact USD text;
+// source Markdown strings (including the final LF) remain unchanged.
+export function draftSetupFields(setup: DraftSetup): Record<string,string> {
+  const c=setup.config;
+  const usd=(micros:number)=>String(Math.floor(micros/1000000))+"."+String(micros%1000000).padStart(6,"0");
+  return {startsAt:c.startsAt,expiresAt:c.expiresAt,budget:usd(c.budgetMicrousd),sessionBudget:usd(c.sessionBudgetMicrousd),
+    duration:String(c.maxDurationSeconds),maxSessions:String(c.maxScheduledSessions),trialTokens:String(c.maxTrialTokens),tokens:String(c.maxSessionTokens),
+    calls:String(c.maxSessionToolCalls),bytes:String(c.maxArtifactBytes),contextBytes:String(c.maxContextBytes),stepSeconds:String(c.maxStepSeconds),
+    schedule:c.scheduledAt.join("\n"),charter:setup.charter,personality:setup.personality,provenance:setup.selfAuthoredEvidenceRef};
+}
 export function parseCommand(v: unknown): OwnerCommand | null {
   if (!obj(v) || !uuid(v.commandId) || typeof v.action !== "string") return null;
   if (v.action === "configure_trial") return exact(v,["commandId","action","config","charter","personality","selfAuthoredEvidenceRef"]) &&
@@ -92,11 +127,21 @@ export function parseSnapshot(v: unknown): Snapshot | null {
   if (!obj(v) || !exact(v,["version","observedAt","trial"]) || v.version !== 1 || !instant(v.observedAt)) return null;
   if (v.trial === null) return v as unknown as Snapshot;
   const t = v.trial;
-  if (!obj(t) || !exact(t,["id","state","revision","configSha256","config","approvedBudgetMicrousd","postedMicrousd","reservedMicrousd","unresolvedMicrousd","remainingMicrousd","activeSessionId","activePersonalityVersionId"]) ||
+  if (!obj(t)) return null;
+  const baseKeys=["id","state","revision","configSha256","config","approvedBudgetMicrousd","postedMicrousd","reservedMicrousd","unresolvedMicrousd","remainingMicrousd","activeSessionId","activePersonalityVersionId"];
+  const debitPresent=Object.hasOwn(t,"budgetDebitedMicrousd"),countPresent=Object.hasOwn(t,"invoicePendingCount");
+  if (debitPresent!==countPresent || !exact(t,debitPresent?[...baseKeys,"budgetDebitedMicrousd","invoicePendingCount"]:baseKeys) ||
       !uuid(t.id) || typeof t.state !== "string" || !states.includes(t.state) || !id(t.revision) || !sha256(t.configSha256) || !validConfig(t.config)) return null;
   if (!(t.approvedBudgetMicrousd === null || integer(t.approvedBudgetMicrousd,1,t.config.budgetMicrousd))) return null;
   if (!integer(t.postedMicrousd,0) || !integer(t.reservedMicrousd,0) || !integer(t.unresolvedMicrousd,0) || !integer(t.remainingMicrousd,0) ||
       !(t.activeSessionId === null || uuid(t.activeSessionId)) || !(t.activePersonalityVersionId === null || uuid(t.activePersonalityVersionId))) return null;
+  // New authoritative debit and pending-count values are a strict pair. The
+  // old snapshot can be displayed, but only a new pair represents this rail.
+  if (debitPresent) {
+    if (!integer(t.budgetDebitedMicrousd,0) || !integer(t.invoicePendingCount,0)) return null;
+    const balance=[t.postedMicrousd,t.reservedMicrousd,t.unresolvedMicrousd,t.budgetDebitedMicrousd].reduce((remaining,amount)=>Math.max(0,remaining-amount),t.approvedBudgetMicrousd??0);
+    if (t.remainingMicrousd!==balance) return null;
+  }
   return v as unknown as Snapshot;
 }
 export function parseSection(value: unknown): RecordSection | null {
