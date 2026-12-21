@@ -167,6 +167,12 @@ const vercel = (login: string | undefined) => login?.toLowerCase() === 'vercel[b
 const QUALIFICATION_GATE_JOB = 'gate';
 // The website reviews of a push to the default branch (a subset of the qualification, compiled strictly).
 const RELEASE_WEBSITE_WORKFLOW = 'website-reviews.yml';
+// Every check that a default-branch head other than the merge needs on exactly that commit (headChecked), as each
+// statement names it that asks a person to deploy a head or says when the release requests one. A statement that named
+// fewer would have a person deploy a head that the release then refuses, or name a time at which it requests nothing.
+const HEAD_CHECKS = `qualification (${RELEASE_QUALIFICATION_WORKFLOW} with its ${QUALIFICATION_GATE_JOB} job), production migration `
+  + `(${RELEASE_MIGRATION_WORKFLOW}) and website review (${RELEASE_WEBSITE_WORKFLOW}, where a push run of it exists)`;
+const succeeded = (whose: string) => `${whose} own ${HEAD_CHECKS} succeeded`;
 const SHA = /^[a-f0-9]{40}$/;
 
 // What a person can do about a typed stop. General wording per reason family.
@@ -174,7 +180,7 @@ function minimumAction(reason: string, row: ReleaseRow): string {
   if (reason === 'release_not_authorized') return 'The owner authorization for this project no longer covers release to production. Approve a delivery authorization that includes the release stage; the operator can then retry this release.';
   if (reason === 'qualification_failed' || reason === 'qualification_timeout') return `Inspect the full qualification run of the integration commit in ${row.repository}. The verified project is unchanged; after the cause is resolved the operator can retry this release.`;
   if (reason === 'migration_failed' || reason === 'migration_unobserved' || reason === 'migration_timeout') return `The merge is on the default branch but the production migration did not succeed. Resolve the migration in ${row.repository}; the operator can then retry this release, which resumes after the merge.`;
-  if (reason === 'production_deployment_timeout') return `Deploy exactly the default-branch head of ${row.repository} to production once it contains the merge ${row.merge_sha} and its own qualification and production migration succeeded (with a usable deploy hook, a retried release requests it again by itself); the operator can then retry this release, which resumes at awaiting production and continues once production runs that head.`;
+  if (reason === 'production_deployment_timeout') return `Deploy exactly the default-branch head of ${row.repository} to production once it contains the merge ${row.merge_sha} and ${succeeded('its')}; the operator can then retry this release, which resumes at awaiting production and continues once production runs that head. With a usable deploy hook, the retried release requests that head again by itself.`;
   if (reason === 'live_acceptance_failed' || reason === 'live_acceptance_timeout') return `The production deployment of ${row.merge_sha} did not pass the approved acceptance. Inspect the recorded failures; after production is corrected the operator can retry this release.`;
   if (reason === 'preview_acceptance_infrastructure' || reason === 'live_acceptance_infrastructure') return `The deployed acceptance could not be completed because the deployment or the browser runtime stayed unavailable; no product failure was found. After the cause is resolved the operator can retry this release.`;
   if (reason === 'base_moved') return `The default branch of ${row.repository} kept moving while this release was qualified. Retry the release when the branch is quiet.`;
@@ -676,7 +682,7 @@ function usableHook(ctx: Ctx): string | null {
 
 async function merged(ctx: Ctx): Promise<number> {
   const automatic = Boolean(usableHook(ctx)) && releaseOwnRepository(ctx.row.repository, ctx.deps.env);
-  await ctx.transition('awaiting_production', {}, projectReleaseProductionRequest(await ctx.facts(), automatic));
+  await ctx.transition('awaiting_production', {}, projectReleaseProductionRequest(await ctx.facts(), automatic, HEAD_CHECKS));
   return ctx.policy.pollSeconds.production;
 }
 
@@ -689,7 +695,7 @@ type Wait = {head: string; running: string; waited: number; seenFor: number; del
 // statement stays current across heads): commits are named only in the detail, which says what was the case.
 const CONTINUES = 'the release continues once production runs a verified default-branch head that contains the merge';
 const REQUESTS = 'the release requests the build of the default-branch head by itself and continues once production runs a verified default-branch head that contains the merge';
-const CHECKS = 'the release requests the build of the default-branch head once its own qualification and production migration succeeded, and continues once production runs a verified default-branch head that contains the merge';
+const CHECKS = `the release requests the build of the default-branch head once ${succeeded('its')}, and continues once production runs a verified default-branch head that contains the merge`;
 const REFUSED = ' The hosting provider refused the deploy hook at the last request, so the release cannot request the build itself.';
 
 // Waits until production runs a verified default-branch head that contains the
@@ -805,8 +811,8 @@ async function headChecked(ctx: Ctx, head: string, seenFor: number, deploysItsel
   const r = ctx.row, policy = ctx.policy;
   if (head === r.merge_sha) return {verified: true};
   const correct = deploysItself
-    ? `Correct the default branch of ${r.repository}: the release requests the build of a head that contains ${r.merge_sha} once that head's own qualification and production migration succeeded, and continues once production runs it.`
-    : `Correct the default branch of ${r.repository}, then deploy exactly that corrected head to production once its own qualification and production migration succeeded; the release continues once production runs it.`;
+    ? `Correct the default branch of ${r.repository}: the release requests the build of a head that contains ${r.merge_sha} once ${succeeded("that head's")}, and continues once production runs it.`
+    : `Correct the default branch of ${r.repository}, then deploy exactly that corrected head to production once ${succeeded('its')}; the release continues once production runs it.`;
   if (!await contains(ctx, r.merge_sha!, head))
     return {verified: false, pending: [], blocked: [{id: 'nomerge', detail: `${head} does not contain the merge commit ${r.merge_sha}`, action: null}], correct};
   const ours = (run: WorkflowRun) => run.head_sha === head && run.repository?.full_name === r.repository
@@ -894,7 +900,7 @@ async function deployRequest(ctx: Ctx, w: Wait, check: HeadCheck | null, why = '
   const state = !check ? w.head : check.verified ? `${w.head}, which is verified` : `${w.head}, whose checks are ${stillRunning(check)}`;
   await ctx.impediment('production_deployment_pending',
     `Production runs ${w.running}; the default-branch head is ${state}.${why} Production must run ${r.merge_sha} (or the default-branch head that contains it).`,
-    `Deploy exactly the default-branch head of ${r.repository} (${w.head}) to production${verified ? '' : ' once its qualification and production migration succeeded'}. Until then owner approvals and native dispatch pause; the release continues by itself.`,
+    `Deploy exactly the default-branch head of ${r.repository} (${w.head}) to production${verified ? '' : ` once ${succeeded('its')}`}. Until then owner approvals and native dispatch pause; the release continues by itself.`,
     w.head);
 }
 
@@ -917,7 +923,7 @@ async function awaitOperator(ctx: Ctx, w: Wait): Promise<number> {
     await ctx.impediment('production_request_limit',
       `The release requested the production build ${times(r.production_requests ?? 0)} and requests it no more. Production runs ${w.running}; the default-branch head is ${
         check.verified ? `${head}, which is verified` : `${head}, whose checks are ${stillRunning(check)}`}.`,
-      `Deploy exactly the default-branch head of ${r.repository} (${head}) to production${check.verified ? '' : ' once its qualification and production migration succeeded'}; the release continues by itself.`, head);
+      `Deploy exactly the default-branch head of ${r.repository} (${head}) to production${check.verified ? '' : ` once ${succeeded('its')}`}; the release continues by itself.`, head);
   else if (w.waited > production.noticeSeconds || currentImpediment(ctx) === 'production_head_unverified') await deployRequest(ctx, w, check);
   return w.delay;
 }
@@ -1024,7 +1030,7 @@ async function requestProduction(ctx: Ctx, hook: string, w: Wait): Promise<numbe
     // No request was answered for the notice period: one statement for the outage, whichever heads it spans.
     await ctx.impediment('production_request_failed',
       `The production build of the default-branch head ${head} could not be requested: ${how}. No request of the deploy hook was answered since ${ctx.row.production_unanswered_since}; the release keeps requesting the build by itself.`,
-      `Deploy exactly the default-branch head of ${r.repository} to production once its own qualification and production migration succeeded; the release continues once production runs it.`,
+      `Deploy exactly the default-branch head of ${r.repository} to production once ${succeeded('its')}; the release continues once production runs it.`,
       'down');
   else if (!stands(ctx, head) && w.waited > production.noticeSeconds)
     await pending(ctx, `Production runs ${w.running}; the default-branch head is ${head}. Its production build was requested ${times(ctx.row.production_head_requests ?? 1)}, most recently now, and that request was not answered: ${how}.`,

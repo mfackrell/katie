@@ -740,6 +740,14 @@ reserved, metered, settled and recorded.
   them succeeded"). Its key is the commit and its blocked causes, so a newer
   commit, or a changed cause on the same commit (a failed qualification
   passed on a rerun, then the migration failed), is stated again.
+- Every statement that asks a person to deploy a head, or says when the
+  release requests one, names all of that head's own checks: its
+  qualification (`ci.yml` with its `gate` job), its production migration
+  (`migrate.yml`) and its website review (`website-reviews.yml`, where a push
+  run of it exists). This includes the 14-day timeout and the message that
+  starts the wait. A statement that named fewer would have a person deploy a
+  head that the release then refuses, or say that the release requests a head
+  that it does not request yet.
 - No request is sent while another release of the repository merges (its
   merge may land on the default branch before its production migration ran)
   or verifies production live (a new build would end that verification), or
@@ -773,18 +781,17 @@ reserved, metered, settled and recorded.
   accepted, the release keeps requesting on its retry interval (so a restored
   hook is found), and no statement says that it requests the build by itself:
   a head to correct is stated with the action to correct the branch and then
-  deploy exactly the corrected head, and a new head is stated at once as
-  `production_deployment_pending` (deploy exactly that head, once its
-  qualification and production migration succeeded). Down (no answer, a
-  timeout, 408, 429 or 5xx): recorded, not stated by itself; the release
-  requests again by itself. Only when no request was answered for six hours
+  deploy exactly the corrected head once its own checks succeeded, and a new
+  head is stated at once as `production_deployment_pending` (deploy exactly
+  that head once its own checks succeeded). Down (no answer, a timeout, 408,
+  429 or 5xx): recorded, not stated by itself; the release requests again by
+  itself. Only when no request was answered for six hours
   (`noticeSeconds`, counted from `production_unanswered_since`) is it stated,
   as `production_request_failed` keyed `down`: once per outage however many
   heads are pushed, with the current head only in the detail, and the action
-  to deploy exactly the default-branch head once its own qualification and
-  production migration succeeded. The detail says what happened: the
-  provider's HTTP status, or that the request got no answer (the provider may
-  still have started a build).
+  to deploy exactly the default-branch head once its own checks succeeded.
+  The detail says what happened: the provider's HTTP status, or that the
+  request got no answer (the provider may still have started a build).
 - A statement that needs a person (a head to correct or to deploy, a refused
   or unanswered hook, the request limit) is not replaced by one that says no
   action is needed until what it asked for is moot: the head it is about is no
@@ -814,12 +821,11 @@ reserved, metered, settled and recorded.
   release checks the head the same way and asks whoever operates production
   to deploy. Blocked causes are stated at once (`production_head_unverified`,
   with the action to correct the branch and then deploy exactly the corrected
-  head). Otherwise it asks to deploy exactly the default-branch head
-  (`production_deployment_pending`, keyed by the head; while that head's
-  checks still run, once its qualification and production migration
-  succeeded): after six hours, or at once when it replaces a statement that
-  asked for a correction. At the limit the same is stated at once as
-  `production_request_limit`.
+  head once its own checks succeeded). Otherwise it asks to deploy exactly the
+  default-branch head (`production_deployment_pending`, keyed by the head;
+  while that head's checks still run, once they succeeded): after six hours,
+  or at once when it replaces a statement that asked for a correction. At the
+  limit the same is stated at once as `production_request_limit`.
 - Only the server's own repository can be released this way.
 
 ## Operator notes
