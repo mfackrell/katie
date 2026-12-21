@@ -79,7 +79,8 @@ test('runner uses the same full audit before any historical replay or migration 
 // --- the order of migrations across changes -------------------------------------------------------------------------
 // The audit refuses for good an unapplied file that sorts at or before the newest applied one, and then applies none.
 // The pre-merge check asks the same audit what it would refuse once a change has merged, with the migrations of the
-// default branch as the applied ones, so two changes that each add a migration cannot merge in the refused order.
+// default branch as the applied ones (those the provenance manifest pins as native history), so a change that the audit
+// would refuse once merged fails its ci when ci runs after the conflicting merge; ci does not block a merge by itself.
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 // Production once every committed migration ran: native history for the mapped files, the reconciled accounting row,
 // and a ledger row with its own checksum for every other file.
@@ -109,6 +110,22 @@ test('the pre-merge order check refuses exactly what the production audit refuse
  const changed=after([[newest,'e'.repeat(64)]]);
  assert.deepEqual(changed.audit.errors,['Historical migration checksum mismatch: '+newest]);
  assert.deepEqual(changed.check,changed.audit.errors);
+ // A changed historical migration pinned in the provenance manifest: refused by both.
+ const pinned=manifest.native[0].filename,changedPinned=after([[pinned,'e'.repeat(64)]]);
+ assert.deepEqual(changedPinned.audit.errors,['Mapped historical repository bytes changed: '+pinned,'Historical native migration provenance mismatch: '+pinned]);
+ assert.deepEqual(changedPinned.check,changedPinned.audit.errors);
+ // A removed migration: refused by both where the manifest pins it; otherwise, also the accounting file, it stays
+ // historical for both.
+ const without=name=>{const g=migratedProduction().f,head=new Map(files);g.expected.delete(name);head.delete(name);return {audit:plan(g),check:migrationOrderErrors(files,head)};};
+ const removedPinned=without(pinned);
+ assert.deepEqual(removedPinned.audit.errors,['Mapped historical repository file missing: '+pinned]);
+ assert.deepEqual(removedPinned.check,removedPinned.audit.errors);
+ for(const name of manifest.native.map(x=>x.filename))assert.deepEqual(without(name).check,['Mapped historical repository file missing: '+name]);
+ const ledgerFile=[...files.keys()].find(x=>!manifest.native.some(y=>y.filename===x)&&x!==a.filename);
+ for(const name of [ledgerFile,a.filename]){
+  const removed=without(name);
+  assert.deepEqual([removed.audit.errors,removed.audit.historicalOnly,removed.check],[[],[name],[]]);
+ }
 });
 const gitEnv={...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0',GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',
  GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
@@ -140,7 +157,7 @@ test('two changes that each add a migration can merge only in an order the produ
   assert.deepEqual([...migrationFiles(later,repo).keys()],['20260101000000_first.sql','20260102060000_second.sql','20260102080000_later.sql']);
   assert.deepEqual(migrationFiles(earlier,repo).get('20260101000000_first.sql'),git(repo,'rev-parse',base+':supabase/migrations/20260101000000_first.sql'));
   const unproven='Unproven historical migration; do not replay: 20260102070000_earlier.sql';
-  // The later-named change merged first: the earlier-named one is refused, alone or merged, until it is renamed.
+  // The later-named change merged first: the check refuses the earlier-named one, alone or merged, until it is renamed.
   assert.equal(checkOrder(repo,later,earlier).status,1);
   assert.deepEqual(checkOrder(repo,later,earlier).errors,[unproven]);
   assert.match(checkOrder(repo,later,earlier).stderr,/rename each new file so that it sorts after the newest migration of /);
@@ -154,11 +171,17 @@ test('two changes that each add a migration can merge only in an order the produ
   // The earlier-named change merged first: the later-named one applies after it.
   assert.deepEqual([checkOrder(repo,earlier,later).status,checkOrder(repo,earlier,later).errors],[0,[]]);
   assert.deepEqual([checkOrder(repo,base,earlier).status,checkOrder(repo,base,later).status],[0,0]);
-  // A changed migration of the base is refused; a removed one stays historical, as for the audit.
+  // A changed migration of the base is refused; a removed one stays historical, as for the audit, unless the provenance
+  // manifest pins it as native history: then it is refused, as by the audit.
   const changed=commit('changed',later,{'supabase/migrations/20260102060000_second.sql':'select 22;\n'});
   assert.deepEqual([checkOrder(repo,later,changed).status,checkOrder(repo,later,changed).errors],[1,['Historical migration checksum mismatch: 20260102060000_second.sql']]);
   const removed=commit('removed',later,{'supabase/migrations/20260101000000_first.sql':null});
   assert.deepEqual([checkOrder(repo,later,removed).status,checkOrder(repo,later,removed).errors],[0,[]]);
+  const pinnedName=manifest.native[0].filename,pinned=commit('pinned',later,{['supabase/migrations/'+pinnedName]:'select 0;\n'});
+  const unpinned=commit('unpinned',pinned,{['supabase/migrations/'+pinnedName]:null});
+  assert.deepEqual([checkOrder(repo,pinned,unpinned).status,checkOrder(repo,pinned,unpinned).errors],[1,['Mapped historical repository file missing: '+pinnedName]]);
+  assert.match(checkOrder(repo,pinned,unpinned).stderr,/keep every one pinned in scripts\/migration-provenance\.json/);
+  assert.deepEqual([checkOrder(repo,pinned,pinned).status,checkOrder(repo,pinned,pinned).errors],[0,[]]);
   // A base that cannot be read is refused, never passed.
   const missing=checkOrder(repo,'origin/trunk','HEAD');
   assert.deepEqual([missing.status,missing.errors],[1,null]);
@@ -221,4 +244,18 @@ test('ci refuses, before it plans, a commit whose migrations the production audi
   const unreadable=run(base,laterAfterEarlier,'0'.repeat(40));
   assert.equal(unreadable[0],1);assert.match(unreadable[1],/Cannot read the migrations of 0{40}/);
  }finally{rmSync(repo,{recursive:true,force:true});}
+});
+// What the order check enforces, said the same way wherever it is described: ci fails a pull request's run once that
+// run comes after the conflicting merge, it does not block a merge by itself, and the check is run again right before
+// merging. Nothing claims that a merge queue, or the groups queued in it, is covered.
+test('every description of the order check says what it enforces and what it does not',()=>{
+ for(const path of ['docs/deployment.md','docs/migration-authority.md','docs/developer-orchestrator/general-delivery.md','CLAUDE.md',
+  'scripts/check-migration-order.mjs','.github/workflows/ci.yml']){
+  const text=readFileSync(new URL('../'+path,import.meta.url),'utf8').replace(/\n[ \t]*(?:\/\/|#)?[ \t]*/g,' ').replace(/\s+/g,' ');
+  assert.match(text,/fails (?:a pull request's `?ci`? once that `?ci`? runs after (?:the|a) conflicting merge|ci for a commit whose migrations the audit would refuse once merged)/,path);
+  assert.match(text,/does not block a merge by itself/,path);
+  assert.match(text,/a pull request's run is not repeated when/,path);
+  assert.match(text,/right before merging/i,path);
+  assert.doesNotMatch(text,/groups queued before it|refuses? (?:that|its|the) pull request until/i,path);
+ }
 });

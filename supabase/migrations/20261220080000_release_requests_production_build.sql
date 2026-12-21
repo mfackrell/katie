@@ -20,12 +20,20 @@
 --     sets the time of the request, as the event
 --     project_release_production_requested; if it cannot be written the hook
 --     is not called. 'requested' or 'failed' then records the hook's answer to
---     that request (the provider's job reference, or the reason) as the event
---     project_release_production_request_result and changes no counter.
+--     that request (the provider's job reference, or the reason and the class
+--     of the refusal) as the event project_release_production_request_result
+--     and changes no counter. The release keeps the last answer
+--     (production_request_outcome: requested, or a refusal that is 'gone', the
+--     hook itself refused, or 'down', no answer, a timeout, 408, 429 or 5xx) and
+--     since when no request was answered (production_unanswered_since, set by
+--     the first 'down' answer after any other answer), so that a refused hook
+--     is never stated as a release that deploys by itself, and a provider that
+--     does not answer is stated only once it stayed so for the notice period.
 -- A request is never proof that production runs the head; the proof stays the
 -- production runtime itself. Impediments may name what they concern (an
 -- optional key) so that a changed cause is stated again. Everything runs in one
--- transaction, and applying this file again changes nothing.
+-- transaction, and applying this file again changes nothing. A database that
+-- holds an earlier, unreleased version of this file's patch is refused.
 
 begin;
 
@@ -35,7 +43,9 @@ alter table public.project_releases
   add column if not exists production_requests integer not null default 0,
   add column if not exists production_head_requests integer not null default 0,
   add column if not exists production_head text,
-  add column if not exists production_head_seen_at timestamptz;
+  add column if not exists production_head_seen_at timestamptz,
+  add column if not exists production_request_outcome text,
+  add column if not exists production_unanswered_since timestamptz;
 
 do $constraints$
 begin
@@ -54,6 +64,13 @@ begin
       (production_head is null or production_head ~ '^[a-f0-9]{40}$')
       and (production_head is null) = (production_head_seen_at is null));
   end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.project_releases'::regclass
+                 and conname = 'project_releases_production_outcome_check') then
+    alter table public.project_releases add constraint project_releases_production_outcome_check check (
+      (production_request_outcome is null or production_request_outcome in ('requested', 'gone', 'down'))
+      and (production_request_outcome is null or production_requests >= 1)
+      and (coalesce(production_request_outcome, '') = 'down') = (production_unanswered_since is not null));
+  end if;
 end $constraints$;
 
 comment on column public.project_releases.production_request_head is
@@ -68,6 +85,10 @@ comment on column public.project_releases.production_head is
   'Default-branch head the release last saw while awaiting production.';
 comment on column public.project_releases.production_head_seen_at is
   'When the release first saw production_head; a missing check run of that head is judged from this time.';
+comment on column public.project_releases.production_request_outcome is
+  'Last answer of the deploy hook: requested, gone (the provider refused the hook itself) or down (no answer, a timeout, 408, 429 or 5xx); null before any answer.';
+comment on column public.project_releases.production_unanswered_since is
+  'Time of the first down answer of the deploy hook since its last other answer (requested or gone); null unless the last answer is down.';
 
 -- project_release_record: the new record kinds production_head and
 -- production_requested, inserted before the impediment branch, and an optional
@@ -75,8 +96,9 @@ comment on column public.project_releases.production_head_seen_at is
 -- that names what it is about (its key, for example the commit and the causes
 -- it concerns) is stated again when that changes, so a changed cause is never
 -- hidden behind an earlier one's text. Without a key nothing changes. The
--- anchor (the head of the impediment branch) must occur exactly once; a
--- present marker skips the patch.
+-- anchor (the head of the impediment branch) must occur exactly once; the
+-- marker of this version (production_unanswered_since) skips the patch, and the
+-- result event of an earlier, unreleased version without it is refused.
 do $patch$
 declare
   body text := pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure);
@@ -89,8 +111,11 @@ declare
       update project_releases set impediment = jsonb_build_object('kind', e->>'kind', 'state', r.state,
         'detail', e->'detail', 'minimumAction', e->'minimumAction', 'at', now()) where id = r.id returning * into r;$a$;
 begin
-  if position('project_release_production_request_result' in body) > 0 then
+  if position('production_unanswered_since' in body) > 0 then
     return;
+  end if;
+  if position('project_release_production_request_result' in body) > 0 then
+    raise exception 'Live definition changed: project_release_record holds an earlier unreleased version of this patch';
   end if;
   if (length(body) - length(replace(body, anchor, ''))) / length(anchor) <> 1 then
     raise exception 'Live definition changed: project_release_record impediment branch is not present exactly once';
@@ -109,7 +134,8 @@ begin
     p_text := null;
   elsif p_kind = 'production_requested' then
     -- A production build of the default-branch head (it contains the merge). 'requesting' is recorded before the
-    -- deploy hook is called and counts the request; 'requested' or 'failed' records the hook's answer to it.
+    -- deploy hook is called and counts the request; 'requested' or 'failed' (with the class of the refusal: 'gone' or
+    -- 'down') records the hook's answer to it and keeps it as the last answer.
     if r.state <> 'awaiting_production' or r.merge_sha is null or coalesce(e->>'head', '') !~ '^[a-f0-9]{40}$'
       or coalesce(e->>'outcome', '') not in ('requesting', 'requested', 'failed') then
       raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
@@ -126,13 +152,21 @@ begin
         'head', r.production_request_head, 'mergeSha', r.merge_sha, 'outcome', 'requesting',
         'requests', r.production_requests, 'headRequests', r.production_head_requests));
     else
-      if r.production_request_head is distinct from e->>'head' or r.production_requests < 1 then
+      if r.production_request_head is distinct from e->>'head' or r.production_requests < 1
+        or (e->>'outcome' = 'failed' and coalesce(e->>'refusal', '') not in ('gone', 'down'))
+        or (e->>'outcome' = 'requested' and e ? 'refusal') then
         raise exception 'PROJECT_RELEASE_EVIDENCE_INVALID';
       end if;
+      update project_releases set
+        production_request_outcome = case when e->>'outcome' = 'requested' then 'requested' else e->>'refusal' end,
+        production_unanswered_since = case when e->>'outcome' = 'failed' and e->>'refusal' = 'down'
+          then coalesce(production_unanswered_since, now()) end
+        where id = r.id returning * into r;
       perform project_release_event(r, 'project_release_production_request_result', jsonb_build_object(
-        'head', r.production_request_head, 'mergeSha', r.merge_sha, 'outcome', e->>'outcome',
+        'head', r.production_request_head, 'mergeSha', r.merge_sha, 'outcome', e->>'outcome', 'refusal', e->>'refusal',
         'job', left(e->>'job', 64), 'jobState', left(e->>'jobState', 32), 'detail', left(e->>'detail', 300),
-        'requests', r.production_requests, 'headRequests', r.production_head_requests));
+        'requests', r.production_requests, 'headRequests', r.production_head_requests,
+        'unansweredSince', r.production_unanswered_since));
     end if;
     p_text := null;
   elsif p_kind = 'impediment' then

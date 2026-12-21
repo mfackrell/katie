@@ -168,60 +168,109 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
       await rejects(db, `update project_releases set ${bad} where id = $1`, [id], /project_releases_production_head_check/);
 
     // Production build requests: 'requesting' is recorded before the hook is called and counts the request (per head and per
-    // release); 'requested' or 'failed' records the hook's answer to that request and changes no counter.
+    // release); 'requested' or 'failed' records the hook's answer to that request, changes no counter and is kept as the
+    // last answer: requested, or the class of the refusal ('gone': the provider refused the hook itself; 'down': no answer,
+    // a timeout, 408, 429 or 5xx), with since when no request was answered.
     await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, randomUUID(), 'production_requested', {head: INTEGRATION, outcome: 'requesting'}], /LEASE_LOST/);
     for (const bad of [{head: 'main', outcome: 'requesting'}, {head: INTEGRATION, outcome: 'deployed'}, {outcome: 'requesting'}, {head: INTEGRATION}])
       await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', bad], /EVIDENCE_INVALID/);
     const counted = async () => one(db, 'select production_request_head h, production_requests n, production_head_requests k, production_requested_at at from project_releases where id = $1', [id]);
+    const answered = async () => one(db, 'select production_request_outcome o, production_unanswered_since s from project_releases where id = $1', [id]);
     assert.deepEqual(await counted(), {h: null, n: 0, k: 0, at: null});
-    for (const outcome of ['requested', 'failed'])
-      await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: INTEGRATION, outcome}], /EVIDENCE_INVALID/);
+    assert.deepEqual(await answered(), {o: null, s: null});
+    for (const answer of [{outcome: 'requested'}, {outcome: 'failed', refusal: 'down'}, {outcome: 'failed', refusal: 'gone'}])
+      await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: INTEGRATION, ...answer}], /EVIDENCE_INVALID/);
     await record('production_requested', {head: INTEGRATION, outcome: 'requesting'});
     let c = await counted();
     assert.deepEqual([c.h, c.n, c.k, Boolean(c.at)], [INTEGRATION, 1, 1, true]);
-    for (const bad of [{head: INTEGRATION, outcome: 'deployed'}, {head: INTEGRATION}])
+    assert.deepEqual(await answered(), {o: null, s: null}, 'a request is no answer');
+    // A refusal carries its class, an accepted request none.
+    for (const bad of [{head: INTEGRATION, outcome: 'deployed'}, {head: INTEGRATION}, {head: INTEGRATION, outcome: 'failed'},
+      {head: INTEGRATION, outcome: 'failed', refusal: 'refused'}, {head: INTEGRATION, outcome: 'failed', refusal: null},
+      {head: INTEGRATION, outcome: 'requested', refusal: 'down'}, {head: INTEGRATION, outcome: 'requested', refusal: null}])
       await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', bad], /EVIDENCE_INVALID/);
     await record('production_requested', {head: INTEGRATION, outcome: 'requested', job: 'j'.repeat(100), jobState: 'S'.repeat(50), detail: null});
     assert.deepEqual(await counted(), c, 'an answer changes no counter');
+    assert.deepEqual(await answered(), {o: 'requested', s: null});
     await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: LATER, outcome: 'requested'}], /EVIDENCE_INVALID/);
     await record('production_requested', {head: INTEGRATION, outcome: 'requesting'});
-    await record('production_requested', {head: INTEGRATION, outcome: 'failed', job: null, jobState: null, detail: 'x'.repeat(500)});
+    assert.deepEqual(await answered(), {o: 'requested', s: null}, 'a request keeps the last answer');
+    await record('production_requested', {head: INTEGRATION, outcome: 'failed', refusal: 'down', job: null, jobState: null, detail: 'x'.repeat(500)});
     c = await counted();
     assert.deepEqual([c.h, c.n, c.k], [INTEGRATION, 2, 2]);
+    const outage = await answered();
+    assert.equal(outage.o, 'down');
+    assert.ok(outage.s, 'the first request not answered sets since when');
+    await db.query('select pg_sleep(0.02)');
+    await record('production_requested', {head: LATER, outcome: 'requesting'});
+    await record('production_requested', {head: LATER, outcome: 'failed', refusal: 'down', detail: 'The deploy hook could not be reached (TimeoutError)'});
+    assert.deepEqual(await answered(), outage, 'a further request not answered, also of another head, keeps since when');
+    await record('production_requested', {head: LATER, outcome: 'requesting'});
+    await record('production_requested', {head: LATER, outcome: 'failed', refusal: 'gone', detail: 'The deploy hook answered HTTP 404'});
+    assert.deepEqual(await answered(), {o: 'gone', s: null}, 'a refused hook is an answer');
+    await record('production_requested', {head: LATER, outcome: 'requesting'});
+    await record('production_requested', {head: LATER, outcome: 'failed', refusal: 'down', detail: 'The deploy hook answered HTTP 503'});
+    const again = await answered();
+    assert.equal(again.o, 'down');
+    assert.ok(again.s > outage.s, 'an outage after an answer starts anew');
     await record('production_requested', {head: LATER, outcome: 'requesting'});
     await record('production_requested', {head: LATER, outcome: 'requested', job: 'job-3', jobState: 'PENDING', detail: `The default branch moved to ${INTEGRATION}.`});
+    assert.deepEqual(await answered(), {o: 'requested', s: null}, 'an accepted request ends the outage');
     c = await counted();
-    assert.deepEqual([c.h, c.n, c.k], [LATER, 3, 1]);
-    await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: INTEGRATION, outcome: 'failed'}], /EVIDENCE_INVALID/);
+    assert.deepEqual([c.h, c.n, c.k], [LATER, 6, 4]);
+    await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: INTEGRATION, outcome: 'failed', refusal: 'down'}], /EVIDENCE_INVALID/);
     const requests = await events('project_release_production_requested');
     assert.deepEqual(requests.map(d => [d.head, d.outcome, d.requests, d.headRequests, d.mergeSha]),
-      [[INTEGRATION, 'requesting', 1, 1, INTEGRATION], [INTEGRATION, 'requesting', 2, 2, INTEGRATION], [LATER, 'requesting', 3, 1, INTEGRATION]]);
+      [[INTEGRATION, 'requesting', 1, 1, INTEGRATION], [INTEGRATION, 'requesting', 2, 2, INTEGRATION], [LATER, 'requesting', 3, 1, INTEGRATION],
+        [LATER, 'requesting', 4, 2, INTEGRATION], [LATER, 'requesting', 5, 3, INTEGRATION], [LATER, 'requesting', 6, 4, INTEGRATION]]);
     const answers = await events('project_release_production_request_result');
-    assert.deepEqual(answers.map(d => [d.head, d.outcome, d.job, d.jobState, d.requests, d.headRequests, d.mergeSha]),
-      [[INTEGRATION, 'requested', 'j'.repeat(64), 'S'.repeat(32), 1, 1, INTEGRATION], [INTEGRATION, 'failed', null, null, 2, 2, INTEGRATION],
-        [LATER, 'requested', 'job-3', 'PENDING', 3, 1, INTEGRATION]]);
+    assert.deepEqual(answers.map(d => [d.head, d.outcome, d.refusal, d.job, d.jobState, d.requests, d.headRequests, d.mergeSha]),
+      [[INTEGRATION, 'requested', null, 'j'.repeat(64), 'S'.repeat(32), 1, 1, INTEGRATION], [INTEGRATION, 'failed', 'down', null, null, 2, 2, INTEGRATION],
+        [LATER, 'failed', 'down', null, null, 3, 1, INTEGRATION], [LATER, 'failed', 'gone', null, null, 4, 2, INTEGRATION],
+        [LATER, 'failed', 'down', null, null, 5, 3, INTEGRATION], [LATER, 'requested', null, 'job-3', 'PENDING', 6, 4, INTEGRATION]]);
+    const since = answers.map(d => d.unansweredSince);
+    assert.deepEqual(since.map(s => s === null), [true, false, false, true, false, true], 'each answer carries since when no request was answered');
+    assert.equal(since[2], since[1], 'one outage, one start');
+    assert.notEqual(since[4], since[1]);
     assert.equal(answers[1].detail.length, 300, 'a refusal detail is bounded');
-    assert.equal(answers[2].detail, `The default branch moved to ${INTEGRATION}.`);
+    assert.equal(answers[5].detail, `The default branch moved to ${INTEGRATION}.`);
     assert.equal([...requests, ...answers].every(d => d.releaseId === id && d.state === 'awaiting_production'), true);
-    // The deployed server cannot write the counters directly, and a request is no proof: the state is unchanged.
-    await assert.rejects(asService(db, `update project_releases set production_requests = 0 where id = $1`, [id]), /permission denied/);
+    // The deployed server cannot write the counters or the last answer directly, and a request is no proof: the state is unchanged.
+    for (const write of ['production_requests = 0', `production_request_outcome = 'requested'`, 'production_unanswered_since = null'])
+      await assert.rejects(asService(db, `update project_releases set ${write} where id = $1`, [id]), /permission denied/);
     await assert.rejects(asService(db, `update project_releases set production_head = $2 where id = $1`, [id, INTEGRATION]), /permission denied/);
     assert.equal((await one(db, 'select state from project_releases where id = $1', [id])).state, 'awaiting_production');
     // The deployed server (service_role) records heads, requests and answers through the function; the bound is enforced by the database.
     assert.equal((await asService(db, "select project_release_record($1, $2, $3, $4, null)->>'production_head' as h", [id, lease, 'production_head',
       {head: INTEGRATION}])).rows[0].h, INTEGRATION);
     assert.equal((await asService(db, "select (project_release_record($1, $2, $3, $4, null)->>'production_requests')::int as n", [id, lease, 'production_requested',
-      {head: LATER, outcome: 'requesting'}])).rows[0].n, 4);
-    assert.equal((await asService(db, "select (project_release_record($1, $2, $3, $4, null)->>'production_requests')::int as n", [id, lease, 'production_requested',
-      {head: LATER, outcome: 'failed', detail: 'The deploy hook answered HTTP 503'}])).rows[0].n, 3);
+      {head: LATER, outcome: 'requesting'}])).rows[0].n, 7);
+    assert.deepEqual((await asService(db, "select (r->>'production_requests')::int as n, r->>'production_request_outcome' as o, r->>'production_unanswered_since' is not null as s from (select project_release_record($1, $2, $3, $4, null) as r) x",
+      [id, lease, 'production_requested', {head: LATER, outcome: 'failed', refusal: 'down', detail: 'The deploy hook answered HTTP 503'}])).rows[0], {n: 6, o: 'down', s: true});
     await db.query('update project_releases set production_requests = 999 where id = $1', [id]);
     await record('production_requested', {head: LATER, outcome: 'requesting'});
     assert.equal((await counted()).n, 1000, 'the thousandth request is counted');
     await rejects(db, 'select project_release_record($1, $2, $3, $4, null)', [id, lease, 'production_requested', {head: LATER, outcome: 'requesting'}], /EVIDENCE_INVALID/);
-    await record('production_requested', {head: LATER, outcome: 'failed', detail: 'answered at the bound'});
+    await record('production_requested', {head: LATER, outcome: 'failed', refusal: 'gone', detail: 'answered at the bound'});
     assert.equal((await counted()).n, 1000, 'the answer to the last request is still recorded');
-    for (const bad of ['production_requests = 1001, production_head_requests = 1', 'production_head_requests = production_requests + 1', 'production_requests = -1'])
+    assert.deepEqual(await answered(), {o: 'gone', s: null});
+    // Also for a privileged session: the counters stay bounded, a request is counted with its head and its time, and
+    // without a request there is neither.
+    for (const bad of ['production_requests = 1001, production_head_requests = 1', 'production_head_requests = production_requests + 1',
+      'production_requests = -1, production_request_outcome = null', 'production_request_head = null', 'production_requested_at = null',
+      'production_requests = 0, production_head_requests = 0, production_request_outcome = null',
+      'production_requests = 0, production_head_requests = 0, production_request_outcome = null, production_requested_at = null',
+      'production_requests = 0, production_head_requests = 0, production_request_outcome = null, production_request_head = null'])
       await rejects(db, `update project_releases set ${bad} where id = $1`, [id], /project_releases_production_request_check/);
+    // The last answer is one of three and follows a request; since when no request was answered is set exactly while the
+    // last answer is 'down'.
+    for (const bad of [`production_request_outcome = 'deployed'`, `production_request_outcome = 'failed'`,
+      'production_requests = 0, production_head_requests = 0, production_request_head = null, production_requested_at = null',
+      'production_unanswered_since = now()', `production_request_outcome = 'requested', production_unanswered_since = now()`,
+      'production_request_outcome = null, production_unanswered_since = now()', `production_request_outcome = 'down'`])
+      await rejects(db, `update project_releases set ${bad} where id = $1`, [id], /project_releases_production_outcome_check/);
+    await db.query(`update project_releases set production_request_outcome = 'down', production_unanswered_since = now() where id = $1`, [id]);
+    await db.query('update project_releases set production_request_outcome = null, production_unanswered_since = null where id = $1', [id]);
     await db.query('update project_releases set production_requests = 3, production_head_requests = 1 where id = $1', [id]);
     // Neither kind publishes a text.
     const published = async () => Number((await one(db, 'select count(*) as n from published where project_id = $1', [project])).n);
@@ -292,5 +341,23 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
       const definition = (await drift.query(`select pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure) as d`)).rows[0].d;
       assert.equal(definition.includes('production_head'), false, 'nothing was patched');
     } finally { await drift.end(); }
+
+    // A database that holds an earlier, unreleased version of this patch (its result event without the last answer) is
+    // refused, never patched twice or skipped as if it were this version.
+    await db.query('create database earlier');
+    const earlier = await connect('earlier');
+    try {
+      await earlier.query(FIXTURES.replace(/create role [^;]+;\s*/g, ''));
+      await earlier.query(MIGRATION);
+      await earlier.query(PRODUCTION_REQUEST);
+      await earlier.query(`do $d$ begin execute replace(pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure),
+        'production_unanswered_since', 'production_answered_at'); end $d$`);
+      const definition = async () => (await earlier.query(`select pg_get_functiondef('public.project_release_record(uuid,uuid,text,jsonb,text)'::regprocedure) as d`)).rows[0].d;
+      const before = await definition();
+      assert.equal(before.includes('project_release_production_request_result'), true);
+      await assert.rejects(earlier.query(PRODUCTION_REQUEST), /Live definition changed: project_release_record holds an earlier unreleased version of this patch/);
+      await earlier.query('rollback');
+      assert.equal(await definition(), before, 'nothing was patched');
+    } finally { await earlier.end(); }
   } finally { await stop(); }
 });

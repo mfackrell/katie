@@ -40,28 +40,56 @@ test('feature branch previews, existing opt-outs, production cron and chat setti
 });
 
 // The release phase's deploy hook, once configured, is a live trigger for whoever holds its URL: with automatic domain
-// assignment every production deployment it creates goes live. So every document that gives the configuration order
-// deletes every existing hook first and stores only a new one, and turns automatic assignment on only after that.
+// assignment every production deployment it creates goes live. Vercel lets no agent confirm the deletion of a hook. So
+// every document that gives the configuration order stores only a new hook first, has a person delete every other hook
+// (one whose URL someone without access to the Vercel project could read before automatic assignment is turned on),
+// turns automatic assignment on, and deploys once a checked commit.
 const prose=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8').replace(/\s+/g,' ');
 const configuration=[
- ['delete every existing hook',/delete every existing deploy hook of the Vercel project/i],
- ['store only a new hook',/create a new deploy hook of (?:`main`|the default branch) and store only its URL as the sensitive production variable `PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`/i],
+ ['store only a new hook',/create a new deploy hook of (?:`main`|the default branch) for the release phase and store only its URL as the sensitive production variable `PROJECT_RELEASE_PRODUCTION_DEPLOY_HOOK`/i],
+ ['never store an earlier hook',/never store (?:a hook that existed before|a hook that existed before this step)/i],
+ ['delete every other hook',/delete every other deploy hook of the project/i],
+ ['a person deletes',/Deleting a hook needs a person's confirmation at Vercel; an agent never deletes one alone/],
+ ['a readable hook goes before step 3',/whose URL was ever shown where someone without access to the Vercel project could read it[^.;]*? is deleted before step 3, by a person/],
+ ['a remaining hook is named',/the release record then names it, says where its URL was shown, and asks the owner to delete it/],
  ['turn on automatic assignment and read it back',/turn on automatic (?:domain )?assignment[^.;]*? and read it back/i],
- ['deploy once',/make one production deployment\b[^.]*?which carries the variable to the runtime/i]
+ ['deploy once a checked commit',/make one production deployment, of the commit production runs now or of the head of (?:`main`|the default branch) once its `ci` \(with its `gate` job\), `migrate-and-deploy` and `website-reviews` succeeded on exactly that commit/i],
+ ['the variable from that deployment on',/reads the variable only from this deployment on/],
+ ['the invariant',/Never turn automatic assignment on while a deploy hook exists whose URL someone without access to the Vercel project could read; if one is found while assignment is on, a person deletes it at once/],
+ ['replace with a new hook before deleting the old one',/To replace the release phase's hook: create a new hook(?: of `main`)?, replace the variable with only its URL, make one production deployment as in step 4, then delete the old hook/]
 ];
-test('the deploy hook is configured with a new hook before automatic assignment is turned on, in every document',()=>{
+test('the deploy hook is configured with a new hook, the others deleted by a person, before automatic assignment is turned on, in every document',()=>{
  for(const path of ['docs/deployment.md','docs/developer-orchestrator/general-delivery.md','CLAUDE.md']){
   const text=prose(path);
-  const at=configuration.map(([step,pattern])=>{const match=pattern.exec(text);assert.ok(match,path+': '+step);return match.index;});
-  for(let i=1;i<at.length;i++)assert.ok(at[i-1]<at[i],path+': '+configuration[i-1][0]+' before '+configuration[i][0]);
-  assert.match(text,/Never turn automatic assignment on while a deploy hook created before the first step still exists/,path);
+  // Each step is found after the one before it.
+  let from=text.search(configuration[0][1]);
+  assert.ok(from>=0,path+': '+configuration[0][0]);
+  const found=[from];
+  for(let i=1;i<configuration.length;i++){
+   const at=text.slice(from).search(configuration[i][1]);
+   assert.ok(at>0,path+': '+configuration[i-1][0]+' before '+configuration[i][0]);
+   from+=at;
+   found.push(from);
+  }
+  // Nothing before the step that turns automatic assignment on (after the deletions) turns it on.
+  const turnOn=configuration.findIndex(([name])=>name==='turn on automatic assignment and read it back');
+  assert.doesNotMatch(text.slice(0,found[turnOn]),/turn (?:on automatic|automatic (?:domain )?assignment on)/i,path);
+  assert.match(text,/deleting a hook revokes every copy of its URL/i,path);
+  // The order of bcc86412 (every hook deleted first, by whoever configures) and its invariant are gone.
+  assert.doesNotMatch(text,/delete every existing deploy hook|first delete every|created before the first step/i,path);
   assert.doesNotMatch(text,/first turn on automatic|automatic assignment on, a new deploy hook/i,path);
   assert.doesNotMatch(text,/(?:deleting|delete) or regenerat/i,path+': regenerating is no revocation step');
  }
+ // The fence note is procedure for when the setting is turned on, never a record that it is or has been on.
  const fence=prose('docs/qualification/mission79-production-release-fence.md');
  assert.doesNotMatch(fence,/as the first step/i);
- assert.match(fence,/turned on \(`autoAssignCustomDomains=true`\) as the third step of configuring/);
- assert.match(fence,/It is turned on only after every earlier deploy hook of the project was deleted and a new hook was stored/);
- assert.match(fence,/If the setting is found on while an earlier hook still exists, delete that hook at once\./);
- assert.doesNotMatch(fence,/delete or regenerate the deploy hook/i);
+ assert.match(fence,/When automatic assignment is turned on for the release phase, in the order of `docs\/deployment\.md`/);
+ assert.match(fence,/it is turned on \(`autoAssignCustomDomains=true`\) as the third step of configuring/);
+ assert.match(fence,/It is turned on only after a new hook was stored and a person deleted every other deploy hook whose URL someone without access to the Vercel project could read/);
+ assert.match(fence,/Never turn it on while such a hook exists; if one is found while the setting is on, a person deletes it at once\./);
+ assert.match(fence,/The release record of the release that turns the setting on states when it was turned on and read back/);
+ assert.match(fence,/Turn the setting on again afterwards, only while no deploy hook exists whose URL someone without access to the Vercel project could read, and read it back\./);
+ assert.doesNotMatch(fence,/\bsince (?:January|February|March|April|May|June|July|August|September|October|November|December|\d{4}-\d{2}-\d{2})/i);
+ assert.doesNotMatch(fence,/automatic domain assignment turned on\b|(?:is|has been|was) (?:turned )?on since/i);
+ assert.doesNotMatch(fence,/delete or regenerate the deploy hook|every earlier deploy hook of the project was deleted/i);
 });

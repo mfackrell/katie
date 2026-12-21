@@ -47,11 +47,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/ci-environment
       # The production migration audit refuses for good a new migration that
-      # sorts at or before the newest applied one, and then applies none: no
-      # commit is qualified whose migrations it would refuse once merged onto
-      # the default branch as fetched now, and no merge group whose migrations
-      # it would refuse once merged after its parent commit, which holds the
-      # groups queued before it.
+      # sorts at or before the newest applied one, and then applies none. This
+      # step fails ci for a commit whose migrations the audit would refuse once
+      # merged onto the default branch as fetched now (and, in a merge group,
+      # once merged after the group's parent commit). It does not block a merge
+      # by itself, and a pull request's run is not repeated when the default
+      # branch moves: run the check again against a freshly fetched default
+      # branch right before merging.
       - name: Refuse migrations the production audit would refuse after the merge
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

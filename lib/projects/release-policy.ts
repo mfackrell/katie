@@ -19,7 +19,8 @@ export type ReleasePolicy = {
   /** Seconds until the next look at a release, by what it waits for. */
   pollSeconds: { dispatch: number; qualification: number; preview: number; migration: number; production: number; productionSlow: number;
     acceptanceRetry: number; busy: number; error: number };
-  /** A step that keeps failing for this long is stated as a typed impediment (seconds). */
+  /** A step that keeps failing for this long is stated as a typed impediment (seconds); a required check run of a
+   * default-branch head that has not started this long after it was created is blocked. */
   impedimentAfterSeconds: number;
   /** Longest stay in a state before the release fails typed (seconds). */
   timeoutSeconds: { requested: number; integrating: number; qualifying: number; preview_verified: number; merging: number; merged: number;
@@ -28,7 +29,7 @@ export type ReleasePolicy = {
    * release requests the production build of the default-branch head itself: again for the same head after
    * requestRetrySeconds, doubling up to requestRetryMaxSeconds; at once for a new head that passed its own checks; at most
    * requestLimit times per release (the database refuses more than 1000). A wait that needs nobody is stated after
-   * noticeSeconds of waiting. */
+   * noticeSeconds of waiting, and a deploy hook that answered no request for noticeSeconds as needing a person. */
   production: { noticeSeconds: number; slowAfterSeconds: number; timeoutSeconds: number; requestRetrySeconds: number; requestRetryMaxSeconds: number;
     requestLimit: number;
     /** A required check run (qualification, production migration) of a default-branch head that is still missing this
