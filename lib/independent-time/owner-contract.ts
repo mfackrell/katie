@@ -87,15 +87,31 @@ async function textDigest(text: string): Promise<string> {
   const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text));
   return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,"0")).join("");
 }
+export async function isApprovedDraftConfig(c: unknown): Promise<boolean> {
+  if(!validConfig(c))return false;
+  const canonicalConfig=JSON.stringify(Object.fromEntries(Object.keys(c).sort().map(k=>[k,c[k as keyof TrialConfig]])));
+  const configHash=await textDigest(canonicalConfig);
+  // The prior December 28 schedule was superseded by the owner-approved
+  // December 22 schedule. Original charter/personality are still pinned below.
+  return configHash==="ed67de1b3715a152cc42a5650c6d704c392038631f4bbce27a9bae2747c2673b";
+}
 export async function parseApprovedDraftSetup(raw: string): Promise<DraftSetup | null> {
   const setup=parseDraftSetup(raw);
   if(!setup || setup.selfAuthoredEvidenceRef!=="katie-independent-time-bootstrap:e3ec132c-c944-55a7-a0a0-a4ca8950cdaa")return null;
-  const c=setup.config;
-  const canonicalConfig=JSON.stringify(Object.fromEntries(Object.keys(c).sort().map(k=>[k,c[k as keyof TrialConfig]])));
-  const [configHash,charterHash,personalityHash]=await Promise.all([textDigest(canonicalConfig),textDigest(setup.charter),textDigest(setup.personality)]);
-  return configHash==="7a78159d0137910802378551d45c705fbb30c06fddec12cc65971aeecd788227" &&
+  const [configApproved,charterHash,personalityHash]=await Promise.all([isApprovedDraftConfig(setup.config),textDigest(setup.charter),textDigest(setup.personality)]);
+  return configApproved &&
     charterHash==="c710f5454d82cdc3253689513f310a708cb106e5f654158160441b21e52e8ced" &&
     personalityHash==="18ed94f193d4fa581785dc48305fcda578f63534eed887a1be75e92881d767b3" ? setup:null;
+}
+// UI affordance only: the signed terminate command remains subject to the
+// existing receiver's current-trial, revision, and owner authorization checks.
+export function isIncorrectRescheduleDraft(trial: Snapshot["trial"]): boolean {
+  return !!trial && trial.id==="f72feca1-4c08-45bf-8303-1e4b65909126" && trial.state==="draft";
+}
+export function canTerminateIncorrectRescheduleDraft(trial: Snapshot["trial"]): boolean {
+  return !!trial && isIncorrectRescheduleDraft(trial) && trial.configSha256==="ccc054b56831e98c6233354b118ee22ddf550c86ac4aeebb1e518178cc8c7823" &&
+    trial.activePersonalityVersionId==="53c189f5-0437-4246-9344-e6d79728baf4" && trial.approvedBudgetMicrousd===null && trial.activeSessionId===null &&
+    trial.postedMicrousd===0 && trial.reservedMicrousd===0 && trial.unresolvedMicrousd===0 && trial.budgetDebitedMicrousd===0 && trial.invoicePendingCount===0;
 }
 // A complete form fill, not a command. Integer micros become exact USD text;
 // source Markdown strings (including the final LF) remain unchanged.

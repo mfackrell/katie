@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent,FormEvent } from "react";
 import { SelfToolsOwnerSession } from "@/components/self-tools-owner-session";
 import { browserOwnerAuth, ownerConversationHeaders } from "@/lib/tools/browser-owner-session";
-import { parseCommand,parseRecords,parseSnapshot,parseReceipt,parseUsd,parseApprovedDraftSetup,draftSetupFields,RECORD_SECTIONS,type OwnerCommand,type RecordEntry,type RecordsPage,type RecordSection,type Snapshot,type TrialConfig } from "@/lib/independent-time/owner-contract";
+import { parseCommand,parseRecords,parseSnapshot,parseReceipt,parseUsd,parseApprovedDraftSetup,draftSetupFields,isIncorrectRescheduleDraft,canTerminateIncorrectRescheduleDraft,RECORD_SECTIONS,type OwnerCommand,type RecordEntry,type RecordsPage,type RecordSection,type Snapshot,type TrialConfig } from "@/lib/independent-time/owner-contract";
 
 const control="rounded-lg border border-white/15 px-3 py-2 text-sm hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed";
 const field="block w-full rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 text-sm";
@@ -51,14 +51,14 @@ function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boo
     try{
       const raw=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer());
       const setup=await parseApprovedDraftSetup(raw);
-      if(!setup)throw Error("Setup does not match the exact approved trial, charter, personality and provenance.");
+      if(!setup)throw Error("Setup does not match the exact December 22 trial, charter, personality and provenance. Use the December 22 setup file; the December 28 schedule is superseded.");
       if(!mounted.current||!form.isConnected)return;
       const values=Object.entries(draftSetupFields(setup)).map(([name,value])=>({el:form.elements.namedItem(name),value}));
       const uploads=[form.elements.namedItem("charterFile"),form.elements.namedItem("personalityFile")];
       if(!values.every(({el})=>el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)||!uploads.every(el=>el instanceof HTMLInputElement))throw Error("Draft form is unavailable.");
       for(const {el,value} of values)if(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)el.value=value;
       for(const el of uploads)if(el instanceof HTMLInputElement)el.value="";
-      setImportStatus("Exact approved setup verified and loaded. Review the form, then create the inactive draft.");
+      setImportStatus("Exact December 22 setup verified and loaded. Review the form, then create the inactive draft.");
     }catch(error){if(mounted.current)setInputError(error instanceof Error?error.message:"Unable to import the approved setup.");}
     finally{pendingFile.current=false;if(mounted.current)setReading(false);}
   }
@@ -84,7 +84,7 @@ function DraftForm({onCreate,busy}:{onCreate:(value:OwnerCommand)=>void;busy:boo
   }
   return <form onSubmit={submit} className="space-y-4" onInput={()=>{if(importStatus)setImportStatus("");}}>
     <fieldset disabled={busy||reading} className="contents">
-    <label className={label}>Load the approved trial setup file (optional)<input className={field} type="file" accept=".json,application/json" onChange={importSetup}/></label>
+    <label className={label}>Load the December 22 approved trial setup file (optional)<input className={field} type="file" accept=".json,application/json" onChange={importSetup}/></label>
     {importStatus&&<p role="status" className="text-sm text-emerald-300">{importStatus}</p>}
     <div className="grid gap-4 sm:grid-cols-2">
       <label className={label}>Trial start (UTC ISO timestamp)<input className={field} name="startsAt" placeholder="YYYY-MM-DDTHH:mm:ssZ" required/></label>
@@ -254,8 +254,12 @@ export function IndependentTimeOwner({mutationsEnabled=false,activationEnabled=f
             ["Active session",trial.activeSessionId??"None"],["Personality version",trial.activePersonalityVersionId??"Not available"]
           ].map(([name,value])=><div key={name} className="min-w-0"><dt className="text-xs text-zinc-500">{name}</dt><dd className="mt-1 text-sm break-all">{value}</dd></div>)}
         </dl>
-        {trial.state==="draft"&&!activationEnabled&&<p role="status" className="rounded-lg border border-amber-400/25 p-3 text-sm text-amber-100">Trial activation remains locked pending independent release acceptance. Draft configuration does not authorize execution.</p>}
-        {trial.state==="draft"&&activationEnabled&&<div className="rounded-lg border border-white/10 p-4 space-y-3">
+        {isIncorrectRescheduleDraft(trial)&&<div className="rounded-lg border border-amber-400/25 p-4 space-y-3">
+          <p className="text-sm">This inactive draft has the previous schedule. Terminate it to preserve its history, then load the new approved setup file. Nothing will activate automatically.</p>
+          {mutationsEnabled&&<button type="button" className={control} disabled={blocked||!canTerminateIncorrectRescheduleDraft(trial)} onClick={()=>void submit({action:"terminate",commandId:crypto.randomUUID(),trialId:trial.id,expectedRevision:trial.revision,reason:"Replace incorrectly dated inactive draft"})}>Terminate incorrect draft</button>}
+        </div>}
+        {trial.state==="draft"&&!isIncorrectRescheduleDraft(trial)&&!activationEnabled&&<p role="status" className="rounded-lg border border-amber-400/25 p-3 text-sm text-amber-100">Trial activation remains locked pending independent release acceptance. Draft configuration does not authorize execution.</p>}
+        {trial.state==="draft"&&!isIncorrectRescheduleDraft(trial)&&activationEnabled&&<div className="rounded-lg border border-white/10 p-4 space-y-3">
           <p className="text-sm">Activation authorizes the exact verified configuration and aggregate ceiling of {money(trial.config.budgetMicrousd)}. No approval is implied by creating or viewing a draft. Conservative sandbox debits reduce the budget at the authorized bound, not at an assumed invoice amount.</p>
           <p className="text-xs text-zinc-400 break-all">Configuration SHA-256: {trial.configSha256}</p>
           {!activationAccountingReady&&<p role="alert" className="text-sm text-red-300">Activation unavailable: the current accounting snapshot does not verify conservative budget debits.</p>}
