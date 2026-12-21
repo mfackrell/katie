@@ -335,7 +335,11 @@ resolve exceptions, commission the next step). When one ends without a decision:
   further round, up to an hour, and records the round with its name
   (`standing_management_retry` for the two management stops,
   `standing_project_retry` for the others). A project without a standing
-  authorization stays blocked for its owner, as before.
+  authorization stays blocked for its owner, as before. The named stops of a
+  negative outcome (below) are resumed differently: `management_unchanged` at
+  once when its recorded project state changes and otherwise by the same
+  rounds; every other one only when its recorded project state changes, never
+  by the rounds alone.
 
   | Stop | What stopped the project | What the resume does |
   |---|---|---|
@@ -416,6 +420,251 @@ them: they run, and the failure is logged.
 This applies to every mission, covered by a standing authorization or not. It
 does not make the refused assignment run. Its project waits until the contract
 can admit it again or the progress watchdog stops the project.
+
+### A negative outcome goes to its manager
+
+A verified negative outcome used to stop an organization project, or to repeat
+without end: a failed final assessment or deployed check asked for a repair of a
+package that was still accepted, a repair had no assignment left on its role
+contracts, a failed lifecycle job or a lifecycle window that ran out had no
+lawful decision, a refused contracted job was set aside without anyone being
+told, and a manager whose decisions changed nothing was asked again on every
+pass. Now each outcome goes to the manager responsible for the work, with one
+bounded decision within what the work already authorises
+(`20261220070000_negative_outcomes_reach_manager.sql`). No limit is raised:
+package attempts, the completion limit, contract and package tokens, cumulative
+token checks, the repair cycle limit, the identical-findings rule, the lease
+fences and the two-failure management bound stay as they are, and usage stays
+reserved, metered, settled and recorded.
+
+| Event | Who decides | Bounded options | When nothing bounded remains | Way back |
+|---|---|---|---|---|
+| The final assessment of the verified head fails | the manager of the accepted package that carries that head, in every organization shape | one `repair_package` of that package | named stop `repair_unavailable`, before any session | a change of the recorded project state, or of the limit that stopped it |
+| The deployed browser check of the verified head fails | the same manager | the same | the same | the same |
+| A targeted repair leaves the same findings | nobody: no identical repair is started | none | named stop `repair_identical_findings` once the manager's repair decision is recorded (covered projects; a failure otherwise); a reopened final package stops with `repair_unavailable` before any session | a change of the recorded project state |
+| A failed research, specification or assessment job with every call settled | the manager of its contract, once | one rerun through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
+| A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
+| A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
+| Lifecycle work whose assignment no deadline within its reporting line (its worker, its manager and every node above them, a node past its own deadline included) and the project can hold | nobody: it is offered to no manager, work yet to run is not claimed, and its line is not reactivated | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
+| A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
+| A lifecycle outcome above that a manager decides, while a node of the work's reporting line (its worker, its manager or a node above them) was already accepted | that manager, once the scheduler reactivates the line within the work's deadlines (`organization_reporting_line_reactivated`) | as for an active line | as for an active line | as for an active line |
+| Contracted lifecycle work yet to run, while a node of its reporting line was already accepted | nobody: its claim reactivates the line before admitting it (`organization_reporting_line_reactivated`, reason `claimed_assignment`), and the work runs within its contract | its contract | named stop `window_unavailable` when no deadline can hold it; while its manager's sessions have failed twice and the parent the release escalated to is active with its decision open, the claim waits for that decision | a change of the recorded project state; the parent's decision |
+| A management session that changed nothing | the same manager, once something changes | as before | named stop `management_unchanged` | a change of the recorded project state or an owner action; with standing authorization also the recovery interval |
+| The final verified binding is missing | nobody | none | named stop `final_binding_missing` | a change of the recorded project state |
+
+- **The failure is verified, then the package is reopened.** The scheduler
+  reopens a failed final assessment itself, before any other decision and in
+  every organization shape (`project_org_schedule_before_director_recovery`);
+  the project worker asks for a failed deployed check. Either way the database
+  derives the findings from the stored record (`project_org_independent_failure`):
+  the failed checks of the latest completed independent review of the blocked
+  assessment of the verified head (`id: evidence`), after a development run of
+  that head under the approved scope and with no failed job; or one finding per
+  approved scenario whose stored deployed result failed in
+  `deployed_acceptance_units` for the verified head and the deployed candidate,
+  with every scenario of every profile stored (a failed rendered capture is
+  reported on the first scenario, as the check reports it). Each finding is at
+  most 2000 characters, at most 20 of them. The one accepted package that
+  carries the verified head becomes `rejected` with the findings and an
+  `independentFailure` record, its manager is asked, and
+  `package_reopened_by_independent_failure` is recorded; the Project Director is
+  not asked about it. The manager's session is bounded by the remaining
+  authority of its whole reporting line, so the manager and each node above it
+  that is accepted, or active with acceptance evidence or a component
+  submission, become active without them (`reactivated` in the record lists
+  each node with its kind, prior status and whether a submission was cleared);
+  each parent accepts its component again only after a new submission. When no
+  single accepted package carries the head, or a deployed check the worker
+  reports cannot be verified against its stored result, nothing is reopened:
+  the limit is recorded once (`package_repair_unavailable`) and the project
+  stops with `repair_unavailable`. The reopen spends no cycle, attempt or usage;
+  asked again it returns its record.
+- **The repair fits the package.** `project_org_package_repair_availability`
+  measures what one more bounded repair needs and which limit stops it,
+  including findings identical to an earlier targeted repair; the manager's
+  decision lists it. When no bounded repair remains, the scheduler stops the
+  project with `repair_unavailable` before any management session
+  (`package_repair_unavailable`), and a decision is refused before any
+  inference is bought. `repair_package` itself does not refuse identical
+  findings: for any other package they stay with the existing rule of
+  `finish_work_project`, which starts no identical repair. In
+  `repair_package`, `project_org_package_repair_capacity` lets each role
+  contract admit one more assignment within the package attempt limit, and moves
+  a deadline only later and only when the manager sends one
+  (`capacity:{role:{expectedContractHash,deadline}}`), never beyond the package,
+  worker, manager or project deadline (`worker_resource_amended`,
+  `package-repair-capacity-v1`). A refusal names the rule (`Bounded package
+  repair unavailable: ...`) and the server records the measured numbers with it
+  (`packageRepairCapacityFields`).
+- **One rerun per assignment.** A failed contracted lifecycle job whose calls
+  and usage records are all settled, that was not refused for authority or
+  policy and was not rerun before (`project_org_lifecycle_rerun_eligible`), can
+  be run once more by its manager's resource amendment
+  (`lifecycle-rerun-v1`). Every existing check of the amendment applies: the
+  contract's terms stay as they are apart from its tokens, token estimate and
+  deadline, the tokens stay within the worker's own allocation and what remains
+  of it, and the deadline moves only later and stays within the worker, manager
+  and project deadlines. Until the manager decides, the project waits. When the
+  rerun is used, or the job can be neither rerun nor corrected, the scheduler
+  stops the project before any management session, in every shape, with
+  `lifecycle_job_failed` ("The <phase> worker failed before its result could be
+  verified: ..."); the routine exception the failure opened stays with its
+  manager.
+- **A correction of the job's own resources.** A failed contracted lifecycle
+  job that the existing resource correction repairs is not a rerun and not a
+  stop: a model request refused at admission whose measured shortfall
+  `project_worker_request_correction` proposes, or a research `work` job that
+  stopped before any call on exactly its own SMART token authority or on an
+  unverified management model (`project_org_resource_correction_eligible`).
+  The manager of its contract is asked (`resource_correction`), and its
+  correction goes through the same governed resource amendment and its checks;
+  the measured shortfall is decided without inference.
+- **A window reopened by commissioning.** A lifecycle mission blocked only
+  because its own window ran out, while its project still runs within its
+  deadline (`project_org_mission_reopenable`), is reopened by the manager's next
+  contract or amendment for its work: running again, with a deadline no later
+  than the project deadline (`mission_window_reopened`). Window accounting is
+  unchanged. A new contract for its work has the read-only context ceiling of a
+  running mission; an amendment keeps the contract as it was admitted.
+- **A refused job reaches its manager.** A claim refused for `SMART authority
+  changed or expired`, `SMART assignment capacity exhausted`, `SMART cumulative
+  token authority exhausted` or a missing manager admission flags the manager of
+  its contract once per assignment, reason and contract
+  (`assignment_returned_to_manager`). The manager's correction stage also takes
+  a contracted job whose remaining window is shorter than its estimate, but only
+  when the contract deadline is what binds it and a later deadline within the
+  worker, manager and project deadlines would hold the estimate. Otherwise no
+  correction could admit it, and the database does not offer the work to any
+  manager (`project_org_attention_detail` names the window that is missing:
+  the contract's estimate for one assignment against the earliest deadline of
+  the work's reporting line, its worker, its manager and every node above
+  them, and of the project, since every call of the work is refused once any
+  node of that line is past its own deadline; `project_org_work_window`
+  measures it). When nothing else of the stopped lifecycle mission can be
+  decided, the scheduler stops the project before any management session, in
+  every shape, with `window_unavailable` ("Worker window unavailable within its
+  bounded authority: ..."), and the stop resumes when the recorded project state
+  changes. Contracted work yet to run on a line with an accepted node is
+  measured the same way when it is claimed: its claim is refused with the same
+  reason, and once nothing of the running mission runs or can run, the project
+  stops the same way. A decision that still lists such work is refused by name
+  before any inference runs (`worker_window_unavailable`).
+- **An accepted reporting line is reactivated.** Certify and
+  `submit_component` accept a component only when every node that reports to
+  it, every dependency and every package in it is accepted; they do not check
+  its lifecycle work. So a manager can accept its workers, and a parent the
+  manager's component, while lifecycle work of one of those workers is still
+  open or yet to run. The manager's decision about that work, and every call of
+  the work, are bounded by the remaining authority of the work's whole
+  reporting line, the worker, its manager and every node above them
+  (`project_org_remaining_tokens` leaves nothing while any of them is not
+  active or is past its own deadline), and the manager's context lists only
+  the work of active workers.
+  Such a line is reactivated as the release reactivates a line for a new
+  contract: each node of it that is accepted, or active with acceptance
+  evidence or a component submission, becomes active without them, while the
+  component's other workers stay accepted, and
+  `organization_reporting_line_reactivated` records the manager, the mission,
+  the work with its reason and worker, and each reactivated node with its kind,
+  prior status and whether a submission was cleared. Both places that do this
+  hold the mission-state lock that every claim takes first:
+  - When the work waits for the manager's decision (a rerun, a resource
+    correction, a window to reopen or a returned assignment), the scheduler
+    reactivates the line, records the work with that reason, and asks the
+    manager.
+  - When contracted work yet to run is claimed, the claim reactivates the line
+    before the work is admitted (`project_org_claim_line`, which the release's
+    admission of every claimed assignment, `project_smart_assignment_guard`,
+    runs before `project_smart_admit`), and records the work with the reason
+    `claimed_assignment`. Nobody is asked: the work is admitted by its
+    contract, with what remains of it, runs within it, and its outcome reaches
+    its manager as every outcome does. Every claim of an assignment passes
+    through that admission. The reactivation is part of the claim, so a claim
+    refused for any other reason leaves the line as it was. Without it the
+    release would admit the claim of an accepted worker and then refuse every
+    call of the work with nothing remaining, and the job would stop the
+    project with `lifecycle_job_failed`.
+
+  Each parent above accepts its component again only after a new submission,
+  and whether it does is its own decision. In the direct shape the line is the
+  worker and the Project Director. A line with no accepted node is left as it
+  is: the manager is only flagged, so a component submission its parent has
+  yet to decide stays. A line accepted again while its work still waits is
+  reactivated again; this is bounded by the work's deadlines, not by a count.
+  Neither place reactivates a line that no deadline within it and the project
+  can hold, such as a line with the manager or a node above it past its own
+  deadline: listed work is offered to nobody, work yet to run is not claimed
+  ("Worker window unavailable within its bounded authority: ..." is recorded
+  with the refused claim), and the project stops by name under the window rule
+  above. A manager whose sessions failed twice is not reactivated either: its
+  parent decides first, also while the lifecycle mission still runs, and the
+  claim of the manager's work yet to run is refused while that parent is active
+  with its decision open ("Lifecycle work waits for the decision of the parent
+  its manager's failed sessions were escalated to"); the release offers a
+  refused claim again after its usual interval, and once the parent has
+  decided, the claim reactivates the line and the work runs. A parent that is
+  itself accepted cannot be asked, so the claim does not wait for it: it
+  reactivates the line, that parent with it, which keeps the decision.
+  Whichever node of the line is accepted, the claim reactivates the line.
+  Work of a mission that has stopped is not claimed: the mission stops by what
+  stopped it, for example a failed job that can be neither rerun nor corrected.
+
+  A parent whose decision was asked for a component submission that a
+  reactivation then clears keeps that request. In the research, specification
+  and assessment phases the scheduler serves a deeper manager before its
+  parent once the Project Director's plan is ready, and the manager is asked
+  again when the work's outcome arrives, so when the manager submits its
+  component again the parent's session decides that new submission. When the
+  manager's sessions do not submit it again, the parent has one session for
+  the cleared submission, in which nothing of it is left to decide; that
+  session ends as any session does, and one that changed nothing is not
+  repeated (`management_unchanged` below).
+- **Two failed sessions go to the parent.** A manager whose management sessions
+  failed twice (once, after a recorded recovery resume of the mission) since
+  its last completed session that changed something, or since the standing
+  authorization last retried its management, is not asked again about this
+  work (`exhausted` in `project_org_attention_detail`): the release's own
+  escalation, an exception owned by the manager's parent, is decided first.
+  The work stays listed for the manager (`project_org_attention`), so the
+  scheduler does not stop the project by name while the parent decides. The
+  manager's work yet to run on a line with an accepted node waits for the same
+  decision, and the scheduler serves that parent while the lifecycle mission
+  still runs. When
+  no manager is left to ask after the parent's decision, for example once the
+  parent escalates the exception to the owner, the project worker's lifecycle
+  branch stops a failed job with `lifecycle_job_failed` ("The <phase> worker
+  failed before its result could be verified: ..."), which resumes when the
+  recorded project state changes; a mission stopped by its own window takes the
+  release's path for a blocked milestone (in research the research recovery
+  first, then "A project milestone is blocked: ..."). In the assessment phase
+  the Project Director also decides the assessment itself, and a decision that
+  changes nothing stops with `management_unchanged`. In the direct shape the
+  Project Director has no parent, and the release stops the project within its
+  bounded retry authority as before.
+- **The same state is not decided twice.** A management session records the
+  state it decided about and, when it completes, the state after it and whether
+  it changed nothing (`project_org_management_state`;
+  `management_session_completed`). Only a committed batch of nothing but
+  `ready`, after which the recorded state is the one the session began with,
+  changed nothing; any other committed command counts as a change, whatever the
+  digest shows. The batch decides because it cannot miss a command, whatever a
+  command writes; the digest, of every record a management command writes, whole,
+  apart from per-session bookkeeping, only tells when something has changed
+  since. The manager whose latest session about the mission changed nothing is
+  skipped, its decision flag kept, until the recorded state changes, the owner
+  acts (resume, note, context, amendment, answer or approval) or, with standing
+  authorization, the recovery interval passes. Queued organization work that can
+  run still runs. When no other manager can decide and no such work remains, the
+  project stops with `management_unchanged`, and the stop names which of these
+  applies. The owner's resume of that stop is accepted whatever the state of the
+  lifecycle mission, and a completed mission whose window has since passed no
+  longer refuses a resume. Such a session is not a failure, and it does not
+  restart the two-failure count.
+- **Context limits are stated where they apply.** The read-only evidence
+  ceiling (`smartContextPolicy`) is offered only for dependency-ready targets of
+  a running mission or one the database would reopen; in any other lifecycle
+  mission each read-only target states its worker's saved input limit
+  (`applicableContextLimits`).
 
 ## 7. Deployed acceptance
 

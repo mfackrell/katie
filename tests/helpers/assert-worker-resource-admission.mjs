@@ -108,6 +108,10 @@ export async function assertWorkerResourceAdmission(db,rival){
    if(name==='project_worker_unspent_commitments')return Number((await client.query('select project_worker_unspent_commitments($1,$2,$3) n',[args.p_worker,args.p_replace,args.p_tokens])).rows[0].n);
    if(name==='project_provider_mode')return false;
    if(name==='project_worker_request_correction')return (await client.query('select project_worker_request_correction($1) value',[args.p_target])).rows[0].value;
+   // This schema predates the questions of a negative outcome: no work waits
+   // for its manager and no window is reopenable, as before them.
+   if(name==='project_org_attention')return [];
+   if(name==='project_org_mission_reopenable')return false;
    assert.equal(name,'project_org_decide');return client.query('select project_org_decide($1,$2,$3)',[args.p_job,args.p_lease,JSON.stringify(args.p_commands)]);
   }}})('@/lib/projects/organization');
   const currentMission=(await client.query('select * from agent_missions where id=$1',[session.missionId])).rows[0];
