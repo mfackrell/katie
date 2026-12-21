@@ -1,0 +1,133 @@
+/** Owner-to-control-plane contract v1. It contains no production actor/chat IDs,
+ * memory, authentication tokens, credentials, or business context. */
+export const RECORD_SECTIONS = ["sessions", "journal", "threads", "personalities", "evidence", "tools", "summaries", "ledger", "attention", "security", "artifacts"] as const;
+export type RecordSection = typeof RECORD_SECTIONS[number];
+
+export type TrialConfig = {
+  startsAt: string; expiresAt: string; scheduledAt: string[];
+  budgetMicrousd: number; sessionBudgetMicrousd: number;
+  maxDurationSeconds: number; maxScheduledSessions: number; maxTrialTokens: number; maxSessionTokens: number; maxSessionToolCalls: number;
+  maxArtifactBytes: number; maxContextBytes: number; maxStepSeconds: number;
+};
+export type TrialState = "draft" | "active" | "paused" | "stopping" | "stopped" | "terminated" | "expired";
+type BaseCommand = { commandId: string };
+export type OwnerCommand = BaseCommand & (
+  { action: "configure_trial"; config: TrialConfig; charter: string; personality: string; selfAuthoredEvidenceRef: string } |
+  { action: "activate_trial"; trialId: string; expectedRevision: string; approvedBudgetMicrousd: number; configSha256: string; authorization: "APPROVE TRIAL" } |
+  { action: "schedule"; trialId: string; expectedRevision: string; scheduledAt: string[] } |
+  { action: "pause" | "resume" | "emergency_stop" | "terminate"; trialId: string; expectedRevision: string; reason: string } |
+  { action: "rollback_personality"; trialId: string; expectedRevision: string; versionId: string; reason: string }
+);
+export type Snapshot = {
+  version: 1; observedAt: string;
+  trial: null | { id: string; state: TrialState; revision: string; configSha256: string; config: TrialConfig;
+    approvedBudgetMicrousd: number | null; postedMicrousd: number; reservedMicrousd: number;
+    unresolvedMicrousd: number; remainingMicrousd: number; activeSessionId: string | null;
+    activePersonalityVersionId: string | null; };
+};
+export type RecordEntry = { id: string; observedAt: string; title: string; status?: string; detail?: string; content?: string; };
+export type RecordsPage = { version: 1; section: RecordSection; entries: RecordEntry[]; nextCursor: string | null };
+export type CommandReceipt = { version: 1; commandId: string; accepted: true; observedAt: string; trialId: string; revision: string };
+type R = Record<string, unknown>;
+const obj = (value: unknown): value is R => !!value && typeof value === "object" && !Array.isArray(value);
+const exact = (value: R, keys: string[]) => Object.keys(value).every(k => keys.includes(k)) && keys.every(k => k in value);
+const bounded = (value: unknown, max: number, min = 1): value is string => typeof value === "string" && value.length >= min && value.length <= max;
+const id = (value: unknown): value is string => typeof value === "string" && /^[0-9a-zA-Z._:-]{1,128}$/.test(value);
+const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+const integer = (value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+const instant = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value) && Number.isFinite(Date.parse(value)) && Date.parse(value) >= Date.UTC(2020,0,1) && Date.parse(value) <= Date.UTC(2100,0,1) && new Date(value).toISOString() === (value.length===20 ? value.slice(0,-1)+".000Z" : value);
+const sha256 = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+const states = ["draft", "active", "paused", "stopping", "stopped", "terminated", "expired"];
+function validSchedule(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= 12 && value.every(instant) &&
+    new Set(value.map(v => Date.parse(v))).size === value.length &&
+    value.every((v, i) => i === 0 || Date.parse(v) > Date.parse(value[i - 1]));
+}
+export function validConfig(v: unknown): v is TrialConfig {
+  if (!obj(v) || !exact(v, ["startsAt","expiresAt","scheduledAt","budgetMicrousd","sessionBudgetMicrousd","maxDurationSeconds","maxScheduledSessions","maxTrialTokens","maxSessionTokens","maxSessionToolCalls","maxArtifactBytes","maxContextBytes","maxStepSeconds"])) return false;
+  if (!instant(v.startsAt) || !instant(v.expiresAt) || !validSchedule(v.scheduledAt) || v.scheduledAt.length < 1) return false;
+  const start = Date.parse(v.startsAt), end = Date.parse(v.expiresAt);
+  if (!(end > start && end - start <= 28 * 86400000)) return false;
+  if (!integer(v.budgetMicrousd, 1,100000000) || !integer(v.sessionBudgetMicrousd, 1, v.budgetMicrousd) ||
+      !integer(v.maxDurationSeconds, 1, 3600) || !integer(v.maxScheduledSessions,1,12) || v.scheduledAt.length > v.maxScheduledSessions ||
+      !integer(v.maxTrialTokens,1,1000000000) || !integer(v.maxSessionTokens, 1,v.maxTrialTokens) || !integer(v.maxSessionToolCalls, 1,250) ||
+      !integer(v.maxArtifactBytes, 1,50000000) || !integer(v.maxContextBytes,8192,262144) || !integer(v.maxStepSeconds,1,55)) return false;
+  const durationMillis = v.maxDurationSeconds * 1000;
+  const buckets = [0,0,0,0];
+  for(const time of v.scheduledAt){ const week=Math.floor((Date.parse(time)-start)/(7*86400000)); if(week<0 || week>3 || ++buckets[week]>3) return false; }
+  return v.scheduledAt.every((s, i, a) => Date.parse(s) >= start && Date.parse(s) + durationMillis <= end &&
+    (i === 0 || Date.parse(s) >= Date.parse(a[i - 1]) + durationMillis));
+}
+function validPersonality(text: unknown): text is string {
+  if (!bounded(text,12000) || new TextEncoder().encode(text).byteLength>12000) return false;
+  // Original Katie-authored Markdown v1 is sent as the exact original string,
+  // not parsed into a lossy schema. Control independently verifies reviewer
+  // evidence against the exact bytes before a draft can be registered.
+  if(text.startsWith("# Katie, sandbox personality layer, v1\n")) {
+    return new TextEncoder().encode(JSON.stringify({markdown:text})).byteLength<=11999 &&
+      text.endsWith("\n") && text.trim().length>"# Katie, sandbox personality layer, v1".length &&
+      !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(text) &&
+      !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+  }
+  // Retain strict legacy JSON only for previously reviewed QA records.
+  let value: unknown;
+  try { value=JSON.parse(text); } catch { return false; }
+  if (!obj(value) || !Object.keys(value).length) return false;
+  const fields=["name","selfDescription","voice","interests","approach","sessionOrganization","principles","uncertainty"];
+  return Object.entries(value).every(([key, entry]) => fields.includes(key) &&
+    bounded(entry,4000));
+}
+export function parseCommand(v: unknown): OwnerCommand | null {
+  if (!obj(v) || !uuid(v.commandId) || typeof v.action !== "string") return null;
+  if (v.action === "configure_trial") return exact(v,["commandId","action","config","charter","personality","selfAuthoredEvidenceRef"]) &&
+    validConfig(v.config) && bounded(v.charter,24000) && validPersonality(v.personality) &&
+    bounded(v.selfAuthoredEvidenceRef,512) ? v as unknown as OwnerCommand : null;
+  if (!uuid(v.trialId) || !id(v.expectedRevision)) return null;
+  if (v.action === "activate_trial") return exact(v,["commandId","action","trialId","expectedRevision","approvedBudgetMicrousd","configSha256","authorization"]) &&
+    sha256(v.configSha256) && integer(v.approvedBudgetMicrousd,1) && v.authorization === "APPROVE TRIAL" ? v as unknown as OwnerCommand : null;
+  if (v.action === "schedule") return exact(v,["commandId","action","trialId","expectedRevision","scheduledAt"]) &&
+    validSchedule(v.scheduledAt) ? v as unknown as OwnerCommand : null;
+  if (v.action === "rollback_personality") return exact(v,["commandId","action","trialId","expectedRevision","versionId","reason"]) &&
+    uuid(v.versionId) && bounded(v.reason,1000) ? v as unknown as OwnerCommand : null;
+  if (["pause","resume","emergency_stop","terminate"].includes(v.action)) return exact(v,["commandId","action","trialId","expectedRevision","reason"]) &&
+    bounded(v.reason,1000) ? v as unknown as OwnerCommand : null;
+  return null;
+}
+export function parseSnapshot(v: unknown): Snapshot | null {
+  if (!obj(v) || !exact(v,["version","observedAt","trial"]) || v.version !== 1 || !instant(v.observedAt)) return null;
+  if (v.trial === null) return v as unknown as Snapshot;
+  const t = v.trial;
+  if (!obj(t) || !exact(t,["id","state","revision","configSha256","config","approvedBudgetMicrousd","postedMicrousd","reservedMicrousd","unresolvedMicrousd","remainingMicrousd","activeSessionId","activePersonalityVersionId"]) ||
+      !uuid(t.id) || typeof t.state !== "string" || !states.includes(t.state) || !id(t.revision) || !sha256(t.configSha256) || !validConfig(t.config)) return null;
+  if (!(t.approvedBudgetMicrousd === null || integer(t.approvedBudgetMicrousd,1,t.config.budgetMicrousd))) return null;
+  if (!integer(t.postedMicrousd,0) || !integer(t.reservedMicrousd,0) || !integer(t.unresolvedMicrousd,0) || !integer(t.remainingMicrousd,0) ||
+      !(t.activeSessionId === null || uuid(t.activeSessionId)) || !(t.activePersonalityVersionId === null || uuid(t.activePersonalityVersionId))) return null;
+  return v as unknown as Snapshot;
+}
+export function parseSection(value: unknown): RecordSection | null {
+  return typeof value === "string" && RECORD_SECTIONS.some(section => section === value) ? value as RecordSection : null;
+}
+export const validCursor = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,160}$/.test(value);
+export function parseRecords(v: unknown, section: RecordSection): RecordsPage | null {
+  if (!obj(v) || !exact(v,["version","section","entries","nextCursor"]) || v.version !== 1 || v.section !== section ||
+      !Array.isArray(v.entries) || v.entries.length > 50 || !(v.nextCursor === null || validCursor(v.nextCursor))) return null;
+  for (const entry of v.entries) {
+    if (!obj(entry) || !Object.keys(entry).every(k => ["id","observedAt","title","status","detail","content"].includes(k)) ||
+        !id(entry.id) || !instant(entry.observedAt) || !bounded(entry.title,250) ||
+        !(entry.status === undefined || bounded(entry.status,100)) || !(entry.detail === undefined || bounded(entry.detail,12000,0)) ||
+        !(entry.content === undefined || bounded(entry.content,96000,0))) return null;
+  }
+  return v as unknown as RecordsPage;
+}
+export function parseReceipt(v: unknown, command: OwnerCommand): CommandReceipt | null {
+  return obj(v) && exact(v,["version","commandId","accepted","observedAt","trialId","revision"]) &&
+    v.version === 1 && v.commandId === command.commandId && v.accepted === true && instant(v.observedAt) &&
+    uuid(v.trialId) && (!("trialId" in command) || v.trialId === command.trialId) && id(v.revision) ? v as unknown as CommandReceipt : null;
+}
+/** Exact decimal text -> microusd, no binary money arithmetic. */
+export function parseUsd(text: string): number | null {
+  if (!/^(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,6})?$/.test(text)) return null;
+  const [whole, fraction = ""] = text.split(".");
+  const amount = Number(whole) * 1000000 + Number(fraction.padEnd(6,"0"));
+  return integer(amount,1) ? amount : null;
+}

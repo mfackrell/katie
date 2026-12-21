@@ -1,0 +1,68 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash,createHmac} from "node:crypto";
+import {validConfig,parseCommand,parseSnapshot,parseRecords,parseReceipt,parseUsd} from "../lib/independent-time/owner-contract.ts";
+import {bridgeConfig,signOwnerRequest} from "../lib/independent-time/owner-signing.ts";
+const uuid="22222222-2222-4222-8222-222222222222",trialId="11111111-1111-4111-8111-111111111111",digest="9".repeat(64);
+const config={startsAt:"2027-01-01T00:00:00Z",expiresAt:"2027-01-29T00:00:00Z",scheduledAt:["2027-01-02T00:00:00Z","2027-01-04T00:00:00Z"],budgetMicrousd:100000000,sessionBudgetMicrousd:8000000,maxDurationSeconds:3600,maxScheduledSessions:12,maxTrialTokens:100000, maxSessionTokens:10000,maxSessionToolCalls:20,maxArtifactBytes:200000,maxContextBytes:20000,maxStepSeconds:40};
+const snapshot={version:1,observedAt:"2026-12-21T12:00:00Z",trial:{id:trialId,state:"draft",revision:"rev1",configSha256:digest,config,approvedBudgetMicrousd:null,postedMicrousd:0,reservedMicrousd:0,unresolvedMicrousd:0,remainingMicrousd:0,activeSessionId:null,activePersonalityVersionId:null}};
+test("strict config: no overspend, overflow, overlap, >3/week, invalid date, or 60m violation",()=>{
+  assert(validConfig(config));
+  for(const bad of [
+    {...config,sessionBudgetMicrousd:100000001},{...config,maxDurationSeconds:3601},
+    {...config,maxSessionTokens:100001},{...config,maxStepSeconds:56},
+    {...config,scheduledAt:["2027-01-02T00:00:00Z","2027-01-02T00:10:00Z"]},
+    {...config,scheduledAt:["2027-01-02T00:00:00Z","2027-01-03T00:00:00Z","2027-01-04T00:00:00Z","2027-01-05T00:00:00Z"]},
+    {...config,expiresAt:"2027-02-31T00:00:00Z"},{...config,budgetMicrousd:Infinity},
+    {...config,ownerId:trialId}
+  ]) assert.equal(validConfig(bad),false);
+});
+test("draft requires self-authored personality shape and reference; locked roles not writable",()=>{
+  const cmd={action:"configure_trial",commandId:uuid,config,charter:"owner charter",personality:'{"voice":"candor"}',selfAuthoredEvidenceRef:"verified:test"};
+  assert(parseCommand(cmd));assert.equal(parseCommand({...cmd,personality:'{"charter":"rewrite"}'}),null);
+  assert.equal(parseCommand({...cmd,personality:'{"voice":["new"]}'}),null);
+  assert.equal(parseCommand({...cmd,selfAuthoredEvidenceRef:""}),null);
+  assert.equal(parseCommand({...cmd,productionCredential:"not allowed"}),null);
+});
+test("exact Markdown v1 raw UTF-8 and final LF survive owner command and wire serialization unchanged",()=>{
+  // Synthetic fixture: never substitute this text for Katie-authored content,
+  // or embed the actual private source conversation in production Git.
+  const md="# Katie, sandbox personality layer, v1\n\n## Synthetic byte test\nÉ and 🧪; trailing spaces  \n";
+  const cmd={action:"configure_trial",commandId:uuid,config,charter:"owner charter",personality:md,selfAuthoredEvidenceRef:"fixture:byte-test"};
+  const accepted=parseCommand(JSON.parse(JSON.stringify(cmd)));
+  assert(accepted);assert.equal(accepted.personality,md);
+  assert.deepEqual(Buffer.from(accepted.personality),Buffer.from(md));
+  assert.equal(createHash("sha256").update(accepted.personality).digest("hex"),createHash("sha256").update(md).digest("hex"));
+  for(const bad of [md.trimEnd(),md.replaceAll("\n","\r\n"),md+"\u0000\n",md+"\uD800\n",md+"é".repeat(6001)+"\n","# Katie, sandbox personality layer, v1\n"+"\n".repeat(7000)+"Text\n","plain arbitrary text\n"])assert.equal(parseCommand({...cmd,personality:bad}),null);
+});
+test("activation must bind exact budget and configuration digest plus explicit approval; no arbitrary actions",()=>{
+  const cmd={commandId:uuid,trialId,expectedRevision:"rev1",action:"activate_trial",approvedBudgetMicrousd:100000000,configSha256:digest,authorization:"APPROVE TRIAL"};
+  assert(parseCommand(cmd));assert.equal(parseCommand({...cmd,authorization:""}),null);
+  assert.equal(parseCommand({...cmd,configSha256:""}),null);assert.equal(parseCommand({...cmd,action:"deploy"}),null);
+});
+test("snapshot and receipt exact, malformed data rejected; no extra credential fields passed through",()=>{
+  assert(parseSnapshot(snapshot));assert.equal(parseSnapshot({...snapshot,credential:"fake"}),null);
+  const command={action:"pause",commandId:uuid,trialId,expectedRevision:"rev1",reason:"owner pause"};
+  const receipt={version:1,commandId:uuid,accepted:true,observedAt:"2026-12-21T12:00:00Z",trialId,revision:"rev2"};
+  assert(parseReceipt(receipt,command));assert.equal(parseReceipt({...receipt,commandId:trialId},command),null);
+});
+test("record projections are bounded exact plain data, cursor and section are constrained",()=>{
+  const page={version:1,section:"journal",entries:[{id:"j:1",observedAt:"2027-01-02T00:00:00Z",title:"Entry",content:"<script>not executed</script>"}],nextCursor:null};
+  assert(parseRecords(page,"journal"));assert.equal(parseRecords({...page,nextCursor:"https://evil.example"},"journal"),null);
+  assert.equal(parseRecords(page,"evidence"),null);assert.equal(parseRecords({...page,entries:[{...page.entries[0],token:"x"}]},"journal"),null);
+});
+test("money text is converted exactly to integer microdollars",()=>{
+  assert.equal(parseUsd("100.000001"),100000001);assert.equal(parseUsd("0.01"),10000);
+  for(const s of ["1.0000001","-1","0","Infinity","1e3",""])assert.equal(parseUsd(s),null);
+});
+test("feature and configuration fail closed; HMAC binds origin, time, nonce, endpoint, method, body",()=>{
+  const key=Buffer.alloc(32,7).toString("base64url");
+  const env={VERCEL:"1",VERCEL_ENV:"production",KATIE_INDEPENDENT_TIME_ENABLED:"true",KATIE_OWNER_AUTH_USER_ID:trialId,KATIE_IT_CONTROL_ORIGIN:"https://katie-independent-time-control.vercel.app",KATIE_IT_OWNER_BRIDGE_KEY:key};
+  const c=bridgeConfig(env);assert(c);
+  for (const changes of [{VERCEL:"0"},{VERCEL_ENV:"preview"},{KATIE_INDEPENDENT_TIME_ENABLED:"false"},{KATIE_IT_OWNER_BRIDGE_KEY:"weak"},{KATIE_IT_CONTROL_ORIGIN:"http://it.example.com"},{KATIE_IT_CONTROL_ORIGIN:"https://it.example.com/path"},{KATIE_IT_CONTROL_ORIGIN:"https://127.0.0.1"},{KATIE_IT_CONTROL_ORIGIN:"https://katie-independent-time-control.vercel.app.evil.example"},{KATIE_OWNER_AUTH_USER_ID:""}])assert.equal(bridgeConfig({...env,...changes}),null);
+  const path="/v1/owner/command",body='{"x":1}',time=1797854400000,nonce=uuid;
+  const h=signOwnerRequest(c,"POST",path,body,time,nonce),digest=createHash("sha256").update(body).digest("hex");
+  const expected=createHmac("sha256",Buffer.from(key,"base64url")).update(["katie-independent-time-owner-v1",c.origin,"POST",path,String(time/1000),nonce,digest].join("\n")).digest("hex");
+  assert.equal(h["x-it-owner-signature"],expected);
+  assert.notEqual(h["x-it-owner-signature"],signOwnerRequest(c,"POST",path,'{"x":2}',time,nonce)["x-it-owner-signature"]);
+});
