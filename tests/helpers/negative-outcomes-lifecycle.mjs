@@ -60,6 +60,130 @@ export async function seed(db, {shape, covered = true, state = 'failed_review', 
   return ids;
 }
 
+// The lifecycle mission of seed(), added to a project seeded without one: its rows are dated before anything the
+// scenario did since, as a mission that was already open.
+export async function addLifecycle(db, ids, state, contracted = true) {
+  await db.query('begin');
+  try {
+    await db.query('set local session_replication_role=replica');
+    ids.lifecycle = await scalar(db, 'select public.fixture_lifecycle_mission($1,$2,$3) m', [ids, state, contracted]);
+    await db.query('commit');
+  } catch (error) { await db.query('rollback'); throw error; }
+  if (state === 'failed') await failJob(db, ids.lifecycle.review, ids.lifecycle.mission, ids.lifecycle.failure);
+  return ids.lifecycle;
+}
+
+// Completed earlier work of each given worker, as a finished organization mission of the project records it: the
+// evidence a manager certifies its workers on. Returns the completed assignment of each worker.
+export async function priorWork(db, ids, workers) {
+  const p = await project(db, ids.project);
+  const mission = await scalar(db, 'select gen_random_uuid() id'), work = {};
+  await db.query('begin');
+  try {
+    await db.query('set local session_replication_role=replica');
+    await db.query(`insert into public.agent_missions(id,objective,team,status,token_allowance,deadline,project_id,project_kind,project_evidence,created_at)
+      select $1,'Earlier organization work',jsonb_agg(to_jsonb(a)),'completed',60000,now()-interval '1 hour',$2,'organization_work',
+       jsonb_build_object('approvedScopeHash',$3::text),now()-interval '3 hours'
+      from public.managed_agents a where a.id in (select agent_id from public.project_organization_nodes where id=any($4::uuid[]))`,
+    [mission, ids.project, p.approved_hash, workers]);
+    for (const worker of workers) {
+      const job = await scalar(db, 'select gen_random_uuid() id');
+      await db.query(`insert into public.mission_assignments(id,mission_id,job_key,role,agent_id,instruction,status,attempts,result,detail,created_at)
+        select $1,$2,'earlier_work_'||n.depth||'_'||left(n.id::text,8),'work',n.agent_id,'Earlier work of the '||n.name||'.','completed',1,
+         jsonb_build_object('output','Earlier work of the '||n.name),'Done',now()-interval '3 hours' from public.project_organization_nodes n where n.id=$3`,
+      [job, mission, worker]);
+      await db.query(`insert into public.project_organization_assignments(assignment_id,node_id,contract_hash,created_at)
+        select $1,n.id,encode(sha256(convert_to(public.project_canonical(n.acceptance),'UTF8')),'hex'),now()-interval '3 hours'
+        from public.project_organization_nodes n where n.id=$2`, [job, worker]);
+      work[worker] = job;
+    }
+    await db.query('commit');
+  } catch (error) { await db.query('rollback'); throw error; }
+  return work;
+}
+
+// One passed check of each acceptance criterion, on the given completed assignment, as certify requires them.
+export const passedChecks = (acceptance, assignmentId) => acceptance.map(criterion => ({criterion, passed: true, assignmentId,
+  evaluation: 'Observed in the completed work.'}));
+
+// The organization accepted bottom up through the release's own management sessions, while no lifecycle mission is
+// open: each manager certifies every node that reports to it on that node's completed work and submits its own
+// component; its parent certifies that submission; the Project Director certifies what reports to it. Certify and
+// submit_component refuse a component until every node, dependency and package in it is accepted, so this is the only
+// order in which a manager's component is accepted. Returns the sessions, deepest first, and the evidence.
+export async function acceptOrganization(db, ids) {
+  const nodes = (await db.query(`select id,parent_id,kind,depth,acceptance from public.project_organization_nodes
+    where project_id=$1 order by depth desc,id`, [ids.project])).rows;
+  const work = await priorWork(db, ids, nodes.filter(n => n.kind === 'worker').map(n => n.id));
+  const evidenceOf = n => n.kind === 'worker' ? work[n.id] : evidenceOf(nodes.find(c => c.parent_id === n.id));
+  const leaders = new Map(nodes.filter(n => n.kind !== 'worker').map(n => [n.id, n]));
+  await stored(db, 'update public.project_organization_nodes set decision_needed=true where id=any($1::uuid[])', [[...leaders.keys()]]);
+  const sessions = [];
+  while (leaders.size) {
+    const asked = await tick(db), leader = leaders.get(asked.schedule?.nodeId);
+    if (!leader || nodes.some(c => c.parent_id === leader.id && leaders.has(c.id))) throw new Error('Unexpected acceptance turn: ' + JSON.stringify(asked));
+    const commands = nodes.filter(c => c.parent_id === leader.id)
+      .map(c => ({action: 'certify', nodeId: c.id, assignmentId: evidenceOf(c), checks: passedChecks(c.acceptance, evidenceOf(c))}));
+    if (leader.parent_id) commands.push({action: 'submit_component', assignmentId: evidenceOf(leader), checks: passedChecks(leader.acceptance, evidenceOf(leader))});
+    sessions.push(await decide(db, commands));
+    leaders.delete(leader.id);
+  }
+  return {work, sessions};
+}
+
+// The remaining authority of a node's whole reporting line, which bounds every call of its work and every amendment
+// of its contracts.
+export const remaining = (db, id) => scalar(db, 'select public.project_org_remaining_tokens($1) r', [id]).then(Number);
+
+// lib/projects/organization.ts: what executeManagementClaim offers the manager of the running management session,
+// read from this database as it reads it: the manager's scope (itself, its parent and its direct reports), the
+// evidence it selects, the corrections measured for refused model requests and the attention the database lists;
+// then the resource correction stage, its window limits and, when nothing is offered there, the pending commissioning
+// stage. No package is reopened in the scenarios that use it.
+export async function managementStage(db, projectId) {
+  const {modules} = await import('./load-project-modules.mjs');
+  const load = modules(), org = load('@/lib/projects/organization'), context = load('@/lib/projects/management-context');
+  const rows = (sql, args) => scalar(db, `select coalesce(jsonb_agg(to_jsonb(x)),'[]'::jsonb) r from (${sql}) x`, args);
+  const p = await scalar(db, 'select to_jsonb(p) p from public.work_projects p where id=$1', [projectId]);
+  const session = await scalar(db, "select to_jsonb(m) m from public.agent_missions m where m.id=$1 and m.project_kind='management'", [p.active_mission_id]);
+  if (!session) throw new Error('No management session is open');
+  const principalId = session.project_evidence.organizationNodeId, previousMissionId = session.project_evidence.previousMissionId;
+  const topology = await rows(`select id,agent_id,kind,management_level,parent_id,area,depth,status,decision_needed
+    from public.project_organization_nodes where project_id=$1`, [projectId]);
+  const scope = context.managementScope(topology, principalId);
+  const focused = await rows('select * from public.project_organization_nodes where id=any($1::uuid[])', [scope.contextIds]);
+  const bindings = await rows('select assignment_id,node_id,created_at from public.project_organization_assignments where node_id=any($1::uuid[])', [scope.decisionIds]);
+  const statuses = await rows('select id,status,updated_at,mission_id,job_key from public.mission_assignments where id=any($1::uuid[])',
+    [bindings.map(b => b.assignment_id)]);
+  const selected = org.deliveryEvidenceIds(context.selectManagementEvidenceIds(bindings, statuses, scope.decisionIds), statuses, null);
+  const evidence = await rows(`select id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies,lease,lease_until,attempts
+    from public.mission_assignments where id=any($1::uuid[])`, [selected]);
+  const contracts = await rows('select * from public.project_worker_contracts where project_id=$1 and manager_id=any($2::uuid[])', [projectId, scope.decisionIds]);
+  const pendingMissions = await rows(`select id,project_id,project_kind,status,objective,project_evidence,deadline,team,repository_id
+    from public.agent_missions where project_id=$1 and id=any($2::uuid[])`,
+  [projectId, context.pendingWorkerMissionIds(principalId, p.phase, bindings, evidence, focused, statuses)]);
+  const evidenceMissions = await rows('select id,project_id,project_kind,status from public.agent_missions where project_id=$1 and id=any($2::uuid[])',
+    [projectId, [...new Set(evidence.map(e => e.mission_id))]]);
+  const requestCorrections = [];
+  for (const job of evidence.filter(e => e.status === 'failed' && ['plan', 'work', 'compose', 'review', 'revise'].includes(e.role) && e.result?.admissionDenied === true)) {
+    const correction = await scalar(db, 'select public.project_worker_request_correction($1) c', [job.id]);
+    if (correction) requestCorrections.push(correction);
+  }
+  const previousBlocked = [...pendingMissions, ...evidenceMissions].some(m => m.id === previousMissionId && m.status === 'blocked');
+  const lifecycleDecision = typeof previousMissionId === 'string' && ['research', 'specification', 'assessment'].includes(p.phase)
+    && (previousBlocked || evidence.some(e => e.mission_id === previousMissionId && (e.status === 'failed'
+      || ['queued', 'awaiting_approval'].includes(e.status) && contracts.some(c => c.target_assignment === e.id))));
+  const attention = lifecycleDecision ? (await rows('select * from public.project_org_attention($1)', [previousMissionId])).filter(a => a.manager_id === principalId) : [];
+  const windows = org.workerWindowLimits(org.workerResourceCorrectionStage(principalId, previousMissionId, p.phase, focused, evidence, contracts, Date.now(),
+    requestCorrections, {attention, projectDeadline: p.deadline, managerDeadline: focused.find(n => n.id === principalId)?.deadline}));
+  const pending = windows.offered.length ? [] : org.pendingWorkerCommissioningStage(principalId, previousMissionId, p.phase, focused, evidence, statuses,
+    contracts, bindings, pendingMissions);
+  // The manager's compact resource proposal for the listed work, expanded as the worker expands it before the decision.
+  const correct = resources => org.expandWorkerResourceCorrections(windows.offered, windows.offered.map(s => ({action: 'authorize_assignment',
+    assignmentId: s.assignmentId, expectedContractHash: s.expectedContractHash, resources})), contracts);
+  return {principalId, resource: windows.offered, pending, rejection: windows.rejection?.message ?? null, correct};
+}
+
 // A running lifecycle job fails and its mission stops, through the release's own triggers: the failure is
 // recorded as an exception of the worker's manager, who is flagged. The result is what the worker commits.
 export async function failJob(db, job, mission, detail, result = {detail}) {

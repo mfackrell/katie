@@ -447,7 +447,7 @@ reserved, metered, settled and recorded.
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
 | Lifecycle work whose assignment no deadline within the worker, manager and project deadlines can hold | nobody: it is offered to no manager | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
 | A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
-| A lifecycle outcome above that a manager decides, while that manager's own work was already accepted | that manager, reactivated within its own deadline (`organization_manager_reactivated`) | as for an active manager | as for an active manager | as for an active manager |
+| A lifecycle outcome above that a manager decides, while a node of the work's reporting line (its worker, its manager or a node above them) was already accepted | that manager, once the line is reactivated within the work's deadlines (`organization_reporting_line_reactivated`) | as for an active line | as for an active line | as for an active line |
 | A management session that changed nothing | the same manager, once something changes | as before | named stop `management_unchanged` | a change of the recorded project state or an owner action; with standing authorization also the recovery interval |
 | The final verified binding is missing | nobody | none | named stop `final_binding_missing` | a change of the recorded project state |
 
@@ -467,12 +467,17 @@ reserved, metered, settled and recorded.
   carries the verified head becomes `rejected` with the findings and an
   `independentFailure` record, its manager is asked, and
   `package_reopened_by_independent_failure` is recorded; the Project Director is
-  not asked about it. When no single accepted package carries the head, or a
-  deployed check the worker reports cannot be verified against its stored
-  result, nothing is reopened: the limit is recorded once
-  (`package_repair_unavailable`) and the project stops with
-  `repair_unavailable`. The reopen spends no cycle, attempt or usage; asked again
-  it returns its record.
+  not asked about it. The manager's session is bounded by the remaining
+  authority of its whole reporting line, so the manager and each node above it
+  that is accepted, or active with acceptance evidence or a component
+  submission, become active without them (`reactivated` in the record lists
+  each node with its kind, prior status and whether a submission was cleared);
+  each parent accepts its component again only after a new submission. When no
+  single accepted package carries the head, or a deployed check the worker
+  reports cannot be verified against its stored result, nothing is reopened:
+  the limit is recorded once (`package_repair_unavailable`) and the project
+  stops with `repair_unavailable`. The reopen spends no cycle, attempt or usage;
+  asked again it returns its record.
 - **The repair fits the package.** `project_org_package_repair_availability`
   measures what one more bounded repair needs and which limit stops it,
   including findings identical to an earlier targeted repair; the manager's
@@ -538,21 +543,36 @@ reserved, metered, settled and recorded.
   bounded authority: ..."), and the stop resumes when the recorded project state
   changes. A decision that still lists such work is refused by name before any
   inference runs (`worker_window_unavailable`).
-- **An accepted manager is reactivated.** A parent can accept a manager's
-  component while lifecycle work the manager is responsible for is still open
-  or yet to run: acceptance checks the component's packages, not its lifecycle
-  work. When such work waits for the manager's decision (a rerun, a resource
-  correction, a window to reopen or a returned assignment) and a deadline
-  within the worker, manager and project deadlines can hold it, the scheduler
-  reactivates the manager and asks it, as a reopened package returns to its
-  manager, and records `organization_manager_reactivated` (the manager, its
-  prior status, the mission and the work). Its completion submission is
-  cleared, as for every reactivated node, so its parent accepts it again only
-  after a new submission. An active manager is only flagged, so a component
-  submission its parent has yet to decide stays. A manager past its own
-  deadline is not reactivated: its work is offered to nobody, under the window
-  rule above. A manager whose sessions failed twice is not reactivated either;
-  its parent decides first.
+- **An accepted reporting line is reactivated.** Certify and
+  `submit_component` accept a component only when every node that reports to
+  it, every dependency and every package in it is accepted; they do not check
+  its lifecycle work. So a manager can accept its workers, and a parent the
+  manager's component, while lifecycle work of one of those workers is still
+  open or yet to run. The manager's decision about that work, and the work it
+  admits, are bounded by the remaining authority of the work's whole reporting
+  line, the worker, its manager and every node above them
+  (`project_org_remaining_tokens` leaves nothing while any of them is not
+  active), and the manager's context lists only the work of active workers.
+  When such work waits for the manager's decision (a rerun, a resource
+  correction, a window to reopen or a returned assignment), a deadline within
+  the worker, manager and project deadlines can hold it and a node of its line
+  is accepted, the scheduler reactivates that line, as the release reactivates
+  a line for a new contract: each node of it that is accepted, or active with
+  acceptance evidence or a component submission, becomes active without them,
+  while the component's other workers stay accepted. It then asks the
+  manager and records `organization_reporting_line_reactivated` (the manager,
+  the mission, the work with its reason and worker, and each reactivated node
+  with its kind, prior status and whether a submission was cleared). Each
+  parent above accepts its component again only after a new submission, and
+  whether it does is its own decision. In the direct shape the line is the
+  worker and the Project Director. A line with no accepted node is left as it
+  is: the manager is only flagged, so a component submission its parent has
+  yet to decide stays. A line accepted again while its work still waits is
+  reactivated again; this is bounded by the work's deadlines, not by a count,
+  since work that no deadline can hold, such as the work of a manager past its
+  own deadline, is offered to nobody under the window rule above, and its line
+  stays as it is. A manager whose sessions failed twice is not reactivated
+  either; its parent decides first.
 - **Two failed sessions go to the parent.** A manager whose management sessions
   failed twice (once, after a recorded recovery resume of the mission) since
   its last completed session that changed something, or since the standing

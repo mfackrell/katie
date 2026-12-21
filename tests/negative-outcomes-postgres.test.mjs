@@ -100,7 +100,8 @@ const TABLES = `
     worker_id uuid, role text, contract jsonb, max_assignments integer, token_limit bigint, deadline timestamptz, decision_assignment uuid);
   create table project_worker_admissions(id uuid primary key default gen_random_uuid(), contract_id uuid, assignment_id uuid);
   create table project_organization_nodes(id uuid primary key, project_id uuid, kind text, parent_id uuid, status text not null default 'active',
-    tools text[] not null default '{}', deadline timestamptz, token_limit bigint not null default 0, decision_needed boolean not null default false);
+    tools text[] not null default '{}', deadline timestamptz, token_limit bigint not null default 0, decision_needed boolean not null default false,
+    depth integer not null default 0, evidence jsonb, completion_submission jsonb);
   create table project_organization_assignments(assignment_id uuid, node_id uuid);
   create table project_organization_exceptions(id uuid primary key, project_id uuid, owner_id uuid, status text, reason text, resolution text);
   create table project_organization_plans(node_id uuid primary key, purpose text, updated_at timestamptz not null default clock_timestamp());
@@ -253,6 +254,7 @@ test('negative outcomes reach their managers within existing authority; the migr
     assert.equal(await value(`select decision_needed from project_organization_nodes where id=$1`, [director]), true, 'the package manager is asked');
     assert.equal((await events(final.p, 'package_reopened_by_independent_failure')).length, 1);
     assert.equal((await events(final.p, 'package_reopened_by_independent_failure'))[0].paidInference, 0);
+    assert.deepEqual((await events(final.p, 'package_reopened_by_independent_failure'))[0].reactivated, [], 'an active line is left as it is');
     assert.deepEqual(await one(`select cycles,(select count(*)::int from project_work_package_attempts where package_id=$2) attempts from work_projects where id=$1`, [final.p, pkg]),
       {cycles: 1, attempts: 1}, 'the reopen spends no cycle and no attempt');
     assert.equal((await reopen(final.p, final.lease, 'assessment_review')).r.recorded, true, 'the same failure returns its record');

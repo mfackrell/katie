@@ -14,7 +14,9 @@ begin;
 -- * A failed final assessment, verified here against its stored review, is
 --   reopened by the scheduler itself, before any other decision and in every
 --   organization shape: the accepted package that carries the verified head
---   goes back to its manager with findings derived and bounded here. A failed
+--   goes back to its manager with findings derived and bounded here, and the
+--   manager's reporting line is reactivated where a node of it was accepted,
+--   so that the manager's own session runs within an active line. A failed
 --   deployed browser check is reopened the same way from its stored
 --   acceptance units. The manager decides one bounded repair with the existing
 --   repair_package. The reopen spends no cycle, attempt or usage. When no
@@ -37,11 +39,19 @@ begin;
 -- * A lifecycle mission stopped only by its own window is reopened by the
 --   manager's governed commissioning, within the project, manager and worker
 --   deadlines, with the read-only context ceiling of a running mission.
--- * A manager whose own work was already accepted, while lifecycle work it is
---   responsible for waits for its decision (a rerun, a correction, a window to
---   reopen or a returned assignment), is reactivated to decide it within its
---   own deadline, as a reopened package returns to its manager; the
---   reactivation is recorded.
+-- * Lifecycle work that waits for its manager's decision (a rerun, a
+--   correction, a window to reopen or a returned assignment) needs its
+--   reporting line active: the decision and the work it admits are bounded by
+--   the remaining authority of the work's worker, its manager and every node
+--   above them, and the manager's context lists only the work of active
+--   workers. When a node of that line was already accepted (the manager, the
+--   worker it certified, or a director above), the line is reactivated within
+--   the work's deadlines, as the release reactivates a line for a new
+--   contract: its accepted nodes become active, and they and its active nodes
+--   lose their acceptance evidence and component submissions, so each parent
+--   accepts the component again only after a new submission; the manager is
+--   asked and the reactivated line is recorded. A line with no accepted node
+--   is left as it is.
 -- * Work whose assignment no deadline within the worker, manager and project
 --   deadlines can hold is not offered to a manager: when nothing else can be
 --   decided, the project stops with a named block before any session, and
@@ -698,13 +708,14 @@ end $function$;
 -- Reopens, for its manager, the accepted package that carries the verified
 -- head after a failed final assessment or deployed browser check that the
 -- database verifies against the stored review or deployed acceptance units,
--- with the findings it derives and bounds there. Spends no cycle, attempt or
--- usage. Called again for the same failure it returns the record. When the
--- failure cannot be verified, or no single accepted package carries the head,
--- nothing is reopened: the limit is recorded once and returned.
+-- with the findings it derives and bounds there, and reactivates the
+-- manager's reporting line where a node of it was accepted. Spends no cycle,
+-- attempt or usage. Called again for the same failure it returns the record.
+-- When the failure cannot be verified, or no single accepted package carries
+-- the head, nothing is reopened: the limit is recorded once and returned.
 create or replace function public.project_org_reopen_verified_package(p_project uuid,p_lease uuid,p_source text)
  returns jsonb language plpgsql security definer set search_path to 'public','pg_temp' as $function$
-declare p public.work_projects; w public.project_work_packages; f jsonb; stop text;
+declare p public.work_projects; w public.project_work_packages; f jsonb; stop text; line_nodes jsonb;
 begin
  perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
  select * into p from public.work_projects where id=p_project and lease=p_lease and p_lease is not null and lease_until>now()
@@ -741,10 +752,22 @@ begin
   evidence=coalesce(evidence,'{}'::jsonb)||jsonb_build_object('independentFailure',jsonb_build_object('source',p_source,'phase',p.phase,
    'missionId',p.active_mission_id,'head',p.verified_sha,'findings',f->'findings','priorStatus',w.status,'at',now()))
   where id=w.id;
- update public.project_organization_nodes set decision_needed=true,status='active' where id=w.manager_id;
+ -- The manager decides the repair in its own session, whose calls the remaining authority of its whole
+ -- reporting line bounds: each node of the line, the manager and every node above it, that is accepted,
+ -- or active with acceptance evidence or a component submission, becomes active without them, as the
+ -- release reactivates a line for a new contract.
+ with recursive line(id) as (select w.manager_id
+   union select x.parent_id from line l join public.project_organization_nodes x on x.id=l.id and x.project_id=p.id where x.parent_id is not null),
+ reactivated as (update public.project_organization_nodes x set status='active',evidence=null,decision_needed=x.decision_needed or x.id=w.manager_id
+   from public.project_organization_nodes was where was.id=x.id and x.project_id=p.id and x.id in (select l.id from line l)
+    and (x.status='accepted' or x.status='active' and (x.evidence is not null or x.completion_submission is not null))
+   returning x.id,x.kind,x.depth,was.status prior_status,was.completion_submission is not null submission_cleared)
+ select coalesce(jsonb_agg(jsonb_build_object('nodeId',r.id,'kind',r.kind,'priorStatus',r.prior_status,'submissionCleared',r.submission_cleared)
+   order by r.depth desc,r.id),'[]'::jsonb) into line_nodes from reactivated r;
+ update public.project_organization_nodes set decision_needed=true where id=w.manager_id and not decision_needed;
  insert into public.project_events(project_id,event,data) values(p.id,'package_reopened_by_independent_failure',jsonb_build_object(
   'packageId',w.id,'managerId',w.manager_id,'phase',p.phase,'missionId',p.active_mission_id,'head',p.verified_sha,
-  'findings',f->'findings','source',p_source,'paidInference',0));
+  'findings',f->'findings','source',p_source,'reactivated',line_nodes,'paidInference',0));
  return jsonb_build_object('reopened',true,'packageId',w.id,'managerId',w.manager_id);
 end $function$;
 
@@ -840,12 +863,13 @@ end $patch$;
 
 -- The hierarchy: a stopped lifecycle mission that no manager can decide stops
 -- by name before any management session; attention reaches the responsible
--- manager in every lifecycle phase, and reactivates, with a recorded event, a
--- manager whose own work was already accepted; a manager whose sessions failed
--- twice is not asked, so that the release's escalation to its parent is
--- served; the Project Director is not asked about an outcome decided
--- elsewhere; a session records the state it decided about; a manager whose
--- last session changed nothing is skipped, its flag kept, until a change.
+-- manager in every lifecycle phase, and reactivates, with a recorded event,
+-- the reporting line of the work when a node of it was already accepted; a
+-- manager whose sessions failed twice is not asked, so that the release's
+-- escalation to its parent is served; the Project Director is not asked about
+-- an outcome decided elsewhere; a session records the state it decided about;
+-- a manager whose last session changed nothing is skipped, its flag kept,
+-- until a change.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);
 begin
@@ -866,23 +890,42 @@ $a$ if p.phase='assessment' and previous_mid is not null and not exists(select 1
 $r$ if p.phase='assessment' and previous_mid is not null and not exists(select 1 from project_organization_closures where project_id=p.id)
   and not public.project_org_outcome_elsewhere(p.id,previous_mid) then update project_organization_nodes set decision_needed=true where project_id=p.id and kind='project_director';end if;
  -- The manager responsible for returned, failed or expired lifecycle work decides in every phase,
- -- unless its sessions failed twice: then the parent the release escalated to decides first.
- -- An active manager is only flagged, so a component submission its parent has yet to decide is kept;
- -- one whose own work was already accepted is reactivated to decide it, as a reopened package returns
- -- to its manager, and the reactivation is recorded; work its deadline cannot hold is offered to nobody.
+ -- unless its sessions failed twice: then the parent the release escalated to decides first; work
+ -- its deadline cannot hold is offered to nobody. Its decision, and the work that decision admits,
+ -- need the reporting line of the work active: the work's worker, its manager and every node above
+ -- them, as the remaining authority of the line and the manager's context count them. A line with
+ -- no accepted node is left as it is and its manager only flagged, so nothing its parent has yet to
+ -- decide is cleared. A line with a node whose work was accepted is reactivated as the release
+ -- reactivates a line for a new contract: each node of it that is accepted, or active with acceptance
+ -- evidence or a component submission, becomes active without them, so each parent accepts its
+ -- component again only after a new submission; the manager is flagged and the line recorded.
  if previous_mid is not null then
-  with a as (select d.manager_id,d.assignment_id,d.reason from public.project_org_attention_detail(previous_mid) d
-   where d.window_limit is null and not d.exhausted),
+  with recursive a as (select d.manager_id,d.assignment_id,d.reason,coalesce(
+    (select b.node_id from project_organization_assignments b join project_organization_nodes bound on bound.id=b.node_id
+      and bound.kind='worker' and bound.project_id=p.id where b.assignment_id=d.assignment_id order by b.node_id limit 1),
+    (select c.worker_id from project_worker_contracts c where c.target_assignment=d.assignment_id and c.project_id=p.id
+      order by c.id limit 1)) worker_id
+   from public.project_org_attention_detail(previous_mid) d where d.window_limit is null and not d.exhausted),
+  line(manager_id,node_id) as (select a.manager_id,s.id from a cross join lateral (values(a.manager_id),(a.worker_id)) s(id) where s.id is not null
+   union select l.manager_id,x.parent_id from line l join project_organization_nodes x on x.id=l.node_id and x.project_id=p.id
+    where x.parent_id is not null),
+  stale as (select distinct l.manager_id from line l join project_organization_nodes x on x.id=l.node_id where x.status='accepted'),
+  reach as (select distinct l.node_id from line l join stale s on s.manager_id=l.manager_id join project_organization_nodes x on x.id=l.node_id
+   where x.status='accepted' or x.status='active' and (x.evidence is not null or x.completion_submission is not null)),
   flagged as (update project_organization_nodes x set decision_needed=true where x.project_id=p.id and x.kind<>'worker'
-   and x.status='active' and not x.decision_needed and x.id in (select a.manager_id from a)),
-  reactivated as (update project_organization_nodes x set decision_needed=true,status='active' from project_organization_nodes was
-   where was.id=x.id and x.project_id=p.id and x.kind<>'worker' and x.status<>'active' and x.id in (select a.manager_id from a)
-   returning x.id,was.status)
-  insert into project_events(project_id,event,data) select p.id,'organization_manager_reactivated',jsonb_build_object(
-   'managerId',r.id,'priorStatus',r.status,'missionId',previous_mid,
-   'work',(select jsonb_agg(jsonb_build_object('assignmentId',a.assignment_id,'reason',a.reason) order by a.reason,a.assignment_id)
-    from a where a.manager_id=r.id),'paidInference',0)
-  from reactivated r;
+   and x.status='active' and not x.decision_needed and x.id in (select a.manager_id from a) and x.id not in (select r.node_id from reach r)),
+  reactivated as (update project_organization_nodes x set status='active',evidence=null,
+    decision_needed=x.decision_needed or (x.kind<>'worker' and x.id in (select a.manager_id from a))
+   from project_organization_nodes was where was.id=x.id and x.project_id=p.id and x.id in (select r.node_id from reach r)
+   returning x.id,x.kind,x.depth,was.status prior_status,was.completion_submission is not null submission_cleared)
+  insert into project_events(project_id,event,data) select p.id,'organization_reporting_line_reactivated',jsonb_build_object(
+   'managerId',s.manager_id,'missionId',previous_mid,
+   'work',(select jsonb_agg(jsonb_build_object('assignmentId',a.assignment_id,'reason',a.reason,'workerId',a.worker_id)
+     order by a.reason,a.assignment_id) from a where a.manager_id=s.manager_id),
+   'nodes',(select coalesce(jsonb_agg(jsonb_build_object('nodeId',r.id,'kind',r.kind,'priorStatus',r.prior_status,
+     'submissionCleared',r.submission_cleared) order by r.depth desc,r.id),'[]'::jsonb)
+    from reactivated r where r.id in (select l.node_id from line l where l.manager_id=s.manager_id)),'paidInference',0)
+  from stale s;
  end if;$r$,'project_org_schedule_hierarchy attention');
  body:=pg_temp.negative_outcome_replace(body,
 $a$ select * into n from project_organization_nodes where project_id=p.id and kind<>'worker' and status='active' and decision_needed and deadline>now() and project_org_dependencies_ready(id)$a$,

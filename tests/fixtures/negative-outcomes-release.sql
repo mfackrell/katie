@@ -2477,6 +2477,18 @@ BEGIN
   'candidateAssignmentId',candidate.id,'reviewAssignmentId',review.id,'candidateHash',encode(sha256(convert_to(saved.result,'UTF8')),'hex'));
 END $function$;
 
+CREATE OR REPLACE FUNCTION public.project_org_component_fingerprint(p_node uuid)
+ RETURNS text
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+ with recursive subtree as (
+ select id,parent_id,agent_id,kind,status,evidence,management_contract from project_organization_nodes where parent_id=p_node
+ union all select x.id,x.parent_id,x.agent_id,x.kind,x.status,x.evidence,x.management_contract from project_organization_nodes x join subtree t on x.parent_id=t.id
+ ) select encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(subtree) order by id),'[]'::jsonb)::text,'UTF8')),'hex') from subtree
+$function$;
+
 CREATE OR REPLACE FUNCTION public.project_org_decide(p_job uuid, p_lease uuid, p_commands jsonb)
  RETURNS boolean
  LANGUAGE plpgsql
@@ -6096,7 +6108,6 @@ create or replace function public.project_org_bounded_recovery_window_valid(uuid
 create or replace function public.project_org_coding_capacity_assignment(uuid,boolean) returns boolean language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_coding_capacity_assignment'; end $f$;
 create or replace function public.project_org_coding_capacity_final_roles_valid(uuid) returns boolean language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_coding_capacity_final_roles_valid'; end $f$;
 create or replace function public.project_org_coding_capacity_live(uuid) returns boolean language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_coding_capacity_live'; end $f$;
-create or replace function public.project_org_component_fingerprint(uuid) returns text language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_component_fingerprint'; end $f$;
 create or replace function public.project_org_dependencies_cyclic(uuid) returns boolean language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_dependencies_cyclic'; end $f$;
 create or replace function public.project_org_initial_development_scope(uuid,uuid) returns jsonb language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_initial_development_scope'; end $f$;
 create or replace function public.project_org_management_archive_retry(uuid,uuid) returns jsonb language plpgsql as $f$ begin raise exception 'Outside this fixture: project_org_management_archive_retry'; end $f$;
