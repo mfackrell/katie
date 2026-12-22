@@ -28,6 +28,7 @@ export function createStandaloneLedger(db:LedgerDatabase=getSupabaseAdminClient(
     loadPricing:(version:string|null)=>rpc<{snapshot:PricingSnapshot;retrievedAt:string}|null>('load_pricing',{p_version:version}),
     publishPricing:(version:string,snapshot:PricingSnapshot,sourceHash:string,rejected:Record<string,string>)=>rpc<boolean>('publish_pricing',{p_version:version,p_metadata:snapshot,p_source_hash:sourceHash,p_rejected:rejected}),
     createConversation:(ownerId:string,actorId:string,chatId:string,title:string)=>rpc<{id:string;actor_id:string;title:string;created_at:string;updated_at:string}>('create_conversation',{p_owner:ownerId,p_actor:actorId,p_chat:chatId,p_title:title}),
+    createDeveloperConversation:(ownerId:string,actorId:string,chatId:string,title:string)=>rpc<{id:string;actor_id:string;title:string;created_at:string;updated_at:string;purpose:'developer'}>('create_developer_conversation',{p_owner:ownerId,p_actor:actorId,p_chat:chatId,p_title:title}),
     registerPricing:(version:string,metadata:Record<string,unknown>)=>rpc<boolean>('register_pricing',{p_version:version,p_metadata:metadata}),
     configure:(ownerId:string,config:{timezone:string;perCallLimitMicrousd:string|null;requestLimitMicrousd:string|null})=>rpc<LedgerConfiguration>('configure',{p_owner:ownerId,p_timezone:config.timezone,p_call:config.perCallLimitMicrousd,p_request:config.requestLimitMicrousd}),
     readConfiguration:(ownerId:string)=>rpc<LedgerConfiguration|null>('read_configuration',{p_owner:ownerId}),

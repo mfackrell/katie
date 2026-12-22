@@ -1,5 +1,14 @@
 import type { Project } from '@/lib/projects/store';
 
+/** The saved project for a reading of any message in its conversation. A record too large to quote whole is named only. */
+export function savedProjectForTurn(p: Project, actorId: string, chatId: string) {
+    try { return projectConversationContext(p, actorId, chatId); }
+    catch (error) {
+        if (p.actor_id !== actorId || p.chat_id !== chatId) throw error;
+        return {userMessageId: p.id, text: JSON.stringify({kind: 'saved_software_project', projectId: p.id, status: p.status, phase: p.phase,
+            objective: p.objective.slice(0, 8000), note: 'Shortened record. Current user wording must authorize any change.'})};
+    }
+}
 /** Source context for identity resolution, never spending or scope authority. */
 export function projectConversationContext(p: Project, actorId: string, chatId: string) {
     if (p.actor_id !== actorId || p.chat_id !== chatId) throw Error('Saved project ownership changed');

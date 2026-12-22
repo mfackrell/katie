@@ -13,6 +13,8 @@ const createChatSchema = z.object({
   actorId: z.string().min(1),
   title: z.string().min(1),
   createStarterChat: z.boolean().optional(),
+  // A conversation of the Developer Orchestrator. Set at creation only; no later request changes it.
+  purpose: z.enum(["conversation", "developer"]).optional(),
 });
 
 const chatIdParamSchema = z.object({
@@ -56,6 +58,9 @@ export async function POST(request: NextRequest) {
     const principal = standalone ? await authenticateStandalonePrincipal(request) : null;
     const ownerId = principal?.id ?? null;
     const ledger = standalone ? createStandaloneLedger() : null;
+    const developer = payload.purpose === "developer";
+    if (developer && (!principal || principal.isAnonymous || payload.createStarterChat))
+      return NextResponse.json({ error: "Developer Orchestrator conversations need Katie's owner to be signed in." }, { status: 403 });
     if (payload.createStarterChat) {
       const existingChats = await listChatsByActorId(payload.actorId);
       const ownedChats = ledger && ownerId ? (await Promise.all(existingChats.map(async chat => await ledger.authorizeScope(ownerId, payload.actorId, chat.id) ? chat : null))).filter((chat): chat is ChatThread => chat !== null) : existingChats;
@@ -77,7 +82,7 @@ export async function POST(request: NextRequest) {
       updatedAt: now
     };
 
-    let row: {id:string;actor_id:string;title:string;created_at:string;updated_at:string}|null=null;
+    let row: {id:string;actor_id:string;title:string;created_at:string;updated_at:string;purpose?:string}|null=null;
     if(ledger && ownerId){
       if(principal?.isAnonymous){
         const result=await getSupabaseAdminClient().rpc<typeof row>('standalone_guest_create_conversation',{
@@ -85,9 +90,10 @@ export async function POST(request: NextRequest) {
         });
         if(result.error||!result.data)throw new StandaloneAuthorizationError('Guest workspace does not own this actor.');
         row=result.data;
-      } else row=await ledger.createConversation(ownerId,chat.actorId,chat.id,chat.title);
+      } else row=developer ? await ledger.createDeveloperConversation(ownerId,chat.actorId,chat.id,chat.title)
+        : await ledger.createConversation(ownerId,chat.actorId,chat.id,chat.title);
     }
-    const savedChat = row ? { id:row.id, actorId:row.actor_id, title:row.title, createdAt:row.created_at, updatedAt:row.updated_at } : await saveChat(chat);
+    const savedChat = row ? { id:row.id, actorId:row.actor_id, title:row.title, createdAt:row.created_at, updatedAt:row.updated_at, ...(row.purpose==='developer'?{purpose:'developer' as const}:{}) } : await saveChat(chat);
 
     return NextResponse.json({ chat: savedChat }, { status: 201 });
   } catch (error) {

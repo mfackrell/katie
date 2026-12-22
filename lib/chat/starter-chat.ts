@@ -8,5 +8,6 @@ export function resolveStarterChat(
     return null;
   }
 
-  return chatsForActor[0] ?? null;
+  // A Developer Orchestrator conversation is opened on purpose, never handed out as the ordinary one.
+  return chatsForActor.find((chat) => chat.purpose !== "developer") ?? null;
 }

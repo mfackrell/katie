@@ -18,6 +18,7 @@ Represents a conversation thread for one actor.
 - `id`
 - `actor_id` (FK-like relation to actors)
 - `title`
+- `purpose`: `conversation` or `developer`; only a `developer` conversation starts software projects (docs/developer-orchestrator/conversations.md)
 - `created_at`, `updated_at`
 
 Relationship: one actor has many chats.
