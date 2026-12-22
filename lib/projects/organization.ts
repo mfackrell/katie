@@ -12,10 +12,11 @@ import {PROJECT_ACCEPTANCE_IDS} from './completion';
 import type {Claim} from '@/lib/missions/types';
 import type {ModelResult} from '@/lib/missions/model';
 import type {OrchestrationChoice} from '@/lib/orchestration/routing';
-import {missionInputLimit,DEFAULT_MISSION_INPUT_LIMIT} from '@/lib/missions/request-budget';
+import {missionInputLimit,lifecycleContextLimit,DEFAULT_MISSION_INPUT_LIMIT} from '@/lib/missions/request-budget';
 import {RESEARCH_TOOL_TOKENS_PER_CALL,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/missions/types';
 import {canonical} from './contract';
 import {smartContractFields,smartSqlRejection,smartJsonbChars,commissioningSmartCapacity,commissioningSmartCapacityInstruction,smartPackageCapacityFields,smartAssignmentCapacityFields,packageRepairCapacityFields,type PackageRepairAvailability,type SmartCapacityDiagnostic} from './smart-diagnostics';
+import {completeSmartCommands} from './smart-completion';
 import {managementScope,selectManagementEvidenceIds,buildManagementDecisionContext,pendingWorkerMissionIds,type ManagementNode,type ManagementRow,type AssignmentBinding,type AssignmentStatus} from './management-context';
 import {nativePackageResourceInstruction,nativePackageRepairCommand,nativePackageLifecycleProposal,type NativePackageCapacity,type NativePackageFailureCheckpoint} from './native-package-resources';
 
@@ -69,13 +70,14 @@ export async function executiveChoices(choices:OrchestrationChoice[]):Promise<Or
  return result;
 }
 export const MANAGEMENT_INSTRUCTION=`You are a management-only agent in a persistent software organization. Return ONLY a JSON array of management commands. Never write code, perform research, run tests, or substitute your own technical output for execution workers. Managers manage; workers execute.
-Native research reserves ${RESEARCH_TOOL_TOKENS_PER_CALL} tokens per permitted search call (one to four calls) and ${DEFAULT_WORK_OUTPUT_TOKENS} output tokens, PLUS actual input and routing. Research SMART estimates and token limits must cover that complete workload within existing delegated authority. Do not commission a contract below that execution floor; use analysis only when supplied evidence actually suffices, never to relabel required live research.
+Native research reserves ${RESEARCH_TOOL_TOKENS_PER_CALL} tokens per permitted search call (one to four calls) and ${DEFAULT_WORK_OUTPUT_TOKENS} output tokens, PLUS actual input and routing. Estimate research for that complete workload; the application raises a lower estimate to this execution floor. Use analysis only when supplied evidence actually suffices, never to relabel required live research.
 For an existing unexecuted ordinary lifecycle assignment, authorize_assignment may correct resources by including expectedContractHash on the command equal to the supplied current contractHash. Copy the complete saved contract, changing only tokens, estimate.tokens and deadline. Preserve instruction, capability, scope, acceptance and all other fields. The corrected limits must fit the worker's existing delegation including its other contracts and future review. Substantive paid execution or external dispatch cannot use this correction. A native-verified routing-only request denial is corrected deterministically by the application, preserving every paid routing receipt. The same correction runs a failed lifecycle assignment once more when the application lists it for a rerun (every call settled, offered once), corrects a contracted assignment that admission returned to you, and reopens a lifecycle mission stopped only by its own window within the project, manager and worker deadlines. Do not create replacement assignments or repeat the planning stage.
 Use saved rejection field paths to correct the next contract against the supplied schema and exact parent objective; never repeat an unchanged rejected proposal. A rejected decision stored none of its commands, not even the correct ones: send the whole corrected decision again. An owned open exception requires a substantive corrective decision, authenticated resolution or escalation. A ready-only response cannot dispose of it.
 Interpret the original owner objective. Define goals, architecture responsibilities and measurable acceptance. For a bounded objective covered by one approved milestone and its full final contract, the Project Director may directly appoint one developer with analysis/development authority and one distinct analysis-capable reviewer without development authority. The developer also composes; those two workers perform research, specification and assessment under separate SMART contracts. Functional Directors (kind manager) are optional when separate functional responsibilities justify them. Functional Directors commission subordinate directors, managers or workers. Managers organize workstreams and commission managers, supervisors or workers. Supervisors commission only individual workers. All leadership levels remain management-only; workers cannot delegate. Appoint only needed organizations; there is no predetermined count or depth. Establish purpose and direction before commissioning work. Independent QA must remain separate from development. Use the supplied existing execution team where appropriate through reuseAgentId. Reuse does not change worker permissions.
 Before assigning any worker, decompose the objective until it is suitable for one agent. SMART admission requires one objective, one deliverable, explicit inventory (coding requires exact files, never directories or wildcards), measurable acceptance with verification evidence, the exact parentObjective, current capabilities, deadline, token cap and bounded assignment attempts. Sizing is an uncertain management estimate, not proof that the worker will succeed. Record workload/context inventory, estimation rationale and uncertainty. Oversized work must be decomposed; never inflate estimates or invent evidence. Auto-generated planning/revision assignments without a separately authorized contract fail closed.
 SMART PARENT OBJECTIVE IDENTITY — MANDATORY: For every assign.smart, authorize_assignment.smart, and commission_package.tasks.{development,compose,review}, copy smart.parentObjective EXACTLY from the supplied JSON decision context field principal.objective (the objective of the management node issuing this command). Match every character, punctuation mark, and space verbatim. Do NOT use reporting.immediateSuperior.objective, project.objective, an execution worker's objective, a summary, or a paraphrase. If principal.objective is not present, do not issue a SMART command; never guess or synthesize the missing value.
 SingleWorkerContract: {objective,deliverable,instruction,parentObjective:"exact immediate manager objective",capability:"analysis"|"research"|"writing"|"repository_review",acceptance:[{criterion,evidence}],inventory:[{item,contextChars:nonnegativeInteger}],estimate:{basis:"declared_inventory",rationale,uncertainty,tokens:positiveInteger,seconds:positiveInteger},paths:["exact/file.ext"],tokens:positiveInteger,maxAssignments:positiveInteger,deadline:ISO8601}. Coding role requires development authority; composition/review require analysis. Each package role has its own contract and budget; their combined allocation must fit the package, all contracts must fit the worker allocation. Contract instructions are the actual dispatched instructions. Shared writing/review workers retain cumulative allocations across packages. Revisions need a new immediate-manager authorization, never worker-created scope.
+WHAT THE APPLICATION STATES ITSELF: In assign.smart, authorize_assignment.smart and commission_package.tasks the application writes parentObjective, estimate.basis, the capability of already saved work, the latest deadline that the worker's, your own and the project's deadlines permit, and maxAssignments 1 and paths [] for read-only work. It raises tokens that do not cover estimate.tokens * maxAssignments, and for saved work and packages it lowers inventory numbers to the room one request has. An appointment gets the latest deadline your own and the project's deadlines permit. Everything else is used exactly as you write it, and one missing or oversized field refuses the whole decision: objective (1 to 2000 characters, different from principal.objective and project.objective), deliverable (1 to 500 characters), instruction (1 to 5000 characters), acceptance entries with criterion and evidence, inventory items, estimate.rationale, estimate.uncertainty, estimate.tokens and estimate.seconds. For assign, keep the contract's JSON text plus its inventory within ${DEFAULT_MISSION_INPUT_LIMIT} characters and split larger work.
 IMMEDIATE WORKER AUTHORITY — MANDATORY: The supplied decision context includes delegationAuthority.directWorkerIds and directManagerIds, derived from the live reporting tree. Issue assign.nodeId and commission_package.workerId/writerId/reviewerId ONLY for active directWorkerIds with the required current tools and, for coding, approved scope. authorize_assignment must refer to an existing assignment of your own direct worker, queued or eligible for the resource correction described above. If directWorkerIds is empty, do NOT issue assign, authorize_assignment or commission_package; first appoint the workers you need, unless a direct manager of yours staffs that work. Missing workers alone are no reason for an exception: raise one only when your own tools, tokens or deadline do not cover the appointment. The existence of a worker deeper in a subordinate manager's branch gives you NO direct authority over that worker. Direct managers may manage their own workers through their original delegated hierarchy. Do not invent workers or change delegated tools or scope merely to bypass this guard. Respect the existing SQL reporting, SMART, and development-role validators.
 Commands:
 plan: {action:"plan",purpose,direction,outcomes:[{criterion,verification}],milestones:[{objective}],organizations:["justified-area-key"]}. Preserve the original owner objective; identify strategic priorities, measurable outcomes and milestone direction. organizations may be [] when direct workers suffice; appoint them all the same. Declare only areas you staff: the Project Director's ready is refused while nobody is appointed and until a direct report, a worker or a Functional Director, holds exactly each declared area. Material ambiguities require an exception through the owner approval boundary.
@@ -386,7 +388,7 @@ export function workerWindowLimits(stage:ReturnType<typeof workerResourceCorrect
 export function workerResourceCorrectionInstruction(stage:ReturnType<typeof workerResourceCorrectionStage>){
  return '\nCURRENT DECISION: CORRECT EXISTING WORKER RESOURCES. The application has selected the applicable commissioning operation from saved execution state. Return exactly one authorize_assignment for EACH listed assignment, optionally followed by ready: '+JSON.stringify(stage)+
   (stage.some(s=>s.rerun||s.corrected||s.returned||s.windowEnded)?'. rerun: the assignment failed after its own retries with every call settled; this correction runs it once more on the same admission and is offered only once. corrected: the assignment stopped on its own SMART resources before any provider output; size the tokens and deadline it needs. returned: admission refused the assignment for its SMART authority; correct what expired or ran out. windowEnded: the lifecycle mission stopped only because its window ended; a live deadline within the worker, manager and project deadlines reopens it':'')+
-  '. Use the compact resource proposal {action:"authorize_assignment",assignmentId:"listed UUID",expectedContractHash:"listed hash",resources:{tokens:positiveInteger,estimatedTokens:positiveInteger,deadline:"ISO8601"}}. Do not repeat the SMART contract: the application copies its exact saved fields and changes only tokens, estimate.tokens and deadline to your proposed values. Size the real input, routing, required research and output within the current worker allocation, its other contracts and future independent review; choose a live deadline within the existing worker, manager and project deadlines. These are existing assignments, not new work. No resolve, escalate, exception, plan, appointments, new assignments, scope changes or completion commands are available in this turn. The completed plan belongs to an unfinished mission and cannot close an exception. Historical exceptions remain open while their workers produce actual evidence. Native lease, owner authorization, cumulative budgets and unchanged-work checks still govern admission.';
+  '. Use the compact resource proposal {action:"authorize_assignment",assignmentId:"listed UUID",expectedContractHash:"listed hash",resources:{tokens:positiveInteger,estimatedTokens:positiveInteger,deadline:"ISO8601"}}. Do not repeat the SMART contract: the application copies its exact saved fields and changes only tokens, estimate.tokens and deadline to your proposed values. Size the real input, routing, required research and output within the current worker allocation, its other contracts and future independent review; choose a live deadline within the existing worker, manager and project deadlines. The application never lowers the saved tokens, raises numbers that do not cover the work, and sets the latest permitted deadline. These are existing assignments, not new work. No resolve, escalate, exception, plan, appointments, new assignments, scope changes or completion commands are available in this turn. The completed plan belongs to an unfinished mission and cannot close an exception. Historical exceptions remain open while their workers produce actual evidence. Native lease, owner authorization, cumulative budgets and unchanged-work checks still govern admission.';
 }
 function retainedSpecificationSeed(job:ManagementRow,evidence:ManagementRow[],missions:ManagementRow[]):boolean{
  const result=job.result as ManagementRow|null|undefined;
@@ -637,6 +639,9 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   .filter((e,i,a)=>a.findIndex(v=>v.id===e.id)===i);
  const providerControlled=await rpc<boolean>('project_provider_mode',{p_project:claim.mission.project_id});
  await assertManagementInferenceAdmission(claim,providerControlled);
+ // Whether this project's usage is recorded and never a limit (project_usage_metered). Asked only where one would refuse.
+ let usage:Promise<boolean>|undefined;
+ const usageMetered=()=>usage??=rpc<boolean>('project_usage_metered',{p_project:claim.mission.project_id}).then(v=>v===true);
  // Read the project-wide current milestone package state for every approved
  // development commissioning path. A descendant's package
  // must prevent an ancestor from proposing competing implementation work.
@@ -666,7 +671,8 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const packageRoles=commissioningStage?.action==='commission_package'
   ?committedCommissioningPackageRoles(node,focused,team,decisions,statuses,grants,project.approved_hash,commissioningStage,project.milestone_index):ordinaryPackage?.roles??null;
  if(packageRoles&&milestonePackages.length)throw Error('A package already exists for the approved commissioning milestone');
- const packageCapacity=packageRoles?commissioningSmartCapacity(focused.find(n=>n.id===principalId)!,project,focused,roleTeam,workerContracts,packageRoles,providerControlled):null;
+ const packageCapacity=packageRoles?commissioningSmartCapacity(focused.find(n=>n.id===principalId)!,project,focused,roleTeam,workerContracts,packageRoles,providerControlled,
+  Date.now(),!providerControlled&&await usageMetered()):null;
  const baseInstruction=providerControlled
   ?MANAGEMENT_INSTRUCTION+'\nThis owner-started trial uses provider-account controls. Omit package tokens and ceilingMicrousd. Node and SMART tokens describe task sizing only. All deadlines must fit project.deadline. Use one coding milestone within app/milestone-3-tic-tac-toe/, lib/milestone-3-tic-tac-toe/, and tests/milestone-3-tic-tac-toe/. Keep management decisions, dependency checks, independent QA and final evidence-based closure. Internal financial reconciliation is not required.'
   :MANAGEMENT_INSTRUCTION;
@@ -809,7 +815,8 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    const counted=await countSpecification(retainedSpecificationCountRequest(request,reference.model),reference);
    const smart=retainedSpecificationSmart({request,sourceContract,job:target,principal,
     worker:{...worker,agentVersion:saved.mission.team.find(a=>a.id===target.agent_id)?.version},
-    missionDeadline:saved.mission.deadline,projectDeadline:(projectRecord.data as ManagementRow).deadline,counted,routingTokens});
+    missionDeadline:saved.mission.deadline,projectDeadline:(projectRecord.data as ManagementRow).deadline,counted,routingTokens,
+    contextLimit:lifecycleContextLimit(target.role,saved.mission),metered:await usageMetered()});
    specificationCommands=[{action:'authorize_assignment',assignmentId:target.id,smart}];
   }catch(error){
    throw new ManagementCommandRejection(error instanceof Error?error.message:'Retained specification sizing unavailable','retained_specification_capacity',1,'authorize_assignment');
@@ -884,18 +891,19 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
     throw Error('Initial specification review input count does not match execution');
    let available:number|null=null;
    let capacity=initialReviewCapacity(request,available,counted,routingTokens);
-   if(specificationRequest&&capacity.minimumTokens>specificationRequest.stageTokens){
+   // A stage's share of a limited allowance refuses a review it cannot hold; where usage is only recorded it bounds nothing.
+   if(specificationRequest&&capacity.minimumTokens>specificationRequest.stageTokens&&!await usageMetered()){
     const error=new ManagementCommandRejection('Initial specification review needs '+capacity.minimumTokens+' tokens (counted input '+counted.inputTokens+', counting headroom 256, output '+request.outputTokens+', retained routing '+routingTokens+'); existing stage allocation '+specificationRequest.stageTokens+'. Request '+counted.requestHash+'. No management inference was purchased.','initial_review_capacity',1,'authorize_assignment');
     error.evidence.reviewCapacity={...capacity,availableTokens:specificationRequest.stageTokens};throw error;
    }
    let amendments:ManagementRow[]=[];
-   const plan=await rpc<{commands:ManagementRow[];availableTokens:number}|null>('project_org_review_token_plan',{
+   const plan=await rpc<{commands:ManagementRow[];availableTokens:number;metered?:boolean}|null>('project_org_review_token_plan',{
     p_job:claim.job.id,p_lease:claim.job.lease,p_worker:worker.id,p_tokens:capacity.minimumTokens});
    if(plan){
     if(!Array.isArray(plan.commands)||!plan.commands.every(c=>c.action==='amend_delegation'
      &&focused.some(n=>n.id===c.nodeId&&n.parent_id===principalId&&n.kind==='worker')))
      throw Error('Native review resource plan is not confined to direct workers');
-    available=specificationRequest?Math.min(Number(plan.availableTokens),specificationRequest.stageTokens):Number(plan.availableTokens);amendments=plan.commands;
+    available=specificationRequest&&plan.metered!==true?Math.min(Number(plan.availableTokens),specificationRequest.stageTokens):Number(plan.availableTokens);amendments=plan.commands;
     capacity=initialReviewCapacity(request,available,counted,routingTokens);
    }
    if(!capacity.fits){
@@ -914,8 +922,9 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
      rationale:JSON.stringify({requestHash:counted.requestHash,provider:counted.provider,model:counted.model,inputTokens:counted.inputTokens,outputTokens:request.outputTokens,routingTokens,countedAt:counted.checkedAt}),
      uncertainty:'Authenticated provider count is a sizing reference; retained routing reservations estimate routing. Native current model, token, monetary and lease admission remains authoritative.'},
     tokens:available,maxAssignments:1,deadline,paths:[]};
-   if(initialSpecification&&smartJsonbChars(smart)+smart.inventory[0].contextChars>48000)
-    throw Error('Initial specification review context needs '+(smartJsonbChars(smart)+smart.inventory[0].contextChars)+' characters (input '+smart.inventory[0].contextChars+', SMART '+smartJsonbChars(smart)+'); existing bound 48000. Request '+counted.requestHash+'. No management inference was purchased.');
+   const reviewContextLimit=lifecycleContextLimit(review.role,saved.mission);
+   if(initialSpecification&&smartJsonbChars(smart)+smart.inventory[0].contextChars>reviewContextLimit)
+    throw Error('Initial specification review context needs '+(smartJsonbChars(smart)+smart.inventory[0].contextChars)+' characters (input '+smart.inventory[0].contextChars+', SMART '+smartJsonbChars(smart)+'); existing bound '+reviewContextLimit+'. Request '+counted.requestHash+'. No management inference was purchased.');
    reviewAmendments=amendments.length;
    reviewCommands=[...amendments,{action:'authorize_assignment',assignmentId:review.id,smart}];
   }catch(error){
@@ -1000,6 +1009,29 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   const rejected=new ManagementCommandRejection('Ready-only response cannot abandon an owned open exception; correct, resolve with verified evidence, or escalate','unresolved_management_exception',1,'ready');
   rejected.evidence.proposalHash=proposalHash;throw rejected;
  }
+ // What one request of a commissioned worker holds, by the rule PostgreSQL applies: a saved lifecycle assignment has its
+ // own envelope, directly assigned work at least the ordinary one, and anything else the worker's saved input limit.
+ const contractContextChars=(worker:ManagementNode|undefined,job?:ManagementRow):number=>{
+  const config=[...roleTeam,...team].find(a=>a.id===worker?.agent_id)?.config as ManagementRow|undefined;
+  const workerChars=Number.isSafeInteger(Number(config?.maxInputChars))&&Number(config?.maxInputChars)>0?Number(config?.maxInputChars):16000;
+  if(!job)return Math.max(DEFAULT_MISSION_INPUT_LIMIT,workerChars);
+  const mission=pendingMissions.find(m=>m.id===job.mission_id);
+  return boundReadOnlyCommissioning(job,mission,project.phase,Date.now(),reopenableMissionIds.includes(String(job.mission_id)))
+   ?lifecycleContextLimit(job.role,mission):workerChars;
+ };
+ // A lead decides what its workers do; the contract facts the application knows are stated here, not guessed there.
+ // Retained and computed commands are exact already, and a delivery revision's contract is fixed by its stage.
+ if(!deterministic&&!delivery){
+  const workers=focused.filter(n=>n.kind==='worker'&&n.parent_id===principalId);
+  batch=completeSmartCommands(batch,{principal:focused.find(n=>n.id===principalId),projectDeadline:(projectRecord.data as ManagementRow).deadline,
+   workers,packageCapacity,target:assignmentId=>{
+    const job=evidence.find(e=>e.id===assignmentId);if(!job)return null;
+    const worker=workers.find(n=>bindings.some(b=>b.assignment_id===job.id&&b.node_id===n.id));
+    return {role:job.role,capability:(job.payload as ManagementRow|null|undefined)?.capability,worker,contextChars:contractContextChars(worker,job),
+     contract:workerContracts.find(c=>c.target_assignment===job.id)?.contract as ManagementRow|undefined};
+   }});
+  commands=batch;
+ }
  for(const [index,c] of batch.entries()){
   const contracts=c.action==='commission_package'
    ?['development','compose','review'].map(role=>({contract:(c.tasks as ManagementRow|undefined)?.[role],path:'tasks.'+role,role,worker:focused.find(n=>n.id===c[role==='development'?'workerId':role==='compose'?'writerId':'reviewerId'])}))
@@ -1057,12 +1089,8 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    const target=single.c.action==='authorize_assignment'?evidence.find(e=>e.id===single.c.assignmentId):undefined;
    const worker=single.c.action==='assign'?focused.find(n=>n.id===single.c.nodeId)
     :focused.find(n=>bindings.some(b=>b.assignment_id===target?.id&&b.node_id===n.id));
-   // The same limit order as PostgreSQL: the read-only evidence ceiling where
-   // it applies, otherwise the worker's saved input limit.
-   const config=[...roleTeam,...team].find(a=>a.id===worker?.agent_id)?.config as ManagementRow|undefined;
-   const workerChars=Number.isSafeInteger(Number(config?.maxInputChars))&&Number(config?.maxInputChars)>0?Number(config?.maxInputChars):16000;
    const capacityFields=smartAssignmentCapacityFields(single.c.smart,{
-    contextChars:boundReadOnlyCommissioning(target,pendingMissions.find(m=>m.id===target?.mission_id),project.phase,Date.now(),reopenableMissionIds.includes(String(target?.mission_id)))?DEFAULT_MISSION_INPUT_LIMIT:workerChars,
+    contextChars:contractContextChars(worker,single.c.action==='authorize_assignment'?target??{}:undefined),
     deadlines:[worker?.deadline,node.deadline,(projectRecord.data as ManagementRow).deadline]});
    if(capacityFields.length){rejected.evidence.smartFields=capacityFields.map(f=>f.field);rejected.evidence.capacityFields=capacityFields;}
   }

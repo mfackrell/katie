@@ -1,0 +1,425 @@
+begin;
+
+-- Usage never stops a covered project, and a lead's contract may use the room its assignment really has.
+--
+-- A lead sizes the work it hands out: tokens for a contract, for a worker, for a package. Those figures are guesses made
+-- before the work is done. The server enforced each of them as a hard stop, so a project that was covered by the owner's
+-- standing authorization stopped when a lead guessed low, when a call used more than its reservation, or when a mission
+-- had used its share. The owner's directive is that usage is recorded and stops nothing.
+--
+-- For a covered project of an organization (project_usage_metered) every figure is now recorded and none of them refuses
+-- a call, a contract, an appointment, a package, a repair or a resume. What stays: one call holds at most the 120000
+-- tokens the ledger accepts, leases, deadlines, statuses, independence of the reviewer, scope, verified models and
+-- prices, and the record of every call. A project that is not covered, a provider trial and a benchmark project keep
+-- every limit they had.
+--
+-- The size a contract may declare for lifecycle work was 48000 characters for every stage, although the same server
+-- gives the drafting, review and correction of a game's specification and a game's independent review 96000
+-- (missionInputLimit in lib/missions/request-budget.ts). project_lifecycle_context_limit is that rule here.
+
+-- Whether the recorded usage of this project is a record only. The one definition: covered by the owner's standing
+-- authorization, run by an organization, and not under the separate controls of a trial or a benchmark.
+create or replace function public.project_usage_metered(p_project uuid)
+ returns boolean
+ language sql
+ stable security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+ select exists(select 1 from public.work_projects p where p.id=p_project and p.organization_version=1)
+  and not public.project_provider_mode(p_project)
+  and not exists(select 1 from public.benchmark_full_project_bindings b where b.project_id=p_project)
+  and public.project_standing_authorization(p_project) is not null
+$function$;
+revoke all on function public.project_usage_metered(uuid) from public,anon,authenticated;
+grant execute on function public.project_usage_metered(uuid) to service_role;
+
+-- The characters one lifecycle assignment may read. The same rule as lifecycleContextLimit in
+-- lib/missions/request-budget.ts, which never exceeds what the assignment's own request may hold (missionInputLimit).
+create or replace function public.project_lifecycle_context_limit(p_assignment uuid)
+ returns integer
+ language sql
+ stable security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+ select case
+  when j.role in ('compose','review','revise') and m.project_kind='specification' and m.project_evidence->>'projectProfile'='game' then 96000
+  when j.role='review' and m.project_kind='assessment'
+   and (jsonb_typeof(m.project_evidence->'gameContract')='object' or jsonb_typeof(m.project_evidence->'gameRules')='object') then 96000
+  else 48000 end
+ from public.mission_assignments j join public.agent_missions m on m.id=j.mission_id where j.id=p_assignment
+$function$;
+revoke all on function public.project_lifecycle_context_limit(uuid) from public,anon,authenticated;
+grant execute on function public.project_lifecycle_context_limit(uuid) to service_role;
+
+-- Changes one statement of a function in place. A function that does not carry the statement exactly once is left alone
+-- and the migration stops, so nothing is changed that was not read.
+create or replace function pg_temp.metered_replace(p_body text, p_old text, p_new text, p_name text)
+ returns text
+ language plpgsql
+as $function$
+begin
+ if length(p_old)=0 or (length(p_body)-length(replace(p_body,p_old,'')))<>length(p_old) then
+  raise exception 'Unexpected definition of %: the statement to change occurs % times: %',p_name,
+   (length(p_body)-length(replace(p_body,p_old,'')))/greatest(length(p_old),1),left(p_old,120);
+ end if;
+ return replace(p_body,p_old,p_new);
+end $function$;
+
+-- 1. The ledger's admission of a call: the mission's call count, its token share and the project's share.
+do $patch$
+declare body text:=pg_get_functiondef('public.try_reserve_mission_capacity(uuid,uuid,uuid,text,integer,boolean)'::regprocedure);
+ name constant text:='try_reserve_mission_capacity';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$ upper_dollars numeric; evidence jsonb; model_provider text; chosen_model text;$old$,
+  $new$ upper_dollars numeric; evidence jsonb; model_provider text; chosen_model text; metered boolean:=false;$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if (p_routing and m.routing_calls>=benchmark_effective_mission_call_limit(m.id,benchmark_effective_mission_continuation(m.id))*3)$old$,
+  $new$ -- A covered project's usage is recorded and refuses no call (project_usage_metered).
+ metered:=m.project_id is not null and public.project_usage_metered(m.project_id);
+ if not metered and ((p_routing and m.routing_calls>=benchmark_effective_mission_call_limit(m.id,benchmark_effective_mission_continuation(m.id))*3)$new$,name);
+ body:=pg_temp.metered_replace(body,$old$+p_tokens>benchmark_effective_mission_allowance(m.id,benchmark_effective_mission_continuation(m.id))
+ then return false;end if;$old$,
+  $new$+p_tokens>benchmark_effective_mission_allowance(m.id,benchmark_effective_mission_continuation(m.id)))
+ then return false;end if;$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  if project_used+p_tokens>project_limit then return false;end if;$old$,
+  $new$  if not metered and project_used+p_tokens>project_limit then return false;end if;$new$,name);
+ execute body;
+end $patch$;
+
+-- 2. The room the worker asks for before it sizes a call.
+do $patch$
+declare body text:=pg_get_functiondef('public.mission_call_capacity(uuid,uuid)'::regprocedure);
+ name constant text:='mission_call_capacity';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$remaining bigint;parent_remaining bigint;shared_remaining bigint;$old$,
+  $new$remaining bigint;parent_remaining bigint;shared_remaining bigint;metered boolean:=false;$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  remaining:=least(remaining,parent_remaining);
+ end if;$old$,
+  $new$  remaining:=least(remaining,parent_remaining);
+ end if;
+ -- A covered project's usage bounds no call: the room is the most one call can hold (project_usage_metered).
+ metered:=m.project_id is not null and public.project_usage_metered(m.project_id);
+ if metered then remaining:=120000;end if;$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  select least(remaining,c.token_limit-coalesce($old$,
+  $new$  select case when metered then remaining else least(remaining,c.token_limit-coalesce($new$,name);
+ body:=pg_temp.metered_replace(body,$old$    where a.contract_id=c.id and bc.legacy_mission_call_id is null),0)) into remaining$old$,
+  $new$    where a.contract_id=c.id and bc.legacy_mission_call_id is null),0)) end into remaining$new$,name);
+ body:=pg_temp.metered_replace(body,$old$'callsRemaining',greatest(0,benchmark_effective_mission_call_limit($old$,
+  $new$'callsRemaining',greatest(case when metered then 1 else 0 end,benchmark_effective_mission_call_limit($new$,name);
+ body:=pg_temp.metered_replace(body,$old$'routingCallsRemaining',greatest(0,benchmark_effective_mission_call_limit(m.id,benchmark_effective_mission_continuation(m.id))*3-m.routing_calls));$old$,
+  $new$'routingCallsRemaining',greatest(case when metered then 1 else 0 end,benchmark_effective_mission_call_limit(m.id,benchmark_effective_mission_continuation(m.id))*3-m.routing_calls))
+  ||case when metered then jsonb_build_object('metered',true) else '{}'::jsonb end;$new$,name);
+ execute body;
+end $patch$;
+
+-- 3. The share of a specification stage.
+do $patch$
+declare body text:=pg_get_functiondef('public.specification_call_capacity(uuid,uuid)'::regprocedure);
+ name constant text:='specification_call_capacity';
+begin
+ if position('''metered''' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$  'stageRemainingTokens',least(greatest(0,stage_cap-spent),(capacity->>'remainingTokens')::bigint));$old$,
+  $new$  -- Where usage is only recorded the stage has the room of one call, as the mission has.
+  'stageRemainingTokens',case when capacity->'metered'='true'::jsonb then (capacity->>'remainingTokens')::bigint
+   else least(greatest(0,stage_cap-spent),(capacity->>'remainingTokens')::bigint) end);$new$,name);
+end $patch$;
+
+-- 4. The tokens a lead gave a contract.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_smart_admit(uuid,bigint)'::regprocedure);
+ name constant text:='project_smart_admit';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$ if used+p_tokens>c.token_limit then raise exception$old$,
+  $new$ if used+p_tokens>c.token_limit and not public.project_usage_metered(p.id) then raise exception$new$,name);
+end $patch$;
+
+-- 5. A new or corrected contract: its share of the worker and of the package, and the size lifecycle work may declare.
+-- A worker's own configured size stays the least a direct assignment has; saved lifecycle work has its stage's size.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_smart_contract(uuid,uuid,uuid,text,jsonb,uuid,uuid,uuid)'::regprocedure);
+ name constant text:='project_smart_contract';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$   or (c->>'tokens')::bigint+coalesce((select sum(token_limit) from project_worker_contracts where worker_id=w.id and id<>existing.id),0)>w.token_limit
+$old$,$new$   or (not public.project_usage_metered(p.id)
+    and (c->>'tokens')::bigint+coalesce((select sum(token_limit) from project_worker_contracts where worker_id=w.id and id<>existing.id),0)>w.token_limit)
+$new$,name);
+ body:=pg_temp.metered_replace(body,$old$      and (member->>'version')::integer=a.version))
+  then 48000
+$old$,$new$      and (member->>'version')::integer=a.version))
+  then public.project_lifecycle_context_limit(p_target)
+$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  else coalesce((a.config->>'maxInputChars')::bigint,16000) end)
+$old$,$new$  -- Work a lead assigns directly runs in the same request envelope as saved lifecycle work.
+  when p_work is not null and p_target is null and p_package is null then greatest(48000,coalesce((a.config->>'maxInputChars')::bigint,16000))
+  else coalesce((a.config->>'maxInputChars')::bigint,16000) end)
+$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ or (not project_provider_mode(p.id) and (budget+coalesce((select sum(token_limit) from project_worker_contracts where worker_id=w.id),0)>w.token_limit
+$old$,$new$ or (not project_provider_mode(p.id) and ((not public.project_usage_metered(p.id)
+  and budget+coalesce((select sum(token_limit) from project_worker_contracts where worker_id=w.id),0)>w.token_limit)
+$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ or (not project_provider_mode(p.id) and (budget+coalesce((select sum(token_limit) from project_worker_contracts where package_id=pkg.id),0)>pkg.token_limit))
+$old$,$new$ or (not project_provider_mode(p.id) and not public.project_usage_metered(p.id)
+  and (budget+coalesce((select sum(token_limit) from project_worker_contracts where package_id=pkg.id),0)>pkg.token_limit))
+$new$,name);
+ execute body;
+end $patch$;
+
+-- 6. The organization's admission of a mission call: the lead's and the worker's share, and the recorded ceiling.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_call_guard()'::regprocedure);
+ name constant text:='project_org_call_guard';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$exposure numeric; total numeric; manager boolean; begin$old$,
+  $new$exposure numeric; total numeric; manager boolean; metered boolean; begin$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if exposure>authority.per_call_microusd or total+exposure>authority.ceiling_microusd then raise exception$old$,
+  $new$ -- A covered project's usage is recorded and refuses no call (project_usage_metered).
+ metered:=public.project_usage_metered(n.project_id);
+ if not metered and (exposure>authority.per_call_microusd or total+exposure>authority.ceiling_microusd) then raise exception$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if used+new.reserved_tokens>n.token_limit or n.deadline<=now() or n.status<>'active' then raise exception$old$,
+  $new$ if (not metered and used+new.reserved_tokens>n.token_limit) or n.deadline<=now() or n.status<>'active' then raise exception$new$,name);
+ execute body;
+end $patch$;
+
+-- 7. The same admission of a coding run's calls.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_native_guard()'::regprocedure);
+ name constant text:='project_org_native_guard';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$used bigint; total numeric; authority project_organization_authority; begin$old$,
+  $new$used bigint; total numeric; authority project_organization_authority; metered boolean; begin$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ if tg_table_name='benchmark_budget_calls' then
+$old$,$new$ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ -- A covered project's usage is recorded and refuses no call (project_usage_metered).
+ metered:=public.project_usage_metered(n.project_id);
+ if tg_table_name='benchmark_budget_calls' then
+$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if used+new.reserved_tokens>n.token_limit or n.deadline<=now() or n.status<>'active' then raise exception$old$,
+  $new$ if (not metered and used+new.reserved_tokens>n.token_limit) or n.deadline<=now() or n.status<>'active' then raise exception$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if authority.project_id is null or new.exposure_microusd>authority.per_call_microusd or total+new.exposure_microusd>authority.ceiling_microusd then raise exception$old$,
+  $new$ if authority.project_id is null or (not metered and (new.exposure_microusd>authority.per_call_microusd or total+new.exposure_microusd>authority.ceiling_microusd)) then raise exception$new$,name);
+ execute body;
+end $patch$;
+
+-- 8. A call that used more than it had reserved: the receipt is recorded, the project goes on.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_call_settlement()'::regprocedure);
+ name constant text:='project_org_call_settlement';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$ if total>(select ceiling_microusd from project_organization_authority where project_id=pid) or new.actual_tokens>new.reserved_tokens then$old$,
+  $new$ if not public.project_usage_metered(pid) and (total>(select ceiling_microusd from project_organization_authority where project_id=pid) or new.actual_tokens>new.reserved_tokens) then$new$,name);
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_native_settlement()'::regprocedure);
+ name constant text:='project_org_native_settlement';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$ if total>(select ceiling_microusd from project_organization_authority where project_id=pid) then$old$,
+  $new$ if not public.project_usage_metered(pid) and total>(select ceiling_microusd from project_organization_authority where project_id=pid) then$new$,name);
+end $patch$;
+
+-- 9. A work package's share, at admission and at settlement.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_package_admission(uuid,bigint,numeric)'::regprocedure);
+ name constant text:='project_package_admission';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$ or (usage->>'tokens')::bigint+p_tokens>w.token_limit or (usage->>'cost')::numeric+p_cost>w.ceiling_microusd
+$old$,$new$ or (((usage->>'tokens')::bigint+p_tokens>w.token_limit or (usage->>'cost')::numeric+p_cost>w.ceiling_microusd) and not public.project_usage_metered(w.project_id))
+$new$,name);
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.project_package_settlement()'::regprocedure);
+ name constant text:='project_package_settlement';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$ if (usage->>'tokens')::bigint>w.token_limit or (usage->>'cost')::numeric>w.ceiling_microusd then$old$,
+  $new$ if ((usage->>'tokens')::bigint>w.token_limit or (usage->>'cost')::numeric>w.ceiling_microusd) and not public.project_usage_metered(w.project_id) then$new$,name);
+end $patch$;
+
+-- 10. The room left in a reporting line. Where usage is only recorded each active level has more than any sum of limits
+-- the tables admit; a level that is not active or past its deadline still leaves none.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_remaining_tokens(uuid)'::regprocedure);
+ name constant text:='project_org_remaining_tokens';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$used bigint;remaining bigint:=9223372036854775807;begin$old$,
+  $new$used bigint;remaining bigint:=9223372036854775807;metered boolean;begin$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if n.id is null then return 0;end if;$old$,
+  $new$ if n.id is null then return 0;end if;
+ metered:=public.project_usage_metered(n.project_id);$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ remaining:=least(remaining,n.token_limit-used);$old$,
+  $new$ remaining:=least(remaining,case when metered then 1000000000000000 else n.token_limit-used end);$new$,name);
+ execute body;
+end $patch$;
+
+-- 11. Commissioning a specification's review or correction inside its stage share, by moving other workers' shares.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_review_token_plan(uuid,uuid,uuid,bigint)'::regprocedure);
+ name constant text:='project_org_review_token_plan';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$ target_allocation bigint; available bigint; commands jsonb:='[]'::jsonb;$old$,
+  $new$ metered boolean; target_allocation bigint; available bigint; commands jsonb:='[]'::jsonb;$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ SELECT * INTO p FROM work_projects WHERE id=n.project_id;$old$,
+  $new$ SELECT * INTO p FROM work_projects WHERE id=n.project_id;
+ metered:=public.project_usage_metered(p.id);$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  IF stage_limit IS NULL OR p_tokens>stage_limit THEN RETURN NULL;END IF;$old$,
+  $new$  IF stage_limit IS NULL OR (NOT metered AND p_tokens>stage_limit) THEN RETURN NULL;END IF;$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  IF p_tokens>stage_limit OR NOT EXISTS($old$,
+  $new$  IF (NOT metered AND p_tokens>stage_limit) OR NOT EXISTS($new$,name);
+ body:=pg_temp.metered_replace(body,$old$ END IF;
+ END IF;
+ SELECT coalesce(sum(CASE$old$,$new$ END IF;
+ END IF;
+ -- Where usage is only recorded no worker's share has to be moved first.
+ IF metered THEN RETURN jsonb_build_object('commands',commands,'availableTokens',greatest(p_tokens,stage_limit),'metered',true);END IF;
+ SELECT coalesce(sum(CASE$new$,name);
+ execute body;
+end $patch$;
+
+-- 12. The standing resume of a project that an earlier settlement stopped.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_standing_resume(uuid,jsonb)'::regprocedure);
+ name constant text:='project_standing_resume';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$  if ceiling is null or exposure>ceiling then$old$,
+  $new$  if ceiling is null or (exposure>ceiling and not public.project_usage_metered(p.id)) then$new$,name);
+end $patch$;
+
+-- 13. The dispatch of an approved coding task.
+do $patch$
+declare body text:=pg_get_functiondef('public.claim_project_dispatch(uuid,uuid,text)'::regprocedure);
+ name constant text:='claim_project_dispatch';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$ or m.calls>=m.max_calls or greatest(m.actual_tokens,m.reserved_tokens)+8000>m.token_allowance or (select coalesce(sum(greatest(actual_tokens,reserved_tokens)),0) from agent_missions where project_id=p.id)+8000>p.token_allowance then return false;end if;$old$,
+  $new$ or (not public.project_usage_metered(p.id) and (m.calls>=m.max_calls or greatest(m.actual_tokens,m.reserved_tokens)+8000>m.token_allowance or (select coalesce(sum(greatest(actual_tokens,reserved_tokens)),0) from agent_missions where project_id=p.id)+8000>p.token_allowance)) then return false;end if;$new$,name);
+end $patch$;
+
+-- 14. An appointment whose share does not fit into the lead's own.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_decide_hierarchy(uuid,uuid,jsonb)'::regprocedure);
+ name constant text:='project_org_decide_hierarchy';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$ if not project_provider_mode(p.id) and allocated+(c->>'tokens')::bigint+($old$,
+  $new$ if not project_provider_mode(p.id) and not public.project_usage_metered(p.id) and allocated+(c->>'tokens')::bigint+($new$,name);
+end $patch$;
+
+-- 15. A coding package: commissioning, acceptance and repair.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_package_command(uuid,uuid,jsonb)'::regprocedure);
+ name constant text:='project_package_command';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$ or (c->>'tokens')::bigint+coalesce((select sum(token_limit) from project_work_packages where manager_id=n.id),0)>n.token_limit
+$old$,$new$ or (not public.project_usage_metered(p.id) and (c->>'tokens')::bigint+coalesce((select sum(token_limit) from project_work_packages where manager_id=n.id),0)>n.token_limit)
+$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ or (c->>'ceilingMicrousd')::numeric>(select ceiling_microusd from project_organization_authority where project_id=p.id)))
+$old$,$new$ or (not public.project_usage_metered(p.id) and (c->>'ceilingMicrousd')::numeric>(select ceiling_microusd from project_organization_authority where project_id=p.id))))
+$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if c->>'accepted' is distinct from 'true' or (not project_provider_mode(p.id) and ((project_package_usage$old$,
+  $new$ if c->>'accepted' is distinct from 'true' or (not project_provider_mode(p.id) and not public.project_usage_metered(p.id) and ((project_package_usage$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if w.status<>'rejected' or (not project_provider_mode(p.id) and ((project_package_usage$old$,
+  $new$ if w.status<>'rejected' or (not project_provider_mode(p.id) and not public.project_usage_metered(p.id) and ((project_package_usage$new$,name);
+ execute body;
+end $patch$;
+
+-- 16. The room a repair of that package needs, as the lead reads it and as the repair checks it.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_package_repair_availability(uuid)'::regprocedure);
+ name constant text:='project_org_package_repair_availability';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$latest timestamptz; mid uuid; provider boolean;$old$,$new$latest timestamptz; mid uuid; provider boolean; metered boolean;$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ provider:=public.project_provider_mode(p.id);$old$,$new$ provider:=public.project_provider_mode(p.id);
+ metered:=public.project_usage_metered(p.id);$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  when not provider and ((public.project_package_usage(w.id)->>'tokens')::bigint>=w.token_limit
+$old$,$new$  when not provider and not metered and ((public.project_package_usage(w.id)->>'tokens')::bigint>=w.token_limit
+$new$,name);
+ body:=pg_temp.metered_replace(body,$old$    when not provider and used+(c.contract->'estimate'->>'tokens')::bigint>c.token_limit
+$old$,$new$    when not provider and not metered and used+(c.contract->'estimate'->>'tokens')::bigint>c.token_limit
+$new$,name);
+ execute body;
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_package_repair_capacity(uuid,uuid,jsonb)'::regprocedure);
+ name constant text:='project_org_package_repair_capacity';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$  if not public.project_provider_mode(p.id) and used+(c.contract->'estimate'->>'tokens')::bigint>c.token_limit then$old$,
+  $new$  if not public.project_provider_mode(p.id) and not public.project_usage_metered(p.id) and used+(c.contract->'estimate'->>'tokens')::bigint>c.token_limit then$new$,name);
+end $patch$;
+
+-- 17. The share a coding mission starts with was what its package had left; a repair could start with less than the least
+-- a mission may have. 18. The same for the sessions and the work of a lead or worker whose share is small.
+do $patch$
+declare body text:=pg_get_functiondef('public.finish_work_project_lifecycle(uuid,uuid,text,jsonb)'::regprocedure);
+ name constant text:='finish_work_project_lifecycle';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$token_allowance=case when project_provider_mode(p.id) then token_allowance else least(120000,$old$,
+  $new$token_allowance=case when project_provider_mode(p.id) then token_allowance when public.project_usage_metered(p.id) then 120000 else least(120000,$new$,name);
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);
+ name constant text:='project_org_schedule_hierarchy';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$ if not project_provider_mode(p.id) and n.token_limit<10000 then return$old$,
+  $new$ if not project_provider_mode(p.id) and n.token_limit<10000 and not public.project_usage_metered(p.id) then return$new$,name);
+ body:=pg_temp.metered_replace(body,$old$'approvedScopeHash',p.approved_hash),token_allowance=case when project_provider_mode(p.id) then token_allowance else least(60000,n.token_limit)::int end$old$,
+  $new$'approvedScopeHash',p.approved_hash),token_allowance=case when project_provider_mode(p.id) then token_allowance when public.project_usage_metered(p.id) then 60000 else least(60000,n.token_limit)::int end$new$,name);
+ body:=pg_temp.metered_replace(body,$old$where a.id=n.agent_id)),token_allowance=case when project_provider_mode(p.id) then token_allowance else least(60000,n.token_limit)::int end$old$,
+  $new$where a.id=n.agent_id)),token_allowance=case when project_provider_mode(p.id) then token_allowance when public.project_usage_metered(p.id) then 60000 else least(60000,n.token_limit)::int end$new$,name);
+ execute body;
+end $patch$;
+
+-- 19. The first limits of every attempt of a coding package. The room kept for composing and reviewing was the sum of those
+-- two contracts. A delivery plan raises each of them to the whole completion pool while its package holds that pool once,
+-- so no later attempt of the package could be prepared. That room is at most what the package leaves beside its
+-- development contract, and a covered project's package bounds nothing.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_initial_native_package_limits(uuid)'::regprocedure);
+ name constant text:='project_org_initial_native_package_limits';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$ SELECT greatest(60000,coalesce(sum(token_limit),0)) INTO completion FROM$old$,
+  $new$ SELECT greatest(60000,least(coalesce(sum(token_limit),0),w.token_limit-c.token_limit)) INTO completion FROM$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  AND development<=w.token_limit AND development<=project_org_remaining_tokens(w.worker_id)$old$,
+  $new$  AND (public.project_usage_metered(p.id) OR development<=w.token_limit) AND development<=project_org_remaining_tokens(w.worker_id)$new$,name);
+ execute body;
+end $patch$;
+
+-- 20. The ways back of a stopped mission or dispatch: usage that was recorded refuses none of them.
+do $patch$
+declare body text; signature text;
+ old constant text:=$old$m.calls>=m.max_calls or greatest(m.reserved_tokens,m.actual_tokens)>=m.token_allowance then return $old$;
+ new constant text:=$new$(not public.project_usage_metered(p.id) and (m.calls>=m.max_calls or greatest(m.reserved_tokens,m.actual_tokens)>=m.token_allowance)) then return $new$;
+begin
+ foreach signature in array array['public.recover_bounded_game_review(uuid)','public.recover_mission_credit_failure(uuid)',
+  'public.retry_game_specification(uuid,uuid,uuid)','public.retry_project_review(uuid,uuid,uuid)'] loop
+  body:=pg_get_functiondef(signature::regprocedure);
+  if position('project_usage_metered' in body)>0 then continue; end if;
+  execute pg_temp.metered_replace(body,old,new,signature);
+ end loop;
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.recover_project_development_dispatch(uuid)'::regprocedure);
+ name constant text:='recover_project_development_dispatch';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$  IF p.token_allowance-used<8000 OR m.token_allowance-greatest(m.actual_tokens,m.reserved_tokens)<8000 OR m.calls>=m.max_calls THEN$old$,
+  $new$  IF NOT public.project_usage_metered(p.id) AND (p.token_allowance-used<8000 OR m.token_allowance-greatest(m.actual_tokens,m.reserved_tokens)<8000 OR m.calls>=m.max_calls) THEN$new$,name);
+end $patch$;
+
+commit;

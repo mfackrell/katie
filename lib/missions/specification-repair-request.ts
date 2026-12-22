@@ -51,7 +51,7 @@ export function retainedSpecificationCountRequest(request:NonNullable<ReturnType
 
 export function retainedSpecificationSmart(input:{request:NonNullable<ReturnType<typeof retainedSpecificationRepairRequest>>;
  sourceContract:Row;job:Assignment;principal:Row;worker:Row;missionDeadline:unknown;projectDeadline:unknown;
- counted:ReviewInputCount;routingTokens:number;now?:number}){
+ counted:ReviewInputCount;routingTokens:number;contextLimit:number;metered?:boolean;now?:number}){
  const {request,sourceContract,job,principal,worker,counted,routingTokens}=input;
  const source=sourceContract.contract as Row|undefined;
  if(!source||sourceContract.worker_id!==worker.id||sourceContract.manager_id!==principal.id
@@ -68,7 +68,8 @@ export function retainedSpecificationSmart(input:{request:NonNullable<ReturnType
  // V1 already reserves at least 6k output for a schema repair; native routing,
  // stage, worker and project reservations still enforce every actual request.
  const minimumTokens=counted.inputTokens+256+6000+routingTokens;
- const tokens=Number(sourceContract.token_limit),seconds=Number((source.estimate as Row|undefined)?.seconds);
+ // Where usage is only recorded, the correction gets what it needs instead of what the first draft was given.
+ const tokens=Math.max(Number(sourceContract.token_limit),input.metered&&Number.isSafeInteger(minimumTokens)?minimumTokens:0),seconds=Number((source.estimate as Row|undefined)?.seconds);
  const cutoff=Math.min(...[input.missionDeadline,worker.deadline,principal.deadline,input.projectDeadline,source.deadline].map(v=>Date.parse(String(v))));
  if(!Number.isSafeInteger(minimumTokens)||minimumTokens>tokens)
   throw Error(`Retained specification correction needs ${minimumTokens} tokens (counted input ${counted.inputTokens}, counting headroom 256, minimum output 6000, retained routing ${routingTokens}); existing allocation ${tokens}. Request ${counted.requestHash}. No management inference was purchased.`);
@@ -80,7 +81,7 @@ export function retainedSpecificationSmart(input:{request:NonNullable<ReturnType
    rationale:JSON.stringify({requestHash:counted.requestHash,provider:counted.provider,model:counted.model,inputTokens:counted.inputTokens,minimumOutputTokens:6000,routingTokens,countedAt:counted.checkedAt}),
    uncertainty:'Authenticated input count and retained routing reservation size this established correction. Native admission still checks the selected model, complete provider request, all existing stage/worker/project limits and financial authority. Worker instructions retain their separate original bound.'}};
  const contextChars=smartJsonbChars(smart)+smart.inventory[0].contextChars;
- if(contextChars>48000)throw Error(`Retained specification context requires ${contextChars} characters (actual input ${smart.inventory[0].contextChars}, SMART ${smartJsonbChars(smart)}); existing bound 48000. Request ${counted.requestHash}. No management inference was purchased.`);
+ if(contextChars>input.contextLimit)throw Error(`Retained specification context requires ${contextChars} characters (actual input ${smart.inventory[0].contextChars}, SMART ${smartJsonbChars(smart)}); existing bound ${input.contextLimit}. Request ${counted.requestHash}. No management inference was purchased.`);
  return smart;
 }
 

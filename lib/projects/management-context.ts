@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {DEFAULT_MISSION_INPUT_LIMIT,PROJECT_MANAGEMENT_INPUT_LIMIT} from '@/lib/missions/request-budget';
+import {DEFAULT_MISSION_INPUT_LIMIT,PROJECT_MANAGEMENT_INPUT_LIMIT,lifecycleContextLimit} from '@/lib/missions/request-budget';
 import {compactExceptionLedgerText} from './exception-ledger-text';
 import {canonical} from './contract';
 
@@ -491,6 +491,8 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   // saved input limit, and the context says so.
   const live=m.status==='running'||m.status==='blocked'&&(input.reopenableMissionIds??[]).includes(id);
   const readOnlyAssignmentIds=live?readOnlyCandidates.filter(assignmentId=>dependenciesCompleted(evidenceById.get(assignmentId)!,input.statuses)):[];
+  // One request of each target holds this much; one policy serves all targets listed here.
+  const contextLimitChars=Math.min(...readOnlyAssignmentIds.map(assignmentId=>lifecycleContextLimit(evidenceById.get(assignmentId)!.role,m)));
   const applicableContextLimits=live?[]:readOnlyCandidates.map(assignmentId=>{
    const agentId=evidenceById.get(assignmentId)?.agent_id;
    const config=(input.executionTeam.find(agent=>agent.id===agentId)??team.find(agent=>agent.id===agentId))?.config as ManagementRow|undefined;
@@ -503,13 +505,13 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    assignmentIds,
    ...(applicableContextLimits.length?{applicableContextLimits}:{}),
    ...(readOnlyAssignmentIds.length?{smartContextPolicy:{
-    targetAssignmentIds:readOnlyAssignmentIds,boundReadOnlyLimitChars:DEFAULT_MISSION_INPUT_LIMIT,
+    targetAssignmentIds:readOnlyAssignmentIds,boundReadOnlyLimitChars:contextLimitChars,
     // A manager cannot count the characters of the contract it is still
     // writing. Split the limit into two numbers it can keep: a reserve for the
     // contract's own text, and a ceiling for the inventory it declares.
     contractTextReserveChars:smartContractTextReserve(principal.objective),
-    inventoryCeilingChars:DEFAULT_MISSION_INPUT_LIMIT-smartContractTextReserve(principal.objective),
-    sizingRule:'Keep SUM(inventory[].contextChars) at or below inventoryCeilingChars, and keep the JSON text of the contract itself (objective, deliverable, instruction, parentObjective, acceptance, inventory item names, estimate) within contractTextReserveChars. Both parts count toward boundReadOnlyLimitChars. Declaring an inventory up to the whole limit is always rejected.',
+    inventoryCeilingChars:contextLimitChars-smartContractTextReserve(principal.objective),
+    sizingRule:'Keep SUM(inventory[].contextChars) at or below inventoryCeilingChars, and keep the JSON text of the contract itself (objective, deliverable, instruction, parentObjective, acceptance, inventory item names, estimate) within contractTextReserveChars. Both parts count toward boundReadOnlyLimitChars. The application lowers an inventory declared above the room that is left, because one request never holds more; it cannot shorten the contract text.',
     formula:'length(SMART::jsonb::text) + SUM(inventory[].contextChars) <= boundReadOnlyLimitChars',
     applicability:'Conditional authorize_assignment ceiling only, with no package or organization-work binding. Native admission must still authenticate the active management predecessor, live matching lifecycle mission, queued unleased/unadmitted target, worker binding/hash, permitted read-only role and current roster version. This projection is not admission; otherwise the saved worker maxInputChars SMART limit applies.',
     accounting:'PostgreSQL JSONB text includes separator spaces and counts Unicode characters. Include the complete contract plus every required inventory item; do not undercount or truncate evidence. The saved worker maxInputChars raw task limit is unchanged. This evidence ceiling grants no additional tokens, spending, deadline or attempts.',
