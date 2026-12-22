@@ -593,8 +593,8 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    rule:'assign and commission_package target only the listed active DIRECT workers. '+ 
     'authorize_assignment is only for direct-worker assignmentExecution rows with commissioningRequired=true. '+
     'Commissioned queued work is awaiting execution, not awaiting authorization; do not recommission active or completed work. '+
-    'If directWorkerIds is empty, none of these execution commands is permitted from this manager. '+
-    'An indirect worker belongs to its immediate manager. Do not invent an appointment or authority.'
+    'If directWorkerIds is empty, none of these execution commands is permitted yet: first appoint the direct workers you need, within your own tools, tokens and deadline. '+
+    'An indirect worker belongs to its immediate manager. Do not invent an identity or authority.'
   },
   executionTeam:input.executionTeam.map(a=>({id:a.id,
    name:(a.config as ManagementRow|null)?.name,
