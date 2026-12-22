@@ -422,14 +422,14 @@ async function memoryJoin(options: {mode?: string; intent?: string; outcome?: st
   const {SelectedMemoryContext} = await import('../lib/memory/memory-recall');
   const memoryInventory = indexLongTermMemory({version: 3, entries: [
     {key: 'preference.tone', value: 'Direct.', category: 'preference'}, {key: 'boat', value: 'Owns a boat.'}, {key: 'shed', value: 'Built a shed.'}]})!;
-  const block = between(declaration('selectedMemory'), declaration('recallProvider'));
+  const block = between(declaration('selectedMemory'), declaration('withCompleteMemory'));
   const saved = new Map<string, unknown>();
   const decision = {version: 1, outcome: options.outcome ?? 'selected', reason: 'fixture', ids: ['M2'], selector: null, certainty: null, elapsedMs: 1};
   const never = new Promise<never>(() => {});
-  const result = await evaluate<() => Promise<{personaForGeneration: string; selectedMemory: unknown}>>(`async () => {
+  const result = await evaluate<() => Promise<{personaForGeneration: string; selectedMemory: unknown; reviewPersona: string}>>(`async () => {
     let personaForGeneration = 'Before\\n' + memoryInventory.fullBlock + '\\nAfter';
     ${block}
-    return {personaForGeneration, selectedMemory};
+    return {personaForGeneration, selectedMemory, reviewPersona: withCompleteMemory({persona: personaForGeneration}).persona};
   }`, {
     memoryInventory, formatSelectedMemory, SelectedMemoryContext, MEMORY_SELECTION_CHECKPOINT: 'memory-selection:v1',
     pendingMemorySelection: options.pending ? {result: never, settle: () => never} : {result: Promise.resolve(decision), settle: async () => decision},
@@ -445,6 +445,7 @@ test('route uses the selected memories, keeps core memory and saves the decision
   const {result, saved, reduced} = await memoryJoin();
   assert.ok(reduced && result.selectedMemory && saved.has('memory-selection:v1'));
   assert.ok(result.personaForGeneration.includes('Owns a boat.') && result.personaForGeneration.includes('Direct.'));
+  assert.ok(result.reviewPersona.includes('Built a shed.'), 'reviews check against everything saved');
   assert.ok(result.personaForGeneration.startsWith('Before\n') && result.personaForGeneration.endsWith('\nAfter'));
 });
 

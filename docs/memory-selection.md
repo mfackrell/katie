@@ -32,7 +32,8 @@ Shown entries keep the exact text, source, category and confidence labels they h
 The answering model may reply with one internal line, `KATIE_MEMORY_RECALL: {"ids":[...],"all":false}`. The provider
 wrapper withholds that line from the stream, adds the requested memories and asks the same model again. A request that
 is malformed or cannot be resolved, and any second request, supplies the whole memory, after which there is nothing left
-to ask for. Reviewers, helpers and fallback models continue with everything recalled so far and can recall too.
+to ask for. Helpers and fallback models continue with everything recalled so far and can recall too. Required reviews
+always check an answer against the whole memory.
 
 ## When the full memory is used
 

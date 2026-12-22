@@ -2920,6 +2920,9 @@ ${savedProjectSourceWarning.retainedObjective}`;
         }
       }
     }
+    // Reviews judge an answer against everything saved, inside a single deadline.
+    const withCompleteMemory = <T extends { persona: string }>(params: T): T =>
+      selectedMemory ? { ...params, persona: selectedMemory.complete(params.persona) } : params;
     const recallProvider = (value: LlmProvider, live?: { onRestart: () => void }) => selectedMemory?.wrap(value, live) ?? value;
 
     const modelTier = inferModelTier(modelId);
@@ -4353,13 +4356,12 @@ ${chunkWorkflowSummary}`;
                   result.text || streamedText,
                 ) },
                 params: {
-                  ...(reviewSourceParams ? { ...reviewSourceParams, persona: selectedMemory?.refresh(reviewSourceParams.persona) ?? reviewSourceParams.persona }
-                    : createParams(result.model)),
+                  ...withCompleteMemory(reviewSourceParams ?? createParams(result.model)),
                   ...(hasVideoInput ? { user: appendVideoEvidenceToUser((reviewSourceParams ?? createParams(result.model)).user, buildVideoTimingEvidence(attachments.filter(isVideoAttachment))) } : {}),
                   ...(result.researchEvidence ? { researchEvidence: result.researchEvidence } : {}),
                 },
                 assessmentParams: {
-                  ...createParams(result.model, true),
+                  ...withCompleteMemory(createParams(result.model, true)),
                   // Choose the independent task before appending evidence; never include the candidate draft.
                   user: appendVideoEvidenceToUser(buildVideoAssessmentUser({
                     baseUser: createParams(result.model, true).user, savedDraftOriginalTask,
@@ -4368,7 +4370,7 @@ ${chunkWorkflowSummary}`;
                   }), (mediaMemory?.context ?? "") + (timelineContext ? "\n" + timelineContext : "")),
                   ...(result.researchEvidence ? { researchEvidence: result.researchEvidence } : {}),
                 },
-                leadProvider: recallProvider(draftProvider),
+                leadProvider: draftProvider,
                 deadlineMs: executionDeadlineMs,
                 taskProgress: reviewTaskProgress,
                 // Stable source identities survive follow-up requests and application switches.
@@ -4401,7 +4403,7 @@ ${chunkWorkflowSummary}`;
                 selectHelper: async context => selectCollaborationHelper({
                   requestId: context.requestId, request: context.request, requester: context.requester,
                   providers: providers.filter(candidate => !failedProviderNames.has(candidate.name) &&
-                    getAttachmentSupportForProvider(candidate.name, attachments).supported).map(value => recallProvider(value)),
+                    getAttachmentSupportForProvider(candidate.name, attachments).supported),
                   usedParticipants: context.usedParticipants,
                   modelRegistrySnapshot: await getCollaborationRegistrySnapshot(),
                   actorId, actorRoutingProfile, hasImages: context.hasImages, hasVideoInput,

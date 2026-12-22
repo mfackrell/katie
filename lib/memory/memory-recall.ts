@@ -12,26 +12,26 @@ const RECALL_INSTRUCTION = [
   "Never mention this mechanism, the identifiers or the coverage note to the user.",
 ].join("\n");
 
-// Models sometimes decorate a control line (bold, code, escaped underscores).
-const RECALL_LINE = /(?:^|\n)[ \t>*`]*KATIE\\?_MEMORY\\?_RECALL[*` \t]*:?[*` \t]*(\{[^\n]*|(?=\n|$))/i;
 const MARKER = "KATIE_MEMORY_RECALL";
+// Models sometimes decorate the marker (bold, list item, escaped underscores) or put prose before it.
+const RECALL = /KATIE\\?_MEMORY\\?_RECALL[^\n{]*(\{[^\n}]*\}?)?[^\n]*/i;
 
-/** A recall is its own line, optionally followed by JSON. Mentioning the marker in prose is not one. */
+/** Any use of the marker. `bare` means nothing else was written, so it cannot be an answer. */
 export function recallRequest(text: string): { json: string; bare: boolean } | null {
-  const match = RECALL_LINE.exec(text);
+  const match = RECALL.exec(text);
   if (!match) return null;
-  const tail = match[1] ?? "";
-  const rest = (text.slice(0, match.index) + text.slice(match.index + match[0].length)).replace(/[\s`*]/g, "");
-  return { json: tail.slice(0, tail.lastIndexOf("}") + 1), bare: !rest };
+  const rest = text.slice(0, match.index) + text.slice(match.index + match[0].length);
+  return { json: match[1] ?? "", bare: !/[\p{L}\p{N}]/u.test(rest) };
 }
 
-/** How much of a live stream can be shown: everything before a line that is, or may become, a recall. */
+/** How much of a live stream can be shown: everything before a marker, or before text that may become one. */
 export function releasable(text: string): number {
-  const match = RECALL_LINE.exec(text);
+  const match = RECALL.exec(text);
   if (match) return match.index;
-  const start = text.lastIndexOf("\n") + 1;
-  const line = text.slice(start).replace(/[\s*`>\\]/g, "").toUpperCase();
-  return MARKER.startsWith(line) || line.startsWith(MARKER) ? start : text.length;
+  for (let length = Math.min(MARKER.length + 2, text.length); length > 0; length -= 1) {
+    if (MARKER.startsWith(text.slice(-length).replace(/\\/g, "").toUpperCase())) return text.length - length;
+  }
+  return text.length;
 }
 
 export type MemoryRecallEvent = { requested: number; matched: number; total: number; outcome: "expanded" | "full" };
@@ -60,8 +60,17 @@ export class SelectedMemoryContext {
 
   /** Later calls (reviewers, fallbacks, helpers) see everything already recalled. */
   refresh(persona: string): string {
-    for (const old of this.superseded) {
-      const updated = SelectedMemoryContext.apply(persona, old, this.block);
+    return this.replace(persona, this.superseded, this.block);
+  }
+
+  /** Everything saved, for checks that judge an answer rather than write one. */
+  complete(persona: string): string {
+    return this.replace(persona, [...this.superseded, this.block], this.inventory.fullBlock);
+  }
+
+  private replace(persona: string, blocks: string[], replacement: string): string {
+    for (const block of blocks) {
+      const updated = SelectedMemoryContext.apply(persona, block, replacement);
       if (updated !== null) return updated;
     }
     return persona;
@@ -102,7 +111,7 @@ export class SelectedMemoryContext {
   /**
    * The same provider, able to ask for more memory before it answers. Callers
    * never see a recall line. By default text is handed over once it is known to
-   * be an answer; `live` streams it, holding back only a line that may be a recall.
+   * be an answer; `live` streams it, holding back only text that may be a recall.
    */
   wrap(provider: LlmProvider, live?: { onRestart: () => void }): LlmProvider {
     const wrapped = Object.create(provider) as LlmProvider;
@@ -113,7 +122,7 @@ export class SelectedMemoryContext {
         const output = await run(prepared);
         const request = [output.result.text, output.text].map(text => recallRequest(text ?? "")).find(Boolean);
         if (offered && request) { this.expand(request.json); continue; }
-        // Quoting the marker inside an answer is fine; a bare control line is not an answer.
+        // With everything supplied, an answer may quote the marker; a bare control line is not an answer.
         if (request?.bare) throw new Error("The model returned a memory request instead of an answer.");
         return output;
       }

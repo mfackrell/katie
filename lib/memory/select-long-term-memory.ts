@@ -40,7 +40,6 @@ const MINIMUM_CONTEXTUAL_CHARS = 8_000;
 const MAX_INDEX_CHARS = 9_000;
 const TURN_LIMIT = 14;
 export const MEMORY_SELECTION_GRACE_MS = 1_500;
-const SELECTOR_TIMEOUT_MS = 25_000;
 const CORE_CATEGORIES = new Set(["preference", "constraint"]);
 const CORE_PREFIXES = ["correction.", "explicit.", "preference.", "constraint.", "interaction.", "positioning."];
 const CORE_SEGMENTS = new Set(["identity", "pronouns", "spelling", "residence", "timezone", "children"]);
@@ -201,9 +200,10 @@ export async function selectLongTermMemory(input: Parameters<typeof buildSelecto
     if (input.expired?.()) break;
     const selector = `${provider.name}:${modelId}`;
     try {
+      // No abort signal: cancelling an admitted attempt cancels its whole request
+      // in the ledger. The answer simply stops waiting; see settle().
       const response = await runWithStandaloneActivity("memory-selection", () => provider.generate({
         name: "Katie", persona: system, summary: "", history: [], user, modelId, routingJudge: true,
-        signal: AbortSignal.timeout(SELECTOR_TIMEOUT_MS),
       }));
       const parsed = parseSelection(response.text, input.inventory);
       const extra = { selector, certainty: parsed.certainty, elapsedMs: Math.round(performance.now() - startedAt) };

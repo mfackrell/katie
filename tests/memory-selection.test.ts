@@ -176,6 +176,7 @@ test("an answering model can pull back a listed memory, and later calls keep it"
   assert.ok(f.prompts[1].includes("KATIE_SAVED_MEMORY_ACCESS"), "a later model can still ask for something else");
   assert.deepEqual(f.events, [{ requested: 2, matched: 2, total: 38, outcome: "expanded" }]);
   assert.ok(f.context.refresh(f.persona).includes("neighbour named Quillon"));
+  for (const persona of [f.persona, f.prompts[1]]) assert.ok(f.context.complete(persona).includes(f.value.fullBlock));
 });
 
 test("unresolvable, malformed or repeated recalls supply everything, and recall is bounded", async () => {
@@ -205,27 +206,39 @@ test("streaming shows ordinary text unchanged and never shows the recall line", 
   assert.deepEqual([preamble.shown.join(""), preamble.restarts()], ["From Quillon.", 1]);
 });
 
-test("quoting the marker is an answer; a decorated control line is still a recall", async () => {
-  for (const line of ['**KATIE_MEMORY_RECALL**: {"ids":["M5"]}', 'KATIE\\_MEMORY\\_RECALL: {"ids":["M5"]}', '`katie_memory_recall {"ids":["M5"]}`', "KATIE_MEMORY_RECALL:"])
-    assert.ok(recallRequest(line)?.bare, line);
-  const prose = "The line `KATIE_MEMORY_RECALL:` is how I ask for more.\nKATIE_MEMORY_RECALL is internal.";
-  assert.equal(recallRequest(prose), null);
-  const quoted = recallFixture([prose], true);
-  assert.equal((await quoted.run()).text, prose);
-  assert.equal(quoted.shown.join(""), prose);
-  // With everything supplied, even an exact quoted line inside an answer is delivered.
-  const block = `It looks like this:\n${MEMORY_RECALL_PREFIX} {"ids":["M1"]}\nand then I answer.`;
-  const explained = recallFixture([`${MEMORY_RECALL_PREFIX} {"all":true}`, block], true);
-  assert.equal((await explained.run()).text, block);
-  assert.equal(explained.shown.join(""), block);
+test("any use of the marker is a recall while something can be recalled, however it is written", async () => {
+  const M = MEMORY_RECALL_PREFIX;
+  for (const line of [`Let me check. ${M} {"ids":["M5"],"all":false}`, `- ${M} {"ids":["M5"]}`, `"${M} {"ids":["M5"]}"`, `**KATIE_MEMORY_RECALL**: {"ids":["M5"]}`,
+    `KATIE\\_MEMORY\\_RECALL: {"ids":["M5"]}`, `katie_memory_recall {"ids":["M5"]}`, `${M} M5, M6`, `${M} ["M5"]`, `KATIE_MEMORY_RECALL = {"ids":["M5"]}`, M]) {
+    const f = recallFixture([line, "From Quillon."], true);
+    assert.equal((await f.run()).text, "From Quillon.", line);
+    assert.equal(f.shown.join(""), "From Quillon.", line);
+    assert.ok(f.prompts[1].includes("neighbour named Quillon"), line);
+  }
 });
 
-test("live text is released up to, never into, a line that may be a recall", () => {
+test("with everything supplied an answer may quote the marker; a bare marker is never an answer", async () => {
+  const quote = `It looks like this:\n${MEMORY_RECALL_PREFIX} {"ids":["M1"]}\nand then I answer.`;
+  const f = recallFixture([quote, quote, quote], true);
+  assert.equal((await f.run()).text, quote);
+  assert.equal(f.shown.join(""), quote);
+  assert.equal(f.prompts.length, 3);
+  assert.equal(recallRequest(`**${MEMORY_RECALL_PREFIX}** {"all":true}`)?.bare, true);
+  assert.equal(recallRequest(quote)?.bare, false);
+});
+
+test("live text is released up to, never into, something that may be a recall", () => {
   assert.equal(releasable("Hello there"), 11);
-  assert.equal(releasable("Hello\nKATIE_ME"), 6);
-  assert.equal(releasable("Hello\n**KATIE"), 6);
-  assert.equal(releasable("Hello\nKatie is"), 14);
-  assert.equal(releasable(`Hello\n${MEMORY_RECALL_PREFIX} {`), 5);
+  assert.equal(releasable("Hello KATIE_ME"), 6);
+  assert.equal(releasable("Hello KATIE\\_ME"), 6);
+  assert.equal(releasable("Hello Katie is"), 14);
+  assert.equal(releasable(`Hello ${MEMORY_RECALL_PREFIX} {`), 6);
+});
+
+test("the selector is never given an abort signal, because the ledger would cancel the whole request", async () => {
+  let signal: unknown = "unset";
+  await selectLongTermMemory({ inventory: inventory(), ...turn, providers: [provider(async p => { signal = p.signal; return reply("{}"); })] });
+  assert.equal(signal, undefined);
 });
 
 test("buffering callers receive only the finished answer, so no other control line survives a recall", async () => {
