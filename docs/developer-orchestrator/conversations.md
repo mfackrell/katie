@@ -10,7 +10,7 @@ the chat model with "I can't", because only fixed phrases reached the project co
 
 ## Which conversation is which
 
-- `chats.purpose` is `conversation` or `developer` (`supabase/migrations/20261222083000_developer_conversations.sql`).
+- `chats.purpose` is `conversation` or `developer` (`supabase/migrations/20261222090000_developer_conversations.sql`).
 - It is set when the conversation is created: `POST /api/chats` with `purpose: "developer"`, which the "Developer
   Orchestrator" page (`/developer`) sends. Only a signed-in owner can create one. A conversation that holds a message
   can never become one, and nothing else writes the column.
