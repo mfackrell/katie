@@ -2,11 +2,11 @@ import {authenticateTask4aVerifierRelease} from '../../scripts/benchmark/task4a-
 import {task4aVerifierReader,validateTask4aVerifierCheckpoint} from '../../scripts/benchmark/task4a-verifier-recovery.mjs';
 import {authenticateTask4aFailedRun,loadTask4aLinkedDiagnostics} from '../../scripts/benchmark/task4a-failed-run-link.mjs';
 import {encodeDeveloperHandoff,readDeveloperHandoff,classifyDeveloperDispatchAuthority,type DeveloperDispatchPayload} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
-import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryContinued} from '@/lib/projects/lifecycle-owner-types';
+import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryContinued,FirstRunBaseline,DispatchStop} from '@/lib/projects/lifecycle-owner-types';
 import deliveryPolicy from '@/config/delivery-policy.json';
-import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,recordLifecycleImpediment,recordDispatchRefusal} from '@/lib/projects/delivery-impediments';
+import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,ungrantedDispatchWait,recordLifecycleImpediment,recordDispatchRefusal} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
-import {deliveryUpkeepAction} from '@/lib/projects/delivery-upkeep';
+import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval} from '@/lib/projects/delivery-upkeep';
 import {awaitsDecision,commitOnStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
@@ -138,6 +138,44 @@ function github() {
   return new Octokit({ auth: token, request: { timeout: 15000, fetch: boundedGithubFetch } });
 }
 
+// The database answers that a function does not exist with its own code. This server's database client hands a
+// refusal over as the REST layer's response body, so the code is read from that body as well.
+const databaseFunctionAbsent=(error:{message?:string}|null|undefined)=>nativeCapacityFunctionAbsent(error)||nativeCapacityFunctionAbsent({code:databaseCode(error)});
+
+// A task that never ran has no checkpoint of its own: its first plan starts from the commit its first run starts
+// from. The database attests that commit and that nothing of the task ran; the repository proves the commit exists
+// and that no run of the task left a durable checkpoint. Null when the database attests no first run.
+async function firstRunEvidence(task:AgentTask,context:NonNullable<Awaited<ReturnType<typeof getDevelopmentProjectContext>>>,project:Record<string,unknown>,snapshot:LifecycleSnapshot,client:ReturnType<typeof github>){
+ const attested=await getSupabaseAdminClient().rpc<FirstRunBaseline|null>('developer_first_run_baseline',{p_task:task.id});
+ // A database from before the first-run baseline: every task keeps exactly the rules it had.
+ if(attested.error&&databaseFunctionAbsent(attested.error))return null;
+ if(attested.error)throw Error('First-run baseline unavailable');
+ const baseline=attested.data;
+ if(!baseline)return null;
+ // Only a task the database attests never ran is checked here; every other task keeps its existing checks.
+ if(project.approved_hash!==context.scopeHash||project.approval_hash!==project.approved_hash)throw Error('Approved project scope is unavailable or changed');
+ if(baseline.kind!=='first-run-baseline'||baseline.taskId!==task.id||baseline.projectId!==context.projectId||baseline.scopeHash!==context.scopeHash||
+  baseline.checkpointSha!==context.baseSha||!/^[a-f0-9]{40}$/.test(baseline.checkpointSha)||baseline.runId!=='')throw Error('First-run baseline differs from the approved binding');
+ const [owner,repo]=String(task.repository_full_name).split('/');
+ const refs=await client.git.listMatchingRefs({owner,repo,ref:'tags/katie-wip/'+task.id+'/'});
+ if(refs.data.length)throw Error('A durable checkpoint exists for a task the database attests never ran');
+ const commit=await client.git.getCommit({owner,repo,commit_sha:baseline.checkpointSha});
+ if(commit.data.sha!==baseline.checkpointSha)throw Error('First-run start commit unavailable');
+ const record={taskId:task.id,projectId:context.projectId,originalBaselineSha:context.baselineSha,baseSha:context.baseSha,
+  approvedScopeHash:context.scopeHash,approvedScope:{contractHash:context.contractHash,allowedPaths:context.allowedPaths},
+  checkpointSha:baseline.checkpointSha,runId:''};
+ return {task,context,snapshot,record,diagnostics:{capacityObservations:[] as unknown[]},checkpoint:baseline};
+}
+
+// Whether the approval a dispatching task awaits its dispatch claim for is the newest one and can no longer be
+// claimed: unconsumed, unrevoked, never claimed and past its window. Nothing runs or can start for such a task.
+function awaitsLapsedClaim(external:Record<string,unknown>,snapshot:LifecycleSnapshot){
+ const stable=snapshot.stable as {approval?:{id?:unknown;consumed?:unknown;revoked?:unknown;deadline?:unknown};checkpoint?:{dispatchClaimed?:unknown}}|null|undefined;
+ const approval=stable?.approval;
+ return awaitsDispatchClaim(external)&&external.developerApprovalId===approval?.id&&approval?.consumed===false&&approval.revoked===false&&
+  stable?.checkpoint?.dispatchClaimed===false&&typeof approval.deadline==='number'&&approval.deadline<=Date.now();
+}
+
 // Nonbillable: authenticate Task 1 evidence before proposing/approving authority.
 // No provider request, dispatcher or mutation of historical recovery records.
 export async function authenticatedLifecycleCheckpoint(taskId:string,approvedContinuation?:string,failedRunLink?:Record<string,unknown>,failedVerifier=false){
@@ -149,8 +187,15 @@ export async function authenticatedLifecycleCheckpoint(taskId:string,approvedCon
  const snap=await db.rpc<LifecycleSnapshot>('benchmark_lifecycle_snapshot',{p_task:taskId});
  if(snap.error||!snap.data)throw Error('Authoritative lifecycle snapshot unavailable');
  if(approvedContinuation&&(snap.data.authorityKind!=='ordinary-developer'||snap.data.approvalId!==approvedContinuation))throw Error('Continuation approval changed');
+ if(!failedRunLink&&!failedVerifier&&snap.data.authorityKind==='ordinary-developer'){
+  const first=await firstRunEvidence(task,context,project,snap.data,client);
+  if(first)return first;
+ }
  const unusedRenewal=!approvedContinuation&&task.status==='dispatching'?snap.data.expiredUnusedRenewal:null;
- if(task.status==='dispatching'&&!approvedContinuation&&!unusedRenewal)throw Error('A blocked original development task or exact expired unused renewal is required');
+ // A dispatching task whose awaited dispatch claim can no longer be made is at rest like a blocked one: its latest
+ // checkpoint is authenticated the same way, and the database decides the position of whatever is proposed from it.
+ const lapsedClaim=!approvedContinuation&&task.status==='dispatching'&&awaitsLapsedClaim(task.external,snap.data);
+ if(task.status==='dispatching'&&!approvedContinuation&&!unusedRenewal&&!lapsedClaim)throw Error('A blocked original development task or exact expired unused renewal is required');
  let releaseSha='';
  const reader=async(path:string,binary=false)=>{
   if(!path.startsWith('/repos/'+task.repository_full_name+'/actions/'))throw Error('Recovery endpoint rejected');
@@ -564,27 +609,73 @@ async function continueDelivery(input:{taskId:string;repositoryFullName:string;l
  return continued.data;
 }
 
-// A claimed dispatch that produced no workflow run while its signed handoff was valid can never start one.
-// The task returns to a blocked, continuable stop; the database then decides whether the plan allows another run.
-async function recoverLostDispatch(approval:DeliveryApproval,task:AgentTask,refuse:DispatchRefuse){
- const seen=(task as AgentTask&{updated_at?:unknown}).updated_at,since=Date.parse(String(task.external.developerDispatchSince??''));
- if(task.status!=='dispatching'||!approval.previous_developer_approval_id||typeof seen!=='string'||!Number.isFinite(since))return false;
+// The largest page of workflow runs the repository serves, and how many of them one filtered listing reaches.
+const RUN_LISTING_PAGE=100,RUN_LISTING_PAGES=10;
+// How many of a task's newest dispatch claims decide how long it waits; the wait reaches its maximum well before.
+const DISPATCH_CLAIMS_READ=20;
+
+// Whether nothing was granted for an approval: it is unconsumed and no execution grant names it. A failed read is
+// no answer, and no answer is never "nothing was granted".
+async function dispatchUngranted(approvalId:string){
+ const db=getSupabaseAdminClient();
+ const approval=await db.from('benchmark_native_spending_approvals').select('id,consumed_at').eq('id',approvalId).maybeSingle<{id:string;consumed_at:string|null}>();
+ if(approval.error||!approval.data||approval.data.consumed_at!==null)return false;
+ const grants=await db.from('benchmark_execution_grants').select('id').eq('developer_approval_id',approvalId).limit(1);
+ return !grants.error&&Array.isArray(grants.data)&&grants.data.length===0;
+}
+
+// The state of every development workflow run created between two instants (milliseconds), of every event.
+// Null when the listing is incomplete: more runs than the repository serves for one listing, or pages that do not
+// add up to the total it reports.
+async function developmentRunsCreatedBetween(binding:{owner:string;repo:string},from:number,to:number){
+ const created=new Date(Math.floor(from/1000)*1000).toISOString()+'..'+new Date(Math.ceil(to/1000)*1000).toISOString();
+ const runs=new Map<number,string|null>();
+ let total:number|null=null;
+ for(let page=1;page<=RUN_LISTING_PAGES;page++){
+  const listed=await github().actions.listWorkflowRuns({owner:binding.owner,repo:binding.repo,workflow_id:'autonomous-development.yml',created,per_page:RUN_LISTING_PAGE,page});
+  const count=listed.data.total_count,rows=listed.data.workflow_runs;
+  if(!Number.isSafeInteger(count)||count<0||!Array.isArray(rows)||(total!==null&&count!==total))return null;
+  total=count;
+  for(const run of rows)runs.set(run.id,run.status);
+  if(runs.size>=total||rows.length<RUN_LISTING_PAGE)break;
+ }
+ return total!==null&&runs.size===total&&total<RUN_LISTING_PAGE*RUN_LISTING_PAGES?[...runs.values()]:null;
+}
+
+// A claimed dispatch that started no work and can no longer start any is recorded as a typed, continuable stop.
+// Work only happens under an execution grant, and a run receives the grant only through the signed handoff of its
+// dispatch, which expires handoffValiditySeconds after the claim. The dispatch is therefore lost when its approval
+// is unconsumed and has no execution grant, the handoff window is over, and every workflow run created in that
+// window is completed: a run that is still queued or in progress may be this dispatch; a completed run that never
+// received the grant did no work; and after the signed handoff expired no run can receive it. Runs of every event
+// count, and a listing that cannot be read completely decides nothing. The stop names the approval, so the database
+// reads it as the stop of exactly that dispatch and decides whether the plan allows another run. The run receipt is
+// never written here: a task with or without one is recovered the same way.
+async function recoverLostDispatch(approval:DeliveryApproval,task:AgentTask){
+ const seen=(task as AgentTask&{updated_at?:unknown}).updated_at,claimedAt=task.external.developerDispatchSince;
+ if(!['dispatching','submitted'].includes(task.status)||task.external.developerApprovalId!==approval.id||!approval.previous_developer_approval_id||
+  typeof seen!=='string'||typeof claimedAt!=='string')return false;
+ const since=Date.parse(claimedAt),windowEnd=since+deliveryPolicy.upkeep.handoffValiditySeconds*1000+RUN_CLOCK_MARGIN_MS;
+ if(!Number.isFinite(since)||!(Date.now()-since>deliveryPolicy.upkeep.lostDispatchSeconds*1000)||!(Date.now()>windowEnd))return false;
+ // The database answers first: a granted dispatch is never lost, and a granted run in flight costs no repository call.
+ if(!await dispatchUngranted(approval.id))return false;
  const binding=await repository(task);
- const runs=await github().actions.listWorkflowRuns({owner:binding.owner,repo:binding.repo,workflow_id:'autonomous-development.yml',event:'workflow_dispatch',
-  created:'>='+new Date(since-RUN_CLOCK_MARGIN_MS).toISOString(),per_page:100});
- // Any run since the claim may be this dispatch: uncertainty is never evidence that it was lost.
- if(runs.data.total_count>0||runs.data.workflow_runs.length>0)return false;
- const receipt=task.external.receipt as Record<string,unknown>|undefined;
- if(!receipt||receipt.outcome!=='BLOCKED'){await refuse('lost_dispatch_unrecoverable',{cause:'receipt_missing'});return false;}
- const stop={kind:'infrastructure',continuable:true,phase:'dispatch',detail:'No workflow run was created for the claimed dispatch.'};
+ const runs=await developmentRunsCreatedBetween(binding,since-RUN_CLOCK_MARGIN_MS,windowEnd).catch(error=>{
+  console.warn('[Delivery] Workflow runs of a claimed dispatch could not be listed',error instanceof Error?error.message:'Unknown failure');return null;});
+ if(!runs||runs.some(status=>status!=='completed'))return false;
+ // Read again after the listing: a dispatch that was granted in the meantime is never recorded as lost.
+ if(!await dispatchUngranted(approval.id))return false;
+ const stop:DispatchStop={kind:'infrastructure',continuable:true,phase:'dispatch',approvalId:approval.id,claimedAt,
+  releaseSha:typeof task.external.developerReleaseSha==='string'?task.external.developerReleaseSha:null,
+  detail:'No execution grant was issued for the claimed dispatch, and every workflow run created while its signed handoff was valid is completed.'};
  const db=getSupabaseAdminClient();
  // Only the exact row that was inspected: any concurrent transition leaves it untouched.
- const blocked=await db.from('agent_tasks').eq('id',task.id).eq('status','dispatching').eq('updated_at',seen).updateReturning<{id:string}>({status:'blocked',
-  details:'The claimed dispatch started no workflow run. The task is stopped at its saved checkpoint and continues under the existing owner authorization where the plan allows another run.',
-  external:{...task.external,receipt:{...receipt,stop}},updated_at:new Date().toISOString()},'id');
+ const blocked=await db.from('agent_tasks').eq('id',task.id).eq('status',task.status).eq('updated_at',seen).updateReturning<{id:string}>({status:'blocked',
+  details:'The claimed dispatch started no work and can no longer start any. The task is stopped at its last saved position and continues under the existing owner authorization where the plan allows another run.',
+  external:{...task.external,dispatchStop:stop},updated_at:new Date().toISOString()},'id');
  if(blocked.error||blocked.data?.length!==1)return false;
  const noted=await db.from('project_events').insert({project_id:approval.project_id,event:DISPATCH_LOST_EVENT,
-  data:{taskId:task.id,approvalId:approval.id,claimedAt:task.external.developerDispatchSince,releaseSha:task.external.developerReleaseSha??null,stop}});
+  data:{taskId:task.id,approvalId:approval.id,claimedAt,releaseSha:stop.releaseSha,stop}});
  if(noted.error)console.error('[Delivery] Lost dispatch not recorded',{approvalId:approval.id});
  return true;
 }
@@ -599,7 +690,7 @@ async function deliveryDispatchGate(approval:DeliveryApproval,task:AgentTask,rel
  const since=task.external.developerApprovalId===approval.id&&typeof task.external.developerDispatchSince==='string'?Date.parse(task.external.developerDispatchSince):NaN;
  if(Number.isFinite(since)){
   // Already claimed: in flight while its signed handoff can still start a run, lost when it stayed silent beyond that.
-  if(Date.now()-since>deliveryPolicy.upkeep.lostDispatchSeconds*1000)await recoverLostDispatch(approval,task,refuse);
+  if(Date.now()-since>deliveryPolicy.upkeep.lostDispatchSeconds*1000)await recoverLostDispatch(approval,task);
   return 'skip';
  }
  if(gate.data.guaranteed!==true){await refuse('capacity_not_guaranteed',{shortages:gate.data.shortages,retryable:gate.data.retryable===true});return 'skip';}
@@ -688,12 +779,16 @@ const standingChecks:StandingChecks&StandingRebuild={
 };
 
 /**
- * Per-minute upkeep of delivery authorizations. Every blocked native development task of an active project is
- * either continued under its existing owner decision (when the database calls its stop continuable) or has
- * exactly one live owner proposal. That proposal is committed at once when the owner's standing authorization
+ * Per-minute upkeep of delivery authorizations. Every blocked native development task of an active project, every
+ * one that never started a run, and every one that awaits a dispatch claim its approval can no longer give, is either
+ * continued under its existing owner decision (when the database
+ * calls its stop continuable) or has exactly one live owner proposal. That proposal is committed at once when the owner's standing authorization
  * covers the project; otherwise it is announced once in the project's conversation. Reads are cheap; at most
  * `upkeep.maxActionsPerPass` tasks per pass are
  * authenticated through GitHub. Failures are persisted as typed impediments and retried with a growing delay.
+ * A claimed dispatch that stayed silent beyond `upkeep.lostDispatchSeconds` is checked first, whether or not the
+ * dispatcher still reads its approval (at most `upkeep.maxActionsPerPass` repository checks per pass, taken in
+ * rotation); a dispatch found lost becomes a blocked task, which the next pass handles like every other.
  */
 export async function maintainDeliveryAuthorizations(){
  const summary={inspected:0,acted:0};
@@ -707,29 +802,75 @@ export async function maintainDeliveryAuthorizations(){
  const jobs=await db.from('mission_assignments').select('id').in('mission_id',missions).eq('role','development').limit(limits.maxCandidatesPerPass).returns<{id:string}>();
  if(jobs.error)throw Error('Delivery upkeep cannot read development assignments');
  if(!jobs.data?.length)return summary;
- const tasks=await db.from('agent_tasks').select('id,status,repository_full_name').in('id',jobs.data.map(job=>job.id)).eq('kind','development').eq('status','blocked')
-  .order('id',{ascending:true}).limit(limits.maxCandidatesPerPass).returns<{id:string;status:string;repository_full_name:string|null}>();
- if(tasks.error)throw Error('Delivery upkeep cannot read blocked development tasks');
- if(!tasks.data?.length)return summary;
+ const read=await db.from('agent_tasks').select('id,status,repository_full_name,external').in('id',jobs.data.map(job=>job.id)).eq('kind','development').in('status',['blocked','dispatching','submitted'])
+  .order('id',{ascending:true}).limit(limits.maxCandidatesPerPass).returns<{id:string;status:string;repository_full_name:string|null;external:unknown}>();
+ if(read.error)throw Error('Delivery upkeep cannot read blocked development tasks');
+ // A claimed dispatch that stayed silent beyond the lost-dispatch age is checked here as well as by the dispatcher,
+ // so it is found even when its approval lapsed and the dispatcher no longer reads it.
+ const silent=(task:{status:string;external:unknown})=>{
+  const claimed=task.status==='blocked'?null:dispatchClaimedAt(task.external);
+  return claimed!==null&&Date.now()-claimed>limits.lostDispatchSeconds*1000;
+ };
+ // Bounded per pass and rotated, so a dispatch that cannot be decided yet never keeps the others from being checked.
+ const claims=(read.data??[]).filter(silent),first=Math.floor(Date.now()/60000);
+ let checks=0;
+ for(let index=0;index<claims.length&&checks<limits.maxActionsPerPass;index++){
+  const task=claims[(first+index)%claims.length];
+  // The approval the task names as claimed; only the dispatch of a delivery authorization is checked here.
+  const named=await db.from('benchmark_native_spending_approvals').select('id,task_id,project_id,previous_developer_approval_id,developer_authority')
+   .eq('id',String((task.external as {developerApprovalId?:unknown}).developerApprovalId)).eq('task_id',task.id).maybeSingle<DeliveryApproval>();
+  // The database answers first: a granted run in flight is left alone without any repository call.
+  if(named.error||!named.data||named.data.developer_authority?.deliveryAuthorization?.kind!=='delivery-authorization-v1'||!await dispatchUngranted(named.data.id))continue;
+  checks++;summary.inspected++;
+  try{if(await recoverLostDispatch(named.data,await readTask(task.id)))summary.acted++;}
+  catch(error){console.warn('[Delivery upkeep] Lost dispatch check failed',error instanceof Error?error.message:'Unknown failure');}
+ }
+ // A dispatching task is the dispatcher's, unless it never started a run (then its first plan is made here) or it
+ // awaits a dispatch claim (then it is planned here once the approval it waits for lapsed).
+ const tasks={data:(read.data??[]).filter(task=>task.status==='blocked'||(task.status==='dispatching'&&(firstRunCandidate(task.external)||awaitsDispatchClaim(task.external))))};
+ if(!tasks.data.length)return summary;
  // Only tasks that already hold Developer authority; the first authorization of a task is a separate owner flow.
- const approvals=await db.from('benchmark_native_spending_approvals').select('id,owner_id,task_id,project_id').in('task_id',tasks.data.map(task=>task.id))
-  .is('trial_id',null).or('developer_authority.not.is.null').order('created_at',{ascending:false}).limit(1000).returns<{id:string;owner_id:string;task_id:string;project_id:string}>();
+ // A task that holds only its first approval and never ran gets its first plan here.
+ const approvals=await db.from('benchmark_native_spending_approvals').select('id,owner_id,task_id,project_id,deadline,revoked_at,consumed_at').in('task_id',tasks.data.map(task=>task.id))
+  .is('trial_id',null).or('developer_authority.not.is.null').order('created_at',{ascending:false}).limit(1000).returns<{id:string;owner_id:string;task_id:string;project_id:string;deadline:string;revoked_at:string|null;consumed_at:string|null}>();
  if(approvals.error)throw Error('Delivery upkeep cannot read Developer authority');
  // Whether a standing authorization covers the project; null when that cannot be read. An unread answer is neither
  // "covered" nor "not covered": the pass leaves the task alone, and no impediment is bound to its state for it.
  const coverage=(authority:{owner_id:string;project_id:string})=>standingAuthorization(db as unknown as StandingDb,authority.owner_id,authority.project_id)
   .then(id=>id!==null,error=>{console.warn('[Delivery upkeep] Standing authorization could not be read',error instanceof Error?error.message:'Unknown failure');return null;});
+ // The recorded dispatch claims of a task and the grants of their approvals decide how long it waits. An unread
+ // history is neither "wait" nor "go on": the pass leaves the task alone.
+ const dispatchPause=async(taskId:string,projectId:string)=>{
+  const claims=await db.from('project_events').select('data,created_at').eq('project_id',projectId).eq('event','developer_native_dispatch_claimed')
+   .eq('data->>taskId',taskId).order('created_at',{ascending:false}).limit(DISPATCH_CLAIMS_READ).returns<{data:{approvalId?:unknown;releaseSha?:unknown};created_at:string}>();
+  if(claims.error){console.warn('[Delivery upkeep] Dispatch history could not be read');return Infinity;}
+  return ungrantedDispatchWait((claims.data??[]).map(claim=>{
+   // A claim whose approval was not read ends the row, like a granted one.
+   const approval=approvals.data?.find(item=>item.id===claim.data.approvalId);
+   return {claimedAt:Date.parse(claim.created_at),releaseSha:typeof claim.data.releaseSha==='string'?claim.data.releaseSha:null,granted:!approval||approval.consumed_at!==null};
+  }),process.env.VERCEL_GIT_COMMIT_SHA??null,Date.now());
+ };
  for(const task of tasks.data){
   if(summary.acted>=limits.maxActionsPerPass)break;
   const authority=approvals.data?.find(approval=>approval.task_id===task.id);
   if(!authority)continue;
+  // A task that never ran is planned from its newest approval only while that approval is unrevoked; once its window
+  // ended, only under the owner's standing authorization. Without one (or when it cannot be read) it stays as it is.
+  if(firstRunCandidate(task.external)&&(authority.revoked_at!==null||(!(Date.parse(authority.deadline)>Date.now())&&await coverage(authority)!==true)))continue;
+  // A task that awaits a dispatch claim is the dispatcher's while its newest approval is live. Once that approval
+  // lapsed unclaimed, the task is planned here under the same gate: never when revoked, and only under the owner's
+  // standing authorization (when it cannot be read, the task stays as it is for this pass).
+  if(task.status==='dispatching'&&!firstRunCandidate(task.external)&&(authority.revoked_at!==null||Date.parse(authority.deadline)>Date.now()||await coverage(authority)!==true))continue;
+  // What follows a dispatch that ended without an execution grant waits longer each time in a row.
+  if(task.status==='blocked'&&claimedDispatchApproval(task.external)!==null&&await dispatchPause(task.id,authority.project_id)>0)continue;
   summary.inspected++;
   let snapshotHash:string|null=null;
   try{
    const read=await db.rpc<LifecycleLive>('benchmark_lifecycle_live',{p_owner:authority.owner_id,p_task:task.id});
    if(read.error||!read.data)throw new LifecycleImpediment('authority_state_unavailable',{message:databaseMessage(read.error).slice(0,300)});
    const live=read.data;snapshotHash=live.snapshotHash;
-   let action=deliveryUpkeepAction(live,process.env.VERCEL_GIT_COMMIT_SHA??null);
+   // The one dispatch of a blocked task's claimed approval is over; what the database asks for it is done in this pass.
+   let action=deliveryUpkeepAction(live,process.env.VERCEL_GIT_COMMIT_SHA??null,task.status==='blocked'?claimedDispatchApproval(task.external):null);
    if(action==='wait'){
     if(!awaitsDecision(live))continue;
     const covered=await coverage(authority);
@@ -1448,6 +1589,35 @@ async function verifyRetainedTransport(task:AgentTask,context:Context,proof:Deve
   throw Error('Pregrant WIP metadata differs');
 }
 
+// What a first-run plan is dispatched through. A task for which nothing was ever granted may already have been
+// dispatched; its next run then starts on the issue it has instead of a second one. The organization must admit native
+// work of the task. An issue the task has must be the owner's, begin with the task marker, and carry a signed handoff of
+// this task, project, account, scope, contract and baseline for an approval of this task. Answers the verified issue,
+// null when the task has none, the typed reason why nothing is dispatched, or 'unchecked' for a database without the
+// readiness function, where a first dispatch keeps the rule it always had.
+async function firstRunDispatchIssue(input:{db:ReturnType<typeof getSupabaseAdminClient>;client:ReturnType<typeof github>;binding:{owner:string;repo:string};task:AgentTask;key:string;
+ ordinary:boolean;accountId:string;context:{projectId:string;scopeHash:string;contractHash:string;baselineSha:string}}):Promise<'unchecked'|{issue:{number:number;url:string}|null}|{refusal:string;detail?:unknown}>{
+ const {db,client,binding,task,key,context}=input;
+ const ready=await db.rpc<string|null>('project_org_native_ready',{p_task:task.id});
+ if(ready.error&&databaseFunctionAbsent(ready.error))return 'unchecked';
+ if(ready.error)return {refusal:'organization_readiness_unavailable',detail:{message:databaseMessage(ready.error).slice(0,300)}};
+ if(ready.data!==null&&ready.data!==undefined)return {refusal:'organization_not_ready',detail:{reason:String(ready.data)}};
+ try{
+  const saved=Number(task.external.issueNumber);
+  const number=Number.isSafeInteger(saved)&&saved>0?saved:(await markedIssue(client,binding,task))?.number;
+  if(number===undefined)return {issue:null};
+  const existing=await client.issues.get({...binding,issue_number:number});
+  const priorBody=unpackDevelopmentRequest(existing.data.body??'');
+  if(existing.data.user?.login.toLowerCase()!==binding.owner.toLowerCase()||!priorBody.startsWith(marker(task)+'\n'))return {refusal:'predecessor_issue_unavailable',detail:{cause:'author_or_marker'}};
+  const previous=readDeveloperHandoff(priorBody,key,0);
+  if(!input.ordinary||previous.authorityKind!=='ordinary-developer'||previous.taskId!==task.id||previous.projectId!==context.projectId||previous.accountId!==input.accountId||
+   previous.scopeHash!==context.scopeHash||previous.contractHash!==context.contractHash||previous.baselineSha!==context.baselineSha)return {refusal:'predecessor_issue_unavailable',detail:{cause:'handoff_binding'}};
+  const signed=await db.from('benchmark_native_spending_approvals').select('id').eq('id',previous.approvalId).eq('task_id',task.id).maybeSingle<{id:string}>();
+  if(signed.error||!signed.data)return {refusal:'predecessor_issue_unavailable',detail:{cause:'handoff_approval'}};
+  return {issue:{number,url:existing.data.html_url}};
+ }catch(error){return {refusal:'predecessor_issue_unavailable',detail:error};}
+}
+
 async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=false,capacityExecution=false,finalExecution=false,verifierExecution=false){
  if(process.env.KATIE_NATIVE_BENCHMARK_DISPATCH!=='enabled'||process.env.VERCEL_ENV!=='production')return false;
  const db=getSupabaseAdminClient(),key=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;
@@ -1460,6 +1630,10 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
  if(rows.error)throw Error('Ordinary authority inspection unavailable');
  if(!rows.data?.length)return false;
  release??=await qualifiedOrdinaryDevelopmentRelease();if(!release)return false;
+ // An approval that already has a successor is history: the claim refuses it, so nothing is inspected for it.
+ const successors=await db.from('benchmark_native_spending_approvals').select('previous_developer_approval_id').in('previous_developer_approval_id',rows.data.map(row=>row.id)).returns<{previous_developer_approval_id:string}>();
+ if(successors.error)throw Error('Ordinary authority inspection unavailable');
+ const superseded=new Set((successors.data??[]).map(row=>row.previous_developer_approval_id));
  for(const a of rows.data){
   // The scheduler cannot activate capacity. Only the explicit execution route
   // enters this mode after a separate exact owner execution consent.
@@ -1469,7 +1643,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
   if(verifierRecovery!==verifierExecution)continue;
   if(finalSuccessor!==finalExecution||capacityRenewal!==capacityExecution)continue;
   if(onlyTaskId&&a.task_id!==onlyTaskId)continue;
-  if(!a.developer_authority||Date.parse(a.deadline)<=Date.now())continue;
+  if(!a.developer_authority||Date.parse(a.deadline)<=Date.now()||superseded.has(a.id))continue;
   // From here on every refusal is persisted once per approval as a typed reason (event and task detail).
   const refuse=(reason:string,detail?:unknown)=>recordDispatchRefusal(a,reason,detail);
   let refusal='task_or_project_binding_unavailable';
@@ -1582,7 +1756,12 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
   const pregrantTransport=task.external.pregrantTransportRun!==undefined&&
     a.developer_authority?.retainedCapacityAmendment?.version==='authenticated-retained-wip-capacity-v1';
   let recoveredClaimedDispatch=false,postpaidClaimedDispatch=false,replacementClaimedDispatch=false,capacityClaimedDispatch=false;
-  if(a.previous_developer_approval_id){
+  // The first plan of a task that never ran opens the task's first issue, like every first run. Its checkpoint, the
+  // database's first-run baseline, was authenticated above; only an ordinary delivery decision carries one.
+  // A later plan from the same baseline (nothing was granted for the task) is dispatched on the issue the task has.
+  const firstRun=(a.developer_authority as {checkpoint?:{kind?:unknown}}|null|undefined)?.checkpoint?.kind==='first-run-baseline';
+  let firstRunIssue:{number:number;url:string}|null=null;
+  if(a.previous_developer_approval_id&&!firstRun){
    if(!Number.isSafeInteger(issue)||issue<1){await refuse('predecessor_issue_unavailable');continue;}
    const existing=await client.issues.get({...binding,issue_number:issue});
    const priorBody=unpackDevelopmentRequest(existing.data.body??'');
@@ -1779,6 +1958,12 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
      }else{await refuse('one_off_predecessor_or_consent_mismatch');continue;}
 
    }
+  }else if(firstRun){
+   const through=await firstRunDispatchIssue({db,client,binding,task,key,ordinary:authority.authorityKind==='ordinary-developer',accountId:a.account_id,context:c});
+   if(through==='unchecked'){
+    if(task.external.attempted||task.external.issueNumber){await refuse('first_dispatch_already_attempted');continue;}
+   }else if('refusal' in through){await refuse(through.refusal,through.detail);continue;}
+   else firstRunIssue=through.issue;
   }else if(task.external.attempted||task.external.issueNumber){await refuse('first_dispatch_already_attempted');continue;}
   const claim=pregrantTransport
    ?await db.rpc<boolean>('developer_claim_pregrant_transport',{p_approval:a.id,p_target:release})
@@ -1794,7 +1979,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
   if(claim.error||claim.data!==true){await refuse('claim_refused');continue;}
   const claimed=await readTask(task.id);
   // An uncertain external acceptance retains the single dispatch claim. Never retry creation automatically.
-  if(a.previous_developer_approval_id){
+  if(a.previous_developer_approval_id&&!firstRun){
    try{
     await client.issues.update({...binding,issue_number:issue,body});
     await client.actions.createWorkflowDispatch({owner:binding.owner,repo:binding.repo,workflow_id:'autonomous-development.yml',ref:'main',inputs:{issue_number:String(issue)}});
@@ -1814,6 +1999,17 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
    }else{
     await save(claimed,'submitted','Owner-authorized original task continuation dispatched.',{...claimed.external,attempted:true,developerDispatchRunPending:true});
    }
+  }else if(firstRunIssue){
+   // The run of this dispatch is started by a workflow dispatch on the issue the task has. That is saved before
+   // anything is sent, so the run is recognized whatever happens afterwards; when it cannot be saved, nothing is sent.
+   let marked:AgentTask;
+   try{marked=await save(claimed,claimed.status,claimed.details,{...claimed.external,developerDispatchEvent:'workflow_dispatch',issueNumber:firstRunIssue.number,issueUrl:firstRunIssue.url,repository:binding.fullName});}
+   catch(error){await refuse('dispatch_transport_failed',error);throw error;}
+   try{
+    await client.issues.update({...binding,issue_number:firstRunIssue.number,body});
+    await client.actions.createWorkflowDispatch({owner:binding.owner,repo:binding.repo,workflow_id:'autonomous-development.yml',ref:'main',inputs:{issue_number:String(firstRunIssue.number)}});
+   }catch(error){await refuse('dispatch_transport_failed',error);throw error;}
+   await save(marked,'submitted','Owner-authorized original task continuation dispatched.',{...marked.external,attempted:true,developerDispatchRunPending:true});
   }else{
    const created=await client.issues.create({...binding,title:'[agent] '+task.input.split('\n')[0].slice(0,180),body}).catch(async error=>{await refuse('dispatch_transport_failed',error);throw error;});
    await save(claimed,'submitted','Original owner-authorized Developer task dispatched.',{...claimed.external,attempted:true,issueNumber:created.data.number,issueUrl:created.data.html_url,repository:binding.fullName});
@@ -1895,6 +2091,12 @@ export async function dispatchOwnerRenewedNativeDevelopment() {
  return false;
 }
 
+// The issue a task's first dispatch opened, found by the task marker among the owner's latest issues.
+async function markedIssue(client:ReturnType<typeof github>,binding:{owner:string;repo:string},task:AgentTask){
+  const issues = await client.issues.listForRepo({ owner: binding.owner, repo: binding.repo, state: "all", creator: binding.owner, per_page: 100, sort: "created", direction: "desc" });
+  return issues.data.find(i => !i.pull_request && i.user?.login.toLowerCase() === binding.owner.toLowerCase() && i.title.startsWith("[agent]") && (i.body ?? "").length <= 65536 && i.body?.includes(marker(task)));
+}
+
 export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcceptanceBinding, assignmentLease?:string) {
   const persist=(current:AgentTask,status:string,detail:string|null,external=current.external)=>save(current,status,detail,external,assignmentLease);
   if(!project&&typeof task.external.projectId==='string'){const binding=await getDevelopmentProjectContext(task.id);if(!binding||binding.projectId!==task.external.projectId)throw Error('Saved project binding unavailable');project=acceptanceBinding(binding);}
@@ -1909,9 +2111,11 @@ export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcc
   let issueNumber = Number(task.external.issueNumber);
   if (!Number.isSafeInteger(issueNumber) || issueNumber < 1) {
     if (!task.external.attempted || task.status === "blocked") return task;
-    const issues = await client.issues.listForRepo({ owner: binding.owner, repo: binding.repo, state: "all", creator: binding.owner, per_page: 100, sort: "created", direction: "desc" });
-    const issue = issues.data.find(i => !i.pull_request && i.user?.login.toLowerCase() === binding.owner.toLowerCase() && i.title.startsWith("[agent]") && (i.body ?? "").length <= 65536 && i.body?.includes(marker(task)));
+    const issue = await markedIssue(client, binding, task);
     if (!issue) {
+      // A dispatch the native dispatcher claimed is never failed for good here. Whether it can still start work is
+      // decided by the lost-dispatch check, which records a continuable stop.
+      if(typeof task.external.developerDispatchSince==='string')return persist(task,'dispatching','No matching issue in the latest 100 owner issues. Acceptance remains uncertain; the claimed dispatch is checked again and continues under its plan once it can no longer start a run.');
       const since=Date.parse(String(task.external.dispatchStartedAt??task.external.verificationSince??''));
       const expired=!Number.isFinite(since)||Date.now()-since>30*60*1000;
       return persist(task, expired?'blocked':'dispatching', expired
@@ -1930,7 +2134,7 @@ export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcc
   const runs = await client.actions.listWorkflowRuns({ owner: binding.owner, repo: binding.repo, workflow_id: workflowId, per_page: 20 });
   for (const run of runs.data.workflow_runs) {
     if (Date.now() > deadline - 15_000) return persist(task, task.status, "Refresh reached its bounded time window before finding a verified receipt. The existing mission worker will check again.");
-    if(typeof task.external.developerDispatchSince==='string'&&(new Date(run.created_at).getTime()<Date.parse(task.external.developerDispatchSince)||run.head_sha!==task.external.developerReleaseSha||(task.external.lifecycleProposalId&&(run.event!=='workflow_dispatch'||run.id===(task.external.receipt as {run_id?:number}|undefined)?.run_id))))continue;
+    if(typeof task.external.developerDispatchSince==='string'&&(new Date(run.created_at).getTime()<Date.parse(task.external.developerDispatchSince)||run.head_sha!==task.external.developerReleaseSha||(task.external.lifecycleProposalId&&(run.event!==(task.external.developerDispatchEvent==='workflow_dispatch'||task.external.receipt?'workflow_dispatch':'issues')||run.id===(task.external.receipt as {run_id?:number}|undefined)?.run_id))))continue;
     if(typeof task.external.providerExecutionRelease==='string'&&run.head_sha!==task.external.providerExecutionRelease)continue;
     if(task.external.checkpointRecoveryAuthorizationId&&(!task.external.checkpointRecoveryDispatchClaimedAt||run.event!=='workflow_dispatch'||Date.parse(run.created_at)<Date.parse(String(task.external.checkpointRecoveryDispatchClaimedAt))))continue;
     if(!task.external.ownerSuccessorConsentId&&typeof task.external.resourceAmendmentSince==='string'&&(new Date(run.created_at).getTime()<Date.parse(task.external.resourceAmendmentSince)||run.head_sha!==task.external.resourceAmendmentRelease||run.event!=='workflow_dispatch'))continue;

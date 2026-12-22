@@ -65,6 +65,10 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  const state=()=>({version:2,iteration,seen:seen.slice(-16),stagnant,failureSignature:previousFailure,nextAction,candidateHead,pendingRepair});
  const publish=(extra={})=>{
   const full={verification:{...verification,head:candidateHead},review:decision,initialReview:first};
+  // Before the implementation produced a candidate nothing is completed. Only the plan's round count is
+  // published, so a checkpoint saved at this position carries no verification, review or repair state of a
+  // candidate that does not exist, and is restored as an unfinished implementation.
+  if(nextAction==='implementation')return onCompleted({...(rounds?{nativeRounds:rounds}:{}),...(retried?{stopReason:null}:{}),...extra},full);
   return onCompleted({phase:'review',verification:compactNativeEvidence(full.verification,'detail'),
    initialReview:compactNativeEvidence(first,'findings'),
    review:compactNativeEvidence(decision,'findings'),repairPerformed,repairVerification,reviewRepair,adaptiveRepair:state(),...(rounds?{nativeRounds:rounds}:{}),

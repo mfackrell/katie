@@ -37,6 +37,13 @@ export function databaseMessage(error:{message?:string}|null|undefined):string{
  return raw;
 }
 
+/** The code PostgREST names a refusal by in the same JSON body (the database's own code, or one of its own); '' when there is none. */
+export function databaseCode(error:{message?:string}|null|undefined):string{
+ const raw=typeof error?.message==='string'?error.message:'';
+ try{const body:unknown=JSON.parse(raw);if(isRecord(body)&&typeof body.code==='string')return body.code;}catch{/* not a JSON body: no code */}
+ return '';
+}
+
 /** Splits `DELIVERY_SOMETHING: {json}` (or `DELIVERY_SOMETHING: text`, or the bare code) raised by the delivery functions. */
 export function deliveryRefusal(message:string):{code:string;detail:ImpedimentDetail}|null{
  const match=/^(DELIVERY_[A-Z_]+)(?::\s*([\s\S]*))?$/.exec(message.trim());
@@ -126,6 +133,23 @@ export function impedimentBacksOff(latest:ImpedimentEvent|null,snapshotHash:stri
  return Number.isFinite(recorded)&&now-recorded<retryDelaySeconds(latest.data.attempt??1)*1000;
 }
 
+/** A recorded dispatch claim of a task: when it was made, for which release, and whether its approval received an execution grant. */
+export type DispatchClaim={claimedAt:number;releaseSha:string|null;granted:boolean};
+
+/**
+ * How long a blocked task still waits before it is planned, decided or continued again, in milliseconds (pure).
+ * A dispatch that ended without an execution grant achieved nothing, and a cause that lasts ends the next one the
+ * same way. The first such dispatch is followed at once. Each further one in a row for the same release waits longer,
+ * counted from its claim and doubling up to the policy maximum. Another release may have removed the cause: the
+ * first attempt under it never waits. `claims` is the newest first; `release` is the commit this server runs.
+ */
+export function ungrantedDispatchWait(claims:DispatchClaim[],release:string|null,now=Date.now()):number{
+ const latest=claims[0];
+ if(!latest||latest.granted||!Number.isFinite(latest.claimedAt)||release!==null&&latest.releaseSha!==release)return 0;
+ const other=claims.findIndex(claim=>claim.granted||claim.releaseSha!==latest.releaseSha),row=other<0?claims.length:other;
+ return row<2?0:Math.max(0,latest.claimedAt+retryDelaySeconds(row-1)*1000-now);
+}
+
 // Status prose only: never the status, the external record or any authority column.
 async function noteTaskDetail(taskId:string,detail:string){
  const db=getSupabaseAdminClient();
@@ -196,6 +220,6 @@ export function impedimentText(reason:string,detail:ImpedimentDetail):string{
 /** Status prose for a recorded dispatch refusal. */
 export function refusalText(reason:string,detail:unknown):string{
  return 'The approved run was not dispatched ('+reason+(detail?': '+brief(detail,500):'')+'). '+(reason==='dispatch_transport_failed'
-  ?'Its single dispatch claim is kept; a dispatch that never starts a run is recovered automatically once it can no longer start one.'
+  ?'Its single dispatch claim is kept. A claimed dispatch for which nothing is granted is recorded as a continuable stop once no run of it can still start work; the task then continues under its plan.'
   :'Nothing was started or spent for it.');
 }

@@ -152,3 +152,24 @@ test('the forecast-based path of the benchmark arm keeps its own bounded validit
   assert.throws(() => lifecycleProposalFromSnapshot({snapshot, record, now, validitySeconds: 0}), /Proposal validity invalid/);
   assert.throws(() => lifecycleProposalFromSnapshot({snapshot, record: {...record, projectId: 'other'}, now}), /Authenticated checkpoint binding differs/);
 });
+
+test('a task that never ran is planned from the commit its first run starts from, from implementation to production', () => {
+  const input = developerState(), start = sha('8');
+  // What authenticatedLifecycleCheckpoint returns for a task the database attests never ran (developer_first_run_baseline).
+  input.record = {taskId: ids.task, projectId: ids.project, originalBaselineSha: sha('4'), baseSha: start, approvedScopeHash: hash('5'),
+    approvedScope: {contractHash: hash('6'), allowedPaths: ['services/billing/', 'tests/billing/']}, checkpointSha: start, runId: ''};
+  input.checkpoint = {kind: 'first-run-baseline', version: 1, taskId: ids.task, projectId: ids.project, scopeHash: hash('5'), checkpointSha: start, runId: ''};
+  input.observations = []; input.change = {changedFiles: 0, changedLines: 0}; input.snapshot.snapshot.calls = [];
+  const {plan, proposal} = deliveryProposalFromSnapshot(input);
+  assert.deepEqual({runId: plan.basis.checkpoint.runId, sourceCommit: plan.basis.checkpoint.sourceCommit, nextAction: plan.basis.checkpoint.nextAction},
+    {runId: '', sourceCommit: start, nextAction: 'implementation'});
+  assert.equal(plan.stages.find(stage => stage.id === 'release').target, 'production', 'the release phase can deliver it');
+  assert.equal(proposal.checkpointSha, start);
+  assert.equal(deliveryOffer({snapshot: input.snapshot, checkpoint: input.checkpoint, plan, expiresAt: proposal.expiresAt}).checkpointSha, start);
+  assert.throws(() => deliveryOffer({snapshot: input.snapshot, checkpoint: {...input.checkpoint, checkpointSha: sha('7')}, plan, expiresAt: proposal.expiresAt}),
+    /DELIVERY_OFFER_REFUSED: plan_checkpoint/);
+  assert.throws(() => deliveryOffer({snapshot: input.snapshot, checkpoint: {...input.checkpoint, runId: '7'}, plan, expiresAt: proposal.expiresAt}),
+    /DELIVERY_OFFER_REFUSED: plan_checkpoint/);
+  // A record bound to another approved baseline is never planned.
+  assert.throws(() => deliveryProposalFromSnapshot({...input, record: {...input.record, originalBaselineSha: sha('3')}}));
+});
