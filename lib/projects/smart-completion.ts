@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {RESEARCH_TOOL_TOKENS_PER_CALL,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/missions/types';
 import {canonical} from './contract';
-import {positive,smartJsonbChars,type CommissioningSmartCapacity} from './smart-diagnostics';
+import {MAX_CONTRACT_TOKENS,positive,smartJsonbChars} from './smart-diagnostics';
 
 // What a SMART contract states and the application already knows.
 //
@@ -14,10 +14,10 @@ import {positive,smartJsonbChars,type CommissioningSmartCapacity} from './smart-
 type Row=Record<string,unknown>;
 type PackageRole='development'|'compose'|'review';
 const object=(v:unknown):v is Row=>v!==null&&typeof v==='object'&&!Array.isArray(v);
-// The contract's number format: at most nine digits.
-const MAX_CONTRACT_TOKENS=999_999_999;
 // What a package keeps for its composition and review, whatever their contracts say (project_org_initial_native_package_limits).
 const PACKAGE_COMPLETION_TOKENS=60_000;
+// Each role of a package and the field of the command that names its worker.
+const PACKAGE_WORKERS=[['development','workerId'],['compose','writerId'],['review','reviewerId']] as const;
 const READ_ONLY_CAPABILITIES=['analysis','research','writing','repository_review'];
 
 /** One saved assignment a lead may commission, as the project's records describe it. */
@@ -27,7 +27,12 @@ export type SmartFacts={
  projectDeadline:unknown;
  workers:Row[];
  target:(assignmentId:unknown)=>SmartTarget|null;
- packageCapacity:CommissioningSmartCapacity|null;
+ /** What the project permits one coding package, whoever leads it and whatever milestone it is for. */
+ packages:{
+  maxAttempts:unknown;providerControlled:boolean;contextChars:(role:PackageRole,worker:Row)=>number;
+  /** The recorded ceiling a package without one of its own is written down with, where usage is only recorded. */
+  ceilingMicrousd?:unknown;
+ };
 };
 
 /** The earliest of the deadlines that bound the work, or null when one is unknown or it has passed. */
@@ -47,12 +52,12 @@ function researchTokens(contract:Row):number{
  return RESEARCH_TOOL_TOKENS_PER_CALL+DEFAULT_WORK_OUTPUT_TOKENS+Math.max(1,Math.ceil((Number.isFinite(declared)?declared:0)/4));
 }
 /** Lowers a declared inventory to the room the contract's own text leaves in one request, each item in proportion. */
-function fittedInventory(contract:Row,contextChars:number):Row{
+export function fittedInventory<T extends Row>(contract:T,contextChars:number):T{
  const sizes=inventoryChars(contract.inventory),declared=sum(sizes);
  let text:number;try{text=smartJsonbChars(contract);}catch{return contract;}
  const room=contextChars-text;
  if(!sizes.length||!Number.isFinite(declared)||declared<=room||room<0)return contract;
- return {...contract,inventory:(contract.inventory as Row[]).map((item,i)=>({...item,contextChars:Math.floor(sizes[i]*room/declared)}))};
+ return {...contract,inventory:(contract.inventory as Row[]).map((item,i)=>({...item,contextChars:Math.floor(sizes[i]*room/declared)}))} as T;
 }
 type Known={
  parentObjective:unknown;deadline:string|null;capability?:string;readOnly:boolean;
@@ -69,13 +74,17 @@ function completedContract(given:unknown,known:Known):unknown{
  if(known.deadline)contract.deadline=known.deadline;
  if(known.readOnly)contract.paths=[];
  const asked=positive(contract.maxAssignments);
- contract.maxAssignments='exactly' in known.assignments?known.assignments.exactly:Number.isFinite(asked)?Math.min(asked,known.assignments.atMost):contract.maxAssignments;
+ // A package contract without a number of its own runs once; every repair raises it within the package's attempts.
+ if('exactly' in known.assignments)contract.maxAssignments=known.assignments.exactly;
+ else if(Number.isFinite(asked))contract.maxAssignments=Math.min(asked,known.assignments.atMost);
+ else if(known.readOnly||contract.maxAssignments===undefined||contract.maxAssignments===null)contract.maxAssignments=1;
  if(object(contract.estimate)){
   const estimate:Row={...contract.estimate,basis:'declared_inventory'};
   if(contract.capability==='research'&&!(positive(estimate.tokens)>=researchTokens(contract)))estimate.tokens=researchTokens(contract);
   contract.estimate=estimate;
   const needed=positive(estimate.tokens)*positive(contract.maxAssignments);
-  if(Number.isSafeInteger(needed)&&needed<=MAX_CONTRACT_TOKENS&&!(positive(contract.tokens)>=needed))contract.tokens=needed;
+  if(Number.isSafeInteger(needed)&&needed<=MAX_CONTRACT_TOKENS)
+   contract.tokens=positive(contract.tokens)>=needed?Math.min(positive(contract.tokens),MAX_CONTRACT_TOKENS):needed;
  }
  if(known.contextChars!==undefined)contract=fittedInventory(contract,known.contextChars);
  return contract;
@@ -98,20 +107,21 @@ function completedCorrection(command:Row,saved:Row,latest:string|null):Row{
  return {...command,smart:{...saved,estimate:{...estimate,tokens:estimated},
   tokens:Math.max(savedTokens,needed,Number.isFinite(wanted)&&wanted<=MAX_CONTRACT_TOKENS?wanted:0),deadline}};
 }
-function completedPackage(command:Row,capacity:CommissioningSmartCapacity,parentObjective:unknown):Row{
- if(!object(command.tasks))return command;
+function completedPackage(command:Row,facts:SmartFacts,now:number):Row{
+ const {maxAttempts,providerControlled,contextChars,ceilingMicrousd}=facts.packages,attempts=positive(maxAttempts);
+ const workers=PACKAGE_WORKERS.map(([,field])=>facts.workers.find(w=>w.id===command[field]));
+ const deadline=latestDeadline([...workers.map(w=>w?.deadline),facts.principal?.deadline,facts.projectDeadline],now);
+ if(!object(command.tasks)||!deadline||!Number.isFinite(attempts))return command;
  const tasks:Row={...command.tasks};
- for(const role of ['development','compose','review'] as PackageRole[]){
-  const worker=capacity.workers.find(w=>w.roles.includes(role));
-  // The coding worker's exact files are the lead's decision; composition and review write nothing.
-  tasks[role]=completedContract(tasks[role],{parentObjective,deadline:capacity.deadline,readOnly:role!=='development',
-   assignments:{atMost:capacity.maxAttempts},contextChars:worker?.roleContextChars[role]??worker?.contextChars});
- }
- const completed:Row={...command,tasks,deadline:capacity.deadline,maxAttempts:capacity.maxAttempts};
- if(capacity.providerControlled)return completed;
- const [development,compose,review]=(['development','compose','review'] as PackageRole[]).map(role=>object(tasks[role])?positive((tasks[role] as Row).tokens):NaN);
+ // The coding worker's exact files are the lead's decision; composition and review write nothing.
+ PACKAGE_WORKERS.forEach(([role],i)=>{tasks[role]=completedContract(tasks[role],{parentObjective:facts.principal?.objective,deadline,
+  readOnly:role!=='development',assignments:{atMost:attempts},contextChars:contextChars(role,workers[i]!)});});
+ const completed:Row={...command,tasks,deadline,maxAttempts:attempts};
+ if(providerControlled)return completed;
+ const [development,compose,review]=PACKAGE_WORKERS.map(([role])=>object(tasks[role])?positive((tasks[role] as Row).tokens):NaN);
  const needed=development+Math.max(PACKAGE_COMPLETION_TOKENS,compose+review);
  if(Number.isSafeInteger(needed)&&!(positive(command.tokens)>=needed))completed.tokens=needed;
+ if(!(Number(command.ceilingMicrousd)>0)&&Number(ceilingMicrousd)>0)completed.ceilingMicrousd=ceilingMicrousd;
  return completed;
 }
 
@@ -127,15 +137,15 @@ export function completeSmartCommands(batch:Row[],facts:SmartFacts,now=Date.now(
    const deadline=latestDeadline([own,facts.projectDeadline],now);
    return deadline?{...command,deadline}:command;
   }
-  if(command.action==='commission_package')
-   return facts.packageCapacity?completedPackage(command,facts.packageCapacity,facts.principal?.objective):command;
+  if(command.action==='commission_package')return completedPackage(command,facts,now);
   if(command.action==='assign'){
    const worker=facts.workers.find(w=>w.id===command.nodeId);
    if(!worker||!object(command.smart))return command;
-   // Assigned work is the lead's own to size: a list above one request's room goes back to be split.
+   // Assigned work is the lead's own to size: a list above one request's room goes back to be split. Whether it needs
+   // research is its own decision too: two different capabilities are refused, a missing one repeats the command's.
    return {...command,smart:completedContract(command.smart,{parentObjective:facts.principal?.objective,
     deadline:latestDeadline([worker.deadline,own,facts.projectDeadline],now),readOnly:true,assignments:{exactly:1},
-    ...(READ_ONLY_CAPABILITIES.includes(String(command.capability))?{capability:String(command.capability)}:{})})};
+    ...(command.smart.capability==null&&READ_ONLY_CAPABILITIES.includes(String(command.capability))?{capability:String(command.capability)}:{})})};
   }
   if(command.action!=='authorize_assignment')return command;
   const target=facts.target(command.assignmentId);

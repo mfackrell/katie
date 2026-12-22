@@ -150,7 +150,7 @@ test('executeManagementClaim re-reads durable rows, never retries a failed call 
  }};
  let fail=true;
  const rpc=async(name,args)=>{
-  if(name==='project_provider_mode')return false;
+  if(name==='project_provider_mode'||name==='project_usage_metered')return false;
   if(name==='project_org_package_native_capacity')return null;
   assert.equal(name,'project_org_decide');
   if(fail)throw Error('Director transaction rejected');

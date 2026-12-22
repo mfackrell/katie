@@ -137,6 +137,10 @@ end $patch$;
 
 -- 5. A new or corrected contract: its share of the worker and of the package, and the size lifecycle work may declare.
 -- A worker's own configured size stays the least a direct assignment has; saved lifecycle work has its stage's size.
+-- A correction had to change the saved contract. The application now writes the latest deadline into every contract, so
+-- a lead that keeps the saved numbers of a job whose mission's window ended proposes exactly the saved contract, and was
+-- refused for it. Reopening the mission is the change such a correction makes: for its first job and, by the event of the
+-- same decision, for every other job of that mission.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_smart_contract(uuid,uuid,uuid,text,jsonb,uuid,uuid,uuid)'::regprocedure);
  name constant text:='project_smart_contract';
@@ -155,6 +159,13 @@ $new$,name);
 $old$,$new$  -- Work a lead assigns directly runs in the same request envelope as saved lifecycle work.
   when p_work is not null and p_target is null and p_package is null then greatest(48000,coalesce((a.config->>'maxInputChars')::bigint,16000))
   else coalesce((a.config->>'maxInputChars')::bigint,16000) end)
+$new$,name);
+ body:=pg_temp.metered_replace(body,$old$   and c is distinct from existing.contract
+   and target.status in ('queued','failed','awaiting_approval') and target.lease is null and target.lease_until is null
+$old$,$new$   and (c is distinct from existing.contract or public.project_org_mission_reopenable(target_mission.id)
+    or exists(select 1 from project_events e where e.project_id=p.id and e.event='mission_window_reopened'
+     and e.data->>'missionId'=target_mission.id::text and e.data->>'decisionAssignmentId'=p_job::text))
+   and target.status in ('queued','failed','awaiting_approval') and target.lease is null and target.lease_until is null
 $new$,name);
  body:=pg_temp.metered_replace(body,$old$ or (not project_provider_mode(p.id) and (budget+coalesce((select sum(token_limit) from project_worker_contracts where worker_id=w.id),0)>w.token_limit
 $old$,$new$ or (not project_provider_mode(p.id) and ((not public.project_usage_metered(p.id)
@@ -213,7 +224,11 @@ declare body text:=pg_get_functiondef('public.project_org_call_settlement()'::re
 begin
  if position('project_usage_metered' in body)>0 then return; end if;
  execute pg_temp.metered_replace(body,$old$ if total>(select ceiling_microusd from project_organization_authority where project_id=pid) or new.actual_tokens>new.reserved_tokens then$old$,
-  $new$ if not public.project_usage_metered(pid) and (total>(select ceiling_microusd from project_organization_authority where project_id=pid) or new.actual_tokens>new.reserved_tokens) then$new$,name);
+  $new$ -- For a covered project such a call is an entry of its history, under a name of its own: it stops nothing.
+ if new.actual_tokens>new.reserved_tokens and public.project_usage_metered(pid) then insert into project_events(project_id,event,data)
+  values(pid,'usage_above_reservation',jsonb_build_object('callId',new.id,'reservedTokens',new.reserved_tokens,'actualTokens',new.actual_tokens));
+ end if;
+ if not public.project_usage_metered(pid) and (total>(select ceiling_microusd from project_organization_authority where project_id=pid) or new.actual_tokens>new.reserved_tokens) then$new$,name);
 end $patch$;
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_native_settlement()'::regprocedure);
@@ -572,6 +587,100 @@ begin
  if position('project_usage_metered' in body)>0 then return; end if;
  execute pg_temp.metered_replace(body,$old$ if jsonb_array_length(calls)>2000 or jsonb_array_length(exposures)$old$,
   $new$ if (jsonb_array_length(calls)>2000 and not public.project_usage_metered(a.project_id)) or jsonb_array_length(exposures)$new$,name);
+end $patch$;
+
+-- 26. A manager below the root whose decision is refused twice hands the matter to its superior. Work that waits for that
+-- manager asked it again at the next pass all the same: one refused session after another, every two minutes, and its
+-- superior was never asked. Only the manager's share of the usage ended that. Work a lead assigns itself and that fails
+-- every time could be assigned again in the same way. Both now wait for the growing interval that the standing resume
+-- gives the root, below the time after which a project without progress stops. The superior decides first, whatever else
+-- waits for a lead is decided at once, a word of the owner ends the interval, and the manager is always asked again.
+create or replace function public.project_org_management_resting(p_project uuid, p_node uuid, p_previous uuid)
+ returns boolean
+ language sql
+ stable security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+ with tried(failed,latest) as (
+  -- The sessions of a manager with a superior since its last decision that changed something.
+  select count(*),max(s.updated_at) from public.agent_missions s join public.project_organization_nodes n on n.id=p_node and n.parent_id is not null
+   where s.project_id=p_project and s.project_kind='management' and s.status in ('blocked','stopped')
+    and s.project_evidence->>'organizationNodeId'=p_node::text and s.created_at>public.project_management_failures_since(p_project,p_node)
+  union all
+  -- The work a lead assigned itself since the last of it that was completed, while nothing else waits for this lead: no
+  -- returned, failed or uncommissioned work of the phase, no exception from elsewhere and no package to judge.
+  select count(*),max(m.updated_at) from public.project_organization_work w
+   join public.project_organization_nodes worker on worker.id=w.node_id and worker.parent_id=p_node
+   join public.agent_missions m on m.id=w.mission_id
+   where w.project_id=p_project and w.status='blocked'
+    and m.created_at>coalesce((select max(finished.created_at) from public.project_organization_work done
+      join public.project_organization_nodes x on x.id=done.node_id and x.parent_id=p_node
+      join public.agent_missions finished on finished.id=done.mission_id where done.project_id=p_project and done.status='completed'),'-infinity'::timestamptz)
+    and not exists(select 1 from public.project_org_attention_detail(p_previous) d where d.manager_id=p_node)
+    and not exists(select 1 from public.mission_assignments j join public.agent_missions waiting on waiting.id=j.mission_id and waiting.project_kind<>'management'
+     join public.project_organization_nodes assigned on assigned.agent_id=j.agent_id and assigned.project_id=p_project and assigned.parent_id=p_node
+     where j.mission_id=p_previous and j.status in ('queued','awaiting_approval') and j.lease is null
+      and not exists(select 1 from public.project_worker_contracts c where c.target_assignment=j.id)
+      and not exists(select 1 from unnest(j.dependencies) needed where not exists(select 1 from public.mission_assignments before
+       where before.mission_id=j.mission_id and before.job_key=needed and before.status='completed')))
+    and not exists(select 1 from public.project_organization_exceptions e where e.owner_id=p_node and e.status='open'
+     and not exists(select 1 from public.project_organization_work failed where failed.node_id=e.origin_id and failed.status='blocked'))
+    and not exists(select 1 from public.project_work_packages package where package.manager_id=p_node and package.status in ('review','rejected')))
+ select public.project_usage_metered(p_project) and exists(select 1 from tried where tried.failed>=2
+  and tried.latest+least(interval '30 minutes',interval '5 minutes'*power(2,least(tried.failed/2-1,8)))>now()
+  and not exists(select 1 from public.project_events e where e.project_id=p_project and e.created_at>tried.latest
+   and e.event in ('resume','note','context','amend','answer','approve')))
+$function$;
+revoke all on function public.project_org_management_resting(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.project_org_management_resting(uuid,uuid,uuid) to service_role;
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);
+ name constant text:='project_org_schedule_hierarchy';
+begin
+ if position('project_org_management_resting' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$ and not public.project_org_management_braked(p.id,id,previous_mid)
+ and (not exists$old$,$new$ and not public.project_org_management_braked(p.id,id,previous_mid) and not public.project_org_management_resting(p.id,id,previous_mid)
+ and (not exists$new$,name);
+ -- The superior has the matter already while it holds the exception of an earlier pair of sessions.
+ body:=pg_temp.metered_replace(body,$old$values(p.id,n.id,n.parent_id,'objective','Management session failed twice; saved decisions and charges retained.');$old$,
+  $new$select p.id,n.id,n.parent_id,'objective','Management session failed twice; saved decisions and charges retained.'
+  where not exists(select 1 from project_organization_exceptions x where x.project_id=p.id and x.origin_id=n.id and x.owner_id=n.parent_id and x.status='open'
+   and x.reason='objective' and x.detail='Management session failed twice; saved decisions and charges retained.');$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if exists(select 1 from project_organization_nodes where project_id=p.id and kind<>'worker' and status='active' and decision_needed) or exists($old$,
+  $new$ if exists(select 1 from project_organization_nodes x where x.project_id=p.id and x.kind<>'worker' and x.status='active' and x.decision_needed
+  and x.deadline>now() and public.project_org_management_resting(p.id,x.id,previous_mid)) then
+  return jsonb_build_object('waiting',true,'detail','The responsible manager is asked again after a growing interval, because its last decisions brought no usable result.');
+ end if;
+ if exists(select 1 from project_organization_nodes where project_id=p.id and kind<>'worker' and status='active' and decision_needed) or exists($new$,name);
+ execute body;
+end $patch$;
+
+-- 27. A project that an earlier release stopped because a request did not fit a recorded figure. Its job was refused before
+-- any model answered, and the refusal binds a covered project no more, but such a job had no rerun and its stop waited for
+-- a change that nothing made. It has the one recorded rerun every other failed job has.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_lifecycle_rerun_eligible(uuid)'::regprocedure);
+ name constant text:='project_org_lifecycle_rerun_eligible';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$   and coalesce(j.result->'admissionDenied','false'::jsonb)<>'true'::jsonb
+$old$,$new$   and (coalesce(j.result->'admissionDenied','false'::jsonb)<>'true'::jsonb or public.project_usage_metered(p.id)
+    and jsonb_typeof(j.result->'requestedTokens')='number' and jsonb_typeof(j.result->'remainingTokens')='number')
+$new$,name);
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.project_standing_resume(uuid,jsonb)'::regprocedure);
+ name constant text:='project_standing_resume';
+begin
+ if position('admissionDenied' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$  if kind<>'management_unchanged' and not named_changed then$old$,$new$  if kind='lifecycle_job_failed' and not named_changed and public.project_usage_metered(p.id) then
+   -- A job that was only refused for a recorded figure still has its one rerun.
+   named_changed:=exists(select 1 from public.mission_assignments j where j.mission_id=public.project_org_lifecycle_mission(p.id) and j.status='failed'
+    and j.result->'admissionDenied'='true'::jsonb and jsonb_typeof(j.result->'requestedTokens')='number' and jsonb_typeof(j.result->'remainingTokens')='number'
+    and not exists(select 1 from public.project_events e where e.project_id=p.id and e.event='worker_resource_amended'
+     and e.data->>'kind'='lifecycle-rerun-v1' and e.data->>'assignmentId'=j.id::text));
+  end if;
+  if kind<>'management_unchanged' and not named_changed then$new$,name);
 end $patch$;
 
 commit;

@@ -148,8 +148,8 @@ organization that a standing authorization covers and that has no controls of it
 project). For such a project
 
 - every call is still reserved, settled and recorded with its exposure, and no recorded figure refuses it: the room of a call
-  is what one call can hold, and a call above its reservation is recorded without stopping the project or freezing the
-  coding account;
+  is what one call can hold, and a call above its reservation is recorded, named in the project's history
+  (`usage_above_reservation`), and neither stops the project nor freezes the coding account;
 - the calls that write up and review a delivered result are booked on the coding account and recorded there; the figures of
   the last delivery plan bound the coding runs, and no other call;
 - a call whose answer never came blocks nothing for good ("A call whose outcome stayed unknown" below);
@@ -157,7 +157,16 @@ project). For such a project
   review;
 - the ways back of a stopped mission (a retried review or specification, a recovered dispatch, a provider that answers
   again) stay open whatever the mission has used, and a project that an earlier release stopped for its usage resumes by
-  itself.
+  itself; a job that such a figure refused before any model answered gets the one recorded rerun every failed job has.
+
+Its share of the usage was also the only thing that ended two loops, so both are spaced instead
+(`project_org_management_resting`). A manager below the Director whose decisions were refused twice is not asked again at
+the next pass, although its work still waits for it: its superior has the exception and decides first, and the manager is
+asked again after 5, 10, 20 and then every 30 minutes, counted from its last refused session. A lead whose own assigned work
+failed twice in a row waits the same way before it decides about it again, unless other work, an exception or a package
+waits for its decision. The interval stays below the time after which a project without progress is stopped, a decision that
+changes something or work that is completed ends it, and so does a word of the owner. The root keeps the interval of the
+standing resume ("A management session that fails" below).
 
 Leases, deadlines, statuses, scope, the reviewer's independence, verified models, the attempts of an assignment and a package
 and the repair cycles are no usage and apply as before. A coding run still follows its delivery plan ("The delivery plan"
@@ -175,17 +184,19 @@ lead writes, before the checks:
 |---|---|---|
 | `parentObjective`, `estimate.basis` | every contract | the objective of the node that decides; `declared_inventory` |
 | `deadline` | appointments, contracts, packages | the latest that the worker's, the lead's and the project's deadlines permit |
-| `maxAssignments`, `paths` | an assignment; read-only package work | one assignment and no files; a package contract at most the package's attempts |
-| `capability` | an assignment; saved lifecycle work | the capability of its command; what the role of the saved work needs |
-| `tokens`, `estimate.tokens` | every contract | raised where they do not cover the estimate, or a research call's reservation |
+| `maxAssignments`, `paths` | an assignment; read-only package work | one assignment and no files; a package contract at most the package's attempts, and one where it names no number |
+| `capability` | an assignment whose contract names none; saved lifecycle work | the capability of its command; what the saved work needs (its role, or the capability it was planned with) |
+| `tokens`, `estimate.tokens` | every contract | raised where they do not cover the estimate, or a research call's reservation; at most the largest figure a contract can state (999,999,999) |
 | `inventory[].contextChars` | saved lifecycle work, packages | lowered in proportion to the room of one request; the request itself is bounded again when it runs |
-| the package's `tokens`, `maxAttempts`, `deadline` | `commission_package` | what its own contracts need, within what the project permits |
+| the package's `tokens`, `maxAttempts`, `deadline` | `commission_package`, whichever lead and milestone | what its own contracts need, within what the project permits; the deadline is the earliest of the three workers it names, its lead and the project |
+| the package's `ceilingMicrousd` | `commission_package` that names none, where usage is a record | the ceiling recorded for the project |
 | the saved contract | a correction (`expectedContractHash`) | the exact saved contract with its resources raised |
 
 What a lead decides is never written or changed: the objective, deliverable, instruction, acceptance criteria, reasons and
 estimated time of a contract and the exact files of a coding contract. A missing or oversized one is refused by name, as
-before, and work that a lead assigns directly with more inventory than one request holds goes back to be split. The checks of
-PostgreSQL are unchanged and see the completed contract.
+before; work that a lead assigns directly with more inventory than one request holds goes back to be split, and assigned work
+whose command and contract name two different capabilities goes back to be decided. A refused package names the numbers of
+each of its contracts. The checks of PostgreSQL are unchanged and see the completed contract.
 
 The size that saved lifecycle work may declare is the size of the request it runs in: `project_lifecycle_context_limit` in
 PostgreSQL and `lifecycleContextLimit` in the server are the same rule, and a test compares them. A game's specification and
@@ -524,7 +535,7 @@ named here and below bound only a project whose usage is not merely recorded:
 | The deployed browser check of the verified head fails | the same manager | the same | the same | the same |
 | A targeted repair leaves the same findings | nobody: no identical repair is started | none | named stop `repair_identical_findings` once the manager's repair decision is recorded (covered projects; a failure otherwise); a reopened final package stops with `repair_unavailable` before any session | a change of the recorded project state |
 | A failed research, specification or assessment job with every call settled | the manager of its contract, once | one rerun through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
-| A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
+| A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state; where usage is a record, also once by itself when only a recorded figure had refused the job |
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
 | Lifecycle work whose assignment no deadline within its reporting line (its worker, its manager and every node above them, a node past its own deadline included) and the project can hold | nobody: it is offered to no manager, work yet to run is not claimed, and its line is not reactivated | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
 | A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
@@ -606,7 +617,10 @@ named here and below bound only a project whose usage is not merely recorded:
   contract or amendment for its work: running again, with a deadline no later
   than the project deadline (`mission_window_reopened`). Window accounting is
   unchanged. A new contract for its work has the read-only context ceiling of a
-  running mission; an amendment keeps the contract as it was admitted.
+  running mission; an amendment keeps the contract as it was admitted. The
+  window is what such work lacks, so an amendment that repeats the saved contract
+  unchanged reopens the mission too, and one decision may do so for each of
+  several jobs that wait in it (since 20261222085000).
 - **A refused job reaches its manager.** A claim refused for `SMART authority
   changed or expired`, `SMART assignment capacity exhausted`, `SMART cumulative
   token authority exhausted` or a missing manager admission flags the manager of

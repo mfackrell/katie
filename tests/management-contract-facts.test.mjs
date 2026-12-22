@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {modules} from './helpers/load-project-modules.mjs';
+
+// Whole management sessions: what a lead answers, and what reaches the database as its decision. The unit rules are tested
+// in smart-contract-completion.test.mjs; here the real session reads the project, its workers, their saved work and their
+// contracts, and states the facts of each contract from them. The database is a synthetic project in memory, the model an
+// answer in the shape of the refused decisions; no real identifiers.
+const {canonical} = modules()('@/lib/projects/contract');
+const {smartJsonbChars} = modules()('@/lib/projects/smart-diagnostics');
+const plain = value => JSON.parse(JSON.stringify(value));
+const HOUR = 3600e3, at = hours => new Date(Date.now() + hours * HOUR).toISOString();
+const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const PROJECT = 'Build a small browser game for one player.', LEAD = 'Deliver the approved browser game.', SCOPE = 'a'.repeat(64);
+const [project, root, developer, reviewer, lifecycle, assignment, composed] = [1, 2, 3, 4, 5, 6, 7].map(id);
+const agent = {director: id(12), developer: id(13), reviewer: id(14)};
+
+const contract = (over = {}) => ({objective: 'Compare the approved rules', deliverable: 'One comparison', instruction: 'Compare every approved rule with the game.',
+  parentObjective: PROJECT, capability: 'analysis', acceptance: [{criterion: 'Every rule is compared', evidence: 'One line for each rule'}],
+  inventory: [{item: 'The approved rules', contextChars: 3000}], estimate: {basis: 'estimated', rationale: 'One bounded comparison.', uncertainty: 'Low.', tokens: 20000, seconds: 900},
+  tokens: 100, deadline: at(24 * 700), ...over});
+
+// A project in the given phase: one Project Director with a developer and an independent reviewer.
+function session({phase = 'research', job = null, saved = null, metered = true, evidence = {}, attention = [], share = 100000, milestone = 0} = {}) {
+  const worker = (nodeId, name, agentId, tools) => ({id: nodeId, project_id: project, parent_id: root, agent_id: agentId, kind: 'worker', management_level: 'worker', name, area: name, depth: 1,
+    status: 'active', decision_needed: false, objective: name + ' work', acceptance: ['The work is complete'], tools, token_limit: share, deadline: at(nodeId === reviewer ? 20 : 30), created_at: at(-9)});
+  const rows = {
+    work_projects: [{id: project, objective: PROJECT, team: Object.values(agent), approved_hash: SCOPE, approval_hash: SCOPE, phase, profile: 'game', deadline: at(100), milestone_index: milestone, cycles: 0, max_cycles: 8,
+      active_mission_id: null, spec: {requirements: ['The game works'], milestones: [{title: 'One', contract: {path: '/game', scenarios: []}}, {title: 'Two', contract: {path: '/game', scenarios: []}}], finalContract: {path: '/game', scenarios: []}}}],
+    project_organization_nodes: [{id: root, project_id: project, parent_id: null, agent_id: agent.director, kind: 'project_director', management_level: 'project_director', name: 'Project Director', area: 'general', depth: 0,
+      status: 'active', decision_needed: true, objective: LEAD, acceptance: ['The game is delivered'], tools: ['manage', 'analysis', 'research', 'development'], token_limit: 900000, deadline: at(40), created_at: at(-10)},
+    worker(developer, 'Developer', agent.developer, ['development', 'analysis', 'research']), worker(reviewer, 'Reviewer', agent.reviewer, ['analysis', 'research'])],
+    managed_agents: Object.values(agent).map(agentId => ({id: agentId, archived: false, config: {maxInputChars: 16000}})),
+    project_organization_authority: [{project_id: project, ceiling_microusd: 750}],
+    agent_missions: [{id: lifecycle, project_id: project, project_kind: phase, status: 'running', objective: PROJECT, project_evidence: evidence, deadline: at(100),
+      team: Object.values(agent).map(agentId => ({id: agentId, config: {maxInputChars: 16000}})), repository_id: null}],
+    mission_assignments: job ? [{id: assignment, mission_id: lifecycle, job_key: 'work', role: 'work', agent_id: agent.reviewer, instruction: 'Find the sources.', payload: {}, dependencies: [], status: 'queued', attempts: 0,
+      result: null, detail: null, lease: null, lease_until: null, updated_at: at(-1), ...job}] : [],
+    project_organization_assignments: job ? [{assignment_id: assignment, node_id: job.agent_id === agent.developer ? developer : reviewer, created_at: at(-1)}] : [],
+    project_worker_contracts: saved ? [{id: id(20), project_id: project, manager_id: root, worker_id: job.agent_id === agent.developer ? developer : reviewer, target_assignment: assignment, package_id: null, work_id: null, contract: saved, token_limit: saved.tokens}] : [],
+  };
+  const calls = [];
+  const db = {from(table) {
+    let values = structuredClone(rows[table] ?? []), single = false;
+    const q = {select: () => q, order: () => q, eq(key, value) { values = values.filter(r => r[key] === value); return q; }, in(key, ids) { values = values.filter(r => ids.includes(r[key])); return q; },
+      range(a, b) { values = values.slice(a, b + 1); return q; }, single() { single = true; return q; }, maybeSingle() { single = true; return q; },
+      then: ok => Promise.resolve({data: single ? values[0] ?? null : values, error: null}).then(ok)};
+    return q;
+  }};
+  const answers = {project_provider_mode: false, project_usage_metered: metered, project_org_attention: attention, project_worker_request_correction: null, project_org_mission_reopenable: false, project_org_decide: true};
+  const rpc = async (name, args) => { calls.push({name, args}); if (!(name in answers)) throw Error('Unexpected call ' + name); return answers[name]; };
+  const {executeManagementClaim} = modules({'@/lib/data/supabase/admin': {getSupabaseAdminClient: () => db}, '@/lib/missions/store': {rpc},
+    '@/lib/projects/initial-development-scope': {initialDevelopmentScopeCommand: async () => null}})('@/lib/projects/organization');
+  const claim = {mission: {id: id(30), project_id: project, project_kind: 'management', calls: 0, project_evidence: {organizationNodeId: root, previousMissionId: lifecycle}},
+    job: {id: id(31), agent_id: agent.director, role: 'work', lease: id(32), payload: {organizationNodeId: root}}};
+  let instruction = '';
+  // Runs the session with this answer. Returns the commands the database was given.
+  const decide = async commands => {
+    await executeManagementClaim(claim, async (_claim, text) => { instruction = text; return {text: JSON.stringify(commands)}; });
+    return plain(calls.filter(c => c.name === 'project_org_decide').at(-1).args.p_commands);
+  };
+  return {rows, calls, decide, instruction: () => instruction};
+}
+const decided = s => s.calls.filter(c => c.name === 'project_org_decide').length;
+const hash = value => createHash('sha256').update(canonical(value)).digest('hex');
+
+test('a package that got only facts wrong is stored with the facts, whichever milestone it is for', async () => {
+  const roles = {workerId: developer, writerId: developer, reviewerId: reviewer};
+  const given = {action: 'commission_package', milestoneIndex: 1, ...roles, objective: 'Build the second part', deliverables: ['The second part'], interfaces: [], acceptance: ['It works'], paths: ['app/game/'], dependencies: [],
+    tokens: 5, tasks: {development: contract({capability: 'development', paths: ['app/game/page.tsx'], tokens: 300000, inventory: [{item: 'Rules', contextChars: 40000}]}), compose: contract({paths: ['x']}), review: contract()}};
+  const s = session({phase: 'development', milestone: 1});
+  const [stored, ready] = await s.decide([given, {action: 'ready'}]);
+  assert.deepEqual(ready, {action: 'ready'});
+  const end = s.rows.project_organization_nodes[2].deadline;
+  assert.deepEqual([stored.milestoneIndex, stored.maxAttempts, stored.deadline, stored.ceilingMicrousd], [1, 8, end, 750]);
+  // 300000 tokens are more than the share of 100000 the developer was appointed with: recorded, not refused.
+  assert.equal(stored.tokens, 300000 + 60000);
+  for (const role of ['development', 'compose', 'review']) {
+    const smart = stored.tasks[role], before = given.tasks[role];
+    assert.deepEqual([smart.parentObjective, smart.deadline, smart.maxAssignments, smart.estimate.basis], [LEAD, end, 1, 'declared_inventory'], role);
+    assert.deepEqual([smart.objective, smart.instruction, smart.deliverable, smart.acceptance, smart.estimate.rationale], [before.objective, before.instruction, before.deliverable, before.acceptance, before.estimate.rationale], role);
+    assert.ok(smartJsonbChars(smart) + smart.inventory[0].contextChars <= 48000, role);
+  }
+  assert.deepEqual([stored.tasks.development.paths, stored.tasks.compose.paths, stored.tasks.review.paths], [['app/game/page.tsx'], [], []]);
+  assert.match(s.instruction(), /USAGE OF THIS PROJECT IS RECORDED, NOT LIMITED/);
+});
+
+test('a package without a ceiling of its own is refused by name where the ceiling is a limit', async () => {
+  const s = session({phase: 'development', milestone: 1, metered: false});
+  const task = contract({tokens: 20000});
+  await assert.rejects(s.decide([{action: 'commission_package', milestoneIndex: 1, workerId: developer, writerId: developer, reviewerId: reviewer, objective: 'Build the second part', deliverables: ['The second part'], interfaces: [],
+    acceptance: ['It works'], paths: ['app/game/'], dependencies: [], tasks: {development: {...task, capability: 'development', paths: ['app/game/page.tsx']}, compose: task, review: task}}]), error => {
+    assert.deepEqual(plain(error.evidence.smartFields), ['ceilingMicrousd']); return true;
+  });
+  assert.equal(decided(s), 0);
+  assert.doesNotMatch(s.instruction(), /USAGE OF THIS PROJECT IS RECORDED/);
+});
+
+test('a resource correction is stored as the saved contract with its new resources, whatever the lead transcribed', async () => {
+  const saved = contract({parentObjective: LEAD, tokens: 40000, deadline: at(5), maxAssignments: 1, paths: [], estimate: {...contract().estimate, basis: 'declared_inventory', tokens: 15000}});
+  const s = session({job: {}, saved, attention: [{manager_id: root, assignment_id: assignment, reason: 'returned_assignment'}]});
+  const [stored] = await s.decide([{action: 'authorize_assignment', assignmentId: assignment, expectedContractHash: hash(saved),
+    smart: {...saved, objective: 'Another objective', instruction: 'A shortened transcript', acceptance: [], tokens: 70000, estimate: {tokens: 65000}}}]);
+  assert.equal(stored.expectedContractHash, hash(saved));
+  assert.deepEqual(stored.smart, {...plain(saved), tokens: 70000, deadline: s.rows.project_organization_nodes[2].deadline, estimate: {...plain(saved.estimate), tokens: 65000}});
+});
+
+test('saved research work is commissioned as research, although its lead wrote another capability', async () => {
+  const s = session({job: {payload: {capability: 'research'}}});
+  const [stored] = await s.decide([{action: 'authorize_assignment', assignmentId: assignment, smart: contract({capability: 'analysis', tokens: 5000, estimate: {...contract().estimate, tokens: 4000}, inventory: [{item: 'Rules', contextChars: 20000}]})}]);
+  // One search call, its answer and what it reads: the figures that were refused again and again.
+  assert.deepEqual([stored.smart.capability, stored.smart.estimate.tokens, stored.smart.tokens], ['research', 16000, 16000]);
+});
+
+test('the specification of a game may declare what its request really holds', async () => {
+  const inventory = [{item: 'The approved research', contextChars: 60000}];
+  const job = {job_key: 'compose', role: 'compose', agent_id: agent.developer, instruction: 'Write the specification.'};
+  const game = session({phase: 'specification', job, evidence: {projectProfile: 'game'}});
+  const [stored] = await game.decide([{action: 'authorize_assignment', assignmentId: assignment, smart: contract({inventory})}]);
+  assert.deepEqual(stored.smart.inventory, inventory);
+  // Another project's request holds less: the declared size is lowered to it, because the saved work cannot be split.
+  const other = session({phase: 'specification', job, evidence: {projectProfile: 'software'}});
+  const [fitted] = await other.decide([{action: 'authorize_assignment', assignmentId: assignment, smart: contract({inventory})}]);
+  const declared = fitted.smart.inventory[0].contextChars;
+  assert.ok(declared > 40000 && smartJsonbChars(fitted.smart) + declared <= 48000, String(declared));
+});
+
+test('work that contradicts itself is refused as before, and an appointment lasts as long as its lead', async () => {
+  const s = session();
+  const appoint = {action: 'appoint', kind: 'manager', managementLevel: 'functional_director', name: 'Delivery', area: 'delivery', objective: 'Lead the delivery', acceptance: ['Delivered'], tools: ['manage', 'analysis'], paths: [], tokens: 5, deadline: at(24 * 700)};
+  const [stored, assigned] = await s.decide([appoint, {action: 'assign', nodeId: reviewer, capability: 'analysis', smart: contract({capability: undefined})}]);
+  assert.deepEqual(stored, {...appoint, deadline: s.rows.project_organization_nodes[0].deadline});
+  assert.deepEqual([assigned.capability, assigned.smart.capability, assigned.smart.deadline], ['analysis', 'analysis', s.rows.project_organization_nodes[2].deadline]);
+  // Research under the name of an analysis: the two capabilities reach the database as the lead wrote them.
+  const [, contradiction] = await s.decide([appoint, {action: 'assign', nodeId: reviewer, capability: 'analysis', smart: contract({capability: 'research', tokens: 20000})}]);
+  assert.deepEqual([contradiction.capability, contradiction.smart.capability], ['analysis', 'research']);
+});

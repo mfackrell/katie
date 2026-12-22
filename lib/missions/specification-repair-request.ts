@@ -10,6 +10,7 @@ import {parseJSON,type Claim,type Assignment} from './types';
 import {jsonObjectInput} from './json-object-input';
 import {fitsMissionEnvelope,missionInputLimit,missionOutputLimit} from './request-budget';
 import {smartJsonbChars} from '@/lib/projects/smart-diagnostics';
+import {fittedInventory} from '@/lib/projects/smart-completion';
 import type {ReviewInputCount} from '@/lib/projects/initial-review-commissioning';
 
 type Row=Record<string,unknown>;
@@ -75,11 +76,12 @@ export function retainedSpecificationSmart(input:{request:NonNullable<ReturnType
   throw Error(`Retained specification correction needs ${minimumTokens} tokens (counted input ${counted.inputTokens}, counting headroom 256, minimum output 6000, retained routing ${routingTokens}); existing allocation ${tokens}. Request ${counted.requestHash}. No management inference was purchased.`);
  if(!Number.isSafeInteger(seconds)||seconds<1||!Number.isFinite(cutoff)||cutoff-(input.now??Date.now())<seconds*1000)
   throw Error(`Retained specification correction needs ${seconds} seconds; remaining window ${Math.floor((cutoff-(input.now??Date.now()))/1000)} seconds. Request ${counted.requestHash}. No management inference was purchased.`);
- const smart={...source,instruction:job.instruction,tokens,maxAssignments:1,deadline:new Date(cutoff).toISOString(),
+ // The declared size is the request the correction runs in, less the room its own contract text takes of the same limit.
+ const smart=fittedInventory({...source,instruction:job.instruction,tokens,maxAssignments:1,deadline:new Date(cutoff).toISOString(),
   inventory:[{item:'Complete actual retained specification worker input, including original objective, full rejected draft projection, all current validation and rule coverage diagnostics, assigned correction and dependency evidence',contextChars:Array.from(request.input).length}],
   estimate:{basis:'declared_inventory',tokens:minimumTokens,seconds,
    rationale:JSON.stringify({requestHash:counted.requestHash,provider:counted.provider,model:counted.model,inputTokens:counted.inputTokens,minimumOutputTokens:6000,routingTokens,countedAt:counted.checkedAt}),
-   uncertainty:'Authenticated input count and retained routing reservation size this established correction. Native admission still checks the selected model, complete provider request, all existing stage/worker/project limits and financial authority. Worker instructions retain their separate original bound.'}};
+   uncertainty:'Authenticated input count and retained routing reservation size this established correction. Native admission still checks the selected model, complete provider request, all existing stage/worker/project limits and financial authority. Worker instructions retain their separate original bound.'}},input.contextLimit);
  const contextChars=smartJsonbChars(smart)+smart.inventory[0].contextChars;
  if(contextChars>input.contextLimit)throw Error(`Retained specification context requires ${contextChars} characters (actual input ${smart.inventory[0].contextChars}, SMART ${smartJsonbChars(smart)}); existing bound ${input.contextLimit}. Request ${counted.requestHash}. No management inference was purchased.`);
  return smart;

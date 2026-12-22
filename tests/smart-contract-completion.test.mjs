@@ -8,7 +8,7 @@ import {modules} from './helpers/load-project-modules.mjs';
 // projects in the shapes of the refused decisions; no real identifiers.
 const load = modules();
 const {completeSmartCommands, latestDeadline} = load('@/lib/projects/smart-completion');
-const {smartContractFields, smartAssignmentCapacityFields, smartPackageCapacityFields, commissioningSmartCapacity, packageRepairCapacityFields, smartJsonbChars} =
+const {smartContractFields, smartAssignmentCapacityFields, smartPackageCapacityFields, commissioningSmartCapacity, packageContextChars, packageRepairCapacityFields, smartJsonbChars, MAX_CONTRACT_TOKENS} =
   load('@/lib/projects/smart-diagnostics');
 const {canonical} = load('@/lib/projects/contract');
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -27,7 +27,9 @@ const TARGETS = {
   search: {role: 'work', capability: 'research', worker: writer, contextChars: 48000, contract: undefined},
   review: {role: 'review', capability: undefined, worker: reviewer, contextChars: 96000, contract: undefined},
 };
-const facts = (over = {}) => ({principal, projectDeadline: at(100), workers: [writer, reviewer], target: id => TARGETS[id] ?? null, packageCapacity: null, ...over});
+// What the project permits one package: its attempts, and what one request of each role holds for a worker of 16000 characters.
+const packages = (over = {}) => ({maxAttempts: 8, providerControlled: false, contextChars: role => packageContextChars(role, 16000, {profile: 'software'}, false), ...over});
+const facts = (over = {}) => ({principal, projectDeadline: at(100), workers: [writer, reviewer], target: id => TARGETS[id] ?? null, packages: packages(), ...over});
 const complete = (commands, over) => plain(completeSmartCommands(commands, facts(over), NOW));
 // What the server checks before it stores the decision: the fields, then the numbers of one contract.
 function admitted(smart, worker, role, contextChars) {
@@ -42,7 +44,7 @@ test('a contract that only got the facts wrong is admitted, with every decision 
   const wrong = {parentObjective: PROJECT, deadline: at(24 * 300), maxAssignments: 3, paths: ['docs/rules.md'], tokens: 100,
     estimate: {basis: 'estimated', rationale: 'One bounded comparison.', uncertainty: 'Low.', tokens: 20000, seconds: 900}};
   const given = [
-    {action: 'assign', nodeId: 'reviewer', capability: 'analysis', smart: contract({...wrong, capability: 'repository_review'})},
+    {action: 'assign', nodeId: 'reviewer', capability: 'analysis', smart: contract({...wrong, capability: undefined})},
     {action: 'authorize_assignment', assignmentId: 'research', smart: contract({...wrong, capability: 'research', inventory: [{item: 'Sources', contextChars: 30000}, {item: 'Rules', contextChars: 60000}]})},
     {action: 'authorize_assignment', assignmentId: 'review', smart: contract({...wrong, capability: 'writing', inventory: [{item: 'Candidate', contextChars: 90000}, {item: 'Rules', contextChars: 10000}]})},
   ];
@@ -97,6 +99,10 @@ test('what the application cannot know is left as it is and refused as before', 
   // A field that only the lead can write stays missing, and the contract is refused for it alone.
   const [{smart}] = complete([{action: 'assign', nodeId: 'reviewer', capability: 'analysis', smart: contract({deliverable: '', estimate: {...contract().estimate, uncertainty: undefined, seconds: 0}})}]);
   assert.deepEqual(plain(smartContractFields(smart, LEAD, PROJECT, 'work', reviewer)), ['deliverable', 'estimate.uncertainty', 'estimate.seconds']);
+  // Two different capabilities of assigned work are a contradiction only its lead can resolve: neither is changed.
+  const [two] = complete([{action: 'assign', nodeId: 'writer', capability: 'analysis', smart: contract({capability: 'research'})}]);
+  assert.deepEqual([two.capability, two.smart.capability], ['analysis', 'research']);
+  assert.equal(complete([{action: 'assign', nodeId: 'writer', capability: 'development', smart: contract({capability: undefined})}])[0].smart.capability, undefined, 'no such work is assigned');
   // A window that has passed is no window: the lead's own date stays and is refused.
   const [late] = complete([{action: 'assign', nodeId: 'reviewer', capability: 'analysis', smart: contract({deadline: at(1)})}], {workers: [{...reviewer, deadline: at(-1)}]});
   assert.equal(late.smart.deadline, at(1));
@@ -111,6 +117,8 @@ test('an appointed worker may work as long as its lead and the project', () => {
   const appoint = {action: 'appoint', kind: 'worker', name: 'Reviewer', objective: 'Review', acceptance: ['Independent'], tools: ['analysis'], paths: [], tokens: 5, deadline: at(1)};
   assert.deepEqual(complete([appoint]), [{...appoint, deadline: at(40)}]);
   assert.deepEqual(complete([appoint], {projectDeadline: at(10)}), [{...appoint, deadline: at(10)}]);
+  const manager = {...appoint, kind: 'manager', managementLevel: 'functional_director', tools: ['manage', 'analysis'], deadline: at(24 * 400)};
+  assert.deepEqual(complete([manager, {...manager, deadline: undefined}]), [{...manager, deadline: at(40)}, {...manager, deadline: at(40)}], 'and so may a manager');
   assert.equal(completeSmartCommands([appoint], facts({projectDeadline: null}), NOW)[0], appoint);
 });
 
@@ -126,6 +134,12 @@ test('a resource correction changes the resources of the exact saved contract an
   assert.equal(correct({tokens: 10, estimate: {tokens: 30000}}).smart.tokens, 40000, 'never less than was saved');
   assert.equal(correct({tokens: 10, estimate: {tokens: 90000}}).smart.tokens, 90000, 'never less than the estimate');
   assert.deepEqual(correct(undefined).smart, {...saved, deadline: at(20)});
+  // A saved research contract that held less than its own search call, answer and reading gets what they need.
+  const research = contract({capability: 'research', tokens: 9000, deadline: at(5), estimate: {...contract().estimate, tokens: 9000}, inventory: [{item: 'Rules', contextChars: 20000}]});
+  const researchHash = createHash('sha256').update(canonical(research)).digest('hex');
+  const [raised] = complete([{action: 'authorize_assignment', assignmentId: 'search', expectedContractHash: researchHash, smart: {tokens: 9500, estimate: {tokens: 9500}}}],
+    {target: () => ({...TARGETS.search, contract: research})});
+  assert.deepEqual(raised.smart, {...research, tokens: 16000, deadline: at(30), estimate: {...research.estimate, tokens: 16000}});
   // Another contract than the saved one is refused by admission, not repaired.
   const other = {action: 'authorize_assignment', assignmentId: 'review', expectedContractHash: 'a'.repeat(64), smart: saved};
   assert.equal(completeSmartCommands([other], facts({target}), NOW)[0], other);
@@ -143,7 +157,7 @@ const packaged = (over = {}) => ({action: 'commission_package', milestoneIndex: 
 
 test('a package holds its own contracts, within what one request and the project permit', () => {
   for (const metered of [true, false]) {
-    const allowed = capacity({metered}), given = packaged(), [done] = complete([given], {packageCapacity: allowed});
+    const allowed = capacity({metered}), given = packaged(), [done] = complete([given]);
     const {development, compose, review} = done.tasks;
     // The commissioned contracts of a covered project may exceed the workers' shares; those of another project are refused for them.
     const over = metered ? [] : ['worker.writer.totalContractTokens'];
@@ -157,9 +171,59 @@ test('a package holds its own contracts, within what one request and the project
     assert.ok(development.inventory[0].contextChars < 16000 && compose.inventory[0].contextChars === 3000);
   }
   const large = packaged({tokens: 900000});
-  assert.equal(complete([large], {packageCapacity: capacity()})[0].tokens, 900000, 'a package with more room keeps it');
-  const trial = complete([packaged({tokens: undefined, ceilingMicrousd: undefined})], {packageCapacity: capacity({provider: true})})[0];
-  assert.equal('tokens' in trial, false, 'a provider trial states no package tokens');
+  assert.equal(complete([large])[0].tokens, 900000, 'a package with more room keeps it');
+  const trial = complete([packaged({tokens: undefined, ceilingMicrousd: undefined})], {packages: packages({providerControlled: true, ceilingMicrousd: 7})})[0];
+  assert.deepEqual(['tokens' in trial, 'ceilingMicrousd' in trial], [false, false], 'a provider trial states no package tokens and no ceiling');
+});
+
+test('a package is completed from the workers it names, whichever lead commissions whichever milestone', () => {
+  // The shortest answer a lead may give: no number of assignments, no paths of the roles that write nothing, no totals.
+  const short = ({maxAssignments, paths, deadline, parentObjective, ...task}) => task;
+  const given = packaged({milestoneIndex: 3, tokens: undefined, deadline: undefined, maxAttempts: undefined});
+  given.tasks = {development: {...short(given.tasks.development), paths: ['app/game/page.tsx']}, compose: short(given.tasks.compose), review: short(given.tasks.review)};
+  const [done] = complete([given]);
+  assert.deepEqual([done.milestoneIndex, done.maxAttempts, done.deadline], [3, 8, reviewer.deadline], 'the earliest window of the three workers, the lead and the project');
+  for (const [role, worker] of [['development', writer], ['compose', writer], ['review', reviewer]]) {
+    assert.deepEqual(plain(smartContractFields(done.tasks[role], LEAD, PROJECT, role, worker)), [], role);
+    assert.deepEqual([done.tasks[role].maxAssignments, done.tasks[role].deadline, done.tasks[role].parentObjective], [1, reviewer.deadline, LEAD], role);
+  }
+  assert.deepEqual([done.tasks.compose.paths, done.tasks.review.paths], [[], []]);
+  // What composition and review keep of the package: their own contracts, and never less than a package reserves for them.
+  const total = (compose, review) => complete([packaged({tokens: 1, tasks: {...given.tasks, compose: contract({tokens: compose, estimate: {...contract().estimate, tokens: compose}}),
+    review: contract({tokens: review, estimate: {...contract().estimate, tokens: review}})}})])[0].tokens;
+  assert.equal(total(20000, 30000), 200000 + 60000);
+  assert.equal(total(50000, 30000), 200000 + 80000);
+  // A number that is none is the lead's to correct, and is named.
+  const malformed = complete([packaged({tasks: {...given.tasks, development: {...given.tasks.development, maxAssignments: 'many'}}})])[0].tasks.development;
+  assert.equal(malformed.maxAssignments, 'many');
+  assert.deepEqual(plain(smartContractFields(malformed, LEAD, PROJECT, 'development', writer)), ['maxAssignments']);
+  // Without one of its workers on record nothing about the package is known.
+  const unknown = packaged({reviewerId: 'nobody'});
+  assert.equal(completeSmartCommands([unknown], facts(), NOW)[0], unknown);
+});
+
+test('a figure above what a contract can state is written as the largest one that can be stated', () => {
+  const huge = contract({tokens: 5000000000});
+  for (const command of [{action: 'assign', nodeId: 'reviewer', capability: 'analysis', smart: huge}, {action: 'authorize_assignment', assignmentId: 'review', smart: huge}]) {
+    const [{smart}] = complete([command]);
+    assert.equal(smart.tokens, MAX_CONTRACT_TOKENS); assert.deepEqual(plain(smartContractFields(smart, LEAD, PROJECT, 'work', reviewer)), []);
+  }
+  assert.equal(MAX_CONTRACT_TOKENS, 999999999);
+  // An estimate above it is the lead's own and is refused as before.
+  const [{smart}] = complete([{action: 'assign', nodeId: 'reviewer', capability: 'analysis', smart: contract({tokens: 5000000000, estimate: {...contract().estimate, tokens: 4000000000}})}]);
+  assert.deepEqual([smart.tokens, smart.estimate.tokens], [5000000000, 4000000000]);
+  assert.deepEqual(plain(smartContractFields(smart, LEAD, PROJECT, 'work', reviewer)), ['estimate.tokens', 'tokens']);
+  const lead = {...principal, token_limit: 2000000000}, wide = commissioningSmartCapacity(lead, project, [lead, writer, reviewer], team, [], roles, false, NOW, true);
+  assert.equal(wide.workers[0].remainingSizingTokens, MAX_CONTRACT_TOKENS, 'and no lead is told that it may state more');
+});
+
+test('a package of a project whose usage is only recorded is written down with the recorded ceiling when it names none', () => {
+  const ceiling = (value, over) => complete([packaged({ceilingMicrousd: value})], {packages: packages(over)})[0].ceilingMicrousd;
+  for (const missing of [undefined, null, 0, -1, 'none']) {
+    assert.equal(ceiling(missing, {ceilingMicrousd: 750}), 750, String(missing));
+    assert.equal(ceiling(missing), missing, 'nothing recorded, nothing written');
+  }
+  assert.equal(ceiling(5, {ceilingMicrousd: 750}), 5);
 });
 
 test('where usage is only recorded a lead sizes against the project, and its explanations name no share', () => {
