@@ -75,8 +75,9 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
    // The stop recorded by the earlier authority no longer describes this attempt.
    ...(retried?{stopReason:null}:{}),...extra},full);
  };
- // A paid phase starts only inside the run deadline and the plan's rounds; its slot
- // is taken (and persisted) before the call so an interrupted instance still counts.
+ // A paid phase starts only inside the run deadline and the plan's rounds; its slot is taken before the call, so an
+ // interrupted instance still counts. Once a candidate exists the count is persisted at once; before that, it is
+ // persisted with the run's position when the run ends (a process that is killed before that leaves no record).
  const paid=async(phase,findings,extra={})=>{
   if(deadline){
    const gate=deadline.canStart(phase,observations);

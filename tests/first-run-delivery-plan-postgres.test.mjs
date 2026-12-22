@@ -37,10 +37,24 @@ const binding = {projectId: ids.project, baseSha: base, baselineSha: baseline};
 const signatures = {developer_first_run_baseline: 'uuid', project_org_native_condition: 'uuid,boolean', project_org_native_ready: 'uuid'};
 const created = Object.keys(signatures);
 const predecessors = ['developer_claim_dispatch_without_task4a_guard', 'developer_delivery_continuation_plan', 'developer_delivery_position_refusal',
-  'project_org_prepare_native_hierarchy'];
+  'project_org_prepare_native_hierarchy', 'recover_project_development_dispatch'];
 const functions = [...created, ...predecessors].sort();
+// The recovery of parked dispatches as its own migration defines it and the later migrations patched it.
+const recoverySource = (() => {
+  const own = source('20261027201000_development_dispatch_recovery.sql'), start = own.indexOf('CREATE FUNCTION public.recover_project_development_dispatch(');
+  let body = own.slice(start, own.indexOf('END $$;', start) + 'END $$;'.length);
+  for (const [file, pattern] of [
+    ['20261110010000_provider_controlled_game_trial.sql', /'public\.recover_project_development_dispatch\(uuid\)',\$old\$([\s\S]*?)\$old\$,\$new\$([\s\S]*?)\$new\$/],
+    ['20261203234500_ordinary_native_dispatch_wait.sql', /'public\.recover_project_development_dispatch\(uuid\)'[\s\S]*?\$old\$([\s\S]*?)\$old\$[\s\S]*?\$new\$([\s\S]*?)\$new\$/]]) {
+    const [, anchor, patch] = source(file).match(pattern);
+    assert.equal(body.split(anchor).length, 2, `${file} patches one line`);
+    // The second one keeps its line and adds the exclusion after it.
+    body = body.replace(anchor, () => patch.includes(anchor.trim().slice(0, 12)) ? patch : anchor + patch);
+  }
+  return body;
+})();
 
-test('the baseline, the readiness predicate and the two patches come in one re-runnable migration that grants only its three read functions', () => {
+test('the baseline, the readiness predicate and the three patches come in one re-runnable migration that grants only its three read functions', () => {
   const sql = source(newestFile('developer_first_run_baseline'));
   for (const name of created) assert.equal(newestFile(name), newestFile('developer_first_run_baseline'), name);
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
@@ -49,6 +63,16 @@ test('the baseline, the readiness predicate and the two patches come in one re-r
   assert.doesNotMatch(sql, /^\s*(insert|update|delete|alter|drop|truncate)\b/im, 'no data and no other object changes');
   assert.match(sql, /first-run-delivery-chain-leaf/, 'the patched hierarchy carries its idempotence marker');
   assert.match(sql, /first-run-claim-attested/, 'the patched claim carries its idempotence marker');
+  assert.match(sql, /first-run-preparation-wait/, 'the patched recovery carries its idempotence marker');
+});
+
+// What a task holds once a run of it was attempted, submitted or reported. The upkeep and the database each keep the
+// list; a marker only one of them knows would leave a task unplanned, or planned and refused for ever.
+const listed = (text, pattern) => text.match(pattern)[1].match(/'[^']+'/g).map(marker => marker.slice(1, -1)).sort();
+const runMarkers = listed(source(newestFile('developer_first_run_baseline')), /and not t\.external \?\| array\[([^\]]+)\]/);
+test('the upkeep and the database know the same markers of a task that ran', () => {
+  assert.deepEqual(listed(readFileSync('lib/projects/delivery-upkeep.ts', 'utf8'), /^const RUN_MARKERS=\[([^\]]+)\]/m), runMarkers);
+  assert.ok(runMarkers.length > 10);
 });
 
 test('the first-run rules of the position and continuation functions are re-runnable and grant nothing', () => {
@@ -82,7 +106,7 @@ const definitions = async client => (await client.query(`select p.proname, md5(p
 
 // The tables, the collaborators the functions call, and the predecessors the migrations replace or patch, with the
 // configuration and access production gives them.
-const install = async (client, {hierarchyBody, claim}) => {
+const install = async (client, {hierarchyBody, claim, recovery = recoverySource}) => {
   await client.query('create role anon nologin; create role authenticated nologin; create role service_role nologin;').catch(() => {});
   await client.query(readFileSync('tests/fixtures/first-run-delivery-plan-schema.sql', 'utf8'));
   // The stored delivery lineage, as in production; the platform maxima as the migrations define them.
@@ -128,6 +152,13 @@ const install = async (client, {hierarchyBody, claim}) => {
     revoke all on function public.project_org_prepare_native_hierarchy(uuid,uuid) from public;`);
   await client.query(claim);
   await client.query('revoke all on function public.developer_claim_dispatch_without_task4a_guard(uuid,text) from public;');
+  // What the recovery of parked dispatches reads besides the tables above.
+  await client.query(`create table public.managed_agents (id uuid, config jsonb, version integer, archived boolean);
+    create function public.project_provider_mode(p_project uuid) returns boolean language sql stable as $$ select false $$;
+    create function public.project_canonical(p_value jsonb) returns text language sql immutable as $$ select p_value::text $$;`);
+  await client.query(recovery);
+  await client.query(`revoke all on function public.recover_project_development_dispatch(uuid) from public;
+    grant execute on function public.recover_project_development_dispatch(uuid) to service_role;`);
 };
 
 before(async () => {
@@ -248,6 +279,38 @@ test('the replaced and patched functions keep their rights and configuration, an
   assert.deepEqual(await access(db, predecessors), accessBefore);
 });
 
+test('a task of an organization project that waits for its first authority is left to its own worker and never ends the project', async () => {
+  // Nothing was prepared for the task: no approval, no delegation, no attempt. Its worker polls it.
+  const agent = JSON.stringify({instructions: 'Build', development: true}), input = 'Implement the approved milestone.';
+  const waiting = `delete from benchmark_native_spending_approvals; delete from project_organization_native_delegations;
+    insert into managed_agents(id,config,version,archived) values ('${ids.worker}','${agent}',1,false);
+    update work_projects set token_allowance=1000000,repository_id='${ids.other}',repository_full_name='example/repository' where id='${ids.project}';
+    update agent_missions set token_allowance=1000000,actual_tokens=0,reserved_tokens=0,calls=0,max_calls=8,deadline=now()+interval '1 day',repository_id='${ids.other}',
+      team=jsonb_build_array(jsonb_build_object('id','${ids.worker}','version',1,'config','${agent}'::jsonb)) where id='${ids.mission}';
+    update mission_assignments set status='waiting_external',available_at=now(),updated_at=now(),payload=jsonb_build_object('approved',true,'development_input','${input}') where id='${ids.task}';
+    update agent_tasks set external='{}'::jsonb,agent_id='${ids.worker}',snapshot='${agent}'::jsonb,definition_version=1,initial_input='${input}',input='${input}',request_id='request',
+      repository_id='${ids.other}',repository_full_name='example/repository' where id='${ids.task}';`;
+  const look = () => value('select public.recover_project_development_dispatch($1) r', [ids.task]);
+  const state = async () => (await db.query(`select p.status project, m.status mission, j.status assignment, t.status task,
+    (select count(*)::int from project_events) events from work_projects p join agent_missions m on m.id=p.active_mission_id
+    join mission_assignments j on j.mission_id=m.id join agent_tasks t on t.id=j.id where p.id='${ids.project}'`)).rows[0];
+  const parked = {project: 'running', mission: 'running', assignment: 'waiting_external', task: 'dispatching', events: 0};
+  await within(waiting, async () => {
+    for (let pass = 0; pass < 3; pass++) { assert.equal(await look(), false); assert.deepEqual(await state(), parked, `pass ${pass + 1}`); }
+    // A worker that died while it held the task is still replaced, and so is a parked task outside an organization.
+    await part(`update mission_assignments set status='running',lease=gen_random_uuid(),lease_until=now()-interval '1 minute'`, async () => {
+      assert.equal(await look(), true); assert.deepEqual(await state(), {...parked, events: 1});
+    });
+    await part(`update work_projects set organization_version=null`, async () => { assert.equal(await look(), true); assert.equal((await state()).events, 1); });
+    // The predecessor counted the wait as a recovery and ended the project at its second look.
+    await part(recoverySource.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'), async () => {
+      assert.equal(await look(), true); assert.deepEqual(await state(), {...parked, events: 1});
+      await db.query(`update mission_assignments set updated_at=now()+interval '1 minute'`);
+      assert.equal(await look(), false); assert.deepEqual(await state(), {...parked, project: 'blocked', mission: 'blocked', assignment: 'failed', events: 2});
+    });
+  });
+});
+
 test('a task that was never attempted is at the commit its first run starts from, and only while nothing of it ran', async () => {
   // The run starts from the binding's base commit, not from the approved baseline.
   assert.deepEqual(await baselineNow(), baselineOf());
@@ -260,9 +323,7 @@ test('a task that was never attempted is at the commit its first run starts from
   for (const [label, setup] of [
     ['an attempt', `update agent_tasks set external=external||'{"attempted":true}'`],
     ['an unreadable attempt marker', `update agent_tasks set external=external||'{"attempted":null}'`],
-    ['an issue', `update agent_tasks set external=external||'{"issueNumber":7}'`],
-    ['a receipt', `update agent_tasks set external=external||'{"receipt":{}}'`],
-    ['a claimed dispatch marker', `update agent_tasks set external=external||'{"developerDispatchSince":"x"}'`],
+    ...runMarkers.map(marker => [`the marker ${marker}`, `update agent_tasks set external=external||'{"${marker}":null}'`]),
     ['a submitted task', `update agent_tasks set status='submitted'`],
     ['saved state that is not an object', `update agent_tasks set external='[]'`],
     ['another kind of task', `update agent_tasks set kind='review'`],

@@ -38,6 +38,32 @@ test('managed coding derives native authority from its project envelope without 
  allowed=false;
  assert.equal((await dispatch(task,{projectId:randomUUID(),organizationVersion:1},lease)).status,'blocked');
 });
+test('a preparation that fails is made again while the task is young; afterwards its manager decides',async()=>{
+ const {preparationRetrySeconds}=JSON.parse(readFileSync('config/delivery-policy.json','utf8')).upkeep;
+ const task=age=>({id:randomUUID(),status:'dispatching',external:{},input:'Approved component',snapshot:{instructions:'Implement approved component'},repository_full_name:'mfackrell/katie',
+  ...(age===undefined?{}:{created_at:new Date(Date.now()-age*1000).toISOString()})}),lease=randomUUID();
+ let answer;const prepared=[];
+ const db={from(){const q={select(){return q;},eq(){return q;},maybeSingle:async()=>({data:null,error:null})};return q;},rpc:async(name,args)=>{prepared.push({name,args});return answer;}};
+ const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/agents/store':{agentRpc:async(name,args)=>{assert.equal(name,'save_project_development_dispatch');assert.equal(args.p_lease,lease);
+  return{...args,status:args.p_status,details:args.p_detail,external:args.p_external};}}});
+ const dispatch=current=>load('@/lib/agents/development').dispatchDevelopment(current,{projectId:randomUUID(),organizationVersion:1},lease);
+ const timeout={data:null,error:{code:'57014',message:'canceling statement due to statement timeout'}},refused={data:null,error:{code:'P0001',message:'Verified native pricing required for original authority proposal'}};
+ for(const failure of [timeout,refused]){
+  answer=failure;
+  for(const age of [0,preparationRetrySeconds-60]){
+   const waits=await dispatch(task(age));
+   // The task keeps its state, so its worker's next poll prepares it again; the reason is logged, not shown.
+   assert.equal(waits.status,'dispatching');assert.match(waits.details,/prepared again automatically/);assert.deepEqual(waits.external,{});
+   assert.doesNotMatch(waits.details,/pricing|timeout/i);
+  }
+  // Beyond the bound, or when the task's age cannot be read, the responsible manager is asked as before.
+  for(const age of [preparationRetrySeconds+60,undefined])assert.equal((await dispatch(task(age))).status,'blocked');
+ }
+ // What the database decided for the manager is not repeated, however young the task is.
+ answer={data:false,error:null};assert.match((await dispatch(task(0))).details,/responsible manager must resolve/);
+ answer={data:true,error:null};assert.match((await dispatch(task(0))).details,/original owner envelope/);
+ assert.ok(prepared.every(call=>call.name==='project_org_prepare_native'&&call.args.p_lease===lease));
+});
 test('original envelope requires authenticated explicit autonomous-execution consent',async()=>{
  let authenticated=false;const calls=[];
  const load=modules({'@/lib/projects/owner-authorization':{verifiedProjectOwnerSession:async()=>authenticated},'@/lib/missions/store':{rpc:async(name,args)=>{calls.push({name,args});return true;}}});

@@ -31,7 +31,7 @@ const needsOwner={state:'none',stale:false,capacity:null,snapshotHash:'h'.repeat
 // database answers about a task's authority (by task id; every other task needs a decision because its window ended).
 // claims: the recorded dispatch claims of a task (by task id, newest first), or null when they cannot be read.
 function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,limits=policy,now=NOW,live={},claims={},release='c'.repeat(40)}){
- const seen={statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],grantReads:[],impediments:[],named:[],claimReads:[]};
+ const seen={statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],grantReads:[],impediments:[],named:[],claimReads:[],paused:[]};
  const answer=(table,calls)=>{
   const where=(kind,column)=>calls.find(call=>call[0]===kind&&call[1]===column)?.[2];
   if(table==='work_projects')return {data:[{id:'project',active_mission_id:'mission'}],error:null};
@@ -63,6 +63,7 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,limits=poli
   prepareLifecycleOwnerProposal:async id=>{seen.proposed.push(id);return {state:'none',reasons:[]};},
   ungrantedDispatchWait:impediments.ungrantedDispatchWait,DISPATCH_CLAIMS_READ,
   impedimentOf:impediments.impedimentOf,LifecycleImpediment:impediments.LifecycleImpediment,databaseMessage:impediments.databaseMessage,
+  recordDispatchPause:async input=>{seen.paused.push({...input});return true;},
   recordLifecycleImpediment:async input=>{seen.impediments.push([input.taskId,input.impediment.reason]);return true;},
   dispatchUngranted:async id=>{seen.grantReads.push(id);return ungranted.includes(id);},
   readTask:async id=>({...structuredClone(tasks.find(task=>task.id===id)),updated_at:'2026-12-01T00:00:00.000Z'}),
@@ -215,6 +216,8 @@ test('a task whose dispatches in a row ended without a grant waits longer before
  // Two dispatches in a row without a grant: nothing is read or prepared for the task until the wait is over.
  const waits=await run([claim('a3',before-1),claim('a2',before+5000),claim('a1',90000),claim('a0',95000)]);
  assert.deepEqual([waits.live,waits.proposed,waits.impediments,waits.summary.inspected],[[],[],[],0]);
+ // The wait is recorded with the approval whose dispatch was the latest and the time of the next attempt.
+ assert.deepEqual(waits.paused,[{taskId:'t-denied',projectId:'project',approvalId:'a3',nextAttemptAt:new Date(NOW+SECOND).toISOString()}]);
  assert.deepEqual((await run([claim('a3',before),claim('a2',before+5000),claim('a1',90000)])).proposed,['t-denied']);
  // The first one after a granted run is followed at once, and so is the first one under another release.
  assert.deepEqual((await run([claim('a3',1),claim('a1',5000)])).proposed,['t-denied']);
@@ -222,7 +225,7 @@ test('a task whose dispatches in a row ended without a grant waits longer before
  // An approval that was not read ends the row; a history that cannot be read leaves the task alone.
  assert.deepEqual((await run([claim('a3',1),claim('unknown',5000)])).proposed,['t-denied']);
  const unread=await run(null);
- assert.deepEqual([unread.live,unread.proposed,unread.impediments],[[],[],[]]);
+ assert.deepEqual([unread.live,unread.proposed,unread.impediments,unread.paused],[[],[],[],[]],'an unread history names no time');
  // What the database allows under the same decision waits as well: every way forward sits behind the same gate.
  const next={...needsOwner,continuation:{eligible:true,reason:'lost_dispatch',ownerDecisionRequired:false,previousReleaseSha:release}};
  const continued=await run([claim('a3',before-1),claim('a2',before+5000)],{live:{'t-denied':next}});
@@ -285,4 +288,28 @@ test('the checkpoint of a dispatching task whose awaited claim lapsed is authent
  await assert.rejects(guard(resting(),{approval:{id:'leaf',consumed:false,revoked:false,deadline:Date.now()-60_000}}),refused,'no claim state');
  await assert.rejects(guard(resting(),null),refused,'no stable state');
  await assert.rejects(guard({...resting(),status:'submitted'},leaf()),/A blocked original development task is required/,'a submitted task');
+});
+
+test('a wait before the next dispatch is recorded once per claim and says when the next attempt follows',async()=>{
+ const events=[],details=[];let failure=null;
+ const db={from:table=>{const where={};let inserted=null,update=null;
+  const q={select(){return q;},eq(column,value){where[column]=value;return q;},limit(){return q;},order(){return q;},
+   returns:async()=>({data:events.filter(event=>event.data.approvalId===where['data->>approvalId']&&event.event===where.event).map(event=>({id:event.id})),error:failure}),
+   maybeSingle:async()=>({data:{status:'blocked',details:'earlier'},error:null}),
+   insert(row){inserted=row;return q;},update(row){update=row;return q;},
+   then(ok){if(inserted)events.push(inserted);if(update)details.push(update.details);return Promise.resolve({data:null,error:null}).then(ok);}};
+  assert.ok(['project_events','agent_tasks'].includes(table));return q;}};
+ const {recordDispatchPause}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/delivery-impediments');
+ const wait={taskId:'task',projectId:'project',approvalId:'a3',nextAttemptAt:'2026-12-01T13:00:00.000Z'};
+ assert.equal(await recordDispatchPause(wait),true);
+ assert.equal(await recordDispatchPause({...wait,nextAttemptAt:'2026-12-01T13:00:01.000Z'}),false,'the same claim is recorded once');
+ assert.equal(await recordDispatchPause({...wait,approvalId:'a4'}),true);
+ assert.deepEqual(events.map(event=>[event.event,event.project_id,event.data]),[['developer_native_dispatch_paused','project',{taskId:'task',approvalId:'a3',nextAttemptAt:wait.nextAttemptAt}],
+  ['developer_native_dispatch_paused','project',{taskId:'task',approvalId:'a4',nextAttemptAt:wait.nextAttemptAt}]]);
+ assert.notEqual(events[0].id,events[1].id);
+ assert.ok(details.every(detail=>detail.includes(wait.nextAttemptAt)&&/by itself/.test(detail)),'the task says so as well');
+ // A history that cannot be read records nothing and never fails the pass.
+ failure={message:'unavailable'};const quiet=console.error;console.error=()=>{};
+ try{assert.equal(await recordDispatchPause({...wait,approvalId:'a5'}),false);}finally{console.error=quiet;}
+ assert.equal(events.length,2);
 });

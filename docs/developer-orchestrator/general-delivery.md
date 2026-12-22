@@ -319,6 +319,12 @@ checkpoint rules of every other task.
 - An organization task stays prepared while the newest approval of its delegated approval's chain is live and no
   approval of that chain was revoked, so a plan decided from the first approval keeps it prepared after that approval's
   own window ends.
+- The first authority of an organization task is prepared in one database transaction (`project_org_prepare_native`).
+  When that call fails (a timeout, a price verification that is being renewed, a dependency that is not finished),
+  nothing was granted and nothing was sent: the task stays `dispatching` and its worker prepares it again at every poll
+  for `upkeep.preparationRetrySeconds` after the task was created. The recovery of parked dispatches
+  (`recover_project_development_dispatch`) leaves such a waiting task alone. After that time, and at once when the
+  database answered with an exception for the responsible manager, the task is `blocked` and that manager decides.
 - The first dispatch of a task opens the task's first issue, as for every first run; the run that issue starts is the
   one the reconciliation accepts. A later plan from the same baseline is dispatched on the issue the task already has
   (the saved one, or the one found by the task marker). That issue must be the owner's, begin with the task marker and
@@ -364,6 +370,8 @@ another commit than the claimed release, or the run stops before it receives its
   attempt for the same release the upkeep waits, counted from the claim of the latest one: `upkeep.proposalRetrySeconds`,
   doubling up to `upkeep.proposalRetryMaxSeconds` (`ungrantedDispatchWait` in lib/projects/delivery-impediments.ts). The
   wait always ends, a grant starts the count again, and the first attempt under another release never waits.
+  Each wait is recorded once with the time of the next attempt (event `developer_native_dispatch_paused`) and stated in
+  the task's detail.
 - The dispatcher makes the check for every live approval of a delivery plan it reads. The upkeep makes it for every
   claimed dispatch of an active development project, so a dispatch whose approval lapsed is found as well. It makes
   at most `upkeep.maxActionsPerPass` repository checks per pass and takes the claimed dispatches in rotation, so one

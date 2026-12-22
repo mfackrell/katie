@@ -14,6 +14,7 @@ import type {DeliveryCapacity} from '@/lib/projects/lifecycle-owner-types';
 export const LIFECYCLE_IMPEDIMENT_EVENT='lifecycle_proposal_impediment';
 export const DISPATCH_REFUSAL_EVENT='developer_native_dispatch_refused';
 export const DISPATCH_LOST_EVENT='developer_native_dispatch_lost';
+export const DISPATCH_PAUSE_EVENT='developer_native_dispatch_paused';
 
 export type ImpedimentDetail=Record<string,unknown>|null;
 
@@ -210,6 +211,35 @@ export async function recordDispatchRefusal(approval:{id:string;task_id:string;p
   console.error('[Delivery] Dispatch refusal not recorded',{approvalId:approval.id,reason,cause:error instanceof Error?error.message:'unknown'});
   return false;
  }
+}
+
+/**
+ * Persists that a task waits before its next attempt because its dispatches in a row ended without a grant: one event
+ * per latest claim (it names the time of the next attempt), plus the task detail. It is no impediment and does not
+ * lengthen any delay. Never throws.
+ */
+export async function recordDispatchPause(input:{taskId:string;projectId:string;approvalId:string;nextAttemptAt:string}):Promise<boolean>{
+ const {taskId,projectId,approvalId,nextAttemptAt}=input;
+ try{
+  const db=getSupabaseAdminClient();
+  const seen=await db.from('project_events').select('id').eq('project_id',projectId).eq('event',DISPATCH_PAUSE_EVENT)
+   .eq('data->>approvalId',approvalId).limit(1).returns<{id:string}>();
+  if(seen.error)throw Error('Dispatch pause history unavailable');
+  if(seen.data?.length)return false;
+  const written=await db.from('project_events').insert({id:eventId([DISPATCH_PAUSE_EVENT,taskId,approvalId]),project_id:projectId,event:DISPATCH_PAUSE_EVENT,
+   data:{taskId,approvalId,nextAttemptAt}});
+  if(written.error)throw Error(brief(databaseMessage(written.error),200));
+  await noteTaskDetail(taskId,pauseText(nextAttemptAt));
+  return true;
+ }catch(error){
+  console.error('[Delivery] Dispatch pause not recorded',{taskId,approvalId,cause:error instanceof Error?error.message:'unknown'});
+  return false;
+ }
+}
+
+/** Status prose for a recorded wait before the next dispatch. */
+export function pauseText(nextAttemptAt:string):string{
+ return 'The latest dispatches in a row started no work. The next attempt follows by itself after '+nextAttemptAt+'; saved work and authority are unchanged.';
 }
 
 /** Status prose for a recorded impediment. */

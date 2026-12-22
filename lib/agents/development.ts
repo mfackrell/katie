@@ -4,7 +4,7 @@ import {authenticateTask4aFailedRun,loadTask4aLinkedDiagnostics} from '../../scr
 import {encodeDeveloperHandoff,readDeveloperHandoff,classifyDeveloperDispatchAuthority,type DeveloperDispatchPayload} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
 import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryContinued,FirstRunBaseline,DispatchStop} from '@/lib/projects/lifecycle-owner-types';
 import deliveryPolicy from '@/config/delivery-policy.json';
-import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,ungrantedDispatchWait,recordLifecycleImpediment,recordDispatchRefusal} from '@/lib/projects/delivery-impediments';
+import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,ungrantedDispatchWait,recordLifecycleImpediment,recordDispatchRefusal,recordDispatchPause} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
 import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval} from '@/lib/projects/delivery-upkeep';
 import {awaitsDecision,commitOnStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
@@ -861,8 +861,13 @@ export async function maintainDeliveryAuthorizations(){
   // lapsed unclaimed, the task is planned here under the same gate: never when revoked, and only under the owner's
   // standing authorization (when it cannot be read, the task stays as it is for this pass).
   if(task.status==='dispatching'&&!firstRunCandidate(task.external)&&(authority.revoked_at!==null||Date.parse(authority.deadline)>Date.now()||await coverage(authority)!==true))continue;
-  // What follows a dispatch that ended without an execution grant waits longer each time in a row.
-  if(task.status==='blocked'&&claimedDispatchApproval(task.external)!==null&&await dispatchPause(task.id,authority.project_id)>0)continue;
+  // What follows a dispatch that ended without an execution grant waits longer each time in a row. The wait is
+  // recorded once with the time of the next attempt, so that it can be told from a task nobody continues.
+  const ended=task.status==='blocked'?claimedDispatchApproval(task.external):null,wait=ended===null?0:await dispatchPause(task.id,authority.project_id);
+  if(wait>0){
+   if(Number.isFinite(wait))await recordDispatchPause({taskId:task.id,projectId:authority.project_id,approvalId:ended!,nextAttemptAt:new Date(Date.now()+wait).toISOString()});
+   continue;
+  }
   summary.inspected++;
   let snapshotHash:string|null=null;
   try{
@@ -1032,6 +1037,14 @@ export async function dispatchDevelopment(task: AgentTask, project?: Context, as
       }
       if(project.organizationVersion===1){
         const delegated=await getSupabaseAdminClient().rpc<boolean>('project_org_prepare_native',{p_task:task.id,p_lease:assignmentLease??null});
+        // The preparation is one database transaction: when it fails, nothing was granted, nothing was sent and it can
+        // be made again. A young task is prepared again at its next poll, so a timeout or a verification that is being
+        // renewed does not end it. The responsible manager decides about a task that still cannot be prepared then,
+        // and at once about a preparation the database answered with an exception for that manager.
+        if(delegated.error&&Date.now()-Date.parse(task.created_at??'')<deliveryPolicy.upkeep.preparationRetrySeconds*1000){
+          console.warn('[Native dispatch] Preparation failed and is made again',{task:task.id,reason:databaseMessage(delegated.error).slice(0,300)});
+          return persist(task,'dispatching','The authority of this coding task could not be prepared yet. Nothing was sent; it is prepared again automatically.');
+        }
         if(delegated.error||delegated.data!==true)return persist(task,'blocked','Delegated native capacity or scope is unavailable; the responsible manager must resolve the exception.');
         return persist(task,'dispatching','Native task authority derived from the original owner envelope and management delegation. Awaiting trusted dispatch.');
       }

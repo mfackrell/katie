@@ -17,6 +17,10 @@
 -- (project_org_native_ready; project_org_native_condition reads them with or without the two deadlines a delivery
 -- decision moves). An approval decided from the first-run baseline is claimed only while the database still attests
 -- that baseline and the organization is ready; every other claim is unchanged.
+--
+-- A task of an organization project whose first authority could not be prepared yet waits at its own worker, which
+-- prepares it again at every poll and hands it to its manager after a bounded time. The recovery of parked dispatches
+-- leaves such a waiting task alone: counted as a failed dispatch, two waits would block the whole project.
 begin;
 
 create or replace function public.developer_first_run_baseline(p_task uuid)
@@ -178,6 +182,20 @@ $new$ -- first-run-delivery-chain-leaf: prepared while the newest approval of th
       where y.revoked_at is not null))
  then return true;end if;$new$,
   'project_org_prepare_native_hierarchy');
+end $patch$;
+
+-- A coding task of an organization project that waits for its first authority is prepared again by its own worker.
+-- The recovery of parked dispatches counted that wait as a recovery and ended the project at the second one.
+do $patch$
+declare body text:=pg_get_functiondef('public.recover_project_development_dispatch(uuid)'::regprocedure);
+begin
+ if position('first-run-preparation-wait' in body)>0 then return; end if;
+ execute pg_temp.first_run_replace(body,
+$old$(t.id IS NULL OR t.status IN ('draft','submitted') OR (t.status='dispatching' AND t.external ? 'attempted')) THEN RETURN false; END IF;$old$,
+$new$(t.id IS NULL OR t.status IN ('draft','submitted') OR (t.status='dispatching' AND t.external ? 'attempted')
+   -- first-run-preparation-wait: the task's worker prepares it again.
+   OR (t.status='dispatching' AND p.organization_version=1)) THEN RETURN false; END IF;$new$,
+  'recover_project_development_dispatch');
 end $patch$;
 
 do $patch$
