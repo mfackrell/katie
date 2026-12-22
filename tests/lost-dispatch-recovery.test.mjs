@@ -77,7 +77,7 @@ test('a lost successor dispatch is recorded as a dispatch stop whatever complete
  assert.equal(h.seen.events.length,1);
  const [event]=h.seen.events;
  assert.deepEqual([event.table,event.project_id,event.event],['project_events','p','developer_native_dispatch_lost']);
- assert.deepEqual(event.data,{taskId:'t',approvalId:'B',claimedAt:since,releaseSha:release,stop:write.values.external.dispatchStop});
+ assert.deepEqual(event.data,{taskId:'t',approvalId:'B',claimedAt:since,releaseSha:release,runs:1,stop:write.values.external.dispatchStop},'with the number of runs seen: none at all is another failure than a run that got nothing');
  assert.deepEqual(h.seen.refusals,[]);
  // One listing of the handoff window, of every event.
  assert.equal(h.seen.listings.length,1);

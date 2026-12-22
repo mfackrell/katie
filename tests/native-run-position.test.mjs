@@ -24,7 +24,8 @@ const functions=(()=>{
 })();
 const snapshotOf=line('const snapshot=label=>');
 const completed=line('  onCompleted:(evidence,full)=>').slice('  onCompleted:'.length,-'});'.length);
-const authorityEnded=line('  if(phaseLiveError||phaseLive!==true){');
+const authorityEnded=(()=>{const from=host.indexOf('  if(phaseLive!==true){'),to=host.indexOf('\n  }\n',from);
+ assert.ok(from>0&&to>from&&host.indexOf('if(phaseLive!==true)',from+10)<0,'one host statement ends a phase without live authority');return host.slice(from,to+4);})();
 const phaseArmed=line('  activeWipPhase={phase,reviewFindings:findings,...(reviewing');
 const runEnd=host.slice(host.indexOf(' try{preserveWip();}catch{'),host.indexOf(' // Upload only the exact capture'));
 const finalState=line(" snapshot('final');saveDiagnostics();");
@@ -134,10 +135,11 @@ function endRun(f,options={}){
  return outcome(context);
 }
 // A run of the actual lifecycle under a delivery plan whose first paid phase ends the run: `worker` is what the
-// phase's process did to the workspace before it failed, `live:false` ends the phase's authority before it starts.
+// phase's process did to the workspace before it failed, `live:false` ends the phase's authority before it starts, and
+// `live:null` is an authority that could not be read.
 async function lifecycleRun(f,{worker=()=>{},live=true,deadline=null,...options}){
  const context=hostContext(f,options);
- Object.assign(context,{lifecycle:executeNativeDevelopmentLifecycle,bounds,deadline,worker,phaseLiveError:null,phaseLive:live,
+ Object.assign(context,{lifecycle:executeNativeDevelopmentLifecycle,bounds,deadline,worker,nativeStopError,phaseLive:live,
   commitCandidate:async()=>assert.fail('no candidate is committed'),verifyCandidate:async()=>assert.fail('nothing is verified')});
  await vm.runInNewContext('(async()=>{\n'+snapshotOf+'\n'+functions+'\nconst onCompleted='+completed+';\ntry{\n'+
   ' await lifecycle({recovery,bounds,deadline,verifyFirst:true,qualifiedLifecycle:true,observations:[],commitCandidate,verifyCandidate,onCompleted,\n'+
@@ -413,6 +415,11 @@ test('under a delivery plan a first run that wrote nothing leaves an accepted bo
  const idle=await lifecycleRun(f,{run:'202',recovery});
  assert.deepEqual(idle.phases,[{phase:'implementation',budget:'repair'}]);boundary(idle,rounds(1,1));assert.equal(f.refs().length,2);
  await f.restore(idle.diagnostics);
+ // An authority that could not be read leaves the same position, and is a failure the plan continues.
+ const h=fixture(t),unread=await lifecycleRun(h,{run:'201',live:null});
+ assert.deepEqual([stopped,unread].map(run=>classifyNativeStop({error:run.failure})),['scope_or_authority','infrastructure']);
+ assert.deepEqual([unread.record.version,unread.record.phase,unread.record.lastCompleted],[2,'implementation',{checkpointSha:h.start,nativeRounds:rounds(1,0)}]);
+ await h.restore(unread.diagnostics);
  // No time left for the first phase: nothing started and no round was taken.
  const g=fixture(t),late=await lifecycleRun(g,{run:'201',deadline:{canStart:()=>({allowed:false,required:1800,remaining:10})}});
  assert.deepEqual(late.phases,[]);assert.deepEqual(late.failure.nativeStop,{kind:'run_time_exhausted',phase:'implementation'});

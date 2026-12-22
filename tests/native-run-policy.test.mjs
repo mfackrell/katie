@@ -179,7 +179,7 @@ test('every failure of a run maps to exactly one reason; unknown denials are nev
  assert.equal(kind('NATIVE_CAPACITY_NOT_GUARANTEED: ledger'),'capacity_not_guaranteed');
  assert.equal(kind('NATIVE_HOST_DENIED: native review failed; evidence retained','deadline'),'run_time_exhausted');
  for(const failure of ['authorization','host-stop','admission','request-schema'])assert.equal(kind('NATIVE_HOST_DENIED: native repair failed; evidence retained',failure),'scope_or_authority');
- for(const failure of ['upstream-uncertain','gateway-failure'])assert.equal(kind('NATIVE_HOST_DENIED: native repair failed; evidence retained',failure),'infrastructure');
+ for(const failure of ['upstream-uncertain','gateway-failure','authority-unreadable'])assert.equal(kind('NATIVE_HOST_DENIED: native repair failed; evidence retained',failure),'infrastructure');
  assert.equal(kind('NATIVE_HOST_DENIED: native implementation failed; evidence retained'),'infrastructure','a crashed worker is not an authority failure');
  assert.equal(kind('NATIVE_VERIFICATION_INFRASTRUCTURE: verifier unavailable'),'infrastructure');
  assert.equal(kind('NATIVE_HOST_DENIED: deterministic verification interrupted'),'infrastructure');

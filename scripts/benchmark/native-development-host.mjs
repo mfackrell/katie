@@ -627,11 +627,25 @@ try{
   return {...decision,reviewedHeadSha};
  };
  const safelyRunPhase=async(phase,findings='',options={})=>{
+  // Whether the grant is live, or null when the database gave no answer three times in a row. No answer is not a
+  // stopped grant: it ends the run as an infrastructure failure, which its plan continues.
+  const grantLive=async()=>{
+   for(let attempt=1;;attempt++){
+    const {data,error}=await db.rpc(task4a?'task4a_native_live':ordinary?'developer_gateway_execution_live':'benchmark_gateway_execution_live',{p_digest:tokenDigest(grantToken),...(ordinary?{p_project:project.id}:{p_trial:proof.trialId}),p_epoch:executionEpoch});
+    if(!error)return data===true;
+    if(attempt===3)return null;
+    await new Promise(resolve=>setTimeout(resolve,attempt*2000));
+   }
+  };
   stopPhase=phase;
   if(providerExecution){if(proof.recovery&&phase!=='final-review')denied('checkpoint continuation is final-review only');await assertProviderLive();return runPhase(phase,findings);}
   if(phase==='repair'){for(const stage of ['repair','verification','final_review'])capacityCompletedStages.delete(stage);capacityNotRequiredStages.delete('repair');}
-  const {data:phaseLive,error:phaseLiveError}=await db.rpc(task4a?'task4a_native_live':ordinary?'developer_gateway_execution_live':'benchmark_gateway_execution_live',{p_digest:tokenDigest(grantToken),...(ordinary?{p_project:project.id}:{p_trial:proof.trialId}),p_epoch:executionEpoch});
-  if(phaseLiveError||phaseLive!==true){activeWipPhase={phase,reviewFindings:findings,boundary:true};preserveWip();denied('native phase authority stopped or expired');}
+  const phaseLive=await grantLive();
+  if(phaseLive!==true){
+   activeWipPhase={phase,reviewFindings:findings,boundary:true};preserveWip();
+   if(phaseLive===null)throw nativeStopError('infrastructure',phase,'native phase authority could not be read');
+   denied('native phase authority stopped or expired');
+  }
   await forecastCapacity(phase);diagnostics.capacityForecasts.push(latestCapacityForecast);diagnostics.capacityForecasts=diagnostics.capacityForecasts.slice(-12);saveDiagnostics();
   pauseForCapacity(phase,findings);
   // Retry only a positively identified process interruption. Any gateway denial,
@@ -660,10 +674,9 @@ try{
       .in('state',['reserved','unresolved']).limit(1);
     if(ledgerError||!Array.isArray(pending)||pending.length)
      denied('native recovery requires authoritative reconciliation of pending provider charges');
-    const {data:stillLive,error:liveError}=await db.rpc(task4a?'task4a_native_live':ordinary?'developer_gateway_execution_live':'benchmark_gateway_execution_live',{
-     p_digest:tokenDigest(grantToken),...(ordinary?{p_project:project.id}:{p_trial:proof.trialId}),p_epoch:executionEpoch
-    });
-    if(liveError||stillLive!==true)denied('native recovery grant stopped or expired');
+    const stillLive=await grantLive();
+    if(stillLive===null)throw nativeStopError('infrastructure',phase,'native recovery grant could not be read');
+    if(stillLive!==true)denied('native recovery grant stopped or expired');
     // Only commit-stable source is eligible for retry; partial interrupted
     // edits are retained in separate unverified WIP tags before reset.
     // All new provider attempts still require fresh admission.
@@ -674,6 +687,10 @@ try{
    }
   }
  };
+ // An answer that shows a stop ends the run at once. An answer that could not be read is not a stop: every provider
+ // call proves its live grant by itself, so the worker goes on, and only a bounded time without any answer ends the
+ // run, as an infrastructure failure that its plan continues.
+ let unreadableSince=null;
  stopTimer=setInterval(async()=>{
   try{
    // The graceful run deadline ends the running child; its work in progress is preserved by the host.
@@ -683,10 +700,19 @@ try{
     readOne('benchmark_execution_grants','id',grantId,'stopped_at,revoked_at,deadline'),
     readOne('work_projects','id',proof.projectId,'status,deadline,approval_hash,approved_hash')
    ]);
+   unreadableSince=null;
    if(g.stopped_at||g.revoked_at||new Date(g.deadline)<=new Date()||
       p.status!=='running'||new Date(p.deadline)<=new Date()||
       !p.approved_hash||p.approved_hash!==p.approval_hash){gatewayFailure??='host-stop';child?.kill('SIGKILL');}
-  }catch{gatewayFailure??='host-stop';providerAbort?.abort();child?.kill('SIGKILL')}
+  }catch{
+   if(providerExecution)gatewayFailure??='host-stop';
+   else{
+    unreadableSince??=Date.now();
+    if(Date.now()-unreadableSince<NATIVE_RUN_POLICY.authorityUnreadableSeconds*1000)return;
+    gatewayFailure??='authority-unreadable';
+   }
+   providerAbort?.abort();child?.kill('SIGKILL');
+  }
  },3000);
  // Run the existing trusted deterministic/build/browser verifier before the
  // one paid correction. Candidate commands remain inside its credential-free sandbox.
