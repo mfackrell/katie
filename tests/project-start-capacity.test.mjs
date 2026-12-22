@@ -214,7 +214,7 @@ test('a plan is saved for approval only with the measurement that admits it', as
 test('a plan that does not fit is not saved: it stops by name before anything else is decided', async () => {
   for (const [name, make] of Object.entries(admissions)) for (const [profile, grow, check] of [
     ['software', plan => { plan.requirements = Array(30).fill('r'.repeat(400)); plan.milestones[1].instruction = 'x'.repeat(3000); }, /^Start capacity exceeded: development\.objective [\d,]+ of 12,000 characters \([\d,]+ over, milestone 2\)/],
-    ['game', plan => { plan.game.acceptance.scenarios[0].description = 'x'.repeat(27000); plan.milestones[1].instruction = 'x'.repeat(3000); }, /^Start capacity exceeded: development\.evidence [\d,]+ of 30,000 characters \([\d,]+ over, milestone 2\)/]]) {
+    ['game', plan => { plan.requirements = Array(30).fill('r'.repeat(400)); }, /^Start capacity exceeded: assessment\.objective [\d,]+ of 12,000 characters \([\d,]+ over, milestone 2\)/]]) {
     // With a repository the baseline would be read from GitHub.
     const [p, given, spec] = make({profile, repository_id: randomUUID()});
     grow(spec);
@@ -312,12 +312,12 @@ test('findings of every stored form are listed', async () => {
   }
 });
 test('findings that do not fit are counted in the start, and a repair without any room for them stops by name', async () => {
-  const [p, given] = repairing({profile: 'game'}), long = 'Long finding. '.repeat(1500), events = [retry({findings: ['Reset fails.', long, 'Row 2 is cut.', long]})];
+  const [p, given] = repairing({profile: 'game'}), long = 'Long finding. '.repeat(400), events = [retry({findings: ['Reset fails.', long, 'Row 2 is cut.', long]})];
   const f = coordinator(p, {...given, events});
   assert.deepEqual(await f.tick(), processed);
   assert.deepEqual(f.finishes().map(a => a.p_action), ['child']);
   assert.equal(findingsOf(f.finishes()[0].p_data, p), `${LIST}1. Reset fails.\n2. ${long.trim()}\n3. Row 2 is cut.\n1 of 4 findings are not shown, because this start has no room for them. The complete list is saved with the repair.`);
-  p.spec.game.acceptance.scenarios[0].description = 'x'.repeat(30000);
+  p.spec.milestones[0].instruction = 'x'.repeat(30000);
   const full = coordinator(p, {...given, events});
   await full.tick();
   assert.match(block(full).detail, /^Start capacity exceeded: development\.evidence /);

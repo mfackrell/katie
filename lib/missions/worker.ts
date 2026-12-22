@@ -7,7 +7,7 @@ import {ProviderAvailabilityError} from '@/lib/orchestration/routing';
 import {createHash} from 'node:crypto';
 import {EXECUTIVE_SOURCE_MARKER,sourceReportsForMission,executiveSourceGroups,executiveSourceManifest} from '@/lib/executive/source-handoff';
 import {repositoryInspection,workflowInspection,readOnlyRepositoryObjective} from './inspection';
-import {assessmentRequestEvidence,gameAssessmentCapacity} from '@/lib/projects/game-evidence';
+import {assessmentRequestEvidence,developmentRequestEvidence,gameAssessmentCapacity} from '@/lib/projects/game-evidence';
 import {GAME_RULE_CATEGORIES} from '../../scripts/project-game-rules.mjs';
 import {COMPACT_GAME_INSTRUCTION,validateGameSpecificationResponse,compactValidatedGameSpecification,specificationTextHash} from '@/lib/projects/game-specification-transport';
 import {GAME_SPECIFICATION_FORMAT} from '@/lib/projects/game-specification-format';
@@ -15,7 +15,7 @@ import {gameCoverageRepair} from '@/lib/projects/game-coverage-repair.mjs';
 import {validateProjectPlan,projectPlanSchema,gameSpecificationView,canonical,digest,type ProjectPlan} from '@/lib/projects/contract';
 import {StartCapacityUnavailable,planCapacityOfProject,startCapacityDetail,startCapacityFeedback,START_CAPACITY_PREFIX,type StartCapacity} from '@/lib/projects/start-capacity';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
-import {getDevelopmentProjectContext,acceptanceBinding,projectRpc,projectRuns} from '@/lib/projects/store';
+import {approvedGame,getDevelopmentProjectContext,acceptanceBinding,projectRpc,projectRuns} from '@/lib/projects/store';
 import {projectId} from '@/lib/projects/contract';
 import {gameProjectIntent} from '@/lib/projects/chat';
 import { agentRpc } from '@/lib/agents/store';
@@ -71,8 +71,11 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const sourceReports=mission.objective.includes(EXECUTIVE_SOURCE_MARKER)?await sourceReportsForMission(mission.id):null;
  const sourceGroups=sourceReports?executiveSourceGroups(sourceReports):[];
  if(sourceReports)mission.project_evidence={...((mission.project_evidence??{}) as Record<string,unknown>),executiveSources:executiveSourceManifest(sourceReports)};
+ // A coding assignment sends no request of its own, so it needs no cited record.
  const requestEvidence=mission.project_kind==='assessment'
-  ?await assessmentRequestEvidence(mission.project_evidence,mission.project_id,projectRuns):mission.project_evidence;
+  ?await assessmentRequestEvidence(mission.project_evidence,mission.project_id,projectRuns)
+  :mission.project_kind==='development'&&job.role!=='development'
+   ?await developmentRequestEvidence(mission.project_evidence,mission.project_id,approvedGame):mission.project_evidence;
  const gameDelivery=Boolean(mission.project_id)&&((mission.project_kind==='development'&&Boolean((requestEvidence as {gameContract?:unknown}|null)?.gameContract))||
    (mission.project_kind==='assessment'&&Boolean((requestEvidence as {gameRules?:unknown}|null)?.gameRules)));
  const completed=saved.jobs.filter(j=>j.status==='completed');

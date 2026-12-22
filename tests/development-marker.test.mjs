@@ -6,7 +6,7 @@ import ts from 'typescript';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
 import {frozenDispatchMarker,frozenNativeMarker} from './fixtures/start-composition-frozen.mjs';
-import {parseProjectContext} from '../scripts/project-context.mjs';
+import {parseProjectContext,projectMarker} from '../scripts/project-context.mjs';
 
 // The two places of the dispatch that write the project marker, run as written, against the frozen composition each of
 // them had before they shared one builder. The coding workflow signs and compares this text, so every byte counts.
@@ -17,7 +17,7 @@ const between=(from,to)=>{
  assert.ok(start>0&&end>start&&source.indexOf(from,start+1)<0,'The place is in the source once: '+from);
  return ts.transpileModule(source.slice(start,end+to.length),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 };
-const dispatch=between('const routed=providerDeadline?',"toString('base64url')+' -->\\n\\n';"),native=between("const projectHeader='<!-- katie-project: '","toString('base64url')+' -->';");
+const dispatch=between('const routed=providerDeadline?',"toString('base64url')+' -->\\n\\n';"),native=between('const projectHeader=projectMarker(','reviewModel:a.model}));');
 const text=json=>'<!-- katie-project: '+Buffer.from(json).toString('base64url')+' -->';
 
 const fixture=gameFixture(),scope=['app/counter/','tests/counter.test.mjs'];
@@ -40,15 +40,15 @@ test('a dispatch writes the marker it wrote before, for every binding and every 
 });
 test('an approved coding run writes the marker it wrote before, for every binding',()=>{
  for(const c of bindings){
-  const written=vm.runInNewContext(native+';projectHeader',{c,a:{model:'gpt-5.3-codex',id:'approval'},projectMarkerContext,Buffer});
+  const written=vm.runInNewContext(native+';projectHeader',{c,a:{model:'gpt-5.3-codex',id:'approval'},projectMarkerContext,projectMarker});
   assert.equal(written,text(frozenNativeMarker(c,{model:'gpt-5.3-codex'})));
  }
- assert.equal(source.split('<!-- katie-project: \'').length-1,2,'No third place writes a project marker');
+ assert.deepEqual(["'<!-- katie-project: '",'projectMarker('].map(text=>source.split(text).length-1),[1,1],'No third place writes a project marker');
 });
 test('the coding workflow reads both markers back',()=>{
  for(const c of bindings.filter(c=>c.cumulativePaths!==null)){
   const {version,projectId,baseSha,baselineSha,allowedPaths,contractHash,contract}=c;
-  const read=parseProjectContext(vm.runInNewContext(native+';projectHeader',{c,a:{model:'gpt-5.3-codex'},projectMarkerContext,Buffer}));
+  const read=parseProjectContext(vm.runInNewContext(native+';projectHeader',{c,a:{model:'gpt-5.3-codex'},projectMarkerContext,projectMarker}));
   assert.deepEqual(JSON.parse(JSON.stringify(read)),JSON.parse(JSON.stringify({version,projectId,baseSha,baselineSha,allowedPaths,...(c.cumulativePaths?{cumulativePaths:c.cumulativePaths}:{}),contractHash,contract,codingModel:'gpt-5.3-codex',reviewModel:'gpt-5.3-codex',...(c.game?{game:c.game,gameFinal:c.gameFinal}:{})})));
  }
 });

@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {browserContract,digest,gameSpecificationView,type ProjectPlan} from '@/lib/projects/contract';
+import {citedGame} from '@/lib/projects/game-evidence';
 
 const PACKAGE_MARKER='\nDIRECTOR WORK PACKAGE (within approved milestone):\n';
 const row=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
@@ -119,10 +120,29 @@ function namedMilestoneEvidence<T extends Record<string,unknown>>(input:T,named:
  return JSON.stringify(view).length<JSON.stringify(input).length?view:input;
 }
 
+// A large game can exceed the request for the report on its own. Only then that request shows the game without the steps of
+// its scenarios, and where even that does not fit, its citation. The independent review always shows the complete game.
+const SHORTER_GAME='This request has no room for the complete approved game, so gameContract leaves out the steps of its scenarios, or everything but its hash. The receipts in evidence state what was executed and verified against the complete game, and the independent reviewer reads all of it.';
+function shorterGames(project:Record<string,unknown>|null):Record<string,unknown>[]{
+ const game=row(project?.gameContract),acceptance=row(game?.acceptance),scenarios=acceptance?.scenarios;
+ if(!Array.isArray(scenarios)||!scenarios.every(scenario=>Array.isArray(row(scenario)?.steps)))return [];
+ const counted=scenarios.map(scenario=>({...scenario,steps:scenario.steps.length+' steps, not shown'}));
+ return [{...game,acceptance:{...acceptance,scenarios:counted}},citedGame(game)].map(gameContract=>({...project,gameContract,gameContractNote:SHORTER_GAME}));
+}
+/** The evidence of a development request. A writer's request that does not fit its limit is built again with a shorter game. */
+export function encodeDevelopmentPackageEvidence<T extends Record<string,unknown>>(input:T,phase:string|null|undefined,writerLimit?:number):T|Record<string,unknown>{
+ const fits=(view:unknown)=>writerLimit===undefined||JSON.stringify(view).length<=writerLimit,complete=packageEvidenceView(input,phase,writerLimit);
+ if(phase==='development'&&!fits(complete))for(const projectEvidence of shorterGames(row(input.projectEvidence))){
+  const shorter=packageEvidenceView({...input,projectEvidence},phase,writerLimit);
+  if(fits(shorter))return shorter;
+ }
+ return complete;
+}
+
 /** Unpack the native JSON string once and reference only identical browser
  * steps. The complete model contract, current receipts and unique findings stay
  * intact. Saved objectives/evidence are never changed by this request view. */
-export function encodeDevelopmentPackageEvidence<T extends Record<string,unknown>>(input:T,phase:string|null|undefined,writerLimit?:number):T|Record<string,unknown>{
+function packageEvidenceView<T extends Record<string,unknown>>(input:T,phase:string|null|undefined,writerLimit?:number):T|Record<string,unknown>{
  if(phase!=='development'||typeof input.objective!=='string'||Object.hasOwn(input,'developmentEvidenceEncoding'))return input;
  const objective=input.objective,at=objective.lastIndexOf(PACKAGE_MARKER);
  const evidence=row(input.projectEvidence),game=row(evidence?.gameContract),milestone=row(evidence?.approvedMilestone);

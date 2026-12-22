@@ -3,11 +3,14 @@ import {validateProjectGame} from './project-game-rules.mjs';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { gzipSync, gunzipSync } from 'node:zlib';
 export const GAME_PROJECT_CONTEXT_VERSION = 1;
-// The two fixed sizes of a project marker: the characters of its encoded form and the bytes of the JSON it carries.
+// The fixed sizes of a project marker: the characters of its encoded form, the bytes it holds, and the bytes of the JSON
+// that a compressed one unpacks to. No approved plan reaches the last one: a specification has at most 40,000 characters
+// without its repeated browser steps, a marker holds each of them at most twice, and a character takes at most three bytes.
 export const PROJECT_MARKER_MAX_ENCODED = 42667;
 export const PROJECT_MARKER_MAX_BYTES = 32000;
-export function projectMarkerBytes(context) { return Buffer.byteLength(JSON.stringify(context)); }
+export const PROJECT_MARKER_MAX_JSON = 262144;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function exact(value, keys) {
@@ -36,6 +39,29 @@ export function canonicalJSON(value) {
   return JSON.stringify(value);
 }
 export function contractHash(contract) { return createHash('sha256').update(canonicalJSON(contract)).digest('hex'); }
+// What a marker holds for a context: its JSON, and only where that is longer than a marker may hold its canonical JSON
+// compressed with gzip. The canonical form gives a context one size, whatever order its keys come in.
+function markerBytes(context) {
+  const json = Buffer.from(JSON.stringify(context));
+  return json.length > PROJECT_MARKER_MAX_BYTES && json.length <= PROJECT_MARKER_MAX_JSON ? gzipSync(canonicalJSON(JSON.parse(json))) : json;
+}
+export function projectMarkerBytes(context) { return markerBytes(context).length; }
+// The value of an encoded marker, not yet validated. Gzip begins with the bytes 1f 8b, which no JSON text begins with.
+export function decodeProjectMarker(encoded) {
+  if (encoded.length > PROJECT_MARKER_MAX_ENCODED) throw Error('Project marker exceeds bounds');
+  const bytes = Buffer.from(encoded, 'base64url');
+  if (bytes.length > PROJECT_MARKER_MAX_BYTES || bytes.toString('base64url') !== encoded) throw Error('Invalid project encoding');
+  const parse = json => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(json));
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return parse(bytes);
+  let unpacked;
+  try { unpacked = gunzipSync(bytes, { maxOutputLength: PROJECT_MARKER_MAX_JSON, info: true }); } catch { throw Error('Invalid compressed project encoding'); }
+  // Gunzip ignores whatever follows a zero byte after the end of the data. A marker has nothing there.
+  if (unpacked.engine.bytesWritten !== bytes.length) throw Error('Invalid compressed project encoding');
+  const json = unpacked.buffer, context = parse(json);
+  // One content has one text: compressed only where the plain JSON does not fit, and then exactly the canonical JSON.
+  if (json.length <= PROJECT_MARKER_MAX_BYTES || !json.equals(Buffer.from(canonicalJSON(context)))) throw Error('Compressed project marker without need or not canonical');
+  return context;
+}
 export function validateContract(contract) {
   exact(contract, ['path', 'scenarios']);
   internalPath(contract.path);
@@ -94,16 +120,13 @@ export function parseProjectContext(request) {
   if (!occurrences.length) return null;
   const markers = [...request.matchAll(/<!-- katie-project: ([A-Za-z0-9_-]+) -->/g)];
   if (occurrences.length !== 1 || markers.length !== 1) throw Error('Malformed or duplicate project marker');
-  const encoded = markers[0][1];
-  if (encoded.length > PROJECT_MARKER_MAX_ENCODED) throw Error('Project marker exceeds bounds');
-  const bytes = Buffer.from(encoded, 'base64url');
-  if (bytes.length > PROJECT_MARKER_MAX_BYTES || bytes.toString('base64url') !== encoded) throw Error('Invalid project encoding');
-  return validateProjectContext(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+  return validateProjectContext(decodeProjectMarker(markers[0][1]));
 }
 export function projectMarker(context) {
   validateProjectContext(context);
-  if (projectMarkerBytes(context) > PROJECT_MARKER_MAX_BYTES) throw Error('Project marker exceeds bounds');
-  return `<!-- katie-project: ${Buffer.from(JSON.stringify(context)).toString('base64url')} -->`;
+  const bytes = markerBytes(context);
+  if (bytes.length > PROJECT_MARKER_MAX_BYTES) throw Error('Project marker exceeds bounds');
+  return `<!-- katie-project: ${bytes.toString('base64url')} -->`;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {

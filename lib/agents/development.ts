@@ -24,6 +24,7 @@ import {chooseProvider} from '@/lib/router/master-router';
 import { Octokit } from "@octokit/rest";
 import { inflateRawSync } from "node:zlib";
 import { packDevelopmentRequest, unpackDevelopmentRequest } from '../../scripts/request-envelope.mjs';
+import { projectMarker } from '../../scripts/project-context.mjs';
 import { encodeNativeHandoff, readNativeHandoff } from '../../scripts/benchmark/native-dispatch-contract.mjs';
 import { z } from "zod";
 import { getSupabaseAdminClient } from "@/lib/data/supabase/admin";
@@ -1803,9 +1804,12 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
   }
   const proof:DeveloperDispatchPayload={...authority,taskId:task.id,projectId:c.projectId,approvalId:a.id,accountId:a.account_id,scopeHash:c.scopeHash,contractHash:c.contractHash,baselineSha:c.baselineSha,releaseSha:release,expiresAt:Math.min(Date.now()+deliveryPolicy.upkeep.handoffValiditySeconds*1000,Date.parse(a.deadline))};
   const header=encodeDeveloperHandoff({...proof,productionRuntime:sealNativeProductionRuntime(process.env.SUPABASE_SERVICE_ROLE_KEY??'',proof,key)},key);
-  const projectHeader='<!-- katie-project: '+Buffer.from(JSON.stringify(projectMarkerContext(c,{codingModel:a.model,reviewModel:a.model}))).toString('base64url')+' -->';
   const source=c.originalUserOutcome&&c.approvedMilestone?c.originalUserOutcome+'\n'+JSON.stringify(c.approvedMilestone)+'\n':'';
-  const body=packDevelopmentRequest(marker(task)+'\n\n'+header+'\n'+projectHeader+'\n'+source+task.input+'\n\nSaved agent responsibilities:\n'+task.snapshot.instructions+'\nDefinition version: '+task.definition_version,marker(task));
+  let body:string;
+  try{
+   const projectHeader=projectMarker(projectMarkerContext(c,{codingModel:a.model,reviewModel:a.model}));
+   body=packDevelopmentRequest(marker(task)+'\n\n'+header+'\n'+projectHeader+'\n'+source+task.input+'\n\nSaved agent responsibilities:\n'+task.snapshot.instructions+'\nDefinition version: '+task.definition_version,marker(task));
+  }catch(error){await refuse('request_unavailable',error);continue;} // A request that cannot be written denies this approval, not the ones after it.
   const issue=Number(task.external.issueNumber);
   const pregrantTransport=task.external.pregrantTransportRun!==undefined&&
     a.developer_authority?.retainedCapacityAmendment?.version==='authenticated-retained-wip-capacity-v1';

@@ -7,7 +7,7 @@ import {modules} from './helpers/load-project-modules.mjs';
 import {measuring, measuredStart, jsonbText, packageContract, startGoal, developmentInput} from './helpers/start-measure.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
 import * as frozen from './fixtures/start-composition-frozen.mjs';
-import {PROJECT_MARKER_MAX_BYTES, projectMarkerBytes} from '../scripts/project-context.mjs';
+import {projectMarkerBytes} from '../scripts/project-context.mjs';
 
 // The size of a phase start is measured where the start is composed. One module composes the starts, so that what is
 // measured before a plan is approved, before a package is commissioned and before a stop is lifted is what starts.
@@ -197,19 +197,19 @@ test('a plan fits up to each of its six limits and not one character further', a
   const cases = {
     'development.objective': ['software', {}, (spec, fill) => { spec.milestones[0].instruction = fill; }],
     'development.input': ['software', {inputLimit: 9000}, (spec, fill) => { spec.milestones[0].instruction = fill; }],
-    'development.evidence': ['game', {}, (spec, fill) => { spec.milestones[1].instruction = fill; }],
+    'development.evidence': ['game', {}, (spec, fill) => { spec.milestones[1].instruction = fill; }, 28000],
     'development.marker': ['software', {agentLimit: 1e6, inputLimit: 1e6}, (spec, fill) => { spec.finalContract.scenarios[0].name = fill; spec.milestones[0].contract = spec.finalContract; }],
     'assessment.objective': ['game', {}, (spec, fill) => { spec.requirements = [fill]; }],
     'assessment.evidence': ['game', {}, (spec, fill) => { spec.game.rules.rules[0].description = fill; }],
   };
-  for (const [name, [profile, limits, grow]] of Object.entries(cases)) {
+  for (const [name, [profile, limits, grow, start = 2000]] of Object.entries(cases)) {
     const at = async length => {
       const p = project({profile, spec: profile === 'game' ? gamePlan() : softwarePlan()});
       grow(p.spec, 'x'.repeat(length));
       return (await capacity.planCapacity(measuring({}, p, limits), p, p.spec)).checks.find(c => c.name === name);
     };
     // From this length on the changed text is the one that decides the check.
-    const start = 2000, [first, next] = [await at(start), await at(start + 1)], room = start + Math.floor((first.limit - first.chars) / (next.chars - first.chars));
+    const [first, next] = [await at(start), await at(start + 1)], room = start + Math.floor((first.limit - first.chars) / (next.chars - first.chars));
     const [full, over] = [await at(room), await at(room + 1)];
     assert.ok(full.chars <= full.limit && over.chars > over.limit, `${name} ${JSON.stringify([full, over])}`);
     const p = project({profile, spec: profile === 'game' ? gamePlan() : softwarePlan()});
@@ -338,7 +338,7 @@ test('the room for findings is used to the last character', async () => {
     const name = profile === 'game' ? 'development.evidence' : 'development.objective', limit = profile === 'game' ? 30000 : 12000;
     const crowded = async findings => {
       const p = project({profile, spec: profile === 'game' ? gamePlan() : softwarePlan()});
-      p.spec.milestones[0].instruction += 'z'.repeat(limit - sizes((await repair(p, findings)).measured)[name]);
+      for (const _start of ['with its game', 'with a cited game']) p.spec.milestones[0].instruction += 'z'.repeat(limit - sizes((await repair(p, findings)).measured)[name]);
       return p;
     };
     // Quotes, a line break and a character of two units in JavaScript. The second finding is longer than the sentence on what is not shown.
@@ -470,8 +470,8 @@ test('no text for the writer reads as a limit of words or as a request for an au
 });
 test('the statement for a writer names the limits that are enforced', () => {
   const game = capacity.startCapacityStatement('game'), software = capacity.startCapacityStatement('software');
-  for (const [text, limits] of [[game, ['30,000 characters', '32,000 bytes', '24,000 characters']], [software, ['12,000 characters']]]) for (const limit of limits) assert.ok(text.includes(limit), limit);
-  assert.equal(PROJECT_MARKER_MAX_BYTES, 32000);
+  for (const [text, limits] of [[game, ['24,000 characters']], [software, ['12,000 characters']]]) for (const limit of limits) assert.ok(text.includes(limit), limit);
+  assert.doesNotMatch(game, /30,000|32,000|bytes/);
   assert.ok(game.startsWith('\n\nSIZE OF THE PLAN: ') && software.startsWith('\n\nSIZE OF THE PLAN: '));
   assert.notEqual(game, software);
 });

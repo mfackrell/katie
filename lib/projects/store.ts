@@ -74,6 +74,9 @@ export async function projectForChat(actor: string, chat: string) { const { data
     throw Error('Project history unavailable'); return (data?.[0] ?? null) as Project | null; }
 export async function projectRuns(id: string) { const { data, error } = await getSupabaseAdminClient().from('project_runs').select('*').eq('project_id', id).order('ordinal', { ascending: true }); if (error)
     throw Error('Project milestones unavailable'); return (data ?? []) as Run[]; }
+/** The approved game of a project, for a development that cites it. The cause stays in the text: it decides about a retry. */
+export async function approvedGame(id: string): Promise<unknown> { const { data, error } = await getSupabaseAdminClient().from('work_projects').select('spec').eq('id', id).maybeSingle<{ spec: ProjectPlan | null }>(); if (error)
+    throw Error('Approved game unavailable: ' + error.message); return data?.spec?.game ?? null; }
 export async function getDevelopmentProjectContext(jobId: string, forDispatch = false): Promise<Context | null> { const db = getSupabaseAdminClient(); const { data: j, error: e } = await db.from('mission_assignments').select('mission_id').eq('id', jobId).maybeSingle<{
     mission_id: string;
 }>(); if (e)
