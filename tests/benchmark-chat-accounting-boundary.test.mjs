@@ -11,10 +11,10 @@ const start=source.indexOf('    const benchmarkIntake =');
 const end=source.indexOf('    const repoInjectionEnabled =',start);
 assert.ok(start>0&&end>start);
 const code=ts.transpileModule(`async function gate(){${source.slice(start,end)}return {benchmarkRelay,benchmarkIntake};}exports.gate=gate;`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-async function run(message,{bound=false,status='running',phase='development',attachments=false,disabled=false,error=false}={}){
+async function run(message,{bound=false,status='running',phase='development',attachments=false,disabled=false,error=false,developer=true}={}){
  const exports={};let reads=0;
  const db={from:()=>({select(){return this},eq(){return this},async maybeSingle(){reads++;return {data:bound?{trial_id:'full-trial'}:null,error:error?{}:null}}})};
- vm.runInNewContext(code,{exports,message,currentAgentTask:()=>null,
+ vm.runInNewContext(code,{exports,message,developerConversation:developer,currentAgentTask:()=>null,
   startProjectIntent:m=>/^Build /.test(m),gameProjectIntent:m=>/game/.test(m),
   projectModificationIntent,isProjectStopIntent,isProjectFollowupSource,
   projectForChat:async()=>bound?{id:'project',status,phase}:null,loadFullBenchmarkBinding,

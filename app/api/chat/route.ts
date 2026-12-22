@@ -27,8 +27,8 @@ import { PresentationStreamFilter, parsePresentationTail, PRESENTATION_GENERATIO
 import { quarantineUnavailableModel } from "@/lib/models/registry";
 import { runSelfInspection } from "@/lib/tools/self-inspection";
 import { authorizeSelfToolCaller } from "@/lib/tools/authorization";
-import {handleProjectChat, startProjectIntent, gameProjectIntent, followupProjectIntent, isProjectStopIntent, isProjectResumeIntent, projectModificationIntent, isProjectFollowupSource} from '@/lib/developer/project-conversation';
-import {projectConversationContext} from '@/lib/developer/project-context';
+import {handleProjectChat, isDeveloperConversation, developerConversationNote, pastedConversationOffered, startProjectIntent, gameProjectIntent, followupProjectIntent, isProjectStopIntent, isProjectResumeIntent, projectModificationIntent, isProjectFollowupSource} from '@/lib/developer/project-conversation';
+import {projectConversationContext, savedProjectForTurn} from '@/lib/developer/project-context';
 import {executeExecutiveCommand} from '@/lib/executive/transport';
 import { maskPdfSourceNames, pdfPageTaskForSource } from "@/lib/uploads/pdf-inventory";
 import { pdfSourceOccurrence, selectFreshPdfSources, selectPdfEvidenceSource } from "@/lib/chat/pdf-source-selection";
@@ -94,6 +94,7 @@ import {
   inferRequestClassification,
   filterConsolidatedCandidates,
   resolveProjectTransition,
+  type DeveloperTurn,
   RequestIntent,
   RoutingHint
 } from "@/lib/router/model-intent";
@@ -937,11 +938,14 @@ async function executeChat(request: NextRequest) {
       try { await authorizeSelfToolCaller(request, actorId, chatId); }
       catch { return NextResponse.json({ error: "Owner diagnostic authorization denied." }, { status: 403 }); }
     }
-    const benchmarkIntake = !isGuestSession && !currentAgentTask() && startProjectIntent(message) && gameProjectIntent(message) &&
+    // Software projects start, change and resume only in a conversation opened for the Developer Orchestrator.
+    // An ordinary conversation keeps one control: halting a project that is still active in it.
+    const developerConversation = !isGuestSession && !currentAgentTask() && await isDeveloperConversation(actorId, chatId);
+    const benchmarkIntake = developerConversation && startProjectIntent(message) && gameProjectIntent(message) &&
       /take eleven|issue\s*#?715|#715/i.test(message) &&
       ['https://iytvavgbaainnsrecmcx.supabase.co','https://barclcqataqyvifoeyop.supabase.co']
         .includes((process.env.NEXT_PUBLIC_SUPABASE_URL ?? '').replace(/\/+$/, ''));
-    const savedBenchmarkProject = !isGuestSession && !currentAgentTask() ? await projectForChat(actorId,chatId) : null;
+    const savedBenchmarkProject = developerConversation ? await projectForChat(actorId,chatId) : null;
     const boundDeveloperModification = Boolean(savedBenchmarkProject && projectModificationIntent(message) && !isProjectStopIntent(message));
     const benchmarkBinding = savedBenchmarkProject
       ? await loadFullBenchmarkBinding(getSupabaseAdminClient(),savedBenchmarkProject.id,process.env) : null;
@@ -1144,12 +1148,15 @@ async function executeChat(request: NextRequest) {
     let softwareBuildIntent = benchmarkIntake;
     let savedProjectChange = false;
     let newSoftwareProject = false;
+    const developerReading: {turn: DeveloperTurn | null} = {turn: null};
+    // Every message of a Developer Orchestrator conversation is read by meaning, not only those with a known keyword.
+    const developerIntake = developerConversation && !newAttachments.length && !requestImages?.length;
     // A scoped stop/pause controls existing durable work, not application identity.
     // Execute it below only after request tracking; do not let an unrelated task
     // clarification prevent cancellation or rewrite the application ledger.
     const isProjectStopRequest = !currentAgentTask() && !newAttachments.length && !requestImages?.length && isProjectStopIntent(message);
     const isProjectResumeRequest = !currentAgentTask() && !newAttachments.length && !requestImages?.length && isProjectResumeIntent(message);
-    const standaloneFragment = !newAttachments.length && !requestImages?.length && /^\s*[\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+)?[.!?]?\s*$/u.test(message) && !startProjectIntent(message) && !followupProjectIntent(message) && !isProjectStopIntent(message) && !isProjectResumeRequest && !boundDeveloperModification;
+    const standaloneFragment = !developerIntake && !newAttachments.length && !requestImages?.length && /^\s*[\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+)?[.!?]?\s*$/u.test(message) && !startProjectIntent(message) && !followupProjectIntent(message) && !isProjectStopIntent(message) && !isProjectResumeRequest && !boundDeveloperModification;
     // Stored projects are reference material, not a standing command to classify
     // every ordinary conversation as a project continuation. An explicit current
     // project reference or a fresh task source can still activate resolution.
@@ -1169,15 +1176,17 @@ async function executeChat(request: NextRequest) {
     // Ordinary standalone uploads are conversation evidence, not project intake.
     // Only explicit project requests may classify an attached source as project work.
     const explicitUploadProjectIntent = startProjectIntent(message) || followupProjectIntent(message) || explicitSavedProjectReference;
-    if (!benchmarkRelay && !isProjectStopRequest && !isProjectResumeRequest && !standaloneFragment && ((freshTaskEvidence.length && (!newAttachments.length || explicitUploadProjectIntent)) || boundDeveloperModification || startProjectIntent(message) || followupProjectIntent(message) || (contextProjects.length > 0 && explicitSavedProjectReference) || (priorTaskProgress.projectContext && (!newAttachments.length || explicitUploadProjectIntent) && classifyUserTurn(message) === "new_task")) && !currentAgentTask() &&
-        !(classifyUserTurn(message) === "conversation" && !newAttachments.length && !boundDeveloperModification)) {
+    if (!benchmarkRelay && !isProjectStopRequest && !isProjectResumeRequest && !standaloneFragment && (developerIntake || (freshTaskEvidence.length && (!newAttachments.length || explicitUploadProjectIntent)) || boundDeveloperModification || startProjectIntent(message) || followupProjectIntent(message) || (contextProjects.length > 0 && explicitSavedProjectReference) || (priorTaskProgress.projectContext && (!newAttachments.length || explicitUploadProjectIntent) && classifyUserTurn(message) === "new_task")) && !currentAgentTask() &&
+        (developerIntake || !(classifyUserTurn(message) === "conversation" && !newAttachments.length && !boundDeveloperModification))) {
       const contextProviders = getAvailableProviders();
       const entries = await Promise.all(contextProviders.map(async provider => ({provider, models: await provider.listModels()})));
-      const developerContext = boundDeveloperModification && savedBenchmarkProject
-        ? projectConversationContext(savedBenchmarkProject,actorId,chatId) : null;
+      const developerContext = !savedBenchmarkProject ? null : boundDeveloperModification
+        ? projectConversationContext(savedBenchmarkProject,actorId,chatId)
+        : developerIntake ? savedProjectForTurn(savedBenchmarkProject,actorId,chatId) : null;
       const projectTransition = await resolveProjectTransition(taskIdentityText,
         {activeProject:developerContext??priorTaskProgress.projectContext,savedProjects:developerContext?[{id:developerContext.userMessageId,text:developerContext.text,sourceChatId:chatId}]:contextProjects},
         {decisionProviders: selectControlPlaneDecisionModels(entries), authoritativeUserMessage:message,
+         ...(developerIntake ? {developer:{project:savedBenchmarkProject, pastedTextOffered:pastedConversationOffered(attachmentHistory), onTurn:(turn:DeveloperTurn) => { developerReading.turn = turn; }}} : {}),
          onExecutionKind: decision => { softwareBuildIntent = softwareBuildIntent || decision.kind === "software_build"; },
          requestId: request.headers.get("x-request-id") ?? taskProgressUserMessageId,
          conversationContext: JSON.stringify({recentUserTurns: attachmentHistory.filter(turn => turn.role === "user").slice(-6).map(turn => ({id:turn.id,text:turn.content}))})});
@@ -1192,7 +1201,8 @@ async function executeChat(request: NextRequest) {
     }
     // Observed attachment text is evidence for the classifier, never a
     // firsthand user assignment or durable project identity.
-    const pdfProgress = isProjectStopRequest || isProjectResumeRequest || savedProjectChange ? {...priorTaskProgress, projectClarification: undefined} : applyUserToTaskProgress(priorTaskProgress, {
+    const developerControl = developerReading.turn !== null && developerReading.turn.control !== "none";
+    const pdfProgress = isProjectStopRequest || isProjectResumeRequest || savedProjectChange || developerControl ? {...priorTaskProgress, projectClarification: undefined} : applyUserToTaskProgress(priorTaskProgress, {
       messageId: taskProgressUserMessageId, text: message,
       projectRelation: contextClassification?.projectRelation,
       projectTransition: contextClassification?.projectTransition,
@@ -1629,8 +1639,8 @@ async function executeChat(request: NextRequest) {
     // controller. Status, scoped approvals and amendments stay durable there.
     const savedDeveloperCommand = /^(?:(?:(?:what(?:'s| is)|show|check|give me|tell me|how(?:'s| is))\b.{0,36})?(?:project\s+(?:status|progress)|(?:the|my|this)\s+project\s+(?:status|progress)|project\s+(?:note|context|answer)\s*:)|(?:please\s+)?(?:resume|pause|stop|approve)\s+(?:(?:the|my|this)\s+)?project\b|(?:please\s+)?(?:add|change|fix|remove|update|keep|retain|preserve|support|enable)\b.{0,180}\b(?:game|app|website|project|software|multiplayer|keyboard|undo|button)\b)/i.test(message.trim());
     const explicitProjectControl = !isGuestSession && (startProjectIntent(message) || followupProjectIntent(message) || isProjectStopIntent(message) || isProjectResumeIntent(message) || savedDeveloperCommand || boundDeveloperModification);
-    const projectReply = !isGuestSession && !pdfProgress.projectClarification && !executiveReply && (benchmarkRelay || explicitProjectControl || softwareBuildIntent) && (!standaloneFragment || benchmarkRelay) && !specialistReply && !financeReply && !developmentReply && !currentAgentTask() && savedDraftReply === null && !newAttachments.length && !requestImages?.length
-      ? await handleProjectChat({actorId,chatId,message,activeRepoId:effectiveRepoId ?? undefined,softwareBuildIntent:boundDeveloperModification&&!benchmarkRelay?savedProjectChange||newSoftwareProject:softwareBuildIntent,newSoftwareProject,...(boundDeveloperModification&&savedBenchmarkProject?{savedProjectId:savedBenchmarkProject.id}:{})},requestId,attachmentHistory,requestTracked) : null;
+    const projectReply = !isGuestSession && !pdfProgress.projectClarification && !executiveReply && (developerConversation || isProjectStopRequest) && (benchmarkRelay || explicitProjectControl || softwareBuildIntent || developerControl) && (!standaloneFragment || benchmarkRelay) && !specialistReply && !financeReply && !developmentReply && !currentAgentTask() && savedDraftReply === null && !newAttachments.length && !requestImages?.length
+      ? await handleProjectChat({actorId,chatId,message,developerConversation,developerTurn:developerReading.turn,activeRepoId:effectiveRepoId ?? undefined,softwareBuildIntent:boundDeveloperModification&&!benchmarkRelay?savedProjectChange||newSoftwareProject:softwareBuildIntent,newSoftwareProject,...((boundDeveloperModification||savedProjectChange)&&savedBenchmarkProject?{savedProjectId:savedBenchmarkProject.id}:{})},requestId,attachmentHistory,requestTracked) : null;
     // A verified, file-only PDF upload has no drafting instruction. Respond
     // with a truthful, source-bound receipt before paid model routing. The
     // original is persisted below; never use a historical attachment here.
@@ -1975,9 +1985,11 @@ async function executeChat(request: NextRequest) {
     const repoContextLine = activeRepoContext
       ? `Attached repository: ${activeRepoContext.repositoryFullName} (repo_id: ${activeRepoContext.id}).`
       : "";
-    const personaWithRepoContext = repoContextLine
-      ? `${persona}\n\n${repoContextLine}\nUse this repository context when answering questions about code.`
-      : persona;
+    const projectNote = isGuestSession || currentAgentTask() ? null
+      : developerConversationNote({developerConversation, message, softwareBuildIntent, project: savedBenchmarkProject});
+    const personaWithRepoContext = [persona,
+      ...(repoContextLine ? [`${repoContextLine}\nUse this repository context when answering questions about code.`] : []),
+      ...(projectNote ? [projectNote] : [])].join("\n\n");
 
     let repoGenerationContextLine = "";
     let personaForGeneration = personaWithRepoContext;

@@ -77,3 +77,26 @@ test("material requirements amendments require current-user quotation and keep t
   }]});
   assert.equal(unchanged?.action,"ambiguous","Unverified amendment must not change accepted criteria");
 });
+
+test("a Developer Orchestrator conversation also reads controls and pasted text, and no other conversation does", async () => {
+  const run=async(value:unknown,developer=true)=>{
+    let turn:unknown="unread",kind:string|undefined;const prompts:string[]=[];
+    const base=provider("openai",JSON.stringify(value));
+    const transition=await resolveProjectTransition("call it off please",{savedProjects:[]},{onExecutionKind:decision=>{kind=decision.kind;},
+      ...(developer?{developer:{project:{status:"running",phase:"research",objective:"Build a stock page"},onTurn:next=>{turn=next;}}}:{}),
+      decisionProviders:[{provider:{...base,generate:async params=>{prompts.push(params.user);return base.generate(params);}},modelId:"gpt-5.6-sol"}]});
+    return {transition,turn,kind,prompt:prompts[0]};
+  };
+  const stop=await run({control:"stop",executionKind:"software_build",action:"resume"});
+  assert.deepEqual([stop.transition,stop.turn,stop.kind],[undefined,{control:"stop",pasted:false},"conversation"]);
+  assert.match(stop.prompt,/SAVED_SOFTWARE_PROJECT: .*Build a stock page/);
+  const talk=await run({executionKind:"conversation",action:"same",control:"demolish"});
+  assert.deepEqual([talk.transition,talk.turn],[undefined,{control:"none",pasted:false}]);
+  const claimed=await run({executionKind:"conversation",action:"same",pasted:true,copiedReply:"It is off."});
+  assert.deepEqual(claimed.turn,{control:"none",pasted:false},"A claim without the sentence in the message does not count");
+  const failed=await run("not a decision");
+  assert.deepEqual([failed.transition,failed.turn,failed.kind],[undefined,{control:"unavailable",pasted:false},undefined]);
+  const ordinary=await run({executionKind:"conversation",action:"same",control:"stop"},false);
+  assert.equal(ordinary.transition?.action,"ambiguous");assert.equal(ordinary.turn,"unread");
+  assert.doesNotMatch(ordinary.prompt,/DEVELOPER ORCHESTRATOR|SAVED_SOFTWARE_PROJECT/);
+});

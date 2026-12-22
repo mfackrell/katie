@@ -2,7 +2,7 @@
  * independent public pages (demos, game pilots or isolated render fixtures).
  * API authorization remains enforced on every protected endpoint. */
 const WORKSPACE_ROOTS = [
-  '/agents', '/conversations', '/legacy', '/search',
+  '/agents', '/conversations', '/developer', '/legacy', '/search',
   '/settings', '/specialists', '/work',
 ] as const;
 

@@ -87,6 +87,8 @@ interface ChatPanelProps {
   chatId: string;
   managedAgentId?: string;
   activeActorName: string;
+  /** Whom this conversation is with, when that is not the actor itself. */
+  conversationLabel?: string;
   activeChatTitle: string;
   activeRepoId: string;
   repoInjectionEnabled: boolean;
@@ -928,6 +930,7 @@ export function ChatPanel({
   actorId,
   chatId,
   activeActorName,
+  conversationLabel,
   activeChatTitle,
   activeRepoId,
   repoInjectionEnabled,
@@ -3222,7 +3225,7 @@ export function ChatPanel({
         </button>}
         <div className="min-w-0 flex-1 px-1">
           <h2 className="truncate text-[15px] font-semibold tracking-tight text-zinc-100 sm:text-lg" title={activeChatTitle}>{activeChatTitle || "New conversation"}</h2>
-          <p className="truncate text-xs text-zinc-500">With {activeActorName || "Katie"}</p>
+          <p className="truncate text-xs text-zinc-500">{conversationLabel ?? `With ${activeActorName || "Katie"}`}</p>
         </div>
         {conversationActions}
         <button type="button" aria-label="Conversation settings" aria-haspopup="dialog" aria-expanded={statusRailOpen} aria-controls="katie-status-rail"

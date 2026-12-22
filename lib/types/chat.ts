@@ -53,6 +53,8 @@ export interface ChatThread {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** "developer": a conversation opened for the Developer Orchestrator. Only those start software projects. */
+  purpose?: "conversation" | "developer";
 }
 
 export interface ConnectedRepo {

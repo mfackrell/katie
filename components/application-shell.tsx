@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 const destinations = [
   ["/", "Home", "⌂"],
   ["/conversations", "Conversations", "◌"],
+  ["/developer", "Developer Orchestrator", "⌘"],
   ["/work", "Work", "□"],
   ["/specialists", "Specialists", "◇"],
   ["/settings", "Settings", "⚙"],

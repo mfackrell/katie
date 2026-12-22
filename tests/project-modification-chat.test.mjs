@@ -26,7 +26,7 @@ function fixture(p=project(),options={}){
   const provider={name:'openai',listModels:async()=>[],generate:async params=>{prompts.push(params.user);return {text:JSON.stringify({executionKind:options.kind??'software_build',executionSourceQuote:options.quote??message,action:options.action??'amend',sourceQuote:message,...(options.action==='ambiguous'?{clarification:'Which project?'}:{})}),model:params.modelId,provider:'openai'};}};
   const result=await vm.runInNewContext(compile(`(async()=>{${early}let contextClassification=null;${classifier}${dispatch}return {projectReply,pdfProgress,softwareBuildIntent,savedProjectChange,benchmarkRelay};})()`),{
    ...controls,...context,...progress,actorId:actor,chatId:chat,message,requestId:'stable-change',requestTracked:options.tracked!==false,
-   isGuestSession:false,currentAgentTask:()=>null,benchmarkIntake:false,fileReferences:[],requestImages:[],newAttachments:[],
+   isGuestSession:false,currentAgentTask:()=>null,benchmarkIntake:false,developerConversation:options.developer!==false,fileReferences:[],requestImages:[],newAttachments:[],
    getSupabaseAdminClient:()=>({}),loadFullBenchmarkBinding:async()=>options.benchmark?{trial_id:'old-grant'}:null,
    projectForChat:async(a,c)=>{assert.equal(a,actor);assert.equal(c,chat);return p;},
    priorTaskProgress:state,contextProjects:[],freshTaskEvidence:[],freshTaskDescriptions:new Map(),
@@ -58,11 +58,11 @@ test('discussion, unrelated requests, forged quotes and another objective never 
  for(const [message,options] of [['Add milk to my shopping list',{kind:'conversation',action:'new'}],['Change the wording of my biography',{kind:'conversation',action:'new'}],['Can you add export',{quote:'An earlier message authorized this'}]]){
   const f=fixture(project(),options),out=await f.run(message);assert.equal(f.calls.length,0);assert.equal(out.savedProjectChange,false);
  }
- const f=fixture();await f.run('How would an AI opponent work?');assert.equal(f.calls.length,0);assert.equal(f.prompts.length,0);
+ const f=fixture(project(),{kind:'conversation',action:'same'});await f.run('How would an AI opponent work?');assert.equal(f.calls.length,0);
 });
 test('active scoped work keeps existing amendment authority and a stale project cannot be changed',async()=>{
  const f=fixture({...project(),status:'running',phase:'development'});await f.run('Add export support');assert.equal(f.calls[0].name,'control_work_project');assert.equal(f.calls[0].args.p_action,'amend');
- const stale=fixture();await assert.rejects(stale.controls.handleProjectChat({actorId:actor,chatId:chat,message:'Add export support',softwareBuildIntent:true,savedProjectId:randomUUID()},'stale',[],true),/Saved project changed/);assert.equal(stale.calls.length,0);
+ const stale=fixture();await assert.rejects(stale.controls.handleProjectChat({developerConversation:true,actorId:actor,chatId:chat,message:'Add export support',softwareBuildIntent:true,savedProjectId:randomUUID()},'stale',[],true),/Saved project changed/);assert.equal(stale.calls.length,0);
  const cross=fixture({...project(),actor_id:randomUUID()});await assert.rejects(cross.run('Add export support'),/ownership changed/);assert.equal(cross.calls.length,0);
 });
 test('failed/stopped and drained blocked final-source requests use new proposals, never resume old authority',async()=>{
@@ -74,7 +74,7 @@ test('failed/stopped and drained blocked final-source requests use new proposals
 });
 test('fresh interface creation remains a semantic candidate and untracked proposals cannot write',async()=>{
  const f=fixture();for(const text of ['Build a responsive interface','Create a landing page','Implement an API endpoint']){assert.equal(f.controls.startProjectIntent(text),true,text);const fresh=fixture(null,{action:'new'});await fresh.run(text);assert.equal(fresh.calls[0]?.name,'create_work_project');assert.equal(fresh.calls[0].args.p_objective,text);}
- await assert.rejects(f.controls.handleProjectChat({actorId:actor,chatId:chat,message:'Add export support',softwareBuildIntent:true,savedProjectId:id},'untracked',[],false),/Durable tracking/);assert.equal(f.calls.length,0);
+ await assert.rejects(f.controls.handleProjectChat({developerConversation:true,actorId:actor,chatId:chat,message:'Add export support',softwareBuildIntent:true,savedProjectId:id},'untracked',[],false),/Durable tracking/);assert.equal(f.calls.length,0);
 });
 
 test('actual route resumes bare and modal failed-project controls without classifier calls or fallback',async()=>{
@@ -125,7 +125,7 @@ function managementResumeFixture(options={}){
   }},
  })('@/lib/developer/project-conversation');
  const expectedHash='management-context-preparation-v1:'+createHash('sha256').update(JSON.stringify(['management-context-preparation-v1',p.id,p.status,p.active_mission_id,p.updated_at])).digest('hex');
- return {calls,preflights,order,reads,principalId,expectedHash,run:(message='Resume this project.')=>handleProjectChat({actorId:actor,chatId:chat,message},'same-project-resume',[],true)};
+ return {calls,preflights,order,reads,principalId,expectedHash,run:(message='Resume this project.')=>handleProjectChat({developerConversation:true,actorId:actor,chatId:chat,message},'same-project-resume',[],true)};
 }
 
 test('ordinary resume preflights the exact bound management principal before the existing writer',async()=>{

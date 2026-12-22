@@ -30,6 +30,7 @@ type ChatRow = {
   title: string | null;
   created_at: string;
   updated_at: string;
+  purpose?: "conversation" | "developer";
 };
 
 type MessageRow = {
@@ -88,6 +89,7 @@ function toChat(row: ChatRow): ChatThread {
     title: row.title ?? "Untitled chat",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    ...(row.purpose === "developer" ? { purpose: row.purpose } : {}),
   };
 }
 
@@ -168,7 +170,7 @@ async function requireChat(chatId: string): Promise<ChatRow> {
   const client = getSupabaseAdminClient();
   const { data, error } = await client
     .from("chats")
-    .select("id,actor_id,title,created_at,updated_at")
+    .select("id,actor_id,title,created_at,updated_at,purpose")
     .eq("id", chatId)
     .maybeSingle<ChatRow>();
 
@@ -289,7 +291,7 @@ export async function getChatById(chatId: string): Promise<ChatThread | null> {
   const client = getSupabaseAdminClient();
   const { data, error } = await client
     .from("chats")
-    .select("id,actor_id,title,created_at,updated_at")
+    .select("id,actor_id,title,created_at,updated_at,purpose")
     .eq("id", chatId)
     .maybeSingle<ChatRow>();
 
@@ -304,7 +306,7 @@ export async function listChats(): Promise<ChatThread[]> {
   const client = getSupabaseAdminClient();
   const { data, error } = await client
     .from("chats")
-    .select("id,actor_id,title,created_at,updated_at")
+    .select("id,actor_id,title,created_at,updated_at,purpose")
     .order("updated_at", { ascending: false })
     .order("created_at", { ascending: false })
     .returns<ChatRow>();
@@ -320,7 +322,7 @@ export async function listChatsByActorId(actorId: string): Promise<ChatThread[]>
   const client = getSupabaseAdminClient();
   const { data, error } = await client
     .from("chats")
-    .select("id,actor_id,title,created_at,updated_at")
+    .select("id,actor_id,title,created_at,updated_at,purpose")
     .eq("actor_id", actorId)
     .order("updated_at", { ascending: false })
     .order("created_at", { ascending: false })
@@ -367,7 +369,7 @@ export async function saveChat(chat: ChatThread): Promise<ChatThread> {
       },
       { onConflict: "id" }
     )
-    .select("id,actor_id,title,created_at,updated_at")
+    .select("id,actor_id,title,created_at,updated_at,purpose")
     .single<ChatRow>();
 
   if (error) {

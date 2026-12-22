@@ -383,7 +383,7 @@ export function ConversationsScreen() {
             <div className="min-w-0">
               <h2 className="break-words font-medium">{chat.title}</h2>
               <p className="mt-1 text-sm text-zinc-500">
-                With {byId.get(chat.actorId)?.name}
+                {chat.purpose === "developer" ? "Developer Orchestrator" : `With ${byId.get(chat.actorId)?.name}`}
               </p>
             </div>
             <time className="text-xs text-zinc-500">
@@ -421,26 +421,14 @@ export function ConversationsScreen() {
     </div>
   );
 }
-export function NewConversationScreen() {
-  const actors = useResource<{ actors: Actor[] }>("/api/actors"),
-    params = useSearchParams(),
-    router = useRouter(),
-    [text, setText] = useState(params.get("request") ?? ""),
+/** Creates one conversation and opens it with the text as an unsent draft. */
+function useNewConversation() {
+  const router = useRouter(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     guard = useRef(false);
   const creationId = useRef(crypto.randomUUID());
-  const specialist = params.get("specialist");
-  const actorId = params.get("actor"),
-    available = (actors.data?.actors ?? []).filter(
-      (a) => actorAudience(a) === "conversation",
-    ),
-    actor =
-      available.find((a) => a.id === actorId) ??
-      (!actorId
-        ? available.find((a) => a.name.toLowerCase() === "katie")
-        : undefined);
-  async function create() {
+  async function open(actor: Actor | undefined, text: string, options: { draft?: string; purpose?: "developer" } = {}) {
     if (!actor || guard.current) return;
     guard.current = true;
     setBusy(true);
@@ -452,7 +440,8 @@ export function NewConversationScreen() {
         body: JSON.stringify({
           id: creationId.current,
           actorId: actor.id,
-          title: text.trim().slice(0, 90) || "New conversation",
+          title: text.trim().slice(0, 90) || (options.purpose ? "New project" : "New conversation"),
+          ...(options.purpose ? { purpose: options.purpose } : {}),
         }),
       });
       const payload = await response.json();
@@ -461,9 +450,7 @@ export function NewConversationScreen() {
       if (text.trim())
         window.sessionStorage.setItem(
           `katie.draft.v1.${payload.chat.id}`,
-          specialist
-            ? `Ask ${specialist.replaceAll("_", " ")} orchestrator to ${text}`
-            : text,
+          options.draft ?? text,
         );
       router.push(conversationHref(payload.chat.id));
     } catch (e) {
@@ -474,6 +461,98 @@ export function NewConversationScreen() {
       setBusy(false);
     }
   }
+  return { open, busy, error };
+}
+/** The only place where software projects start. Ordinary conversations never start one. */
+export function DeveloperScreen() {
+  const actors = useResource<{ actors: Actor[] }>("/api/actors"),
+    chats = useResource<{ chats: ChatThread[] }>("/api/chats"),
+    work = useResource<WorkResponse>("/api/work"),
+    [text, setText] = useState(""),
+    { open, busy, error } = useNewConversation();
+  const katie = (actors.data?.actors ?? []).find(
+    (a) => actorAudience(a) === "conversation" && a.name.toLowerCase() === "katie",
+  );
+  const project = new Map<string, WorkItem>();
+  for (const item of work.data?.items ?? []) {
+    const known = item.source === "project" && item.chatId ? project.get(item.chatId) : undefined;
+    if (item.source === "project" && item.chatId && (item.updatedAt ?? "") > (known?.updatedAt ?? "")) project.set(item.chatId, item);
+  }
+  const list = (chats.data?.chats ?? [])
+    .filter((c) => c.purpose === "developer")
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return (
+    <div className="mx-auto max-w-5xl px-5 py-10 sm:px-10">
+      <Heading
+        title="Developer Orchestrator"
+        description="Have software built, changed and released. Projects start only here, never from a regular conversation."
+      />
+      <SelfToolsOwnerSession />
+      <ErrorState error={actors.error || error} retry={actors.refresh} />
+      <textarea
+        rows={5}
+        className={input}
+        aria-label="What should be built?"
+        placeholder="Describe what to build or change…"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <div className="mt-4 flex justify-end">
+        <button
+          className="min-h-11 rounded-xl bg-emerald-400 px-6 py-3 font-semibold text-zinc-950 disabled:opacity-40"
+          disabled={busy || !katie}
+          onClick={() => void open(katie, text, { purpose: "developer" })}
+        >
+          {busy ? "Opening…" : "Open project chat"}
+        </button>
+      </div>
+      <h2 className="mt-10 text-lg font-semibold">Project chats</h2>
+      <ErrorState error={chats.error || work.error} retry={() => { void chats.refresh(); void work.refresh(); }} />
+      {chats.loading ? (
+        <p role="status" className="mt-6">Loading project chats…</p>
+      ) : (
+        list.map((chat) => {
+          const item = project.get(chat.id);
+          return (
+            <div key={chat.id} className="flex items-center gap-2 border-b border-white/10">
+              <Link
+                href={conversationHref(chat.id)}
+                className="min-w-0 flex flex-1 flex-wrap items-center justify-between gap-3 py-5"
+              >
+                <div className="min-w-0">
+                  <h3 className="break-words font-medium">{chat.title}</h3>
+                  <p className="mt-1 text-sm text-zinc-500">{date(chat.updatedAt)}</p>
+                </div>
+                {item && <Status item={item} />}
+              </Link>
+              <DeleteChatButton chat={chat} onDeleted={() => void chats.refresh()} />
+            </div>
+          );
+        })
+      )}
+      {!list.length && !chats.loading && (
+        <p className="py-8 text-zinc-400">No project chats yet. Describe what to build above.</p>
+      )}
+    </div>
+  );
+}
+export function NewConversationScreen() {
+  const actors = useResource<{ actors: Actor[] }>("/api/actors"),
+    params = useSearchParams(),
+    [text, setText] = useState(params.get("request") ?? ""),
+    { open, busy, error } = useNewConversation();
+  const specialist = params.get("specialist");
+  const actorId = params.get("actor"),
+    available = (actors.data?.actors ?? []).filter(
+      (a) => actorAudience(a) === "conversation",
+    ),
+    actor =
+      available.find((a) => a.id === actorId) ??
+      (!actorId
+        ? available.find((a) => a.name.toLowerCase() === "katie")
+        : undefined);
+  const create = () => open(actor, text, specialist
+    ? { draft: `Ask ${specialist.replaceAll("_", " ")} orchestrator to ${text}` } : {});
   return (
     <div className="mx-auto max-w-3xl px-5 py-16">
       <Heading

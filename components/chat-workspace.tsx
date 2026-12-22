@@ -175,7 +175,7 @@ export default function ChatWorkspace({
           spendingApprovalHostedExternally={railOpen && !actor.managedAgentId && actor.actorKind !== 'executive'}
           spendingApprovalEnabled={!actor.managedAgentId && actor.actorKind !== 'executive'}
           actorId={actor.id} chatId={chat.id} managedAgentId={actor.managedAgentId}
-          activeActorName={actor.name} activeChatTitle={chat.title} activeRepoId={repoId} repoInjectionEnabled={source}
+          activeActorName={actor.name} conversationLabel={chat.purpose === "developer" ? "Developer Orchestrator" : undefined} activeChatTitle={chat.title} activeRepoId={repoId} repoInjectionEnabled={source}
         />
       </div>
       {railOpen && <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm" onClick={() => setRailOpen(false)}>
