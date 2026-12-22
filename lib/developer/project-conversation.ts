@@ -145,6 +145,10 @@ export async function handleProjectChat(input: {
         return reply(p!, 'Do you want me to stop this project, pause it, or leave it as it is? Nothing has changed yet.');
     if (!live && (command === 'stop' || command === 'pause'))
         return 'No project is running in this conversation, so there is nothing to stop.';
+    if (command === 'resume' && !spoken && p && (p.status === 'completed' || p.status === 'stopped'))
+        return reply(p, `This project is ${p.status}, so it can’t be continued. Tell me what to build or change and I’ll start a new one.`);
+    if (command === 'resume' && !spoken && p?.status === 'running')
+        return reply(p, `The project is already running. ${p.detail ?? ''}`.trim());
     // Text copied from another conversation may record work that is already done. It is never an instruction by itself.
     if (pasted && !spoken && input.softwareBuildIntent === true)
         return live ? reply(p!, 'This looks like a pasted conversation, so I haven’t changed the project. Tell me in your own words what should change.') : PASTED_CONVERSATION_QUESTION;

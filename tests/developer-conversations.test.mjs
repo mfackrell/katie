@@ -164,6 +164,14 @@ test('an unclear wish is asked about and an unread message changes nothing',asyn
  }
 });
 
+test('a wish to continue answers plainly when there is nothing to continue',async()=>{
+ const answer=()=>({control:'resume',action:'same',executionKind:'conversation'});
+ for(const [status,expected] of [['running',/already running/],['stopped',/can’t be continued/],['completed',/can’t be continued/]]){
+  const f=fixture({saved:project(status),answer}),out=await f.run('ok go on with it');assert.match(out.projectReply,expected);assert.equal(f.calls.length,0,status);
+ }
+ const failed=fixture({saved:project('failed'),answer});await failed.run('ok go on with it');assert.deepEqual(failed.calls.map(c=>c.args.p_action),['resume']);
+});
+
 test('status and requirement changes are read by meaning in the saved project',async()=>{
  const status=fixture({saved:project(),answer:()=>({control:'status',action:'same',executionKind:'conversation'})});
  assert.match((await status.run('where are we with this?')).projectReply,/Current phase: research/);assert.equal(status.calls.length,0);
