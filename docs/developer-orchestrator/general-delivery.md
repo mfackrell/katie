@@ -131,9 +131,11 @@ staffs them; until that opening is complete it stays the next to decide and no a
 staffed when a direct report of the Director holds exactly that area: a direct worker or a Functional Director. A plan
 that declares no area is complete by itself. `project_org_plan_gap` is the one definition of the rule: it returns what is
 missing and the decisions that settle it, or null. `project_org_plan_ready` answers from it, and the refusal of `ready`
-quotes it, so the next session is told what to appoint. Before 20261222080000 only a Functional Director counted, although
-the Director may staff its areas with direct workers, and the refusal named nothing: a Director that had staffed its areas
-with workers was refused in every session, and the work it had assigned never started.
+quotes it, so the next session is told what to appoint. A refused decision stores none of its commands, so the refusal
+asks for the whole decision again; it stays within the 350 characters the server keeps of a refusal for the next session.
+Before 20261222080000 only a Functional Director counted, although the Director may staff its areas with direct workers,
+and the refusal named nothing: a Director that had staffed its areas with workers was refused in every session, and the
+work it had assigned never started.
 
 ### A changed objective
 

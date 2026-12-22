@@ -15,11 +15,11 @@ const migration = readdirSync(migrationDir).filter(file => file.endsWith('.sql')
   .filter(file => readFileSync(new URL(file, migrationDir), 'utf8').includes('create or replace function public.project_org_plan_gap(')).at(-1);
 const sql = migration ? readFileSync(new URL(migration, migrationDir), 'utf8') : '';
 const REFUSED = 'Director must establish its purpose and justified functional organizations';
-const INCOMPLETE = 'Director opening incomplete: ';
+const INCOMPLETE = 'Opening incomplete, decision not saved: ';
 const BOUND = 'Project management cannot achieve its objective within bounded retry authority';
-const WAY_OUT = '. Appoint a worker or functional_director with exactly that area for each, or plan only the areas you staff ([] is valid), then ready.';
+const WAY_OUT = '. Send it whole again: appoint a worker or functional_director with exactly each area, or plan only the areas you staff ([] is valid), then ready.';
 const UNSTAFFED = areas => INCOMPLETE + 'no direct report holds ' + areas.join(', ') + WAY_OUT;
-const UNPLANNED = INCOMPLETE + 'no plan for the current objective. Issue plan with the appointments it needs, then ready.';
+const UNPLANNED = INCOMPLETE + 'no plan for the current objective. Send it whole again: plan, the appointments the plan needs, then ready.';
 
 let release;
 before(async () => { release = await startRelease(); }, {timeout: 600000});
@@ -191,12 +191,21 @@ test('the refusal names the open areas and what settles them, and the next decis
   await asked(second.db, second.ids);
   await decide(second.db, [plan([]), developer(second.ids, 'delivery'), reviewer(second.ids, 'independent_qa'), READY]);
   assert.equal(await flagged(second.db, second.ids), false);
-  // A long list of areas never cuts off the way out in the saved reason.
+  // Open areas are listed by whole names while they fit and counted beyond that: a long list or a long name never cuts
+  // off the way out in the saved reason.
   const third = await opening();
   await asked(third.db, third.ids);
   await decide(third.db, [plan(Array.from({length: 12}, (_, i) => 'a-rather-long-area-name-' + i))]);
   await asked(third.db, third.ids);
-  assert.ok((await refused(third.db, [READY])).detail.includes(WAY_OUT + '"}'));
+  const many = await refused(third.db, [READY]);
+  assert.equal(many.message, UNSTAFFED(['a-rather-long-area-name-0', 'a-rather-long-area-name-1 and 10 more']));
+  assert.ok(many.detail.includes(WAY_OUT + '"}'));
+  await asked(third.db, third.ids);
+  await decide(third.db, [plan(['n'.repeat(500), 'z'])]);
+  await asked(third.db, third.ids);
+  const long = await refused(third.db, [READY]);
+  assert.equal(long.message, UNSTAFFED(['n'.repeat(59) + '... and 1 more']));
+  assert.ok(long.detail.includes(WAY_OUT + '"}'));
 });
 
 test('an area counts only through a direct report of this Director, and only for the current objective', async () => {
@@ -222,6 +231,9 @@ test('an area counts only through a direct report of this Director, and only for
   assert.equal(await ready(db, elsewhere.root), true, 'a plan without declared areas stays ready');
   await stored(db, 'update public.project_organization_nodes set parent_id=$2,depth=1 where project_id=$1 and name=$3', [ids.project, ids.root, 'Reviewer']);
   assert.equal(await gap(db, ids.root), null);
+  // A plan row that names nothing is not staffed by anyone.
+  await stored(db, "update public.project_organization_plans set organizations='[null]' where node_id=$1", [ids.root]);
+  assert.match(await gap(db, ids.root), /^no direct report holds \(unnamed\)\. /);
   // An objective that changed since needs a new plan.
   await stored(db, "update public.work_projects set clarifications='A later clarification' where id=$1", [ids.project]);
   assert.match(await gap(db, ids.root), /^no plan for the current objective\. /);
@@ -233,6 +245,7 @@ test('the Director is told how its opening is accepted before it decides', () =>
   assert.match(MANAGEMENT_INSTRUCTION, /If directWorkerIds is empty, do NOT issue assign, authorize_assignment or commission_package; first appoint the workers you need/);
   assert.match(MANAGEMENT_INSTRUCTION, /The Project Director appoints only kind worker with managementLevel worker, or kind manager with managementLevel functional_director\./);
   assert.match(MANAGEMENT_INSTRUCTION, /Assigned work carries this contract and starts by itself after your decision; it needs no authorize_assignment\./);
+  assert.match(MANAGEMENT_INSTRUCTION, /A rejected decision stored none of its commands, not even the correct ones: send the whole corrected decision again\./);
   const director = {id: 'd', kind: 'project_director', management_level: 'project_director'};
   assertManagementCommands(director, [], [{action: 'appoint', kind: 'worker', managementLevel: 'worker'}, {action: 'appoint', kind: 'manager', managementLevel: 'functional_director'}]);
   assert.throws(() => assertManagementCommands(director, [], [{action: 'appoint', kind: 'manager', managementLevel: 'manager'}]), /Project Director appoints direct workers or Functional Directors/);

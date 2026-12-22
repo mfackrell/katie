@@ -12,9 +12,10 @@ begin;
 -- plan must exist for the current objective and every declared area must be staffed. The refusal names what is missing
 -- and the decisions that settle it. Independent review, reporting lines, scope and contracts keep their own rules.
 
--- What keeps the opening decision of a node from being complete, or null. The only definition of that rule. The server
--- keeps the first 350 characters of a refusal, with its envelope, for the next session (lib/missions/store.ts): the text
--- stays below that, so the way out is never cut off, and lists the open areas in at most 100 characters.
+-- What keeps the opening decision of a node from being complete, or null. The only definition of that rule. A refused
+-- decision stores none of its commands, and the server keeps the first 350 characters of a refusal, with its envelope,
+-- for the next session (lib/missions/store.ts). So the text says that the whole decision is needed again and what
+-- settles it, and stays below that length: open areas are listed by whole names up to 62 characters, then counted.
 create or replace function public.project_org_plan_gap(p_node uuid)
  returns text
  language sql
@@ -22,11 +23,17 @@ create or replace function public.project_org_plan_gap(p_node uuid)
  set search_path to 'public', 'pg_temp'
 as $function$
  select case when plan.node_id is null then
-   'no plan for the current objective. Issue plan with the appointments it needs, then ready.'
-  else (select 'no direct report holds '||left(string_agg(declared.area,', ' order by declared.area),100)
-    ||'. Appoint a worker or functional_director with exactly that area for each, or plan only the areas you staff ([] is valid), then ready.'
-   from jsonb_array_elements_text(plan.organizations) declared(area)
-   where not exists(select 1 from public.project_organization_nodes report where report.parent_id=plan.node_id and report.area=declared.area)
+   'no plan for the current objective. Send it whole again: plan, the appointments the plan needs, then ready.'
+  else (select 'no direct report holds '
+    ||coalesce(string_agg(open.area,', ' order by open.place) filter (where open.used<=62),left(min(open.area) filter (where open.place=1),59)||'...')
+    ||case when count(*) filter (where open.used>62 and open.place>1)>0
+      then ' and '||count(*) filter (where open.used>62 and open.place>1)||' more' else '' end
+    ||'. Send it whole again: appoint a worker or functional_director with exactly each area, or plan only the areas you staff ([] is valid), then ready.'
+   from (select named.area,row_number() over listed place,sum(length(named.area)+2) over listed-2 used
+     from (select coalesce(declared.area,'(unnamed)') area,declared.position
+       from jsonb_array_elements_text(plan.organizations) with ordinality declared(area,position)
+       where not exists(select 1 from public.project_organization_nodes report where report.parent_id=plan.node_id and report.area=declared.area)) named
+     window listed as (order by named.area,named.position)) open
    having count(*)>0) end
  from (select p_node id) asked
  left join public.project_organization_nodes n on n.id=asked.id
@@ -54,7 +61,7 @@ begin
  if position('public.project_org_plan_gap(' in body)>0 then return; end if;
  if (length(body)-length(replace(body,anchor,'')))/length(anchor)<>1 then
   raise exception 'Unexpected opening check in project_org_decide_hierarchy'; end if;
- execute replace(body,anchor,$new$raise exception 'Director opening incomplete: %',public.project_org_plan_gap(n.id);end if;$new$);
+ execute replace(body,anchor,$new$raise exception 'Opening incomplete, decision not saved: %',public.project_org_plan_gap(n.id);end if;$new$);
 end $patch$;
 
 commit;
