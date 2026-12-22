@@ -14,6 +14,7 @@ import type {DeliveryCapacity} from '@/lib/projects/lifecycle-owner-types';
 export const LIFECYCLE_IMPEDIMENT_EVENT='lifecycle_proposal_impediment';
 export const DISPATCH_REFUSAL_EVENT='developer_native_dispatch_refused';
 export const DISPATCH_LOST_EVENT='developer_native_dispatch_lost';
+export const DISPATCH_PAUSE_EVENT='developer_native_dispatch_paused';
 
 export type ImpedimentDetail=Record<string,unknown>|null;
 
@@ -35,6 +36,13 @@ export function databaseMessage(error:{message?:string}|null|undefined):string{
  const raw=typeof error?.message==='string'?error.message:'';
  try{const body:unknown=JSON.parse(raw);if(isRecord(body)&&typeof body.message==='string')return body.message;}catch{/* not a JSON body: the text itself is the message */}
  return raw;
+}
+
+/** The code PostgREST names a refusal by in the same JSON body (the database's own code, or one of its own); '' when there is none. */
+export function databaseCode(error:{message?:string}|null|undefined):string{
+ const raw=typeof error?.message==='string'?error.message:'';
+ try{const body:unknown=JSON.parse(raw);if(isRecord(body)&&typeof body.code==='string')return body.code;}catch{/* not a JSON body: no code */}
+ return '';
 }
 
 /** Splits `DELIVERY_SOMETHING: {json}` (or `DELIVERY_SOMETHING: text`, or the bare code) raised by the delivery functions. */
@@ -94,7 +102,24 @@ export function retryDelaySeconds(attempt:number):number{
  return Math.min(proposalRetryMaxSeconds,doubled);
 }
 
-export type ImpedimentEvent={id:string;created_at:string;data:{taskId:string;reason:string;detail?:ImpedimentDetail;fingerprint?:string;snapshotHash?:string|null;attempt?:number;retryAfterSeconds?:number}};
+/** Production does not run the head of main yet: found before a continuation, or before a plan is decided. */
+export const RELEASE_UNQUALIFIED='release_unqualified',STANDING_RELEASE_UNQUALIFIED='standing_release_unqualified';
+/** Whether a deployment ends this impediment (pure). project_delivery_step_owed knows the same names. */
+export function endsWithDeployment(reason:string):boolean{return [RELEASE_UNQUALIFIED,STANDING_RELEASE_UNQUALIFIED].includes(reason);}
+
+/**
+ * Whether the task goes to its responsible manager now because trying the same step again gives the same answer
+ * (pure). The estimator answers from saved state alone, only its prices are renewed by themselves; the owner refused
+ * these terms; or the saved record of the run was refused, and was refused again after a delay. Everything else may
+ * end by itself: the database keeps the task for the upkeep for a bounded time (project_delivery_step_owed).
+ */
+export function managerDecides(reason:string,detail:ImpedimentDetail,attempt:number):boolean{
+ if(reason==='owner_rejected_these_terms')return true;
+ if(reason.startsWith('plan_'))return reason!=='plan_prices_unavailable';
+ return attempt>1&&(reason==='checkpoint_binding_differs'||/^NATIVE_[A-Z_]+/.test(typeof detail?.message==='string'?detail.message:''));
+}
+
+export type ImpedimentEvent={id:string;created_at:string;data:{taskId:string;reason:string;detail?:ImpedimentDetail;fingerprint?:string;snapshotHash?:string|null;attempt?:number;retryAfterSeconds?:number;handOver?:boolean}};
 export type RefusalEvent={id:string;created_at:string;data:{taskId:string;approvalId:string;reason:string;detail?:unknown}};
 
 // A stable row id makes a concurrent duplicate insert collide instead of recording the same fact twice.
@@ -126,6 +151,50 @@ export function impedimentBacksOff(latest:ImpedimentEvent|null,snapshotHash:stri
  return Number.isFinite(recorded)&&now-recorded<retryDelaySeconds(latest.data.attempt??1)*1000;
 }
 
+/**
+ * A recorded dispatch claim of a task: when it was made, for which release, whether a workflow run was created for it,
+ * and whether it left the task where it was. Of the latest granted run that is not known yet (null): only the approval
+ * that follows it records from which position the work goes on.
+ */
+export type DispatchClaim={claimedAt:number;releaseSha:string|null;ran:boolean;fruitless:boolean|null};
+
+/** The saved position an approval starts its run from, as the approval records it. */
+export type SavedPosition={kind?:string|null;checkpointSha?:string|null;completedSha?:string|null;treeSha?:string|null;phase?:string|null;version?:string|null;nextAction?:string|null};
+
+/**
+ * Whether two approvals start from the same saved position (pure). The commit a first run starts from and the clean
+ * boundary a run leaves that changed nothing are one position. A position that is not recorded equals no other.
+ */
+export function samePosition(a:SavedPosition|null|undefined,b:SavedPosition|null|undefined):boolean{
+ const key=(at:SavedPosition|null|undefined)=>{
+  if(!at)return null;
+  if(at.kind==='first-run-baseline')return at.checkpointSha?'start '+at.checkpointSha:null;
+  if(!at.completedSha||!at.treeSha||!at.phase)return null;
+  return at.phase==='implementation'&&at.version==='2'?'start '+at.completedSha:[at.completedSha,at.treeSha,at.phase,at.nextAction??''].join(' ');
+ };
+ const left=key(a);
+ return left!==null&&left===key(b);
+}
+
+/**
+ * How long a blocked task still waits before it is planned, decided or continued again, in milliseconds (pure).
+ * A dispatch that left the task where it was achieved nothing, and a cause that lasts ends the next one the same way.
+ * The first such dispatch is followed at once. Each further one in a row for the same release waits longer, counted
+ * from its claim and doubling up to the policy maximum. Another release may have removed the cause: the first attempt
+ * under it never waits. A dispatch for which no workflow run was created is spaced by the age at which it was found
+ * lost: it adds no wait and does not end the row. The latest run counts like the one before it while nobody knows what
+ * it left behind: a cause that already ended one run without a result is the likely end of the next one too, whatever
+ * kind of stop it reports. `claims` is the newest first; `release` is the commit this server runs.
+ */
+export function fruitlessDispatchWait(claims:DispatchClaim[],release:string|null,now=Date.now()):number{
+ if(claims[0]?.fruitless===null)claims=[{...claims[0],fruitless:claims[1]?.fruitless===true},...claims.slice(1)];
+ const latest=claims[0];
+ if(!latest||!latest.fruitless||!latest.ran||!Number.isFinite(latest.claimedAt)||release!==null&&latest.releaseSha!==release)return 0;
+ const other=claims.findIndex(claim=>!claim.fruitless||claim.releaseSha!==latest.releaseSha);
+ const row=(other<0?claims:claims.slice(0,other)).filter(claim=>claim.ran).length;
+ return row<2?0:Math.max(0,latest.claimedAt+retryDelaySeconds(row-1)*1000-now);
+}
+
 // Status prose only: never the status, the external record or any authority column.
 async function noteTaskDetail(taskId:string,detail:string){
  const db=getSupabaseAdminClient();
@@ -151,7 +220,8 @@ export async function recordLifecycleImpediment(input:{taskId:string;projectId:s
   const attempt=repeated?(latest!.data.attempt??1)+1:1;
   const written=await getSupabaseAdminClient().from('project_events').insert({
    id:eventId([LIFECYCLE_IMPEDIMENT_EVENT,taskId,latest?.id??null,fingerprint,snapshotHash]),project_id:projectId,event:LIFECYCLE_IMPEDIMENT_EVENT,
-   data:{taskId,reason:impediment.reason,detail:impediment.detail,fingerprint,snapshotHash,attempt,retryAfterSeconds:retryDelaySeconds(attempt)}});
+   data:{taskId,reason:impediment.reason,detail:impediment.detail,fingerprint,snapshotHash,attempt,retryAfterSeconds:retryDelaySeconds(attempt),
+    ...(managerDecides(impediment.reason,impediment.detail,attempt)?{handOver:true}:{})}});
   if(written.error)throw Error(brief(databaseMessage(written.error),200));
   await noteTaskDetail(taskId,impedimentText(impediment.reason,impediment.detail));
   return true;
@@ -188,6 +258,35 @@ export async function recordDispatchRefusal(approval:{id:string;task_id:string;p
  }
 }
 
+/**
+ * Persists that a task waits before its next attempt because its dispatches in a row left it where it was: one event
+ * per latest claim (it names the time of the next attempt), plus the task detail. It is no impediment and does not
+ * lengthen any delay. Never throws.
+ */
+export async function recordDispatchPause(input:{taskId:string;projectId:string;approvalId:string;nextAttemptAt:string}):Promise<boolean>{
+ const {taskId,projectId,approvalId,nextAttemptAt}=input;
+ try{
+  const db=getSupabaseAdminClient();
+  const seen=await db.from('project_events').select('id').eq('project_id',projectId).eq('event',DISPATCH_PAUSE_EVENT)
+   .eq('data->>approvalId',approvalId).limit(1).returns<{id:string}>();
+  if(seen.error)throw Error('Dispatch pause history unavailable');
+  if(seen.data?.length)return false;
+  const written=await db.from('project_events').insert({id:eventId([DISPATCH_PAUSE_EVENT,taskId,approvalId]),project_id:projectId,event:DISPATCH_PAUSE_EVENT,
+   data:{taskId,approvalId,nextAttemptAt}});
+  if(written.error)throw Error(brief(databaseMessage(written.error),200));
+  await noteTaskDetail(taskId,pauseText(nextAttemptAt));
+  return true;
+ }catch(error){
+  console.error('[Delivery] Dispatch pause not recorded',{taskId,approvalId,cause:error instanceof Error?error.message:'unknown'});
+  return false;
+ }
+}
+
+/** Status prose for a recorded wait before the next dispatch. */
+export function pauseText(nextAttemptAt:string):string{
+ return 'The latest runs in a row brought the work no further. The next attempt follows by itself after '+nextAttemptAt+'; saved work and authority are unchanged.';
+}
+
 /** Status prose for a recorded impediment. */
 export function impedimentText(reason:string,detail:ImpedimentDetail):string{
  return 'The owner proposal or continuation for this task could not be prepared ('+reason+(detail?': '+brief(detail,500):'')+'). Katie retries automatically; saved work and authority are unchanged.';
@@ -196,6 +295,6 @@ export function impedimentText(reason:string,detail:ImpedimentDetail):string{
 /** Status prose for a recorded dispatch refusal. */
 export function refusalText(reason:string,detail:unknown):string{
  return 'The approved run was not dispatched ('+reason+(detail?': '+brief(detail,500):'')+'). '+(reason==='dispatch_transport_failed'
-  ?'Its single dispatch claim is kept; a dispatch that never starts a run is recovered automatically once it can no longer start one.'
+  ?'Its single dispatch claim is kept. A claimed dispatch for which nothing is granted is recorded as a continuable stop once no run of it can still start work; the task then continues under its plan.'
   :'Nothing was started or spent for it.');
 }

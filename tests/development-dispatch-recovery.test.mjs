@@ -88,6 +88,26 @@ test('unreconciled legacy acceptance persists an explicit blocker with no resubm
  await f.development.reconcileDevelopment(f.task,undefined,f.lease);
  assert.equal(f.task.status,'blocked');assert.match(f.task.details,/exact accepted issue identity/);assert.equal(f.writes,0);assert.equal(f.task.external.attempted,true);
 }));
+test('a dispatch the native dispatcher claimed is never failed for good when no marked issue is found',()=>withToken(async()=>{
+ const claimedAt=new Date(Date.now()-6*60*60*1000).toISOString();
+ for(const status of ['dispatching','submitted']){
+  const f=fixture();f.task.status=status;
+  f.task.external={attempted:true,projectId:f.p.id,dispatchStartedAt:claimedAt,developerApprovalId:randomUUID(),developerDispatchSince:claimedAt,developerReleaseSha:'d'.repeat(40),lifecycleProposalId:randomUUID()};
+  const saved=await f.development.reconcileDevelopment(f.task,undefined,f.lease);
+  assert.equal(saved.status,'dispatching',status);assert.equal(f.task.status,'dispatching');
+  assert.equal(f.task.external.dispatchFailure,undefined,'no permanent failure is written');
+  assert.match(f.task.details,/Acceptance remains uncertain/);
+  assert.doesNotMatch(f.task.details,/resubmission is disabled|not authorized/,'the claimed dispatch is recovered by the lost-dispatch check');
+  assert.equal(f.task.external.developerDispatchSince,claimedAt);assert.equal(f.writes,0,'nothing is submitted here');
+ }
+ // A task that was not claimed by the native dispatcher keeps its rule, however old its dispatch is.
+ const legacy=fixture();legacy.task.external={attempted:true,projectId:legacy.p.id,dispatchStartedAt:claimedAt};
+ await legacy.development.reconcileDevelopment(legacy.task,undefined,legacy.lease);
+ assert.equal(legacy.task.status,'blocked');assert.equal(legacy.task.external.dispatchFailure.kind,'permanent');
+ const recent=fixture();recent.task.external={attempted:true,projectId:recent.p.id,dispatchStartedAt:new Date().toISOString()};
+ await recent.development.reconcileDevelopment(recent.task,undefined,recent.lease);
+ assert.equal(recent.task.status,'dispatching');assert.match(recent.task.details,/automatic resubmission is disabled/);assert.equal(recent.task.external.dispatchFailure,undefined);
+}));
 test('existing project and mission workers automatically reconcile a stranded authorized task and advance it',()=>withToken(async()=>{
  const f=fixture();f.lostAck=true;await f.development.dispatchDevelopment(f.task,f.c,f.lease);
  f.job.status='failed';f.p.status='blocked';f.mission.status='blocked';f.ready=true;

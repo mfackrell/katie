@@ -98,8 +98,8 @@ const POLICY_SHAPE = {
   },
   window: {minimumSeconds: 'positive', contingencyPercent: 'integer'},
   upkeep: {
-    proposalRetrySeconds: 'positive', proposalRetryMaxSeconds: 'positive', lostDispatchSeconds: 'positive', handoffValiditySeconds: 'positive',
-    maxActionsPerPass: 'positive', maxCandidatesPerPass: 'positive',
+    proposalRetrySeconds: 'positive', proposalRetryMaxSeconds: 'positive', lostDispatchSeconds: 'positive', preparationRetrySeconds: 'positive',
+    handoffValiditySeconds: 'positive', maxActionsPerPass: 'positive', maxCandidatesPerPass: 'positive',
   },
 };
 

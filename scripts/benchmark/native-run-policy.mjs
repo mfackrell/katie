@@ -26,6 +26,9 @@ export const NATIVE_RUN_POLICY=Object.freeze({
  phaseStartFloorSeconds:Object.freeze({implementation:1800,repair:1200,review:900,'final-review':900}),
  phaseObservedMarginPercent:150,
  phaseStartCeilingSeconds:5400,
+ // A running phase is ended when its grant and project could not be read for this long. An answer that shows a
+ // stopped grant ends it at once, and every provider call proves the live grant by itself.
+ authorityUnreadableSeconds:60,
  // The shortest run deadline a delivery plan may carry. Every other bound of a
  // plan is validated by the database against the platform maxima; the host only
  // requires values it can enforce (non-negative safe integers).
@@ -254,7 +257,7 @@ export function classifyNativeStop({error,gatewayFailure=null}={}){
  if(/^NATIVE_CAPACITY_NOT_GUARANTEED\b/.test(message))return 'capacity_not_guaranteed';
  if(gatewayFailure==='deadline'||/^NATIVE_RUN_TIME_EXHAUSTED\b/.test(message))return 'run_time_exhausted';
  if(['authorization','host-stop','admission','request-schema'].includes(gatewayFailure))return 'scope_or_authority';
- if(['upstream-uncertain','gateway-failure'].includes(gatewayFailure))return 'infrastructure';
+ if(['upstream-uncertain','gateway-failure','authority-unreadable'].includes(gatewayFailure))return 'infrastructure';
  if(/NATIVE_PROJECT_SCOPE_FAILED|NATIVE_WIP_CHECKPOINT_DENIED|NATIVE_WIP_RECOVERY_DENIED|NATIVE_REVIEW_CANDIDATE_MISMATCH|NATIVE_RECOVERY_|NATIVE_SCOPE_OR_AUTHORITY_STOPPED|protected Git commit ancestry|review candidate changed|authority stopped or expired|grant stopped or expired/.test(message))return 'scope_or_authority';
  if(/NATIVE_VERIFICATION_INFRASTRUCTURE|NATIVE_INFRASTRUCTURE_FAILED|deterministic verification infrastructure failed|deterministic verification interrupted|NATIVE_VISUAL_CAPTURE_REQUIRED_BEFORE_REVIEW|missing independent|invalid independent review|NATIVE_REVIEW_INVALID|NATIVE_LINKED_RECEIPT_NOT_RECONCILED|authoritative reconciliation of pending provider charges/.test(message))return 'infrastructure';
  if(/^NATIVE_HOST_DENIED: native (?:implementation|repair|review|final-review) failed; evidence retained$/.test(message))return 'infrastructure';

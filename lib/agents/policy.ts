@@ -14,7 +14,7 @@ export type AgentTask = {
   id: string; agent_id: string; actor_id: string; chat_id: string;
   snapshot: AgentConfig; definition_version: number; kind: "general" | "development";
   initial_input: string; input: string; repository_id: string | null; repository_full_name: string | null; request_id: string;
-  status: string; details: string | null; external: Record<string, unknown>;
+  status: string; details: string | null; external: Record<string, unknown>; created_at?: string;
 };
 export type ManagedAgent = { id: string; actor_id: string; config: AgentConfig; version: number; archived: boolean };
 const scope = new AsyncLocalStorage<AgentTask>();

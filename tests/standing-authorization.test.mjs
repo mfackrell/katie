@@ -129,9 +129,9 @@ test('a proposal that no longer matches is rebuilt once, and a rebuild that chan
 test('the upkeep decides on a standing authorization before it would announce, and announces only without one', () => {
   const source = readFileSync(new URL('../lib/agents/development.ts', import.meta.url), 'utf8');
   const upkeep = source.slice(source.indexOf('export async function maintainDeliveryAuthorizations()'));
-  const wait = upkeep.slice(upkeep.indexOf("if(action==='wait'){"), upkeep.indexOf('// The same impediment on an unchanged state waits for its retry delay'));
+  const from = upkeep.indexOf("if(action==='wait'){"), wait = upkeep.slice(from, upkeep.indexOf('// The same impediment on an unchanged state waits for its retry delay', from));
   const order = ['if(!awaitsDecision(live))continue;', 'const covered=await coverage(authority);', 'if(covered===null)continue;', 'if(covered){',
-    'impedimentBacksOff(', 'commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live)', 'continue;',
+    'if(await backsOff(authority,task.id,snapshotHash))continue;', 'commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live)', 'continue;',
     'announceLiveProposal('].map((text, index, all) => wait.indexOf(text, index ? wait.indexOf(all[index - 1]) : 0));
   assert.ok(order.every(at => at >= 0), 'the wait branch holds every step: ' + order.join(','));
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'in this order');
@@ -223,3 +223,19 @@ test('every scheduler pass offers the standing resume, after the delivery upkeep
   assert.match(batch, /finally \{await maintenance;await release;\}/, 'the pass waits for its maintenance');
 });
 
+
+test('the upkeep plans a task that never ran; once its first approval lapsed, only under a standing authorization', () => {
+  const source = readFileSync(new URL('../lib/agents/development.ts', import.meta.url), 'utf8');
+  const upkeep = source.slice(source.indexOf('export async function maintainDeliveryAuthorizations()'));
+  // A dispatching task is read only to find the ones that never started a run or that await a dispatch claim
+  // (firstRunCandidate and awaitsDispatchClaim, tested in delivery-upkeep); a submitted one only for the lost-dispatch check.
+  assert.match(upkeep, /\.eq\('kind','development'\)\.in\('status',\['blocked','dispatching','submitted'\]\)/);
+  assert.match(upkeep, /filter\(task=>task\.status==='blocked'\|\|\(task\.status==='dispatching'&&\(firstRunCandidate\(task\.external\)\|\|awaitsDispatchClaim\(task\.external\)\)\)\)/);
+  // Revoked: never. Lapsed: only when coverage reads true; unreadable coverage leaves the task alone.
+  const gate = "if(firstRunCandidate(task.external)&&(authority.revoked_at!==null||(!(Date.parse(authority.deadline)>Date.now())&&await coverage(authority)!==true)))continue;";
+  const loop = upkeep.slice(upkeep.indexOf('for(const task of tasks.data){'));
+  const at = loop.indexOf(gate);
+  assert.ok(at > 0, 'the first-run gate is present');
+  assert.ok(at < loop.indexOf('summary.inspected++;') && at < loop.indexOf("'benchmark_lifecycle_live'"), 'and comes before anything is read or prepared for the task');
+  assert.equal(upkeep.split('standingAuthorization(').length - 1, 1, 'coverage is still read in one place only');
+});

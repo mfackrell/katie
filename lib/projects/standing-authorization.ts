@@ -8,7 +8,7 @@
  * release is the qualified one. Usage is metered and recorded as before; nothing here grants anything itself.
  */
 import type {LifecycleLive} from './lifecycle-owner-types';
-import {LifecycleImpediment,databaseMessage} from './delivery-impediments';
+import {LifecycleImpediment,STANDING_RELEASE_UNQUALIFIED,databaseMessage} from './delivery-impediments';
 
 export const STANDING_APPLIED_EVENT='lifecycle_standing_authorization_applied';
 /** The proposal no longer matches the authenticated state: it has to be rebuilt, not retried. */
@@ -88,7 +88,7 @@ export async function decideOnStandingAuthorization(db:StandingDb,checks:Standin
  if(evidence.ownerId!==owner||evidence.snapshotHash!==offer.snapshot_hash||evidence.checkpointDigest!==checks.digest(offer.checkpoint))
   throw new LifecycleImpediment(STANDING_STALE,{proposalId:offer.id});
  const release=await checks.release();
- if(!release)throw new LifecycleImpediment('standing_release_unqualified',{proposalId:offer.id});
+ if(!release)throw new LifecycleImpediment(STANDING_RELEASE_UNQUALIFIED,{proposalId:offer.id});
  const decided=await db.rpc('developer_standing_decide',{p_task:live.taskId,p_proposal:offer.id,p_release:release});
  const state=(decided.data as {state?:unknown}|null)?.state;
  if(decided.error||(state!=='approved'&&state!=='rejected')){

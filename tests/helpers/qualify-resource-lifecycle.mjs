@@ -38,6 +38,13 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
  // The scheduler keeps deployed acceptance units in the database; the
  // historical schema of this fixture predates that table.
  await db.query('reset role');await db.query(readFileSync('supabase/migrations/20261218210000_deployed_acceptance_units.sql','utf8'));await db.query('set role service_role');
+ // The approval page asks first whether a standing authorization covers the project. The historical schema predates
+ // those records too: their table and their reader are installed as the migration defines them (its other
+ // statements need the current schema). No authorization is recorded, so every decision here stays the owner's.
+ const standing=readFileSync('supabase/migrations/20261220020000_standing_delivery_authorization.sql','utf8');
+ const from=standing.indexOf('create table if not exists public.developer_standing_authorizations('),last='grant execute on function public.developer_standing_authorization(uuid,uuid) to service_role;',to=standing.indexOf(last);
+ assert.ok(from>=0&&to>from,'The standing authorization records and their reader are installed from the migration');
+ await db.query('reset role');await db.query(standing.slice(from,to+last.length));await db.query('set role service_role');
  const fixture=rejected?retained.fixture:await createLifecycleCheckpoint(db,ids,{initial:true});
  const {root,remote,context,baseline,one}=fixture,trace=[],report={version:1,mode:rejected?'rejected-retained':adequate?'adequate':'shortage',syntheticOnly:true,paidInference:0,ids,baseline,contract:context.contract,contractHash:context.contractHash,scenarios:[],trace};
  const ledger=async()=>(await db.query(`select jsonb_build_object('calls',(select jsonb_agg(to_jsonb(c) order by id) from benchmark_budget_calls c where account_id=$1),'exposures',(select jsonb_agg(to_jsonb(e) order by call_id) from benchmark_dollar_exposures e where account_id=$1),'account',(select to_jsonb(a) from benchmark_budget_accounts a where id=$1)) value`,[ids.account])).rows[0].value;

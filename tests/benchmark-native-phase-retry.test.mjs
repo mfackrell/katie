@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {nativeChildInterruptionRetryable,nativeGatewayFailureClass,createNativeHttpBridge} from '../scripts/benchmark/native-http-bridge.mjs';
+import {classifyNativeStop,nativeStopError,NATIVE_RUN_POLICY} from '../scripts/benchmark/native-run-policy.mjs';
 const host=readFileSync(new URL('../scripts/benchmark/native-development-host.mjs',import.meta.url),'utf8');
 const loop=host.slice(host.indexOf(' const safelyRunPhase='),host.indexOf(' stopTimer=setInterval'))+'\n safelyRunPhase("implementation");';
-async function runLoop({signal=null,code=1,gatewayFailure=null,pending=[],live=true,liveAtStart=true,ownerApprovedSuccessor=false,capacityShortfall=false}={}){
- let runs=0,reads=0,resets=0,authorityReads=0,preserved=0;
- const context={providerExecution:false,task4a:false,activeWipPhase:null,preserveWip:()=>{preserved++;},ordinary:false,pauseForCapacity:()=>{if(capacityShortfall)throw Error('NATIVE_OWNER_APPROVAL_REQUIRED');},forecastCapacity:async()=>{},latestCapacityForecast:{status:'indeterminate'},diagnostics:{capacityForecasts:[]},capacityCompletedStages:new Set(),capacityNotRequiredStages:new Set(),capacityPhase:null,capacityReceipts:[],capacityObservations:[],stopPhase:'implementation',phaseBudget:{begin:()=>null,end:()=>null},ownerApprovedSuccessor,snapshot:()=>{},saveDiagnostics:()=>{},nativeChildInterruptionRetryable,gatewayFailure,account:{id:'account'},proof:{trialId:'trial'},grantToken:'token',executionEpoch:1,tokenDigest:()=>'',trustedCheckpointSha:'head',console:{log:()=>{}},denied:message=>{throw Error(message)},git:()=>resets++,runPhase:async()=>{runs++;if(runs===1)throw Object.assign(Error('child failed'),{nativeChildOutcome:{signal,code}});},db:{from:()=>({select:()=>({eq:()=>({in:()=>({limit:async()=>{reads++;return {data:pending}}})})})}),rpc:async()=>({data:++authorityReads===1?liveAtStart:live})}};
+async function runLoop({signal=null,code=1,gatewayFailure=null,pending=[],live=true,liveAtStart=true,ownerApprovedSuccessor=false,capacityShortfall=false,missing=[0,0],denial=''}={}){
+ // `missing`: how many requests for the grant fail before the first and before the second look.
+ let runs=0,reads=0,resets=0,authorityReads=0,preserved=0;const unanswered=[...missing];
+ const context={providerExecution:false,task4a:false,activeWipPhase:null,preserveWip:()=>{preserved++;},ordinary:false,pauseForCapacity:()=>{if(capacityShortfall)throw Error('NATIVE_OWNER_APPROVAL_REQUIRED');},forecastCapacity:async()=>{},latestCapacityForecast:{status:'indeterminate'},diagnostics:{capacityForecasts:[]},capacityCompletedStages:new Set(),capacityNotRequiredStages:new Set(),capacityPhase:null,capacityReceipts:[],capacityObservations:[],stopPhase:'implementation',phaseBudget:{begin:()=>null,end:()=>null},ownerApprovedSuccessor,snapshot:()=>{},saveDiagnostics:()=>{},nativeChildInterruptionRetryable,gatewayFailure,account:{id:'account'},proof:{trialId:'trial'},grantToken:'token',executionEpoch:1,tokenDigest:()=>'',trustedCheckpointSha:'head',console:{log:()=>{}},nativeStopError,setTimeout:resolve=>resolve(),denied:message=>{throw Error(denial+message)},git:()=>resets++,runPhase:async()=>{runs++;if(runs===1)throw Object.assign(Error('child failed'),{nativeChildOutcome:{signal,code}});},db:{from:()=>({select:()=>({eq:()=>({in:()=>({limit:async()=>{reads++;return {data:pending}}})})})}),rpc:async()=>{const look=authorityReads;if(unanswered[look]>0&&unanswered[look]--)return {data:null,error:{message:'fetch failed'}};authorityReads++;return {data:look===0?liveAtStart:live,error:null};}}};
  let error;try{await vm.runInNewContext(loop,context);}catch(e){error=e;}
  return {runs,reads,resets,preserved,error};
 }
@@ -24,13 +26,43 @@ test('positive process interruption still needs settled ledger and live grant',a
  assert.equal((await runLoop({signal:'SIGKILL',code:null,pending:[{id:'held'}]})).runs,1);
  assert.equal((await runLoop({signal:'SIGKILL',code:null,live:false})).runs,1);
 });
-test('watchdog state failure and read uncertainty latch a nonretryable host stop before kill',async()=>{
- const watchdog=host.slice(host.indexOf(' stopTimer=setInterval'),host.indexOf(" const verifyCandidate="));
- for(const mode of ['stopped','read-error']){
-  let callback,killed=0;
-  const context={providerExecution:false,providerAbort:null,stopTimer:null,gatewayFailure:null,setInterval:fn=>{callback=fn;return 1;},grantId:'grant',proof:{projectId:'project'},child:{kill:()=>killed++},readOne:async table=>{if(mode==='read-error')throw Error('unavailable');return table==='benchmark_execution_grants'?{stopped_at:'stopped',deadline:'2099-01-01'}:{status:'running',deadline:'2099-01-01',approved_hash:'scope',approval_hash:'scope'};}};
-  vm.runInNewContext(watchdog,context);await callback();assert.equal(killed,1);assert.equal(context.gatewayFailure,'host-stop');assert.equal((await runLoop({signal:'SIGKILL',code:null,gatewayFailure:context.gatewayFailure})).runs,1);
- }
+test('a shown stop ends the worker at once; authority that cannot be read ends it only after a bounded time, as a failure the plan continues',async()=>{
+ const watchdog=host.slice(host.indexOf(' let unreadableSince=null;'),host.indexOf(" // Run the existing trusted deterministic"));
+ const limit=NATIVE_RUN_POLICY.authorityUnreadableSeconds*1000,tomorrow=()=>new Date(Date.now()+86400000).toISOString();
+ const poll=({providerExecution=false}={})=>{
+  let callback,clock=1_700_000_000_000,answer='live';const seen={killed:0,aborted:0};
+  class Clock extends Date{static now(){return clock;}constructor(...args){super(...(args.length?args:[clock]));}}
+  const context={NATIVE_RUN_POLICY,Date:Clock,runDeadline:null,providerExecution,providerAbort:providerExecution?{abort:()=>seen.aborted++}:null,stopTimer:null,gatewayFailure:null,setInterval:fn=>{callback=fn;return 1;},grantId:'grant',
+   assertProviderLive:async()=>{if(answer!=='live')throw Error('GATEWAY_EXECUTION_STOPPED');},proof:{projectId:'project'},child:{kill:signal=>{assert.equal(signal,'SIGKILL');seen.killed++;}},
+   readOne:async table=>{if(answer==='error')throw Error('NATIVE_HOST_DENIED: required durable '+table+' record missing');
+    return table==='work_projects'?{status:'running',deadline:tomorrow(),approval_hash:'a',approved_hash:'a'}:{stopped_at:answer==='stopped'?tomorrow():null,revoked_at:null,deadline:tomorrow()};}};
+  vm.runInNewContext(watchdog,context);
+  return {seen,context,at:async(milliseconds,state)=>{clock=1_700_000_000_000+milliseconds;answer=state;await callback();return context.gatewayFailure;}};
+ };
+ const stopped=poll();
+ assert.equal(await stopped.at(0,'live'),null);assert.equal(await stopped.at(3000,'stopped'),'host-stop');assert.equal(stopped.seen.killed,1);
+ assert.equal((await runLoop({signal:'SIGKILL',code:null,gatewayFailure:'host-stop'})).runs,1);
+ assert.equal(classifyNativeStop({error:Error('NATIVE_HOST_DENIED: native repair failed; evidence retained'),gatewayFailure:'host-stop'}),'scope_or_authority');
+ // One failed read, or a row of them that ends in time, changes nothing.
+ const unread=poll();
+ for(const [time,state] of [[0,'error'],[limit-1,'error'],[limit,'live'],[limit+3000,'error'],[2*limit,'error']])assert.equal(await unread.at(time,state),null,time+' '+state);
+ assert.equal(unread.seen.killed,0);
+ assert.equal(await unread.at(2*limit+3000,'error'),'authority-unreadable');assert.equal(unread.seen.killed,1);
+ assert.equal((await runLoop({signal:'SIGKILL',code:null,gatewayFailure:'authority-unreadable'})).runs,1,'the run is not repeated without a readable authority');
+ assert.equal(classifyNativeStop({error:Error('NATIVE_HOST_DENIED: native repair failed; evidence retained'),gatewayFailure:'authority-unreadable'}),'infrastructure');
+ // A stop that is shown while earlier answers were missing is a stop.
+ const both=poll();await both.at(0,'error');assert.equal(await both.at(3000,'stopped'),'host-stop');
+ // A provider trial keeps its own rule: its authority must be proven at every look.
+ const trial=poll({providerExecution:true});
+ assert.equal(await trial.at(0,'live'),null);assert.equal(await trial.at(3000,'error'),'host-stop');assert.deepEqual(trial.seen,{killed:1,aborted:1});
+});
+test('a phase starts, and is repeated, only with a grant that was read as live; a missing answer is asked for again',async()=>{
+ for(const missing of [1,2]){const r=await runLoop({missing:[missing,0]});assert.equal(r.runs,1,'the worker was started');assert.equal(r.error?.message,'child failed');assert.equal(r.preserved,0);}
+ const start=await runLoop({missing:[3,0]});
+ assert.equal(start.runs,0);assert.equal(start.preserved,1);assert.equal(classifyNativeStop({error:start.error}),'infrastructure');assert.equal(start.error.nativeStop.phase,'implementation');
+ const repeated=await runLoop({signal:'SIGKILL',code:null,missing:[0,2]});assert.equal(repeated.runs,2);assert.equal(repeated.error,undefined);
+ const lost=await runLoop({signal:'SIGKILL',code:null,missing:[0,3]});assert.equal(lost.runs,1);assert.equal(lost.resets,0);assert.equal(classifyNativeStop({error:lost.error}),'infrastructure');
+ for(const options of [{liveAtStart:false},{signal:'SIGKILL',code:null,live:false}])assert.equal(classifyNativeStop({error:(await runLoop({denial:'NATIVE_HOST_DENIED: ',...options})).error}),'scope_or_authority');
 });
 test('amendment host gate binds record identity, runtime and claimed release',async()=>{
  const gate=host.slice(host.indexOf('if(proof.resourceAmendmentId){'),host.indexOf('// Inspect recovery before consuming'));

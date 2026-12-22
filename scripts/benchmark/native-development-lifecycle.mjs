@@ -65,14 +65,19 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  const state=()=>({version:2,iteration,seen:seen.slice(-16),stagnant,failureSignature:previousFailure,nextAction,candidateHead,pendingRepair});
  const publish=(extra={})=>{
   const full={verification:{...verification,head:candidateHead},review:decision,initialReview:first};
+  // Before the implementation produced a candidate nothing is completed. Only the plan's round count is
+  // published, so a checkpoint saved at this position carries no verification, review or repair state of a
+  // candidate that does not exist, and is restored as an unfinished implementation.
+  if(nextAction==='implementation')return onCompleted({...(rounds?{nativeRounds:rounds}:{}),...(retried?{stopReason:null}:{}),...extra},full);
   return onCompleted({phase:'review',verification:compactNativeEvidence(full.verification,'detail'),
    initialReview:compactNativeEvidence(first,'findings'),
    review:compactNativeEvidence(decision,'findings'),repairPerformed,repairVerification,reviewRepair,adaptiveRepair:state(),...(rounds?{nativeRounds:rounds}:{}),
    // The stop recorded by the earlier authority no longer describes this attempt.
    ...(retried?{stopReason:null}:{}),...extra},full);
  };
- // A paid phase starts only inside the run deadline and the plan's rounds; its slot
- // is taken (and persisted) before the call so an interrupted instance still counts.
+ // A paid phase starts only inside the run deadline and the plan's rounds; its slot is taken before the call, so an
+ // interrupted instance still counts. Once a candidate exists the count is persisted at once; before that, it is
+ // persisted with the run's position when the run ends (a process that is killed before that leaves no record).
  const paid=async(phase,findings,extra={})=>{
   if(deadline){
    const gate=deadline.canStart(phase,observations);

@@ -123,6 +123,7 @@
     "proposalRetrySeconds": 900,
     "proposalRetryMaxSeconds": 21600,
     "lostDispatchSeconds": 2700,
+    "preparationRetrySeconds": 7200,
     "handoffValiditySeconds": 1800,
     "maxActionsPerPass": 3,
     "maxCandidatesPerPass": 50
@@ -204,11 +205,12 @@
     "stages.release.seconds": "Wall time allowed for integration, qualification, merge, deployment and verification of the released result.",
     "window.minimumSeconds": "Shortest execution window ever proposed.",
     "window.contingencyPercent": "Stated time contingency added to the bounded plan time (runs x run timeout + stage time).",
-    "upkeep.proposalRetrySeconds": "How long the per-minute upkeep waits before it retries an owner proposal or continuation that failed on an unchanged snapshot. Doubles with every recorded retry.",
+    "upkeep.proposalRetrySeconds": "How long the per-minute upkeep waits before it retries an owner proposal or continuation that failed on an unchanged snapshot. Doubles with every recorded retry. It also spaces the attempts that follow dispatches in a row that ended without an execution grant.",
     "upkeep.proposalRetryMaxSeconds": "Upper bound of the doubling retry delay for the same impediment on an unchanged snapshot. A changed snapshot is always retried at once.",
-    "upkeep.lostDispatchSeconds": "Age of a claimed dispatch without any workflow run after which the upkeep asks the database for a lost-dispatch continuation. Must exceed handoffValiditySeconds.",
+    "upkeep.lostDispatchSeconds": "Age of a claimed dispatch for which nothing was granted after which the dispatcher and the upkeep check it. Once every workflow run created while its signed handoff was valid is completed, it is recorded as a dispatch stop and the task continues under its plan. Must exceed handoffValiditySeconds.",
+    "upkeep.preparationRetrySeconds": "How long after its creation a coding task whose first authority could not be prepared is prepared again at every poll (about once a minute). After that the responsible manager decides. It bounds how long such a task holds its developer.",
     "upkeep.handoffValiditySeconds": "Validity of the signed dispatch handoff. A workflow run cannot start on a handoff older than this, so a silent dispatch older than it is lost.",
-    "upkeep.maxActionsPerPass": "Most tasks one per-minute upkeep pass authenticates through GitHub (continuation or proposal); the remaining tasks wait for the next pass.",
-    "upkeep.maxCandidatesPerPass": "Most blocked or dispatching native development tasks one upkeep pass reads from the database."
+    "upkeep.maxActionsPerPass": "Most tasks one per-minute upkeep pass authenticates through GitHub (continuation or proposal); the remaining tasks wait for the next pass. The same number bounds the repository checks of claimed dispatches in one pass; they are taken in rotation.",
+    "upkeep.maxCandidatesPerPass": "Most blocked, dispatching or submitted native development tasks one upkeep pass reads from the database."
   }
 }

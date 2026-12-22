@@ -18,6 +18,13 @@ on:
       - 'supabase/migrations/20261103173000_task4a_native_origin_guard.sql'
       - 'supabase/migrations/20261103225000_task4a_successor_continuation.sql'
       - 'tests/helpers/assert-ordinary-authority.mjs'
+      # The resource lifecycle qualifications drive the approval page, its standing authorization check and the
+      # dispatcher: a change to any of them runs these qualifications before it merges.
+      - 'app/api/projects/lifecycle-approval/**'
+      - 'lib/projects/standing-authorization.ts'
+      - 'lib/agents/development.ts'
+      - 'tests/helpers/qualify-resource-lifecycle.mjs'
+      - 'tests/helpers/qualify-rejected-retained-history.mjs'
       - '.github/workflows/benchmark-gateway-qualification.yml'
   workflow_dispatch:
   workflow_call:

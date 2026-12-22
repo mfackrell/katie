@@ -86,6 +86,8 @@ test('a failed step is raised as a typed impediment and the proposal stays unann
 test('the per-minute upkeep announces a waiting proposal and respects the retry delay of a recorded impediment', () => {
   const source = readFileSync(new URL('../lib/agents/development.ts', import.meta.url), 'utf8');
   const body = source.slice(source.indexOf('export async function maintainDeliveryAuthorizations()'));
-  const waiting = body.slice(body.indexOf("if(action==='wait'){"), body.indexOf('// The same impediment on an unchanged state'));
+  const start = body.indexOf("if(action==='wait'){");
+  assert.ok(start > 0);
+  const waiting = body.slice(start, body.indexOf('// The same impediment on an unchanged state', start));
   assert.match(waiting, /if\(awaitsAnnouncement\(live\)&&!impedimentBacksOff\(await latestImpediment\(authority\.project_id,task\.id\),snapshotHash\)\)\s*await announceLiveProposal\(db as unknown as AnnouncementDb,live\);\s*continue;\s*\}/);
 });

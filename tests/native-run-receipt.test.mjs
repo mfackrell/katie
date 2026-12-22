@@ -75,16 +75,17 @@ test('receipts without a stop still parse exactly as before; a typed stop is acc
  ])assert.throws(()=>parse({...oldReceipt(),...invalid}),undefined,JSON.stringify(invalid));
 });
 
-function fixture({prior=null,receipt,grants=[],grantError=null,approval='approval-2',pending=[]}={}){
+function fixture({prior=null,receipt,grants=[],grantError=null,consumed=grants.length?'2026-01-01T00:05:00Z':null,approvalError=null,approval='approval-2',pending=[]}={}){
  const task={id:randomUUID(),agent_id:randomUUID(),actor_id:randomUUID(),chat_id:randomUUID(),snapshot:{...config},definition_version:1,kind:'development',initial_input:'Saved task',input:'Saved task',
   request_id:'agent:request',status:'submitted',details:null,repository_id:randomUUID(),repository_full_name:'owner/repo',
   external:{attempted:true,issueNumber:7,issueUrl:'https://github.com/owner/repo/issues/7',...(approval?{developerApprovalId:approval,developerDispatchSince:'2026-01-01T00:00:00Z',developerReleaseSha:release}:{}),...(prior?{receipt:prior}:{})}};
  const diagnostics=JSON.stringify({taskId:task.id,runId:'99',completed:false,wipCheckpoint:{runId:'99',runAttempt:'1',checkpointSha:checkpoint,completedCheckpointSha:head},snapshots:[{label:'final',head}]});
- const state={writes:0,evidence:[],rpc:[],requests:[],grantQueries:0,diagnostics,runUpdatedAt:'2026-01-02T00:00:00Z'};
+ const state={writes:0,evidence:[],rpc:[],requests:[],grantQueries:0,approvalQueries:0,grantError,approvalError,diagnostics,runUpdatedAt:'2026-01-02T00:00:00Z'};
  const db={
   from(table){const q={select:()=>q,eq:()=>q,
-   limit:async()=>{if(table==='benchmark_execution_grants')state.grantQueries++;return {data:table==='benchmark_execution_grants'?grants:[],error:table==='benchmark_execution_grants'?grantError:null};},
-   maybeSingle:async()=>({data:{repository_full_name:'owner/repo'},error:null}),
+   limit:async()=>{if(table==='benchmark_execution_grants')state.grantQueries++;return {data:table==='benchmark_execution_grants'?grants:[],error:table==='benchmark_execution_grants'?state.grantError:null};},
+   maybeSingle:async()=>table!=='benchmark_native_spending_approvals'?{data:{repository_full_name:'owner/repo'},error:null}
+    :(state.approvalQueries++,state.approvalError?{data:null,error:state.approvalError}:{data:{id:approval,consumed_at:consumed},error:null}),
    update:async patch=>{Object.assign(task,patch);state.writes++;return {error:null};}};return q;},
   rpc:async(name,args)=>{
    state.rpc.push(name);
@@ -123,8 +124,8 @@ test('a blocked run that held a grant replaces the receipt with its typed stop a
  const updated=await f.development.reconcileDevelopment(f.task);
  assert.equal(updated.status,'blocked');
  assert.deepEqual(updated.external.receipt,{...oldReceipt(99),stop:'plan_exhausted',continuable:false,stopDetail:stop('plan_exhausted',{verification})});
- assert.equal(updated.external.ungrantedStop,undefined);
- assert.equal(f.state.grantQueries,0,'a stop inside a phase needs no grant lookup');
+ assert.equal(updated.external.ungrantedStop,undefined);assert.equal(updated.external.dispatchStop,undefined);
+ assert.equal(f.state.approvalQueries,1);assert.equal(f.state.grantQueries,0,'a consumed approval needs no grant lookup');
  // The diagnostics of exactly this run are kept durably, byte for byte.
  assert.equal(f.state.evidence.length,1);
  const stored=f.state.evidence[0];
@@ -134,14 +135,19 @@ test('a blocked run that held a grant replaces the receipt with its typed stop a
  assert.deepEqual(f.state.requests,['GET /repos/owner/repo/actions/runs/99','GET /repos/owner/repo/actions/runs/99/artifacts?per_page=100','GET /repos/owner/repo/actions/artifacts/456/zip'],'read-only GitHub requests for this run only');
 }));
 
+const pregrant={...oldReceipt(99),stop:{kind:'capacity_not_guaranteed',phase:'pregrant',continuable:true,detail:'capacity is not guaranteed for the approved plan'}};
+const checkpointReceipt={...oldReceipt(50),stop:'run_time_exhausted',continuable:true};
+const dispatchStop=(patch={})=>({kind:'infrastructure',continuable:true,phase:'dispatch',approvalId:'approval-2',claimedAt:'2026-01-01T00:00:00Z',releaseSha:release,
+ detail:'Workflow run 99 ended without an execution grant.',...patch});
+
 test('a typed stop before the grant consumed nothing: the task keeps the receipt of the run that holds its checkpoint',()=>withToken(async()=>{
- const pregrant={...oldReceipt(99),stop:{kind:'capacity_not_guaranteed',phase:'pregrant',continuable:true,detail:'capacity is not guaranteed for the approved plan'}};
- const checkpointReceipt={...oldReceipt(50),stop:'run_time_exhausted',continuable:true};
  const f=fixture({prior:checkpointReceipt,receipt:pregrant,grants:[]});
  const updated=await f.development.reconcileDevelopment(f.task);
  assert.equal(updated.status,'blocked');
  assert.deepEqual(updated.external.receipt,checkpointReceipt,'the checkpoint receipt is untouched');
  assert.deepEqual(updated.external.ungrantedStop,{runId:99,runUrl:f.run.html_url,approvalId:'approval-2',stop:'capacity_not_guaranteed',continuable:true,detail:'capacity is not guaranteed for the approved plan'});
+ // The stop belongs to this dispatch, whatever the kept receipt of the earlier run says.
+ assert.deepEqual(updated.external.dispatchStop,dispatchStop({kind:'capacity_not_guaranteed',detail:'Workflow run 99 ended without an execution grant: capacity is not guaranteed for the approved plan'}));
  assert.match(updated.details,/stopped before any paid work \(capacity_not_guaranteed\)/);
  assert.equal(updated.external.runUrl,undefined);
  assert.equal(f.state.grantQueries,1);assert.equal(f.state.writes,1);
@@ -150,23 +156,53 @@ test('a typed stop before the grant consumed nothing: the task keeps the receipt
  // Seeing the same run again changes nothing.
  const again=await f.development.reconcileDevelopment(f.task);
  assert.equal(f.state.writes,1);assert.deepEqual(again.external,updated.external);
+}));
 
- // Without positive proof that the approval was never granted, today's behaviour applies: the receipt is replaced.
- for(const options of [{grants:[{id:'grant'}]},{grantError:{message:'unavailable'}},{approval:null}]){
-  const g=fixture({prior:{...checkpointReceipt},receipt:pregrant,...options});
+test('a run without a grant never costs the task its checkpoint, whatever its receipt says about a stop',()=>withToken(async()=>{
+ // No reason at all: the installation failed, a read failed or the job was cancelled before the host reported one.
+ const silent=fixture({prior:{...checkpointReceipt},receipt:oldReceipt(99)});
+ const kept=await silent.development.reconcileDevelopment(silent.task);
+ assert.equal(kept.status,'blocked');assert.deepEqual(kept.external.receipt,checkpointReceipt);
+ assert.deepEqual(kept.external.ungrantedStop,{runId:99,runUrl:silent.run.html_url,approvalId:'approval-2',stop:null,continuable:false,detail:''});
+ assert.deepEqual(kept.external.dispatchStop,dispatchStop());assert.match(kept.details,/no reason reported/);
+ // A reason composed for a phase that was never reached: the database's answer decides, not the phase.
+ const cancelled=fixture({prior:{...checkpointReceipt},receipt:{...oldReceipt(99),stop:stop('run_time_exhausted')}});
+ const composed=await cancelled.development.reconcileDevelopment(cancelled.task);
+ assert.deepEqual(composed.external.receipt,checkpointReceipt);
+ assert.equal(composed.external.dispatchStop.kind,'run_time_exhausted');assert.equal(composed.external.dispatchStop.continuable,true);
+ // A reason that is final stays final for this dispatch.
+ const terminal=fixture({prior:{...checkpointReceipt},receipt:{...oldReceipt(99),stop:stop('scope_or_authority')}});
+ const ended=await terminal.development.reconcileDevelopment(terminal.task);
+ assert.deepEqual(ended.external.receipt,checkpointReceipt);
+ assert.equal(ended.external.dispatchStop.kind,'scope_or_authority');assert.equal(ended.external.dispatchStop.continuable,false);
+ // A granted run replaces the receipt, also when it reports a stop before the grant or no stop at all.
+ for(const options of [{grants:[{id:'grant'}]},{grants:[{id:'grant'}],consumed:null},{approval:null}])for(const receipt of [pregrant,oldReceipt(99)]){
+  const g=fixture({prior:{...checkpointReceipt},receipt,...options});
   const replaced=await g.development.reconcileDevelopment(g.task);
-  assert.equal(replaced.external.receipt.run_id,99,JSON.stringify(options));assert.equal(replaced.external.ungrantedStop,undefined);
-  assert.equal(replaced.external.receipt.stop,'capacity_not_guaranteed');assert.equal(replaced.external.receipt.stopDetail.phase,'pregrant');
+  assert.equal(replaced.external.receipt.run_id,99,JSON.stringify(options));
+  assert.equal(replaced.external.ungrantedStop,undefined);assert.equal(replaced.external.dispatchStop,undefined);
  }
- // A first run has no earlier checkpoint receipt to keep; a legacy receipt carries no typed stop.
- const first=fixture({prior:null,receipt:pregrant});
- assert.equal((await first.development.reconcileDevelopment(first.task)).external.receipt.run_id,99);
- const legacy=fixture({prior:{...checkpointReceipt},receipt:oldReceipt(99)});
- const kept=await legacy.development.reconcileDevelopment(legacy.task);
- assert.deepEqual(kept.external.receipt,oldReceipt(99));assert.equal(legacy.state.grantQueries,0);
- // A stop inside a paid phase is never treated as ungranted, whatever the grant table says.
- const paid=fixture({prior:{...checkpointReceipt},receipt:{...oldReceipt(99),stop:stop('infrastructure')},grants:[]});
- assert.equal((await paid.development.reconcileDevelopment(paid.task)).external.receipt.run_id,99);assert.equal(paid.state.grantQueries,0);
+ // A first run has no earlier checkpoint receipt to keep; its dispatch still ended without a grant.
+ for(const receipt of [pregrant,oldReceipt(99)]){
+  const first=fixture({prior:null,receipt});
+  const only=await first.development.reconcileDevelopment(first.task);
+  assert.equal(only.status,'blocked');assert.equal(only.external.receipt.run_id,99);assert.equal(only.external.ungrantedStop,undefined);
+  assert.equal(only.external.dispatchStop.approvalId,'approval-2');assert.equal(only.external.dispatchStop.continuable,true);
+ }
+}));
+
+test('while it cannot be read whether a run received its grant, nothing is recorded and the next check asks again',()=>withToken(async()=>{
+ for(const unreadable of ['grantError','approvalError'])for(const receipt of [pregrant,oldReceipt(99)]){
+  const f=fixture({prior:{...checkpointReceipt},receipt,[unreadable]:{message:'unavailable'}});
+  const waiting=await f.development.reconcileDevelopment(f.task);
+  assert.equal(waiting.status,'submitted',unreadable);assert.deepEqual(waiting.external.receipt,checkpointReceipt);
+  assert.equal(waiting.external.ungrantedStop,undefined);assert.equal(waiting.external.dispatchStop,undefined);
+  assert.match(waiting.details,/could not be read; its result is recorded at the next check/);
+  f.state[unreadable]=null;
+  const recorded=await f.development.reconcileDevelopment(waiting);
+  assert.equal(recorded.status,'blocked');assert.deepEqual(recorded.external.receipt,checkpointReceipt);
+  assert.equal(recorded.external.ungrantedStop.runId,99);
+ }
 }));
 
 test('periodic upkeep stores pending evidence in bounded, rotating batches and survives failures',()=>withToken(async()=>{
@@ -203,7 +239,7 @@ test('the server wires durable evidence into authentication, reconciliation and 
  assert.match(periodic,/^export async function dispatchOwnerRenewedNativeDevelopment\(\) \{\n await storePendingCheckpointEvidence\(\)\.catch\(\(\)=>0\);\n/,'upkeep runs every pass and can never fail the dispatcher');
  const reconcile=within('export async function reconcileDevelopment(','\n}\n');
  assert.match(reconcile,/await storeCheckpointEvidence\(updated\)\.catch\(\(\)=>null\)/);
- assert.match(reconcile,/ungrantedStopKeepsCheckpoint\(task,receipt,run\.id\)/);
- const upkeep=within('export async function storePendingCheckpointEvidence(','\n}\n')+within('async function ungrantedStopKeepsCheckpoint(','\n}\n')+within('export async function storeCheckpointEvidence(','\n}\n');
+ assert.match(reconcile,/await approvalUngranted\(approvalId\)/);
+ const upkeep=within('export async function storePendingCheckpointEvidence(','\n}\n')+within('function holdsEarlierCheckpoint(','\n}\n')+within('function ungrantedDispatchStop(','\n}\n')+within('async function approvalUngranted(','\n}\n')+within('export async function storeCheckpointEvidence(','\n}\n');
  assert.doesNotMatch(upkeep,/[0-9]{6,}|[a-f0-9]{40}|[a-f0-9]{8}-[a-f0-9]{4}-/,'no run, commit, task or project identifiers');
 });

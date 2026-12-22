@@ -666,7 +666,11 @@ export async function validateRecoveryRecords({record,task,context,project,trial
  }
  if(record.version===2&&['review','final-review','do_completion'].includes(record.phase)){
   if(!last.modelCall||!last.verification||last.verification.head!==record.completedCheckpointSha||typeof last.verification.passed!=='boolean')fail('completed boundary verification evidence missing');
-  if(record.phase!=='review'&&(!last.review||!['pass','changes_requested'].includes(last.review.verdict)))fail('completed boundary review evidence missing');
+  // Under a delivery plan a candidate that failed deterministic verification is repaired without a review, and the
+  // repaired candidate that passes it goes straight to its final review: a run that ends there has completed no review yet.
+  const firstReviewIsFinal=authorityKind==='ordinary-developer'&&record.phase==='final-review'&&adaptive?.version===2&&adaptive.nextAction==='final-review'&&
+   last.repairPerformed===true&&!last.review&&!last.initialReview&&last.verification.passed===true;
+  if(record.phase!=='review'&&!firstReviewIsFinal&&(!last.review||!['pass','changes_requested'].includes(last.review.verdict)))fail('completed boundary review evidence missing');
   if(record.phase==='do_completion'&&(!last.lifecycle||last.lifecycle.candidateHead!==record.completedCheckpointSha||last.lifecycle.finalReview?.verdict!=='pass'||!last.verification.passed))fail('completed final review evidence missing');
  }
  if(record.phase==='repair'&&verificationDriven){
