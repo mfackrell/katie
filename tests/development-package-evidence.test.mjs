@@ -153,7 +153,7 @@ test('a package that carries its milestone is encoded exactly as before',()=>{
  assert.equal(text(verified(),9000),'aa45a0b0ddbbfe7c72987d7a1b52a86ca9eaf67f93d8095dfc4f0788effd3635');
 });
 
-function runtimeFixture(source=fixture()){
+function runtimeFixture(source=fixture(),overrides={}){
  const worker=randomUUID(),reviewer=randomUUID();
  const mission={id:randomUUID(),project_id:randomUUID(),project_kind:'development',objective:source.objective,project_evidence:source.projectEvidence,
   team:[worker,reviewer].map(id=>({id,config:{instructions:'Complete the assigned outcome using the supplied evidence.',research:false,development:false}})),status:'running',repository_id:null,
@@ -161,7 +161,7 @@ function runtimeFixture(source=fixture()){
  const assignment=(role,agent_id=worker)=>({id:randomUUID(),mission_id:mission.id,job_key:role,role,agent_id,instruction:source.assignment,dependencies:[],payload:{capability:'analysis'},status:'running',attempts:1,lease:randomUUID(),lease_until:new Date(Date.now()+360000).toISOString(),result:null});
  const development={...assignment('development'),status:'completed',result:source.evidence[0].result};
  const compose=assignment('compose'),review=assignment('review',reviewer),jobs=[development,compose,review],commits=[];
- const load=modules({'@/lib/missions/store':{readMission:async()=>({mission,jobs}),rpc:async(name,args)=>{assert.equal(name,'commit_mission_work','no provider reservation or other mutation');commits.push(args);return true;}}});
+ const load=modules({'@/lib/missions/store':{readMission:async()=>({mission,jobs}),rpc:async(name,args)=>{assert.equal(name,'commit_mission_work','no provider reservation or other mutation');commits.push(args);return true;}},...overrides});
  return {source,mission,development,compose,review,jobs,commits,executeClaim:load('@/lib/missions/worker').executeClaim};
 }
 
@@ -217,4 +217,83 @@ test('genuinely oversized future evidence remains complete and fails before prov
  const candidate=review.compose.result.text;
  await assert.rejects(review.executeClaim({mission:review.mission,job:review.review},async()=>assert.fail('Oversized review must not invoke a model')),/Review input exceeds its bounded envelope/);
  assert.equal(review.compose.result.text,candidate);assert.equal(review.commits.length,0);
+});
+
+// ---------------------------------------------------------------------------
+// A development whose game is cited, and a writer whose request has no room for the game
+// ---------------------------------------------------------------------------
+const cited=game=>({source:'server-owned work_projects.spec.game',sha256:digest(game)});
+/** A game of many plays, with a board in every expected state. */
+function playedFixture(plays){
+ const input=namedFixture(),scenarios=input.projectEvidence.gameContract.acceptance.scenarios;
+ for(let i=0;i<plays;i++)scenarios.push({id:'play-'+i,kind:'model',description:'Play '+i,ruleIds:['rule-1'],steps:Array.from({length:4},(_,step)=>({action:{type:'move',step},expectedState:{board:Array.from({length:8},(_,r)=>'.b.b.w.w'.slice((r+step+i)%4)),turn:step%2?'b':'w'}}))});
+ return input;
+}
+/** The four requests of a development, as the mission worker makes them. The model answers nothing. */
+async function requestsOf(f,evidence){
+ f.mission.project_evidence=evidence;
+ const text={text:'Complete report of the verified change.',model:'fixture',sources:[],calculations:[]},findings={verdict:'changes_requested',findings:['criterion:1: Name the tested commit.'],checks:[{id:'criterion:1',passed:false,evidence:'Name the tested commit.'}]},requests={};
+ const again=(job,over)=>({...job,...over,id:over.job_key}),revision=again(f.compose,{job_key:'revision',role:'revise',dependencies:['compose','review']}),second=again(f.review,{job_key:'review_again',dependencies:['revision']});
+ for(const [job,before] of [[f.compose,{}],[f.review,{compose:text}],[revision,{compose:text,review:findings}],[second,{compose:text,review:findings,revision:text}]]){
+  f.jobs.splice(0,f.jobs.length,f.development,f.compose,f.review,...(['revision','review_again'].includes(job.job_key)?[revision]:[]),...(job===second?[second]:[]));
+  for(const other of f.jobs)if(other.job_key!=='development')Object.assign(other,{result:before[other.job_key]??null,status:before[other.job_key]?'completed':'queued'});
+  job.status='running';
+  await assert.rejects(f.executeClaim({mission:f.mission,job},async(_claim,instruction,input)=>{requests[job.job_key]=[instruction,input];throw Error('recorded');}),/recorded/);
+ }
+ return requests;
+}
+const projectsOf=(game,reads,error=null)=>({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:table=>({select:columns=>({eq:(column,value)=>({maybeSingle:async()=>{reads.push([table,columns,column,value]);return {data:{spec:{game}},error};}})})})})}});
+
+test('every request of a development with a cited game is the request that a copy of the game gives',async()=>{
+ for(const plays of [0,100]){
+  const source=playedFixture(plays),game=clone(source.projectEvidence.gameContract),reads=[],f=runtimeFixture(source,projectsOf(game,reads));
+  const copy=await requestsOf(f,clone(source.projectEvidence));assert.deepEqual(reads,[],'a copy needs no read');
+  const citation=await requestsOf(f,{...clone(source.projectEvidence),gameContract:cited(game)});
+  assert.deepEqual(citation,copy);assert.deepEqual(Object.keys(copy),['compose','review','revision','review_again']);
+  assert.deepEqual(reads,Array(4).fill(['work_projects','spec','id',f.mission.project_id]),'one read for a request');
+  for(const key of ['review','review_again'])assert.deepEqual(JSON.parse(copy[key][1].split('\nEvidence and candidate:\n')[1]).projectEvidence,clone(source.projectEvidence),'the reviewer reads the complete game');
+  for(const key of ['compose','revision'])assert.equal(copy[key][1].includes('gameContractNote'),plays>0);
+ }
+});
+test('a cited game that cannot be read or is not the approved one makes no request',async()=>{
+ const source=playedFixture(1),game=clone(source.projectEvidence.gameContract),evidence={...clone(source.projectEvidence),gameContract:cited(game)};
+ const changed=clone(game);changed.rules.rules[0].text='Another rule.';
+ for(const [answer,error,reason] of [[changed,null,/not its approved one/],[null,null,/not its approved one/],[game,{message:'connection timeout'},/Approved game unavailable: connection timeout/]]){
+  const f=runtimeFixture(source,projectsOf(answer,[],error));f.mission.project_evidence=clone(evidence);
+  for(const job of [f.compose,f.review])await assert.rejects(f.executeClaim({mission:f.mission,job},async()=>assert.fail('no request')),reason);
+  assert.equal(f.commits.length,0);
+ }
+});
+test('a coding assignment sends no request, so it reads no game',async()=>{
+ const source=playedFixture(1),reads=[],f=runtimeFixture(source,projectsOf(null,reads));
+ f.mission.project_evidence={...clone(source.projectEvidence),gameContract:cited(source.projectEvidence.gameContract)};f.mission.repository_id=randomUUID();f.mission.team[0].config.development=true;
+ Object.assign(f.development,{status:'running',result:null,agent_id:f.mission.team[0].id});
+ await f.executeClaim({mission:f.mission,job:f.development},async()=>assert.fail('no request'));
+ assert.deepEqual([reads,f.commits.length,f.commits[0].p_status],[[],1,'awaiting_approval']);
+});
+test('only a report whose request has no room for the game is written from a shorter one, and it says so',()=>{
+ const input=playedFixture(50),before=clone(input),game=input.projectEvidence.gameContract,size=value=>JSON.stringify(value).length,complete=encode(input,'development');
+ // Both source excerpts as references are the least that the complete game needs.
+ const {changedFiles}=input.evidence[0].result.verification,least=encode(input,'development',size(complete)-4000);
+ assert.ok(least.evidence[0].result.verification.changedFiles.every(file=>file.patchRef));
+ assert.equal(JSON.stringify(encode(input,'development',size(least))),JSON.stringify(least),'as long as the complete game fits, nothing else changes');
+ const counted=encode(input,'development',size(least)-1),shown=counted.projectEvidence;
+ assert.ok(size(counted)<size(least));assert.match(shown.gameContractNote,/leaves out the steps of its scenarios, or everything but its hash.*the independent reviewer reads all of it/);
+ assert.deepEqual(shown.gameContract,{...game,acceptance:{...game.acceptance,scenarios:game.acceptance.scenarios.map(scenario=>({...scenario,steps:scenario.steps.length+' steps, not shown'}))}});
+ const small=encode(input,'development',size(counted)-changedFiles.reduce((n,file)=>n+file.patch.length,0)).projectEvidence;
+ assert.deepEqual(small,{...before.projectEvidence,gameContract:cited(game),gameContractNote:shown.gameContractNote});
+ // Everything beside the game is complete in every form.
+ for(const view of [counted.projectEvidence,small]){const {gameContract:_,gameContractNote:__,...others}=view,{gameContract:___,...saved}=before.projectEvidence;assert.deepEqual(others,saved);}
+ assert.equal(counted.objective,input.objective);
+ // No form fits: the request stays complete, and the model boundary refuses it.
+ assert.deepEqual(encode(input,'development',2000),complete);
+ assert.equal(encode(input,'assessment',2000),input);assert.deepEqual(input,before,'saved data is never changed');
+ assert.deepEqual(encode(input,'development').projectEvidence,before.projectEvidence,'a request without a writer limit is the one of a reviewer');
+});
+test('a game of another shape, or none, is never shortened',()=>{
+ for(const change of [game=>{game.acceptance.scenarios={};},game=>{game.acceptance=null;},game=>{delete game.acceptance.scenarios[0].steps;},game=>{game.acceptance.scenarios[1]=null;}]){
+  const input=playedFixture(3);change(input.projectEvidence.gameContract);assert.ok(!JSON.stringify(encode(input,'development',2000)).includes('gameContractNote'));
+ }
+ for(const gameContract of [null,undefined,'x',[]]){const input=playedFixture(3);input.projectEvidence.gameContract=gameContract;assert.equal(encode(input,'development',2000),input);}
+ for(const projectEvidence of [null,undefined,'x']){const input={...playedFixture(3),projectEvidence};assert.equal(encode(input,'development',2000),input);}
 });

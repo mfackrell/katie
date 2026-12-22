@@ -82,6 +82,7 @@ jobs:
           stage='validate saved project metadata in issue'
           node scripts/request-envelope.mjs unpack "$RUNNER_TEMP/agent-task/AGENT_REQUEST.md"
           node scripts/project-context.mjs prepare "$RUNNER_TEMP/agent-task/AGENT_REQUEST.md" > "$RUNNER_TEMP/project-context.json"
+          cp "$RUNNER_TEMP/project-context.json" "$RUNNER_TEMP/agent-task/PROJECT_CONTEXT.json"
           stage='validate project contract envelope'
           jq -e '.projectId and .contractHash and .baseSha and (.allowedPaths | length > 0)' "$RUNNER_TEMP/project-context.json" >/dev/null || exit 1
           echo "issue=$ISSUE" >> "$GITHUB_OUTPUT"
@@ -99,7 +100,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: original-project-request
-          path: ${{ runner.temp }}/agent-task/AGENT_REQUEST.md
+          path: ${{ runner.temp }}/agent-task/*
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
@@ -195,7 +196,8 @@ jobs:
           prompt: |
             Independently review the unchanged, existing candidate against
             AGENT_REQUEST.md and agent-test.log, using the approved baseline
-            in the issue metadata. No edits, repair, or test bypass.
+            in PROJECT_CONTEXT.json, which is the issue's encoded project
+            metadata as JSON. No edits, repair, or test bypass.
             Request changes if gameplay or security requirements are unmet.
       - name: Validate review result
         id: verdict

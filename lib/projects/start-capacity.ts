@@ -1,7 +1,7 @@
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {digest,type ProjectPlan} from './contract';
 import {databaseMessage} from './delivery-impediments';
-import {gameAssessmentCapacity} from './game-evidence';
+import {gameAssessmentCapacity,storedGameEvidence} from './game-evidence';
 import type {Project} from './store';
 import {PROJECT_MARKER_MAX_BYTES,projectMarkerBytes} from '../../scripts/project-context.mjs';
 
@@ -33,10 +33,8 @@ export class StartCapacityUnavailable extends Error{
 // section, instruction and paths; a repair adds findings; the strategy of the
 // project and its accepted components can grow after approval.
 export const START_RESERVE={packageSection:2400,instruction:1600,findings:600,projectText:1000,packagePaths:600,assessmentReceipts:500,previewReceipt:3200} as const;
-// A dispatch chooses the model names, and one of its kinds names a benchmark
-// contract. The widest marker a dispatch can build is counted.
-const WIDEST_MODELS={codingModel:'m'.repeat(40),reviewModel:'m'.repeat(40)};
-const WIDEST_EXTRA={benchmarkContractHash:'0'.repeat(64)};
+// Stands in a marker for text that is not known yet. A large marker is compressed, and this text hardly gets shorter.
+const filler=(name:string,length:number)=>{let text='';for(let i=0;text.length<length;i++)text+=Buffer.from(digest(name+i),'hex').toString('base64url');return text.slice(0,length);};
 const APPROVED_SCOPE='0'.repeat(64),VERIFIED_HEAD='0'.repeat(40);
 // The first line of an assignment, up to this length, opens its request.
 const INSTRUCTION_HEADING=180;
@@ -69,7 +67,7 @@ export function developmentStart(p:Project,source:string,findings:string|null):{
   // The approved game and browser contract already have durable, server-validated
   // homes. The objective never repeats the browser step matrix: native coding
   // loads the exact approved contract from project_runs.binding.
-  return {evidence:{
+  return {evidence:storedGameEvidence({
    gameContract:p.spec.game,
    approvedMilestone:{
     index:p.milestone_index,
@@ -85,7 +83,7 @@ export function developmentStart(p:Project,source:string,findings:string|null):{
     unresolvedFindings:findings??null
    },
    approvedScopeHash:p.approved_hash
-  },objective:`${source}\n\nAPPROVED DEVELOPMENT MILESTONE ${p.milestone_index+1}/${p.spec.milestones.length}. The complete approved requirements, implementation instructions, narrow paths, verified base SHA, original game rules, and scenario names are saved in projectEvidence.approvedMilestone and projectEvidence.gameContract. The EXACT approved phase-specific browser contract, including every expected assertion and step, is bound by the trusted controller at project_runs.binding.contract for this development job. Follow these authoritative saved records; do not invent rules, skip scenarios, or take a previous mission as proof of this milestone.\nDo not merge, publish production, change dependencies/secrets/services, or touch files outside approved paths. Deliver a tested, independently reviewed draft PR with immutable commit and bound browser/model verification. Do not claim later stages are complete.`};
+  }),objective:`${source}\n\nAPPROVED DEVELOPMENT MILESTONE ${p.milestone_index+1}/${p.spec.milestones.length}. The complete approved requirements, implementation instructions, narrow paths, verified base SHA, original game rules, and scenario names are saved in projectEvidence.approvedMilestone and projectEvidence.gameContract. The EXACT approved phase-specific browser contract, including every expected assertion and step, is bound by the trusted controller at project_runs.binding.contract for this development job. Follow these authoritative saved records; do not invent rules, skip scenarios, or take a previous mission as proof of this milestone.\nDo not merge, publish production, change dependencies/secrets/services, or touch files outside approved paths. Deliver a tested, independently reviewed draft PR with immutable commit and bound browser/model verification. Do not claim later stages are complete.`};
  }
  return {evidence:undefined,objective:`${source}\n\nAPPROVED SPECIFICATION:\n${JSON.stringify({ summary: p.spec.summary, requirements: p.spec.requirements, allowedPaths: p.spec.allowedPaths })}\n\nCURRENT CODING MILESTONE ${p.milestone_index + 1}/${p.spec.milestones.length}:\n${stage.title}\n${stage.instruction}\n\nAPPROVED BROWSER CONTRACT:\n${JSON.stringify(stage.contract)}\n\nPREVIOUS VERIFIED HEAD: ${p.verified_sha ?? p.baseline_sha}. The server supplies the exact immutable starting commit. Preserve previous increments and implement this stage completely.\n\nUnresolved findings: ${findings ?? 'None.'}\nDo not merge, publish production, change dependencies/secrets/services, or touch files outside the approved paths. Deliver a draft PR through the existing independent test/review/browser pipeline. This is milestone completion, not a claim that later stages are done.`};
 }
@@ -109,7 +107,14 @@ export function developmentBinding(p:Project,packagePaths:string[]|null):Record<
   contractHash:digest(stage.contract),contract:stage.contract,
   ...(p.profile==='game'&&p.spec!.game?{game:p.spec!.game,gameFinal:p.milestone_index===p.spec!.milestones.length-1}:{})};
 }
-const markerBytes=(p:Project,packagePaths:string[]|null)=>projectMarkerBytes(projectMarkerContext(developmentBinding(p,packagePaths),WIDEST_MODELS,WIDEST_EXTRA));
+// The dispatch of an ordinary coding run compresses a marker that needs it: the scripts that read it are released with this
+// server, and its coder gets the request decoded. Every other marker holds its JSON as it is. A project without a management
+// organization can be coded with an older copy of the scripts, and in an owner's provider trial the coder reads the request itself.
+function markerBytes(p:Project,packagePaths:string[]|null,objective:string):number{
+ // A dispatch chooses the model names, and one of its kinds names a benchmark contract. The widest marker a dispatch can build is counted.
+ const context=projectMarkerContext(developmentBinding(p,packagePaths),{codingModel:filler('coding model',40),reviewModel:filler('review model',40)},{benchmarkContractHash:filler('benchmark contract',64)});
+ return p.organization_version===1&&!objective.includes(PROVIDER_TRIAL)?projectMarkerBytes(context):Buffer.byteLength(JSON.stringify(context));
+}
 
 // ---------------------------------------------------------------------------
 // Measurement. The database counts the texts it stores and names their limits.
@@ -143,7 +148,7 @@ export async function measureStart(db:StartDb,p:Project,kind:StartKind,objective
  const checks:StartCheck[]=[{name:`${kind}.objective`,chars:row.objective.chars,limit:row.objective.limit},{name:`${kind}.evidence`,chars:row.evidence.chars,limit:row.evidence.limit}];
  if(kind!=='development')return capacity(checks);
  if(row.input.chars!==null)checks.push({name:'development.input',chars:row.input.chars,limit:row.input.limit});
- checks.push({name:'development.marker',chars:markerBytes(p,row.packagePaths),limit:PROJECT_MARKER_MAX_BYTES});
+ checks.push({name:'development.marker',chars:markerBytes(p,row.packagePaths,objective),limit:PROJECT_MARKER_MAX_BYTES});
  return capacity(ofMilestone(p,checks));
 }
 
@@ -167,6 +172,8 @@ export async function planCapacity(db:StartDb,p:Project,spec:ProjectPlan,given:P
  const approved:Project={...p,spec,approval_hash:APPROVED_SCOPE,approved_hash:APPROVED_SCOPE,baseline_sha:VERIFIED_HEAD,verified_sha:VERIFIED_HEAD};
  const packaged=p.organization_version===1,growth=packaged?given.projectText??START_RESERVE.projectText:0;
  const source=given.source??await sourceOf(db,p);
+ // A reserve cannot be added to a compressed size, so the one for package paths stands in the marker; two quotes and a comma are part of it.
+ const markerPaths=packaged?[...spec.allowedPaths,filler('package paths',START_RESERVE.packagePaths-3)]:null;
  const starts=await Promise.all(spec.milestones.map((_stage,index)=>index).slice(given.from??0).map(async index=>{
   const at={...approved,milestone_index:index},start=developmentStart(at,source,'x'.repeat(START_RESERVE.findings));
   const row=await measured(db,p,'development',start.objective,start.evidence,{milestone:index});
@@ -175,7 +182,7 @@ export async function planCapacity(db:StartDb,p:Project,spec:ProjectPlan,given:P
    {name:'development.objective',chars:objective,limit:row.objective.limit},
    {name:'development.evidence',chars:row.evidence.chars,limit:row.evidence.limit},
    {name:'development.input',chars:row.input.fixedChars+INSTRUCTION_HEADING+objective+START_RESERVE.instruction,limit:row.input.limit},
-   {name:'development.marker',chars:markerBytes(at,packaged?spec.allowedPaths:null)+(packaged?START_RESERVE.packagePaths:0),limit:PROJECT_MARKER_MAX_BYTES},
+   {name:'development.marker',chars:markerBytes(at,markerPaths,start.objective),limit:PROJECT_MARKER_MAX_BYTES},
   ]);
  }));
  // One check per name: the milestone that comes closest to its limit, or exceeds it most.
@@ -211,9 +218,9 @@ export async function packageStartCapacity(db:StartDb,p:Project,command:Record<s
  const evidence:StartCheck={name:'development.evidence',chars:row.evidence.chars,limit:row.evidence.limit},composed=row.objective.composedChars;
  return {
   proposed:capacity(ofMilestone(at,[{name:'development.objective',chars:row.objective.chars,limit:row.objective.limit},evidence,
-   {name:'development.input',chars:row.input.chars,limit:row.input.limit},{name:'development.marker',chars:markerBytes(at,row.packagePaths),limit:PROJECT_MARKER_MAX_BYTES}])),
+   {name:'development.input',chars:row.input.chars,limit:row.input.limit},{name:'development.marker',chars:markerBytes(at,row.packagePaths,start.objective),limit:PROJECT_MARKER_MAX_BYTES}])),
   without:capacity(ofMilestone(at,[{name:'development.objective',chars:composed,limit:row.objective.limit},evidence,
-   {name:'development.input',chars:row.input.fixedChars+INSTRUCTION_HEADING+composed,limit:row.input.limit},{name:'development.marker',chars:markerBytes(at,null),limit:PROJECT_MARKER_MAX_BYTES}])),
+   {name:'development.input',chars:row.input.fixedChars+INSTRUCTION_HEADING+composed,limit:row.input.limit},{name:'development.marker',chars:markerBytes(at,null,start.objective),limit:PROJECT_MARKER_MAX_BYTES}])),
  };
 }
 
@@ -233,6 +240,9 @@ async function strategyCapacity(db:StartDb,p:Project,strategy:ProjectStrategy):P
 // ---------------------------------------------------------------------------
 // The findings of a repair.
 // ---------------------------------------------------------------------------
+// The longest text of findings in the start of a game. With a cited game the evidence has room for more, but the request for
+// the report has not: 48,000 characters hold the objective, the milestone, this text and the receipts of the finished work.
+const GAME_FINDINGS=6000;
 /**
  * Packs the findings of a repair, whole and in their order, into the room that
  * a start with an empty findings text leaves. What does not fit is counted in
@@ -242,7 +252,7 @@ async function strategyCapacity(db:StartDb,p:Project,strategy:ProjectStrategy):P
 export function packFindings(p:Project,findings:string[],empty:StartCapacity):string{
  const left=(name:StartCheck['name'])=>{const check=empty.checks.find(c=>c.name===name);return check?check.limit-check.chars:Infinity;};
  // The findings of a game stand in its evidence, as JSON; otherwise in the objective, which the coding input repeats.
- const game=p.profile==='game',room=game?left('development.evidence'):Math.min(left('development.objective'),left('development.input'));
+ const game=p.profile==='game',room=game?Math.min(GAME_FINDINGS,left('development.evidence')):Math.min(left('development.objective'),left('development.input'));
  const size=(text:string)=>game?[...JSON.stringify(text)].length-2:[...text].length;
  const text=(shown:string[])=>`TARGETED REPAIR ONLY. Preserve the approved scope and the verified prior milestones. Fix these findings:\n${shown.join('\n')}`
   +(shown.length<findings.length?`\n${findings.length-shown.length} of ${findings.length} findings are not shown, because this start has no room for them. The complete list is saved with the repair.`:'');
@@ -269,7 +279,7 @@ export function startCapacityFeedback(capacity:StartCapacity):string{
 }
 export function startCapacityStatement(profile:string):string{
  return profile==='game'
-  ?`\n\nSIZE OF THE PLAN: The server measures the plan before it can be approved, and returns a plan that does not fit with the measured numbers. The complete game object, the requirements and the title and instruction of a milestone travel together in 30,000 characters of JSON. The complete game object and the browser contract of a milestone travel together in 32,000 bytes of JSON. The game rules, the final browser contract and the receipts of the finished work travel together in 24,000 characters. State each rule, source and requirement once, in one short sentence. Use short scenario names and state field names. Write a board as one string per row, with '.' for an empty square, never as one entry per square.`
+  ?`\n\nSIZE OF THE PLAN: The server measures the plan before it can be approved, and returns a plan that does not fit with the measured numbers. The game rules, the final browser contract and the receipts of the finished work travel together in 24,000 characters. State each rule, source and requirement once, in one short sentence. Use short scenario names and state field names. Write a board as one string per row, with '.' for an empty square, never as one entry per square.`
   :`\n\nSIZE OF THE PLAN: The server measures the plan before it can be approved, and returns a plan that does not fit with the measured numbers. The original user outcome, the summary, all requirements, the paths and the title, instruction and browser contract of one milestone travel together in 12,000 characters. State each requirement once, in one short sentence. Give the browser contract of a milestone only the steps that prove that milestone.`;
 }
 /** Why a management command is refused: the numbers, the text that causes them and who can shorten it. */

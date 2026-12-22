@@ -45,6 +45,23 @@ export async function assessmentRequestEvidence(input:unknown,projectId:string|n
  delete (restored as Record<string,unknown>).visualReviewRef;
  return restored;
 }
+// The start of a development repeats the approved game while that copy fits, as it always did. A larger game is cited from
+// the approved specification of its project, like the browser contract of its milestone. The database takes 30,000
+// characters; the difference is for the keys that the project worker and the database add to a composed start.
+export const GAME_COPY_LIMIT=29000;
+export const citedGame=(game:unknown)=>({source:'server-owned work_projects.spec.game',sha256:digest(game)});
+export function storedGameEvidence<T extends {gameContract:unknown}>(evidence:T){
+ return !evidence.gameContract||size(evidence)<=GAME_COPY_LIMIT?evidence:{...evidence,gameContract:citedGame(evidence.gameContract)};
+}
+// Every request is built from the game itself, exactly as from a copy. A registered game has no source field, so a copy
+// passes unchanged. A citation that is not the one of the approved game stops the request.
+export async function developmentRequestEvidence(input:unknown,projectId:string|null|undefined,read:(id:string)=>Promise<unknown>){
+ const evidence=input as {gameContract?:unknown}|null,cited=evidence?.gameContract;
+ if(!cited||typeof cited!=='object'||!Object.hasOwn(cited,'source'))return input;
+ const game=projectId?await read(projectId):null;
+ if(!game||digest(cited)!==digest(citedGame(game)))throw Error('The game contract cited by this development is not its approved one');
+ return {...evidence,gameContract:game};
+}
 export function gameAssessmentCapacity(plan:ProjectPlan){
  if(!plan.game)return null;
  const checks=plan.finalContract.scenarios.map(s=>({name:s.name,passed:true,detail:'x'.repeat(100)}));

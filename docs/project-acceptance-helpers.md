@@ -14,9 +14,11 @@ Writes exactly one JSON value to stdout: `null` when there is no marker, otherwi
 <!-- katie-project: BASE64URL_JSON -->
 ```
 
+A context whose JSON is longer than 32,000 bytes is written as `BASE64URL_GZIP_JSON`: its canonical JSON, compressed with gzip. A compressed marker is accepted only for such a context and only with exactly that JSON, of at most 262,144 bytes.
+
 The decoded object has exactly `version`, `projectId`, `baseSha`, `contractHash`, `contract`. Version is 1; projectId is a UUID; baseSha is 40 lowercase hex characters; contractHash is 64 lowercase hex characters. `contractHash(contract)` uses SHA-256 over recursively key-sorted canonical JSON (arrays retain order, JSON string/number encoding). `projectMarker(context)` validates and encodes a context. These and `parseProjectContext`, `validateContract`, `canonicalJSON`, and `internalPath` are exported.
 
-Malformed, duplicate, oversized, noncanonical base64url, invalid UTF-8, extra fields, invalid paths, and digest mismatches exit nonzero with no JSON on stdout. Decoded metadata is limited to 32,000 bytes. Contract fields are exactly `{path,scenarios}`; each scenario has exactly `{name,steps}`. Scenario names are unique. Limits are 1–20 scenarios, 1–100 total steps, nonempty per-scenario steps and at least one rendered-state assertion per scenario. Actions use these exact fields:
+Malformed, duplicate, oversized, noncanonical base64url, invalid UTF-8, extra fields, invalid paths, and digest mismatches exit nonzero with no JSON on stdout. The bytes in a marker, compressed or not, are limited to 32,000. Contract fields are exactly `{path,scenarios}`; each scenario has exactly `{name,steps}`. Scenario names are unique. Limits are 1–20 scenarios, 1–100 total steps, nonempty per-scenario steps and at least one rendered-state assertion per scenario. Actions use these exact fields:
 
 | action | required fields |
 | --- | --- |

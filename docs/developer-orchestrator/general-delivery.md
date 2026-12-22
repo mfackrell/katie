@@ -663,9 +663,9 @@ limit is raised, no text is cut and no requirement is removed.
 | Size | Limit | What it holds |
 |---|---|---|
 | `development.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome, the strategy of the Project Director, the milestone and its package |
-| `development.evidence` | 30,000 characters | for a game its complete contract, the milestone and the findings of a repair |
+| `development.evidence` | 30,000 characters | for a game its contract, or its hash where a copy is too large, the milestone and the findings of a repair |
 | `development.input` | 16,000 characters, or less when the coding agent accepts less | the objective and the instruction of the coding assignment |
-| `development.marker` | 32,000 bytes | the paths, the browser contract and the game contract that the coding workflow reads from its request |
+| `development.marker` | 32,000 bytes | the paths, the browser contract and the game contract that the coding workflow reads from its request, compressed where they are larger |
 | `assessment.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome and all requirements |
 | `assessment.evidence` | 24,000 characters | for a game its rules, the final browser contract and the receipts of the finished work |
 
@@ -729,13 +729,27 @@ limit is raised, no text is cut and no requirement is removed.
   project. The milestone itself is in `projectEvidence.approvedMilestone`, or
   in the objective of a project without a game, and the exact browser contract
   is bound at `project_runs.binding.contract`. The request of a writer or a
-  reviewer keeps the objective and the game contract complete; it only replaces
-  a receipt that the evidence holds twice by a reference
+  reviewer keeps the objective complete; it only replaces a receipt that the
+  evidence holds twice by a reference
   (`lib/missions/development-package-evidence.ts`). An objective that was
   stored before with its complete milestone is read as before.
+- **A game that is too large to copy.** The evidence of a coding start holds a
+  copy of the approved game contract while the whole evidence has at most 29,000
+  characters. A larger one names the source of the contract and its hash
+  (`storedGameEvidence`). Every request that is built from it reads the approved
+  contract and compares the hash (`developmentRequestEvidence`); a difference
+  fails the assignment. The reviewer always reads the complete contract. The
+  request of the writer has a smaller limit. Where the complete contract does
+  not fit, it states the number of the steps of each scenario instead of the
+  steps, and where that does not fit either, only the hash. It says so in
+  `gameContractNote`.
 - **One marker.** Both dispatches write the project marker of the coding
   request with `projectMarkerContext`, and the plan is measured with the same
-  function, so the measured size is the size of the marker.
+  function, so the measured size is the size of the marker. The dispatch of an
+  organization's package compresses a marker whose JSON has more than 32,000
+  bytes (`scripts/project-context.mjs`); a smaller one stays as it was. A project
+  without an organization and a provider trial keep the plain form, because
+  their coding agent reads the request itself, and are measured with it.
 
 ### An assignment that is refused does not stop the queue
 

@@ -354,8 +354,8 @@ test('the measurement reads the saved project of the mission and returns a plan 
  wide.game.acceptance.scenarios[0].steps=wide.game.acceptance.scenarios[0].steps.concat(Array.from({length:18},(_,i)=>({action:{type:'invalid',i},expectedState:{count:1,board:Array(64).fill(null).map((_,square)=>({square,piece:null}))}})));
  const done=await run.pass(()=>JSON.stringify(wide));
  assert.equal(done.p_status,'queued',done.p_result.detail);assert.deepEqual(read,[['work_projects','id',project.id]]);
- const evidence=done.p_result.startCapacity.checks.find(check=>check.name==='development.evidence');
- assert.ok(evidence.chars>evidence.limit);assert.equal(evidence.limit,30000);assert.match(done.p_result.specificationValidationFeedback,/^Start capacity exceeded: development\.evidence [\d,]+ of 30,000 characters/);
+ const evidence=done.p_result.startCapacity.checks.find(check=>check.name==='development.evidence'),marker=done.p_result.startCapacity.checks.find(check=>check.name==='development.marker');
+ assert.ok(evidence.chars<evidence.limit,'the game is cited');assert.ok(marker.chars>marker.limit);assert.equal(marker.limit,32000);assert.match(done.p_result.specificationValidationFeedback,/^Start capacity exceeded: development\.marker [\d,]+ of 32,000 bytes/);
  const next=await run.pass(writes('a game','A small plan'));assert.equal(next.p_status,'completed');
  // The server is newer than its database, or it cannot reach the database at all.
  for(const client of [()=>({from,rpc:async()=>({data:null,error:{message:'Could not find the function public.project_start_measure in the schema cache'}})}),()=>{throw Error('Missing required env var');}]){
