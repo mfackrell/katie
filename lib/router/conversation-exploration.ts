@@ -31,6 +31,12 @@ export type ExplorationChoice = { provider: LlmProvider; modelId: string; reason
 
 const bucket = (seed: string) => parseInt(createHash("sha256").update(seed).digest("hex").slice(0, 8), 16);
 
+/** Off unless CONVERSATION_EXPLORATION_ENABLED=true (paused 2026-12-22 after
+ * a few easy-banter grades let an explored model take over the owner's chat). */
+export function conversationExplorationEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.CONVERSATION_EXPLORATION_ENABLED === "true";
+}
+
 export function hasConversationRatings(entry: RegistryRoutingModel | undefined): boolean {
   const scoped = entry?.capability_ratings?.scoped_ratings ?? {};
   return CONVERSATION_DIMENSIONS.some(dimension => scoped[dimension] !== undefined);
