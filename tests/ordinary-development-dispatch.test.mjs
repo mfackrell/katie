@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import vm from 'node:vm';
+import {modules} from './helpers/load-project-modules.mjs';
 const source=readFileSync('lib/agents/development.ts','utf8');
 test('ordinary continuation waits for dispatch and cannot consume the predecessor failure',async()=>{
  const start=source.indexOf('export async function reconcileDevelopment('),end=source.indexOf('  const client = github(), binding = await repository(task);',start);
@@ -51,6 +52,8 @@ test('stopped or unverifiable ordinary rows do not starve later approvals and ar
  const seen=[],refused=[];
  const run=vm.runInNewContext(prefix+';dispatchOrdinaryNativeDevelopment',{
   recordDispatchRefusal:async(approval,reason,detail)=>{refused.push([approval.id,reason,detail instanceof Error?detail.message:detail]);},
+  // None of these tasks holds the saved state of an untouched task, so nobody asks whether the upkeep owes it a plan.
+  firstRunCandidate:modules()('@/lib/projects/delivery-upkeep').firstRunCandidate,planOwed:async()=>assert.fail('no plan is owed here'),
   process:{env:{KATIE_NATIVE_BENCHMARK_DISPATCH:'enabled',VERCEL_ENV:'production',KATIE_NATIVE_HANDOFF_HMAC_KEY:'x'.repeat(32)}},Date,
   getSupabaseAdminClient:()=>({from:()=>query()}),qualifiedOrdinaryDevelopmentRelease:async()=>'release',readTask:async id=>({id}),
   getDevelopmentProjectContext:async id=>{seen.push(id);if(id.startsWith('stopped'))throw Error('Approved project scope is unavailable or changed');return {projectId:'p'};}
