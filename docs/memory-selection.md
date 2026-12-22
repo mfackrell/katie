@@ -19,8 +19,8 @@ The code is `lib/memory/select-long-term-memory.ts` (inventory, tiers, selector,
 
 ## Tiers
 
-- **Core**, always present in full: preferences, constraints, corrections, explicitly saved memories, identity and
-  residence. The separate authoritative corrections block is unchanged and still precedes everything.
+- **Core**, always present in full: preferences, constraints, goals, behavioral patterns, corrections, explicitly saved
+  memories, identity and residence. The separate authoritative corrections block is unchanged and still precedes everything.
 - **Contextual**: chosen by the selector, plus memories that share a distinctive word (a name, a place) with the message.
 - **Inactive**: not in the prompt in full. Their topic keys are listed, so the model knows they exist and does not claim
   something was forgotten. Nothing is deleted or rewritten.
@@ -43,6 +43,7 @@ always check an answer against the whole memory.
 | `selector_failed`, `selector_output_invalid`, `selector_unknown_id` | Both selector models failed or returned something unusable |
 | `selector_uncertain` | The selector could not tell what the message refers to |
 | `all_memory_requested` | The user asked broadly what is remembered |
+| `user_record_needed` | The reply presents, proves or assesses the user's own record (applications, resumes, proposals, postings) |
 | `selector_unavailable`, `inventory_small` | No selector provider, or too little optional memory to be worth selecting |
 | `saved_request_without_selection` | A request saved before this existed is being resumed |
 
@@ -66,3 +67,24 @@ that older code may fail or show an internal recall line, because the older code
 `[MemorySelection] settled` logs, without any memory content: mode, whether it applied, the reason, selector and its
 time, how long the answer waited, and the sizes of the full and reduced blocks. `[MemorySelection] recall` logs each
 recall. Selector calls appear in the usage ledger as `memory-selection`.
+
+## Measured before switching on (2026-12-22)
+
+Paired runs in production, same conversation, same answering model, full against selected memory. The scenarios used the
+owner's real memory in an isolated evaluation actor and are not stored in this repository.
+
+- **Answers:** with the released configuration a blind model from another provider preferred the reply written with
+  selected memory in 8 of 13 comparisons and the one with full memory in 3; 2 were ties. Mean scores out of 5, full then
+  selected: accuracy 4.4 and 4.6, recall 4.7 and 4.7, relevance 4.4 and 4.8, continuity 4.2 and 4.8. The sample is small.
+- **Prompt size:** 43% fewer input tokens per reply at 199 saved memories (about 42,000 to 24,000 with
+  `claude-sonnet-5-5`). With 929 saved memories one answer went from 207,491 to 18,705, and both were correct.
+- **Finding what matters:** each scenario's essential memories were marked beforehand. The released wording found 128 of
+  135 over three repeats, before patterns and goals became core. `claude-haiku-5-5` missed fewer than
+  `gemini-2.5-flash`, which stays as the second choice.
+- **Hidden on purpose:** with every contextual memory withheld, both answering models used recall and answered correctly
+  in 4 of 4 runs.
+- **Writing from the user's record:** in the first round both application answers were better with full memory, because
+  the selector left out evidence it could not know was the strongest. These requests now always receive everything; the
+  released wording recognized them in 21 of 21 runs.
+- **Time:** selection took 3 to 5 seconds beside routing decisions of about 12 seconds. Median answer time was 6.2
+  seconds with full and 5.4 with selected memory; most of a reply's time is routing and writing, not reading.
