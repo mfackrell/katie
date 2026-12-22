@@ -66,6 +66,8 @@ import { assembleContext, currentRoutingContext } from "@/lib/memory/assemble-co
 import { loadVisualContinuity, storeVisualAnchor, verifyVisualContinuity } from "@/lib/chat/visual-continuity";
 import { maybeUpdateSummary } from "@/lib/memory/summarizer";
 import { maybeUpdateRelevantLongTermMemory } from "@/lib/memory/relevance-screen";
+import { MEMORY_SELECTION_CHECKPOINT, formatSelectedMemory, indexLongTermMemory, memorySelectionMode, savedMemorySelection, selectLongTermMemory, startMemorySelection, type MemorySelectionDecision } from "@/lib/memory/select-long-term-memory";
+import { SelectedMemoryContext } from "@/lib/memory/memory-recall";
 import { maybeRunHundredUserMessageReview } from "@/lib/memory/long-term-maintenance";
 import { getChatContextState, getChatById, listChatsByActorId, getMessages, getRecentMessages, saveMessage, getMessageById } from "@/lib/data/persistence-store";
 import {
@@ -1822,6 +1824,20 @@ async function executeChat(request: NextRequest) {
           return selection;
         })()
       : undefined;
+    // Relevant long-term memory is chosen beside model selection, from the same
+    // snapshot. Judges keep their existing context; nothing waits on this yet.
+    // A saved decision outlives a mode change: a resumed prompt must not differ.
+    const savedMemoryDecision = savedMemorySelection();
+    const memorySelectionState = savedMemoryDecision?.outcome === "selected" ? "on" : savedMemoryDecision ? "off" : memorySelectionMode();
+    const memoryInventory = initialSelection && currentContextState && routingSnapshot && memorySelectionState !== "off" &&
+      !currentAgentTask() ? indexLongTermMemory(currentContextState.longTermMemory) : null;
+    const pendingMemorySelection = memoryInventory && routingSnapshot
+      ? startMemorySelection(async expired => savedMemoryDecision ?? selectLongTermMemory({
+          inventory: memoryInventory, message, history: routingSnapshot.history, summary: routingSnapshot.summary,
+          activeProject: priorTaskProgress.projectContext?.text ?? null,
+          attachments: attachments.map(file => file.fileName), providers, expired,
+        }))
+      : null;
     const retrievalStartedAt = performance.now();
     console.info("[ContextRouting] started", { requestId, concurrent: Boolean(initialSelection),
       snapshotMs: retrievalStartedAt - contextRoutingStartedAt,
@@ -2869,6 +2885,43 @@ ${savedProjectSourceWarning.retainedObjective}`;
       return collaborationRegistrySnapshotPromise;
     };
 
+    // Routing has finished. Any doubt about the memory selection keeps the full block.
+    let selectedMemory: SelectedMemoryContext | null = null;
+    if (memoryInventory && pendingMemorySelection) {
+      const waitedFrom = performance.now();
+      const report = (decision: MemorySelectionDecision, applied: boolean, waitedMs: number) => {
+        console.info("[MemorySelection] settled", { requestId, mode: memorySelectionState, applied,
+          outcome: decision.outcome, reason: decision.reason, selector: decision.selector, certainty: decision.certainty,
+          selectorMs: decision.elapsedMs, waitedMs, memories: memoryInventory.items.length,
+          core: memoryInventory.items.filter(item => item.core).length, chosen: decision.ids.length, fullChars: memoryInventory.fullBlock.length,
+          selectedChars: decision.outcome === "selected" ? formatSelectedMemory(memoryInventory, decision.ids).length : memoryInventory.fullBlock.length });
+      };
+      if (memorySelectionState !== "on" || resolvedRequestIntent === "image-generation" || selfInspectionRequest) {
+        // Nothing here can use the result, so nothing waits for it.
+        void pendingMemorySelection.result.then(decision => report(decision, false, 0));
+      } else {
+        try {
+          const decision = await cachedWorkflowValue(MEMORY_SELECTION_CHECKPOINT, () => pendingMemorySelection.settle());
+          const reduced = decision.outcome === "selected" ? SelectedMemoryContext.apply(personaForGeneration,
+            memoryInventory.fullBlock, formatSelectedMemory(memoryInventory, decision.ids)) : null;
+          if (reduced !== null) {
+            personaForGeneration = reduced;
+            const context = new SelectedMemoryContext(memoryInventory, decision.ids, event => {
+              console.info("[MemorySelection] recall", { requestId, ...event });
+              // Reviews, retries and other models continue with everything recalled.
+              personaForGeneration = context.refresh(personaForGeneration);
+            });
+            selectedMemory = context;
+          }
+          report(decision, reduced !== null, Math.round(performance.now() - waitedFrom));
+        } catch (error) {
+          console.warn("[MemorySelection] not saved; keeping full memory", { requestId,
+            reason: error instanceof Error ? error.name : "unknown" });
+        }
+      }
+    }
+    const recallProvider = (value: LlmProvider, live?: { onRestart: () => void }) => selectedMemory?.wrap(value, live) ?? value;
+
     const modelTier = inferModelTier(modelId);
     const runtimeContext = buildKatieRuntimeContext({
       provider: provider.name,
@@ -3015,7 +3068,7 @@ ${savedProjectSourceWarning.retainedObjective}`;
             console.log(`[Chat API] Requesting generation from ${provider.name} using model ${modelId}...`);
             const presentationEnabled = process.env.KATIE_PRESENTATION_V1 === "enabled" && !currentAgentTask() && !documentProduction;
             if (presentationEnabled) personaForGeneration += "\n\n" + PRESENTATION_GENERATION_GUIDANCE;
-            const presentationFilter = presentationEnabled ? new PresentationStreamFilter() : null;
+            let presentationFilter = presentationEnabled ? new PresentationStreamFilter() : null;
             const chatAnswerBoundary = new ChatAnswerStreamBoundary();
             const enqueueDelta = (delta: string) => {
               // Always-mode responses remain buffered until the output guard
@@ -3085,7 +3138,7 @@ ${savedProjectSourceWarning.retainedObjective}`;
 
             if (!verifyingSavedDraft && shouldRunChunkedWorkflow(message, attachments)) {
               const chunkWorkflowSummary = await analyzeChunkedAttachments({
-                provider,
+                provider: recallProvider(provider),
                 modelId,
                 name,
                 persona: [personaForGeneration, storedWebsite.context].filter(Boolean).join("\n\n"),
@@ -3406,6 +3459,13 @@ ${chunkWorkflowSummary}`;
                   preview: finalPayloadPreview
                 });
 
+                const generationProvider = recallProvider(provider);
+                const conversationProvider = recallProvider(provider, { onRestart: () => {
+                  chatAnswerBoundary.reset();
+                  if (presentationFilter) presentationFilter = new PresentationStreamFilter();
+                  emitChunk({ type: "metadata", modelId, provider: provider.name, explainer: candidate.explainer, resetText: true });
+                } });
+
                 const suppressCalculationScaffolding = shouldSuppressCalculationScaffolding(
                   message,
                   resolvedRequestIntent
@@ -3417,7 +3477,7 @@ ${chunkWorkflowSummary}`;
                       // Rendering must not call a drafting model to rewrite it.
                       const result: ProviderResponse = selectedDocumentSource
                         ? {provider:provider.name, model:modelId, text:selectedDocumentSource}
-                        : await provider.generate(finalParams);
+                        : await generationProvider.generate(finalParams);
                       return { result, streamedText: '' };
                     })()
                   : (selfToolsEnabled && selfInspectionRequest)
@@ -3434,7 +3494,7 @@ ${chunkWorkflowSummary}`;
                       const collaborationBaseParams = baseParams;
                       const collaboration = await runAdaptiveCollaboration({
                         requestId,
-                        leadProvider: provider,
+                        leadProvider: generationProvider,
                         leadModelId: modelId,
                         providers,
                         params: collaborationBaseParams,
@@ -3484,7 +3544,7 @@ ${chunkWorkflowSummary}`;
                             requestId: context.requestId,
                             request: context.request,
                             requester: context.requester,
-                            providers: attachmentCompatibleProviders,
+                            providers: attachmentCompatibleProviders.map(value => recallProvider(value)),
                             usedParticipants: context.usedParticipants,
                             modelRegistrySnapshot: registrySnapshot,
                             actorId,
@@ -3536,7 +3596,7 @@ ${chunkWorkflowSummary}`;
                                 "The previous lead failed during control or final synthesis. Preserve completed helper work and finish with a healthy replacement lead.",
                             },
                             requester: context.failedLead,
-                            providers: healthyProviders,
+                            providers: healthyProviders.map(value => recallProvider(value)),
                             usedParticipants: context.usedParticipants,
                             modelRegistrySnapshot: registrySnapshot,
                             actorId,
@@ -3596,18 +3656,18 @@ ${chunkWorkflowSummary}`;
                     ? await (async () => {
                         // A clarification is a single conversational response,
                         // not an opportunity to launch helper orchestration.
-                        const direct = provider.generateStream
-                          ? await provider.generateStream(finalParams, {
+                        const direct = conversationProvider.generateStream
+                          ? await conversationProvider.generateStream(finalParams, {
                               onTextDelta: async delta => { if (!imageGenerationRequested) enqueueDelta(delta); },
                             })
-                          : await provider.generate(finalParams);
+                          : await conversationProvider.generate(finalParams);
                         return { result: direct, streamedText: direct.text };
                       })()
                   : await (async () => {
                       const capabilityEscalation =
                         await runOnDemandCapabilityEscalation({
                           requestId,
-                          leadProvider: provider,
+                          leadProvider: generationProvider,
                           leadModelId: modelId,
                           params: finalParams,
                           prepareParticipantParams: (
@@ -3657,7 +3717,7 @@ ${chunkWorkflowSummary}`;
                               requestId: context.requestId,
                               request: context.request,
                               requester: context.requester,
-                              providers: attachmentCompatibleProviders,
+                              providers: attachmentCompatibleProviders.map(value => recallProvider(value)),
                               usedParticipants: context.usedParticipants,
                               modelRegistrySnapshot: registrySnapshot,
                               actorId,
@@ -3731,7 +3791,7 @@ ${chunkWorkflowSummary}`;
                     priorAssistantTexts: historyForProvider
                       .filter(turn => turn.role === "assistant").map(turn => turn.content),
                     rewrite: async () => {
-                      const revision = await provider.generate({
+                      const revision = await generationProvider.generate({
                         ...finalParams,
                         persona: finalParams.persona + "\n\n" + CREATIVE_REWRITE_INSTRUCTIONS,
                       });
@@ -4293,7 +4353,8 @@ ${chunkWorkflowSummary}`;
                   result.text || streamedText,
                 ) },
                 params: {
-                  ...(reviewSourceParams ?? createParams(result.model)),
+                  ...(reviewSourceParams ? { ...reviewSourceParams, persona: selectedMemory?.refresh(reviewSourceParams.persona) ?? reviewSourceParams.persona }
+                    : createParams(result.model)),
                   ...(hasVideoInput ? { user: appendVideoEvidenceToUser((reviewSourceParams ?? createParams(result.model)).user, buildVideoTimingEvidence(attachments.filter(isVideoAttachment))) } : {}),
                   ...(result.researchEvidence ? { researchEvidence: result.researchEvidence } : {}),
                 },
@@ -4307,7 +4368,7 @@ ${chunkWorkflowSummary}`;
                   }), (mediaMemory?.context ?? "") + (timelineContext ? "\n" + timelineContext : "")),
                   ...(result.researchEvidence ? { researchEvidence: result.researchEvidence } : {}),
                 },
-                leadProvider: draftProvider,
+                leadProvider: recallProvider(draftProvider),
                 deadlineMs: executionDeadlineMs,
                 taskProgress: reviewTaskProgress,
                 // Stable source identities survive follow-up requests and application switches.
@@ -4340,7 +4401,7 @@ ${chunkWorkflowSummary}`;
                 selectHelper: async context => selectCollaborationHelper({
                   requestId: context.requestId, request: context.request, requester: context.requester,
                   providers: providers.filter(candidate => !failedProviderNames.has(candidate.name) &&
-                    getAttachmentSupportForProvider(candidate.name, attachments).supported),
+                    getAttachmentSupportForProvider(candidate.name, attachments).supported).map(value => recallProvider(value)),
                   usedParticipants: context.usedParticipants,
                   modelRegistrySnapshot: await getCollaborationRegistrySnapshot(),
                   actorId, actorRoutingProfile, hasImages: context.hasImages, hasVideoInput,

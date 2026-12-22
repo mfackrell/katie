@@ -30,7 +30,7 @@ test('feature branch previews, existing opt-outs, production cron and chat setti
  assert.equal(rules['fix/protected-release-example'],undefined,
   'Ordinary feature PRs continue generating preview deployments');
  assert.equal(config.functions['app/api/chat/route.ts'].maxDuration,800);
- assert.equal(config.crons.length,10,'Existing application cron schedule must not be dropped');
+ assert.equal(config.crons.length,11,'Existing application cron schedule must not be dropped');
  assert.ok(config.crons.some(x=>x.path==='/api/internal/conversation-grading'
   &&x.schedule==='2 */3 * * *'),'Conversation grading runs every 3 hours, off the registry refresh ticks');
  assert.ok(config.crons.some(x=>x.path==='/api/internal/missions/run'

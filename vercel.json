@@ -35,6 +35,10 @@
       "schedule": "2 */3 * * *"
     },
     {
+      "path": "/api/internal/memory-selection-evaluation",
+      "schedule": "3-59/5 * * * *"
+    },
+    {
       "path": "/api/internal/standalone-pricing/refresh",
       "schedule": "*/30 * * * *"
     },

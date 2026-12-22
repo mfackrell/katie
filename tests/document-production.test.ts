@@ -573,7 +573,7 @@ test('explicit saved source export preserves approved document text without a dr
   assert.match(route,/documentSourceMessageId: z\.string\(\)\.uuid\(\)\.optional\(\)/);
   assert.match(route,/getMessageById\(chatId,documentSourceMessageId\)/);
   assert.match(route,/selectedDocumentSource=savedDocumentContent\(original\)/);
-  assert.match(route,/selectedDocumentSource\s*\?\s*\{provider:provider\.name, model:modelId, text:selectedDocumentSource\}\s*:\s*await provider\.generate\(finalParams\)/);
+  assert.match(route,/selectedDocumentSource\s*\?\s*\{provider:provider\.name, model:modelId, text:selectedDocumentSource\}\s*:\s*await generationProvider\.generate\(finalParams\)/);
   assert.match(route,/!pendingVideoAssistantMessageId && !selectedDocumentSource/);
   assert.match(route,/selectedDocumentSource \? false/);
   assert.match(panel,/documentSourceMessageId,/);
