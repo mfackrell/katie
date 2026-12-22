@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { canonicalJSON, contractHash, parseProjectContext, projectMarker, validateContract } from '../scripts/project-context.mjs';
+import { canonicalJSON, contractHash, parseProjectContext, projectMarker, projectMarkerBytes, validateContract, PROJECT_MARKER_MAX_BYTES, PROJECT_MARKER_MAX_ENCODED } from '../scripts/project-context.mjs';
 const contract = () => ({ path: '/', scenarios: [{ name: 'Change game state', steps: [{ action: 'click', selector: '#move' }, { action: 'expectText', selector: '#state', value: 'Moved' }] }] });
 const metadata = () => { const c = contract(); return { version: 1, projectId: randomUUID(), baseSha: 'a'.repeat(40), baselineSha:'a'.repeat(40),allowedPaths:['app/pilot/'], contractHash: contractHash(c), contract: c }; };
 test('ordinary requests stay ordinary and exact marker round trips with stable canonical digest', () => {
@@ -51,4 +51,23 @@ test('prepare CLI returns JSON null for ordinary tasks and nonzero for malformed
 test('approved empty exact text is a meaningful assertion on application state',()=>{
  const saved={path:'/',scenarios:[{name:'Clear state',steps:[{action:'expectText',selector:'#state',value:''}]}]};
  assert.deepEqual(validateContract(saved),saved);
+});
+
+test('a marker holds up to the exported number of bytes, when it is made and when it is read', () => {
+  const sized = bytes => {
+    // A character may take more than one byte.
+    const steps = Array.from({ length: 17 }, () => ({ action: 'expectText', selector: '#state', value: 'é' })), c = { path: '/', scenarios: [{ name: 'Large', steps }] };
+    const m = { ...metadata(), contractHash: '0'.repeat(64), contract: c };
+    for (const step of steps) step.value += 'x'.repeat(Math.min(1900, bytes - projectMarkerBytes(m)));
+    return { ...m, contractHash: contractHash(c) };
+  };
+  const raw = value => '<!-- katie-project: ' + Buffer.from(JSON.stringify(value)).toString('base64url') + ' -->';
+  const full = sized(PROJECT_MARKER_MAX_BYTES), over = sized(PROJECT_MARKER_MAX_BYTES + 1);
+  assert.deepEqual([projectMarkerBytes(full), projectMarkerBytes(over)], [PROJECT_MARKER_MAX_BYTES, PROJECT_MARKER_MAX_BYTES + 1]);
+  assert.equal(projectMarkerBytes(full), Buffer.from(JSON.stringify(full)).length);
+  assert.equal(projectMarker(full), raw(full));
+  assert.deepEqual(parseProjectContext(raw(full)), full);
+  assert.equal(raw(full).length - raw('').length + Buffer.from('""').toString('base64url').length, PROJECT_MARKER_MAX_ENCODED);
+  assert.throws(() => projectMarker(over), /Project marker exceeds bounds/);
+  assert.throws(() => parseProjectContext(raw(over)), /Project marker exceeds bounds/);
 });

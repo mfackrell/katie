@@ -5,6 +5,7 @@ import {runScenarioMatrix,runVisualChecks} from '../../scripts/project-browser-e
 import {visualManifest,visualHash,bindVisualReview} from '../../scripts/project-visual-check.mjs';
 import {modules} from './load-project-modules.mjs';
 import {installHistoricalProviderModeSchema} from './assert-project-organization-compatibility.mjs';
+import {installHistoricalStartMeasure} from './start-measure.mjs';
 
 // Only the Supabase wire transport is replaced. All lifecycle, assignment,
 // approval, claim, settlement and checkpoint RPCs execute installed PostgreSQL.
@@ -47,6 +48,10 @@ export async function verifyProjectLifecyclePostgres(db){
   await db.query('reset role');
   // Metadata queried by current runtime; no authorization or lifecycle stubs.
   await installHistoricalProviderModeSchema(db);
+  await installHistoricalStartMeasure(db);
+  // A call of a worker is a transaction of its own in production. All calls share
+  // one here, so the time of an event comes from the clock.
+  await db.query('alter table project_events alter column created_at set default clock_timestamp()');
   await db.query("create table if not exists model_registry(provider_name text,model_id text,pricing_status text,pricing_input_per_1m numeric,pricing_output_per_1m numeric,pricing_verified_at timestamptz,is_active boolean)");
   await db.query('alter table benchmark_full_project_bindings add column trial_id uuid, add column benchmark_contract_hash text, add column baseline_sha text, add column model text');
   await db.query('set role service_role');

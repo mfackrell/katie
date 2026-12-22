@@ -590,6 +590,7 @@ resolve exceptions, commission the next step). When one ends without a decision:
   |---|---|---|
   | `management_retry_bound` | a management session failed inside its retry bound | returns the project to running; the scheduler retries inside the same bound |
   | `management_evidence` | the manager's evidence did not fit its input limit | asks the server for a measurement first (below) |
+  | `start_capacity` | the text of a start, or of the plan it comes from, was longer than a fixed limit | asks the server for a measurement first ("A plan or a start that is too large" below) |
   | `coordination_error` | the project worker recorded a coordination error | returns the project to running |
   | `no_progress` | the progress watchdog | returns the project to running; the watchdog starts again |
   | `usage_over_reservation` | a call used more than it had reserved while the project was running | returns the project to running while its recorded exposure is inside its recorded ceiling; above it the stop stays |
@@ -650,6 +651,92 @@ resolve exceptions, commission the next step). When one ends without a decision:
   counted. For a project covered by a standing authorization it does not stop
   the next management decision.
 
+### A plan or a start that is too large
+
+The texts that a phase start carries have fixed limits. A start that was longer
+than one of them used to fail when it was made. For a coding start that was
+after the scope approval, when the plan could no longer change. The sizes are
+now measured while the plan can still change
+(`20261222110000_start_capacity.sql`, `lib/projects/start-capacity.ts`). No
+limit is raised, no text is cut and no requirement is removed.
+
+| Size | Limit | What it holds |
+|---|---|---|
+| `development.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome, the strategy of the Project Director, the milestone and its package |
+| `development.evidence` | 30,000 characters | for a game its complete contract, the milestone and the findings of a repair |
+| `development.input` | 16,000 characters, or less when the coding agent accepts less | the objective and the instruction of the coding assignment |
+| `development.marker` | 32,000 bytes | the paths, the browser contract and the game contract that the coding workflow reads from its request |
+| `assessment.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome and all requirements |
+| `assessment.evidence` | 24,000 characters | for a game its rules, the final browser contract and the receipts of the finished work |
+
+- **When a size is measured.** The mission worker measures every draft of a
+  plan before its review is paid for: a new draft, a saved draft and a
+  composition that was taken over from an earlier mission. The project worker
+  measures the reviewed plan before it is offered for approval, and the
+  database stores no plan without a measurement that fits. A management session
+  that sends a `plan` or a `commission_package` command which makes a later
+  start too large is refused with the numbers. Every start is measured once
+  more directly before it is made. A plan is measured with room for what its
+  starts gain later: the package, the findings of a repair and some growth of
+  the project text (`START_RESERVE`).
+- **What the writer gets.** The objective of a specification assignment states
+  the limits beforehand, when its own start has room for that text. A valid
+  draft that does not fit goes back to its writer with the measured sizes: each
+  name, its size, its limit, the excess and the milestone. It counts as one of
+  the three drafts of a specification assignment, and every further draft needs
+  its own admission as before. The saved draft is measured again before the next
+  request, so the request states current numbers. A saved draft that fits by
+  then goes to its review without a model call. When the request has no room for
+  the saved draft, it still carries the numbers.
+- **When no draft is left.** The assignment fails with a text that starts with
+  `Start capacity exceeded: ` and the sizes. When its last attempt ended for
+  another cause, that cause follows the sizes. A manager is not asked for a
+  rerun, because a further draft is not the way back.
+- **The stop and its way back.** All of this is one named stop,
+  `start_capacity`: a plan, a saved draft or a start that does not fit. Under a
+  standing authorization the database asks for a measurement, at most once an
+  hour while the project is held. The server composes the plan or the start
+  again and measures it, and the database measures its own part. The project
+  returns to running when everything fits. Otherwise it stays held, and every
+  hold is recorded with its numbers (`standing_project_hold`). A measurement
+  that was already tried is not tried again. The build of the server is part of
+  it, so a new build that leaves more room for the text lifts the stop by
+  itself.
+- **A start that is composed only when it is made.** The server cannot measure a
+  research, a specification or an assessment start beforehand. Its stop is
+  lifted once for each build of the server and held otherwise. Two parts of
+  such a start have a limit of their own, 24,000 characters: the predecessor of
+  a follow-up project and the receipts of the finished work. A part above it is
+  the same stop with its size, and it is never cut to fit.
+- **The saved draft of a stopped writer.** The resume queues the failed
+  assignment again with its draft, and names it in the retry event
+  (`requeuedAssignmentId`). It also gives the contract of the writer and the
+  window of the mission the time back that the stop used up, within the
+  deadlines of the reporting line and of the project. The mission worker
+  measures the draft and sends it to its review without a model call. If it does
+  not fit after all, the assignment fails again without a model call. Only a
+  resume by the owner of a game project asks for one more draft.
+- **A size that cannot be measured.** This happens when the database does not
+  answer or does not have the measuring function yet. It decides nothing. The
+  assignment waits with its complete draft (`waiting_external`), uses no
+  attempt and measures again after a minute. The writer is told nothing,
+  because nothing is known against the draft. The window of the mission and the
+  progress watchdog limit the wait. No plan is offered for approval and nothing
+  is started on an unknown size.
+- **What a coding start no longer repeats.** The package section of a coding
+  objective names its milestone by index and by the hash of its browser
+  contract, and the evidence no longer holds the completion contract of the
+  project. The milestone itself is in `projectEvidence.approvedMilestone`, or
+  in the objective of a project without a game, and the exact browser contract
+  is bound at `project_runs.binding.contract`. The request of a writer or a
+  reviewer keeps the objective and the game contract complete; it only replaces
+  a receipt that the evidence holds twice by a reference
+  (`lib/missions/development-package-evidence.ts`). An objective that was
+  stored before with its complete milestone is read as before.
+- **One marker.** Both dispatches write the project marker of the coding
+  request with `projectMarkerContext`, and the plan is measured with the same
+  function, so the measured size is the size of the marker.
+
 ### An assignment that is refused does not stop the queue
 
 The claim takes the oldest ready assignment of all missions and sets it
@@ -697,6 +784,7 @@ named here and below bound only a project whose usage is not merely recorded:
 | The deployed browser check of the verified head fails | the same manager | the same | the same | the same |
 | A targeted repair leaves the same findings | nobody: no identical repair is started | none | named stop `repair_identical_findings` once the manager's repair decision is recorded (covered projects; a failure otherwise); a reopened final package stops with `repair_unavailable` before any session | a change of the recorded project state |
 | A failed research, specification or assessment job with every call settled | the manager of its contract, once | one rerun through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
+| A specification job that ended while its saved draft lacked only room | nobody: a further draft is not the way back | none | named stop `start_capacity`, before any session | a measurement that fits ("A plan or a start that is too large" above) |
 | A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state; where usage is a record, also once by itself when only a recorded figure had refused the job |
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
 | A package's coding task that cannot be prepared or sent: its preparation failed for a reason that does not pass, or its saved input, identity or authority does not match (`development_dispatch_recovery_blocked` with `managerDecides`) | the manager of the package, while the project runs, its scope is approved and the manager is active | the package's own decisions: its next attempt, or a report of what prevents it | the rule above for a package without a bounded repair | the manager's decision. For every other mission the project stops as before |

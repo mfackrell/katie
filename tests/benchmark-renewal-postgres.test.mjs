@@ -7,6 +7,7 @@ import {spawnSync} from 'node:child_process';
 import pg from 'pg';
 import {randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
+import {planRoom} from './helpers/plan-room.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
 import {assertDevelopmentOwnerRenewal} from './helpers/assert-development-owner-renewal.mjs';
 import {installHistoricalProviderModeSchema} from './helpers/assert-project-organization-compatibility.mjs';
@@ -207,7 +208,7 @@ test('Append-only renewal retains expired authority, hydrates without spending, 
   assert.equal((await db.query('select specification_call_capacity($1,$2) c',[resumed.job.id,resumed.job.lease])).rows[0].c.stageRemainingTokens,0);
   await assert.rejects(db.query('select benchmark_reserve_mission_call($1,$2,$3,$4,1,false)',[resumed.job.id,resumed.job.lease,randomUUID(),'openai:gpt-5.3-codex']),/stage ceiling/);
   const read=async id=>({mission:(await db.query('select * from agent_missions where id=$1',[id])).rows[0],jobs:(await db.query('select * from mission_assignments where mission_id=$1',[id])).rows});
-  const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:read,rpc:async(name,args)=>{
+  const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},...planRoom(modules()),'@/lib/missions/store':{readMission:read,rpc:async(name,args)=>{
    assert.equal(name,'commit_mission_work');
    return (await db.query('select commit_mission_work($1,$2,$3,$4,$5,$6,$7) ok',[args.p_id,args.p_lease,args.p_result,JSON.stringify(args.p_children),args.p_status,args.p_mission_status,args.p_final])).rows[0].ok;
   }}});

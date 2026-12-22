@@ -11,6 +11,7 @@ import {previewTransport} from './lifecycle-preview-transport.mjs';
 import {completionTransport} from './lifecycle-completion-transport.mjs';
 import {postgresClient,githubTransport} from './lifecycle-qualification-adapters.mjs';
 import {archive} from './qualify-lifecycle-continuation.mjs';
+import {installHistoricalStartMeasure} from './start-measure.mjs';
 import config from '../../config/benchmark-715-production-qualification.json' with {type:'json'};
 
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -44,6 +45,9 @@ export async function qualifyTask3cCompletion(db,ids,fixture,engineering,host) {
  writeFileSync(join(root,'workflow.json'),JSON.stringify(workflow));
  writeFileSync(join(root,'artifact.zip'),archive(host.diagnostics));
  writeFileSync(join(root,'artifacts.json'),JSON.stringify({total_count:1,artifacts:[{id:133,name:'native-execution-diagnostics',expired:false,size_in_bytes:readFileSync(join(root,'artifact.zip')).length,workflow_run:{id:133,head_sha:release}}]}));
+ // The historical schema of this fixture predates the functions that measure
+ // a start before it is made.
+ await db.query('reset role');await installHistoricalStartMeasure(db);await db.query('set role service_role');
  const client=postgresClient({query:(...args)=>db.query(...args)},trace);
  // Load worker modules only AFTER synthetic fetch and credentials are installed.
  // VM modules capture fetch at load time; preloading silently probed the real

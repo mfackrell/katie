@@ -1,4 +1,5 @@
 import {syntheticVisualTransport} from './helpers/synthetic-visual-transport.mjs';
+import {measuring} from './helpers/start-measure.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync,existsSync} from 'node:fs';import {createRequire} from 'node:module';import {resolve,dirname} from 'node:path';import vm from 'node:vm';import ts from 'typescript';import {randomUUID,webcrypto} from 'node:crypto';
 const native=createRequire(import.meta.url);
 function modules(overrides={}){
@@ -48,7 +49,7 @@ test('chat controls bind the same saved actor/chat and exact scope approval, and
 });
 test('project plans retain a full final contract and reject trivial, external or escaped scopes',()=>{const {validateProjectPlan,digest}=modules()('@/lib/projects/contract');assert.equal(validateProjectPlan(plan).milestones.length,2);const root={...contract,path:'/'};assert.equal(validateProjectPlan({...plan,milestones:plan.milestones.map(m=>({...m,contract:root})),finalContract:root}).finalContract.path,'/');for(const change of [{allowedPaths:['../secrets/']},{allowedPaths:['.github/workflows/']},{finalContract:{...contract,path:'//external.test/'}},{finalContract:{...contract,path:'/other'}},{finalContract:{...contract,scenarios:[{name:'trivial',steps:[{action:'expectVisible',selector:'body'}]}]}}])assert.throws(()=>validateProjectPlan({...plan,...change}));assert.equal(digest({b:2,a:1}),digest({a:1,b:2}));});
 function coordinator({deployedPassed=true,visualPassed=true,captureError=null,progress=null}={}){let continuation=null;let p=structuredClone(owner),runs=[],missions=new Map(),counter=0,preview=null;const calls=[];const {digest}=modules()('@/lib/projects/contract');
- const db={from:table=>({select(){return this;},eq(){return this;},not(){return this;},in(){return this;},order(){return this;},limit:async()=>({data:[],error:null}),maybeSingle:async()=>({data:table==='benchmark_full_project_bindings'&&continuation?{trial_id:'renewed-full-trial'}:p,error:null})})};
+ const db=measuring({from:table=>({select(){return this;},eq(){return this;},not(){return this;},in(){return this;},order(){return this;},limit:async()=>({data:[],error:null}),maybeSingle:async()=>({data:table==='benchmark_full_project_bindings'&&continuation?{trial_id:'renewed-full-trial'}:p,error:null})})},()=>p);
  const rpc=async(name,args)=>{if(name==='project_followup_source')return null;if(name==='benchmark_active_full_continuation')return continuation;if(name==='project_dispatch_recovery_candidates')return [];if(name==='claim_work_project')return p.status==='running'?structuredClone(p):null;assert.equal(name,'finish_work_project');calls.push(structuredClone(args));if(args.p_action==='child'){
    const mid=randomUUID(),ctx=args.p_data.kind==='development'?{version:1,projectId:id,scopeHash:p.approved_hash,baseSha:p.verified_sha??p.baseline_sha,contractHash:digest(p.spec.milestones[p.milestone_index].contract),contract:p.spec.milestones[p.milestone_index].contract}:null;
    p.active_mission_id=mid;runs.push({mission_id:mid,kind:args.p_data.kind,ordinal:++counter,milestone_index:p.milestone_index,binding:ctx,outcome:null});missions.set(mid,{mission:{id:mid,status:'running',project_id:p.id,project_kind:args.p_data.kind,project_evidence:structuredClone(args.p_data.evidence)},jobs:[]});
@@ -282,7 +283,7 @@ test('global project approval discovery only exposes pending approvals belonging
 test('settled mission reservations count once so approved project may enter its first coding milestone',async()=>{
  const calls=[],p={...owner,status:'running',phase:'development',milestone_index:0,cycles:0,active_mission_id:null,token_allowance:600000};
  const usage=[60189,67713,74080,16781,54509,51829].map(n=>({actual_tokens:n,reserved_tokens:n}));
- const db={from:()=>({select(){return this;},eq:async()=>({data:usage,error:null})})};
+ const db=measuring({from:()=>({select(){return this;},eq:async()=>({data:usage,error:null})})},p);
  const {runProjectBatch}=modules({
   '@/lib/projects/store':{
    projectRpc:async(name,args)=>{if(name==='project_dispatch_recovery_candidates')return [];if(name==='claim_work_project')return p;calls.push({name,args});return true;},
