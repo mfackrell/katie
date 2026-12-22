@@ -217,8 +217,9 @@ if(task4aHistory.pregrant){
 
 // A run of a plan decided from the first-run baseline starts fresh from that commit: the database attests that
 // nothing of the task was ever granted, whatever its earlier dispatch attempts left behind, the attested commit is
-// the one this run starts from, and no run of the task left a checkpoint. No granted run precedes such a run, so
-// it keeps the second attempt of an interrupted phase that a first run has.
+// the one this run starts from, and no run of the task left a checkpoint. A phase of it that is interrupted is not
+// started a second time inside the run: like every run of a plan it stops, keeps its position and continues in the
+// plan's next dispatch, in a round of its own.
 let firstRunStart=false;
 if(ordinary&&approval.developer_authority?.checkpoint?.kind==='first-run-baseline'){
  const baseline=approval.developer_authority.checkpoint;
@@ -230,7 +231,7 @@ if(ordinary&&approval.developer_authority?.checkpoint?.kind==='first-run-baselin
      Object.keys(baseline).some(field=>current[field]!==baseline[field])||
      baseline.checkpointSha!==wipContext.baseSha||priorRefs.length)
    denied('first-run baseline is not attested for this approval');
-  firstRunStart=true;ownerApprovedSuccessor=false;
+  firstRunStart=true;
  }
 }
 // The existing signed startup recovery proves zero historical mission calls, and the attested first-run

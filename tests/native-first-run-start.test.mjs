@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {nativeChildInterruptionRetryable} from '../scripts/benchmark/native-http-bridge.mjs';
-import {nativeCapacityFunctionAbsent} from '../scripts/benchmark/native-run-policy.mjs';
+import {nativeCapacityFunctionAbsent,createNativePhaseBudget} from '../scripts/benchmark/native-run-policy.mjs';
 
 // The host's own statements, executed unchanged: whether the approval follows an earlier one, everything it decides
 // between classifying the task's history and recovering an earlier run, and the retry of an interrupted phase.
@@ -30,17 +30,19 @@ async function decide({ordinary=true,checkpoint=baseline,attested={data:{...base
  const decided=await vm.runInNewContext('(async()=>{\n'+follows+decision+' recovers=true;\n}\nreturn {successor:ownerApprovedSuccessor,fresh:typeof firstRunStart===\'boolean\'?firstRunStart:null};})()',context);
  return {successor:decided.successor,fresh:decided.fresh,recovers:context.recovers,calls};
 }
-// The first phase of the run, whose process is killed once: how often the host starts it.
+// The first phase of the run, whose process is killed once after it used its whole round: how often the host starts
+// it, and how many calls it admits against the round the plan allows (three).
 async function interruptedPhase(ownerApprovedSuccessor,outcome={signal:'SIGKILL',code:null}){
- let runs=0,resets=0;
+ let runs=0,resets=0,admitted=0;
+ const phaseBudget=createNativePhaseBudget(),caps={maxCalls:3,maxTokens:300};
  const context={providerExecution:false,task4a:false,ordinary:true,activeWipPhase:null,preserveWip:()=>{},pauseForCapacity:()=>{},forecastCapacity:async()=>{},latestCapacityForecast:{status:'indeterminate'},
   diagnostics:{capacityForecasts:[]},capacityCompletedStages:new Set(),capacityNotRequiredStages:new Set(),capacityPhase:null,capacityReceipts:[],capacityObservations:[],stopPhase:'implementation',
-  phaseBudget:{begin:()=>null,end:()=>null},ownerApprovedSuccessor,snapshot:()=>{},saveDiagnostics:()=>{},nativeChildInterruptionRetryable,gatewayFailure:null,account:{id:'account'},proof:{},
+  phaseBudget,ownerApprovedSuccessor,snapshot:()=>{},saveDiagnostics:()=>{},nativeChildInterruptionRetryable,gatewayFailure:null,account:{id:'account'},proof:{},
   project:{id:'project',approved_hash:'scope'},grantToken:'token',executionEpoch:1,tokenDigest:()=>'',trustedCheckpointSha:start,console:{log:()=>{}},denied:message=>{throw Error('NATIVE_HOST_DENIED: '+message);},
-  git:()=>{resets++;},runPhase:async()=>{runs++;if(runs===1)throw Object.assign(Error('child failed'),{nativeChildOutcome:outcome});},
+  git:()=>{resets++;},runPhase:async()=>{runs++;for(let call=1;call<=caps.maxCalls;call++){phaseBudget.admit(runs+':'+call,100);admitted++;}if(runs===1)throw Object.assign(Error('child failed'),{nativeChildOutcome:outcome});},
   db:{from:()=>({select:()=>({eq:()=>({in:()=>({limit:async()=>({data:[]})})})})}),rpc:async()=>({data:true})}};
- let error=null;try{await vm.runInNewContext(retry,context);}catch(caught){error=caught;}
- return {runs,resets,error};
+ let error=null;try{await vm.runInNewContext(retry.replace('safelyRunPhase("implementation");','safelyRunPhase("implementation","",{budget:"implementation",caps:{maxCalls:3,maxTokens:300}});'),context);}catch(caught){error=caught;}
+ return {runs,resets,admitted,error};
 }
 
 test('a run decided from the attested first-run baseline starts fresh although an earlier ungranted attempt left a blocked receipt',async()=>{
@@ -101,17 +103,15 @@ test('only an ordinary approval decided from the first-run baseline asks for the
  assert.deepEqual(await decide({ordinary:false,previous:'earlier-approval'}),{successor:false,fresh:false,recovers:true,calls:[]});
 });
 
-test('an interrupted phase of a first run is started a second time; the successor of a granted run keeps its single attempt',async()=>{
- // The plan of a first run may follow an earlier approval of the task that was never used.
- const first=await decide({previous:'unused-earlier-approval'});
- assert.equal(first.successor,false);
- assert.deepEqual(await interruptedPhase(first.successor),{runs:2,resets:2,error:null});
- // Every other guard of the second attempt holds for it: only a positively identified interruption is repeated.
- const failed=await interruptedPhase(first.successor,{signal:null,code:1});
- assert.equal(failed.runs,1);assert.equal(failed.resets,0);assert.equal(failed.error.message,'child failed');
- // A plan decided from the checkpoint of a granted run continues that run: one attempt.
+test('an interrupted phase of a first run is not started again inside the run: a round never exceeds what the plan allows it',async()=>{
+ // The plan of a first run follows the first approval of the task, which was never used.
+ const first=await decide({previous:'unused-first-approval'});
+ assert.deepEqual({successor:first.successor,fresh:first.fresh,recovers:first.recovers},{successor:true,fresh:true,recovers:false});
+ const run=await interruptedPhase(first.successor);
+ assert.deepEqual({runs:run.runs,resets:run.resets,admitted:run.admitted,error:run.error.message},{runs:1,resets:0,admitted:3,error:'child failed'});
+ // A plan decided from the checkpoint of a granted run is treated the same way.
  const successor=await decide({previous:'earlier-approval',checkpoint:{taskId,scopeHash:'scope',checkpointSha:start,runId:'123',approvalId:'earlier-approval',grantId:'grant'}});
  assert.equal(successor.successor,true);
- const continued=await interruptedPhase(successor.successor);
- assert.equal(continued.runs,1);assert.equal(continued.resets,0);assert.equal(continued.error.message,'child failed');
+ // The differential: a second attempt inside the run would use the same round twice.
+ assert.deepEqual({...await interruptedPhase(false),error:null},{runs:2,resets:2,admitted:6,error:null});
 });

@@ -330,8 +330,9 @@ checkpoint rules of every other task.
   has a successor is history and is not inspected.
 - The coding host starts the run of a plan from the baseline fresh from that commit when the database attests the
   baseline for the approval and no work-in-progress tag of the task exists, whatever earlier dispatch attempts left
-  behind; otherwise the run is denied before any grant. Such a run keeps the second attempt of an interrupted phase
-  that a first run has.
+  behind; otherwise the run is denied before any grant. An interrupted phase of it is not started again inside the
+  run: every started phase takes one round of the plan, so the run stops with its position kept and the plan's next
+  dispatch continues it.
 - A granted run that ends unfinished leaves a checkpoint of its own. A run that saved none, and whose workspace still
   stands at the commit it started from, records the position it started from as a boundary checkpoint (the unchanged
   source, or the unfinished work it restored when no phase came to continue that work). The server authenticates that
