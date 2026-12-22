@@ -56,7 +56,7 @@ function conversation(state){
  };
  // The conversation shows the project's latest message, as the chat does.
  const history=state.project?[{role:'assistant',content:projectMessage(state.project.id,state.project.status,state.project.detail)}]:[];
- const say=message=>{current={db,saved,state};return handleProjectChat({actorId:actor,chatId:chat,message,softwareBuildIntent:true},'request-'+randomUUID(),history,true);};
+ const say=message=>{current={db,saved,state};return handleProjectChat({developerConversation:true,actorId:actor,chatId:chat,message,softwareBuildIntent:true},'request-'+randomUUID(),history,true);};
  return {db,saved,say};
 }
 const base={actor_id:actor,chat_id:chat,organization_version:1,profile:'software',objective:'Build an inventory dashboard with persistent records.',

@@ -1,5 +1,8 @@
 # Chat-native projects
 
+Projects start only in a conversation opened for the Developer Orchestrator; see
+[The Developer Orchestrator's own conversations](./developer-orchestrator/conversations.md).
+
 Katie can start a persistent software project from an explicit conversational request (including a same-chat “build that” referring to a saved user request). Ordinary questions and managed-agent/attachment conversations retain their existing paths. No agent dashboard is required. Project creation uses the durable chat request identity, validates the owning actor/chat and freezes the original user objective.
 
 The scheduled mission dispatcher advances reviewed research, a structured specification, scoped approval, successive coding increments, preview delivery and a fresh whole-project assessment. Original objectives and user clarifications remain stored; each approved specification contains requirements, narrow allowed paths, phase-specific browser contracts, a complete final browser contract and finite ceilings. The last milestone must run the complete final contract. Phase success is never equivalent to whole-project success.
