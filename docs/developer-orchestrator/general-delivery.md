@@ -261,6 +261,17 @@ plan refuses it too.
   number of runs and inside its window. Terminal reasons (`plan_exhausted`,
   the window ending, the run limit) need the owner again; they are reported as
   such and never retried silently.
+- The window of a new plan is never shorter than the one before it while the
+  earlier approval can still authorize work. An approval is dispatched and
+  granted once: after its grant, or after its dispatch ended without one, the
+  new plan's own window counts, also when it ends earlier.
+- A decision and a continuation revive everything the ended run left behind:
+  the task, its assignment, its mission and the project, and its work package
+  as long as no manager decided about it. A package in review becomes `running`
+  again (`project_org_revive_reviewed_package`), and the terms are offered for
+  it (`developer_delivery_terms`). A package that a manager accepted, rejected
+  or sent to repair, or that has a newer attempt, keeps that decision; a plan
+  for it is refused (`work_package_not_running`).
 - A run that stops because its workers made no progress (`no_progress`) is
   final for the release that produced it: the same release never retries it,
   and the owner is asked. When the qualified production release is a different
@@ -316,6 +327,9 @@ checkpoint rules of every other task.
   deadlines): the decision of a plan moves them to its own cutoff, and the claim reads them after the decision. A
   plan whose window ended without a grant is therefore followed by a new plan from the same baseline, like the plan
   of every other task.
+- The first approval of a task names no plan, so its claim could only be refused. For a project a standing
+  authorization covers the dispatcher leaves it to the upkeep, which makes the plan; no refusal is recorded. Every
+  other project keeps the recorded refusal, also when the coverage cannot be read.
 - An organization task stays prepared while the newest approval of its delegated approval's chain is live and no
   approval of that chain was revoked, so a plan decided from the first approval keeps it prepared after that approval's
   own window ends.
@@ -324,7 +338,10 @@ checkpoint rules of every other task.
   nothing was granted and nothing was sent: the task stays `dispatching` and its worker prepares it again at every poll
   for `upkeep.preparationRetrySeconds` after the task was created. The recovery of parked dispatches
   (`recover_project_development_dispatch`) leaves such a waiting task alone. After that time, and at once when the
-  database answered with an exception for the responsible manager, the task is `blocked` and that manager decides.
+  database answered with an exception for the responsible manager, the task is `blocked` and that manager decides. The
+  very first request also saves the task's input and creates the task. While the task does not exist nothing was sent:
+  a passing failure of that request is repeated like every other one, and an input that was not saved yet is no
+  conflict.
 - The first dispatch of a task opens the task's first issue, as for every first run; the run that issue starts is the
   one the reconciliation accepts. A later plan from the same baseline is dispatched on the issue the task already has
   (the saved one, or the one found by the task marker). That issue must be the owner's, begin with the task marker and
@@ -366,12 +383,19 @@ another commit than the claimed release, or the run stops before it receives its
   `external.dispatchStop` names the approval, the time of the claim and the claimed release, with the kind
   `infrastructure`, marked continuable. The event `developer_native_dispatch_lost` records the same. The run receipt
   is never written or changed, and a task without a receipt is recovered the same way.
-- Dispatches in a row that end without a grant are spaced. The first one is followed at once. Before each further
-  attempt for the same release the upkeep waits, counted from the claim of the latest one: `upkeep.proposalRetrySeconds`,
-  doubling up to `upkeep.proposalRetryMaxSeconds` (`ungrantedDispatchWait` in lib/projects/delivery-impediments.ts). The
-  wait always ends, a grant starts the count again, and the first attempt under another release never waits.
-  Each wait is recorded once with the time of the next attempt (event `developer_native_dispatch_paused`) and stated in
-  the task's detail.
+- GitHub may deliver the event of an earlier dispatch late. The dispatcher records which event starts the run of a
+  repeated dispatch (`external.developerDispatchEvent`); the coding host refuses, before it asks for the grant, a run
+  that another event started. The grant stays with the run the task waits for.
+- Dispatches in a row that leave the task where it was are spaced: a dispatch that ended without a grant, and a granted
+  run after which the next approval starts from the same source, phase and next step (of the latest run, one that an
+  infrastructure failure ended). The first one is followed at once. Before each further attempt for the same release
+  the upkeep waits, counted from the claim of the latest one: `upkeep.proposalRetrySeconds`, doubling up to
+  `upkeep.proposalRetryMaxSeconds` (`fruitlessDispatchWait` in lib/projects/delivery-impediments.ts). The wait always
+  ends, a run that brought the task forward starts the count again, and the first attempt under another release never
+  waits. A dispatch for which no workflow run was ever created adds no wait: its loss was found only after
+  `upkeep.lostDispatchSeconds`. Each wait is recorded once with the time of the next attempt (event
+  `developer_native_dispatch_paused`) and stated in the task's detail. A history that cannot be read decides nothing:
+  the pass leaves the task alone.
 - The dispatcher makes the check for every live approval of a delivery plan it reads. The upkeep makes it for every
   claimed dispatch of an active development project, so a dispatch whose approval lapsed is found as well. It makes
   at most `upkeep.maxActionsPerPass` repository checks per pass and takes the claimed dispatches in rotation, so one
@@ -504,6 +528,26 @@ another commit than the claimed release, or the run stops before it receives its
   why. It runs after a dispatch claim and before a proposal is sized.
 - Time spent waiting for the owner does not count against stall limits
   (`project_waiting_on_owner`, `project_owner_wait_ended_at`).
+- A covered project waits the same way for the next step of a coding run that ended (`project_delivery_step_owed`,
+  supabase/migrations/20261222100200_delivery_next_step.sql). The upkeep owes that step: it continues the task under
+  its plan, or proposes a new plan that the standing authorization decides. Until then the project worker does not
+  claim the project, its stall clock stands still, and the package stays with its worker. Without the wait one failed
+  request, a deployment still under way or a planned pause in the minute a result was read handed the package to its
+  manager, who can do nothing about any of them. The wait ends, and the responsible manager decides, when one of these
+  is true:
+  - the upkeep recorded that only the manager can decide (`handOver` of the impediment; `managerDecides` in
+    lib/projects/delivery-impediments.ts names those answers: another attempt would give the same one);
+  - the step failed for eight hours for another reason than a deployment that is not finished
+    (`release_unqualified`, `standing_release_unqualified`);
+  - two hours passed since the last sign of the upkeep: the stop itself, the time of its next announced attempt, or the
+    end of a planned pause.
+
+  Nothing waits here for a task whose newest approval was revoked, for a project without a standing authorization, or
+  for a package that already left `running`. A plan that is decided after the manager was asked still revives the
+  package (section 3).
+- An impediment is tried again after the delay it records. One that ends with a deployment is tried again as soon as
+  production runs the head of `main`. A standing authorization that cannot be read is neither "covered" nor "not
+  covered": the pass leaves the task alone and records nothing against its state.
 - A covered project does not wait for its financial authority or its scope
   approval at all (section 2, "A new project on the standing authorization").
 
@@ -655,6 +699,7 @@ named here and below bound only a project whose usage is not merely recorded:
 | A failed research, specification or assessment job with every call settled | the manager of its contract, once | one rerun through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
 | A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state; where usage is a record, also once by itself when only a recorded figure had refused the job |
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
+| A package's coding task that cannot be prepared or sent: its preparation failed for a reason that does not pass, or its saved input, identity or authority does not match (`development_dispatch_recovery_blocked` with `managerDecides`) | the manager of the package, while the project runs, its scope is approved and the manager is active | the package's own decisions: its next attempt, or a report of what prevents it | the rule above for a package without a bounded repair | the manager's decision. For every other mission the project stops as before |
 | Lifecycle work whose assignment no deadline within its reporting line (its worker, its manager and every node above them, a node past its own deadline included) and the project can hold | nobody: it is offered to no manager, work yet to run is not claimed, and its line is not reactivated | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
 | A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
 | A lifecycle outcome above that a manager decides, while a node of the work's reporting line (its worker, its manager or a node above them) was already accepted | that manager, once the scheduler reactivates the line within the work's deadlines (`organization_reporting_line_reactivated`) | as for an active line | as for an active line | as for an active line |
