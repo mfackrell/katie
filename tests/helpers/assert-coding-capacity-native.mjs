@@ -93,6 +93,17 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
   try{await assert.rejects(fn(),pattern);}
   finally{await db.query('rollback to savepoint neg_capacity');await db.query('release savepoint neg_capacity');}
  };
+ // The application states the parent's objective of every contract itself: a wrong text of the lead refuses
+ // nothing and never reaches the stored contract. Rolled back, so the claim can still decide.
+ const stateParent=async(claim,command)=>{
+  const writes=decisionWrites;
+  await db.query('savepoint parent_objective');
+  try{
+   await execute(claim,[command]);await db.query('reset role');
+   const stored=(await db.query("select c.contract->>'parentObjective' objective from project_worker_contracts c join project_work_packages p on p.id=c.package_id where p.project_id=$1 and p.commissioned_by=$2",[project,claim.job.id])).rows;
+   assert.deepEqual(stored.map(row=>row.objective),[manager.objective,manager.objective,manager.objective]);
+  }finally{await db.query('rollback to savepoint parent_objective');await db.query('release savepoint parent_objective');decisionWrites=writes;}
+ };
  await db.query('set role service_role');
  const offer=await one('select project_org_coding_capacity_offer($1,$2,$3) o',[owner,project,release]).then(x=>x.o);
  assert.equal(offer.stage,'authorize');assert.equal(offer.historicalMissions,96);assert.equal(offer.remainingMissions,0);
@@ -428,7 +439,7 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  const packageCommand99={action:'commission_package',workerId:coder99.id,writerId:coder99.id,reviewerId:reviewer99.id,milestoneIndex:0,objective:'Implement approved tic-tac-toe game',deliverables:['Playable game and scoped tests'],interfaces:[],acceptance:['Approved browser contract passes'],dependencies:[],paths:scopePaths,deadline,maxAttempts:2,tasks:{development:smart99('development',files99),compose:smart99('compose',[]),review:smart99('review',[])}};
  await deny(()=>execute(c,[packageCommand99,packageCommand99]));
  await deny(()=>execute(c,[{...packageCommand99,reviewerId:coder99.id}]));
- await deny(()=>execute(c,[{...packageCommand99,tasks:{...packageCommand99.tasks,development:{...packageCommand99.tasks.development,parentObjective:'Wrong parent objective'}}}]));
+ await stateParent(c,{...packageCommand99,tasks:{...packageCommand99.tasks,development:{...packageCommand99.tasks.development,parentObjective:'Wrong parent objective'}}});
  // Preserve the exact post-M101 appointment/grant topology. Native replay
  // uses the saved real M100 commands with the fixture's existing cutoff;
  // database-generated node/mission UUIDs are mapped only for the test.
@@ -553,8 +564,7 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  assert.ok(!history102Ids.includes(c.mission.id));
  for(const bad of [...invalid102,{...packageCommand99,workerId:analyst.id},{...packageCommand99,reviewerId:qa.id},{...packageCommand99,paths:['app/']},
   {...packageCommand99,tasks:{...packageCommand99.tasks,development:{...packageCommand99.tasks.development,paths:[scopePaths[0]]}}},
-  {...packageCommand99,tasks:{...packageCommand99.tasks,review:{...packageCommand99.tasks.review,paths:[files99[0]]}}},
-  {...packageCommand99,tasks:{...packageCommand99.tasks,development:{...packageCommand99.tasks.development,parentObjective:'Invalid parent'}}}]){
+  {...packageCommand99,tasks:{...packageCommand99.tasks,review:{...packageCommand99.tasks.review,paths:[files99[0]]}}}]){
   const writes=decisionWrites;await deny(()=>execute(c,[bad]));assert.equal(decisionWrites,writes);
  }
  await deny(()=>execute(c,[packageCommand99,packageCommand99]));
@@ -740,7 +750,6 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
   assert.equal(decisionWrites,writes);
  }
  for(const bad of [{...planned103,reviewerId:coder99.id},{...planned103,workerId:analyst.id},{...planned103,paths:['app/']},
-  {...planned103,tasks:{...planned103.tasks,review:{...review103,parentObjective:'Wrong parent objective'}}},
   {...planned103,tasks:{...planned103.tasks,review:{...review103,paths:[files99[0]]}}}]){
   const writes=decisionWrites;await deny(()=>execute(c,[bad]));assert.equal(decisionWrites,writes);
  }
@@ -1542,7 +1551,7 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  const task=(role,paths)=>({objective:role+' bounded milestone output',deliverable:role+' evidence',instruction:'Complete the exact approved milestone contract for '+role,parentObjective:manager.objective,capability:'analysis',acceptance:[{criterion:'Approved browser contract passes',evidence:'Same source verification'}],inventory:[{item:'Approved tic-tac-toe milestone',contextChars:1000}],estimate:{basis:'declared_inventory',rationale:'One bounded deliverable',uncertainty:'Verify actual output',tokens:1000,seconds:30},tokens:2000,maxAssignments:2,deadline,paths});
  const commission={action:'commission_package',workerId:newCoder.id,writerId:newCoder.id,reviewerId:newReviewer.id,milestoneIndex:0,objective:'Implement approved tic-tac-toe game',deliverables:['Playable game and scoped tests'],interfaces:[],acceptance:['Approved browser contract passes'],dependencies:[],paths:scopePaths,deadline,maxAttempts:2,tasks:{development:task('development',scopeFiles),compose:task('compose',[]),review:task('review',[])}};
  await deny(()=>execute(c,[{...commission,reviewerId:newCoder.id}]));
- await deny(()=>execute(c,[{...commission,tasks:{...commission.tasks,development:{...commission.tasks.development,parentObjective:'Wrong parent objective'}}}]));
+ await stateParent(c,{...commission,tasks:{...commission.tasks,development:{...commission.tasks.development,parentObjective:'Wrong parent objective'}}});
  await execute(c,[commission]);
  await db.query('reset role');
  const final98=await one('select * from work_projects where id=$1',[project]);
@@ -1582,7 +1591,7 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  const command={action:'commission_package',workerId:coder.id,writerId:coder.id,reviewerId:reviewer.id,milestoneIndex:0,objective:'Implement approved tic-tac-toe game',deliverables:['Playable game and scoped tests'],interfaces:[],acceptance:['Approved browser contract passes'],dependencies:[],paths:scopePaths,deadline,maxAttempts:2,tasks:{development:smart('development',files),compose:smart('compose',[]),review:smart('review',[])}};
  await deny(()=>execute(c,[{action:'grant_scope',nodeId:coder.id,paths:scopePaths}]),e=>e.evidence?.code==='commissioning_stage');
  await deny(()=>execute(c,[command,command]),e=>e.evidence?.code==='commissioning_stage');
- await deny(()=>execute(c,[{...command,tasks:{...command.tasks,development:{...command.tasks.development,parentObjective:'Wrong manager'}}}]));
+ await stateParent(c,{...command,tasks:{...command.tasks,development:{...command.tasks.development,parentObjective:'Wrong manager'}}});
  await deny(()=>execute(c,[{...command,workerId:analyst.id}]));
  await deny(()=>execute(c,[{...command,reviewerId:coder.id}]));
  await deny(()=>execute(c,[{...command,paths:['app/']}]));

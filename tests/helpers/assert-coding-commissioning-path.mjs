@@ -128,7 +128,7 @@ export async function assertCodingCommissioningPath(db,x){
   await reject(()=>decide(s,[{...command,reviewerId:coder.id}]),/Independent technical reviewer required/);
   await reject(()=>decide(s,[{...command,paths:['app/']}]),/Package exceeds delegated scope/);
   await reject(()=>decide(s,[{...command,tasks:{...command.tasks,development:smart('development',['app/unauthorized.tsx'])}}]),/bounded file inventory/);
-  await reject(()=>execute(s,[{...command,tasks:{...command.tasks,development:{...command.tasks.development,parentObjective:'Wrong manager'}}}]),/SMART fields/);
+  // The application states the parent's objective of a contract itself; the database keeps refusing any other text.
   await reject(()=>decide(s,[{...command,tasks:{...command.tasks,development:{...command.tasks.development,parentObjective:'Wrong manager'}}}]),/Specific measurable single-worker SMART/);
   await reject(()=>decide(s,[command,command]),/duplicate key|unique constraint/);
   assert.equal((await packages()).length,0,'All invalid and duplicate batches are atomic');
