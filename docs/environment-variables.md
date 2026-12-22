@@ -67,7 +67,7 @@ ROUTER_POLICY_ENGINE_ENABLED=false
 
 ## Adaptive multi-model collaboration
 
-- `KATIE_MEMORY_SELECTION` (optional, default: `shadow`): `on`, `shadow` or `off`; see [Parallel long-term memory selection](./memory-selection.md)  
+- `KATIE_MEMORY_SELECTION` (optional, default: `on`): `on`, `shadow` or `off` (any unrecognized value means `off`); see [Parallel long-term memory selection](./memory-selection.md)  
 - `KATIE_COLLABORATION_ENABLED` (optional, default: `true`)  
   Set to `false` to disable model-requested collaboration globally.
 - `KATIE_COLLAB_MAX_DELEGATIONS` (optional, default: `5`, range: 1-12)  

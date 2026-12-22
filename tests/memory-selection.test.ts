@@ -31,18 +31,21 @@ const provider = (generate: (params: ChatGenerateParams) => Promise<ProviderResp
 const turn = { message: "How did we end up with the boat?", history: [], summary: "" };
 const params = (persona: string): ChatGenerateParams => ({ name: "Katie", persona, summary: "", user: "Question", history: [] });
 
-test("selection defaults to measuring only, and only exact values change prompts", () => {
-  assert.equal(memorySelectionMode({}), "shadow");
-  assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: "yes" }), "shadow");
+test("selection is on by default and can be switched off or to measuring only", () => {
+  assert.equal(memorySelectionMode({}), "on");
+  assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: "" }), "on");
+  assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: " Shadow" }), "shadow");
+  for (const value of ["false", "0", "disabled", '"off"', "none"]) assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: value }), "off", value);
   assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: "on" }), "on");
   assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: " OFF " }), "off");
 });
 
-test("standing guidance, corrections and identity are core; history and projects are contextual", () => {
+test("standing guidance, corrections, goals, patterns and identity are core; history and projects are contextual", () => {
   const items = inventory().items;
   assert.deepEqual(items.filter(item => item.core).map(item => item.entry.key),
     ["preference.tone", "constraint.travel", "correction.1", "residence.city"]);
-  assert.equal(isCoreMemory({ key: "reference.x.preference", value: "v", category: "preference" }), true);
+  for (const category of ["preference", "constraint", "pattern", "goal"]) assert.equal(isCoreMemory({ key: "any.topic", value: "v", category }), true);
+  for (const category of ["fact", "relationship", "decision", undefined]) assert.equal(isCoreMemory({ key: "any.topic", value: "v", category }), false);
 });
 
 test("the reduced block keeps core and chosen memories verbatim with attribution, and indexes every other one", () => {
@@ -89,11 +92,15 @@ test("selector sees meaning-bearing context and only optional memories", () => {
 
 test("selector output is trusted only when complete and exact", () => {
   const value = inventory();
-  assert.deepEqual(parseSelection('```json\n{"ids":["m5","M5","M6"],"need_all":false,"certainty":"high"}\n```', value),
-    { ids: ["M5", "M6"], needAll: false, certainty: "high" });
-  for (const bad of ["", "none", '{"ids":["M5"]}', '{"ids":[5],"need_all":false,"certainty":"high"}', '{"ids":["M5"],"need_all":false,"certainty":"sure"}'])
+  assert.deepEqual(parseSelection('```json\n{"ids":["m5","M5","M6"],"uses_record":false,"need_all":false,"certainty":"high"}\n```', value),
+    { ids: ["M5", "M6"], usesRecord: false, needAll: false, certainty: "high" });
+  for (const bad of ["", "none", '{"ids":["M5"]}', '{"ids":["M5"],"need_all":false,"certainty":"high"}', '{"ids":[5],"uses_record":false,"need_all":false,"certainty":"high"}', '{"ids":["M5"],"uses_record":false,"need_all":false,"certainty":"sure"}'])
     assert.throws(() => parseSelection(bad, value), /selector_output_invalid/, bad);
-  assert.throws(() => parseSelection('{"ids":["M5","M999"],"need_all":false,"certainty":"high"}', value), /selector_unknown_id/);
+  for (const everything of ['{"uses_record":true,"ids":["M999"]}', '{"uses_record":true}', '{"need_all":true,"ids":"all"}']) {
+    const parsed = parseSelection(everything, value);
+    assert.ok(parsed.usesRecord || parsed.needAll, everything);
+  }
+  assert.throws(() => parseSelection('{"ids":["M5","M999"],"uses_record":false,"need_all":false,"certainty":"high"}', value), /selector_unknown_id/);
 });
 
 test("rare words back up the selector; common words do not flood it", () => {
@@ -110,10 +117,11 @@ test("selection falls back to full memory on doubt, failure and small inventorie
   const value = inventory();
   const run = (text: string | Error, extra = {}) => selectLongTermMemory({ inventory: value, ...turn,
     providers: [provider(async () => { if (text instanceof Error) throw text; return reply(text); })], ...extra });
-  const good = await run('{"ids":["M6"],"need_all":false,"certainty":"medium"}');
+  const good = await run('{"ids":["M6"],"uses_record":false,"need_all":false,"certainty":"medium"}');
   assert.deepEqual([good.outcome, good.ids, good.selector], ["selected", ["M6", "M5"], "anthropic:claude-haiku-5-5"]);
-  assert.equal((await run('{"ids":[],"need_all":true,"certainty":"high"}')).reason, "all_memory_requested");
-  assert.equal((await run('{"ids":[],"need_all":false,"certainty":"low"}')).reason, "selector_uncertain");
+  assert.equal((await run('{"ids":[],"uses_record":false,"need_all":true,"certainty":"high"}')).reason, "all_memory_requested");
+  assert.equal((await run('{"uses_record":true,"ids":["M6"],"need_all":false,"certainty":"high"}')).reason, "user_record_needed");
+  assert.equal((await run('{"ids":[],"uses_record":false,"need_all":false,"certainty":"low"}')).reason, "selector_uncertain");
   assert.equal((await run("I would pick M6")).reason, "selector_output_invalid");
   assert.equal((await run(new Error("HTTP 429 private detail"))).reason, "selector_failed");
   assert.equal((await run("{}", { providers: [] })).reason, "selector_unavailable");
@@ -125,7 +133,7 @@ test("a second existing provider covers an overloaded selector", async () => {
   const used: string[] = [];
   const decision = await selectLongTermMemory({ inventory: inventory(), ...turn, providers: [
     provider(async p => { used.push(p.modelId!); throw new Error("at capacity"); }),
-    provider(async p => { used.push(p.modelId!); return reply('{"ids":["M5"],"need_all":false,"certainty":"high"}'); }, "google"),
+    provider(async p => { used.push(p.modelId!); return reply('{"ids":["M5"],"uses_record":false,"need_all":false,"certainty":"high"}'); }, "google"),
   ] });
   assert.deepEqual(used, ["claude-haiku-5-5", "gemini-2.5-flash"]);
   assert.deepEqual([decision.outcome, decision.selector], ["selected", "google:gemini-2.5-flash"]);
