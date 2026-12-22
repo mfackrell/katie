@@ -1,8 +1,9 @@
 -- What the usage scenarios execute beyond tests/fixtures/negative-outcomes-release.sql: the ledger's admission of a
--- model call, the organization's and the package's checks of that call before and after it, the token plan of a
--- specification review, the first limits and the dispatch of a coding task and the ways back of a stopped mission, with the
--- four tables they read. The owner's bound scope, a saved agent, the start of a mission and the way back after a
--- provider's credit failure replace that file's stand-ins. Captured from a database built by the production
+-- model call, the organization's and the package's checks of that call before and after it, the coding account's admission
+-- and settlement of a call, the settlement of a call without an answer, the token plan of a specification review, the first
+-- limits, the dispatch and the saved position of a coding task and the ways back of a stopped mission, with the four tables
+-- they read. The owner's bound scope, a saved agent, the start of a mission and the way back after a provider's credit
+-- failure replace that file's stand-ins. Captured from a database built by the production
 -- migrations through 20261222080000_director_opening_decision; no rows, no grants, no foreign keys. Load it after that
 -- file. Regenerate it only from a database built by the migrations it names.
 set check_function_bodies = off;
@@ -90,6 +91,150 @@ ALTER TABLE ONLY public.provider_health
     ADD CONSTRAINT provider_health_pkey PRIMARY KEY (provider_name);
 
 -- Functions, exactly as the release defines them.
+CREATE OR REPLACE FUNCTION public.finish_mission_call(p_call uuid, p_tokens integer)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare c mission_calls;
+begin
+ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ select * into c from mission_calls where id=p_call for update;
+ if not found or c.status<>'reserved' then return; end if;
+ if p_tokens is null then update mission_calls set status='uncertain' where id=p_call;return; end if;
+ if p_tokens<0 then raise exception 'Invalid usage'; end if;
+ update mission_calls set actual_tokens=p_tokens,status='completed' where id=p_call;
+ update agent_missions set actual_tokens=actual_tokens+p_tokens,reserved_tokens=reserved_tokens-c.reserved_tokens+p_tokens where id=(select mission_id from mission_assignments where id=c.job_id);
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.benchmark_dollar_settlement()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare e benchmark_dollar_exposures;cost numeric;
+begin
+ select * into e from benchmark_dollar_exposures where call_id=new.id;
+ if not found or e.basis like 'historical-%' then return new;end if;
+ perform 1 from benchmark_budget_accounts where id=e.account_id for update;
+ -- Tokens alone, zero-on-error, or a noncanonical receipt never releases dollars.
+ if new.state not in ('settled','overrun') or new.provider_namespace is distinct from 'openai-responses'
+ or new.provider_request_id is null or new.provider_usage is null
+ or coalesce(new.provider_usage->>'input_tokens','')!~'^[0-9]+$'
+ or coalesce(new.provider_usage->>'output_tokens','')!~'^[0-9]+$'
+ or (new.provider_usage->>'input_tokens')::numeric+(new.provider_usage->>'output_tokens')::numeric is distinct from new.actual_tokens::numeric then return new;end if;
+ cost:=ceil((new.provider_usage->>'input_tokens')::numeric*(e.price_evidence->>'inputPerMillion')::numeric+(new.provider_usage->>'output_tokens')::numeric*(e.price_evidence->>'outputPerMillion')::numeric);
+ -- Settle complete standard-tier usage at the verified ADMISSION price, rounded
+ -- upward to microdollars; ignore cache discounts. Unknown receipts retain holds.
+ -- Later registry price changes cannot retroactively lower exposure.
+ update benchmark_dollar_exposures set exposure_microusd=cost,basis='receipt-provision' where call_id=new.id;
+ if cost>e.reserved_microusd then update benchmark_budget_accounts set frozen_at=coalesce(frozen_at,now()) where id=e.account_id;end if;
+ return new;
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.benchmark_finish_mission_call(p_call uuid, p_tokens integer)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare c public.mission_calls; b public.benchmark_budget_calls;
+ a public.benchmark_budget_accounts;
+begin
+ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ select * into c from public.mission_calls where id=p_call for update;
+ if not found then raise exception 'missing legacy call'; end if;
+ select bc.* into b from public.benchmark_budget_calls bc
+  join public.benchmark_mission_bindings mb on mb.account_id=bc.account_id
+  join public.mission_assignments ma on ma.mission_id=mb.mission_id
+  where ma.id=c.job_id and bc.request_key=p_call::text for update of bc;
+ if not found then raise exception 'missing benchmark projection'; end if;
+ select * into a from public.benchmark_budget_accounts where id=b.account_id for update;
+ if c.status='completed' and b.state in ('settled','overrun') then
+  if c.actual_tokens is distinct from p_tokens or b.actual_tokens is distinct from p_tokens
+  then raise exception 'settlement replay conflict'; end if;
+  return true;
+ end if;
+ if c.status<>'reserved' or b.state<>'reserved' then raise exception 'settlement state mismatch'; end if;
+ if p_tokens is not null and p_tokens<0 then raise exception 'invalid provider usage'; end if;
+ perform public.finish_mission_call(p_call,p_tokens);
+ if p_tokens is null then
+  update public.benchmark_budget_calls set state='unresolved' where id=b.id;
+ else
+  update public.benchmark_budget_accounts set spent_tokens=spent_tokens+p_tokens
+   where id=a.id;
+  update public.benchmark_budget_calls set actual_tokens=p_tokens,
+   state=case when p_tokens>b.reserved_tokens then 'overrun' else 'settled' end where id=b.id;
+  if p_tokens>b.reserved_tokens then
+   -- No further admission after a known provider overrun, even below account cap.
+   -- Admission checks any recorded overrun state before allowing another call.
+  end if;
+ end if;
+ return true;
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.benchmark_reconcile_uncertain_mission_call(p_call uuid, p_namespace text, p_provider_request text, p_actual integer)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare c public.mission_calls; b public.benchmark_budget_calls;
+ a public.benchmark_budget_accounts; bound_mission_id uuid;
+begin
+ if nullif(btrim(p_namespace),'') is null
+ or nullif(btrim(p_provider_request),'') is null
+ or p_actual is null or p_actual<0 then raise exception 'verified usage receipt required'; end if;
+ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ select * into c from public.mission_calls where id=p_call for update;
+ if not found then raise exception 'mission call missing'; end if;
+ select ma.mission_id into bound_mission_id from public.mission_assignments ma where ma.id=c.job_id;
+ select bc.* into b from public.benchmark_budget_calls bc
+ join public.benchmark_mission_bindings mb on mb.account_id=bc.account_id
+ where mb.mission_id=bound_mission_id and bc.request_key=p_call::text for update of bc;
+ if not found then raise exception 'benchmark projection missing'; end if;
+ select * into a from public.benchmark_budget_accounts where id=b.account_id for update;
+ if c.status='completed' and b.state in ('settled','overrun') then
+  if c.actual_tokens=p_actual and b.actual_tokens=p_actual
+     and b.provider_namespace=p_namespace and b.provider_request_id=p_provider_request
+  then return true; end if;
+  raise exception 'conflicting provider receipt';
+ end if;
+ if c.status<>'uncertain' or b.state<>'unresolved' then raise exception 'call not reconcilable'; end if;
+ if b.provider_request_id is not null and
+    (b.provider_request_id<>p_provider_request or b.provider_namespace is distinct from p_namespace)
+ then raise exception 'provider receipt changed'; end if;
+ update public.mission_calls set actual_tokens=p_actual,status='completed' where id=p_call;
+ update public.agent_missions set actual_tokens=actual_tokens+p_actual,
+   reserved_tokens=reserved_tokens-c.reserved_tokens+p_actual where id=bound_mission_id;
+ update public.benchmark_budget_accounts set spent_tokens=spent_tokens+p_actual,
+   frozen_at=case when p_actual>b.reserved_tokens then coalesce(frozen_at,now()) else frozen_at end
+   where id=a.id;
+ update public.benchmark_budget_calls set actual_tokens=p_actual,
+   state=case when p_actual>b.reserved_tokens then 'overrun' else 'settled' end,
+   provider_namespace=p_namespace,provider_request_id=p_provider_request where id=b.id;
+ return true;
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.benchmark_reserve_mission_call(p_job uuid, p_lease uuid, p_call uuid, p_model text, p_tokens integer, p_routing boolean)
+ RETURNS uuid
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare b benchmark_mission_bindings;j mission_assignments;a jsonb;op uuid;
+begin
+ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ select * into j from mission_assignments where id=p_job;
+ select * into b from benchmark_mission_bindings where mission_id=j.mission_id;
+ if b.developer_project_id is null then return benchmark_reserve_mission_call_benchmark(p_job,p_lease,p_call,p_model,p_tokens,p_routing);end if;
+ a:=developer_current_mission_authority(j.mission_id);
+ if a is null or p_model is distinct from 'openai:'||(a->>'model') then return null;end if;
+ if not try_reserve_mission_capacity(p_job,p_lease,p_call,p_model,p_tokens,p_routing) then return null;end if;
+ insert into benchmark_budget_calls(account_id,request_key,model,reserved_tokens,legacy_mission_call_id)
+ values(b.account_id,p_call::text,p_model,p_tokens,p_call) returning id into op;
+ return op;
+end $function$;
+
 CREATE OR REPLACE FUNCTION public.claim_project_dispatch(p_id uuid, p_lease uuid, p_hash text)
  RETURNS boolean
  LANGUAGE plpgsql
@@ -133,6 +278,219 @@ begin
  elsif not ((p_action='start' and m.status<>'draft') or (p_action='stop' and m.status='stopped')) then raise exception 'Transition unavailable';
  end if;
  return to_jsonb(m);
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.developer_dollar_admission()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare acct benchmark_budget_accounts;a jsonb;limits jsonb;mc mission_calls;j mission_assignments;m agent_missions;
+ price model_registry;rate numeric;used numeric;held bigint;protected bigint;
+begin
+ select * into acct from benchmark_budget_accounts where id=new.account_id for update;
+ if acct.arm<>'developer' then return new;end if;
+ select * into mc from mission_calls where id=new.legacy_mission_call_id;
+ select * into j from mission_assignments where id=mc.job_id;
+ select * into m from agent_missions where id=j.mission_id;
+ a:=developer_current_mission_authority(m.id);limits:=a->'developer_authority'->'limits';
+ if a is null or mc.id is null or new.continuation_id is not null or new.state<>'reserved'
+  or new.actual_tokens is not null or new.request_key<>mc.id::text
+  or new.reserved_tokens is distinct from mc.reserved_tokens or new.model is distinct from mc.model
+  or a->>'account_id'<>acct.id::text or new.model not in (a->>'model','openai:'||(a->>'model'))
+  or m.project_id is distinct from acct.developer_project_id or m.project_kind not in ('development','assessment')
+  or exists(select 1 from benchmark_budget_calls where account_id=acct.id and state in ('unresolved','overrun'))
+  then raise exception 'Ordinary financial admission denied';end if;
+ if new.model=a->>'model' then
+  if not exists(select 1 from benchmark_execution_grants g where g.id=mc.lease and g.developer_approval_id=(a->>'id')::uuid
+   and g.mission_assignment_id=j.id and g.deadline>clock_timestamp() and g.revoked_at is null and g.stopped_at is null)
+   then raise exception 'Ordinary native grant unavailable';end if;
+ elsif j.lease is distinct from mc.lease or j.status<>'running' or j.lease_until<=clock_timestamp()
+ then raise exception 'Ordinary worker lease unavailable';end if;
+ if (select count(*) from mission_calls c join mission_assignments x on x.id=c.job_id where x.mission_id=m.id)>
+  (limits->>case when m.project_kind='assessment' then 'assessmentCalls' else 'developmentCalls' end)::integer
+  then raise exception 'Ordinary cumulative call ceiling exhausted';end if;
+ if exists(select 1 from benchmark_budget_calls c left join benchmark_dollar_exposures e on e.call_id=c.id where c.account_id=acct.id and c.id<>new.id and e.call_id is null)
+ then raise exception 'Ordinary financial history incomplete';end if;
+ select * into price from model_registry where provider_name='openai' and model_id=a->>'model' for share;
+ if price.pricing_status is distinct from 'verified' or price.pricing_verified_at is null
+  or price.pricing_verified_at<clock_timestamp()-interval '24 hours' or price.pricing_verified_at>clock_timestamp()
+  or price.pricing_input_per_1m is null or price.pricing_output_per_1m is null
+  or price.pricing_input_per_1m not between 0.000001 and 28 or price.pricing_output_per_1m not between 0.000001 and 28
+  then raise exception 'Ordinary verified pricing unavailable';end if;
+ rate:=greatest(price.pricing_input_per_1m,price.pricing_output_per_1m);
+ select coalesce(sum(exposure_microusd),0) into used from benchmark_dollar_exposures where account_id=acct.id;
+ if ceil(new.reserved_tokens*rate)>(limits->>'perCallMicrousd')::numeric
+  or used+ceil(new.reserved_tokens*rate)>(limits->>'ceilingMicrousd')::numeric
+  then raise exception 'Ordinary monetary ceiling exhausted';end if;
+ select coalesce(sum(reserved_tokens),0) into held from benchmark_budget_calls where account_id=acct.id and state in ('reserved','unresolved');
+ protected:=case when m.project_kind='assessment' then 0 else (limits->>'assessmentTokens')::bigint end
+  +case when new.model=a->>'model' then (limits->>'completionTokens')::bigint else 0 end;
+ if acct.spent_tokens+held+protected>(a->>'max_tokens')::bigint then raise exception 'Ordinary protected account reserves';end if;
+ insert into benchmark_dollar_exposures(call_id,account_id,reserved_microusd,exposure_microusd,price_per_million,basis,price_evidence)
+ values(new.id,acct.id,ceil(new.reserved_tokens*rate),ceil(new.reserved_tokens*rate),rate,'reserved',
+ jsonb_build_object('provider','openai','model',a->>'model','serviceTier','default','inputPerMillion',price.pricing_input_per_1m,'outputPerMillion',price.pricing_output_per_1m,'verifiedAt',price.pricing_verified_at));
+ return new;
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.developer_lifecycle_snapshot(p_task uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare a benchmark_native_spending_approvals;acct benchmark_budget_accounts;g benchmark_execution_grants;
+ s jsonb;limits jsonb;position jsonb;snapshot jsonb;calls jsonb;exposures jsonb;grants jsonb;pricing jsonb;
+ held bigint;committed numeric;outstanding numeric;counted bigint;
+ ledger_state jsonb;prices jsonb;stable jsonb;lineage jsonb;context jsonb;receipt jsonb;
+begin
+ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ select * into a from benchmark_native_spending_approvals x where task_id=p_task and developer_authority is not null
+  and not exists(select 1 from benchmark_native_spending_approvals child where child.previous_developer_approval_id=x.id) for update;
+ if a.id is null then raise exception 'Ordinary execution authority unavailable';end if;
+ s:=developer_task_binding(a.owner_id,p_task);
+ select * into acct from benchmark_budget_accounts where id=a.account_id for update;
+ select * into g from benchmark_execution_grants where developer_approval_id=a.id;
+ limits:=a.developer_authority->'limits';
+ if acct.id is null or acct.arm<>'developer' or acct.developer_task_id is distinct from p_task or acct.developer_project_id is distinct from a.project_id
+  or not developer_validate_limits(limits) or a.developer_authority->'binding' is distinct from s->'binding'
+  or a.developer_authority->'completionContract' is distinct from s->'project'->'completion_contract'
+  then raise exception 'Ordinary resource binding unavailable';end if;
+ select coalesce(jsonb_agg(to_jsonb(c) order by id),'[]') into calls from benchmark_budget_calls c where account_id=acct.id;
+ select coalesce(jsonb_agg(to_jsonb(e) order by call_id),'[]') into exposures from benchmark_dollar_exposures e where account_id=acct.id;
+ select coalesce(jsonb_agg(to_jsonb(x)-'token_digest' order by id),'[]') into grants from benchmark_execution_grants x where account_id=acct.id;
+ if jsonb_array_length(calls)>2000 or jsonb_array_length(exposures)<>jsonb_array_length(calls)
+  or exists(select 1 from benchmark_budget_calls c left join benchmark_dollar_exposures e on e.call_id=c.id and e.account_id=c.account_id where c.account_id=acct.id and e.call_id is null)
+  or acct.spent_tokens<>(select coalesce(sum(actual_tokens),0) from benchmark_budget_calls where account_id=acct.id and state='settled')
+  then raise exception 'Ordinary accounting evidence incomplete';end if;
+ select count(*) into counted from mission_calls c join mission_assignments j on j.id=c.job_id where j.mission_id=(s->'mission'->>'id')::uuid;
+ if counted<>(s->'mission'->>'calls')::bigint+(s->'mission'->>'routing_calls')::bigint then raise exception 'Ordinary call counters inconsistent';end if;
+ select coalesce(sum(reserved_tokens),0) into held from benchmark_budget_calls where account_id=acct.id and state in ('reserved','unresolved');
+ select coalesce(sum(exposure_microusd) filter(where c.state='settled'),0),coalesce(sum(exposure_microusd) filter(where c.state<>'settled'),0)
+ into committed,outstanding from benchmark_dollar_exposures e join benchmark_budget_calls c on c.id=e.call_id where e.account_id=acct.id;
+ position:=jsonb_build_object('cumulativeTokens',a.max_tokens,'developmentTokens',(limits->>'developmentTokens')::bigint,
+  'developmentCalls',(limits->>'developmentCalls')::integer,'completionTokens',(limits->>'completionTokens')::bigint,
+  'completionCalls',(limits->>'completionCalls')::integer,'assessmentTokens',(limits->>'assessmentTokens')::bigint,
+  'assessmentCalls',(limits->>'assessmentCalls')::integer,'assessmentConsumedCalls',0,
+  'accountEncumberedTokens',acct.spent_tokens+held,'developmentEncumberedTokens',greatest((s->'mission'->>'actual_tokens')::bigint,(s->'mission'->>'reserved_tokens')::bigint),
+  'developmentConsumedCalls',counted,'committedMicrousd',committed::text,'outstandingMicrousd',outstanding::text,
+  'ceilingMicrousd',limits->>'ceilingMicrousd','expiresAt',floor(extract(epoch from least(a.deadline,(s->'project'->>'deadline')::timestamptz,g.deadline))*1000)::bigint);
+ select jsonb_build_object('status',pricing_status,'source','verified_model_registry','serviceTier','default',
+  'verifiedAt',floor(extract(epoch from pricing_verified_at)*1000)::bigint,'inputUsdPerMillion',pricing_input_per_1m::text,'outputUsdPerMillion',pricing_output_per_1m::text)
+ into pricing from model_registry where provider_name='openai' and model_id=a.model;
+ snapshot:=s||jsonb_build_object('approval',to_jsonb(a),'account',to_jsonb(acct),'calls',calls,'exposures',exposures,'grants',grants,'pricing',pricing,'position',position);
+ ledger_state:=public.developer_delivery_state(p_task);
+ prices:=public.developer_delivery_prices(a.model,a.project_id);
+ lineage:=public.developer_delivery_lineage(a.id);
+ receipt:=s->'task'->'external'->'receipt';
+ stable:=jsonb_build_object('version','lifecycle-stable-snapshot-v1',
+  'binding',jsonb_build_object('taskId',p_task,'projectId',a.project_id,'scopeHash',a.developer_authority->>'scopeHash',
+    'baselineSha',s->'binding'->>'baselineSha','contractHash',s->'binding'->>'contractHash'),
+  'approval',jsonb_build_object('id',a.id,'limits',limits,'maxTokens',a.max_tokens,'model',a.model,
+    'deadline',floor(extract(epoch from a.deadline)*1000)::bigint,
+    'consumed',a.consumed_at is not null,'revoked',a.revoked_at is not null,
+    'delivery',case when lineage is null then null else lineage-'plan' end),
+  'account',jsonb_build_object('id',acct.id,'spentTokens',acct.spent_tokens,'heldTokens',held,'frozen',acct.frozen_at is not null),
+  'calls',jsonb_build_object('count',jsonb_array_length(calls),
+    'unsettled',(select count(*) from benchmark_budget_calls c where c.account_id=acct.id and c.state<>'settled')),
+  'exposure',jsonb_build_object('committedMicrousd',committed::text,'outstandingMicrousd',outstanding::text),
+  'grant',case when g.id is null then null else jsonb_build_object('id',g.id,'executionEpoch',g.execution_epoch,
+    'stopped',g.stopped_at is not null,'revoked',g.revoked_at is not null,
+    'deadline',floor(extract(epoch from g.deadline)*1000)::bigint) end,
+  'grants',jsonb_array_length(grants),
+  'prices',prices,'ledgers',ledger_state,
+  'checkpoint',jsonb_build_object('runId',a.developer_authority#>>'{checkpoint,runId}',
+    'checkpointSha',a.developer_authority#>>'{checkpoint,checkpointSha}',
+    'receiptOutcome',receipt->>'outcome','receiptRunId',receipt->>'run_id',
+    'dispatchClaimed',exists(select 1 from project_events e where e.project_id=a.project_id
+      and e.event='developer_native_dispatch_claimed' and e.data->>'approvalId'=a.id::text)));
+ context:=jsonb_build_object('version','delivery-context-v1','platform',public.developer_delivery_platform(),
+  'account',ledger_state->'account','mission',ledger_state->'mission','project',ledger_state->'project',
+  'organization',case when ledger_state->'organization' is null or ledger_state->'organization'='null'::jsonb then null
+   else (ledger_state->'organization')||jsonb_build_object('project',ledger_state->'project',
+    'exceptions',(select jsonb_build_object('unresolved',count(*) filter (where e.status<>'resolved'),
+       'requiringManagement',count(*) filter (where e.status='open' and exists(select 1 from project_organization_nodes n
+         where n.id=e.owner_id and n.kind<>'worker')))
+      from project_organization_exceptions e where e.project_id=a.project_id)) end,
+  'history',public.developer_delivery_history(p_task),'prices',prices,
+  'checkpoint',stable->'checkpoint');
+ return jsonb_build_object('authorityKind','ordinary-developer','snapshot',snapshot,
+  'snapshotHash',encode(sha256(convert_to(project_canonical(stable),'UTF8')),'hex'),
+  'stable',stable,'deliveryContext',context,
+  'delivery',case when lineage is null then null else lineage end,
+  'liveProposalId',public.developer_delivery_live_proposal(a.project_id),
+  'ownerId',a.owner_id,'actorId',a.actor_id,'chatId',a.chat_id,'accountId',acct.id,'approvalId',a.id,'missionId',s->'mission'->>'id',
+  'binding',jsonb_build_object('taskId',p_task,'projectId',a.project_id,'scopeHash',a.developer_authority->>'scopeHash','baselineSha',s->'binding'->>'baselineSha','contractHash',s->'binding'->>'contractHash'),
+  'scope',jsonb_build_object('specification',s->'project'->'spec','completionContract',s->'project'->'completion_contract'),
+  'acceptance',s->'binding'->'contract','position',position,'originalWindowSeconds',(limits->>'durationSeconds')::integer,
+  'revoked',a.revoked_at is not null or g.revoked_at is not null,'frozen',acct.frozen_at is not null,
+  'grantRenewable',g.id is not null,'expiredUnusedRenewal',null,'model',a.model,'pricing',pricing,'exposureMicrousd',(committed+outstanding)::text);
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.project_settle_unknown_calls(p_project uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+declare c record; standing uuid; settled jsonb:='[]'::jsonb;
+begin
+ perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
+ standing:=public.project_standing_authorization(p_project);
+ if standing is null then return jsonb_build_object('settled',settled); end if;
+ for c in select call.id,call.reserved_tokens,call.model,call.created_at,job.mission_id
+   from public.mission_calls call
+   join public.mission_assignments job on job.id=call.job_id
+   join public.agent_missions mission on mission.id=job.mission_id
+  where mission.project_id=p_project and call.status='uncertain' and call.actual_tokens is null
+   and call.provider_receipt is null and call.created_at<=now()-interval '1 hour'
+   and not exists(select 1 from public.benchmark_budget_calls paid
+    where paid.request_key=call.id::text or paid.legacy_mission_call_id=call.id)
+  order by call.created_at,call.id
+  for update of call
+ loop
+  -- The receipt of a call is proof of a provider response. There is none, so
+  -- it stays empty; the basis of the settlement is recorded as a project event.
+  update public.mission_calls set actual_tokens=c.reserved_tokens,status='completed' where id=c.id;
+  update public.agent_missions set actual_tokens=actual_tokens+c.reserved_tokens where id=c.mission_id;
+  insert into public.project_events(project_id,event,data) values(p_project,'unknown_call_settled',jsonb_build_object(
+   'callId',c.id,'missionId',c.mission_id,'model',c.model,'reservedTokens',c.reserved_tokens,
+   'unknownSince',c.created_at,'standingAuthorizationId',standing,'settlement','reservation_retained',
+   'basis','The provider outcome of this call stayed unknown. It is settled at the full reservation it already held. No usage was reported and no provider receipt exists.'));
+  settled:=settled||jsonb_build_array(c.id);
+ end loop;
+ return jsonb_build_object('settled',settled);
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.project_standing_resume_due()
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+declare candidate uuid; result jsonb; resumed jsonb:='[]'::jsonb; attest jsonb:='[]'::jsonb; settled jsonb:='[]'::jsonb;
+begin
+ for candidate in select distinct w.id from public.work_projects w
+   join public.agent_missions mission on mission.project_id=w.id
+   join public.mission_assignments job on job.mission_id=mission.id
+   join public.mission_calls call on call.job_id=job.id
+  where w.organization_version=1 and w.status not in ('completed','stopped','failed')
+   and call.status='uncertain' and call.created_at<=now()-interval '1 hour'
+ loop
+  result:=public.project_settle_unknown_calls(candidate);
+  settled:=settled||coalesce(result->'settled','[]'::jsonb);
+ end loop;
+ for candidate in select w.id from public.work_projects w
+  where w.status='blocked' and w.organization_version=1 and w.deadline>now()
+   and public.project_standing_authorization(w.id) is not null
+  order by w.updated_at,w.id
+ loop
+  result:=public.project_standing_resume(candidate,null);
+  if result->>'resumed'='true' then resumed:=resumed||jsonb_build_array(result);
+  elsif result->>'attest'='true' then attest:=attest||jsonb_build_array(result); end if;
+ end loop;
+ return jsonb_build_object('resumed',resumed,'attest',attest,'settled',settled);
 end $function$;
 
 CREATE OR REPLACE FUNCTION public.save_managed_agent(p_id uuid, p_config jsonb, p_archive boolean DEFAULT false)
@@ -1142,6 +1500,8 @@ begin
 end $function$;
 
 -- The triggers that run them.
+CREATE TRIGGER benchmark_dollar_settlement AFTER UPDATE ON public.benchmark_budget_calls FOR EACH ROW EXECUTE FUNCTION benchmark_dollar_settlement();
+CREATE TRIGGER developer_dollar_admission AFTER INSERT ON public.benchmark_budget_calls FOR EACH ROW EXECUTE FUNCTION developer_dollar_admission();
 CREATE TRIGGER project_org_call_settle BEFORE UPDATE ON public.mission_calls FOR EACH ROW WHEN (((NOT (old.provider_receipt IS DISTINCT FROM new.provider_receipt)) OR ((to_jsonb(old.*) - 'provider_receipt'::text) IS DISTINCT FROM (to_jsonb(new.*) - 'provider_receipt'::text)))) EXECUTE FUNCTION project_org_call_settlement();
 CREATE TRIGGER project_org_native_admission BEFORE INSERT ON public.benchmark_budget_calls FOR EACH ROW EXECUTE FUNCTION project_org_native_guard();
 CREATE TRIGGER project_org_native_exposure BEFORE INSERT ON public.benchmark_dollar_exposures FOR EACH ROW EXECUTE FUNCTION project_org_native_guard();

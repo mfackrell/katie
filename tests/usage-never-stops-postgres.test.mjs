@@ -17,12 +17,13 @@ const migration = readdirSync(migrationDir).filter(file => file.endsWith('.sql')
   .filter(file => readFileSync(new URL(file, migrationDir), 'utf8').includes('create or replace function public.project_usage_metered(')).at(-1);
 const sql = migration ? readFileSync(new URL(migration, migrationDir), 'utf8') : '';
 const ledger = readFileSync(new URL('./fixtures/usage-never-stops-release.sql', import.meta.url), 'utf8');
-const CREATED = ['project_lifecycle_context_limit', 'project_usage_metered'];
-const PATCHED = ['claim_project_dispatch', 'finish_work_project_lifecycle', 'mission_call_capacity', 'project_org_call_guard', 'project_org_call_settlement',
+const CREATED = ['project_call_abandoned', 'project_lifecycle_context_limit', 'project_usage_metered'];
+const PATCHED = ['benchmark_dollar_settlement', 'benchmark_finish_mission_call', 'benchmark_reconcile_uncertain_mission_call', 'claim_project_dispatch',
+  'developer_dollar_admission', 'developer_lifecycle_snapshot', 'finish_work_project_lifecycle', 'mission_call_capacity', 'project_org_call_guard', 'project_org_call_settlement',
   'project_org_decide_hierarchy', 'project_org_initial_native_package_limits', 'project_org_native_guard', 'project_org_native_settlement',
   'project_org_package_repair_availability', 'project_org_package_repair_capacity', 'project_org_remaining_tokens', 'project_org_review_token_plan',
-  'project_org_schedule_hierarchy', 'project_package_admission', 'project_package_command', 'project_package_settlement', 'project_smart_admit',
-  'project_smart_contract', 'project_standing_resume', 'recover_bounded_game_review', 'recover_mission_credit_failure',
+  'project_org_schedule_hierarchy', 'project_package_admission', 'project_package_command', 'project_package_settlement', 'project_settle_unknown_calls',
+  'project_smart_admit', 'project_smart_contract', 'project_standing_resume', 'project_standing_resume_due', 'recover_bounded_game_review', 'recover_mission_credit_failure',
   'recover_project_development_dispatch', 'retry_game_specification', 'retry_project_review', 'specification_call_capacity', 'try_reserve_mission_capacity'];
 const MODEL = 'openai:fixture-model';
 const SETTLED = 'Actual provider usage exceeded reserved authority; receipt preserved for reconciliation.';
@@ -60,7 +61,7 @@ const metered = (db, id) => scalar(db, 'select public.project_usage_metered($1) 
 const reserve = (db, claim, tokens, routing = false) => scalar(db, 'select public.try_reserve_mission_capacity($1,$2,gen_random_uuid(),$3,$4,$5) r',
   [claim.job.id, claim.job.lease, MODEL, tokens, routing]);
 
-test('the migration adds two read functions, changes the named rules, runs twice and leaves anything unexpected alone', async () => {
+test('the migration adds three read functions, changes the named rules, runs twice and leaves anything unexpected alone', async () => {
   assert.ok(migration, 'the migration exists');
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
   assert.doesNotMatch(sql, /^\s*(insert|update|delete|alter|drop|truncate|create table)\b/im, 'no record and no other object is changed');
@@ -76,7 +77,7 @@ test('the migration adds two read functions, changes the named rules, runs twice
   assert.deepEqual(names(Object.keys(first).filter(key => !old[key])), CREATED);
   assert.deepEqual(names(Object.keys(first).filter(key => old[key] && old[key][1] !== first[key][1])), PATCHED);
   for (const key of Object.keys(old)) assert.deepEqual(first[key].slice(2), old[key].slice(2), key + ' keeps its privileges and settings');
-  for (const [name, args] of [['project_usage_metered', 'uuid'], ['project_lifecycle_context_limit', 'uuid']]) {
+  for (const [name, args] of [['project_usage_metered', 'uuid'], ['project_lifecycle_context_limit', 'uuid'], ['project_call_abandoned', 'uuid']]) {
     for (const [role, allowed] of [['anon', false], ['authenticated', false], ['service_role', true]]) {
       assert.equal(await scalar(db, 'select has_function_privilege($1,$2,$3) p', [role, `public.${name}(${args})`, 'execute']), allowed, name + ' ' + role);
     }
@@ -224,6 +225,8 @@ test('the package that carries the work admits and settles any usage of a covere
 test("a coding run's own calls are recorded and refused by no figure of a covered project", async () => {
   for (const covered of [true, false]) {
     const {db, ids} = await scenario({covered});
+    // The figures of the run's own delivery plan are the subject of the tests of the coding account below.
+    await db.query('alter table public.benchmark_budget_calls disable trigger developer_dollar_admission');
     await stored(db, "insert into public.project_organization_scope_grants(node_id,scope_hash,paths) values($1,$2,array['app/demo/'])", [ids.developer, ids.scope]);
     await stored(db, `insert into public.benchmark_budget_accounts(id,arm,owner_actor_id,cap_tokens,developer_task_id,developer_project_id)
       values($1,'developer',$2,1000000000,$3,$4)`, [ids.package, ids.actor, ids.developmentJob, ids.project]);
@@ -450,6 +453,10 @@ test("every attempt of a package has first limits, whatever a delivery plan made
     if (changed) assert.deepEqual(terms, expected(360000 + POOL, POOL)); else assert.equal(terms, null, 'the release prepares no further attempt');
     const small = await limits(400000, 20000);
     if (changed && covered) assert.deepEqual(small, expected(360000 + 60000, 60000)); else assert.equal(small, null, 'less than its development and the least completion');
+    // Guesses that add up to more than the whole project has: the limits are what it has left.
+    const left = 20000000 - 60000 - Number(await scalar(db, 'select coalesce(sum(greatest(actual_tokens,reserved_tokens)),0) u from public.agent_missions where project_id=$1', [ids.project]));
+    const guessed = await limits(999999999, 999999999);
+    if (changed && covered) assert.deepEqual(guessed, expected(left, Math.floor(left / 2))); else assert.equal(guessed, null, 'more than the project has');
   }
 });
 
@@ -579,5 +586,222 @@ test("a covered project continues after its provider's outage although its missi
     assert.equal(await back(), 'running');
     assert.equal(await back(['update public.agent_missions set calls=max_calls,actual_tokens=token_allowance where id=$1', mission]), covered ? 'running' : 'blocked');
     assert.equal(await back(["update public.provider_health set blocked_until=now()+interval '1 hour'"]), 'blocked', 'while the provider is still unavailable');
+  }
+});
+
+// The coding task's account as its last run left it: the approval with the figures of its delivery plan, one settled call
+// of the run, and the assessment of the project booked on it. `limits` changes the plan.
+const PLAN = {assessmentCalls: 12, assessmentTokens: 480000, completionTokens: 60000, developmentCalls: 40, developmentTokens: 2000000,
+  perCallMicrousd: 40000000, ceilingMicrousd: 400000000};
+async function accounted(covered) {
+  const {db, ids, claim} = await reviewing(covered);
+  const id = () => scalar(db, 'select gen_random_uuid() id');
+  Object.assign(ids, {account: await id(), approval: await id(), grant: await id(), ran: await id()});
+  await stored(db, "update public.work_projects set completion_contract='{\"assessment\":\"required\"}' where id=$1", [ids.project]);
+  await stored(db, `insert into public.benchmark_budget_accounts(id,arm,owner_actor_id,cap_tokens,spent_tokens,developer_task_id,developer_project_id)
+    values($1,'developer',$2,3000000,1000,$3,$4)`, [ids.account, ids.actor, ids.developmentJob, ids.project]);
+  await stored(db, `insert into public.benchmark_mission_bindings(mission_id,account_id,baseline_sha,developer_project_id)
+    select m,$2,repeat('b',40),$3 from unnest(array[$1,$4]::uuid[]) m`, [ids.lifecycle.mission, ids.account, ids.project, ids.developmentMission]);
+  await stored(db, `insert into public.benchmark_native_spending_approvals(id,owner_id,actor_id,chat_id,account_id,repository,model,protocol_digest,max_tokens,deadline,
+     consumed_at,project_id,mission_assignment_id,task_id,developer_authority)
+    select $1,$2,$3,$4,$5,'example/demo-game','fixture-model',repeat('a',64),3000000,now()+interval '1 day',now(),p.id,$6,$6,
+     jsonb_build_object('version','ordinary-developer-v1','scopeHash',p.approved_hash,'completionContract',p.completion_contract,'limits',$7::jsonb,
+      'binding',(select r.binding from public.project_runs r where r.mission_id=$8)) from public.work_projects p where p.id=$9`,
+  [ids.approval, ids.owner, ids.actor, ids.chat, ids.account, ids.developmentJob, JSON.stringify(PLAN), ids.developmentMission, ids.project]);
+  await stored(db, `insert into public.benchmark_execution_grants(id,token_digest,account_id,owner_actor_id,protocol_digest,repository,model,execution_epoch,deadline,
+     stopped_at,project_id,mission_assignment_id,developer_approval_id)
+    values($1,repeat('d',64),$2,$3,repeat('a',64),'example/demo-game','fixture-model',1,now()+interval '1 day',now(),$4,$5,$6)`,
+  [ids.grant, ids.account, ids.actor, ids.project, ids.developmentJob, ids.approval]);
+  await booked(db, ids, {id: ids.ran, job: ids.developmentJob, lease: ids.grant, model: 'fixture-model', status: 'completed', state: 'settled', actual: 1000});
+  return {db, ids, claim};
+}
+// One recorded call of the coding account, with its row in the ledger and its exposure.
+async function booked(db, ids, {id, job, lease, model = MODEL, status = 'reserved', state = 'reserved', reserved = 20000, actual = null, minutes = 180, ledger = true}) {
+  await stored(db, `insert into public.mission_calls(id,job_id,lease,model,status,reserved_tokens,actual_tokens,organization_exposure_microusd,organization_unit_microusd,created_at)
+    values($1,$2,$3,$4,$5,$6::integer,$7,$6::numeric*15,15,now()-$8*interval '1 minute')`, [id, job, lease, model, status, reserved, actual, minutes]);
+  if (!ledger) return id;
+  await stored(db, `insert into public.benchmark_budget_calls(id,account_id,request_key,model,reserved_tokens,actual_tokens,state,legacy_mission_call_id,created_at)
+    values($1::uuid,$2,($1::uuid)::text,$3,$4,$5,$6,$1::uuid,now()-$7*interval '1 minute')`, [id, ids.account, model, reserved, actual, state, minutes]);
+  await stored(db, `insert into public.benchmark_dollar_exposures(call_id,account_id,reserved_microusd,exposure_microusd,price_per_million,basis,price_evidence)
+    values($1,$2,$3::numeric*15,$3::numeric*15,15,'reserved','{"inputPerMillion":3,"outputPerMillion":15}')`, [id, ids.account, reserved]);
+  return id;
+}
+const uuid = db => scalar(db, 'select gen_random_uuid() id');
+// lib/missions/model.ts: a model call of the write-up or the assessment. Null: there is no authority; else its ledger row.
+const bookCall = (db, claim, tokens = 20000, call = null) => scalar(db,
+  "select public.benchmark_reserve_mission_call($1,$2,coalesce($3::uuid,gen_random_uuid()),$4,$5,false) is not null b", [claim.job.id, claim.job.lease, call, MODEL, tokens]);
+const plan = (ids, changes) => ["update public.benchmark_native_spending_approvals set developer_authority=jsonb_set(developer_authority,'{limits}',developer_authority->'limits'||$2) where id=$1",
+  ids.approval, JSON.stringify(changes)];
+
+test('no figure of the last delivery plan refuses a call that writes up or reviews the result of a covered project', async () => {
+  for (const covered of [true, false]) {
+    const {db, ids, claim} = await accounted(covered);
+    const earlier = await uuid(db);
+    await booked(db, ids, {id: earlier, job: ids.lifecycle.compose, lease: await uuid(db), status: 'completed', state: 'settled', actual: 20000});
+    await stored(db, 'update public.benchmark_budget_accounts set spent_tokens=21000 where id=$1', [ids.account]);
+    const call = (...changes) => trial(db, changes, () => bookCall(db, claim));
+    assert.equal(await call(), true, 'nothing is reached');
+    for (const [what, change, refusal] of [
+      ['its number of calls', plan(ids, {assessmentCalls: 1}), 'Ordinary cumulative call ceiling exhausted'],
+      ['its exposure of one call', plan(ids, {perCallMicrousd: 1}), 'Ordinary monetary ceiling exhausted'],
+      ['its whole exposure', plan(ids, {ceilingMicrousd: 1}), 'Ordinary monetary ceiling exhausted'],
+      ['its tokens', ['update public.benchmark_native_spending_approvals set max_tokens=30000 where id=$1', ids.approval], 'Ordinary protected account reserves'],
+      ['an earlier call without an answer', ["update public.benchmark_budget_calls set state='unresolved',actual_tokens=null where id=$1", earlier], 'Ordinary financial admission denied'],
+      ['an earlier call above its reservation', ["update public.benchmark_budget_calls set state='overrun',actual_tokens=25000 where id=$1", earlier], 'Ordinary financial admission denied'],
+    ]) assert.equal(await call(change), covered ? true : refusal, what);
+
+    // What is no usage refuses the call as before.
+    for (const [what, change] of [
+      ['a withdrawn approval', ['update public.benchmark_native_spending_approvals set revoked_at=now() where id=$1', ids.approval]],
+      ['an approval past its deadline', ["update public.benchmark_native_spending_approvals set deadline=now()-interval '1 minute' where id=$1", ids.approval]],
+      ['another scope', ["update public.benchmark_native_spending_approvals set developer_authority=developer_authority||'{\"scopeHash\":\"other\"}' where id=$1", ids.approval]],
+      ['another lease', ['update public.mission_assignments set lease=gen_random_uuid() where id=$1', claim.job.id]],
+      ['a call without its exposure', ['delete from public.benchmark_dollar_exposures where call_id=$1', earlier]],
+      ['a price that was not verified for a day', ["update public.model_registry set pricing_verified_at=now()-interval '25 hours'"]],
+    ]) assert.notEqual(await call(change), true, what);
+  }
+});
+
+test("a coding run's calls keep the figures of their delivery plan, because the next plan follows it", async () => {
+  const {db, ids} = await accounted(true);
+  const call = await uuid(db);
+  const running = [["update public.agent_missions set status='running',deadline=now()+interval '1 hour' where id=$1", ids.developmentMission],
+    ["update public.work_projects set active_mission_id=$2 where id=$1", ids.project, ids.developmentMission],
+    ['update public.benchmark_execution_grants set stopped_at=null where id=$1', ids.grant]];
+  const book = (...changes) => trial(db, [...running, ...changes, [`insert into public.mission_calls(id,job_id,lease,model,reserved_tokens) values($1,$2,$3,'fixture-model',1000)`,
+    call, ids.developmentJob, ids.grant]], async () => {
+    await db.query('alter table public.benchmark_budget_calls disable trigger project_org_native_admission');
+    await db.query(`insert into public.benchmark_budget_calls(id,account_id,request_key,model,reserved_tokens,legacy_mission_call_id) values($1::uuid,$2,($1::uuid)::text,'fixture-model',1000,$1::uuid)`, [call, ids.account]);
+    return 'recorded'; });
+  assert.equal(await book(), 'recorded');
+  assert.equal(await book(plan(ids, {developmentCalls: 1})), 'Ordinary cumulative call ceiling exhausted');
+  assert.equal(await book(plan(ids, {ceilingMicrousd: 1})), 'Ordinary monetary ceiling exhausted');
+  assert.equal(await book(['update public.benchmark_native_spending_approvals set max_tokens=500000 where id=$1', ids.approval]), 'Ordinary protected account reserves');
+  assert.equal(await book(["update public.benchmark_budget_calls set state='unresolved' where id=$1", ids.ran]), 'Ordinary financial admission denied');
+});
+
+const settle = db => scalar(db, 'select public.project_standing_resume_due() r').then(answer => answer.settled);
+const position_ = (db, id) => one(db, `select c.status,c.actual_tokens,b.state,b.actual_tokens::int booked,b.provider_request_id,b.provider_usage,e.exposure_microusd::int exposure,a.spent_tokens::int spent
+  from public.mission_calls c left join public.benchmark_budget_calls b on b.legacy_mission_call_id=c.id left join public.benchmark_dollar_exposures e on e.call_id=b.id
+  left join public.benchmark_budget_accounts a on a.id=b.account_id where c.id=$1`, [id]);
+
+test('a call whose answer never came is settled at its reservation, and nothing waits for it for good', async () => {
+  const {db, ids, claim} = await accounted(true);
+  // The provider did not answer a call of the review: the worker closes it without usage.
+  const lost = await uuid(db);
+  assert.equal(await bookCall(db, claim, 20000, lost), true);
+  await db.query('select public.benchmark_finish_mission_call($1,null)', [lost]);
+  assert.deepEqual(await position_(db, lost), {status: 'uncertain', actual_tokens: null, state: 'unresolved', booked: null, provider_request_id: null, provider_usage: null, exposure: 300000, spent: 1000});
+  assert.equal(await bookCall(db, claim), true, 'the second attempt is admitted at once');
+  assert.deepEqual(await settle(db), [], 'not within the hour in which its receipt can still arrive');
+  await stored(db, "update public.mission_calls set created_at=now()-interval '61 minutes' where id=$1", [lost]);
+  assert.deepEqual(await settle(db), [lost]);
+  const settled = {status: 'completed', actual_tokens: 20000, state: 'settled', booked: 20000, provider_request_id: null, provider_usage: null, exposure: 300000, spent: 21000};
+  assert.deepEqual(await position_(db, lost), settled, 'both records, the account, and no invented receipt');
+  assert.deepEqual((await events(db, ids.project, 'unknown_call_settled')).map(event => [event.data.callId, event.data.reservedTokens, event.data.settlement]), [[lost, 20000, 'reservation_retained']]);
+  assert.deepEqual(await settle(db), [], 'once');
+  assert.deepEqual(await position_(db, lost), settled);
+});
+
+test('a call that nobody marked is settled once its run or its worker has lost it, never before', async () => {
+  const {db, ids, claim} = await accounted(true);
+  const coding = {job: ids.developmentJob, lease: ids.grant, model: 'fixture-model'}, review = {job: ids.lifecycle.review, lease: claim.job.lease};
+  const RUNNING = [['update public.benchmark_execution_grants set stopped_at=null where id=$1', ids.grant], ["update public.agent_tasks set status='submitted' where id=$1", ids.developmentJob]];
+  const settles = async (call, ...changes) => {
+    const id = await uuid(db);
+    await booked(db, ids, {id, ...call});
+    const answer = await trial(db, changes, async () => (await settle(db)).includes(id));
+    for (const table of ['public.benchmark_dollar_exposures where call_id', 'public.benchmark_budget_calls where id', 'public.mission_calls where id']) await stored(db, `delete from ${table}=$1`, [id]);
+    return answer;
+  };
+  assert.equal(await settles(coding, ...RUNNING), false, 'its run is at work');
+  for (const [what, change] of [
+    ['its run was stopped', ['update public.benchmark_execution_grants set stopped_at=now() where id=$1', ids.grant]],
+    ['its run was revoked', ['update public.benchmark_execution_grants set revoked_at=now() where id=$1', ids.grant]],
+    ["its run's time is over", ["update public.benchmark_execution_grants set deadline=now()-interval '1 minute' where id=$1", ids.grant]],
+    ['its run ended without a word', ["update public.agent_tasks set status='blocked' where id=$1", ids.developmentJob]],
+    ['its task is done', ["update public.agent_tasks set status='ready' where id=$1", ids.developmentJob]],
+  ]) assert.equal(await settles(coding, ...RUNNING, change), true, what);
+  assert.equal(await settles(review), false, 'its worker is at work');
+  for (const ledger of [true, false]) {
+    const call = {...review, ledger};
+    assert.equal(await settles(call, ["update public.mission_assignments set lease_until=now()-interval '1 minute' where id=$1", claim.job.id]), true, "its worker's lease ended");
+    assert.equal(await settles(call, ['update public.mission_assignments set lease=gen_random_uuid() where id=$1', claim.job.id]), true, 'another worker has the job');
+    assert.equal(await settles(call, ["update public.mission_assignments set status='completed',lease=null,lease_until=null where id=$1", claim.job.id]), true, 'its job ended');
+    assert.equal(await settles({...call, minutes: 59}, ["update public.mission_assignments set lease_until=now()-interval '1 minute' where id=$1", claim.job.id]), false, 'within the hour');
+  }
+  const over = ["update public.mission_assignments set lease_until=now()-interval '1 minute' where id=$1", claim.job.id];
+  assert.equal(await settles(review, over, ["update public.benchmark_budget_calls set provider_request_id='resp_fixture',provider_namespace='openai-responses' where legacy_mission_call_id is not null and state='reserved'"]), false,
+    'a call with a receipt is no unknown call');
+  // A project with controls of its own keeps the former rule: only a call marked uncertain, and only without a ledger row.
+  const trialMode = [`insert into public.project_provider_execution(project_id,owner_id,objective_hash,deadline) values($1,$2,repeat('a',64),now()+interval '1 hour')`, ids.project, ids.owner];
+  assert.equal(await settles(review, over, trialMode), false);
+  assert.equal(await settles({...review, status: 'uncertain', state: 'unresolved'}, over, trialMode), false);
+  assert.equal(await settles({...review, status: 'uncertain', ledger: false}, over, trialMode), true);
+  const other = await accounted(false);
+  for (const status of ['uncertain', 'reserved']) await booked(other.db, other.ids, {id: await uuid(other.db), job: other.ids.lifecycle.review, lease: await uuid(other.db), status, state: status === 'uncertain' ? 'unresolved' : 'reserved'});
+  assert.deepEqual(await settle(other.db), [], 'a project that is not covered');
+});
+
+test('a call of the coding account above its reservation is settled at its usage and freezes nothing in a covered project', async () => {
+  for (const covered of [true, false]) {
+    const {db, ids, claim} = await accounted(covered);
+    const call = await uuid(db);
+    const state = () => one(db, `select b.state,b.actual_tokens::int actual,a.spent_tokens::int spent,a.frozen_at is not null frozen from public.benchmark_budget_calls b
+      join public.benchmark_budget_accounts a on a.id=b.account_id where b.legacy_mission_call_id=$1`, [call]);
+    const above = covered ? 'settled' : 'overrun';
+    assert.deepEqual(await trial(db, [], async () => {
+      await bookCall(db, claim, 20000, call);
+      await db.query('select public.benchmark_finish_mission_call($1,25000)', [call]);
+      return [await state(), await bookCall(db, claim)];
+    }), [{state: above, actual: 25000, spent: 26000, frozen: false}, covered]);
+    // The receipt of a call that was marked uncertain.
+    assert.deepEqual(await trial(db, [], async () => {
+      await bookCall(db, claim, 20000, call);
+      await db.query('select public.benchmark_finish_mission_call($1,null)', [call]);
+      await db.query("select public.benchmark_reconcile_uncertain_mission_call($1,'openai-responses','resp_fixture',25000)", [call]);
+      return state();
+    }), {state: above, actual: 25000, spent: 26000, frozen: !covered});
+    // Its exposure at the verified price is above the reserved one as well.
+    assert.deepEqual(await trial(db, [], async () => {
+      await bookCall(db, claim, 20000, call);
+      await db.query('select public.benchmark_finish_mission_call($1,25000)', [call]);
+      await db.query(`update public.benchmark_budget_calls set provider_namespace='openai-responses',provider_request_id='resp_fixture',
+        provider_usage='{"input_tokens":0,"output_tokens":25000,"total_tokens":25000}' where legacy_mission_call_id=$1`, [call]);
+      return [(await state()).frozen, Number(await scalar(db, 'select e.exposure_microusd from public.benchmark_dollar_exposures e join public.benchmark_budget_calls b on b.id=e.call_id where b.legacy_mission_call_id=$1', [call]))];
+    }), [!covered, 375000]);
+    assert.deepEqual(await trial(db, [], async () => {
+      await bookCall(db, claim, 20000, call);
+      await db.query('select public.benchmark_finish_mission_call($1,20000)', [call]);
+      return state();
+    }), {state: 'settled', actual: 20000, spent: 21000, frozen: false}, 'what was reserved is enough');
+  }
+});
+
+test('the saved position of a coding task can be read whatever its number of calls', async () => {
+  for (const covered of [true, false]) {
+    const {db, ids} = await accounted(covered);
+    // The parts of the position that this rule does not touch.
+    const STAND_INS = {'developer_task_binding(uuid,uuid)': `select jsonb_build_object('binding',a.developer_authority->'binding','project',(select to_jsonb(p) from public.work_projects p where p.id=a.project_id),
+        'mission',(select to_jsonb(m)||jsonb_build_object('calls',(select count(*) from public.mission_calls c join public.mission_assignments j on j.id=c.job_id where j.mission_id=m.id),'routing_calls',0)
+          from public.agent_missions m join public.mission_assignments j on j.mission_id=m.id where j.id=a.task_id),
+        'task',(select to_jsonb(t) from public.agent_tasks t where t.id=a.task_id)) from public.benchmark_native_spending_approvals a where a.task_id=$2`,
+      'developer_validate_limits(jsonb)': 'select true', 'developer_delivery_state(uuid)': "select '{}'::jsonb", 'developer_delivery_prices(text,uuid)': "select '{}'::jsonb",
+      'developer_delivery_lineage(uuid)': 'select null::jsonb', 'developer_delivery_platform()': "select '{}'::jsonb", 'developer_delivery_history(uuid)': "select '[]'::jsonb", 'developer_delivery_live_proposal(uuid)': 'select null::text'};
+    for (const [signature, body] of Object.entries(STAND_INS))
+      await db.query(`create or replace function public.${signature} returns ${signature.includes('limits') ? 'boolean' : signature.includes('live_proposal') ? 'text' : 'jsonb'} language sql stable set search_path to 'public' as $body$ ${body} $body$`);
+    const read = async () => scalar(db, "select public.developer_lifecycle_snapshot($1)#>>'{stable,calls,count}' n", [ids.developmentJob]).then(Number, error => error.message);
+    assert.equal(await read(), 1);
+    await stored(db, `with added as (insert into public.mission_calls(id,job_id,lease,model,status,reserved_tokens,actual_tokens)
+      select gen_random_uuid(),$1,$2,'fixture-model','completed',1,1 from generate_series(1,2000) returning id)
+      insert into public.benchmark_budget_calls(id,account_id,request_key,model,reserved_tokens,actual_tokens,state,legacy_mission_call_id) select id,$3,id::text,'fixture-model',1,1,'settled',id from added`,
+    [ids.developmentJob, ids.grant, ids.account]);
+    await stored(db, `insert into public.benchmark_dollar_exposures(call_id,account_id,reserved_microusd,exposure_microusd,price_per_million,basis,price_evidence)
+      select id,account_id,15,15,15,'reserved','{}' from public.benchmark_budget_calls where id<>$1`, [ids.ran]);
+    await stored(db, 'update public.benchmark_budget_accounts set spent_tokens=3000 where id=$1', [ids.account]);
+    assert.equal(await read(), covered ? 2001 : 'Ordinary accounting evidence incomplete');
+    // Its history has to be complete as before.
+    await stored(db, 'delete from public.benchmark_dollar_exposures where call_id=$1', [ids.ran]);
+    assert.equal(await read(), 'Ordinary accounting evidence incomplete');
   }
 });

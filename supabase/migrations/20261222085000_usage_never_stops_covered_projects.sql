@@ -425,4 +425,153 @@ begin
   $new$  IF NOT public.project_usage_metered(p.id) AND (p.token_allowance-used<8000 OR m.token_allowance-greatest(m.actual_tokens,m.reserved_tokens)<8000 OR m.calls>=m.max_calls) THEN$new$,name);
 end $patch$;
 
+-- 21. The calls that write up and review a delivered result are booked on the coding task's account, against the call,
+-- token and money figures of the delivery plan of its last run. That plan bounds the runs; nothing follows it when a
+-- review asks for a change, so a covered project's write-up and assessment ended at the plan's number of calls. A coding
+-- run's own calls keep the figures of their plan, because the next plan follows it.
+do $patch$
+declare body text:=pg_get_functiondef('public.developer_dollar_admission()'::regprocedure);
+ name constant text:='developer_dollar_admission';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$held bigint;protected bigint;
+begin$old$,$new$held bigint;protected bigint;metered boolean;
+begin$new$,name);
+ body:=pg_temp.metered_replace(body,$old$limits:=a->'developer_authority'->'limits';
+$old$,$new$limits:=a->'developer_authority'->'limits';
+ -- Only the calls outside the coding run (openai:<model>) of a covered project.
+ metered:=new.model is distinct from a->>'model' and public.project_usage_metered(m.project_id);
+$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  or exists(select 1 from benchmark_budget_calls where account_id=acct.id and state in ('unresolved','overrun'))$old$,
+  $new$  or (not metered and exists(select 1 from benchmark_budget_calls where account_id=acct.id and state in ('unresolved','overrun')))$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if (select count(*) from mission_calls c join mission_assignments x on x.id=c.job_id where x.mission_id=m.id)>$old$,
+  $new$ if not metered and (select count(*) from mission_calls c join mission_assignments x on x.id=c.job_id where x.mission_id=m.id)>$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if ceil(new.reserved_tokens*rate)>(limits->>'perCallMicrousd')::numeric
+  or used+ceil(new.reserved_tokens*rate)>(limits->>'ceilingMicrousd')::numeric$old$,
+  $new$ if not metered and (ceil(new.reserved_tokens*rate)>(limits->>'perCallMicrousd')::numeric
+  or used+ceil(new.reserved_tokens*rate)>(limits->>'ceilingMicrousd')::numeric)$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if acct.spent_tokens+held+protected>(a->>'max_tokens')::bigint then$old$,
+  $new$ if not metered and acct.spent_tokens+held+protected>(a->>'max_tokens')::bigint then$new$,name);
+ execute body;
+end $patch$;
+
+-- 22. A call whose answer never came. The provider's timeout, a lost connection or an ended process left its reservation
+-- open for good: every later write-up, coding run, coding task and the closing of the project ask for a history without
+-- open calls. Whether anyone can still report the call: its coding run is over, or the worker that made it has lost it.
+create or replace function public.project_call_abandoned(p_call uuid)
+ returns boolean
+ language sql
+ stable security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+ select case
+  when run.id is not null then run.stopped_at is not null or run.revoked_at is not null or run.deadline<=now()
+   or exists(select 1 from public.agent_tasks task where task.id=call.job_id and task.status in ('ready','completed','failed','blocked'))
+  else call.status='uncertain' or job.lease is distinct from call.lease or job.lease_until is null or job.lease_until<=now() end
+ from public.mission_calls call join public.mission_assignments job on job.id=call.job_id
+  left join public.benchmark_execution_grants run on run.id=call.lease
+ where call.id=p_call
+$function$;
+revoke all on function public.project_call_abandoned(uuid) from public,anon,authenticated;
+grant execute on function public.project_call_abandoned(uuid) to service_role;
+
+-- The settlement of such a call after an hour, at the full reservation it holds, reached only calls that were marked
+-- uncertain and had no row in the coding account. For a covered project it now also settles the row of that account and a
+-- call that nobody marked. No receipt is invented: the provider's fields stay empty and the event names the basis.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_settle_unknown_calls(uuid)'::regprocedure);
+ name constant text:='project_settle_unknown_calls';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$declare c record; standing uuid; settled jsonb:='[]'::jsonb;$old$,
+  $new$declare c record; standing uuid; settled jsonb:='[]'::jsonb; metered boolean;$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ if standing is null then return jsonb_build_object('settled',settled); end if;$old$,
+  $new$ if standing is null then return jsonb_build_object('settled',settled); end if;
+ metered:=public.project_usage_metered(p_project);$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  where mission.project_id=p_project and call.status='uncertain' and call.actual_tokens is null$old$,
+  $new$  where mission.project_id=p_project and call.actual_tokens is null
+   and (call.status='uncertain' or metered and call.status='reserved' and public.project_call_abandoned(call.id))$new$,name);
+ body:=pg_temp.metered_replace(body,$old$    where paid.request_key=call.id::text or paid.legacy_mission_call_id=call.id)$old$,
+  $new$    where (paid.request_key=call.id::text or paid.legacy_mission_call_id=call.id)
+     and not (metered and paid.legacy_mission_call_id=call.id and paid.state in ('reserved','unresolved')
+      and paid.provider_request_id is null and paid.provider_usage is null and public.project_call_abandoned(call.id)))$new$,name);
+ body:=pg_temp.metered_replace(body,$old$  update public.agent_missions set actual_tokens=actual_tokens+c.reserved_tokens where id=c.mission_id;$old$,
+  $new$  update public.agent_missions set actual_tokens=actual_tokens+c.reserved_tokens where id=c.mission_id;
+  with paid as (update public.benchmark_budget_calls set actual_tokens=reserved_tokens,state='settled'
+    where legacy_mission_call_id=c.id and state in ('reserved','unresolved') returning account_id,reserved_tokens
+  ) update public.benchmark_budget_accounts account set spent_tokens=account.spent_tokens+paid.reserved_tokens
+   from paid where account.id=paid.account_id;$new$,name);
+ execute body;
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.project_standing_resume_due()'::regprocedure);
+ name constant text:='project_standing_resume_due';
+begin
+ if position('call.status in (''uncertain'',''reserved'')' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$   and call.status='uncertain' and call.created_at<=now()-interval '1 hour'$old$,
+  $new$   and call.status in ('uncertain','reserved') and call.created_at<=now()-interval '1 hour'$new$,name);
+end $patch$;
+
+-- 23. A call of the coding account that used more than it had reserved was stored as an overrun and froze the account: no
+-- later call, run, task or closing passed. In a covered project it is settled at what the provider reported; the excess
+-- stays visible in the row (actual_tokens above reserved_tokens).
+do $patch$
+declare body text:=pg_get_functiondef('public.benchmark_finish_mission_call(uuid,integer)'::regprocedure);
+ name constant text:='benchmark_finish_mission_call';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$   state=case when p_tokens>b.reserved_tokens then 'overrun' else 'settled' end where id=b.id;$old$,
+  $new$   state=case when p_tokens>b.reserved_tokens and not public.project_usage_metered(a.developer_project_id) then 'overrun' else 'settled' end where id=b.id;$new$,name);
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.benchmark_reconcile_uncertain_mission_call(uuid,text,text,integer)'::regprocedure);
+ name constant text:='benchmark_reconcile_uncertain_mission_call';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$   frozen_at=case when p_actual>b.reserved_tokens then coalesce(frozen_at,now()) else frozen_at end$old$,
+  $new$   frozen_at=case when p_actual>b.reserved_tokens and not public.project_usage_metered(a.developer_project_id) then coalesce(frozen_at,now()) else frozen_at end$new$,name);
+ body:=pg_temp.metered_replace(body,$old$   state=case when p_actual>b.reserved_tokens then 'overrun' else 'settled' end,$old$,
+  $new$   state=case when p_actual>b.reserved_tokens and not public.project_usage_metered(a.developer_project_id) then 'overrun' else 'settled' end,$new$,name);
+ execute body;
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.benchmark_dollar_settlement()'::regprocedure);
+ name constant text:='benchmark_dollar_settlement';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$ if cost>e.reserved_microusd then update$old$,
+  $new$ if cost>e.reserved_microusd and not exists(select 1 from benchmark_budget_accounts account
+  where account.id=e.account_id and public.project_usage_metered(account.developer_project_id)) then update$new$,name);
+end $patch$;
+
+-- 24. Guessed figures may add up to more than the whole project has. The first limits of a coding package then take what the
+-- project has left, instead of never being issued.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_initial_native_package_limits(uuid)'::regprocedure);
+ name constant text:='project_org_initial_native_package_limits';
+begin
+ if position('available bigint' in body)>0 then return; end if;
+ body:=pg_temp.metered_replace(body,$old$ completion bigint;development bigint;authority$old$,$new$ completion bigint;development bigint;available bigint;authority$new$,name);
+ body:=pg_temp.metered_replace(body,$old$ development:=c.token_limit+completion;
+$old$,$new$ development:=c.token_limit+completion;
+ IF public.project_usage_metered(p.id) THEN
+  available:=p.token_allowance-60000-(SELECT coalesce(sum(greatest(actual_tokens,reserved_tokens)),0) FROM agent_missions WHERE project_id=p.id);
+  completion:=least(completion,greatest(60000,available/2));
+  development:=least(development,available);
+ END IF;
+$new$,name);
+ execute body;
+end $patch$;
+
+-- 25. The saved position of a coding task could not be read once its account had more than 2000 calls, so a large task got
+-- no further plan. The checks that the history is complete stay.
+do $patch$
+declare body text:=pg_get_functiondef('public.developer_lifecycle_snapshot(uuid)'::regprocedure);
+ name constant text:='developer_lifecycle_snapshot';
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.metered_replace(body,$old$ if jsonb_array_length(calls)>2000 or jsonb_array_length(exposures)$old$,
+  $new$ if (jsonb_array_length(calls)>2000 and not public.project_usage_metered(a.project_id)) or jsonb_array_length(exposures)$new$,name);
+end $patch$;
+
 commit;

@@ -148,7 +148,11 @@ organization that a standing authorization covers and that has no controls of it
 project). For such a project
 
 - every call is still reserved, settled and recorded with its exposure, and no recorded figure refuses it: the room of a call
-  is what one call can hold, and a call above its reservation is recorded without stopping the project;
+  is what one call can hold, and a call above its reservation is recorded without stopping the project or freezing the
+  coding account;
+- the calls that write up and review a delivered result are booked on the coding account and recorded there; the figures of
+  the last delivery plan bound the coding runs, and no other call;
+- a call whose answer never came blocks nothing for good ("A call whose outcome stayed unknown" below);
 - a lead's figures for its workers, contracts and packages bound nothing, and no share of another worker has to move for a
   review;
 - the ways back of a stopped mission (a retried review or specification, a recovered dispatch, a provider that answers
@@ -450,7 +454,14 @@ resolve exceptions, commission the next step). When one ends without a decision:
   The call's receipt stays empty, because a receipt is proof of a provider
   response and there is none; the settlement and its basis are a project event
   (`unknown_call_settled`, `settlement: reservation_retained`). Nothing is
-  released. A call with a ledger projection still needs its provider receipt.
+  released. Since 20261222085000 the same holds, where usage is a record only
+  (`project_usage_metered`), for two more calls that refused every later coding
+  run, coding task and write-up and the closing of the project: one with a row
+  in the coding account, which is settled with it at the same reservation, and
+  one that nobody marked, because the process that made it ended. Both wait
+  until nobody can report the call any more (`project_call_abandoned`: its
+  coding run is over, or the worker that made it no longer holds the job). A
+  provider trial and a benchmark project still need the provider's receipt.
 - **The same coordination error twice.** Two identical coordination errors end
   a project as `failed`, which nothing resumes. A covered project is stopped
   instead, with the full text of the error, and retried as above.
