@@ -106,11 +106,13 @@ const install = async (client, {hierarchyBody, claim, recovery = recoverySource}
           'approvalId',(select a.id from benchmark_native_spending_approvals a where a.task_id=p_task and a.developer_authority is not null
             and not exists(select 1 from benchmark_native_spending_approvals c where c.previous_developer_approval_id=a.id) limit 1)) $$;`);
   await client.query(definition(source(newestFile('developer_lifecycle_continue')), 'developer_lifecycle_continue'));
-  // Predecessors with the configuration and access production gives them; a replacement must keep both.
-  await client.query(`create function public.developer_delivery_position_refusal(s jsonb, cp jsonb) returns text language plpgsql stable set search_path to 'public','pg_temp'
-      as $$ begin return 'predecessor'; end $$;
-    create function public.developer_delivery_continuation_plan(p_task uuid, p_release text, p_checkpoint jsonb) returns jsonb language plpgsql stable
-      set search_path to 'public','pg_temp' as $$ begin return null; end $$;
+  // Both functions the plan replaces, as the migrations before it define them (it refuses any other), with the access
+  // production gives them; the replacement must keep it.
+  for (const name of ['developer_delivery_position_refusal', 'developer_delivery_continuation_plan']) {
+    const former = files.filter(file => file < newestFile(name) && definition(source(file), name)).at(-1);
+    await client.query(definition(source(former), name));
+  }
+  await client.query(`
     revoke all on function public.developer_delivery_position_refusal(jsonb,jsonb), public.developer_delivery_continuation_plan(uuid,text,jsonb) from public;
     grant execute on function public.developer_delivery_position_refusal(jsonb,jsonb), public.developer_delivery_continuation_plan(uuid,text,jsonb) to service_role;`);
   await client.query(`create function public.project_org_prepare_native_hierarchy(p_task uuid, p_lease uuid) returns boolean language plpgsql security definer
@@ -140,6 +142,7 @@ before(async () => {
   await admin.query('create database otherhierarchy');
   await admin.query('create database otherclaim');
   await admin.query('create database otherplan');
+  await admin.query('create database driftedplan');
   first = source(newestFile('developer_first_run_baseline'));
   plan = source(newestFile('developer_delivery_position_refusal'));
   assert.equal(newestFile('developer_delivery_continuation_plan'), newestFile('developer_delivery_position_refusal'));
@@ -240,6 +243,23 @@ test('the delivery plan of a first run refuses to be installed before its baseli
   await assert.rejects(early.query(plan), /The first-run baseline must be installed before its delivery plan/);
   await early.query('rollback');
   assert.deepEqual(await definitions(early), untouched);
+});
+
+test('the delivery plan of a first run replaces only the two functions it was written for', {timeout: 60000}, async () => {
+  const drifted = await cluster.connect('driftedplan');
+  await install(drifted, {hierarchyBody: hierarchyAnchor, claim: claimSource});
+  await drifted.query(first);
+  for (const name of ['developer_delivery_position_refusal', 'developer_delivery_continuation_plan']) {
+    const {rows: [{genuine}]} = await drifted.query('select pg_get_functiondef(p.oid) genuine from pg_proc p where p.proname=$1', [name]);
+    // A change somebody else made to it, however small, is never overwritten.
+    await drifted.query(genuine.replace(/\bbegin\b/, () => 'begin -- another change'));
+    const untouched = await definitions(drifted);
+    await assert.rejects(drifted.query(plan), new RegExp('Unexpected predecessor of public\\.' + name));
+    await drifted.query('rollback');
+    assert.deepEqual(await definitions(drifted), untouched, name);
+    await drifted.query(genuine);
+  }
+  await drifted.query(plan);
 });
 
 test('the replaced and patched functions keep their rights and configuration, and applying both migrations again changes nothing', async () => {

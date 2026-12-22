@@ -7,21 +7,23 @@ import {definition, dispatchRecovery, newestFile, source} from './helpers/migrat
 
 // A coding run that ended is continued, or gets a new plan, by the delivery upkeep. Until that step is made the project
 // waits for it, for a bounded time (project_delivery_step_owed); then the manager of the package decides. The window of
-// a new plan may be shorter than the one of an approval that can authorize nothing any more, and a coding task that
-// cannot be prepared is decided by its manager instead of ending the project. The patched functions are loaded exactly
-// as the migrations define them. Synthetic rows only; no real identifiers.
+// a new plan may be shorter than the one of an approval that can authorize nothing any more, a plan revives the package
+// of its run as long as no manager decided about it, and a coding task that cannot be prepared is prepared again or
+// decided by its manager instead of ending the project. The patched functions are loaded exactly as the migrations
+// define them. Synthetic rows only; no real identifiers.
 const FILE = '20261222100200_delivery_next_step.sql';
-const PATCHED = ['project_waiting_on_owner(uuid)', 'developer_lifecycle_decide(uuid,uuid,text,text,text)', 'recover_project_development_dispatch(uuid)'];
-const OWED = 'project_delivery_step_owed(uuid)';
+const PATCHED = ['project_waiting_on_owner(uuid)', 'developer_lifecycle_decide(uuid,uuid,text,text,text)', 'recover_project_development_dispatch(uuid)',
+  'developer_delivery_terms(jsonb,jsonb,jsonb)', 'developer_lifecycle_continue(uuid,text,jsonb)'];
+const OWED = 'project_delivery_step_owed(uuid)', REVIVE = 'project_org_revive_reviewed_package(uuid)';
 const MINUTE = 60, HOUR = 3600;
 
-// What the three functions read besides the shared fixture's tables, and the standing authorization of an owner.
+// What the patched functions read besides the shared fixture's tables, and the standing authorization of an owner.
 async function predecessors(db) {
   await db.query(`create table managed_agents(id uuid,config jsonb,version integer,archived boolean);
     create table fixture_standing(owner_id uuid,project_id uuid);
     create function developer_standing_authorization(p_owner uuid,p_project uuid) returns uuid language sql stable as
      $$select owner_id from fixture_standing where owner_id=p_owner and project_id=p_project limit 1$$;`);
-  await db.query(definition(source(newestFile('developer_lifecycle_decide')), 'developer_lifecycle_decide'));
+  for (const name of ['developer_lifecycle_decide', 'developer_lifecycle_continue', 'developer_delivery_terms']) await db.query(definition(source(newestFile(name)), name));
   await db.query(dispatchRecovery());
 }
 
@@ -29,7 +31,7 @@ let cluster, db;
 before(async () => {
   cluster = await startCluster('delivery-next-step-');
   const admin = await cluster.connect();
-  for (const name of ['hold', 'decide', 'drifted']) await admin.query('create database ' + name);
+  for (const name of ['hold', 'decide', 'drifted', 'terms']) await admin.query('create database ' + name);
   db = await cluster.connect('hold');
   await installFixture(db);
   await applyMigration(db, migrations.supersession);
@@ -68,7 +70,7 @@ test('without the wait the first pass after a run ended hands the package to its
   assert.equal(await packageOf(p), 'review', 'and no plan can continue the run any more');
 });
 
-test('one migration adds one read function, patches three functions once and keeps their rights', async () => {
+test('one migration adds two functions, patches five functions once and keeps their rights', async () => {
   const sql = source(FILE);
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
   assert.deepEqual(sql.match(/^\s*grant\s.*$/gim), [`grant execute on function public.${OWED} to service_role;`]);
@@ -82,9 +84,12 @@ test('one migration adds one read function, patches three functions once and kee
     has_function_privilege('authenticated',$1,'execute') authenticated,(select prosecdef from pg_proc where oid=$1::regprocedure) definer,
     (select provolatile::text from pg_proc where oid=$1::regprocedure) volatile,(select proconfig from pg_proc where oid=$1::regprocedure) config`, [OWED]),
   {service: true, anon: false, authenticated: false, definer: true, volatile: 's', config: ['search_path=public, pg_temp']});
+  assert.deepEqual(await one(db, `select has_function_privilege('anon',$1,'execute') anon,has_function_privilege('authenticated',$1,'execute') authenticated,
+    (select prosecdef from pg_proc where oid=$1::regprocedure) definer,(select proconfig from pg_proc where oid=$1::regprocedure) config`, [REVIVE]),
+  {anon: false, authenticated: false, definer: true, config: ['search_path=public, pg_temp']});
   const installed = await installedCode(db);
   const changed = installed.functions.filter(f => !code.functions.some(g => g.signature === f.signature && g.definition === f.definition)).map(f => f.signature).sort();
-  assert.deepEqual(changed, [OWED, ...PATCHED].sort());
+  assert.deepEqual(changed, [OWED, REVIVE, ...PATCHED].sort());
   assert.deepEqual(installed.triggers, code.triggers);
   await applyMigration(db, FILE);
   assert.deepEqual(await installedCode(db), installed, 'applying the migration again changes nothing');
@@ -100,6 +105,10 @@ test('an unknown predecessor refuses the whole migration and leaves nothing behi
     ['project_waiting_on_owner(uuid)', ' select exists(\n  select 1\n  from work_projects p', ' select exists(\n  select 2\n  from work_projects p'],
     ['developer_lifecycle_decide(uuid,uuid,text,text,text)', 'deadline<a.deadline then', 'a.deadline>deadline then'],
     ['recover_project_development_dispatch(uuid)', "UPDATE agent_missions SET status='blocked',detail=reason", "UPDATE agent_missions SET detail=reason,status='blocked'"],
+    ['recover_project_development_dispatch(uuid)', "ELSIF coalesce(length(j.payload->>'development_input'),0)=0 OR", "ELSIF coalesce(length(j.payload->>'development_input'),0)<1 OR"],
+    ['developer_delivery_terms(jsonb,jsonb,jsonb)', "org#>>'{package,status}'<>'running'", "org#>>'{package,status}' is distinct from 'running'"],
+    ['developer_lifecycle_continue(uuid,text,jsonb)', "where id=j.mission_id and status in ('running','blocked');", "where id=j.mission_id and status in ('blocked','running');"],
+    ['developer_lifecycle_decide(uuid,uuid,text,text,text)', " update agent_missions set status='running',updated_at=now() where id=mission;", " update agent_missions set updated_at=now(),status='running' where id=mission;"],
   ]) {
     const genuine = await scalar(drifted, 'select pg_get_functiondef($1::regprocedure)', [name]);
     assert.equal(genuine.split(find).length, 2, name);
@@ -244,17 +253,20 @@ async function decisionDatabase() {
       'missionId',(select j.mission_id from mission_assignments j where j.id=p_task),'position','{}'::jsonb||jsonb_build_object('cumulativeTokens',1,'developmentTokens',1,'developmentCalls',1,
        'completionTokens',1,'completionCalls',1,'assessmentTokens',1,'assessmentCalls',1,'ceilingMicrousd',1))$$;
     create function developer_delivery_position_refusal(s jsonb,cp jsonb) returns text language sql stable as $$select null::text$$;
-    create function developer_delivery_terms(s jsonb,cp jsonb,o jsonb) returns jsonb language sql stable as $$select proposal-'id' from benchmark_lifecycle_proposals limit 1$$;
     create function developer_validate_limits(p_limits jsonb) returns boolean language sql immutable as $$select true$$;
     create function developer_apply_delivery_terms(fresh benchmark_native_spending_approvals,o benchmark_lifecycle_proposals,p_release text) returns jsonb language sql as $$select '{}'::jsonb$$;
     create function developer_delivery_capacity(p_task uuid) returns jsonb language sql stable as $$select '{"guaranteed":true,"shortages":[]}'::jsonb$$;`);
   await decide.query(definition(source(migrations.stallClock), 'project_waiting_on_owner'));
   await predecessors(decide);
+  // The terms are recomputed exactly as offered; the comment is the one line of the function that the migration patches.
+  await decide.query(`create or replace function public.developer_delivery_terms(s jsonb,cp jsonb,offer jsonb) returns jsonb language plpgsql stable set search_path to 'public','pg_temp' as $$begin
+    -- org#>>'{package,status}'<>'running' then 'work_package_not_running'
+    return (select proposal-'id' from benchmark_lifecycle_proposals limit 1); end$$;`);
 }
 
 test('a plan replaces an approval that can authorize nothing any more, whatever window that one had', async () => {
   await decisionDatabase();
-  const ids = {project: id(), mission: id(), task: id(), owner: id(), account: id(), former: id(), grant: id()}, release = hex('c', 40);
+  const ids = {project: id(), mission: id(), task: id(), owner: id(), account: id(), former: id(), grant: id(), package: id(), later: id()}, release = hex('c', 40);
   const figures = {cumulativeTokens: 10, developmentTokens: 5, developmentCalls: 5, completionTokens: 2, completionCalls: 2, assessmentTokens: 2, assessmentCalls: 2, ceilingMicrousd: 10, perCallMicrousd: 1};
   const proposal = {version: 'lifecycle-owner-proposal-v1', authorization: 'delivery-authorization-v1', checkpointSha: hex('b', 40),
     proposed: {...figures, durationSeconds: 2 * 24 * HOUR, windowStartsAt: 'authenticated_commit', delivery: {native: {maxDispatches: 3}}}};
@@ -263,16 +275,20 @@ test('a plan replaces an approval that can authorize nothing any more, whatever 
     insert into mission_assignments(id,mission_id,role,status) values('${ids.task}','${ids.mission}','development','failed');
     insert into agent_tasks(id,kind,status,external) values('${ids.task}','development','blocked','{}');
     insert into benchmark_execution_grants(id,account_id,developer_approval_id) values('${ids.grant}','${ids.account}','${ids.former}');
+    insert into project_work_packages(id,project_id,status) values('${ids.package}','${ids.project}','running');
+    insert into project_work_package_attempts(package_id,attempt,mission_id) values('${ids.package}',1,'${ids.mission}');
     insert into benchmark_lifecycle_proposals(id,owner_id,task_id,project_id,snapshot_hash,proposal,checkpoint,expires_at)
      values('proposal','${ids.owner}','${ids.task}','${ids.project}','snapshot','${JSON.stringify(proposal)}','{"checkpointSha":"${hex('b', 40)}"}',now()+interval '3 days');
     insert into benchmark_native_spending_approvals(id,owner_id,task_id,project_id,account_id,deadline,developer_authority,created_at)
      values('${ids.former}','${ids.owner}','${ids.task}','${ids.project}','${ids.account}',now()+interval '1 day','${JSON.stringify({version: 'ordinary-developer-v1', limits: figures})}',now()-interval '1 hour');`);
   // Decides the plan of two days in a transaction that is rolled back.
+  let packageStatus;
   const decision = async change => {
     await decide.query('begin');
     try {
       if (change) await decide.query(change);
       const result = await scalar(decide, "select public.developer_lifecycle_decide($1,$2,'proposal','approved',$3)", [ids.owner, ids.task, release]);
+      packageStatus = await scalar(decide, 'select status from project_work_packages where id=$1', [ids.package]);
       return {state: result.state, stopped: await scalar(decide, 'select stopped_at is not null from benchmark_execution_grants where id=$1', [ids.grant])};
     } catch (error) { return error.message; } finally { await decide.query('rollback'); }
   };
@@ -283,6 +299,8 @@ test('a plan replaces an approval that can authorize nothing any more, whatever 
   // Before the correction a plan could not follow an approval whose window ends later.
   assert.deepEqual(await decision(), approved, 'the former window ends first');
   for (const change of [days(5), days(5) + used, days(5) + ended(ids.former)]) assert.equal(await decision(change), refused);
+  const packageIs = status => `update project_work_packages set status='${status}';`;
+  assert.deepEqual([await decision(packageIs('review')), packageStatus], [approved, 'review'], 'and its package stayed with the manager');
 
   await applyMigration(decide, FILE);
   assert.deepEqual(await decision(), approved);
@@ -291,8 +309,41 @@ test('a plan replaces an approval that can authorize nothing any more, whatever 
   assert.equal(await decision(days(5)), refused, 'an approval that can still be dispatched keeps its window');
   assert.equal(await decision(days(5) + ended(id())), refused, 'the dispatch of another approval says nothing');
   assert.equal(await decision(`update benchmark_lifecycle_proposals set proposal=jsonb_set(proposal,'{proposed,durationSeconds}','-60');` + used), refused, 'a window that is over authorizes nothing');
+
+  // The package of the run is revived with it while no manager decided about it, and only for its newest attempt.
+  for (const [status, after] of [['running', 'running'], ['review', 'running'], ['accepted', 'accepted'], ['rejected', 'rejected'], ['repair', 'repair'], ['queued', 'queued'], ['failed', 'failed']]) {
+    assert.deepEqual([await decision(packageIs(status)), packageStatus], [approved, after], status);
+  }
+  assert.deepEqual([await decision(packageIs('review') + `insert into project_work_package_attempts(package_id,attempt,mission_id) values('${ids.package}',2,'${ids.later}');`), packageStatus], [approved, 'review'], 'a newer attempt decides');
+  assert.deepEqual([await decision(packageIs('review') + `update project_work_package_attempts set mission_id='${ids.later}';`), packageStatus], [approved, 'review'], 'the package of another mission');
 });
 
+test('the terms of a plan accept the package of a run that ended while its manager has not decided about it', async () => {
+  const terms = await cluster.connect('terms');
+  await terms.query(`create function developer_delivery_plan_check(a jsonb,b jsonb,c jsonb,d text) returns void language sql as $$select null::void$$;
+    create function developer_delivery_absent(p jsonb) returns boolean language sql immutable as $$select p is null or p='null'::jsonb$$;
+    create function developer_delivery_money(p jsonb) returns numeric language sql immutable as $$select (p#>>'{}')::numeric$$;
+    create function developer_delivery_requirements(a jsonb,b jsonb) returns jsonb language plpgsql stable as $$begin raise exception 'every structural fact holds'; end$$;`);
+  await terms.query(definition(source(newestFile('developer_delivery_terms')), 'developer_delivery_terms'));
+  // Everything the function reads before it computes the ledgers is in order; only the package's status differs.
+  const answer = async status => {
+    const organization = {authority: {}, taskNodeId: 'node', package: {status}, nodes: [{native: true, completion: true, status: 'active'}], contracts: [{role: 'development'}], window: {decisionId: 'decision', usedPriorCutoffs: []}};
+    const snapshot = {deliveryContext: {platform: {maxLedgerMicrousdPerMillion: 10}}, stable: {ledgers: {project: {organizationVersion: 1}, organization}}, position: {}};
+    try {
+      await scalar(terms, 'select developer_delivery_terms($1,$2,$3)', [JSON.stringify(snapshot), '{}', JSON.stringify({delivery: {basis: {prices: {native: {maximum: {ledgerMicrousdPerMillion: 1}}}}}, checkpointSha: hex('a', 40)})]);
+    } catch (error) { return error.message.includes('every structural fact holds') ? 'accepted' : JSON.parse(error.message.replace('DELIVERY_TERMS_UNAVAILABLE: ', '')).reason; }
+  };
+  const statuses = ['running', 'review', 'accepted', 'rejected', 'repair', 'queued', 'failed'];
+  const answers = async () => { const all = {}; for (const status of statuses) all[status] = await answer(status); return all; };
+  const refused = Object.fromEntries(statuses.map(status => [status, 'work_package_not_running']));
+  assert.deepEqual(await answers(), {...refused, running: 'accepted'});
+  const [, former, corrected] = source(FILE).match(/declare body text:=pg_get_functiondef\('public\.developer_delivery_terms[\s\S]*?\$old\$([\s\S]*?)\$old\$,\n\$new\$([\s\S]*?)\$new\$/);
+  await terms.query((await scalar(terms, "select pg_get_functiondef('developer_delivery_terms(jsonb,jsonb,jsonb)'::regprocedure)")).replace(former, () => corrected));
+  assert.deepEqual(await answers(), {...refused, running: 'accepted', review: 'accepted'});
+});
+
+// How a failure of the transport is saved by the preparation it ended.
+const PASSING = "update mission_assignments set detail='upstream answered 504';";
 test('a coding task that cannot be prepared is decided by the manager of its package and does not end the project', async () => {
   const agent = JSON.stringify({instructions: 'Build', development: true}), input = 'Implement the approved milestone.', scope = hex('a', 64);
   const ids = {project: id(), mission: id(), task: id(), worker: id(), repository: id(), manager: id(), package: id()};
@@ -314,7 +365,7 @@ test('a coding task that cannot be prepared is decided by the manager of its pac
     await decide.query('begin');
     try {
       for (const change of changes) await decide.query(change);
-      assert.equal(await scalar(decide, 'select recover_project_development_dispatch($1)', [ids.task]), false, 'nothing is dispatched');
+      assert.equal(await scalar(decide, 'select recover_project_development_dispatch($1)', [ids.task]), changes.includes(PASSING), 'whether the task is taken up again');
       return await one(decide, `select p.status project,p.impediment is not null impeded,m.status mission,j.status assignment,j.result#>>'{dispatchRecoveryBlocker,minimumAction}' is not null explained,
         (select jsonb_agg(coalesce(e.data->'managerDecides','null')) from project_events e where e.project_id=p.id and e.event='development_dispatch_recovery_blocked') decides
         from work_projects p join agent_missions m on m.id='${ids.mission}' join mission_assignments j on j.mission_id=m.id where p.id='${ids.project}'`);
@@ -334,4 +385,13 @@ test('a coding task that cannot be prepared is decided by the manager of its pac
     ['a scope that is no longer approved', `update work_projects set approval_hash='${hex('b', 64)}' where id='${ids.project}';`],
     ['a project without an organization', `update work_projects set organization_version=0 where id='${ids.project}';`],
   ]) assert.deepEqual(await look(change), ended, what);
+
+  // The very first preparation saves the input itself, before the task exists. A passing failure of it is repeated;
+  // any other failure, and an input that is missing although the task exists, are the manager's.
+  const unsaved = "delete from agent_tasks;update mission_assignments set payload=payload-'development_input';update agent_missions set status='blocked';";
+  const passing = PASSING.replace(';', ' where true;');
+  assert.deepEqual(await look(unsaved, PASSING), {project: 'running', impeded: false, mission: 'running', assignment: 'waiting_external', explained: false, decides: null});
+  assert.deepEqual(await look(unsaved), manager, 'a failure that does not pass by itself');
+  assert.deepEqual(await look("update mission_assignments set payload=payload-'development_input';", passing), manager, 'an input that is missing although its task exists');
+  assert.deepEqual(await look(unsaved, passing, 'delete from project_work_package_attempts;'), ended, 'a mission that works for no package');
 });

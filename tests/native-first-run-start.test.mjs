@@ -115,3 +115,26 @@ test('an interrupted phase of a first run is not started again inside the run: a
  // The differential: a second attempt inside the run would use the same round twice.
  assert.deepEqual({...await interruptedPhase(false),error:null},{runs:2,resets:2,admitted:6,error:null});
 });
+
+test('a run that another event started never takes the grant of the dispatch it read',()=>{
+ // The host's own statement, between reading the task and everything it decides about it.
+ const read="const task=await readOne('agent_tasks','id',proof.taskId);\n";
+ const check=between(read,'if(proof.startupRecoveryId){').slice(read.length);
+ const start=(event,external,ordinary=true)=>{
+  const context={ordinary,proof:{approvalId:'approval'},task:{external},process:{env:event===null?{}:{GITHUB_EVENT_NAME:event}},denied:message=>{throw Error(message);}};
+  try{vm.runInNewContext(check,context);return 'goes on';}catch(error){return error.message;}
+ };
+ const denied='this run was not started by the dispatch it read';
+ // The task was dispatched again after its first dispatch was lost; the issue event of that first one arrives late.
+ const again={developerApprovalId:'approval',developerDispatchEvent:'workflow_dispatch'};
+ for(const event of ['issues','push','',null])assert.equal(start(event,again),denied,String(event));
+ assert.equal(start('workflow_dispatch',again),'goes on');
+ // The first dispatch of a task opens its issue, and that event starts its run.
+ assert.equal(start('issues',{developerApprovalId:'approval'}),'goes on');
+ // The recorded event belongs to another approval, or to another kind of authority: nothing is known about this run.
+ assert.equal(start('issues',{...again,developerApprovalId:'earlier'}),'goes on');
+ assert.equal(start('issues',again,false),'goes on');
+ assert.equal(start('issues',null),'goes on');
+ // It is decided before anything is issued.
+ assert.ok(host.indexOf(check.trim())<host.indexOf('const {data:grantResult,error:issueError}='));
+});

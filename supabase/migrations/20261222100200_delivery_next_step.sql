@@ -9,9 +9,14 @@
 -- stop itself, the time of its next announced attempt, or the end of a planned pause. Then the responsible manager
 -- decides as before. Only projects covered by a standing authorization wait here. Nothing is granted or decided.
 --
+-- A decided plan, and its continuation, revive the task, the assignment, the mission and the project of the run that
+-- ended. They revive its package as well while no manager decided about it: a package in review stayed there, and
+-- every later plan was refused for good.
+--
 -- The window of a new decision may end before the window of the approval it follows once that approval can authorize
 -- nothing more. A coding task that cannot be prepared is decided by the manager of its package, not by the recovery
--- of parked dispatches, which ended the whole project.
+-- of parked dispatches, which ended the whole project; and a passing failure of the very first preparation, before
+-- the task exists, is repeated like every other one.
 begin;
 
 create or replace function public.project_delivery_step_owed(p_project uuid)
@@ -84,10 +89,56 @@ $new$ select public.project_delivery_step_owed(p_project) or exists(
   'project_waiting_on_owner');
 end $patch$;
 
+-- The package of the coding run that a decision or a continuation revives: one in review that no manager decided yet,
+-- and only for its newest attempt. A package that was accepted, rejected or sent to repair keeps that decision.
+create or replace function public.project_org_revive_reviewed_package(p_mission uuid)
+returns void
+language sql
+security definer
+set search_path to 'public', 'pg_temp'
+as $function$
+ update project_work_packages w set status='running'
+ from project_work_package_attempts t
+ where t.mission_id=p_mission and w.id=t.package_id and w.status='review'
+  and not exists(select 1 from project_work_package_attempts later where later.package_id=w.id and later.attempt>t.attempt);
+$function$;
+revoke all on function public.project_org_revive_reviewed_package(uuid) from public,anon,authenticated;
+
+-- A plan for a package in review can be offered and decided; everything else about the package is unchanged.
+do $patch$
+declare body text:=pg_get_functiondef('public.developer_delivery_terms(jsonb,jsonb,jsonb)'::regprocedure);
+begin
+ if position($new$not in ('running','review') then 'work_package_not_running'$new$ in body)>0 then return; end if;
+ execute pg_temp.delivery_step_replace(body,
+$old$org#>>'{package,status}'<>'running' then 'work_package_not_running'$old$,
+$new$org#>>'{package,status}' not in ('running','review') then 'work_package_not_running'$new$,
+  'developer_delivery_terms');
+end $patch$;
+
+do $patch$
+declare body text:=pg_get_functiondef('public.developer_lifecycle_continue(uuid,text,jsonb)'::regprocedure);
+begin
+ if position('project_org_revive_reviewed_package' in body)>0 then return; end if;
+ execute pg_temp.delivery_step_replace(body,
+$old$ update agent_missions set status='running',updated_at=now() where id=j.mission_id and status in ('running','blocked');
+$old$,
+$new$ update agent_missions set status='running',updated_at=now() where id=j.mission_id and status in ('running','blocked');
+ perform public.project_org_revive_reviewed_package(j.mission_id);
+$new$,
+  'developer_lifecycle_continue');
+end $patch$;
+
 do $patch$
 declare body text:=pg_get_functiondef('public.developer_lifecycle_decide(uuid,uuid,text,text,text)'::regprocedure);
 begin
  if position('delivery-window-of-ended-authority' in body)>0 then return; end if;
+ body:=pg_temp.delivery_step_replace(body,
+$old$ update agent_missions set status='running',updated_at=now() where id=mission;
+$old$,
+$new$ update agent_missions set status='running',updated_at=now() where id=mission;
+ perform public.project_org_revive_reviewed_package(mission);
+$new$,
+  'developer_lifecycle_decide');
  execute pg_temp.delivery_step_replace(body,
 $old$ if deadline<=clock_timestamp() or deadline<a.deadline then raise exception 'Invalid ordinary continuation window';end if;$old$,
 $new$ -- delivery-window-of-ended-authority: a window never shrinks while the former approval can still authorize work. An
@@ -103,6 +154,13 @@ do $patch$
 declare body text:=pg_get_functiondef('public.recover_project_development_dispatch(uuid)'::regprocedure);
 begin
  if position('delivery-manager-decides' in body)>0 then return; end if;
+ body:=pg_temp.delivery_step_replace(body,
+$old$ ELSIF coalesce(length(j.payload->>'development_input'),0)=0 OR $old$,
+$new$ -- The first preparation of a package saves this input itself. While the task does not exist nothing was ever sent:
+ -- an input that was not saved yet is no conflict, and the kind of the failure decides below.
+ ELSIF (coalesce(length(j.payload->>'development_input'),0)=0 AND NOT (t.id IS NULL
+   AND EXISTS(SELECT 1 FROM project_work_package_attempts x WHERE x.mission_id=m.id))) OR $new$,
+  'recover_project_development_dispatch');
  execute pg_temp.delivery_step_replace(body,
 $old$  UPDATE agent_missions SET status='blocked',detail=reason,updated_at=now() WHERE id=m.id;
 $old$,

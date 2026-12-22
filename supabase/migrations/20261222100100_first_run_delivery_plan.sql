@@ -10,10 +10,19 @@
 begin;
 
 do $require$
+declare f record;
 begin
  if to_regprocedure('public.developer_first_run_baseline(uuid)') is null
   or to_regprocedure('public.project_org_native_condition(uuid,boolean)') is null
  then raise exception 'The first-run baseline must be installed before its delivery plan'; end if;
+ -- Both functions are replaced as a whole. Only the bodies this migration was written for, or its own, may be
+ -- replaced: a change made to one of them in between would be lost without a word.
+ for f in select * from (values
+   ('public.developer_delivery_position_refusal(jsonb,jsonb)','cdaf80a3259b98fdf2310c87061c1900','db9ecdbb73637727b77a332e49869728'),
+   ('public.developer_delivery_continuation_plan(uuid,text,jsonb)','6e8e70f023088c6768b19f04858b08df','c2d9d7c45f1c811dd0ad77f8870e5d2e')) x(name,former,own) loop
+  if not exists(select 1 from pg_proc where oid=to_regprocedure(f.name) and md5(prosrc) in (f.former,f.own)) then
+   raise exception 'Unexpected predecessor of %', f.name; end if;
+ end loop;
 end $require$;
 
 create or replace function public.developer_delivery_position_refusal(s jsonb, cp jsonb)

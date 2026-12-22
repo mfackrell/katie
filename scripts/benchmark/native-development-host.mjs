@@ -101,6 +101,11 @@ if(productionRuntime&&!ordinary&&!providerExecution){
   denied('production qualification does not authorize this task and deadline');
 }
 const task=await readOne('agent_tasks','id',proof.taskId);
+// A dispatch records the event that starts its run before it is sent. A run that another event started, for example an
+// issue event that GitHub delivered an hour late, read the handoff of a dispatch it does not belong to: it never takes
+// the grant from the run the task waits for.
+if(ordinary&&task.external?.developerDispatchEvent==='workflow_dispatch'&&task.external?.developerApprovalId===proof.approvalId&&
+ process.env.GITHUB_EVENT_NAME!=='workflow_dispatch')denied('this run was not started by the dispatch it read');
 if(proof.startupRecoveryId){
  if(!productionRuntime)denied('startup recovery requires production runtime');
  const recovery=await readOne('benchmark_startup_recoveries','id',proof.startupRecoveryId);
