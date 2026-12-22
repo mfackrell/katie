@@ -7,7 +7,7 @@ import deliveryPolicy from '@/config/delivery-policy.json';
 import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,fruitlessDispatchWait,samePosition,endsWithDeployment,RELEASE_UNQUALIFIED,recordLifecycleImpediment,recordDispatchRefusal,recordDispatchPause,type SavedPosition} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
 import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval} from '@/lib/projects/delivery-upkeep';
-import {awaitsDecision,commitOnStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
+import {awaitsDecision,commitOnStandingAuthorization,projectStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
 import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence} from '../../scripts/benchmark/native-wip-recovery.mjs';
@@ -1665,6 +1665,15 @@ async function firstRunDispatchIssue(input:{db:ReturnType<typeof getSupabaseAdmi
  }catch(error){return {refusal:'predecessor_issue_unavailable',detail:error};}
 }
 
+/**
+ * Whether the upkeep makes the first delivery plan of this project's coding task: it does so for every project a
+ * standing authorization covers. The task's first approval names no plan, so its claim could only be refused; leaving it
+ * alone keeps a refusal out of the record that nobody has to act on. An unread answer changes nothing.
+ */
+async function planOwed(projectId:string):Promise<boolean>{
+ try{return await projectStandingAuthorization(getSupabaseAdminClient() as unknown as StandingDb,projectId)!==null;}catch{return false;}
+}
+
 async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=false,capacityExecution=false,finalExecution=false,verifierExecution=false){
  if(process.env.KATIE_NATIVE_BENCHMARK_DISPATCH!=='enabled'||process.env.VERCEL_ENV!=='production')return false;
  const db=getSupabaseAdminClient(),key=process.env.KATIE_NATIVE_HANDOFF_HMAC_KEY;
@@ -1713,7 +1722,7 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
     const gate=await deliveryDispatchGate(a,task,release,refuse);
     if(gate==='continued')return true;
     if(gate!=='dispatch')continue;
-   }
+   }else if(!a.previous_developer_approval_id&&firstRunCandidate(task.external)&&await planOwed(a.project_id))continue;
    c=await getDevelopmentProjectContext(task.id,!task4aPostpaidPreclaim);
    if(!c||c.projectId!==a.project_id){await refuse(refusal);continue;}
    refusal='checkpoint_evidence_unavailable';

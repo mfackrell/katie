@@ -129,9 +129,9 @@ test('a proposal that no longer matches is rebuilt once, and a rebuild that chan
 test('the upkeep decides on a standing authorization before it would announce, and announces only without one', () => {
   const source = readFileSync(new URL('../lib/agents/development.ts', import.meta.url), 'utf8');
   const upkeep = source.slice(source.indexOf('export async function maintainDeliveryAuthorizations()'));
-  const wait = upkeep.slice(upkeep.indexOf("if(action==='wait'){"), upkeep.indexOf('// The same impediment on an unchanged state waits for its retry delay'));
+  const from = upkeep.indexOf("if(action==='wait'){"), wait = upkeep.slice(from, upkeep.indexOf('// The same impediment on an unchanged state waits for its retry delay', from));
   const order = ['if(!awaitsDecision(live))continue;', 'const covered=await coverage(authority);', 'if(covered===null)continue;', 'if(covered){',
-    'impedimentBacksOff(', 'commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live)', 'continue;',
+    'if(await backsOff(authority,task.id,snapshotHash))continue;', 'commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live)', 'continue;',
     'announceLiveProposal('].map((text, index, all) => wait.indexOf(text, index ? wait.indexOf(all[index - 1]) : 0));
   assert.ok(order.every(at => at >= 0), 'the wait branch holds every step: ' + order.join(','));
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'in this order');
