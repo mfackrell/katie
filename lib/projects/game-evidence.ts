@@ -18,6 +18,8 @@ export function jsonbTextSize(value:unknown):number{
  return count(normalized);
 }
 const size=jsonbTextSize;
+// What an assessment carries before any source excerpt. A plan is admitted and the finished work is refused by this one number.
+const ASSESSMENT_BASE_LIMIT=24000;
 type ReviewRef={projectId:string;taskId:string;head:string;scopeHash:string;reviewSha256:string};
 
 // Only the independent review is already saved verbatim on this development
@@ -53,7 +55,7 @@ export function gameAssessmentCapacity(plan:ProjectPlan){
  // history, identifiers and verification. Source patches are separately bounded
  // by projectAssessmentEvidence and are not needed for the SQL 24 KB base envelope.
  const fixed={gameRules:plan.game.rules,approvedFinalContract:plan.finalContract,preview:{checks},approvedScopeHash:'x'.repeat(64)};
- return {requiredCharacters:size(fixed)+5000,maximumCharacters:24000};
+ return {requiredCharacters:size(fixed)+5000,maximumCharacters:ASSESSMENT_BASE_LIMIT};
 }
 export function validateGameAssessmentCapacity(plan:ProjectPlan){
  const capacity=gameAssessmentCapacity(plan);
@@ -75,14 +77,16 @@ export function projectAssessmentEvidence(p:Project,history:Array<{phase:string;
  }:null;
  const result={milestones:history,approvedFinalContract:p.spec.finalContract,approvedScopeHash:p.approved_hash,finalIntegratedEvidence:proof,preview:p.preview,...(visualAcceptance?{visualAcceptance}:{}),...(p.spec.game?{gameRules:p.spec.game.rules}:{})};
  const review=v?.visualReview as Record<string,unknown>|undefined;
- if(size(result)>24000&&p.spec.game&&p.approved_hash&&p.verified_sha&&proof&&typeof proof.taskId==='string'&&
+ if(size(result)>ASSESSMENT_BASE_LIMIT&&p.spec.game&&p.approved_hash&&p.verified_sha&&proof&&typeof proof.taskId==='string'&&
     proof.head===p.verified_sha&&review?.projectId===p.id&&review.headSha===proof.head&&review.contractHash===digest(p.spec.finalContract)&&
     review.passed===true&&Array.isArray(review.profiles)&&review.profiles.length===6){
   const visualReviewRef:ReviewRef={projectId:p.id,scopeHash:p.approved_hash,taskId:proof.taskId,head:p.verified_sha,reviewSha256:digest(review)};
   delete proof.verification.visualReview;
   Object.assign(result,{visualReviewRef});
  }
- if(size(result)>24000)throw Error('Saved project receipts exceed the pre-approved assessment envelope; preserve them for diagnosis rather than truncate rules or browser evidence');
+ // The stop that follows states both numbers.
+ const chars=size(result);
+ if(chars>ASSESSMENT_BASE_LIMIT)throw Object.assign(Error('Saved project receipts exceed the pre-approved assessment envelope; preserve them for diagnosis rather than truncate rules or browser evidence'),{chars,limit:ASSESSMENT_BASE_LIMIT});
  if(proof)for(const file of files){
   const compact={path:file.path,status:file.status,additions:file.additions,deletions:file.deletions,...(typeof file.patch==='string'?{patch:file.patch}:{patchUnavailable:true})};
   proof.verification.changedFiles.push(compact);

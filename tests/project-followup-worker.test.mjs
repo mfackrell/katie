@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
+import {measuring} from './helpers/start-measure.mjs';
 const id=randomUUID(),sourceId=randomUUID(),actor=randomUUID(),chat=randomUUID(),repo=randomUUID();
 const head='a'.repeat(40),base='b'.repeat(40),main='c'.repeat(40);
 const contract={path:'/inventory',scenarios:[{name:'Saved stock remains',steps:[{action:'expectText',selector:'#stock',value:'10'}]}]};
@@ -14,7 +15,7 @@ function fixture(p=project(),checkpoint=source(),options={}){
  const rpc=async(name,args)=>{calls.push({name,args});if(name==='project_followup_source')return checkpoint;if(name==='project_development_review_settlement')return options.history?.settlement??null;if(name==='claim_work_project')return p;if(name==='project_dispatch_recovery_candidates')return [];if(name==='finish_work_project')return true;return null;};
  class Octokit{repos={get:async()=>({data:{default_branch:'main',owner:{type:'User'}}}),getContent:async({path})=>({data:{content:Buffer.from(path==='.github/workflows/autonomous-development.yml'?'project-browser-check.mjs projectAcceptance project-game-check.mjs project-game-rules.mjs':path.endsWith('project-context.mjs')?'export const GAME_PROJECT_CONTEXT_VERSION = 1;':path.endsWith('project-ci.mjs')?'checkGameModel(context,root,dependencies)':path.endsWith('project-game-check.mjs')?'runGameModelAcceptance':'export function validateGameAcceptance export function runGameModelAcceptance').toString('base64')}}),getBranch:async()=>{github.push({main:true});return {data:{commit:{sha:main}}};},getCommit:async args=>{github.push(args);if(options.commitMissing)throw Error('Not found');return {data:{sha:options.commitSha??args.ref}};}};users={getAuthenticated:async()=>({data:{type:'User',login:'owner'}})};}
  const runs=p.phase==='specification'?[{kind:'research',mission_id:randomUUID(),milestone_index:0,ordinal:1,outcome:{reviewedMissionId:'reviewed-research'}}]:[];
- const load=modules({'@octokit/rest':{Octokit},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
+ const load=modules({'@octokit/rest':{Octokit},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>measuring(db,p)},
   '@/lib/projects/store':{projectRpc:rpc,getDevelopmentProjectContext:async()=>options.history?.context??null,projectRuns:async()=>runs,milestoneEvidence:async()=>runs.map(r=>({phase:r.kind,index:0,missionStatus:'completed',result:'Reviewed new export API constraints.',evidence:r.outcome}))},
   '@/lib/projects/specification-recovery':{loadSpecificationRecovery:async()=>null,specificationProjectAdmission:()=>({requiredTokens:10000,requiredMissionSlots:3})},
   '@/lib/projects/specialist-dispatch':{runSpecialistResourceBatch:async()=>{}},
@@ -48,13 +49,28 @@ test('real research and specification dispatch preserve prior requirements, sour
   if(phase==='specification')assert.equal(child.args.p_data.evidence.reviewedResearch.text,'Reviewed new export API constraints.');
  }
 });
-test('source identity and oversized complete evidence fail closed rather than dropping requirements',async()=>{
+test('a source with another identity fails closed',async()=>{
  for(const patch of [{sourceProjectId:id},{source:{...source().source,repositoryId:randomUUID()}},{source:{...source().source,profile:'game'}},{verifiedSource:false}]){
   const f=fixture(project(),{...source(),...patch});await assert.rejects(f.followup.loadProjectFollowupSource(f.p));
  }
  const conflict=fixture({...project(),repository_full_name:'different/project'});await assert.rejects(conflict.followup.loadProjectFollowupSource(conflict.p),/repository/);
  const wrongRepo=source();wrongRepo.source.repositoryFullName='other/project';const mismatch=fixture(project(),wrongRepo);await assert.rejects(mismatch.worker.baseline(mismatch.p),/connected target/);
- const cp=source();cp.source.clarifications='A'.repeat(25000);const f=fixture(project(),cp);await assert.rejects(f.worker.runProjectBatch().then(r=>{assert.equal(r.status,'error_recorded');throw Error(f.calls.find(x=>x.args?.p_action==='error').args.p_data.detail);}),/not truncated/);assert.equal(f.calls.some(x=>x.args?.p_action==='child'),false);
+});
+test('a predecessor that is too large alone is a named stop with its numbers, and is never cut to fit',async()=>{
+ for(const phase of ['research','specification']){
+  const start=async length=>{
+   const cp=source();cp.source.clarifications='A'.repeat(length);const f=fixture({...project(),phase},cp);
+   assert.equal((await f.worker.runProjectBatch()).status,'processed');
+   const [{p_action,p_data},...others]=f.calls.filter(x=>x.name==='finish_work_project').map(x=>x.args);assert.equal(others.length,0);return [p_action,p_data];
+  };
+  const [action,{detail,capacity}]=await start(25000),{chars,limit}=capacity.checks[0];
+  assert.equal(action,'block');assert.equal(limit,24000);assert.ok(chars>25000&&chars<30000,String(chars));
+  assert.deepEqual(JSON.parse(JSON.stringify(capacity)),{version:1,fits:false,checks:[{name:`${phase}.evidence`,chars,limit}]});
+  assert.equal(detail,`Start capacity exceeded: ${phase}.evidence ${chars.toLocaleString('en-US')} of 24,000 characters (${(chars-limit).toLocaleString('en-US')} over).`);
+  const room=limit-(chars-25000),[started,{evidence}]=await start(room);
+  assert.equal(started,'child');assert.equal(evidence.priorProject.clarifications,'A'.repeat(room));assert.equal(JSON.stringify(evidence.priorProject).length,limit);
+  assert.equal((await start(room+1))[1].capacity.checks[0].chars,limit+1);
+ }
 });
 
 function technicalHistory(kind='retained'){

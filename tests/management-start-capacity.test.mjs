@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {modules} from './helpers/load-project-modules.mjs';
+import {measuredStart} from './helpers/start-measure.mjs';
+
+// A management command whose text makes a later start too large is refused in the session that can still shorten it,
+// with the numbers and the text that causes them. A size that is not known refuses nothing. Synthetic identifiers only.
+const HASH = 'b'.repeat(64), director = {kind: 'project_director'}, manager = {kind: 'manager'};
+const contract = {path: '/pilot', scenarios: [{name: 'Move', steps: [{action: 'click', selector: '#move'}, {action: 'expectText', selector: '#state', value: 'Moved'}]}]};
+const plan = () => ({name: 'Token board', summary: 'A usable board', requirements: ['Move the token.'], allowedPaths: ['app/pilot/'],
+  milestones: [{title: 'Board', instruction: 'Build the board', contract}, {title: 'Reset', instruction: 'Add the reset', contract}], finalContract: contract});
+const project = (over = {}) => ({id: randomUUID(), profile: 'software', objective: 'Create a token board.', clarifications: '', organization_version: 1, status: 'running', phase: 'development', milestone_index: 0,
+  spec: plan(), approval_hash: HASH, approved_hash: HASH, baseline_sha: 'a'.repeat(40), verified_sha: null, preview: null, detail: null, ...over});
+const strategy = (over = {}) => ({purpose: 'Deliver it', direction: 'One pilot', outcomes: ['Playable'], milestones: ['Board'], organizations: [], ...over});
+const planCommand = over => ({action: 'plan', ...strategy(over), acceptance: ['The outcome is complete']});
+const commission = (over = {}) => ({action: 'commission_package', milestoneIndex: 0, objective: 'Build it', deliverables: ['The board'], interfaces: [], acceptance: ['It moves'], paths: ['app/pilot/page.tsx'], dependencies: [],
+  tokens: 1000, ceilingMicrousd: 1000, deadline: '2026-12-31T00:00:00Z', maxAttempts: 2, tasks: {development: {instruction: 'Write it.', paths: ['app/pilot/page.tsx']}}, ...over});
+
+// The module is loaded once. It reads the session that runs.
+let current;
+const client = {
+  from(table) {
+    const filters = [], {p, saved, components, reads} = current, q = {select: () => q, eq: (key, value) => { filters.push([key, value]); return q; }, single: () => q, maybeSingle: () => q,
+      then: (ok, no) => Promise.resolve({work_projects: () => p, project_organization_plans: () => saved, project_organization_nodes: () => filters.some(([key, value]) => key === 'status' && value === 'accepted') ? components : {id: 'root'}}[table]())
+        .then(data => data instanceof Error ? {data: null, error: {message: data.message}} : {data: structuredClone(data), error: null}).then(ok, no)};
+    reads.push(table);
+    return q;
+  },
+  async rpc(name, args) {
+    if (name === 'project_provider_mode') return {data: false, error: null};
+    assert.equal(name, 'project_start_measure');
+    current.calls.push(args);
+    const sized = measuredStart(current.p, args, current.limits);
+    return current.answer ? current.answer(sized, current.calls.length) : {data: sized, error: null};
+  },
+};
+const {assertStartsFit} = modules({'@/lib/data/supabase/admin': {getSupabaseAdminClient: () => client}})('@/lib/projects/organization');
+/** `saved` is the plan row of the Project Director, `components` its accepted components, `answer` replaces the measurement. */
+function session(p, given = {}) {
+  const s = {p, saved: strategy(), components: [], limits: {}, answer: null, calls: [], reads: [], warnings: [], ...given};
+  s.check = async (principal, batch) => { const warn = console.warn; current = s; console.warn = (...args) => s.warnings.push(args); try { return await assertStartsFit(p.id, principal, batch, 'proposal'); } finally { console.warn = warn; } };
+  s.refused = async (principal, batch) => { try { await s.check(principal, batch); } catch (error) { assert.equal(error.name, 'ManagementCommandRejection', error.stack); return error; } assert.fail('The commands were accepted'); };
+  return s;
+}
+const refusal = (error, position, action) => assert.deepEqual([error.evidence.code, error.evidence.position, error.evidence.action, error.evidence.proposalHash, error.evidence.reason], ['smart_contract_capacity', position, action, 'proposal', error.message]);
+
+test('a package that makes its start too large is refused with the numbers and named as the cause', async () => {
+  const p = project(), s = session(p), large = commission({milestoneIndex: 1, deliverables: ['d'.repeat(11000)]});
+  await s.check(manager, [{action: 'ready'}, commission()]);
+  assert.deepEqual(s.calls.map(c => [c.p_kind, c.p_command?.objective]), [['development', 'Build it']]);
+  for (const principal of [manager, director]) for (const batch of [[{action: 'ready'}, large], [commission(), large]]) {
+    const error = await s.refused(principal, batch), [field] = error.evidence.capacityFields;
+    refusal(error, 2, 'commission_package');
+    assert.match(error.message, /^Start capacity exceeded: development\.objective 1\d,\d{3} of 12,000 characters \([\d,]+ over, milestone 2\)\. The proposed package causes this/);
+    assert.deepEqual([error.evidence.capacityFields.length, Object.keys(field), field.field, field.limit], [1, ['field', 'actual', 'limit'], 'development.objective', 12000]);
+    assert.ok(error.message.includes(`${field.actual.toLocaleString('en-US')} of 12,000`));
+  }
+});
+test('a start that is too large without the package names the project text, with the numbers the text has to lose', async () => {
+  const outcome = project({objective: 'o'.repeat(12000)}), p = project();
+  for (const [name, s] of Object.entries({'the original outcome': session(outcome), 'the saved plan command': session(p, {saved: strategy({direction: 'd'.repeat(12000)})}),
+    'accepted components': session(p, {components: [{id: 'c1', area: 'rules', objective: 'Rules', acceptance: [], evidence: {text: 'e'.repeat(12000)}}]})})) {
+    const error = await s.refused(manager, [commission()]), [field] = error.evidence.capacityFields;
+    refusal(error, 1, 'commission_package');
+    assert.match(error.message, /^Start capacity exceeded: development\.objective [\d,]+ of 12,000 characters \([\d,]+ over, milestone 1\)\. The project text causes this, not the package/, name);
+    assert.equal(field.actual, [...s.calls[0].p_objective].length, 'the size of the start without the package');
+  }
+});
+test('a plan command of the Project Director is measured in the starts that repeat it', async () => {
+  const long = planCommand({direction: 'd'.repeat(11000)});
+  for (const [p, over] of [[project(), ['development.objective', 'development.input', 'assessment.objective']], [project({phase: 'research', spec: null, approval_hash: null, approved_hash: null, baseline_sha: null}), ['specification.objective', 'development.objective', 'development.input', 'assessment.objective']]]) {
+    const s = session(p), error = await s.refused(director, [{action: 'ready'}, long]);
+    refusal(error, 2, 'plan');
+    assert.match(error.message, /^Start capacity exceeded: (specification|development)\.objective [\d,]+ of 12,000 characters .*The plan command causes this: every later start repeats/);
+    assert.deepEqual(error.evidence.capacityFields.map(f => f.field), over, 'before the approval the plan itself is still to be written');
+    assert.ok(error.evidence.capacityFields.every(f => f.actual > f.limit));
+    // The starts repeat the five fields that are saved, and nothing else of the command.
+    const {purpose, direction, outcomes, milestones, organizations} = long;
+    assert.ok(s.calls[0].p_objective.includes(JSON.stringify({direction: {purpose, direction, outcomes, milestones, organizations}, acceptedComponents: []})));
+    const fits = session(p);
+    await fits.check(director, [planCommand()]);
+    assert.ok(fits.calls.length > 0);
+    assert.deepEqual(fits.warnings, []);
+  }
+  // Of several plan commands the last one is saved.
+  await session(project()).check(director, [long, planCommand()]);
+  refusal(await session(project()).refused(director, [planCommand(), long]), 2, 'plan');
+  // Later starts repeat only the plan command of the Project Director.
+  const other = session(project());
+  await other.check(manager, [long]);
+  assert.deepEqual([other.calls, other.reads], [[], []]);
+  // An outcome that leaves no room by itself is not the fault of the command.
+  await session(project({objective: 'o'.repeat(12000)})).check(director, [long]);
+});
+test('a package is measured with the plan command of its own batch, because both are saved together', async () => {
+  const p = project(), longer = strategy({direction: 'd'.repeat(5000)}), package5000 = commission({deliverables: ['d'.repeat(5500)]});
+  await session(p).check(director, [package5000]);
+  // The saved plan command is long, and the batch replaces it with a short one.
+  const s = session(p, {saved: longer});
+  refusal(await s.refused(director, [package5000]), 1, 'commission_package');
+  await session(p, {saved: longer}).check(director, [planCommand(), package5000]);
+  const both = await session(p).refused(director, [planCommand(longer), package5000]);
+  refusal(both, 2, 'commission_package');
+  assert.match(both.message, /The proposed package causes this/);
+  // Another manager cannot replace the plan command of the Project Director.
+  refusal(await session(p, {saved: longer}).refused(manager, [planCommand(), package5000]), 2, 'commission_package');
+});
+test('a size that is not known refuses nothing, says so, and is measured once more first', async () => {
+  const large = commission({deliverables: ['d'.repeat(11000)]}), missing = {data: null, error: {message: '{"message":"Could not find the function public.project_start_measure"}'}};
+  for (const batch of [[commission()], [large], [planCommand({direction: 'd'.repeat(11000)})], [planCommand(), large]]) {
+    const s = session(project(), {answer: () => missing});
+    await s.check(director, batch);
+    assert.equal(s.warnings.length, batch.length);
+    for (const [index, [message, detail]] of s.warnings.entries()) {
+      assert.match(message, /could not be measured; it is measured again before it starts/);
+      assert.deepEqual([detail.project, detail.position], [s.p.id, index + 1]);
+      assert.equal(detail.reason, 'Start capacity could not be measured: Could not find the function public.project_start_measure');
+    }
+  }
+  const s = session(project(), {answer: (sized, call) => call === 1 ? missing : {data: sized, error: null}});
+  refusal(await s.refused(manager, [large]), 1, 'commission_package');
+  assert.deepEqual([s.calls.length, s.warnings], [2, []]);
+  // Neither an unreadable project nor an unreadable plan command is a reason to refuse.
+  for (const given of [{saved: Error('timeout')}, {p: Error('timeout')}]) { const unread = session(project(), given); await unread.check(manager, [large]); assert.equal(unread.warnings.length, 1); assert.deepEqual(unread.calls, []); }
+  // A command the database will refuse for another reason is left to the database.
+  for (const command of [commission({milestoneIndex: 7}), commission({milestoneIndex: null})]) await session(project()).check(manager, [command]);
+});
+test('commands that start nothing are not measured', async () => {
+  const s = session(project());
+  for (const batch of [[], [{action: 'ready'}], [{action: 'resolve', assignmentId: randomUUID()}, {action: 'assign'}]]) await s.check(director, batch);
+  assert.deepEqual([s.calls, s.reads], [[], []]);
+});

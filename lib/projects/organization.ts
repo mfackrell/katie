@@ -19,6 +19,7 @@ import {smartContractFields,smartSqlRejection,smartJsonbChars,commissioningSmart
 import {completeSmartCommands,fittedInventory} from './smart-completion';
 import {managementScope,selectManagementEvidenceIds,buildManagementDecisionContext,pendingWorkerMissionIds,type ManagementNode,type ManagementRow,type AssignmentBinding,type AssignmentStatus} from './management-context';
 import {nativePackageResourceInstruction,nativePackageRepairCommand,nativePackageLifecycleProposal,type NativePackageCapacity,type NativePackageFailureCheckpoint} from './native-package-resources';
+import {packageCapacityReason,packageStartCapacity,savedProject,strategyCapacityReason,strategyExcess,type ProjectStrategy,type StartCapacity,type StartDb} from './start-capacity';
 
 export async function assertManagementInferenceAdmission(claim:Claim,providerControlled:boolean):Promise<void>{
  if(providerControlled&&claim.mission.calls>0){
@@ -1070,6 +1071,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    throw rejected;
   }
  }
+ await assertStartsFit(String(claim.mission.project_id),node,batch,proposalHash);
  const resolutionIds=(commands as ManagementRow[]).filter(c=>c.action==='resolve').map(c=>c.assignmentId)
   .filter((id):id is string=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
  const [resolutionBindings,resolutionEvidence]=await Promise.all([
@@ -1446,15 +1448,53 @@ export function assertManagementEvidenceCommands(principal:ReportingNode,nodes:R
  }
 }
 
+/**
+ * Refuses a command whose text makes a later start too large, in the session that can still shorten it. Every start
+ * repeats the plan command of the Project Director, and a coding start carries its package.
+ *
+ * A size that cannot be measured refuses nothing and proves nothing. The paid response of a management session is saved
+ * once, so the session cannot wait or be repeated: the command goes to the database, and the project worker measures
+ * the start itself before it starts.
+ */
+export async function assertStartsFit(projectId:string,principal:{kind:string},batch:ManagementRow[],proposalHash:string):Promise<void>{
+ const positions=batch.map((command,index)=>({command,position:index+1}));
+ // Of several plan commands the last one is saved.
+ const plan=principal.kind==='project_director'?positions.filter(({command})=>command.action==='plan').at(-1):undefined;
+ const packages=positions.filter(({command})=>command.action==='commission_package');
+ const measure=async<T>(position:number,size:()=>Promise<T>):Promise<T|null>=>{
+  try{return await size().catch(size);}
+  catch(error){
+   console.warn('[Projects] The start of a management command could not be measured; it is measured again before it starts',
+    {project:projectId,position,reason:(error instanceof Error?error.message:'Unknown failure').slice(0,300)});
+   return null;
+  }
+ };
+ const refuse=(position:number,action:unknown,reason:string,capacity:StartCapacity)=>{
+  const rejected=new ManagementCommandRejection(reason,'smart_contract_capacity',position,action);
+  rejected.evidence.capacityFields=capacity.checks.filter(c=>c.chars>c.limit).map(c=>({field:c.name,actual:c.chars,limit:c.limit}));
+  rejected.evidence.proposalHash=proposalHash;throw rejected;
+ };
+ const db=getSupabaseAdminClient() as unknown as StartDb;
+ const strategy=plan&&(({purpose,direction,outcomes,milestones,organizations})=>({purpose,direction,outcomes,milestones,organizations}))(plan.command) as ProjectStrategy|undefined;
+ if(plan&&strategy){
+  const excess=await measure(plan.position,async()=>strategyExcess(db,await savedProject(projectId),strategy));
+  if(excess)refuse(plan.position,'plan',strategyCapacityReason(excess),excess);
+ }
+ for(const {command,position} of packages){
+  const size=await measure(position,async()=>packageStartCapacity(db,await savedProject(projectId),command,strategy));
+  if(size&&!size.proposed.fits)refuse(position,'commission_package',packageCapacityReason(size),size.without.fits?size.proposed:size.without);
+ }
+}
+
 // Pass the director's strategy and accepted organization outputs into the
 // existing technical lifecycle; stored management plans are operational inputs.
-export async function organizationProjectEvidence(projectId:string){
+export async function organizationProjectEvidence(projectId:string,proposed?:ProjectStrategy){
  const db=getSupabaseAdminClient();
  const root=await db.from('project_organization_nodes').select('id').eq('project_id',projectId).eq('kind','project_director').single();
  if(root.error||!root.data)throw Error('Project Director ownership unavailable');
  const rootId=(root.data as {id:string}).id;
  const [plan,components]=await Promise.all([
-  db.from('project_organization_plans').select('purpose,direction,outcomes,milestones,organizations').eq('node_id',rootId).single(),
+  proposed?{data:proposed,error:null}:db.from('project_organization_plans').select('purpose,direction,outcomes,milestones,organizations').eq('node_id',rootId).single(),
   db.from('project_organization_nodes').select('id,area,objective,acceptance,evidence').eq('parent_id',rootId).eq('status','accepted'),
  ]);
  if(plan.error||components.error)throw Error('Project management direction unavailable');

@@ -105,6 +105,20 @@ export function nativePackageJsonText(value:unknown):string{
  return JSON.stringify(value);
 }
 
+// A package can name its approved milestone by the hash of its browser contract
+// instead of repeating it. Then the objective and the complete game contract
+// stay verbatim, and only records the evidence holds twice are referenced.
+function namedMilestoneEvidence<T extends Record<string,unknown>>(input:T,named:Record<string,unknown>,approved:Record<string,unknown>,writerLimit?:number):T|Record<string,unknown>{
+ const contractHash=named.contractHash;
+ if(typeof contractHash!=='string'||contractHash!==approved.browserContractHash||approved.index!==undefined&&named.index!==approved.index)return input;
+ const verified=new Set<number>();
+ const encoded={...input,evidence:verifiedPackageRows(input.evidence,contractHash,verified),
+  developmentEvidenceEncoding:'A receipt field that ends in Ref stands for the identical record at that place of this evidence. The milestone of the director work package is projectEvidence.approvedMilestone; its contractHash is the SHA-256 of the canonical browser contract of that milestone.',
+ };
+ const view=writerLimit===undefined?encoded:writerEvidence(encoded,writerLimit,verified);
+ return JSON.stringify(view).length<JSON.stringify(input).length?view:input;
+}
+
 /** Unpack the native JSON string once and reference only identical browser
  * steps. The complete model contract, current receipts and unique findings stay
  * intact. Saved objectives/evidence are never changed by this request view. */
@@ -119,7 +133,9 @@ export function encodeDevelopmentPackageEvidence<T extends Record<string,unknown
   const parsed=row(JSON.parse(raw));
   if(!parsed||nativePackageJsonText(parsed)!==raw)return input;
   workPackage=parsed;
-  contract=browserContract.parse(row(workPackage.milestone)?.contract);
+  const named=row(workPackage.milestone);
+  if(named&&!Object.hasOwn(named,'contract'))return namedMilestoneEvidence(input,named,milestone,writerLimit);
+  contract=browserContract.parse(named?.contract);
   if(digest(contract)!==milestone.browserContractHash)return input;
  }catch{return input;}
  const acceptance=row(game.acceptance);

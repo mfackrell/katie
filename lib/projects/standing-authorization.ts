@@ -126,7 +126,32 @@ export type StandingMeasurement={projectId:string;managerId:string;assignmentId:
  * failed session would have now. Resolves to its size and limit; rejects when it does not fit.
  */
 export type StandingMeasure=(request:StandingMeasurement)=>Promise<{chars:number;inputLimit:number}>;
+/** What this server measured of a start that did not fit its limits. Without anything to measure only its build stands for the attempt. */
+export type StandingStart={server?:unknown;objective?:string;evidence?:Record<string,unknown>;draftJobId?:string};
+/** Composes and measures the stopped start of a project in this phase, without a model call. Rejects when that is not possible now. */
+export type StandingStartMeasure=(request:{projectId:string;phase:string})=>Promise<StandingStart>;
 type Report=(message:string,detail:Record<string,unknown>)=>void;
+const reasonOf=(error:unknown)=>(error instanceof Error?error.message:'Unknown failure').slice(0,200);
+
+/**
+ * Asks the database to lift a stop of a start that did not fit. The database measures its own part, records the
+ * measurement when the start is held, and tries the same measurement only once. The build is part of it, so a new
+ * build is tried again. A measurement that could not be made is not sent: the database asks again.
+ */
+async function resumeStart(db:StandingDb,asked:Record<string,unknown>,measure:StandingStartMeasure,build:string|undefined,report:Report):Promise<StandingRound|null>{
+ const request={projectId:String(asked.projectId),phase:String(asked.phase)};
+ if(!UUID.test(request.projectId))return null;
+ if(!/^[0-9a-f]{40}$/.test(build??'')){report('Standing start retry needs the commit of this build',{project:request.projectId});return null;}
+ let start:StandingStart;
+ try{start=await measure(request);}
+ catch(error){report('Standing start measurement unavailable',{project:request.projectId,phase:request.phase,reason:reasonOf(error)});return null;}
+ const answer=await db.rpc('project_standing_resume',{p_project:request.projectId,p_evidence:{...start,phase:request.phase,build}});
+ if(answer.error){report('Standing start retry refused',{project:request.projectId,reason:databaseMessage(answer.error).slice(0,200)});return null;}
+ const round=answer.data as (StandingRound&{resumed?:unknown;held?:unknown;reason?:unknown})|null;
+ if(round?.resumed===true)return round;
+ if(round?.held===true)report('Standing start retry held',{project:request.projectId,phase:request.phase,reason:String(round.reason).slice(0,200)});
+ return null;
+}
 
 /**
  * A covered project that a named stop blocked returns to running by itself. The database alone decides which
@@ -134,23 +159,30 @@ type Report=(message:string,detail:Record<string,unknown>)=>void;
  * and the delay of each round); this is its one call per scheduler pass. An unreadable answer is an error, not a
  * guess.
  *
- * One stop is deterministic: a management session whose evidence did not fit its input limit. The database asks
- * for a measurement first (`attest`). Only a measurement that fits is passed back, and the database then makes
- * the scheduler's own transition; when it does not fit, or cannot be measured, nothing is changed.
+ * Two stops are deterministic, and the database asks for a measurement first (`attest`). For a management session
+ * whose evidence did not fit its input limit only a measurement that fits is passed back; when it does not fit, or
+ * cannot be measured, nothing is changed. For a phase start that did not fit its limits see `resumeStart`.
  */
-export async function resumeStandingProjects(db:StandingDb,measure?:StandingMeasure,report:Report=()=>{}):Promise<StandingRound[]>{
+export async function resumeStandingProjects(db:StandingDb,measure?:StandingMeasure,report:Report=()=>{},
+ start?:StandingStartMeasure,build=process.env.VERCEL_GIT_COMMIT_SHA):Promise<StandingRound[]>{
  const answer=await db.rpc('project_standing_resume_due',{});
  if(answer.error)throw Error('Standing management retry unavailable: '+databaseMessage(answer.error).slice(0,300));
  const due=answer.data as {resumed?:unknown;attest?:unknown}|null;
  if(!Array.isArray(due?.resumed))throw Error('Standing management retry returned no result');
  const rounds=[...due.resumed as StandingRound[]];
- if(!measure||!Array.isArray(due.attest))return rounds;
- for(const asked of due.attest as Array<Record<string,unknown>>){
+ if(!Array.isArray(due.attest))return rounds;
+ for(const asked of due.attest as Array<Record<string,unknown>|null>){
+  if(asked?.kind==='start_capacity'){
+   const round=start?await resumeStart(db,asked,start,build,report):null;
+   if(round)rounds.push(round);
+   continue;
+  }
+  if(!measure)continue;
   const request={projectId:String(asked?.projectId),managerId:String(asked?.managerId),assignmentId:String(asked?.assignmentId)};
   if(!UUID.test(request.projectId)||!UUID.test(request.managerId)||!UUID.test(request.assignmentId))continue;
   let fit:{chars:number;inputLimit:number};
   try{fit=await measure(request);}
-  catch(error){report('Standing evidence measurement does not fit',{project:request.projectId,manager:request.managerId,reason:(error instanceof Error?error.message:'Unknown failure').slice(0,200)});continue;}
+  catch(error){report('Standing evidence measurement does not fit',{project:request.projectId,manager:request.managerId,reason:reasonOf(error)});continue;}
   if(!Number.isSafeInteger(fit?.chars)||!Number.isSafeInteger(fit?.inputLimit)||fit.chars<1||fit.chars>fit.inputLimit)continue;
   const started=await db.rpc('project_standing_resume',{p_project:request.projectId,
    p_evidence:{assignmentId:request.assignmentId,chars:fit.chars,inputLimit:fit.inputLimit}});
