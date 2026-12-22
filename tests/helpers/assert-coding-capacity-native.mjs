@@ -93,6 +93,19 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
   try{await assert.rejects(fn(),pattern);}
   finally{await db.query('rollback to savepoint neg_capacity');await db.query('release savepoint neg_capacity');}
  };
+ // Facts the application states itself (the parent's objective, the deadline, tokens that cover the estimate, how
+ // often work may run, that composition and review write nothing): a wrong value of the lead refuses nothing and
+ // never reaches the stored contracts. Rolled back, so the claim can still decide.
+ const stated=async(claim,command,check)=>{
+  const writes=decisionWrites;
+  await db.query('savepoint stated_facts');
+  try{
+   await execute(claim,[command]);await db.query('reset role');
+   const stored=(await db.query('select c.role,c.contract from project_worker_contracts c join project_work_packages p on p.id=c.package_id where p.project_id=$1 and p.commissioned_by=$2',[project,claim.job.id])).rows;
+   assert.equal(stored.length,3);check(Object.fromEntries(stored.map(row=>[row.role,row.contract])));
+  }finally{await db.query('rollback to savepoint stated_facts');await db.query('release savepoint stated_facts');decisionWrites=writes;}
+ };
+ const stateParent=(claim,command)=>stated(claim,command,contracts=>{for(const contract of Object.values(contracts))assert.equal(contract.parentObjective,manager.objective);});
  await db.query('set role service_role');
  const offer=await one('select project_org_coding_capacity_offer($1,$2,$3) o',[owner,project,release]).then(x=>x.o);
  assert.equal(offer.stage,'authorize');assert.equal(offer.historicalMissions,96);assert.equal(offer.remainingMissions,0);
@@ -428,7 +441,7 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  const packageCommand99={action:'commission_package',workerId:coder99.id,writerId:coder99.id,reviewerId:reviewer99.id,milestoneIndex:0,objective:'Implement approved tic-tac-toe game',deliverables:['Playable game and scoped tests'],interfaces:[],acceptance:['Approved browser contract passes'],dependencies:[],paths:scopePaths,deadline,maxAttempts:2,tasks:{development:smart99('development',files99),compose:smart99('compose',[]),review:smart99('review',[])}};
  await deny(()=>execute(c,[packageCommand99,packageCommand99]));
  await deny(()=>execute(c,[{...packageCommand99,reviewerId:coder99.id}]));
- await deny(()=>execute(c,[{...packageCommand99,tasks:{...packageCommand99.tasks,development:{...packageCommand99.tasks.development,parentObjective:'Wrong parent objective'}}}]));
+ await stateParent(c,{...packageCommand99,tasks:{...packageCommand99.tasks,development:{...packageCommand99.tasks.development,parentObjective:'Wrong parent objective'}}});
  // Preserve the exact post-M101 appointment/grant topology. Native replay
  // uses the saved real M100 commands with the fixture's existing cutoff;
  // database-generated node/mission UUIDs are mapped only for the test.
@@ -552,11 +565,13 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  c=await schedule(manager);
  assert.ok(!history102Ids.includes(c.mission.id));
  for(const bad of [...invalid102,{...packageCommand99,workerId:analyst.id},{...packageCommand99,reviewerId:qa.id},{...packageCommand99,paths:['app/']},
-  {...packageCommand99,tasks:{...packageCommand99.tasks,development:{...packageCommand99.tasks.development,paths:[scopePaths[0]]}}},
-  {...packageCommand99,tasks:{...packageCommand99.tasks,review:{...packageCommand99.tasks.review,paths:[files99[0]]}}},
-  {...packageCommand99,tasks:{...packageCommand99.tasks,development:{...packageCommand99.tasks.development,parentObjective:'Invalid parent'}}}]){
+  {...packageCommand99,tasks:{...packageCommand99.tasks,development:{...packageCommand99.tasks.development,paths:[scopePaths[0]]}}}]){
   const writes=decisionWrites;await deny(()=>execute(c,[bad]));assert.equal(decisionWrites,writes);
  }
+ // Composition and review write nothing: files listed for them reach no stored contract and refuse nothing.
+ const readOnlyPaths=command=>stated(c,{...command,tasks:{...command.tasks,compose:{...command.tasks.compose,paths:[files99[0]]},review:{...command.tasks.review,paths:[files99[0]]}}},
+  ({development,compose,review})=>{assert.deepEqual(development.paths,command.tasks.development.paths);assert.deepEqual([compose.paths,review.paths],[[],[]]);});
+ await readOnlyPaths(packageCommand99);
  await deny(()=>execute(c,[packageCommand99,packageCommand99]));
  await deny(()=>execute(c,actual100));
  await deny(()=>execute(c,[{action:'grant_scope',nodeId:coder99.id,paths:scopePaths}]));
@@ -632,17 +647,21 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  const review103=planned103.tasks.review;
  const reviewBad=delta=>({...planned103,tasks:{...planned103.tasks,review:{...review103,...delta}}});
  const sqlCapacityCases=[
-  {command:reviewBad({inventory:[{item:'Oversized review evidence',contextChars:16000}]}),field:'tasks.review.contextChars'},
-  {command:reviewBad({estimate:{...review103.estimate,tokens:12001}}),field:'tasks.review.estimate.tokens*maxAssignments'},
+  {command:reviewBad({inventory:[{item:'Oversized review evidence',contextChars:16000}]}),
+   stated:({review})=>{const room=16000-smartJsonbChars(review);assert.ok(review.inventory[0].contextChars<=room&&review.inventory[0].contextChars>room-10,'The declared size is lowered to the room of one request');}},
+  {command:reviewBad({estimate:{...review103.estimate,tokens:12001}}),
+   stated:({review})=>{assert.equal(Number(review.tokens),12001);assert.equal(Number(review.estimate.tokens),12001);}},
   {command:reviewBad({estimate:{...review103.estimate,seconds:9999999}}),field:'tasks.review.estimate.seconds*maxAssignments'},
-  {command:reviewBad({deadline:new Date(Date.parse(deadline)+60000).toISOString()}),field:'tasks.review.deadline'}
+  {command:reviewBad({deadline:new Date(Date.parse(deadline)+60000).toISOString()}),
+   stated:({review})=>assert.equal(Date.parse(review.deadline),Date.parse(deadline))}
  ];
  const rejection='SMART estimated workload exceeds single-worker context, resources or execution window; decompose before dispatch';
- for(const {command,field} of sqlCapacityCases){
+ for(const {command,field,stated:check} of sqlCapacityCases){
   await deny(async()=>{await settle(c);await db.query('select project_org_decide($1,$2,$3)',[c.job.id,c.job.lease,JSON.stringify([command])]);},
    e=>e.code==='P0001'&&e.message===rejection&&String(e.where).includes("w.reviewer_id,'review'"));
   const writes=decisionWrites;
-  await deny(()=>execute(c,[command]),e=>e.evidence?.code==='smart_contract_capacity'&&e.evidence?.capacityFields?.some(f=>f.field===field));
+  if(check)await stated(c,command,check);
+  else await deny(()=>execute(c,[command]),e=>e.evidence?.code==='smart_contract_capacity'&&e.evidence?.capacityFields?.some(f=>f.field===field));
   assert.equal(decisionWrites,writes);
  }
  // In provider mode, the old database intentionally does not reconcile
@@ -650,7 +669,8 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  // financial gate) also rejects declared sizing above the worker allocation.
  for(const [bad,field] of [[reviewBad({tokens:16001}),'worker.'+reviewer99.id+'.totalContractTokens'],
   [{...planned103,tasks:{...planned103.tasks,compose:{...planned103.tasks.compose,tokens:16001}}},'worker.'+coder99.id+'.totalContractTokens'],
-  [reviewBad({maxAssignments:2}),'tasks.review.maxAssignments']]){
+  // Two assignments of this estimate need more than the reviewer's allocation holds.
+  [reviewBad({maxAssignments:2}),'worker.'+reviewer99.id+'.totalContractTokens']]){
   const writes=decisionWrites;
   await deny(()=>execute(c,[bad]),e=>e.evidence?.code==='smart_contract_capacity'&&e.evidence?.capacityFields?.some(f=>f.field===field));
   assert.equal(decisionWrites,writes);
@@ -734,16 +754,16 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  await db.query('DISCARD PLANS');
  c=await schedule(manager);
  assert.ok(!ids103.includes(c.mission.id));
- for(const {command,field} of sqlCapacityCases){
+ for(const {command,field,stated:check} of sqlCapacityCases){
   const writes=decisionWrites;
-  await deny(()=>execute(c,[command]),e=>e.evidence?.code==='smart_contract_capacity'&&e.evidence?.capacityFields?.some(f=>f.field===field));
+  if(check)await stated(c,command,check);
+  else await deny(()=>execute(c,[command]),e=>e.evidence?.code==='smart_contract_capacity'&&e.evidence?.capacityFields?.some(f=>f.field===field));
   assert.equal(decisionWrites,writes);
  }
- for(const bad of [{...planned103,reviewerId:coder99.id},{...planned103,workerId:analyst.id},{...planned103,paths:['app/']},
-  {...planned103,tasks:{...planned103.tasks,review:{...review103,parentObjective:'Wrong parent objective'}}},
-  {...planned103,tasks:{...planned103.tasks,review:{...review103,paths:[files99[0]]}}}]){
+ for(const bad of [{...planned103,reviewerId:coder99.id},{...planned103,workerId:analyst.id},{...planned103,paths:['app/']}]){
   const writes=decisionWrites;await deny(()=>execute(c,[bad]));assert.equal(decisionWrites,writes);
  }
+ await readOnlyPaths(planned103);
  await deny(()=>execute(c,[planned103,planned103]));
  await deny(()=>execute(c,actual100));
  await deny(()=>execute(c,[{action:'grant_scope',nodeId:coder99.id,paths:scopePaths}]));
@@ -1542,7 +1562,7 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  const task=(role,paths)=>({objective:role+' bounded milestone output',deliverable:role+' evidence',instruction:'Complete the exact approved milestone contract for '+role,parentObjective:manager.objective,capability:'analysis',acceptance:[{criterion:'Approved browser contract passes',evidence:'Same source verification'}],inventory:[{item:'Approved tic-tac-toe milestone',contextChars:1000}],estimate:{basis:'declared_inventory',rationale:'One bounded deliverable',uncertainty:'Verify actual output',tokens:1000,seconds:30},tokens:2000,maxAssignments:2,deadline,paths});
  const commission={action:'commission_package',workerId:newCoder.id,writerId:newCoder.id,reviewerId:newReviewer.id,milestoneIndex:0,objective:'Implement approved tic-tac-toe game',deliverables:['Playable game and scoped tests'],interfaces:[],acceptance:['Approved browser contract passes'],dependencies:[],paths:scopePaths,deadline,maxAttempts:2,tasks:{development:task('development',scopeFiles),compose:task('compose',[]),review:task('review',[])}};
  await deny(()=>execute(c,[{...commission,reviewerId:newCoder.id}]));
- await deny(()=>execute(c,[{...commission,tasks:{...commission.tasks,development:{...commission.tasks.development,parentObjective:'Wrong parent objective'}}}]));
+ await stateParent(c,{...commission,tasks:{...commission.tasks,development:{...commission.tasks.development,parentObjective:'Wrong parent objective'}}});
  await execute(c,[commission]);
  await db.query('reset role');
  const final98=await one('select * from work_projects where id=$1',[project]);
@@ -1582,7 +1602,7 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  const command={action:'commission_package',workerId:coder.id,writerId:coder.id,reviewerId:reviewer.id,milestoneIndex:0,objective:'Implement approved tic-tac-toe game',deliverables:['Playable game and scoped tests'],interfaces:[],acceptance:['Approved browser contract passes'],dependencies:[],paths:scopePaths,deadline,maxAttempts:2,tasks:{development:smart('development',files),compose:smart('compose',[]),review:smart('review',[])}};
  await deny(()=>execute(c,[{action:'grant_scope',nodeId:coder.id,paths:scopePaths}]),e=>e.evidence?.code==='commissioning_stage');
  await deny(()=>execute(c,[command,command]),e=>e.evidence?.code==='commissioning_stage');
- await deny(()=>execute(c,[{...command,tasks:{...command.tasks,development:{...command.tasks.development,parentObjective:'Wrong manager'}}}]));
+ await stateParent(c,{...command,tasks:{...command.tasks,development:{...command.tasks.development,parentObjective:'Wrong manager'}}});
  await deny(()=>execute(c,[{...command,workerId:analyst.id}]));
  await deny(()=>execute(c,[{...command,reviewerId:coder.id}]));
  await deny(()=>execute(c,[{...command,paths:['app/']}]));

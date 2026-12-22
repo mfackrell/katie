@@ -88,7 +88,7 @@ export async function assertDeterministicSpecificationCommissioning(db,c){
  // The provider count endpoint is stubbed in this offline native fixture. The
  // hash binds its explicit test result to the real shared execution request.
  const counted={provider:'openai',model:'gpt-5.3-codex',inputTokens:12345,requestHash:createHash('sha256').update(JSON.stringify(countRequest)).digest('hex'),checkedAt:new Date().toISOString()};
- const smart=load('@/lib/missions/specification-repair-request').retainedSpecificationSmart({request,sourceContract:original,job:compose,principal:director,worker:{...coder,agentVersion:saved.team.find(a=>a.id===coder.agent_id).version},missionDeadline:saved.deadline,projectDeadline:projectRow.deadline,counted,routingTokens:5174,now:Date.now()});
+ const smart=load('@/lib/missions/specification-repair-request').retainedSpecificationSmart({request,sourceContract:original,job:compose,principal:director,worker:{...coder,agentVersion:saved.team.find(a=>a.id===coder.agent_id).version},missionDeadline:saved.deadline,projectDeadline:projectRow.deadline,counted,routingTokens:5174,contextLimit:48000,now:Date.now()});
  assert.ok(JSON.stringify(smart).length+smart.inventory.reduce((n,i)=>n+i.contextChars,0)<48000,'Actual shared request inventory fits unchanged native context bound');
  for(const key of ['objective','deliverable','parentObjective','capability','acceptance','paths','tokens','maxAssignments'])assert.deepEqual(smart[key],original.contract[key],key+' retained from approved source SMART');
  await decide(manager,[{action:'authorize_assignment',assignmentId:compose.id,smart}]);

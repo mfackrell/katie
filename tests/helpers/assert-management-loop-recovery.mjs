@@ -163,10 +163,18 @@ export async function assertManagementLoopRecovery(db,x){
   const smart=(role,paths)=>({objective:role+' bounded deliverable',deliverable:role+' evidence',instruction:'Complete only the approved milestone contract',parentObjective:supervisor.objective,capability:'analysis',acceptance:[{criterion:'Approved browser contract passes',evidence:'Same source verification'}],inventory:[{item:'Approved milestone',contextChars:1000}],estimate:{basis:'declared_inventory',rationale:'One bounded deliverable',uncertainty:'Verification required',tokens:1000,seconds:30},tokens:2000,maxAssignments:2,deadline,paths});
   const command={action:'commission_package',workerId:coder.id,writerId:writer.id,reviewerId:reviewer.id,milestoneIndex:0,objective:'Implement the approved game',deliverables:['Approved game and tests'],interfaces:[],dependencies:[],acceptance:['Approved browser contract passes'],paths:scopePaths,deadline,maxAttempts:2,tasks:{development:smart('development',['app/milestone-3-tic-tac-toe/page.tsx']),compose:smart('compose',[]),review:smart('review',[])}};
   for(const paths of [scopePaths,['app/unauthorized.tsx'],['../escape.ts'],['app/milestone-3-tic-tac-toe/*.tsx']])await reject(()=>mocked(s,[{...command,tasks:{...command.tasks,development:smart('development',paths)}}]),/bounded file inventory|scope/);
+  // Who delegates is a fact of the project. SQL refuses any other text, and the application states the exact one
+  // itself, so a lead's wrong text neither refuses its decision nor reaches a stored contract.
+  const misnamed=JSON.parse(JSON.stringify(command));for(const task of Object.values(misnamed.tasks))task.parentObjective='Wrong immediate manager';
+  await reject(()=>decide(s,[misnamed]),/Specific measurable single-worker SMART/);
+  await db.query('savepoint stated_parent');
+  await mocked(s,[misnamed]);
+  await db.query('reset role');
+  assert.deepEqual((await db.query("select c.contract->>'parentObjective' objective from project_worker_contracts c join project_work_packages w on w.id=c.package_id where w.project_id=$1",[project])).rows.map(r=>r.objective),Array(3).fill(supervisor.objective));
+  await db.query('rollback to savepoint stated_parent');await db.query('release savepoint stated_parent');
   // The unchanged authoritative SQL and runtime diagnostic reject the same
   // malformed structures; no original production response is invented here.
   for(const [field,change] of [
-   ['parentObjective',c=>c.parentObjective='Wrong immediate manager'],
    ['estimate.uncertainty',c=>delete c.estimate.uncertainty],
    ['inventory[0].contextChars',c=>c.inventory[0].contextChars=-1],
    ['maxAssignments',c=>c.maxAssignments=0],
@@ -193,7 +201,7 @@ export async function assertManagementLoopRecovery(db,x){
    },e=>e.evidence?.smartFields?.includes('tasks.development.'+field));
    assert.equal((await db.query('select count(*)::int n from project_work_packages where project_id=$1',[project])).rows[0].n,0);
   }
-  console.log('SMART_FIELD_SQL_PARITY_PASS: exact parent, estimate, inventory, and assignment-limit diagnostics; SQL unchanged');
+  console.log('SMART_FIELD_SQL_PARITY_PASS: parent stated by the application; estimate, inventory, and assignment-limit diagnostics; SQL unchanged');
   await mocked(s,[command]);
   const packages=(await db.query('select * from project_work_packages where project_id=$1',[project])).rows;
   assert.equal(packages.length,1);assert.equal(packages[0].manager_id,supervisor.id);assert.equal(packages[0].worker_id,coder.id);

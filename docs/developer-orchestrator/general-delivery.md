@@ -138,6 +138,75 @@ Before 20261222080000 only a Functional Director counted, although the Director 
 and the refusal named nothing: a Director that had staffed its areas with workers was refused in every session, and the
 work it had assigned never started.
 
+### Usage of a covered project is a record
+
+A lead sizes the work it hands out before anyone has done it. Those figures (the tokens of a contract, a worker, a package,
+a mission or a specification stage, and what a call reserved) used to refuse the next call, contract, appointment, package,
+repair or resume, and a call that used more than it had reserved stopped the project. `project_usage_metered` is the one
+question behind the change (`20261222085000_usage_never_stops_covered_projects.sql`): it is true for a project of an
+organization that a standing authorization covers and that has no controls of its own (a provider trial, a benchmark
+project). For such a project
+
+- every call is still reserved, settled and recorded with its exposure, and no recorded figure refuses it: the room of a call
+  is what one call can hold, and a call above its reservation is recorded, named in the project's history
+  (`usage_above_reservation`), and neither stops the project nor freezes the coding account;
+- the calls that write up and review a delivered result are booked on the coding account and recorded there; the figures of
+  the last delivery plan bound the coding runs, and no other call;
+- a call whose answer never came blocks nothing for good ("A call whose outcome stayed unknown" below);
+- a lead's figures for its workers, contracts and packages bound nothing, and no share of another worker has to move for a
+  review;
+- the ways back of a stopped mission (a retried review or specification, a recovered dispatch, a provider that answers
+  again) stay open whatever the mission has used, and a project that an earlier release stopped for its usage resumes by
+  itself; a job that such a figure refused before any model answered gets the one recorded rerun every failed job has.
+
+Its share of the usage was also the only thing that ended two loops, so both are spaced instead
+(`project_org_management_resting`). A manager below the Director whose decisions were refused twice is not asked again at
+the next pass, although its work still waits for it: its superior has the exception and decides first, and the manager is
+asked again after 5, 10, 20 and then every 30 minutes, counted from its last refused session. A lead whose own assigned work
+failed twice in a row waits the same way before it decides about it again, unless other work, an exception or a package
+waits for its decision. The interval stays below the time after which a project without progress is stopped, a decision that
+changes something or work that is completed ends it, and so does a word of the owner. The root keeps the interval of the
+standing resume ("A management session that fails" below).
+
+Leases, deadlines, statuses, scope, the reviewer's independence, verified models, the attempts of an assignment and a package
+and the repair cycles are no usage and apply as before. A coding run still follows its delivery plan ("The delivery plan"
+above): the plan bounds each run, and a run that uses it up is followed by the next plan. Every other project keeps every
+limit. The server asks the same function where it would refuse a request first (`lib/missions/request-budget.ts`,
+`lib/projects/organization.ts`).
+
+### What a contract states by itself
+
+A decision is stored completely or not at all, so one wrong fact in one contract refused all of it. Leads were asked to copy
+or work out facts that the application already knows. `lib/projects/smart-completion.ts` now states them in every contract a
+lead writes, before the checks:
+
+| Fact | In | Stated as |
+|---|---|---|
+| `parentObjective`, `estimate.basis` | every contract | the objective of the node that decides; `declared_inventory` |
+| `deadline` | appointments, contracts, packages | the latest that the worker's, the lead's and the project's deadlines permit |
+| `maxAssignments`, `paths` | an assignment; read-only package work | one assignment and no files; a package contract at most the package's attempts, and one where it names no number |
+| `capability` | an assignment whose contract names none; saved lifecycle work | the capability of its command; what the saved work needs (its role, or the capability it was planned with) |
+| `tokens`, `estimate.tokens` | every contract | raised where they do not cover the estimate, or a research call's reservation; at most the largest figure a contract can state (999,999,999) |
+| `inventory[].contextChars` | saved lifecycle work, packages | lowered in proportion to the room of one request; the request itself is bounded again when it runs |
+| the package's `tokens`, `maxAttempts`, `deadline` | `commission_package`, whichever lead and milestone | what its own contracts need, within what the project permits; the deadline is the earliest of the three workers it names, its lead and the project |
+| the package's `ceilingMicrousd` | `commission_package` that names none, where usage is a record | the ceiling recorded for the project |
+| the saved contract | a correction (`expectedContractHash`) | the exact saved contract with its resources raised |
+
+What a lead decides is never written or changed: the objective, deliverable, instruction, acceptance criteria, reasons and
+estimated time of a contract and the exact files of a coding contract. A missing or oversized one is refused by name, as
+before; work that a lead assigns directly with more inventory than one request holds goes back to be split, and assigned work
+whose command and contract name two different capabilities goes back to be decided. A refused package names the numbers of
+each of its contracts. The checks of PostgreSQL are unchanged and see the completed contract.
+
+The size that saved lifecycle work may declare is the size of the request it runs in: `project_lifecycle_context_limit` in
+PostgreSQL and `lifecycleContextLimit` in the server are the same rule, and a test compares them. A game's specification and
+the independent review of its assessment hold 96,000 characters, everything else 48,000; the contract check had refused
+anything above 48,000 for both.
+
+The first limits of a coding package (`project_org_initial_native_package_limits`) keep room for its composition and review.
+Once a delivery plan had raised both of those contracts to the package's whole room for completion, the sum counted that room
+twice, and no later attempt had limits at all; the room is now never more than the package has beside its development.
+
 ### A changed objective
 
 A clarification (amend, answer, context) changes the objective the financial
@@ -396,7 +465,14 @@ resolve exceptions, commission the next step). When one ends without a decision:
   The call's receipt stays empty, because a receipt is proof of a provider
   response and there is none; the settlement and its basis are a project event
   (`unknown_call_settled`, `settlement: reservation_retained`). Nothing is
-  released. A call with a ledger projection still needs its provider receipt.
+  released. Since 20261222085000 the same holds, where usage is a record only
+  (`project_usage_metered`), for two more calls that refused every later coding
+  run, coding task and write-up and the closing of the project: one with a row
+  in the coding account, which is settled with it at the same reservation, and
+  one that nobody marked, because the process that made it ended. Both wait
+  until nobody can report the call any more (`project_call_abandoned`: its
+  coding run is over, or the worker that made it no longer holds the job). A
+  provider trial and a benchmark project still need the provider's receipt.
 - **The same coordination error twice.** Two identical coordination errors end
   a project as `failed`, which nothing resumes. A covered project is stopped
   instead, with the full text of the error, and retried as above.
@@ -449,7 +525,9 @@ bounded decision within what the work already authorises
 package attempts, the completion limit, contract and package tokens, cumulative
 token checks, the repair cycle limit, the identical-findings rule, the lease
 fences and the two-failure management bound stay as they are, and usage stays
-reserved, metered, settled and recorded.
+reserved, metered, settled and recorded. (Since 20261222085000 the token checks
+named here and below bound only a project whose usage is not merely recorded:
+"Usage of a covered project is a record" above.)
 
 | Event | Who decides | Bounded options | When nothing bounded remains | Way back |
 |---|---|---|---|---|
@@ -457,7 +535,7 @@ reserved, metered, settled and recorded.
 | The deployed browser check of the verified head fails | the same manager | the same | the same | the same |
 | A targeted repair leaves the same findings | nobody: no identical repair is started | none | named stop `repair_identical_findings` once the manager's repair decision is recorded (covered projects; a failure otherwise); a reopened final package stops with `repair_unavailable` before any session | a change of the recorded project state |
 | A failed research, specification or assessment job with every call settled | the manager of its contract, once | one rerun through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
-| A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
+| A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state; where usage is a record, also once by itself when only a recorded figure had refused the job |
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
 | Lifecycle work whose assignment no deadline within its reporting line (its worker, its manager and every node above them, a node past its own deadline included) and the project can hold | nobody: it is offered to no manager, work yet to run is not claimed, and its line is not reactivated | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
 | A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
@@ -539,7 +617,10 @@ reserved, metered, settled and recorded.
   contract or amendment for its work: running again, with a deadline no later
   than the project deadline (`mission_window_reopened`). Window accounting is
   unchanged. A new contract for its work has the read-only context ceiling of a
-  running mission; an amendment keeps the contract as it was admitted.
+  running mission; an amendment keeps the contract as it was admitted. The
+  window is what such work lacks, so an amendment that repeats the saved contract
+  unchanged reopens the mission too, and one decision may do so for each of
+  several jobs that wait in it (since 20261222085000).
 - **A refused job reaches its manager.** A claim refused for `SMART authority
   changed or expired`, `SMART assignment capacity exhausted`, `SMART cumulative
   token authority exhausted` or a missing manager admission flags the manager of
