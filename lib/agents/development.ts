@@ -256,15 +256,20 @@ export async function storePendingCheckpointEvidence(now=Date.now()){
  }
  return stored;
 }
-// A typed stop before the execution grant consumed nothing and produced no checkpoint.
-// The task then keeps the receipt of the run that holds its checkpoint; replacing it
-// would detach the task from the only evidence a continuation can be authenticated by.
-// Requires positive proof that the approval of this dispatch was never granted.
-async function ungrantedStopKeepsCheckpoint(task:AgentTask,receipt:{stopDetail?:{phase:string}},runId:number){
- const prior=task.external.receipt as {outcome?:string;run_id?:number}|undefined,approval=task.external.developerApprovalId;
- if(receipt.stopDetail?.phase!=='pregrant'||prior?.outcome!=='BLOCKED'||!Number.isSafeInteger(prior.run_id)||prior.run_id===runId||typeof approval!=='string')return false;
- const grants=await getSupabaseAdminClient().from('benchmark_execution_grants').select('id').eq('developer_approval_id',approval).limit(1);
- return !grants.error&&Array.isArray(grants.data)&&grants.data.length===0;
+// A run that never received an execution grant consumed nothing and produced no checkpoint, whatever its receipt
+// says: a failed installation, a failed read or a cancelled job reports no reason at all. The task then keeps the
+// receipt of the earlier run that holds its checkpoint; replacing it would detach the task from the only evidence
+// a continuation can be authenticated by.
+function holdsEarlierCheckpoint(task:AgentTask,runId:number){
+ const prior=task.external.receipt as {outcome?:string;run_id?:number}|undefined;
+ return prior?.outcome==='BLOCKED'&&Number.isSafeInteger(prior.run_id)&&prior.run_id!==runId;
+}
+// The stop of a dispatch whose run ended without a grant, in the shape the database reads for the approval it names:
+// the reason the run reported, or an interruption when it reported none.
+function ungrantedDispatchStop(task:AgentTask,receipt:{stop?:string;continuable?:boolean;stopDetail?:{detail:string}},approvalId:string,runId:number):DispatchStop{
+ return {kind:receipt.stop??'infrastructure',continuable:receipt.stop?receipt.continuable===true:true,phase:'dispatch',approvalId,
+  claimedAt:String(task.external.developerDispatchSince),releaseSha:typeof task.external.developerReleaseSha==='string'?task.external.developerReleaseSha:null,
+  detail:'Workflow run '+runId+' ended without an execution grant'+(receipt.stopDetail?.detail?': '+receipt.stopDetail.detail:'.')};
 }
 
 // A capacity-denied package can have paid, settled work but no changed source.
@@ -614,15 +619,17 @@ const RUN_LISTING_PAGE=100,RUN_LISTING_PAGES=10;
 // How many of a task's newest dispatch claims decide how long it waits; the wait reaches its maximum well before.
 const DISPATCH_CLAIMS_READ=20;
 
-// Whether nothing was granted for an approval: it is unconsumed and no execution grant names it. A failed read is
-// no answer, and no answer is never "nothing was granted".
-async function dispatchUngranted(approvalId:string){
+// Whether nothing was granted for an approval: it is unconsumed and no execution grant names it. Null when that
+// cannot be read: a failed read is no answer, and no answer is never "nothing was granted".
+async function approvalUngranted(approvalId:string):Promise<boolean|null>{
  const db=getSupabaseAdminClient();
  const approval=await db.from('benchmark_native_spending_approvals').select('id,consumed_at').eq('id',approvalId).maybeSingle<{id:string;consumed_at:string|null}>();
- if(approval.error||!approval.data||approval.data.consumed_at!==null)return false;
+ if(approval.error||!approval.data)return null;
+ if(approval.data.consumed_at!==null)return false;
  const grants=await db.from('benchmark_execution_grants').select('id').eq('developer_approval_id',approvalId).limit(1);
- return !grants.error&&Array.isArray(grants.data)&&grants.data.length===0;
+ return grants.error||!Array.isArray(grants.data)?null:grants.data.length===0;
 }
+async function dispatchUngranted(approvalId:string){return await approvalUngranted(approvalId)===true;}
 
 // The state of every development workflow run created between two instants (milliseconds), of every event.
 // Null when the listing is incomplete: more runs than the repository serves for one listing, or pages that do not
@@ -2166,14 +2173,20 @@ export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcc
     if (!parsed.success || parsed.data.issue_number !== issueNumber) continue;
     const receipt = parseCompletionReceipt(raw, binding.fullName, issueNumber, run.id, run.conclusion, project);
     if(task.external.checkpointRecoveryAuthorizationId&&receipt.outcome==='READY'&&(receipt.tested_head_sha!==task.external.checkpointRecoveryCandidate||receipt.reviewed_head_sha!==task.external.checkpointRecoveryCandidate))throw Error('Recovered review did not retain the authorized original implementation');
-    const ungranted=receipt.outcome!=='READY'&&await ungrantedStopKeepsCheckpoint(task,receipt,run.id);
-    if(ungranted&&task.status==='blocked'&&(task.external.ungrantedStop as {runId?:number}|undefined)?.runId===run.id)return task;
-    const updated=ungranted
-      ? await persist(task,'blocked','The run stopped before any paid work ('+receipt.stop+'). The preserved checkpoint and its receipt are unchanged.',
-        {...task.external,ungrantedStop:{runId:run.id,runUrl:run.html_url,approvalId:task.external.developerApprovalId,stop:receipt.stop,continuable:receipt.continuable===true,detail:receipt.stopDetail?.detail??''}})
-      : await persist(task, receipt.outcome === "READY" ? "ready" : "blocked", receipt.outcome === "READY" ? "Draft ready for owner approval. No merge or deployment." : "Independent workflow tests or review blocked completion.", { ...task.external, runUrl: run.html_url, prUrl: receipt.pr_url, receipt });
+    // Whether the run ever received its execution grant is the database's answer and not the receipt's.
+    const approvalId=receipt.outcome!=='READY'&&typeof task.external.developerApprovalId==='string'?task.external.developerApprovalId:null;
+    const ungranted=approvalId===null?false:await approvalUngranted(approvalId);
+    // Without that answer nothing is recorded: a receipt is never replaced on a doubt, and the next check asks again.
+    if(ungranted===null)return persist(task,task.status,'The run ended. Whether it received its execution grant could not be read; its result is recorded at the next check.');
+    const kept=ungranted&&holdsEarlierCheckpoint(task,run.id);
+    if(kept&&task.status==='blocked'&&(task.external.ungrantedStop as {runId?:number}|undefined)?.runId===run.id)return task;
+    const dispatchStop=ungranted?{dispatchStop:ungrantedDispatchStop(task,receipt,approvalId!,run.id)}:{};
+    const updated=kept
+      ? await persist(task,'blocked','The run stopped before any paid work ('+(receipt.stop??'no reason reported')+'). The preserved checkpoint and its receipt are unchanged.',
+        {...task.external,ungrantedStop:{runId:run.id,runUrl:run.html_url,approvalId,stop:receipt.stop??null,continuable:receipt.continuable===true,detail:receipt.stopDetail?.detail??''},...dispatchStop})
+      : await persist(task, receipt.outcome === "READY" ? "ready" : "blocked", receipt.outcome === "READY" ? "Draft ready for owner approval. No merge or deployment." : "Independent workflow tests or review blocked completion.", { ...task.external, runUrl: run.html_url, prUrl: receipt.pr_url, receipt, ...dispatchStop });
     // Keep the blocked run's diagnostics before its artifact can expire (best effort; periodic upkeep repeats it).
-    if(receipt.outcome!=='READY'&&!ungranted&&Date.now()<=deadline-20_000)await storeCheckpointEvidence(updated).catch(()=>null);
+    if(receipt.outcome!=='READY'&&!kept&&Date.now()<=deadline-20_000)await storeCheckpointEvidence(updated).catch(()=>null);
     if(receipt.outcome!=='READY'&&project&&!task.external.providerExecutionRelease&&!receipt.providerExecutionEvidence){
       // Nonbillable only: emit a recoverable owner proposal before any new execution.
       // Accounting/worker transitions may still be settling; owner reads revalidate.
