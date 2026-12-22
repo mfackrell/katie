@@ -55,9 +55,17 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,limits=poli
   }
   throw Error('unexpected table '+table);
  };
+ // The rows of a read hold the columns it selects (by the name it gives them), in the order it asks for (the rows of
+ // this file are newest first).
+ const shaped=(result,calls)=>{
+  if(!result.data)return result;
+  const columns=calls.find(call=>call[0]==='select')?.[1]??'*',order=calls.find(call=>call[0]==='order');
+  const rows=order?.[1]==='created_at'&&order[2]?.ascending!==false?[...result.data].reverse():result.data;
+  return {...result,data:rows.map(row=>columns==='*'?row:Object.fromEntries(columns.split(',').map(column=>column.split(':')[0]).filter(name=>name in row).map(name=>[name,row[name]])))};
+ };
  const db={from:table=>{const calls=[];const q={select(columns){calls.push(['select',columns]);return q;},eq(column,value){calls.push(['eq',column,value]);return q;},
    in(column,values){calls.push(['in',column,[...values]]);return q;},is(){return q;},or(){return q;},order(column,options){calls.push(['order',column,options]);return q;},limit(count){calls.push(['limit',count]);return q;},
-   returns:async()=>answer(table,calls),maybeSingle:async()=>{const rows=answer(table,calls);return {data:rows.data[0]??null,error:null};}};return q;},
+   returns:async()=>shaped(answer(table,calls),calls),maybeSingle:async()=>{const rows=shaped(answer(table,calls),calls);return {data:rows.data[0]??null,error:null};}};return q;},
   rpc:async(name,args)=>{assert.equal(name,'benchmark_lifecycle_live');seen.live.push(args.p_task);return {data:live[args.p_task]??needsOwner,error:null};}};
  const context={Date:clock(now),process:{env:{KATIE_NATIVE_BENCHMARK_DISPATCH:'enabled',VERCEL_ENV:'production',VERCEL_GIT_COMMIT_SHA:release}},console:{warn(){},error(){},info(){}},
   getSupabaseAdminClient:()=>db,deliveryPolicy:{upkeep:limits},...upkeepHelpers,

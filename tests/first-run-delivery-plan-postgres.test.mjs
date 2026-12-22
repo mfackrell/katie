@@ -624,8 +624,10 @@ test('an organization task stays prepared while the newest approval of its deleg
     assert.equal(await prepared(), false, 'a newest approval whose window ended, under a live one');
     await db.query(`update benchmark_native_spending_approvals set previous_developer_approval_id='${ids.next}' where id='${ids.foreignApproval}'`);
     assert.equal(await prepared(), false, 'an approval of another task never counts');
-    await db.query(`update project_organization_native_delegations set scope_hash='${hex('e', 64)}'; update benchmark_native_spending_approvals set deadline=now()+interval '1 hour'`);
-    assert.equal(await prepared(), false, 'a delegation of another scope');
+    await db.query(`update benchmark_native_spending_approvals set previous_developer_approval_id=null where id='${ids.foreignApproval}'; update benchmark_native_spending_approvals set deadline=now()+interval '1 hour'`);
+    assert.equal(await prepared(), true, 'the same chain, live again');
+    assert.equal(await part(`update project_organization_native_delegations set scope_hash='${hex('e', 64)}'`, prepared), false, 'a delegation of another scope');
+    assert.equal(await part(`update project_organization_native_delegations set node_id='${ids.manager}'`, prepared), false, 'a delegation of another node');
   });
 });
 

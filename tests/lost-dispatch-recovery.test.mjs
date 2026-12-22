@@ -25,14 +25,15 @@ function listed(params,runs){
  return {data:{total_count:matched.length,workflow_runs:matched.slice((page-1)*size,page*size)}};
 }
 
+const pick=(row,columns)=>row&&columns!=='*'?Object.fromEntries(columns.split(',').map(name=>name.trim()).filter(name=>name in row).map(name=>[name,row[name]])):row;
 function harness({task,runs=[],grants=[],consumedAt=null,listing=listed,upkeep=policy,approvalReadFails=false,grantReadFails=false}){
  const seen={listings:[],reads:[],writes:[],events:[],refusals:[],warnings:[]};
  const row={...task,external:structuredClone(task.external)};
  const db={from:table=>{
   const filters={};
-  const q={select(){return q;},eq(column,value){filters[column]=value;return q;},limit(){return q;},
+  let columns='*';const q={select(names='*'){columns=names;return q;},eq(column,value){filters[column]=value;return q;},limit(){return q;},
    maybeSingle:async()=>{seen.reads.push(table);
-    return approvalReadFails?{data:null,error:{message:'unavailable'}}:{data:table==='benchmark_native_spending_approvals'?{id:filters.id,consumed_at:consumedAt}:null,error:null};},
+    return approvalReadFails?{data:null,error:{message:'unavailable'}}:{data:table==='benchmark_native_spending_approvals'?pick({id:filters.id,consumed_at:consumedAt},columns):null,error:null};},
    then:(resolve,reject)=>{seen.reads.push(table);
     return Promise.resolve(grantReadFails?{data:null,error:{message:'unavailable'}}:{data:table==='benchmark_execution_grants'?grants.filter(grant=>grant.developer_approval_id===filters.developer_approval_id):[],error:null}).then(resolve,reject);},
    // Compare-and-set: only the row with exactly this status and this updated_at is written.
@@ -172,7 +173,7 @@ test('an incomplete listing decides nothing',async()=>{
  // A total that moves between two pages.
  const paged=Array.from({length:150},(_,index)=>completed(1000+index,10+index));
  let calls=0;
- const moving=harness({task:stopped(),runs:paged,listing:(params,runs)=>{const all=listed(params,runs);return {data:{total_count:all.data.total_count+calls++,workflow_runs:all.data.workflow_runs}};}});
+ const moving=harness({task:stopped(),runs:paged,listing:(params,runs)=>{const all=listed(params,runs);return {data:{total_count:all.data.total_count+(calls++?0:1),workflow_runs:all.data.workflow_runs}};}});
  assert.equal(await moving.recover(successor),false);
  assert.deepEqual(moving.seen.writes,[]);
  // More runs than one listing serves: every page it serves is read, and nothing is decided.
@@ -181,6 +182,10 @@ test('an incomplete listing decides nothing',async()=>{
  assert.deepEqual(flood.seen.listings.map(query=>query.page),Array.from({length:flood.seen.listings.length},(_,index)=>index+1));
  assert.ok(flood.seen.listings.length>1&&flood.seen.listings.length*flood.seen.listings[0].per_page<5000,'bounded paging');
  assert.deepEqual(flood.seen.writes,[]);
+ // As many runs as one listing serves at most: there may be more.
+ const full=harness({task:stopped(),listing:params=>({data:{total_count:1000,workflow_runs:Array.from({length:params.per_page},(_,index)=>completed(params.page*1000+index,10))}})});
+ assert.equal(await full.recover(successor),false);
+ assert.deepEqual(full.seen.writes,[]);
  // A total that is not a count, and a request that fails.
  const untyped=harness({task:stopped(),listing:()=>({data:{workflow_runs:[]}})});
  assert.equal(await untyped.recover(successor),false);
