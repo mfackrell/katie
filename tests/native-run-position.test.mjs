@@ -4,6 +4,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import vm from 'node:vm';
 import {createNativeWipCheckpointer} from '../scripts/benchmark/native-wip-checkpoint.mjs';
 import {recoveryCompletedEvidence,prepareRecovery,recoveryRefs,validateRecoveryRecords,loadRecoveryDiagnostics} from '../scripts/benchmark/native-wip-recovery.mjs';
@@ -24,6 +25,7 @@ const functions=(()=>{
 const snapshotOf=line('const snapshot=label=>');
 const completed=line('  onCompleted:(evidence,full)=>').slice('  onCompleted:'.length,-'});'.length);
 const authorityEnded=line('  if(phaseLiveError||phaseLive!==true){');
+const phaseArmed=line('  activeWipPhase={phase,reviewFindings:findings,...(reviewing');
 const runEnd=host.slice(host.indexOf(' try{preserveWip();}catch{'),host.indexOf(' // Upload only the exact capture'));
 const finalState=line(" snapshot('final');saveDiagnostics();");
 // The host prepares the run inside a guard of its own, opened once its checkpoint functions exist; the last handler
@@ -42,6 +44,45 @@ function archive(value){
 const plan={kind:'delivery-plan-v1',native:{model:'gpt-5.3-codex',phases:{implementation:{maxCalls:5,maxTokens:500},repair:{maxCalls:5,maxTokens:500},review:{maxCalls:5,maxTokens:500},final_review:{maxCalls:5,maxTokens:500}},
  rounds:{maxRepairs:1,maxReviews:1},run:{timeoutSeconds:3600},maxCalls:100,maxTokens:100000}};
 const bounds=readNativeDeliveryPlan({delivery:plan});
+const wide=readNativeDeliveryPlan({delivery:{...plan,native:{...plan.native,rounds:{maxRepairs:8,maxReviews:8}}}});
+
+// The recorded authority a run executed under, and what the next run of the task does before anything is granted:
+// it authenticates the stopped run's diagnostics and validates its checkpoint against that authority.
+function authorities(context){
+ const project={id:context.projectId,approved_hash:'scope',approval_hash:'scope',active_mission_id:'mission'};
+ const taskId='22222222-2222-4222-8222-222222222222';
+ // The authority each run executed under: its own consumed approval and its own grant.
+ const rows=new Map([['mission_assignments:'+taskId,{id:taskId,mission_id:'mission'}],['project_runs:mission',{project_id:project.id,binding:{...context,scopeHash:'scope'}}]]);
+ const identity=run=>{
+  const approvalId='approval-'+run,grantId='grant-'+run,executionEpoch=Number(run)-200;
+  rows.set('benchmark_native_spending_approvals:'+approvalId,{id:approvalId,task_id:taskId,project_id:project.id,trial_id:null,account_id:'account',consumed_at:'2026-10-31',actor_id:'owner',owner_id:'owner',protocol_digest:'protocol',model:'gpt-5.3-codex',developer_authority:{version:'ordinary-developer-v1'}});
+  rows.set('benchmark_execution_grants:'+grantId,{id:grantId,mission_assignment_id:taskId,project_id:project.id,trial_id:null,account_id:'account',execution_epoch:executionEpoch,owner_actor_id:'owner',repository:'mfackrell/katie',protocol_digest:'protocol',model:'gpt-5.3-codex',deadline:'2026-10-30',developer_approval_id:approvalId});
+  return {taskId,projectId:project.id,trialId:null,authorityKind:'ordinary-developer',approvalId,grantId,executionEpoch,approvedScopeHash:'scope',runId:run,runAttempt:'1'};
+ };
+ // One settled model call of a run, under its own grant.
+ const settledCall=(run,key)=>{
+  rows.set('mission_calls:'+key,{id:key,job_id:taskId,lease:'grant-'+run,actual_tokens:7});
+  rows.set('benchmark_budget_calls:operation-'+key,{id:'operation-'+key,account_id:'account',request_key:key,legacy_mission_call_id:key,actual_tokens:7,state:'settled'});
+  return {requestKey:key,operationId:'operation-'+key,actualTokens:7,settlement:'settled'};
+ };
+ const readOne=async(table,_column,value)=>{const row=rows.get(table+':'+value);assert.ok(row,'no '+table+' row for '+value);return structuredClone(row);};
+ // The blocked task as the next run of it finds it: its receipt names the run whose diagnostics are authenticated.
+ const blocked=run=>({id:taskId,repository_full_name:'mfackrell/katie',external:{issueNumber:829,receipt:{issue_number:829,run_id:Number(run),repository:'mfackrell/katie',outcome:'BLOCKED'}}});
+ const evidence=diagnostics=>async(path,binary)=>{
+  const run=Number(diagnostics.runId);
+  if(binary)return archive(diagnostics);
+  if(path.endsWith('/actions/runs/'+run))return {id:run,status:'completed',conclusion:'failure',event:'workflow_dispatch',path:'.github/workflows/autonomous-development.yml',head_branch:'main',repository:{full_name:'mfackrell/katie'},head_repository:{full_name:'mfackrell/katie'},head_sha:'a'.repeat(40),run_attempt:1};
+  return {total_count:1,artifacts:[{id:456,name:'native-execution-diagnostics',expired:false,size_in_bytes:1000,workflow_run:{id:run,head_sha:'a'.repeat(40)}}]};
+ };
+ const authenticate=async diagnostics=>{
+  const loaded=await loadRecoveryDiagnostics({task:blocked(diagnostics.runId),repository:'mfackrell/katie',github:evidence(JSON.parse(JSON.stringify(diagnostics)))});
+  assert.ok(loaded.record,'the diagnostics identify a checkpoint');
+  const completedEvidence=recoveryCompletedEvidence(loaded.record,loaded.diagnostics);
+  await validateRecoveryRecords({completedEvidence,record:loaded.record,task:blocked(diagnostics.runId),context,project,trialId:null,authorityKind:'ordinary-developer',accountId:'account',readOne});
+  return {record:loaded.record,completedEvidence};
+ };
+ return {project,taskId,identity,settledCall,readOne,blocked,evidence,authenticate};
+}
 
 // A real repository with a durable remote. `laterPackage` starts the run from source that earlier work packages
 // delivered, so the commit the run starts from differs from the project's original baseline.
@@ -61,41 +102,15 @@ function fixture(t,{laterPackage=false}={}){
   allowedPaths:[laterPackage?'app/pilot/second/':'app/pilot/'],...(laterPackage?{cumulativePaths:['app/pilot/']}:{}),contractHash:contractHash(contract),contract};
  const source=laterPackage?'app/pilot/second/a.mjs':'app/pilot/a.mjs';
  const requestFile=join(root,'request');writeFileSync(requestFile,projectMarker(context));
- const project={id:context.projectId,approved_hash:'scope',approval_hash:'scope',active_mission_id:'mission'};
- const taskId='22222222-2222-4222-8222-222222222222';
- // The authority each run executed under: its own consumed approval and its own grant.
- const rows=new Map([['mission_assignments:'+taskId,{id:taskId,mission_id:'mission'}],['project_runs:mission',{project_id:project.id,binding:{...context,scopeHash:'scope'}}]]);
- const identity=run=>{
-  const approvalId='approval-'+run,grantId='grant-'+run,executionEpoch=Number(run)-200;
-  rows.set('benchmark_native_spending_approvals:'+approvalId,{id:approvalId,task_id:taskId,project_id:project.id,trial_id:null,account_id:'account',consumed_at:'2026-10-31',actor_id:'owner',owner_id:'owner',protocol_digest:'protocol',model:'gpt-5.3-codex',developer_authority:{version:'ordinary-developer-v1'}});
-  rows.set('benchmark_execution_grants:'+grantId,{id:grantId,mission_assignment_id:taskId,project_id:project.id,trial_id:null,account_id:'account',execution_epoch:executionEpoch,owner_actor_id:'owner',repository:'mfackrell/katie',protocol_digest:'protocol',model:'gpt-5.3-codex',deadline:'2026-10-30',developer_approval_id:approvalId});
-  return {taskId,projectId:project.id,trialId:null,authorityKind:'ordinary-developer',approvalId,grantId,executionEpoch,approvedScopeHash:'scope',runId:run,runAttempt:'1'};
- };
- const readOne=async(table,_column,value)=>{const row=rows.get(table+':'+value);assert.ok(row,'no '+table+' row for '+value);return structuredClone(row);};
- // The blocked task as the next run of it finds it: its receipt names the run whose diagnostics are authenticated.
- const blocked=run=>({id:taskId,repository_full_name:'mfackrell/katie',external:{issueNumber:829,receipt:{issue_number:829,run_id:Number(run),repository:'mfackrell/katie',outcome:'BLOCKED'}}});
- const evidence=diagnostics=>async(path,binary)=>{
-  const run=Number(diagnostics.runId);
-  if(binary)return archive(diagnostics);
-  if(path.endsWith('/actions/runs/'+run))return {id:run,status:'completed',conclusion:'failure',event:'workflow_dispatch',path:'.github/workflows/autonomous-development.yml',head_branch:'main',repository:{full_name:'mfackrell/katie'},head_repository:{full_name:'mfackrell/katie'},head_sha:'a'.repeat(40),run_attempt:1};
-  return {total_count:1,artifacts:[{id:456,name:'native-execution-diagnostics',expired:false,size_in_bytes:1000,workflow_run:{id:run,head_sha:'a'.repeat(40)}}]};
- };
+ const authority=authorities(context),{taskId,authenticate}=authority;
  const refs=()=>recoveryRefs(workspace,taskId);
  const newRunner=()=>{rmSync(workspace,{recursive:true,force:true});command(root,'clone','-q','--branch','start',remote,workspace);};
- // What the next run of the task does before anything is granted: authenticate the stopped run's diagnostics,
- // validate its checkpoint against the recorded authority, and restore it into a new runner.
- const authenticate=async diagnostics=>{
-  const loaded=await loadRecoveryDiagnostics({task:blocked(diagnostics.runId),repository:'mfackrell/katie',github:evidence(JSON.parse(JSON.stringify(diagnostics)))});
-  assert.ok(loaded.record,'the diagnostics identify a checkpoint');
-  const completedEvidence=recoveryCompletedEvidence(loaded.record,loaded.diagnostics);
-  await validateRecoveryRecords({completedEvidence,record:loaded.record,task:blocked(diagnostics.runId),context,project,trialId:null,authorityKind:'ordinary-developer',accountId:'account',readOne});
-  return {record:loaded.record,completedEvidence};
- };
+ // The authenticated checkpoint is restored into a new runner.
  const restore=async diagnostics=>{
   const {record,completedEvidence}=await authenticate(diagnostics);newRunner();
   return prepareRecovery({completedEvidence,workspace,tempRoot:root,toolsRoot:resolve('scripts'),requestFile,context,record,refs:refs()}).restore();
  };
- return {root,remote,workspace,git,file,command,context,baseline,start,source,requestFile,project,taskId,identity,readOne,blocked,evidence,refs,newRunner,authenticate,restore};
+ return {root,remote,workspace,git,file,command,context,baseline,start,source,requestFile,...authority,refs,newRunner,restore};
 }
 
 // One run of the host from the point where its checkpointer exists to its end. `stage` is what happens in between.
@@ -133,6 +148,59 @@ async function lifecycleRun(f,{worker=()=>{},live=true,deadline=null,...options}
  return outcome(context);
 }
 const tree=(f,commit)=>f.git('rev-parse',commit+'^{tree}');
+
+// The same task without a repository: a commit is the name of the candidate it holds, and a saved checkpoint is the
+// record the checkpointer composes for it. What it asks is what the records say at every position of the lifecycle.
+function memory(){
+ const names=new Map(),name=(kind,text)=>{const sha=createHash('sha1').update(kind+' '+text).digest('hex');names.set(sha,text);return sha;};
+ let head='candidate 0',source=head,sequence=0;
+ const contract={path:'/',scenarios:[{name:'state',steps:[{action:'expectText',selector:'#state',value:'Ready'}]}]},start=name('commit',head);
+ const context={version:1,projectId:'11111111-1111-4111-8111-111111111111',baseSha:start,baselineSha:start,allowedPaths:['app/pilot/'],contractHash:contractHash(contract),contract};
+ const m={...authorities(context),context,start,workspace:null,root:null,requestFile:null,git:()=>name('commit',head),
+  work:{candidate:()=>Number(head.split(' ')[1]),write:text=>{source=text;},head:()=>name('commit',head),tree:()=>name('tree',head),commit:()=>{head=source;return name('commit',head);}},
+  worktreeEvidence:()=>({head:name('commit',head),status:source===head?[]:[' M app/pilot/a.mjs']}),
+  checkpointer:identity=>({save({phase,reviewFindings='',lastCompleted={},boundary=false}){
+   if(!(boundary?['implementation','review','repair','final-review','do_completion']:['implementation','repair']).includes(phase)||source===head&&!boundary)return null;
+   return JSON.parse(JSON.stringify({checkpointSha:name('checkpoint',identity.runId+' '+ ++sequence),ref:'refs/tags/katie-wip/'+identity.taskId+'/'+identity.runId+'-'+identity.runAttempt+'/'+sequence,
+    version:boundary?2:1,kind:'native-unverified-wip',verification:'unverified',...identity,originalBaselineSha:context.baselineSha,baseSha:context.baseSha,
+    approvedScope:{hash:identity.approvedScopeHash,allowedPaths:context.allowedPaths,contractHash:context.contractHash},
+    phase,sourceTreeSha:name('tree',source),completedCheckpointSha:name('commit',head),reviewFindings:reviewFindings.slice(0,1600),lastCompleted}));}}),
+  restore:async diagnostics=>{
+   const {record,completedEvidence}=await m.authenticate(diagnostics);head=names.get(record.completedCheckpointSha);source=names.get(record.sourceTreeSha);
+   return {verification:'unverified',phase:record.phase,checkpointSha:record.checkpointSha,completedCheckpointSha:record.completedCheckpointSha,reviewFindings:record.reviewFindings,
+    checkpointEvidence:structuredClone(record.lastCompleted),lastCompleted:structuredClone(completedEvidence)};
+  }};
+ return m;
+}
+const repositoryWork=f=>({candidate:()=>Number(/^candidate ([0-9]+)$/.exec(f.git('show','HEAD:'+f.source))[1]),write:text=>f.file(f.source,text),head:()=>f.git('rev-parse','HEAD'),tree:()=>tree(f,'HEAD'),
+ commit:label=>{f.git('add','app');f.git('-c','user.name=fixture','-c','user.email=fixture@example.invalid','commit','-qm',label);return f.git('rev-parse','HEAD');}});
+// A run of the actual lifecycle to its end. The n-th candidate is verified as `script.verified` says and reviewed as
+// `script.verdicts` says ([review, final review]); the last entry holds for every later candidate. The run ends at
+// step `end.at`, counted over paid phases and verifications: 'gate' when no time is left to start that step, 'fail'
+// when the step itself fails, a writing phase then leaving unfinished source.
+async function scriptedRun(f,{script,end=null,...options}){
+ const context=hostContext(f,options),steps=[],work=f.work??repositoryWork(f);
+ if(f.checkpointer){context.wip=f.checkpointer(f.identity(options.run));context.worktreeEvidence=f.worktreeEvidence;}
+ const of=list=>list[Math.min(work.candidate(),list.length)-1];
+ const reached=step=>{steps.push(step);return end?.how==='fail'&&end.at===steps.length;};
+ Object.assign(context,{lifecycle:executeNativeDevelopmentLifecycle,bounds:wide,finished:null,candidateIdentity:work.tree,
+  deadline:{canStart:()=>({allowed:!(end?.how==='gate'&&end.at===steps.length+1),required:900,remaining:10})},
+  worker:phase=>{const fails=reached(phase);context.lastCompleted={...context.lastCompleted,modelCall:f.settledCall(options.run,'call-'+options.run+'-'+steps.length)};
+   if(['implementation','repair'].includes(phase)){work.write(fails?'unfinished '+phase:'candidate '+((phase==='repair'?work.candidate():0)+1));return {fails};}
+   const verdict=fails?null:of(script.verdicts)[phase==='review'?0:1]?'pass':'changes_requested';
+   return {fails,decision:verdict&&{verdict,findings:verdict==='pass'?'nothing left to correct':'candidate '+work.candidate()+' needs a correction',reviewedHeadSha:work.head()}};},
+  commitCandidate:async label=>{const sha=work.commit(label);context.trustedCheckpointSha=sha;context.activeWipPhase=null;context.lastCompleted={...context.lastCompleted,checkpointSha:sha};return sha;},
+  verifyCandidate:async()=>{context.activeWipPhase={phase:'review',reviewFindings:context.lastCompleted.review?.findings??'',boundary:true};
+   if(reached('verification'))throw Error('NATIVE_HOST_DENIED: deterministic verification interrupted');
+   const passed=of(script.verified);return {passed,detail:passed?'all stages passed':'candidate '+work.candidate()+' failed a stage'};}});
+ await vm.runInNewContext('(async()=>{\n'+snapshotOf+'\n'+functions+'\nconst onCompleted='+completed+';\ntry{\n'+
+  ' finished=await lifecycle({recovery,bounds,deadline,candidateIdentity,verifyFirst:true,qualifiedLifecycle:true,observations:[],commitCandidate,verifyCandidate,onCompleted,\n'+
+  '  runPhase:async(phase,findings=\'\')=>{\n   const reviewing=[\'review\',\'final-review\'].includes(phase);\n'+
+  phaseArmed+'\n   const {fails,decision}=worker(phase);preserveWip();\n   if(fails)throw Error(\'NATIVE_HOST_DENIED: native \'+phase+\' failed; evidence retained\');\n'+
+  '   lastCompleted={...lastCompleted,phase};return decision??null;\n  }});\n'+
+  '}catch(error){failure=error;}finally{\n'+runEnd+finalState+'\n}\n})()',context);
+ return {...outcome(context),steps,finished:plain(context.finished)};
+}
 
 const rounds=(implementations,repairs)=>({key:bounds.key,implementations,repairs,reviews:0,finals:0});
 
@@ -351,6 +419,71 @@ test('under a delivery plan a first run that wrote nothing leaves an accepted bo
  assert.deepEqual(late.record.lastCompleted,{checkpointSha:g.start,nativeRounds:rounds(0,0)});assert.equal(late.record.version,2);
  const restored=await g.restore(late.diagnostics);
  assert.deepEqual(restored.lastCompleted,{checkpointSha:g.start,nativeRounds:rounds(0,0)});assert.equal(g.git('status','--porcelain'),'');
+});
+
+// Every way through the lifecycle under a delivery plan: `verified` and `verdicts` ([review, final review]) by candidate.
+const ways={
+ 'the first candidate is accepted':{verified:[true],verdicts:[[true,true]],
+  steps:['implementation','verification','review','final-review']},
+ 'the first candidate fails verification':{verified:[false,true],verdicts:[[true,true]],
+  steps:['implementation','verification','repair','verification','final-review']},
+ 'the first review asks for a correction':{verified:[true],verdicts:[[false,true],[true,true]],
+  steps:['implementation','verification','review','repair','verification','final-review']},
+ 'corrections follow failed verifications and a final review':{verified:[false,false,true],verdicts:[[true,true],[true,true],[true,false],[true,true]],
+  steps:['implementation','verification','repair','verification','repair','verification','final-review','repair','verification','final-review']},
+};
+const paidSteps=steps=>steps.filter(step=>step!=='verification');
+test('wherever a run ends in the lifecycle, the next run authenticates its record and finishes from there',async()=>{
+ let positions=0;
+ for(const [way,script] of Object.entries(ways)){
+  const whole=await scriptedRun(memory(),{run:'201',script});
+  assert.equal(whole.failure,null,way);assert.deepEqual(whole.steps,script.steps);assert.equal(whole.finished.finalReview.verdict,'pass');
+  for(const how of ['gate','fail'])for(let at=1;at<=script.steps.length;at++){
+   const m=memory(),where=way+': '+how+' at '+script.steps[at-1]+' (step '+at+')';
+   const first=await scriptedRun(m,{run:'201',script,end:{at,how}});
+   assert.ok(first.failure,where);assert.equal(first.finished,null,where);
+   assert.deepEqual(first.steps,script.steps.slice(0,how==='fail'?at:at-1),where);assert.ok(first.record,where+': the run saved its position');
+   const recovery=await m.restore(first.diagnostics).catch(error=>assert.fail(where+': '+error.message));
+   const second=await scriptedRun(m,{run:'202',script,recovery});
+   assert.equal(second.failure,null,where+': '+second.failure?.message);
+   assert.equal(second.finished.finalReview.verdict,'pass',where);assert.equal(second.finished.finalReview.reviewedHeadSha,m.work.head(),where);assert.equal(second.finished.candidateHead,m.work.head(),where);
+   // No finished paid phase is repeated and none is left out: only the interrupted one runs again.
+   assert.deepEqual([...paidSteps(script.steps.slice(0,at-1)),...paidSteps(second.steps)],paidSteps(script.steps),where);
+   positions++;
+  }
+ }
+ assert.equal(positions,50);
+});
+
+test('a run that ends in the final review of a repaired candidate without an earlier review is restored and finished',async t=>{
+ const f=fixture(t),script=ways['the first candidate fails verification'];
+ const ended=await scriptedRun(f,{run:'201',script,end:{at:5,how:'fail'}});
+ assert.match(ended.failure.message,/native final-review failed/);
+ assert.deepEqual({version:ended.record.version,phase:ended.record.phase,nextAction:ended.record.lastCompleted.adaptiveRepair.nextAction,review:ended.record.lastCompleted.review,initialReview:ended.record.lastCompleted.initialReview,repairPerformed:ended.record.lastCompleted.repairPerformed},
+  {version:2,phase:'final-review',nextAction:'final-review',review:undefined,initialReview:undefined,repairPerformed:true});
+ const {record}=await f.authenticate(ended.diagnostics),last=record.lastCompleted;
+ const validate=(change={},evidence={},kind='ordinary-developer')=>{
+  const completedEvidence={...structuredClone(last),...evidence};
+  return validateRecoveryRecords({completedEvidence,record:{...record,...change,lastCompleted:completedEvidence},task:f.blocked('201'),context:f.context,project:f.project,trialId:null,authorityKind:kind,accountId:'account',readOne:f.readOne});
+ };
+ await validate();
+ // Without the repair a review precedes the final review.
+ await assert.rejects(validate({},{repairPerformed:false}),/completed boundary review evidence missing/);
+ // A verification that failed or is unfinished, or that belongs to another candidate, carries no final review.
+ await assert.rejects(validate({},{verification:{...last.verification,passed:false}}),/completed boundary review evidence missing/);
+ await assert.rejects(validate({},{verification:{...last.verification,pending:true}}),/unfinished verification cannot be accepted/);
+ await assert.rejects(validate({},{verification:{...last.verification,head:'c'.repeat(40)}}),/adaptive verification binding missing/);
+ // An earlier review without a verdict, or another next step, is missing evidence and not a first review.
+ await assert.rejects(validate({},{review:{phase:'review',findings:'unreadable'}}),/completed boundary review evidence missing/);
+ await assert.rejects(validate({},{initialReview:{phase:'review',verdict:'pass',findings:'of an earlier candidate'}}),/completed boundary review evidence missing/);
+ await assert.rejects(validate({},{adaptiveRepair:{...last.adaptiveRepair,nextAction:'review'}}),/completed boundary review evidence missing/);
+ await assert.rejects(validate({phase:'do_completion'}),/completed boundary review evidence missing/);
+ // The completed work still needs its settled call.
+ await assert.rejects(validate({},{modelCall:undefined}),/completed boundary verification evidence missing/);
+ // The next run verifies the restored candidate again and starts with the review that was interrupted.
+ const second=await scriptedRun(f,{run:'202',script,recovery:await f.restore(ended.diagnostics)});
+ assert.equal(second.failure,null,second.failure?.message);assert.deepEqual(second.steps,['verification','final-review']);
+ assert.equal(second.finished.finalReview.verdict,'pass');assert.equal(second.finished.candidateHead,f.git('rev-parse','HEAD'));
 });
 
 test('a run that fails while the host prepares it is recorded with its stop, its position and its final state',async t=>{
