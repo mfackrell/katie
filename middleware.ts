@@ -22,7 +22,6 @@ const scheduledPaths=new Set([
   "/api/internal/reaction-replies/reconcile",
   "/api/internal/model-registry/refresh",
   "/api/internal/conversation-grading",
-  "/api/internal/memory-selection-evaluation",
   "/api/internal/standalone-pricing/refresh",
   "/api/internal/runpod-still/reconcile",
   "/api/internal/itm-stage2-recovery"

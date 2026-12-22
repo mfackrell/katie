@@ -31,9 +31,9 @@ const provider = (generate: (params: ChatGenerateParams) => Promise<ProviderResp
 const turn = { message: "How did we end up with the boat?", history: [], summary: "" };
 const params = (persona: string): ChatGenerateParams => ({ name: "Katie", persona, summary: "", user: "Question", history: [] });
 
-test("selection defaults to measuring only, and only exact values change prompts", () => {
-  assert.equal(memorySelectionMode({}), "shadow");
-  assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: "yes" }), "shadow");
+test("selection is on by default and can be switched off or to measuring only", () => {
+  assert.equal(memorySelectionMode({}), "on");
+  assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: " Shadow" }), "shadow");
   assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: "on" }), "on");
   assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: " OFF " }), "off");
 });
