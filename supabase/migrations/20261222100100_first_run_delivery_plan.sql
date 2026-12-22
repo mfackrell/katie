@@ -9,6 +9,13 @@
 -- ran keeps its rules unchanged. Both functions keep their signatures and grants.
 begin;
 
+do $require$
+begin
+ if to_regprocedure('public.developer_first_run_baseline(uuid)') is null
+  or to_regprocedure('public.project_org_native_condition(uuid,boolean)') is null
+ then raise exception 'The first-run baseline must be installed before its delivery plan'; end if;
+end $require$;
+
 create or replace function public.developer_delivery_position_refusal(s jsonb, cp jsonb)
  returns text
  language plpgsql

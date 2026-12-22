@@ -14,6 +14,7 @@ const upkeepHelpers=modules()('@/lib/projects/delivery-upkeep');
 const impediments=modules()('@/lib/projects/delivery-impediments');
 const DISPATCH_CLAIMS_READ=Number(source.match(/^const DISPATCH_CLAIMS_READ=(\d+);$/m)?.[1]);
 const compile=text=>ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+const APPROVAL_POSITION=vm.runInNewContext(compile(source.match(/^const APPROVAL_POSITION=[\s\S]*?;\n/m)[0])+';APPROVAL_POSITION');
 const start=source.indexOf('export async function maintainDeliveryAuthorizations(){'),end=source.indexOf('\nasync function repository(task: AgentTask) {',start);
 assert.ok(start>0&&end>start,'the upkeep is sliceable');
 const upkeepCode=compile(source.slice(start,end).replace('export async function','async function'))+';maintainDeliveryAuthorizations';
@@ -29,9 +30,11 @@ const needsOwner={state:'none',stale:false,capacity:null,snapshotHash:'h'.repeat
 // tasks: agent_tasks rows. approvals: newest first, as the pass orders them. coverage: true, false, or null when the
 // standing authorization cannot be read. ungranted: ids of approvals for which nothing was granted. live: what the
 // database answers about a task's authority (by task id; every other task needs a decision because its window ended).
-// claims: the recorded dispatch claims of a task (by task id, newest first), or null when they cannot be read.
-function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,limits=policy,now=NOW,live={},claims={},release='c'.repeat(40)}){
- const seen={statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],grantReads:[],impediments:[],named:[],claimReads:[],paused:[]};
+// claims: the recorded dispatch claims of a task (by task id, newest first), or null when they cannot be read; losses:
+// the same for the dispatches found lost. impediment: the latest recorded one of a task (by task id). qualified: what
+// the check of the running release answers (a commit, null, or an error it throws).
+function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,limits=policy,now=NOW,live={},claims={},losses={},impediment={},qualified=null,release='c'.repeat(40)}){
+ const seen={statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],grantReads:[],impediments:[],named:[],claimReads:[],lossReads:[],paused:[],committed:[],releaseAsked:0};
  const answer=(table,calls)=>{
   const where=(kind,column)=>calls.find(call=>call[0]===kind&&call[1]===column)?.[2];
   if(table==='work_projects')return {data:[{id:'project',active_mission_id:'mission'}],error:null};
@@ -40,12 +43,14 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,limits=poli
   if(table==='benchmark_native_spending_approvals'){
    const id=where('eq','id');
    if(id!==undefined){seen.named.push(id);return {data:approvals.filter(approval=>approval.id===id&&approval.task_id===where('eq','task_id')),error:null};}
+   assert.ok(calls.find(call=>call[0]==='select')[1].includes(APPROVAL_POSITION),'every approval is read with the position its run starts from');
    return {data:approvals.filter(approval=>where('in','task_id').includes(approval.task_id)),error:null};
   }
   if(table==='project_events'){
-   assert.deepEqual([where('eq','project_id'),where('eq','event')],['project','developer_native_dispatch_claimed']);
-   const task=where('eq','data->>taskId'),rows=claims[task]===undefined?[]:claims[task];
-   seen.claimReads.push(task);
+   const event=where('eq','event'),recorded={developer_native_dispatch_claimed:[claims,seen.claimReads],developer_native_dispatch_lost:[losses,seen.lossReads]}[event];
+   assert.equal(where('eq','project_id'),'project');assert.ok(recorded,event);
+   const task=where('eq','data->>taskId'),rows=recorded[0][task]===undefined?[]:recorded[0][task];
+   recorded[1].push(task);
    return rows===null?{data:null,error:{message:'unavailable'}}:{data:rows.slice(0,calls.find(call=>call[0]==='limit')[1]),error:null};
   }
   throw Error('unexpected table '+table);
@@ -57,11 +62,13 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,limits=poli
  const context={Date:clock(now),process:{env:{KATIE_NATIVE_BENCHMARK_DISPATCH:'enabled',VERCEL_ENV:'production',VERCEL_GIT_COMMIT_SHA:release}},console:{warn(){},error(){},info(){}},
   getSupabaseAdminClient:()=>db,deliveryPolicy:{upkeep:limits},...upkeepHelpers,
   standingAuthorization:async()=>{seen.coverageAsked++;if(coverage===null)throw Error('standing authorization unavailable');return coverage?'authorization':null;},
-  awaitsDecision:()=>false,awaitsAnnouncement:()=>false,announceLiveProposal:async()=>{},impedimentBacksOff:()=>false,latestImpediment:async()=>null,
-  commitOnStandingAuthorization:async()=>{},standingChecks:{},
+  awaitsDecision:state=>state.state==='pending',awaitsAnnouncement:()=>false,announceLiveProposal:async()=>{},impedimentBacksOff:(latest,hash)=>impediments.impedimentBacksOff(latest,hash,now),
+  latestImpediment:async(project,task)=>impediment[task]??null,
+  commitOnStandingAuthorization:async(db,checks,owner,state)=>{seen.committed.push(state.taskId);},standingChecks:{},
+  endsWithDeployment:impediments.endsWithDeployment,qualifiedOrdinaryDevelopmentRelease:async()=>{seen.releaseAsked++;if(qualified instanceof Error)throw qualified;return qualified;},
   continueDelivery:async input=>{seen.continued.push(input.taskId);return {state:'continued'};},
   prepareLifecycleOwnerProposal:async id=>{seen.proposed.push(id);return {state:'none',reasons:[]};},
-  ungrantedDispatchWait:impediments.ungrantedDispatchWait,DISPATCH_CLAIMS_READ,
+  fruitlessDispatchWait:impediments.fruitlessDispatchWait,samePosition:impediments.samePosition,DISPATCH_CLAIMS_READ,APPROVAL_POSITION,DISPATCH_LOST_EVENT:impediments.DISPATCH_LOST_EVENT,
   impedimentOf:impediments.impedimentOf,LifecycleImpediment:impediments.LifecycleImpediment,databaseMessage:impediments.databaseMessage,
   recordDispatchPause:async input=>{seen.paused.push({...input});return true;},
   recordLifecycleImpediment:async input=>{seen.impediments.push([input.taskId,input.impediment.reason]);return true;},
@@ -207,6 +214,90 @@ test('a blocked task whose claimed approval allows no further run is planned in 
  assert.deepEqual([next.seen.continued,next.seen.proposed],[['t-stopped'],[]]);
 });
 
+// Saved positions as approvals record them: the commit a first run starts from, the clean boundary a run leaves that
+// changed nothing, source saved in the middle of a phase, and a finished candidate that waits for its review.
+const hex=character=>character.repeat(40);
+const start0={kind:'first-run-baseline',version:'1',checkpointSha:hex('b')};
+const untouched={kind:'native-unverified-wip',version:'2',checkpointSha:hex('e'),completedSha:hex('b'),treeSha:hex('0'),phase:'implementation'};
+const unfinished=(tree='1')=>({...untouched,version:'1',treeSha:hex(tree)});
+const candidate=(action='review',sha='f')=>({...untouched,completedSha:hex(sha),treeSha:hex('2'),phase:action==='verification'?'implementation':action,nextAction:action});
+
+test('two approvals start from the same saved position only while source, phase and next step are the same',()=>{
+ const {samePosition}=impediments;
+ const same=[[start0,start0],[start0,untouched],[untouched,start0],[unfinished(),unfinished()],[candidate(),{...candidate(),checkpointSha:hex('9')}]];
+ for(const [a,b] of same)assert.equal(samePosition(a,b),true,JSON.stringify([a,b]));
+ const moved=[[start0,{...start0,checkpointSha:hex('a')}],[start0,unfinished()],[unfinished('1'),unfinished('3')],[untouched,candidate()],[candidate('review'),candidate('final-review')],
+  [candidate('review','f'),candidate('review','a')],[candidate('verification'),candidate('review')]];
+ for(const [a,b] of moved){assert.equal(samePosition(a,b),false,JSON.stringify([a,b]));assert.equal(samePosition(b,a),false);}
+ // What is not recorded equals nothing, not even itself.
+ for(const unknown of [null,undefined,{},{...start0,checkpointSha:null},{...candidate(),treeSha:null},{...candidate(),phase:null}])assert.equal(samePosition(unknown,unknown),false,JSON.stringify(unknown));
+});
+
+test('a granted run that left the task where it was counts like a dispatch that started nothing',async()=>{
+ const release='c'.repeat(40),SECOND=1000,before=policy.proposalRetrySeconds;
+ const claim=(approvalId,seconds)=>({data:{approvalId,taskId:'t',releaseSha:release},created_at:new Date(NOW-seconds*SECOND).toISOString()});
+ const run=async({stop='infrastructure',positions,granted=true,losses=[]})=>{
+  // positions: where each run started, newest first; the newest approval's own run is the latest claim.
+  const approvals=positions.map((position,index)=>approval('a'+(positions.length-index),'t',{deadline:index?past:future,consumed_at:granted?past:null,...position}));
+  const task={...claimed('t','a'+positions.length,'blocked')};task.external={...task.external,receipt:{outcome:'BLOCKED',run_id:5,stop}};
+  const h=pass({tasks:[task],approvals,claims:{t:positions.map((_,index)=>claim('a'+(positions.length-index),1+index*20000))},losses:{t:losses}});
+  await h.summary;return {proposed:h.seen.proposed,wait:h.seen.paused.length?(Date.parse(h.seen.paused[0].nextAttemptAt)-NOW)/SECOND:0};
+ };
+ // Two runs in a row ended outside the work and the second started where the first did: the third attempt waits.
+ assert.deepEqual(await run({positions:[start0,start0]}),{proposed:[],wait:before-1});
+ assert.deepEqual(await run({positions:[untouched,start0]}),{proposed:[],wait:before-1},'the clean boundary of a run that changed nothing is where it started');
+ assert.deepEqual(await run({positions:[candidate(),candidate(),candidate()]}),{proposed:[],wait:2*before-1});
+ // One such run is followed at once, and so is a run that brought the task forward or stopped for its own work.
+ assert.deepEqual(await run({positions:[start0]}),{proposed:['t'],wait:0});
+ assert.deepEqual(await run({positions:[unfinished(),start0]}),{proposed:['t'],wait:0},'the first of the two saved source');
+ assert.deepEqual(await run({positions:[candidate('final-review'),candidate('review')]}),{proposed:['t'],wait:0},'the first of the two finished a step');
+ assert.deepEqual(await run({positions:[start0,start0],stop:'run_time_exhausted'}),{proposed:['t'],wait:0},'the latest run used its time for work');
+ assert.deepEqual(await run({positions:[start0,start0],stop:null}),{proposed:['t'],wait:0});
+ // Runs without a grant and granted runs that changed nothing make one row.
+ assert.deepEqual(await run({positions:[{...start0,consumed_at:null},start0]}),{proposed:[],wait:before-1});
+ assert.deepEqual(await run({positions:[start0,{...start0,consumed_at:null}]}),{proposed:[],wait:before-1});
+});
+
+test('a dispatch for which no workflow run was ever created adds no wait and does not end the row',async()=>{
+ const release='c'.repeat(40),SECOND=1000;
+ const tasks=[claimed('t','a4','blocked')],approvals=['a4','a3','a2','a1'].map((id,index)=>approval(id,'t',{deadline:index?past:future,consumed_at:null}));
+ const claim=(approvalId,seconds)=>({data:{approvalId,taskId:'t',releaseSha:release},created_at:new Date(NOW-seconds*SECOND).toISOString()});
+ const lost=(approvalId,runs)=>({data:{approvalId,taskId:'t',runs},created_at:past});
+ const run=async(claims,losses)=>{const h=pass({tasks,approvals,claims:{t:claims},losses:{t:losses}});await h.summary;return [h.seen.proposed.length,h.seen.paused.length];};
+ const all=[claim('a4',1),claim('a3',3000),claim('a2',6000),claim('a1',9000)];
+ assert.deepEqual(await run(all,all.map(row=>lost(row.data.approvalId,0))),[1,0],'each of them already took the time after which a dispatch counts as lost');
+ assert.deepEqual(await run(all,all.map(row=>lost(row.data.approvalId,1))),[0,1],'a run that was created and never reported waits like any other');
+ assert.deepEqual(await run(all,[]),[0,1]);
+ assert.deepEqual(await run(all,[lost('a4',0)]),[1,0],'the latest dispatch created no run');
+ assert.deepEqual(await run(all,[lost('a3',0)]),[0,1],'one of them in the middle leaves the row of the others as it is');
+ assert.deepEqual(await run([claim('a4',1),claim('a3',3000),claim('a1',9000)],[lost('a3',0),lost('a1',0)]),[1,0],'only one of them created a run');
+ // Both histories are read once per task; when either cannot be read the task is left alone.
+ for(const [claims,losses] of [[null,[]],[all,null]]){
+  const h=pass({tasks,approvals,claims:{t:claims},losses:{t:losses}});await h.summary;
+  assert.deepEqual([h.seen.live,h.seen.proposed,h.seen.paused,h.seen.claimReads,h.seen.lossReads],[[],[],[],['t'],['t']]);
+ }
+});
+
+test('an impediment that a deployment ends is tried again as soon as production runs the head of main',async()=>{
+ const release='c'.repeat(40),hash='h'.repeat(64);
+ const tasks=['t1','t2'].map((id,index)=>({...claimed(id,'a'+(index+1),'blocked')})),approvals=tasks.map((task,index)=>approval('a'+(index+1),task.id));
+ const recorded=(reason,change={})=>({created_at:new Date(NOW-MINUTE).toISOString(),data:{reason,snapshotHash:hash,attempt:1,...change}});
+ const both=row=>({t1:row,t2:row});
+ const run=async(impediment,qualified,change={})=>{const h=pass({tasks,approvals,impediment,qualified,...change});await h.summary;return [h.seen.proposed.length,h.seen.releaseAsked];};
+ assert.deepEqual(await run(both(recorded('release_unqualified')),null),[0,1],'production is still behind: both tasks wait, and it was asked once');
+ for(const reason of ['release_unqualified','standing_release_unqualified'])
+  assert.deepEqual(await run(both(recorded(reason)),release),[2,1],reason+': production runs the head of main, and neither waits for its delay');
+ assert.deepEqual(await run(both(recorded('release_unqualified')),Error('unreachable')),[0,1],'an unread answer is no release');
+ assert.deepEqual(await run(both(recorded('evidence_unavailable')),release),[0,0],'every other impediment keeps its delay, and nothing is asked for it');
+ assert.deepEqual(await run(both(recorded('release_unqualified',{snapshotHash:'f'.repeat(64)})),null),[2,0],'another state than the recorded one is tried at once');
+ // The decision of a prepared plan waits, and is made, by the same rule.
+ const pending=Object.fromEntries(tasks.map(task=>[task.id,{state:'pending',taskId:task.id,stale:false,snapshotHash:hash,proposal:{},capacity:null,continuation:null}]));
+ for(const [qualified,committed] of [[null,[]],[release,['t1','t2']]]){
+  const h=pass({tasks,approvals,live:pending,impediment:both(recorded('release_unqualified')),qualified});await h.summary;
+  assert.deepEqual(h.seen.committed,committed);
+ }
+});
+
 test('a task whose dispatches in a row ended without a grant waits longer before each further attempt',async()=>{
  const release='c'.repeat(40),SECOND=1000;
  const tasks=[claimed('t-denied','a3','blocked')],approvals=[approval('a3','t-denied',{deadline:future,consumed_at:null}),approval('a2','t-denied',{consumed_at:null}),approval('a1','t-denied',{consumed_at:past}),approval('a0','t-denied',{consumed_at:null})];
@@ -237,26 +328,28 @@ test('a task whose dispatches in a row ended without a grant waits longer before
  assert.deepEqual([waitingTask.seen.claimReads,waitingTask.seen.proposed],[[],['t-wait']]);
 });
 
-test('the wait after dispatches without a grant doubles, ends, and starts again after a grant or a release',()=>{
- const {ungrantedDispatchWait,retryDelaySeconds}=impediments,release='c'.repeat(40),other='d'.repeat(40);
- const denied=(count,releaseSha=release)=>Array.from({length:count},(_,index)=>({claimedAt:NOW-index*MINUTE,releaseSha,granted:false}));
- const granted={claimedAt:NOW-9*MINUTE,releaseSha:release,granted:true};
- assert.equal(ungrantedDispatchWait([],release,NOW),0);
- assert.equal(ungrantedDispatchWait([granted,...denied(5)],release,NOW),0,'the latest dispatch received a grant');
- assert.equal(ungrantedDispatchWait(denied(1),release,NOW),0,'the first one is followed at once');
+test('the wait after fruitless dispatches doubles, ends, and starts again after a run that achieved something or a release',()=>{
+ const {fruitlessDispatchWait,retryDelaySeconds}=impediments,release='c'.repeat(40),other='d'.repeat(40);
+ const denied=(count,releaseSha=release)=>Array.from({length:count},(_,index)=>({claimedAt:NOW-index*MINUTE,releaseSha,ran:true,fruitless:true}));
+ const granted={claimedAt:NOW-9*MINUTE,releaseSha:release,ran:true,fruitless:false},unsent={...granted,ran:false,fruitless:true};
+ assert.equal(fruitlessDispatchWait([],release,NOW),0);
+ assert.equal(fruitlessDispatchWait([granted,...denied(5)],release,NOW),0,'the latest dispatch achieved something');
+ assert.equal(fruitlessDispatchWait([unsent,...denied(5)],release,NOW),0,'no workflow run was created for the latest dispatch');
+ assert.equal(fruitlessDispatchWait([...denied(2),unsent,...denied(1)],release,NOW),fruitlessDispatchWait(denied(3),release,NOW),'one without a workflow run is not counted and ends nothing');
+ assert.equal(fruitlessDispatchWait(denied(1),release,NOW),0,'the first one is followed at once');
  for(let count=2;count<=DISPATCH_CLAIMS_READ;count++){
-  const wait=ungrantedDispatchWait(denied(count),release,NOW);
+  const wait=fruitlessDispatchWait(denied(count),release,NOW);
   assert.equal(wait,Math.min(policy.proposalRetryMaxSeconds,policy.proposalRetrySeconds*2**(count-2))*1000,String(count));
   assert.equal(wait,retryDelaySeconds(count-1)*1000);
-  assert.equal(ungrantedDispatchWait(denied(count),release,NOW+wait),0,'it always ends');
-  assert.equal(ungrantedDispatchWait(denied(count),release,NOW+wait-1),1);
+  assert.equal(fruitlessDispatchWait(denied(count),release,NOW+wait),0,'it always ends');
+  assert.equal(fruitlessDispatchWait(denied(count),release,NOW+wait-1),1);
  }
- assert.equal(ungrantedDispatchWait(denied(DISPATCH_CLAIMS_READ),release,NOW),policy.proposalRetryMaxSeconds*1000,'the claims read are enough for the longest wait');
- assert.equal(ungrantedDispatchWait([...denied(2),granted,...denied(6)],release,NOW),ungrantedDispatchWait(denied(2),release,NOW),'a grant starts a new row');
- assert.equal(ungrantedDispatchWait([...denied(2),...denied(6,other)],release,NOW),ungrantedDispatchWait(denied(2),release,NOW),'so does a release');
- assert.equal(ungrantedDispatchWait(denied(6,other),release,NOW),0,'the first attempt under another release never waits');
- assert.equal(ungrantedDispatchWait(denied(3),null,NOW),ungrantedDispatchWait(denied(3),release,NOW),'an unknown release does not shorten it');
- assert.equal(ungrantedDispatchWait([{...denied(1)[0],claimedAt:NaN},...denied(4)],release,NOW),0,'a claim without a time is no reason to wait');
+ assert.equal(fruitlessDispatchWait(denied(DISPATCH_CLAIMS_READ),release,NOW),policy.proposalRetryMaxSeconds*1000,'the claims read are enough for the longest wait');
+ assert.equal(fruitlessDispatchWait([...denied(2),granted,...denied(6)],release,NOW),fruitlessDispatchWait(denied(2),release,NOW),'an achievement starts a new row');
+ assert.equal(fruitlessDispatchWait([...denied(2),...denied(6,other)],release,NOW),fruitlessDispatchWait(denied(2),release,NOW),'so does a release');
+ assert.equal(fruitlessDispatchWait(denied(6,other),release,NOW),0,'the first attempt under another release never waits');
+ assert.equal(fruitlessDispatchWait(denied(3),null,NOW),fruitlessDispatchWait(denied(3),release,NOW),'an unknown release does not shorten it');
+ assert.equal(fruitlessDispatchWait([{...denied(1)[0],claimedAt:NaN},...denied(4)],release,NOW),0,'a claim without a time is no reason to wait');
 });
 
 // The guard of authenticatedLifecycleCheckpoint, up to the point where the latest checkpoint is read.
@@ -288,6 +381,52 @@ test('the checkpoint of a dispatching task whose awaited claim lapsed is authent
  await assert.rejects(guard(resting(),{approval:{id:'leaf',consumed:false,revoked:false,deadline:Date.now()-60_000}}),refused,'no claim state');
  await assert.rejects(guard(resting(),null),refused,'no stable state');
  await assert.rejects(guard({...resting(),status:'submitted'},leaf()),/A blocked original development task is required/,'a submitted task');
+});
+
+test('the manager decides at once only where another attempt gives the same answer',()=>{
+ const {managerDecides,LifecycleImpediment}=impediments;
+ const first=(reason,detail=null)=>managerDecides(reason,detail,1),again=(reason,detail=null)=>managerDecides(reason,detail,2);
+ // The estimator reads saved state and its policy; only its prices are renewed without anyone deciding.
+ const refusals=[...readFileSync('scripts/benchmark/delivery-plan.mjs','utf8').matchAll(/(?:refuse|deny|fail)\('([a-z_]+)'/g)].map(match=>match[1]);
+ for(const reason of new Set(['input_invalid','policy_invalid','price_above_platform_maximum','checkpoint_invalid','platform_maximum_exceeded','statement_too_long','invalid',...refusals.filter(reason=>reason!=='prices_unavailable')]))
+  assert.equal(first('plan_'+reason),true,reason);
+ for(const attempt of [1,2,9])assert.equal(managerDecides('plan_prices_unavailable',null,attempt),false);
+ assert.equal(first('owner_rejected_these_terms'),true);
+ // The saved record of the run was refused: once may be a read that failed, twice is the record.
+ for(const detail of ['NATIVE_WIP_RECOVERY_DENIED: missing, expired or ambiguous trusted diagnostics','NATIVE_CONTEXT_DENIED: x']){
+  assert.equal(first('evidence_unavailable',{message:detail}),false);assert.equal(again('evidence_unavailable',{message:detail}),true);
+ }
+ assert.deepEqual([first('checkpoint_binding_differs'),again('checkpoint_binding_differs')],[false,true]);
+ // Everything else may end by itself, however often it was recorded; the database bounds that wait.
+ for(const reason of ['release_unqualified','evidence_unavailable','authority_state_unavailable','standing_authorization_unavailable','standing_decision_refused','calls_unsettled','receipt_missing','lost_dispatch','unexpected'])
+  for(const attempt of [1,2,9])assert.equal(managerDecides(reason,{message:'GitHub evidence read failed'},attempt),false,reason);
+ assert.equal(managerDecides('evidence_unavailable',{message:'the text NATIVE_WIP_RECOVERY_DENIED in the middle'},5),false,'only the refusal itself');
+ assert.equal(new LifecycleImpediment(impediments.RELEASE_UNQUALIFIED).reason,'release_unqualified');
+});
+
+test('an impediment is recorded with the hand-over to the manager exactly when the manager decides',async()=>{
+ const hash='h'.repeat(64),events=[];let now=NOW;
+ const db={from:table=>{const where={};let inserted=null,update=null;
+  const q={select(){return q;},eq(column,value){where[column]=value;return q;},limit(){return q;},order(){return q;},
+   returns:async()=>({data:events.filter(event=>event.event===where.event&&event.data.taskId===where['data->>taskId']).slice(-1),error:null}),
+   maybeSingle:async()=>({data:{status:'blocked',details:'earlier'},error:null}),
+   insert(row){inserted={...row,created_at:new Date(now).toISOString()};return q;},update(row){update=row;return q;},
+   then(ok){if(inserted)events.push(inserted);return Promise.resolve({data:null,error:null,update}).then(ok);}};
+  assert.ok(['project_events','agent_tasks'].includes(table));return q;}};
+ const {recordLifecycleImpediment,LifecycleImpediment}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/delivery-impediments');
+ const real=Date.now;Date.now=()=>now;
+ try{
+  const record=async(reason,detail)=>recordLifecycleImpediment({taskId:'task',projectId:'project',impediment:new LifecycleImpediment(reason,detail),snapshotHash:hash});
+  const last=()=>events.at(-1).data;
+  assert.equal(await record('evidence_unavailable',{message:'NATIVE_WIP_RECOVERY_DENIED: checkpoint run attempt mismatch'}),true);
+  assert.deepEqual([last().attempt,'handOver' in last()],[1,false]);
+  assert.equal(await record('evidence_unavailable',{message:'NATIVE_WIP_RECOVERY_DENIED: checkpoint run attempt mismatch'}),false,'not before its delay passed');
+  now+=policy.proposalRetrySeconds*1000;
+  assert.equal(await record('evidence_unavailable',{message:'NATIVE_WIP_RECOVERY_DENIED: checkpoint run attempt mismatch'}),true);
+  assert.deepEqual([last().attempt,last().handOver],[2,true]);
+  assert.equal(await record('plan_platform_maximum_exceeded',null),true);assert.deepEqual([last().attempt,last().handOver],[1,true]);
+  assert.equal(await record('release_unqualified',null),true);assert.deepEqual([last().attempt,'handOver' in last()],[1,false]);
+ }finally{Date.now=real;}
 });
 
 test('a wait before the next dispatch is recorded once per claim and says when the next attempt follows',async()=>{

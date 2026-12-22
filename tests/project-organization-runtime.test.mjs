@@ -64,6 +64,34 @@ test('a preparation that fails is made again while the task is young; afterwards
  answer={data:true,error:null};assert.match((await dispatch(task(0))).details,/original owner envelope/);
  assert.ok(prepared.every(call=>call.name==='project_org_prepare_native'&&call.args.p_lease===lease));
 });
+test('a failed repetition of the preparation never takes a decided plan from its task',async()=>{
+ const {preparationRetrySeconds}=JSON.parse(readFileSync('config/delivery-policy.json','utf8')).upkeep;
+ const id=randomUUID(),approvalId=randomUUID(),lease=randomUUID(),live={deadline:new Date(Date.now()+3600_000).toISOString(),consumed_at:null,revoked_at:null};
+ const dispatch=async(answer,external={developerApprovalId:approvalId,lifecycleProposalId:'proposal'},prepared={data:null,error:{code:'57014',message:'canceling statement due to statement timeout'}})=>{
+  const asked=[];
+  const db={from(table){const where={};const q={select(){return q;},eq(column,value){where[column]=value;return q;},
+    maybeSingle:async()=>{if(table!=='benchmark_native_spending_approvals')return{data:null,error:null};asked.push(where);return answer;}};return q;},rpc:async()=>prepared};
+  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/agents/store':{agentRpc:async(name,args)=>({...args,status:args.p_status,details:args.p_detail,external:args.p_external})}});
+  // Far beyond the bound that ends the preparation of a task without a decided plan.
+  const task={id,status:'dispatching',external,input:'Approved component',snapshot:{instructions:'Implement approved component'},repository_full_name:'mfackrell/katie',
+   created_at:new Date(Date.now()-10*preparationRetrySeconds*1000).toISOString()};
+  const {status,external:saved}=await load('@/lib/agents/development').dispatchDevelopment(task,{projectId:randomUUID(),organizationVersion:1},lease);
+  assert.deepEqual(saved,external,'the saved state is not changed');
+  return {status,asked};
+ };
+ const kept=await dispatch({data:live,error:null});
+ assert.equal(kept.status,'dispatching');assert.deepEqual(kept.asked,[{id:approvalId,task_id:id}],'the approval the task names, of this task');
+ assert.equal((await dispatch({data:null,error:{message:'unavailable'}})).status,'dispatching','an unread approval is no reason to end the task');
+ for(const [why,row] of Object.entries({lapsed:{...live,deadline:new Date(Date.now()-1000).toISOString()},granted:{...live,consumed_at:live.deadline},revoked:{...live,revoked_at:live.deadline},missing:null}))
+  assert.equal((await dispatch({data:row,error:null})).status,'blocked',why);
+ // A task that names no approval, or whose approval was claimed, waits for no dispatch claim; nothing is asked.
+ for(const external of [{},{developerApprovalId:approvalId,developerDispatchSince:live.deadline}]){
+  const other=await dispatch({data:live,error:null},external);
+  assert.equal(other.status,'blocked');assert.deepEqual(other.asked,[]);
+ }
+ // What the database decided for the manager still goes to the manager.
+ assert.equal((await dispatch({data:live,error:null},undefined,{data:false,error:null})).status,'blocked');
+});
 test('original envelope requires authenticated explicit autonomous-execution consent',async()=>{
  let authenticated=false;const calls=[];
  const load=modules({'@/lib/projects/owner-authorization':{verifiedProjectOwnerSession:async()=>authenticated},'@/lib/missions/store':{rpc:async(name,args)=>{calls.push({name,args});return true;}}});

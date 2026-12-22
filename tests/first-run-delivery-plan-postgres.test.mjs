@@ -1,7 +1,8 @@
 import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync, readdirSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {startCluster} from './helpers/controller-hygiene-postgres.mjs';
+import {definition, dispatchRecovery, files, newestFile, source} from './helpers/migration-source.mjs';
 
 // A development task for which nothing was ever granted has no checkpoint of its own. Its first delivery plan starts
 // from the commit its first run starts from (developer_first_run_baseline); the plan's position and continuation
@@ -11,21 +12,6 @@ import {startCluster} from './helpers/controller-hygiene-postgres.mjs';
 // (project_org_native_ready). The plan itself is decided without reading the two deadlines its decision moves
 // (project_org_native_condition). The functions are loaded exactly as the migrations define them (the newest
 // definition wins) into an isolated PostgreSQL with production's column lists. Synthetic rows only; no real identifiers.
-const dir = 'supabase/migrations/';
-const files = readdirSync(dir).filter(file => file.endsWith('.sql')).sort();
-const source = file => readFileSync(dir + file, 'utf8');
-const definition = (sql, name) => {
-  const start = sql.indexOf(`create or replace function public.${name}(`);
-  if (start < 0) return null;
-  const end = sql.indexOf('$function$;', start);
-  assert.ok(end > start, `${name} is terminated`);
-  return sql.slice(start, end + '$function$;'.length);
-};
-const newestFile = name => {
-  const found = files.filter(file => definition(source(file), name));
-  assert.ok(found.length, `${name} is defined by a migration`);
-  return found.at(-1);
-};
 const uuid = tail => '20000000-0000-4000-8000-0000000000' + tail;
 const ids = {project: uuid('a1'), other: uuid('a2'), mission: uuid('b1'), task: uuid('c1'), foreign: uuid('c9'), account: uuid('d1'),
   root: uuid('e1'), plan: uuid('e2'), next: uuid('e3'), foreignApproval: uuid('e9'), node: uuid('f1'), manager: uuid('f2'), sibling: uuid('f3'),
@@ -39,20 +25,7 @@ const created = Object.keys(signatures);
 const predecessors = ['developer_claim_dispatch_without_task4a_guard', 'developer_delivery_continuation_plan', 'developer_delivery_position_refusal',
   'project_org_prepare_native_hierarchy', 'recover_project_development_dispatch'];
 const functions = [...created, ...predecessors].sort();
-// The recovery of parked dispatches as its own migration defines it and the later migrations patched it.
-const recoverySource = (() => {
-  const own = source('20261027201000_development_dispatch_recovery.sql'), start = own.indexOf('CREATE FUNCTION public.recover_project_development_dispatch(');
-  let body = own.slice(start, own.indexOf('END $$;', start) + 'END $$;'.length);
-  for (const [file, pattern] of [
-    ['20261110010000_provider_controlled_game_trial.sql', /'public\.recover_project_development_dispatch\(uuid\)',\$old\$([\s\S]*?)\$old\$,\$new\$([\s\S]*?)\$new\$/],
-    ['20261203234500_ordinary_native_dispatch_wait.sql', /'public\.recover_project_development_dispatch\(uuid\)'[\s\S]*?\$old\$([\s\S]*?)\$old\$[\s\S]*?\$new\$([\s\S]*?)\$new\$/]]) {
-    const [, anchor, patch] = source(file).match(pattern);
-    assert.equal(body.split(anchor).length, 2, `${file} patches one line`);
-    // The second one keeps its line and adds the exclusion after it.
-    body = body.replace(anchor, () => patch.includes(anchor.trim().slice(0, 12)) ? patch : anchor + patch);
-  }
-  return body;
-})();
+const recoverySource = dispatchRecovery();
 
 test('the baseline, the readiness predicate and the three patches come in one re-runnable migration that grants only its three read functions', () => {
   const sql = source(newestFile('developer_first_run_baseline'));
@@ -166,6 +139,7 @@ before(async () => {
   const admin = await cluster.connect();
   await admin.query('create database otherhierarchy');
   await admin.query('create database otherclaim');
+  await admin.query('create database otherplan');
   first = source(newestFile('developer_first_run_baseline'));
   plan = source(newestFile('developer_delivery_position_refusal'));
   assert.equal(newestFile('developer_delivery_continuation_plan'), newestFile('developer_delivery_position_refusal'));
@@ -257,6 +231,15 @@ test('a predecessor that differs at a patched line refuses the whole migration a
   await other.query('rollback');
   assert.deepEqual(await added(other), [], 'nothing was created');
   assert.deepEqual(await definitions(other), claimBefore, 'the hierarchy is as it was');
+});
+
+test('the delivery plan of a first run refuses to be installed before its baseline', {timeout: 60000}, async () => {
+  const early = await cluster.connect('otherplan');
+  await install(early, {hierarchyBody: hierarchyAnchor, claim: claimSource});
+  const untouched = await definitions(early);
+  await assert.rejects(early.query(plan), /The first-run baseline must be installed before its delivery plan/);
+  await early.query('rollback');
+  assert.deepEqual(await definitions(early), untouched);
 });
 
 test('the replaced and patched functions keep their rights and configuration, and applying both migrations again changes nothing', async () => {
@@ -414,6 +397,10 @@ test('a claimed first-run plan that never received a grant is still at the commi
       ['saved state that is not an object', `update agent_tasks set external='[]'`],
     ]) assert.equal(await part(setup, baselineNow), null, label);
   });
+  // The project dispatcher starts a run without a developer grant. Its admission counts before the first claim as
+  // well, and for whatever project it was recorded.
+  for (const admission of [event('dispatch_admitted', {task: ids.task}), event('dispatch_admitted', {task: ids.task}).replace(ids.project, ids.other)])
+    for (const setup of ['', decided]) assert.equal(await within(setup + admission, baselineNow), null);
   // An attempted task without a plan decided from the baseline has no baseline.
   assert.equal(await within(`update agent_tasks set external=external||'{"attempted":true,"dispatchStartedAt":"x"}'`, baselineNow), null);
 });

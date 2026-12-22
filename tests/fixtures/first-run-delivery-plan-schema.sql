@@ -1,6 +1,6 @@
 -- Tables the first-run baseline, the organization readiness predicate, the delivery position and continuation rules,
 -- the dispatch claim and the hierarchy preparation read or write, with production's column lists (no constraints, no
--- rows). Used only by tests/first-run-delivery-plan-postgres.test.mjs.
+-- rows). Used by tests/first-run-delivery-plan-postgres.test.mjs and tests/delivery-next-step-postgres.test.mjs.
 create table public.agent_missions (id uuid, objective text, team jsonb, status text, max_calls integer, token_allowance integer, reserved_tokens integer, calls integer, actual_tokens integer, max_minutes integer, deadline timestamptz, result text, detail text, repository_id uuid, created_at timestamptz, updated_at timestamptz, project_id uuid, project_kind text, project_evidence jsonb, routing_calls integer);
 create table public.agent_tasks (id uuid, agent_id uuid, actor_id uuid, chat_id uuid, snapshot jsonb, definition_version integer, kind text, initial_input text, input text, repository_id uuid, repository_full_name text, request_id text, status text, details text, external jsonb, created_at timestamptz, updated_at timestamptz, execution_request_id text, execution_claimed_at timestamptz);
 create table public.benchmark_budget_accounts (id uuid, experiment_id uuid, arm text, owner_actor_id uuid, cap_tokens bigint, spent_tokens bigint, created_at timestamptz, frozen_at timestamptz, trial_id uuid, developer_task_id uuid, developer_project_id uuid);

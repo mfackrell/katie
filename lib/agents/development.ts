@@ -4,7 +4,7 @@ import {authenticateTask4aFailedRun,loadTask4aLinkedDiagnostics} from '../../scr
 import {encodeDeveloperHandoff,readDeveloperHandoff,classifyDeveloperDispatchAuthority,type DeveloperDispatchPayload} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
 import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryContinued,FirstRunBaseline,DispatchStop} from '@/lib/projects/lifecycle-owner-types';
 import deliveryPolicy from '@/config/delivery-policy.json';
-import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,ungrantedDispatchWait,recordLifecycleImpediment,recordDispatchRefusal,recordDispatchPause} from '@/lib/projects/delivery-impediments';
+import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,fruitlessDispatchWait,samePosition,endsWithDeployment,RELEASE_UNQUALIFIED,recordLifecycleImpediment,recordDispatchRefusal,recordDispatchPause,type SavedPosition} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
 import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval} from '@/lib/projects/delivery-upkeep';
 import {awaitsDecision,commitOnStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
@@ -602,7 +602,7 @@ async function releaseDescendsFrom(repositoryFullName:string,previous:string,nex
 // The database decides and records both release commits; the server attests the checkpoint and the ancestry.
 async function continueDelivery(input:{taskId:string;repositoryFullName:string;leafApprovalId:string|null;boundReleaseSha:string|null;release?:string|null}):Promise<DeliveryContinued>{
  const release=input.release??await qualifiedOrdinaryDevelopmentRelease();
- if(!release)throw new LifecycleImpediment('release_unqualified');
+ if(!release)throw new LifecycleImpediment(RELEASE_UNQUALIFIED);
  if(!input.boundReleaseSha||!SHA.test(input.boundReleaseSha))throw new LifecycleImpediment('release_binding_unknown');
  if(input.boundReleaseSha!==release){
   const descends=await releaseDescendsFrom(input.repositoryFullName,input.boundReleaseSha,release).catch(error=>{throw impedimentOf(error,'release_ancestry_unavailable');});
@@ -618,6 +618,9 @@ async function continueDelivery(input:{taskId:string;repositoryFullName:string;l
 const RUN_LISTING_PAGE=100,RUN_LISTING_PAGES=10;
 // How many of a task's newest dispatch claims decide how long it waits; the wait reaches its maximum well before.
 const DISPATCH_CLAIMS_READ=20;
+// The position an approval starts its run from, read from its recorded checkpoint without the rest of that record.
+const APPROVAL_POSITION=Object.entries({kind:'kind',version:'version',checkpointSha:'checkpointSha',completedSha:'completedCheckpointSha',treeSha:'sourceTreeSha',phase:'phase'})
+ .map(([name,field])=>name+':developer_authority->checkpoint->>'+field).join(',')+',nextAction:developer_authority->checkpoint->lastCompleted->adaptiveRepair->>nextAction';
 
 // Whether nothing was granted for an approval: it is unconsumed and no execution grant names it. Null when that
 // cannot be read: a failed read is no answer, and no answer is never "nothing was granted".
@@ -630,6 +633,14 @@ async function approvalUngranted(approvalId:string):Promise<boolean|null>{
  return grants.error||!Array.isArray(grants.data)?null:grants.data.length===0;
 }
 async function dispatchUngranted(approvalId:string){return await approvalUngranted(approvalId)===true;}
+
+// Whether a decided plan of the task still waits for its one dispatch claim, or whether that cannot be read.
+async function planAwaitsClaim(task:AgentTask):Promise<boolean>{
+ if(!awaitsDispatchClaim(task.external))return false;
+ const approval=await getSupabaseAdminClient().from('benchmark_native_spending_approvals').select('deadline,consumed_at,revoked_at')
+  .eq('id',String(task.external.developerApprovalId)).eq('task_id',task.id).maybeSingle<{deadline:string;consumed_at:string|null;revoked_at:string|null}>();
+ return Boolean(approval.error)||Boolean(approval.data&&approval.data.consumed_at===null&&approval.data.revoked_at===null&&Date.parse(approval.data.deadline)>Date.now());
+}
 
 // The state of every development workflow run created between two instants (milliseconds), of every event.
 // Null when the listing is incomplete: more runs than the repository serves for one listing, or pages that do not
@@ -682,7 +693,7 @@ async function recoverLostDispatch(approval:DeliveryApproval,task:AgentTask){
   external:{...task.external,dispatchStop:stop},updated_at:new Date().toISOString()},'id');
  if(blocked.error||blocked.data?.length!==1)return false;
  const noted=await db.from('project_events').insert({project_id:approval.project_id,event:DISPATCH_LOST_EVENT,
-  data:{taskId:task.id,approvalId:approval.id,claimedAt,releaseSha:stop.releaseSha,stop}});
+  data:{taskId:task.id,approvalId:approval.id,claimedAt,releaseSha:stop.releaseSha,runs:runs.length,stop}});
  if(noted.error)console.error('[Delivery] Lost dispatch not recorded',{approvalId:approval.id});
  return true;
 }
@@ -838,24 +849,39 @@ export async function maintainDeliveryAuthorizations(){
  if(!tasks.data.length)return summary;
  // Only tasks that already hold Developer authority; the first authorization of a task is a separate owner flow.
  // A task that holds only its first approval and never ran gets its first plan here.
- const approvals=await db.from('benchmark_native_spending_approvals').select('id,owner_id,task_id,project_id,deadline,revoked_at,consumed_at').in('task_id',tasks.data.map(task=>task.id))
-  .is('trial_id',null).or('developer_authority.not.is.null').order('created_at',{ascending:false}).limit(1000).returns<{id:string;owner_id:string;task_id:string;project_id:string;deadline:string;revoked_at:string|null;consumed_at:string|null}>();
+ const approvals=await db.from('benchmark_native_spending_approvals').select('id,owner_id,task_id,project_id,deadline,revoked_at,consumed_at,'+APPROVAL_POSITION).in('task_id',tasks.data.map(task=>task.id))
+  .is('trial_id',null).or('developer_authority.not.is.null').order('created_at',{ascending:false}).limit(1000).returns<{id:string;owner_id:string;task_id:string;project_id:string;deadline:string;revoked_at:string|null;consumed_at:string|null}&SavedPosition>();
  if(approvals.error)throw Error('Delivery upkeep cannot read Developer authority');
  // Whether a standing authorization covers the project; null when that cannot be read. An unread answer is neither
  // "covered" nor "not covered": the pass leaves the task alone, and no impediment is bound to its state for it.
  const coverage=(authority:{owner_id:string;project_id:string})=>standingAuthorization(db as unknown as StandingDb,authority.owner_id,authority.project_id)
   .then(id=>id!==null,error=>{console.warn('[Delivery upkeep] Standing authorization could not be read',error instanceof Error?error.message:'Unknown failure');return null;});
- // The recorded dispatch claims of a task and the grants of their approvals decide how long it waits. An unread
- // history is neither "wait" nor "go on": the pass leaves the task alone.
- const dispatchPause=async(taskId:string,projectId:string)=>{
-  const claims=await db.from('project_events').select('data,created_at').eq('project_id',projectId).eq('event','developer_native_dispatch_claimed')
-   .eq('data->>taskId',taskId).order('created_at',{ascending:false}).limit(DISPATCH_CLAIMS_READ).returns<{data:{approvalId?:unknown;releaseSha?:unknown};created_at:string}>();
-  if(claims.error){console.warn('[Delivery upkeep] Dispatch history could not be read');return Infinity;}
-  return ungrantedDispatchWait((claims.data??[]).map(claim=>{
-   // A claim whose approval was not read ends the row, like a granted one.
-   const approval=approvals.data?.find(item=>item.id===claim.data.approvalId);
-   return {claimedAt:Date.parse(claim.created_at),releaseSha:typeof claim.data.releaseSha==='string'?claim.data.releaseSha:null,granted:!approval||approval.consumed_at!==null};
+ // The recorded dispatch claims of a task and what came of each decide how long it waits. An unread history is
+ // neither "wait" nor "go on": the pass leaves the task alone.
+ const dispatchPause=async(task:{id:string;external:unknown},projectId:string)=>{
+  const history=(event:string)=>db.from('project_events').select('data,created_at').eq('project_id',projectId).eq('event',event)
+   .eq('data->>taskId',task.id).order('created_at',{ascending:false}).limit(DISPATCH_CLAIMS_READ).returns<{data:{approvalId?:unknown;releaseSha?:unknown;runs?:unknown};created_at:string}>();
+  const [claims,losses]=await Promise.all([history('developer_native_dispatch_claimed'),history(DISPATCH_LOST_EVENT)]);
+  if(claims.error||losses.error){console.warn('[Delivery upkeep] Dispatch history could not be read');return Infinity;}
+  const own=(approvals.data??[]).filter(approval=>approval.task_id===task.id);
+  const ended=(task.external as {receipt?:{stop?:unknown}|null}|null)?.receipt?.stop;
+  return fruitlessDispatchWait((claims.data??[]).map(claim=>{
+   // A claim whose approval was not read ends the row, like a run that brought the task forward.
+   const index=own.findIndex(approval=>approval.id===claim.data.approvalId),approval=own[index],next=own[index-1];
+   // A granted run is measured by the position the next approval starts from. Of the latest one only its stop is known
+   // yet: a failure outside the work counts, and the next approval shows whether source was saved nevertheless.
+   const fruitless=Boolean(approval)&&(approval.consumed_at===null||(next?samePosition(next,approval):ended==='infrastructure'));
+   return {claimedAt:Date.parse(claim.created_at),releaseSha:typeof claim.data.releaseSha==='string'?claim.data.releaseSha:null,fruitless,
+    ran:!(losses.data??[]).some(loss=>loss.data.approvalId===claim.data.approvalId&&loss.data.runs===0)};
   }),process.env.VERCEL_GIT_COMMIT_SHA??null,Date.now());
+ };
+ // The same impediment on an unchanged state waits for its retry delay. A missing deployment is no part of that state:
+ // once production runs the head of main the step is made without waiting. Asked at most once per pass.
+ let qualified:Promise<boolean>|null=null;
+ const backsOff=async(authority:{project_id:string},taskId:string,snapshotHash:string|null)=>{
+  const latest=await latestImpediment(authority.project_id,taskId);
+  if(!impedimentBacksOff(latest,snapshotHash))return false;
+  return !endsWithDeployment(latest!.data.reason)||!await(qualified??=qualifiedOrdinaryDevelopmentRelease().then(release=>release!==null,()=>false));
  };
  for(const task of tasks.data){
   if(summary.acted>=limits.maxActionsPerPass)break;
@@ -868,9 +894,9 @@ export async function maintainDeliveryAuthorizations(){
   // lapsed unclaimed, the task is planned here under the same gate: never when revoked, and only under the owner's
   // standing authorization (when it cannot be read, the task stays as it is for this pass).
   if(task.status==='dispatching'&&!firstRunCandidate(task.external)&&(authority.revoked_at!==null||Date.parse(authority.deadline)>Date.now()||await coverage(authority)!==true))continue;
-  // What follows a dispatch that ended without an execution grant waits longer each time in a row. The wait is
-  // recorded once with the time of the next attempt, so that it can be told from a task nobody continues.
-  const ended=task.status==='blocked'?claimedDispatchApproval(task.external):null,wait=ended===null?0:await dispatchPause(task.id,authority.project_id);
+  // What follows a dispatch that left the task where it was waits longer each time in a row. The wait is recorded
+  // once with the time of the next attempt, so that it can be told from a task nobody continues.
+  const ended=task.status==='blocked'?claimedDispatchApproval(task.external):null,wait=ended===null?0:await dispatchPause(task,authority.project_id);
   if(wait>0){
    if(Number.isFinite(wait))await recordDispatchPause({taskId:task.id,projectId:authority.project_id,approvalId:ended!,nextAttemptAt:new Date(Date.now()+wait).toISOString()});
    continue;
@@ -890,7 +916,7 @@ export async function maintainDeliveryAuthorizations(){
     if(covered===null)continue;
     if(covered){
      // The owner's standing authorization commits the live plan at once: nothing is announced and nothing waits.
-     if(impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))continue;
+     if(await backsOff(authority,task.id,snapshotHash))continue;
      summary.acted++;
      // A proposal that no longer matches the authenticated state is rebuilt there; the next pass decides the new one.
      await commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live);
@@ -902,7 +928,7 @@ export async function maintainDeliveryAuthorizations(){
     continue;
    }
    // The same impediment on an unchanged state waits for its retry delay; any change of state is retried at once.
-   if(impedimentBacksOff(await latestImpediment(authority.project_id,task.id),snapshotHash))continue;
+   if(await backsOff(authority,task.id,snapshotHash))continue;
    if(typeof action==='object')throw new LifecycleImpediment(action.impediment);
    summary.acted++;
    if(action==='continue'){
@@ -1047,8 +1073,9 @@ export async function dispatchDevelopment(task: AgentTask, project?: Context, as
         // The preparation is one database transaction: when it fails, nothing was granted, nothing was sent and it can
         // be made again. A young task is prepared again at its next poll, so a timeout or a verification that is being
         // renewed does not end it. The responsible manager decides about a task that still cannot be prepared then,
-        // and at once about a preparation the database answered with an exception for that manager.
-        if(delegated.error&&Date.now()-Date.parse(task.created_at??'')<deliveryPolicy.upkeep.preparationRetrySeconds*1000){
+        // and at once about a preparation the database answered with an exception for that manager. A task whose plan
+        // was decided is already prepared: a failed repetition never takes that plan from it.
+        if(delegated.error&&(Date.now()-Date.parse(task.created_at??'')<deliveryPolicy.upkeep.preparationRetrySeconds*1000||await planAwaitsClaim(task))){
           console.warn('[Native dispatch] Preparation failed and is made again',{task:task.id,reason:databaseMessage(delegated.error).slice(0,300)});
           return persist(task,'dispatching','The authority of this coding task could not be prepared yet. Nothing was sent; it is prepared again automatically.');
         }

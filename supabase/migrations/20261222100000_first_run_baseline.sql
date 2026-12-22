@@ -61,6 +61,9 @@ begin
   or exists(select 1 from benchmark_budget_calls c where c.account_id=root.account_id)
   or exists(select 1 from mission_calls c where c.job_id=p_task)
  then return null; end if;
+ -- A task the project dispatcher admitted runs outside a developer grant. That event cannot be changed or deleted,
+ -- and it is read by the task alone.
+ if exists(select 1 from project_events e where e.event='dispatch_admitted' and e.data->>'task'=p_task::text) then return null; end if;
  -- Never attempted: no attempt marker, no run marker and no claimed dispatch.
  if t.status in ('dispatching','blocked')
   and not (t.external ? 'attempted' and t.external->'attempted' is distinct from 'false'::jsonb)
@@ -74,7 +77,7 @@ begin
  -- continuation rules, which compare its checkpoint with this function, so the first one was created while the
  -- task was never attempted. From then on the task holds native developer authority: the dispatch recovery of
  -- ordinary project work leaves such a task alone, the dispatch claim of an ordinary task refuses a task of a
- -- project run, and an admission by the project dispatcher is excluded below. Only the native dispatch claim
+ -- project run, and an admission by the project dispatcher is excluded above. Only the native dispatch claim
  -- attempted the task, and that claim leads to work only through an execution grant, which is excluded above.
  if t.status in ('dispatching','blocked','submitted')
   and exists(select 1 from benchmark_native_spending_approvals x where x.task_id=p_task and x.id<>root.id
@@ -85,8 +88,6 @@ begin
    or (jsonb_typeof(t.external->'receipt')='object' and t.external#>>'{receipt,outcome}' is not distinct from 'BLOCKED'))
   and (not t.external ? 'developerApprovalId' or exists(select 1 from benchmark_native_spending_approvals x
     where x.task_id=p_task and x.id::text=t.external->>'developerApprovalId'))
-  and not exists(select 1 from project_events e join agent_missions m on m.project_id=e.project_id
-    where m.id=j.mission_id and e.event='dispatch_admitted' and e.data->>'task'=p_task::text)
  then return cp; end if;
  return null;
 end $function$;
