@@ -17,8 +17,9 @@ const sql = migration ? readFileSync(new URL(migration, migrationDir), 'utf8') :
 const REFUSED = 'Director must establish its purpose and justified functional organizations';
 const INCOMPLETE = 'Opening incomplete, decision not saved: ';
 const BOUND = 'Project management cannot achieve its objective within bounded retry authority';
-const WAY_OUT = '. Send it whole again: appoint a worker or functional_director with exactly each area, or plan only the areas you staff ([] is valid), then ready.';
+const WAY_OUT = '. Send it whole again: appoint a worker or functional_director with exactly each area, or drop an area a staffed one covers, then ready.';
 const UNSTAFFED = areas => INCOMPLETE + 'no direct report holds ' + areas.join(', ') + WAY_OUT;
+const NOBODY = INCOMPLETE + 'nobody is appointed. Send it whole again: appoint the workers or functional_directors the project needs, then ready.';
 const UNPLANNED = INCOMPLETE + 'no plan for the current objective. Send it whole again: plan, the appointments the plan needs, then ready.';
 
 let release;
@@ -103,23 +104,32 @@ test('the migration changes one rule and one refusal, and nothing the server may
   assert.deepEqual([...sql.matchAll(/create or replace function public\.([a-z_]+)\(/g)].map(m => m[1]), ['project_org_plan_gap', 'project_org_plan_ready']);
   assert.doesNotMatch(sql, /^\s*(insert|update|delete|grant|alter|drop|create table)\b/im, 'no record, privilege or table is changed');
   const {db} = await opening(false);
-  const definitions = () => scalar(db, `select jsonb_object_agg(proname,jsonb_build_array(md5(pg_get_functiondef(oid)),prosecdef,proacl::text)) from pg_proc
+  const definitions = () => scalar(db, `select jsonb_object_agg(proname,jsonb_build_array(md5(pg_get_functiondef(oid)),prosecdef,proconfig,proacl::text)) from pg_proc
     where pronamespace='public'::regnamespace and proname in ('project_org_plan_gap','project_org_plan_ready','project_org_decide_hierarchy')`);
-  const old = await definitions();
+  const decision = () => scalar(db, "select pg_get_functiondef('public.project_org_decide_hierarchy(uuid,uuid,jsonb)'::regprocedure)");
+  const old = await definitions(), released = await decision();
+  // As in production: a new function would be executable by the API roles unless the migration names each of them.
+  await db.query('alter default privileges in schema public grant execute on functions to anon, authenticated, service_role');
   await db.query(sql);
+  assert.equal((await decision()).replace(`'${INCOMPLETE}%',public.project_org_plan_gap(n.id)`, `'${REFUSED}'`), released, 'nothing else of the decision function changes');
   const first = await definitions();
   await db.query(sql);
   assert.deepEqual(await definitions(), first, 'a second run changes nothing');
   assert.notEqual(first.project_org_decide_hierarchy[0], old.project_org_decide_hierarchy[0]);
   for (const name of ['project_org_plan_ready', 'project_org_decide_hierarchy']) assert.deepEqual(first[name].slice(1), old[name].slice(1), name + ' keeps its privileges');
+  assert.deepEqual(first.project_org_plan_gap.slice(1, 3), [true, ['search_path=public, pg_temp']]);
   for (const role of ['anon', 'authenticated', 'service_role']) assert.equal(await scalar(db, "select has_function_privilege($1,'public.project_org_plan_gap(uuid)','execute')", [role]), false, role);
 
   // A decision function that does not carry the statement exactly once is left alone, and nothing of the migration stays.
-  const other = (await opening(false)).db;
-  await other.query(`do $x$ begin execute replace(pg_get_functiondef('public.project_org_decide_hierarchy(uuid,uuid,jsonb)'::regprocedure),'${REFUSED}','Another text'); end $x$`);
-  await assert.rejects(other.query(sql), /Unexpected opening check in project_org_decide_hierarchy/);
-  await other.query('rollback');
-  assert.equal(await scalar(other, "select to_regprocedure('public.project_org_plan_gap(uuid)') is null"), true);
+  const statement = `raise exception '${REFUSED}';end if;`;
+  assert.equal(released.split(statement).length, 2);
+  for (const changed of ["raise exception 'Another text';end if;", statement + 'if false then ' + statement]) {
+    const other = (await opening(false)).db;
+    await other.query(released.replace(statement, () => changed));
+    await assert.rejects(other.query(sql), /Unexpected opening check in project_org_decide_hierarchy/);
+    await other.query('rollback');
+    assert.equal(await scalar(other, "select to_regprocedure('public.project_org_plan_gap(uuid)') is null"), true);
+  }
 });
 
 test('a Director that staffs its declared areas with direct workers completes its opening in one decision', async () => {
@@ -184,10 +194,12 @@ test('the refusal names the open areas and what settles them, and the next decis
   await decide(db, [developer(ids, 'intake-delivery'), reviewer(ids, 'independent-qa'), READY]);
   assert.equal(await flagged(db, ids), false);
 
-  // The other way out: a plan that declares only what is staffed.
+  // The other way out: a new plan. One that declares no area still needs somebody appointed, or no phase has a worker.
   const second = await opening();
   await asked(second.db, second.ids);
   await decide(second.db, [plan(['independent-qa', 'intake-delivery'])]);
+  await asked(second.db, second.ids);
+  assert.equal((await refused(second.db, [plan([]), READY])).message, NOBODY);
   await asked(second.db, second.ids);
   await decide(second.db, [plan([]), developer(second.ids, 'delivery'), reviewer(second.ids, 'independent_qa'), READY]);
   assert.equal(await flagged(second.db, second.ids), false);
@@ -231,6 +243,10 @@ test('an area counts only through a direct report of this Director, and only for
   assert.equal(await ready(db, elsewhere.root), true, 'a plan without declared areas stays ready');
   await stored(db, 'update public.project_organization_nodes set parent_id=$2,depth=1 where project_id=$1 and name=$3', [ids.project, ids.root, 'Reviewer']);
   assert.equal(await gap(db, ids.root), null);
+  await stored(db, "update public.project_organization_nodes set area='independent_qa_2' where project_id=$1 and name='Reviewer'", [ids.project]);
+  assert.match(await gap(db, ids.root), /^no direct report holds independent_qa\. /, 'only exactly that area counts');
+  await stored(db, "update public.project_organization_nodes set area='independent_qa',status='accepted',deadline=now()-interval '1 hour' where project_id=$1 and name='Reviewer'", [ids.project]);
+  assert.equal(await gap(db, ids.root), null, 'an accepted report still holds its area, also after its deadline');
   // A plan row that names nothing is not staffed by anyone.
   await stored(db, "update public.project_organization_plans set organizations='[null]' where node_id=$1", [ids.root]);
   assert.match(await gap(db, ids.root), /^no direct report holds \(unnamed\)\. /);
@@ -241,10 +257,11 @@ test('an area counts only through a direct report of this Director, and only for
 
 test('the Director is told how its opening is accepted before it decides', () => {
   const {MANAGEMENT_INSTRUCTION, assertManagementCommands} = modules()('@/lib/projects/organization');
-  assert.match(MANAGEMENT_INSTRUCTION, /ready is refused until one of your direct reports, a worker or a Functional Director, holds exactly each declared area\./);
-  assert.match(MANAGEMENT_INSTRUCTION, /If directWorkerIds is empty, do NOT issue assign, authorize_assignment or commission_package; first appoint the workers you need/);
+  assert.match(MANAGEMENT_INSTRUCTION, /appoint them all the same\. Declare only areas you staff: the Project Director's ready is refused while nobody is appointed and until a direct report, a worker or a Functional Director, holds exactly each declared area\./);
+  assert.match(MANAGEMENT_INSTRUCTION, /If directWorkerIds is empty, do NOT issue assign, authorize_assignment or commission_package; first appoint the workers you need, unless a direct manager of yours staffs that work\./);
+  assert.match(MANAGEMENT_INSTRUCTION, /Missing workers alone are no reason for an exception: raise one only when your own tools, tokens or deadline do not cover the appointment\./);
   assert.match(MANAGEMENT_INSTRUCTION, /The Project Director appoints only kind worker with managementLevel worker, or kind manager with managementLevel functional_director\./);
-  assert.match(MANAGEMENT_INSTRUCTION, /Assigned work carries this contract and starts by itself after your decision; it needs no authorize_assignment\./);
+  assert.match(MANAGEMENT_INSTRUCTION, /Assigned work carries this contract and starts by itself once the Project Director's opening is complete; it needs no authorize_assignment\./);
   assert.match(MANAGEMENT_INSTRUCTION, /A rejected decision stored none of its commands, not even the correct ones: send the whole corrected decision again\./);
   const director = {id: 'd', kind: 'project_director', management_level: 'project_director'};
   assertManagementCommands(director, [], [{action: 'appoint', kind: 'worker', managementLevel: 'worker'}, {action: 'appoint', kind: 'manager', managementLevel: 'functional_director'}]);

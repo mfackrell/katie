@@ -24,17 +24,20 @@ create or replace function public.project_org_plan_gap(p_node uuid)
 as $function$
  select case when plan.node_id is null then
    'no plan for the current objective. Send it whole again: plan, the appointments the plan needs, then ready.'
-  else (select 'no direct report holds '
+  else coalesce((select 'no direct report holds '
     ||coalesce(string_agg(open.area,', ' order by open.place) filter (where open.used<=62),left(min(open.area) filter (where open.place=1),59)||'...')
     ||case when count(*) filter (where open.used>62 and open.place>1)>0
       then ' and '||count(*) filter (where open.used>62 and open.place>1)||' more' else '' end
-    ||'. Send it whole again: appoint a worker or functional_director with exactly each area, or plan only the areas you staff ([] is valid), then ready.'
+    ||'. Send it whole again: appoint a worker or functional_director with exactly each area, or drop an area a staffed one covers, then ready.'
    from (select named.area,row_number() over listed place,sum(length(named.area)+2) over listed-2 used
      from (select coalesce(declared.area,'(unnamed)') area,declared.position
        from jsonb_array_elements_text(plan.organizations) with ordinality declared(area,position)
        where not exists(select 1 from public.project_organization_nodes report where report.parent_id=plan.node_id and report.area=declared.area)) named
      window listed as (order by named.area,named.position)) open
-   having count(*)>0) end
+   having count(*)>0),
+   -- Without any direct report no phase of the project has a worker.
+   case when not exists(select 1 from public.project_organization_nodes report where report.parent_id=plan.node_id)
+    then 'nobody is appointed. Send it whole again: appoint the workers or functional_directors the project needs, then ready.' end) end
  from (select p_node id) asked
  left join public.project_organization_nodes n on n.id=asked.id
  left join public.work_projects p on p.id=n.project_id
