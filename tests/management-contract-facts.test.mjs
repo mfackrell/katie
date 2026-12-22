@@ -22,9 +22,10 @@ const contract = (over = {}) => ({objective: 'Compare the approved rules', deliv
   tokens: 100, deadline: at(24 * 700), ...over});
 
 // A project in the given phase: one Project Director with a developer and an independent reviewer.
-function session({phase = 'research', job = null, saved = null, metered = true, evidence = {}, attention = [], share = 100000, milestone = 0} = {}) {
+// `refusal` is what PostgreSQL answers to every decision; `correction` is the resource correction it computed for a failed job.
+function session({phase = 'research', job = null, saved = null, metered = true, evidence = {}, attention = [], share = 100000, milestone = 0, provider = false, refusal = null, correction = null, committed = [], reviewerDeadline = at(20)} = {}) {
   const worker = (nodeId, name, agentId, tools) => ({id: nodeId, project_id: project, parent_id: root, agent_id: agentId, kind: 'worker', management_level: 'worker', name, area: name, depth: 1,
-    status: 'active', decision_needed: false, objective: name + ' work', acceptance: ['The work is complete'], tools, token_limit: share, deadline: at(nodeId === reviewer ? 20 : 30), created_at: at(-9)});
+    status: 'active', decision_needed: false, objective: name + ' work', acceptance: ['The work is complete'], tools, token_limit: share, deadline: nodeId === reviewer ? reviewerDeadline : at(30), created_at: at(-9)});
   const rows = {
     work_projects: [{id: project, objective: PROJECT, team: Object.values(agent), approved_hash: SCOPE, approval_hash: SCOPE, phase, profile: 'game', deadline: at(100), milestone_index: milestone, cycles: 0, max_cycles: 8,
       active_mission_id: null, spec: {requirements: ['The game works'], milestones: [{title: 'One', contract: {path: '/game', scenarios: []}}, {title: 'Two', contract: {path: '/game', scenarios: []}}], finalContract: {path: '/game', scenarios: []}}}],
@@ -33,6 +34,7 @@ function session({phase = 'research', job = null, saved = null, metered = true, 
     worker(developer, 'Developer', agent.developer, ['development', 'analysis', 'research']), worker(reviewer, 'Reviewer', agent.reviewer, ['analysis', 'research'])],
     managed_agents: Object.values(agent).map(agentId => ({id: agentId, archived: false, config: {maxInputChars: 16000}})),
     project_organization_authority: [{project_id: project, ceiling_microusd: 750}],
+    project_work_packages: committed,
     agent_missions: [{id: lifecycle, project_id: project, project_kind: phase, status: 'running', objective: PROJECT, project_evidence: evidence, deadline: at(100),
       team: Object.values(agent).map(agentId => ({id: agentId, config: {maxInputChars: 16000}})), repository_id: null}],
     mission_assignments: job ? [{id: assignment, mission_id: lifecycle, job_key: 'work', role: 'work', agent_id: agent.reviewer, instruction: 'Find the sources.', payload: {}, dependencies: [], status: 'queued', attempts: 0,
@@ -48,8 +50,12 @@ function session({phase = 'research', job = null, saved = null, metered = true, 
       then: ok => Promise.resolve({data: single ? values[0] ?? null : values, error: null}).then(ok)};
     return q;
   }};
-  const answers = {project_provider_mode: false, project_usage_metered: metered, project_org_attention: attention, project_worker_request_correction: null, project_org_mission_reopenable: false, project_org_decide: true};
-  const rpc = async (name, args) => { calls.push({name, args}); if (!(name in answers)) throw Error('Unexpected call ' + name); return answers[name]; };
+  const answers = {project_provider_mode: provider, project_usage_metered: metered, project_org_attention: attention, project_worker_request_correction: correction, project_org_mission_reopenable: false, project_org_decide: true};
+  const rpc = async (name, args) => {
+    calls.push({name, args}); if (!(name in answers)) throw Error('Unexpected call ' + name);
+    if (name === 'project_org_decide' && refusal) throw Error(refused(refusal));
+    return answers[name];
+  };
   const {executeManagementClaim} = modules({'@/lib/data/supabase/admin': {getSupabaseAdminClient: () => db}, '@/lib/missions/store': {rpc},
     '@/lib/projects/initial-development-scope': {initialDevelopmentScopeCommand: async () => null}})('@/lib/projects/organization');
   const claim = {mission: {id: id(30), project_id: project, project_kind: 'management', calls: 0, project_evidence: {organizationNodeId: root, previousMissionId: lifecycle}},
@@ -63,6 +69,8 @@ function session({phase = 'research', job = null, saved = null, metered = true, 
   return {rows, calls, decide, instruction: () => instruction};
 }
 const decided = s => s.calls.filter(c => c.name === 'project_org_decide').length;
+const refused = message => 'Mission state operation failed: ' + JSON.stringify({code: 'P0001', details: null, hint: null, message});
+const TOO_LARGE = 'SMART estimated workload exceeds single-worker context, resources or execution window; decompose before dispatch';
 const hash = value => createHash('sha256').update(canonical(value)).digest('hex');
 
 test('a package that got only facts wrong is stored with the facts, whichever milestone it is for', async () => {
@@ -95,6 +103,82 @@ test('a package without a ceiling of its own is refused by name where the ceilin
   });
   assert.equal(decided(s), 0);
   assert.doesNotMatch(s.instruction(), /USAGE OF THIS PROJECT IS RECORDED/);
+});
+
+const packaged = (over = {}, task = {}) => ({action: 'commission_package', milestoneIndex: 1, workerId: developer, writerId: developer, reviewerId: reviewer, objective: 'Build the part', deliverables: ['The part'], interfaces: [],
+  acceptance: ['It works'], paths: ['app/game/'], dependencies: [], tokens: 90000, ceilingMicrousd: 500,
+  tasks: {development: contract({capability: 'development', paths: ['app/game/page.tsx'], tokens: 20000}), compose: contract(task), review: contract(task)}, ...over});
+
+test('a package for a later milestone states the room its workers have until that milestone is current', async () => {
+  // PostgreSQL gives the room of the assembled evidence only to the package of the current milestone.
+  const s = session({phase: 'development', milestone: 0});
+  const [now, later] = await s.decide([packaged({milestoneIndex: 0}, {inventory: [{item: 'Rules', contextChars: 40000}]}), packaged({}, {inventory: [{item: 'Rules', contextChars: 40000}]})]);
+  for (const role of ['compose', 'review']) {
+    assert.equal(now.tasks[role].inventory[0].contextChars, 40000, role);
+    const smart = later.tasks[role];
+    assert.ok(smart.inventory[0].contextChars > 13000 && smartJsonbChars(smart) + smart.inventory[0].contextChars <= 16000, role);
+  }
+});
+
+test('a refused size is named for the contract that was over, whichever commands the decision holds', async () => {
+  const large = contract({instruction: 'x'.repeat(4900), acceptance: Array.from({length: 40}, () => ({criterion: 'c'.repeat(250), evidence: 'e'.repeat(250)}))});
+  const s = session({phase: 'development', milestone: 0, refusal: TOO_LARGE});
+  const fits = packaged({milestoneIndex: 0}), over = packaged({}, large);
+  await assert.rejects(s.decide([fits, over]), error => {
+    const {code, position, action, capacityFields} = plain(error.evidence);
+    assert.deepEqual([code, position, action], ['smart_contract_capacity', 2, 'commission_package']);
+    assert.ok(capacityFields.some(f => f.field === 'tasks.compose.contextChars' && f.limit === 16000 && f.actual > 16000), JSON.stringify(capacityFields));
+    return true;
+  });
+  await assert.rejects(s.decide([over, over]), error => {
+    assert.equal(error.evidence.position, null);
+    assert.deepEqual([...new Set(plain(error.evidence.smartFields).map(f => f.split(' ').slice(0, 2).join(' ')))], ['command 1', 'command 2']);
+    return true;
+  });
+});
+
+test('where usage is a limit, a lead keeps the lower number of attempts it chose and reads what its share has left', async () => {
+  for (const [options, attempts] of [[{metered: false}, 2], [{metered: false, provider: true}, 2], [{metered: true}, 8]]) {
+    const s = session({phase: 'development', milestone: 1, ...options});
+    const [stored] = await s.decide([packaged({maxAttempts: 2})]);
+    assert.equal(stored.maxAttempts, attempts, JSON.stringify(options));
+  }
+  const highest = session({phase: 'development', milestone: 1, metered: false});
+  assert.equal((await highest.decide([packaged({maxAttempts: 20})]))[0].maxAttempts, 8);
+  // 900000 tokens of the lead, 850000 of them committed: the 80000 that the application wrote do not fit.
+  const s = session({phase: 'development', milestone: 1, metered: false, refusal: 'Package resources exceed delegated authority',
+    committed: [{id: id(40), project_id: project, manager_id: root, milestone_index: 0, token_limit: 850000}]});
+  await assert.rejects(s.decide([packaged({tokens: 1, ceilingMicrousd: 9000})]), error => {
+    assert.equal(error.evidence.code, 'package_resources');
+    assert.deepEqual(plain(error.evidence.capacityFields), [{field: 'tokens', actual: 80000, limit: 50000}, {field: 'ceilingMicrousd', actual: 9000, limit: 750}]);
+    return true;
+  });
+});
+
+test('a package that names an unusable worker is refused for that worker, not for the facts it could not be completed with', async () => {
+  // A manager of its own is a direct report, but no worker; the other worker's window is over.
+  const s = session({phase: 'development', milestone: 1, reviewerDeadline: at(-1)}), manager = id(8);
+  s.rows.project_organization_nodes.push({...s.rows.project_organization_nodes[1], id: manager, agent_id: id(15), kind: 'manager', management_level: 'functional_director', tools: ['manage', 'analysis']});
+  await assert.rejects(s.decide([packaged({writerId: manager}, {deliverable: ''})]), error => {
+    assert.deepEqual(plain(error.evidence.smartFields), ['writerId', 'reviewerId', 'tasks.compose.deliverable', 'tasks.review.deliverable']);
+    assert.match(error.message, /writerId, reviewerId: name active direct workers of yours whose deadline has not passed$/);
+    return true;
+  });
+  assert.equal(decided(s), 0);
+});
+
+test('a correction the application computed keeps the refusal of PostgreSQL as its record, and a lead reads its own by name', async () => {
+  // The owner's resume of a project without a standing authorization recognises exactly this record.
+  const REFUSAL = 'Resource amendment exceeds existing authority or has execution evidence';
+  const saved = contract({parentObjective: LEAD, tokens: 15000, deadline: at(5), maxAssignments: 1, paths: [], estimate: {...contract().estimate, basis: 'declared_inventory', tokens: 15000}});
+  const failed = {status: 'failed', result: {detail: 'Native request denied', admissionDenied: true}, detail: 'Native request denied'};
+  const correction = {assignmentId: assignment, workerId: reviewer, contractId: id(20), expectedContractHash: hash(saved), resources: {tokens: 21750, estimatedTokens: 21750, deadline: at(5)}};
+  const computed = session({job: failed, saved, metered: false, correction, refusal: REFUSAL});
+  await assert.rejects(computed.decide([]), error => { assert.equal(error.message, refused(REFUSAL)); assert.equal(error.evidence, undefined); return true; });
+  assert.deepEqual([decided(computed), computed.instruction()], [1, ''], 'no model was asked');
+  const asked = session({job: {}, saved, metered: false, attention: [{manager_id: root, assignment_id: assignment, reason: 'returned_assignment'}], refusal: REFUSAL});
+  await assert.rejects(asked.decide([{action: 'authorize_assignment', assignmentId: assignment, expectedContractHash: hash(saved), smart: {...saved, tokens: 21750}}]),
+    error => { assert.deepEqual([error.evidence.code, error.message], ['resource_amendment', REFUSAL]); return true; });
 });
 
 test('a resource correction is stored as the saved contract with its new resources, whatever the lead transcribed', async () => {
@@ -132,7 +216,9 @@ test('work that contradicts itself is refused as before, and an appointment last
   const [stored, assigned] = await s.decide([appoint, {action: 'assign', nodeId: reviewer, capability: 'analysis', smart: contract({capability: undefined})}]);
   assert.deepEqual(stored, {...appoint, deadline: s.rows.project_organization_nodes[0].deadline});
   assert.deepEqual([assigned.capability, assigned.smart.capability, assigned.smart.deadline], ['analysis', 'analysis', s.rows.project_organization_nodes[2].deadline]);
-  // Research under the name of an analysis: the two capabilities reach the database as the lead wrote them.
-  const [, contradiction] = await s.decide([appoint, {action: 'assign', nodeId: reviewer, capability: 'analysis', smart: contract({capability: 'research', tokens: 20000})}]);
-  assert.deepEqual([contradiction.capability, contradiction.smart.capability], ['analysis', 'research']);
+  // Research under the name of an analysis: only the lead knows which is meant, so it is told which field to settle.
+  await assert.rejects(s.decide([appoint, {action: 'assign', nodeId: reviewer, capability: 'analysis', smart: contract({capability: 'research', tokens: 20000})}]), error => {
+    assert.deepEqual([error.evidence.position, plain(error.evidence.smartFields)], [2, ['smart.capability']]); return true;
+  });
+  assert.equal(decided(s), 1);
 });

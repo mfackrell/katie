@@ -145,9 +145,11 @@ export type CommissioningSmartCapacity={
 export const positive=(v:unknown):number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0?v:
  typeof v==='string'&&/^[1-9][0-9]*$/.test(v)&&Number.isSafeInteger(Number(v))?Number(v):NaN;
 /** What one request of a package's role holds. Coding is a raw agent task of its worker; composition and review of an
- * ordinary package assemble the mission's evidence, while a signed or provider-controlled one keeps its original admission. */
-export function packageContextChars(role:PackageRole,workerChars:number,project:{profile?:unknown;spec?:unknown},providerControlled:boolean):number{
- return providerControlled||role==='development'?workerChars
+ * ordinary package assemble the mission's evidence, while a signed or provider-controlled one keeps its original admission.
+ * PostgreSQL grants that room to the package of the current milestone; one for another milestone fits its worker's own input. */
+export function packageContextChars(role:PackageRole,workerChars:number,project:{profile?:unknown;spec?:unknown;milestone_index?:unknown},
+ providerControlled:boolean,milestoneIndex:unknown=project.milestone_index):number{
+ return providerControlled||role==='development'||String(milestoneIndex)!==String(project.milestone_index)?workerChars
   :developmentPackageInputLimit(role,project.profile==='game'&&object(project.spec)&&object(project.spec.game));
 }
 const date=(v:unknown)=>typeof v==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(v)?Date.parse(v):NaN;
@@ -231,6 +233,26 @@ export function smartPackageCapacityFields(command:Row,capacity:CommissioningSma
  // Development, composition, and review are sequential dependent work.
  // Their estimated full assignment windows must fit the actual package cutoff.
  check('package.totalEstimatedSeconds',secondsTotal,(Math.min(deadline,cutoff)-now)/1000);
+ return failures;
+}
+
+/**
+ * Why PostgreSQL refused what a package may use beside its contracts, from the numbers of its own rule
+ * (project_package_command): the tokens against what the lead's share has left after its other packages, the ceiling,
+ * the attempts and the deadline. Where usage is only recorded, tokens and ceiling bound nothing.
+ */
+export function packageAuthorityFields(command:Row,limits:{remainingTokens:number;ceilingMicrousd?:unknown;maxAttempts:unknown;deadlines:unknown[];metered:boolean}):SmartCapacityDiagnostic[]{
+ const failures:SmartCapacityDiagnostic[]=[];
+ const check=(field:string,actual:number,limit:number)=>{
+  if(Number.isFinite(actual)&&Number.isFinite(limit)&&actual>limit)failures.push({field,actual:Math.ceil(actual),limit:Math.floor(limit)});
+ };
+ if(!limits.metered){
+  check('tokens',positive(command.tokens),Math.max(0,limits.remainingTokens));
+  if(limits.ceilingMicrousd!=null)check('ceilingMicrousd',Number(command.ceilingMicrousd),Number(limits.ceilingMicrousd));
+ }
+ check('maxAttempts',positive(command.maxAttempts),positive(limits.maxAttempts));
+ const ends=limits.deadlines.map(date).filter(Number.isFinite);
+ if(ends.length)check('deadline',date(command.deadline),Math.min(...ends));
  return failures;
 }
 

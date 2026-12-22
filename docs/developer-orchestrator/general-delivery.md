@@ -194,16 +194,19 @@ lead writes, before the checks:
 | `maxAssignments`, `paths` | an assignment; read-only package work | one assignment and no files; a package contract at most the package's attempts, and one where it names no number |
 | `capability` | an assignment whose contract names none; saved lifecycle work | the capability of its command; what the saved work needs (its role, or the capability it was planned with) |
 | `tokens`, `estimate.tokens` | every contract | raised where they do not cover the estimate, or a research call's reservation; at most the largest figure a contract can state (999,999,999) |
-| `inventory[].contextChars` | saved lifecycle work, packages | lowered in proportion to the room of one request; the request itself is bounded again when it runs |
-| the package's `tokens`, `maxAttempts`, `deadline` | `commission_package`, whichever lead and milestone | what its own contracts need, within what the project permits; the deadline is the earliest of the three workers it names, its lead and the project |
+| `inventory[].contextChars` | saved lifecycle work, packages | lowered in proportion to the room of one request; the request itself is bounded again when it runs. A package for a later milestone has the room of its workers' own input until that milestone is current |
+| the package's `tokens`, `maxAttempts`, `deadline` | `commission_package`, whichever lead and milestone | what its own contracts need, within what the project permits; the deadline is the earliest of the three workers it names, its lead and the project. Where usage is a limit, a lower `maxAttempts` of the lead stays |
 | the package's `ceilingMicrousd` | `commission_package` that names none, where usage is a record | the ceiling recorded for the project |
 | the saved contract | a correction (`expectedContractHash`) | the exact saved contract with its resources raised |
 
 What a lead decides is never written or changed: the objective, deliverable, instruction, acceptance criteria, reasons and
 estimated time of a contract and the exact files of a coding contract. A missing or oversized one is refused by name, as
 before; work that a lead assigns directly with more inventory than one request holds goes back to be split, and assigned work
-whose command and contract name two different capabilities goes back to be decided. A refused package names the numbers of
-each of its contracts. The checks of PostgreSQL are unchanged and see the completed contract.
+whose command and contract name two different capabilities goes back to be decided. A package that names a worker who may not
+do its work is refused for that worker, because its facts come from the three workers. A refused size or share names its
+numbers for each command that was over, with the number of the command when there are several. A correction that the
+application computed itself keeps the answer of PostgreSQL as its record: the owner's resume of a project without a standing
+authorization recognises it. The checks of PostgreSQL are unchanged and see the completed contract.
 
 The size that saved lifecycle work may declare is the size of the request it runs in: `project_lifecycle_context_limit` in
 PostgreSQL and `lifecycleContextLimit` in the server are the same rule, and a test compares them. A game's specification and

@@ -29,7 +29,9 @@ export type SmartFacts={
  target:(assignmentId:unknown)=>SmartTarget|null;
  /** What the project permits one coding package, whoever leads it and whatever milestone it is for. */
  packages:{
-  maxAttempts:unknown;providerControlled:boolean;contextChars:(role:PackageRole,worker:Row)=>number;
+  maxAttempts:unknown;providerControlled:boolean;contextChars:(role:PackageRole,worker:Row,milestoneIndex:unknown)=>number;
+  /** Whether usage is only recorded (project_usage_metered): then a lead's lower number of attempts bounds nothing. */
+  metered?:boolean;
   /** The recorded ceiling a package without one of its own is written down with, where usage is only recorded. */
   ceilingMicrousd?:unknown;
  };
@@ -108,14 +110,16 @@ function completedCorrection(command:Row,saved:Row,latest:string|null):Row{
   tokens:Math.max(savedTokens,needed,Number.isFinite(wanted)&&wanted<=MAX_CONTRACT_TOKENS?wanted:0),deadline}};
 }
 function completedPackage(command:Row,facts:SmartFacts,now:number):Row{
- const {maxAttempts,providerControlled,contextChars,ceilingMicrousd}=facts.packages,attempts=positive(maxAttempts);
+ const {maxAttempts,providerControlled,contextChars,ceilingMicrousd,metered}=facts.packages,allowed=positive(maxAttempts),named=positive(command.maxAttempts);
+ // Where usage is a limit, fewer attempts than the project permits are the lead's own bound on this package.
+ const attempts=!metered&&named<allowed?named:allowed;
  const workers=PACKAGE_WORKERS.map(([,field])=>facts.workers.find(w=>w.id===command[field]));
  const deadline=latestDeadline([...workers.map(w=>w?.deadline),facts.principal?.deadline,facts.projectDeadline],now);
  if(!object(command.tasks)||!deadline||!Number.isFinite(attempts))return command;
  const tasks:Row={...command.tasks};
  // The coding worker's exact files are the lead's decision; composition and review write nothing.
  PACKAGE_WORKERS.forEach(([role],i)=>{tasks[role]=completedContract(tasks[role],{parentObjective:facts.principal?.objective,deadline,
-  readOnly:role!=='development',assignments:{atMost:attempts},contextChars:contextChars(role,workers[i]!)});});
+  readOnly:role!=='development',assignments:{atMost:attempts},contextChars:contextChars(role,workers[i]!,command.milestoneIndex)});});
  const completed:Row={...command,tasks,deadline,maxAttempts:attempts};
  if(providerControlled)return completed;
  const [development,compose,review]=PACKAGE_WORKERS.map(([role])=>object(tasks[role])?positive((tasks[role] as Row).tokens):NaN);

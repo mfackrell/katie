@@ -63,6 +63,24 @@ test('initial research review uses authenticated sizing and preserved routing re
  assert.equal(f.calls.some(c=>['project_org_remaining_tokens','project_worker_unspent_commitments'].includes(c.name)),false,'Internal accounting remains behind the lease-authenticated native plan');
 });
 
+test('a review whose request fills its room is commissioned with the size its own contract text leaves',async()=>{
+ const f=fixture(),input=()=>Array.from(f.load('@/lib/missions/initial-review-request').initialResearchReviewRequest({mission:f.mission,job:f.review},[f.compose,f.review]).input).length;
+ // The request itself is allowed 48000 characters; the text of its contract counts against the same number.
+ f.compose.result.text+='x'.repeat(47800-input());assert.equal(input(),47800);
+ await f.run();
+ const [{smart}]=f.calls.find(c=>c.name==='project_org_decide').args.p_commands;
+ const text=f.load('@/lib/projects/smart-diagnostics').smartJsonbChars(smart);
+ assert.ok(text>200&&smart.inventory[0].contextChars<47800,'the contract leaves less than the request holds');
+ assert.ok(text+smart.inventory[0].contextChars<=48000&&text+smart.inventory[0].contextChars>47900);
+});
+
+test('a review of a project with a very large share states the largest figure a contract can hold',async()=>{
+ const f=fixture({available:2000000000});await f.run();
+ const [{smart}]=f.calls.find(c=>c.name==='project_org_decide').args.p_commands;
+ assert.equal(smart.tokens,999999999);
+ assert.equal(smart.estimate.tokens,1000+256+6000+4717);
+});
+
 test('initial specification review uses fixed phase acceptance and the existing V1 stage ceiling without management context or inference',async()=>{
   const f=fixture({specification:true,available:600000}),before=JSON.stringify(f.rows);await f.run();
   assert.deepEqual(f.stats(),{modelCalls:0,countCalls:1});assert.equal(f.managementInputs(),0);
