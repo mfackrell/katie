@@ -215,9 +215,28 @@ if(task4aHistory.pregrant){
  task4aPregrant=true;
 }
 
-// The existing signed startup recovery proves zero historical mission calls.
-// Other failed tasks require positive evidence even when their Git refs vanished.
-if(!providerExecution&&(priorRefs.length||(task.external?.receipt?.outcome==='BLOCKED'&&!proof.startupRecoveryId&&!task4aPregrant))){
+// A run of a plan decided from the first-run baseline starts fresh from that commit: the database attests that
+// nothing of the task was ever granted, whatever its earlier dispatch attempts left behind, the attested commit is
+// the one this run starts from, and no run of the task left a checkpoint. No granted run precedes such a run, so
+// it keeps the second attempt of an interrupted phase that a first run has.
+let firstRunStart=false;
+if(ordinary&&approval.developer_authority?.checkpoint?.kind==='first-run-baseline'){
+ const baseline=approval.developer_authority.checkpoint;
+ const attested=await db.rpc('developer_first_run_baseline',{p_task:task.id});
+ // A database from before the first-run baseline: the run keeps exactly the rules it had.
+ if(!(attested.error&&nativeCapacityFunctionAbsent(attested.error))){
+  const current=attested.error?null:attested.data;
+  if(!current||typeof current!=='object'||Object.keys(current).length!==Object.keys(baseline).length||
+     Object.keys(baseline).some(field=>current[field]!==baseline[field])||
+     baseline.checkpointSha!==wipContext.baseSha||priorRefs.length)
+   denied('first-run baseline is not attested for this approval');
+  firstRunStart=true;ownerApprovedSuccessor=false;
+ }
+}
+// The existing signed startup recovery proves zero historical mission calls, and the attested first-run
+// baseline proves that nothing was granted. Other failed tasks require positive evidence even when their
+// Git refs vanished.
+if(!providerExecution&&(priorRefs.length||(task.external?.receipt?.outcome==='BLOCKED'&&!proof.startupRecoveryId&&!task4aPregrant&&!firstRunStart))){
  let linkedEvidence=null;
  if(task.external?.task4aCapacityConsentDigest){
   const ready=await db.rpc('task4a_capacity_execution_ready',{p_approval:approval.id,p_release:process.env.GITHUB_SHA});
@@ -399,7 +418,6 @@ snapshot('initial');saveDiagnostics();
 const git=(...args)=>execFileSync('git',[...protectedGitConfig,...args],{cwd:boundary.root,encoding:'utf8',timeout:20000}).trim();
 let trustedCheckpointSha=git('rev-parse','HEAD');
 let activeWipPhase=null,lastCompleted=recovery?.checkpointEvidence??recovery?.lastCompleted??{checkpointSha:trustedCheckpointSha};
-const {readVisualEvidence,createVisualComparison,bindVisualReview,assertVisualReviewAvailable}=await import(pathToFileURL(join(process.env.RUNNER_TEMP,'project-tools','project-visual-check.mjs')).href);
 let retainedVisualEvidence=restoredVisualEvidence,activeVisualReview=null;
 const imageProvenance=({mimeType,sha256,bytes})=>Boolean(activeVisualReview&&['review','final-review'].includes(activeVisualReview.phase)&&git('rev-parse','HEAD')===activeVisualReview.evidence.manifest.headSha&&mimeType==='image/jpeg'&&activeVisualReview.evidence.images.some(image=>image.sha256===sha256&&image.bytes===bytes));
 imageProvenance.accepted=images=>{if(!activeVisualReview||!Array.isArray(images)||images.some(image=>!imageProvenance(image)))denied('visual image response lost its trusted review binding');for(const image of images)activeVisualReview.acceptedHashes.add(image.sha256);};
@@ -423,6 +441,23 @@ const preserveWip=()=>{
   saveDiagnostics();throw Error('NATIVE_WIP_CHECKPOINT_DENIED'+(diagnostics.wipFailureDetail?': metadata '+diagnostics.wipFailureDetail.bytes+' bytes exceeds '+diagnostics.wipFailureDetail.limit:'') );
  }
 };
+// A granted run that ends unfinished always leaves a checkpoint of its own. A run that saved none, and whose
+// workspace still stands at the commit it started from, records the position it started from as a boundary: the
+// unchanged source, or the unfinished work it restored when no phase came to continue that work.
+const startCheckpointSha=trustedCheckpointSha;
+const preserveRunPosition=()=>{
+ if(typeof grantId!=='string'||diagnostics.completed||diagnostics.wipCheckpoint||diagnostics.wipFailure||trustedCheckpointSha!==startCheckpointSha)return;
+ const state=worktreeEvidence(boundary.root,diagnosticSecrets);
+ if(state.unavailable||state.head!==startCheckpointSha)return;
+ if(!state.status.every(path=>path==='?? AGENT_REQUEST.md')&&!(recovery&&!activeWipPhase))return;
+ activeWipPhase={phase:activeWipPhase?.phase??recovery?.phase??'implementation',reviewFindings:activeWipPhase?.reviewFindings??recovery?.reviewFindings??'',boundary:true};
+ preserveWip();
+};
+// From here on the run has its checkpointer: a failure while the host prepares the run is recorded like a
+// failure of the run itself, with its stop and its position.
+let runHandled=false;
+try{
+const {readVisualEvidence,createVisualComparison,bindVisualReview,assertVisualReviewAvailable}=await import(pathToFileURL(join(process.env.RUNNER_TEMP,'project-tools','project-visual-check.mjs')).href);
 const commitCandidate=(label)=>{
   if(git('rev-parse','HEAD')!==trustedCheckpointSha)
    denied('native agent changed protected Git commit ancestry');
@@ -513,6 +548,7 @@ const server=createNativeHttpBridge({
  }
 });
 let child=null,stopTimer=null,providerDeadlineTimer=null;
+runHandled=true;
 try{
  await new Promise(resolve=>server.listen(socket,resolve));
  if(providerExecution)providerDeadlineTimer=setTimeout(()=>{
@@ -726,6 +762,7 @@ try{
  throw error;
 }finally{
  try{preserveWip();}catch{/* Failure is retained; never masks the original denial. */}
+ try{preserveRunPosition();}catch{/* Failure is retained; never masks the original denial. */}
  // Upload only the exact capture needed by this durable checkpoint in the
  // bounded recovery artifact; the existing full screenshot history is retained.
  rmSync(join(process.env.RUNNER_TEMP,'native-recovery-visual-evidence'),{recursive:true,force:true});
@@ -745,4 +782,18 @@ try{
  if(child&&!child.killed)child.kill('SIGKILL');
  await new Promise(resolve=>server.close(resolve));
  rmSync(root,{recursive:true,force:true});
+}
+}catch(error){
+ // The run's own handlers were not reached: record the stop, the run's position and the final state here.
+ if(!runHandled){
+  try{
+   diagnostics.failure=sanitizeEvidence(error.message,diagnosticSecrets);
+   diagnostics.stop=nativeStop({kind:classifyNativeStop({error}),phase:error?.nativeStop?.phase??'implementation',detail:diagnostics.failure});
+   saveDiagnostics();
+   console.log('NATIVE_RUN_STOP='+JSON.stringify({kind:diagnostics.stop.kind,phase:diagnostics.stop.phase,continuable:diagnostics.stop.continuable}));
+  }catch{/* the stop record never masks the original failure */}
+  try{preserveRunPosition();}catch{/* Failure is retained; never masks the original denial. */}
+  try{snapshot('final');saveDiagnostics();}catch{/* never masks the original failure */}
+ }
+ throw error;
 }
