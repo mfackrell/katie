@@ -23,10 +23,11 @@ function fixture(sqlFailure=false){
 }
 
 test('malformed SMART response records exact field paths before SQL without saving model prose',async()=>{
- const f=fixture(); f.contract.parentObjective='secret model prose';delete f.contract.estimate.uncertainty;
+ // The parent objective is a fact the application states itself (smart-completion.ts): a wrong one is no rejection.
+ const f=fixture(); f.contract.parentObjective='secret model prose';f.contract.deliverable='secret model prose '.repeat(40);delete f.contract.estimate.uncertainty;
  await assert.rejects(f.run([f.command]),e=>{
   assert.equal(e.evidence?.code,'smart_contract_fields');
-  assert.deepEqual(Array.from(e.evidence.smartFields),['smart.parentObjective','smart.estimate.uncertainty']);
+  assert.deepEqual(Array.from(e.evidence.smartFields),['smart.deliverable','smart.estimate.uncertainty']);
   assert.match(e.evidence.proposalHash,/^[a-f0-9]{64}$/);
   assert.ok(!JSON.stringify(e.evidence).includes('secret model prose'));
   return true;
@@ -80,7 +81,9 @@ test('unknown SQL outcomes and transport failures are never classified as safe r
 // proposal hash were persisted, not the raw provider command JSON. This test
 // reproduces the exact *kind* of validator rejection; it does NOT pretend that
 // the synthetically wrong parent string was the historical provider response.
-test('saved Mission81 smart.parentObjective rejection remains fail-closed; exact issuer objective passes',async()=>{
+// The validator still refuses a wrong parent objective; since the application
+// knows whose contract it is, it states that field and no longer refuses it.
+test('saved Mission81 smart.parentObjective rejection cannot recur: the issuer is stated, the validator is unchanged',async()=>{
  const saved={
   missionId:'2d01badf-7d42-4935-93ff-187d7c8d032e',
   assignmentId:'4a79cc8c-11a8-4552-bf24-be581b59dfe9',
@@ -97,19 +100,13 @@ test('saved Mission81 smart.parentObjective rejection remains fail-closed; exact
  const f=fixture();f.manager.objective=issuerObjective;
  f.contract.parentObjective=superiorObjective;
  assert.deepEqual(Array.from(smartContractFields(f.contract,issuerObjective,'Owner objective','work',f.worker)),['parentObjective']);
- await assert.rejects(f.run([f.command]),e=>{
-  assert.equal(e.evidence?.code,saved.code);
-  assert.equal(e.evidence?.action,saved.action);
-  assert.equal(e.evidence?.position,saved.position);
-  assert.deepEqual(Array.from(e.evidence.smartFields),saved.smartFields);
-  return true;
- });
- assert.equal(f.calls.filter(c=>c.name==='project_org_decide').length,0);
- // Explicit exact reuse of the actual issuer contract, not filling missing
- // data by inference. The production manager remains unchanged.
- f.contract.parentObjective=issuerObjective;
- assert.deepEqual(Array.from(smartContractFields(f.contract,issuerObjective,'Owner objective','work',f.worker)),[]);
+ // The issuer is read from the saved node of the manager that decides, never
+ // inferred from the answer; everything the manager wrote itself is stored
+ // exactly as it wrote it.
  await f.run([f.command]);
+ const [stored]=f.calls.find(c=>c.name==='project_org_decide').args.p_commands;
+ assert.deepEqual(JSON.parse(JSON.stringify(stored.smart)),{...f.contract,parentObjective:issuerObjective,maxAssignments:1});
+ assert.deepEqual(Array.from(smartContractFields(stored.smart,issuerObjective,'Owner objective','work',f.worker)),[]);
  assert.equal(f.calls.filter(c=>c.name==='project_org_decide').length,1);
 });
 
@@ -137,7 +134,8 @@ test('management commands envelope and legacy arrays preserve the same validated
  for(const transport of [commands=>JSON.stringify({commands}),commands=>JSON.stringify(commands),commands=>'```json\n'+JSON.stringify(commands)+'\n```']){
   const f=fixture();
   await f.load('@/lib/projects/organization').executeManagementClaim(f.claim,async()=>({text:transport([f.command])}));
-  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.find(c=>c.name==='project_org_decide').args.p_commands)),[f.command]);
+  // One assign command is one assignment, whatever number its contract carried.
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.find(c=>c.name==='project_org_decide').args.p_commands)),[{...f.command,smart:{...f.contract,maxAssignments:1}}]);
  }
 });
 
@@ -152,7 +150,7 @@ test('invalid transport cannot repair, select, or ignore extra management respon
 test('parse, command, SMART and native rejection preserve exact paid checkpoint identity without duplicating raw output',async()=>{
  for(const kind of ['invalid_json','invalid_batch','smart_contract_fields','smart_contract_capacity']){
   const f=fixture(kind==='smart_contract_capacity');
-  if(kind==='smart_contract_fields')f.contract.parentObjective='Wrong issuer';
+  if(kind==='smart_contract_fields')delete f.contract.estimate.uncertainty;
   const text=' \n'+(kind==='invalid_json'?'Synthetic malformed paid JSON {':kind==='invalid_batch'?'{"commands":[]}':JSON.stringify({commands:[f.command]}))+'\n ';
   const managementResponse={text,hash:createHash('sha256').update(text).digest('hex'),callId:randomUUID(),requestHash:'a'.repeat(64),responseId:'resp_fixture',requestId:'req_fixture',provider:'openai',model:'gpt-5.3-codex',status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}],usage:{input_tokens:10,output_tokens:20,total_tokens:30}};
   await assert.rejects(f.load('@/lib/projects/organization').executeManagementClaim(f.claim,async()=>({text:text.trim(),managementResponse})),e=>{

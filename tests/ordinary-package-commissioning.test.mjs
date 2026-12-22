@@ -27,7 +27,7 @@ function fixture(){
  const db={from(table){let selected=rows[table]??[],single=false;const q={select(){return q;},eq(k,v){selected=selected.filter(r=>r[k]===v);return q;},in(k,ids){selected=selected.filter(r=>ids.includes(r[k]));return q;},order(){return q;},range(a,b){selected=selected.slice(a,b+1);return q;},single(){single=true;return q;},then(ok){return Promise.resolve({data:single?selected[0]??null:selected,error:null}).then(ok);}};return q;}};
  const calls=[],stats={model:0,context:0};
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{
-  calls.push({name,args:plain(args)});if(name==='project_provider_mode')return false;if(name==='project_org_retained_package_commands')return proof;if(name==='project_org_initial_development_scope')return null;if(name==='project_org_decide')return true;throw Error('Unexpected RPC '+name);
+  calls.push({name,args:plain(args)});if(name==='project_provider_mode')return false;if(name==='project_usage_metered')return false;if(name==='project_org_retained_package_commands')return proof;if(name==='project_org_initial_development_scope')return null;if(name==='project_org_decide')return true;throw Error('Unexpected RPC '+name);
  }},'@/lib/projects/management-context':{...modules()('@/lib/projects/management-context'),buildManagementDecisionContext:()=>{stats.context++;return '{}';}}});
  const run=model=>load('@/lib/projects/organization').executeManagementClaim(claim,model??(async()=>{stats.model++;throw Error('Management inference forbidden');}));
  return {project,nodes,team,decisions,grants,rows,claim,command,proof,calls,stats,load,run,setProof:p=>{proof=p;},statuses:[{id:appointmentId,status:'completed'}]};

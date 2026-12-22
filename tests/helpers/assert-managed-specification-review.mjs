@@ -158,6 +158,7 @@ export async function assertManagedSpecificationReview(db,c){
  }};
  const rpc=async(name,args)=>{
   if(name==='project_provider_mode')return false;
+  if(name==='project_usage_metered')return false;
   if(name==='project_worker_request_correction')return (await one('select project_worker_request_correction($1) value',[args.p_target])).value;
   if(name==='project_org_review_token_plan')return (await one('select project_org_review_token_plan($1,$2,$3,$4) p',[args.p_job,args.p_lease,args.p_worker,args.p_tokens])).p;
   assert.equal(name,'project_org_decide');return db.query('select project_org_decide($1,$2,$3)',[args.p_job,args.p_lease,JSON.stringify(args.p_commands)]);

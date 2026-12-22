@@ -7,7 +7,7 @@ import {gameFixture} from './fixtures/game-project.mjs';
 const plain=value=>JSON.parse(JSON.stringify(value));
 const hash=value=>createHash('sha256').update(value).digest('hex');
 
-function fixture(){
+function fixture({metered=false}={}){
  const id=randomUUID,project=id(),principal=id(),coder=id(),reviewer=id(),coderAgent=id(),reviewerAgent=id(),managerAgent=id();
  const deadline=new Date(Date.now()+3*3600000).toISOString(),sourceMission=id(),child=id(),management=id(),sourceCall=id(),sourceLease=id();
  const team=[coderAgent,reviewerAgent].map(id=>({id,version:1,config:{instructions:'Preserve the approved requirements and actual evidence.',maxInputChars:16000,research:true,development:id===coderAgent},archived:false}));
@@ -36,7 +36,7 @@ function fixture(){
  const context=modules()('@/lib/projects/management-context');
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/inspection':{workflowInspection:async()=>null},
   '@/lib/projects/management-context':{...context,buildManagementDecisionContext:(...args)=>{stats.managementInputs++;return context.buildManagementDecisionContext(...args);}},
-  '@/lib/missions/store':{readMission:async()=>({mission,jobs:[plan,compose,review]}),rpc:async(name,args)=>{rpcCalls.push({name,args});if(name==='project_provider_mode')return false;if(name==='project_worker_request_correction')return null;if(name==='project_org_decide')return true;throw Error('Unexpected RPC '+name);}}});
+  '@/lib/missions/store':{readMission:async()=>({mission,jobs:[plan,compose,review]}),rpc:async(name,args)=>{rpcCalls.push({name,args});if(name==='project_provider_mode')return false;if(name==='project_usage_metered')return metered;if(name==='project_worker_request_correction')return null;if(name==='project_org_decide')return true;throw Error('Unexpected RPC '+name);}}});
  const count=async(body,reference)=>{stats.countCalls++;if(countFailure)throw Error('Authenticated counter unavailable');return {inputTokens:11609,...reference,requestHash:hash(JSON.stringify(body)),checkedAt:new Date().toISOString()};};
  return {load,claim,mission,compose,review,source,plan,sourceContract,rows,stats,rpcCalls,count,nodes,
   failCount:()=>{countFailure=true;},run:()=>load('@/lib/projects/organization').executeManagementClaim(claim,async()=>{stats.modelCalls++;throw Error('Management inference forbidden');},undefined,count)};
@@ -55,6 +55,13 @@ test('retained V1 correction receives a measured fresh SMART with no management 
  assert.equal(smart.inventory[0].contextChars,Array.from(request.input).length);
  assert.ok(f.load('@/lib/projects/smart-diagnostics').smartJsonbChars(smart)+smart.inventory[0].contextChars<=48000);
  assert.equal(JSON.stringify(f.rows),before,'old contracts, source, jobs and paid usage are never rewritten');
+});
+test('where usage is only recorded the correction gets the tokens it needs, whatever the first draft was given',async()=>{
+ const small=f=>{f.sourceContract.token_limit=20000;f.sourceContract.contract.tokens=20000;return f;};
+ const f=small(fixture({metered:true}));await f.run();
+ const [{assignmentId,smart}]=f.rpcCalls.find(c=>c.name==='project_org_decide').args.p_commands;
+ assert.equal(assignmentId,f.compose.id);assert.equal(smart.estimate.tokens,11609+256+6000+5174);assert.equal(smart.tokens,smart.estimate.tokens);
+ await assert.rejects(small(fixture()).run(),/Retained specification correction needs 23039 tokens .* existing allocation 20000/);
 });
 test('recognized retained correction remains deterministic without the explicit resume marker',async()=>{
  const f=fixture();delete f.claim.job.payload.deterministicSpecificationCommissioning;await f.run();

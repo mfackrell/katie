@@ -5,11 +5,21 @@ import {SPECIFICATION_STAGE_TOKENS} from '@/lib/projects/specification-recovery'
 
 export const CONTINUATION_SPECIFICATION_TOKENS={compose:30000,review:18000,revision:24000,review_again:18000} as const;
 function specificationStages(claim:Claim){return (claim.mission.project_evidence as {specificationBudget?:{version?:number}}|null)?.specificationBudget?.version===2?CONTINUATION_SPECIFICATION_TOKENS:SPECIFICATION_STAGE_TOKENS;}
-export type MissionCapacity={authorized:boolean;remainingTokens:number;callsRemaining:number;routingCallsRemaining:number;reason?:string};
+/** metered: the project's usage is recorded and never a limit (project_usage_metered); remainingTokens is then what one call can hold. */
+export type MissionCapacity={authorized:boolean;remainingTokens:number;callsRemaining:number;routingCallsRemaining:number;metered?:boolean;reason?:string};
 export const DEFAULT_MISSION_INPUT_LIMIT=48000;
 export const PROJECT_MANAGEMENT_INPUT_LIMIT=96000;
 export function developmentPackageInputLimit(role:'compose'|'review',game:boolean):number{
  return role==='review'&&game?96000:DEFAULT_MISSION_INPUT_LIMIT;
+}
+/** What one request of a saved lifecycle assignment can hold, for the contract its lead gives it. PostgreSQL applies the
+ * same rule (project_lifecycle_context_limit), and missionInputLimit never gives the same assignment less. */
+export function lifecycleContextLimit(role:unknown,mission:{project_kind?:unknown;project_evidence?:unknown}|null|undefined):number{
+ const evidence=mission?.project_evidence as {projectProfile?:unknown;gameContract?:unknown;gameRules?:unknown}|null|undefined;
+ const present=(v:unknown)=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+ const gameSpecification=['compose','review','revise'].includes(String(role))&&mission?.project_kind==='specification'&&evidence?.projectProfile==='game';
+ const gameAssessment=role==='review'&&mission?.project_kind==='assessment'&&(present(evidence?.gameContract)||present(evidence?.gameRules));
+ return gameSpecification||gameAssessment?96000:DEFAULT_MISSION_INPUT_LIMIT;
 }
 export function missionInputLimit(claim:Claim):number {
  const evidence=claim.mission.project_evidence as {projectProfile?:string;gameContract?:unknown;gameRules?:unknown;savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown;organizationNodeId?:unknown;providerContinuationWindow?:unknown}|null;
@@ -98,8 +108,10 @@ export async function specificationRetryOutputLimit(claim:Claim,inputTokens:numb
  const stages=specificationStages(claim),minimum=typeof claim.job.payload?.specificationPatchBaseHash==='string'?3000:6000;
  const future=claim.job.role==='revise'?stages.review_again:stages.review+stages.revision+stages.review_again;
  const capacity=await rpc<(MissionCapacity&{stageRemainingTokens:number})|null>('specification_call_capacity',{p_id:claim.job.id,p_lease:claim.job.lease});
- const available=capacity?.authorized?Math.min(capacity.stageRemainingTokens,capacity.remainingTokens-future)-inputTokens:0;
- if(!Number.isSafeInteger(available)||available<minimum)throw new MissionAdmissionError(inputTokens+minimum+future,capacity?{...capacity,reason:`Specification retry cannot fit: counted input ${inputTokens}, minimum output ${minimum}, stage remaining ${capacity.stageRemainingTokens}, mission remaining ${capacity.remainingTokens}, protected future stages ${future}. No provider call was authorized.`}:capacity);
+ // Where usage is only recorded, later stages have their own room and need none kept from this call.
+ const protectedTokens=capacity?.metered===true?0:future;
+ const available=capacity?.authorized?Math.min(capacity.stageRemainingTokens,capacity.remainingTokens-protectedTokens)-inputTokens:0;
+ if(!Number.isSafeInteger(available)||available<minimum)throw new MissionAdmissionError(inputTokens+minimum+protectedTokens,capacity?{...capacity,reason:`Specification retry cannot fit: counted input ${inputTokens}, minimum output ${minimum}, stage remaining ${capacity.stageRemainingTokens}, mission remaining ${capacity.remainingTokens}, protected future stages ${protectedTokens}. No provider call was authorized.`}:capacity);
  return Math.min(desired,available);
 }
 export async function explainAdmissionDenial(claim:Claim,requestedTokens:number,diagnostic?:Record<string,unknown>):Promise<never>{
@@ -121,8 +133,10 @@ export async function assertSpecificationStageCapacity(claim:Claim,requestedToke
   :stage==='review'?stages.revision+stages.review_again
   :stage==='revision'?stages.review_again:0;
  const capacity=await rpc<(MissionCapacity&{stageRemainingTokens:number})|null>('specification_call_capacity',{p_id:claim.job.id,p_lease:claim.job.lease});
- if(requestedTokens+executionFloor>cap||!capacity?.authorized||!Number.isFinite(capacity.stageRemainingTokens)||capacity.stageRemainingTokens<requestedTokens+executionFloor||capacity.remainingTokens<requestedTokens+executionFloor+future)
-  throw new MissionAdmissionError(requestedTokens+executionFloor+future,capacity?{...capacity,reason:`Specification ${stage} request needs ${requestedTokens} tokens plus ${executionFloor} execution-output headroom; stage allowance remaining ${capacity.stageRemainingTokens}, mission allowance remaining ${capacity.remainingTokens}, protected future stages ${future}. No provider call was authorized.`}:capacity);
+ // A stage's share and the room kept for later stages divide a limited allowance; a metered project has none to divide.
+ const metered=capacity?.metered===true,protectedTokens=metered?0:future;
+ if(!metered&&requestedTokens+executionFloor>cap||!capacity?.authorized||!Number.isFinite(capacity.stageRemainingTokens)||capacity.stageRemainingTokens<requestedTokens+executionFloor||capacity.remainingTokens<requestedTokens+executionFloor+protectedTokens)
+  throw new MissionAdmissionError(requestedTokens+executionFloor+protectedTokens,capacity?{...capacity,reason:`Specification ${stage} request needs ${requestedTokens} tokens plus ${executionFloor} execution-output headroom; stage allowance remaining ${capacity.stageRemainingTokens}, mission allowance remaining ${capacity.remainingTokens}, protected future stages ${protectedTokens}. No provider call was authorized.`}:capacity);
 }
 /** All retries within one worker invocation share its original wall-clock window.
  * Reserve two minutes for persistence/cleanup before the six-minute worker lease. */
