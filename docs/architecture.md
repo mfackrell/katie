@@ -43,7 +43,7 @@ API routes live under `app/api`:
 - Memory layers loaded into prompt context:
   - short-term memory,
   - intermediate memory (includes rolling summary),
-  - long-term memory.
+  - long-term memory (relevant entries are selected beside routing, see [Parallel long-term memory selection](./memory-selection.md)).
 - Summary updates: `lib/memory/summarizer.ts` updates intermediate summary every N messages (when OpenAI key is available).
 
 ## Where core business logic lives

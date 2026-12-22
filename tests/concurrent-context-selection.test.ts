@@ -132,6 +132,7 @@ function routeFixture(options: {environment?: Record<string, unknown>; cache?: M
     requiresGoogleFileSource: () => false, imageFollowup: null, effectiveRepoId: null,
     explicitSavedProjectReference: false, priorTaskProgress: {pending: []}, selectionContext: () => 'none',
     providers: [{name: 'fixture-provider'}], routingMode: 'best_answer', routingTraceEnabled: false,
+    memorySelectionMode: () => 'off', savedMemorySelection: () => null,
     performance, console: quietConsole,
     cachedWorkflowValue: async (key: string, load: () => Promise<unknown>) => {
       if (cache.has(key)) return cache.get(key);
@@ -392,4 +393,89 @@ test('cross-actor and cross-chat supplied snapshots are rejected before supporti
   assert.throws(() => f.api.currentRoutingContext(state, 'other-chat'), /does not belong/);
   assert.throws(() => f.api.currentRoutingContext({...state, chat: {...state.chat, actorId: 'other'}}, 'chat'), /does not belong/);
   assert.deepEqual(f.calls, []);
+});
+
+test('memory selection starts from the routing snapshot while judges are still deciding, and never changes their context', async () => {
+  const {indexLongTermMemory, startMemorySelection, savedMemorySelection} = await import('../lib/memory/select-long-term-memory');
+  const chosen = deferred<unknown>(), started = deferred<Record<string, unknown>>();
+  const measured = routeFixture({environment: {
+    memorySelectionMode: () => 'on', currentAgentTask: () => undefined, indexLongTermMemory, startMemorySelection, savedMemorySelection,
+    selectLongTermMemory: async (input: Record<string, unknown>) => { started.resolve(input); return chosen.promise; },
+  }});
+  const baseline = routeFixture();
+  const running = measured.run(), ordinary = baseline.run();
+  const input = await started.promise;
+  await Promise.all([measured.selectionStarted.promise, measured.retrievalStarted.promise, baseline.selectionStarted.promise]);
+  // The selector is running while neither the judges nor retrieval have finished.
+  assert.equal(measured.answers.length, 0);
+  assert.equal(input.message, 'Current user request.');
+  assert.deepEqual((input.history as Array<{content: string}>).map(turn => turn.content), ['Retain the current objective.', 'The current draft.']);
+  assert.deepEqual(measured.selectedContexts, baseline.selectedContexts);
+  for (const fixture of [measured, baseline]) { fixture.selection.resolve({provider: 'p'}); fixture.retrieval.resolve(fixture.full); }
+  // Routing and answering preparation complete even though selection never did.
+  await Promise.all([running, ordinary]);
+  assert.equal(measured.answers.length, 1);
+});
+
+async function memoryJoin(options: {mode?: string; intent?: string; outcome?: string; pending?: boolean; saveFails?: boolean} = {}) {
+  const {indexLongTermMemory, formatSelectedMemory} = await import('../lib/memory/select-long-term-memory');
+  const {SelectedMemoryContext} = await import('../lib/memory/memory-recall');
+  const memoryInventory = indexLongTermMemory({version: 3, entries: [
+    {key: 'preference.tone', value: 'Direct.', category: 'preference'}, {key: 'boat', value: 'Owns a boat.'}, {key: 'shed', value: 'Built a shed.'}]})!;
+  const block = between(declaration('selectedMemory'), declaration('recallProvider'));
+  const saved = new Map<string, unknown>();
+  const decision = {version: 1, outcome: options.outcome ?? 'selected', reason: 'fixture', ids: ['M2'], selector: null, certainty: null, elapsedMs: 1};
+  const never = new Promise<never>(() => {});
+  const result = await evaluate<() => Promise<{personaForGeneration: string; selectedMemory: unknown; reviewPersona: string}>>(`async () => {
+    let personaForGeneration = 'Before\\n' + memoryInventory.fullBlock + '\\nAfter';
+    ${block}
+    return {personaForGeneration, selectedMemory, reviewPersona: selectedMemory?.complete(personaForGeneration) ?? personaForGeneration};
+  }`, {
+    memoryInventory, formatSelectedMemory, SelectedMemoryContext, MEMORY_SELECTION_CHECKPOINT: 'memory-selection:v1',
+    pendingMemorySelection: options.pending ? {result: never, settle: () => never} : {result: Promise.resolve(decision), settle: async () => decision},
+    memorySelectionState: options.mode ?? 'on', resolvedRequestIntent: options.intent ?? 'general-text', selfInspectionRequest: false,
+    requestId: 'request', performance, console: quietConsole,
+    cachedWorkflowValue: async (key: string, load: () => Promise<unknown>) => {
+      const value = await load(); if (options.saveFails) throw new Error('checkpoint unavailable'); saved.set(key, value); return value; },
+  })();
+  return {result, saved, reduced: !result.personaForGeneration.includes('Built a shed.')};
+}
+
+test('route uses the selected memories, keeps core memory and saves the decision for replay', async () => {
+  const {result, saved, reduced} = await memoryJoin();
+  assert.ok(reduced && result.selectedMemory && saved.has('memory-selection:v1'));
+  assert.ok(result.personaForGeneration.includes('Owns a boat.') && result.personaForGeneration.includes('Direct.'));
+  assert.ok(result.reviewPersona.includes('Built a shed.'), 'reviews check against everything saved');
+  assert.ok(result.personaForGeneration.startsWith('Before\n') && result.personaForGeneration.endsWith('\nAfter'));
+});
+
+test('every required-review call checks against everything saved', () => {
+  const review = find(node => ts.isPropertyAssignment(node) && node.name.getText(route) === 'prepareParams' &&
+    node.getText(route).includes('routingAuthority: "explicit-preference"'));
+  assert.match(review.getText(route), /replaceKatieRuntimeContext\(selectedMemory\?\.complete\(params\.persona\) \?\? params\.persona/);
+});
+
+test('route keeps full memory when the selector says so or its decision cannot be saved', async () => {
+  for (const options of [{outcome: 'full'}, {saveFails: true}]) {
+    const {result, reduced} = await memoryJoin(options);
+    assert.equal(reduced, false); assert.equal(result.selectedMemory, null);
+  }
+});
+
+test('shadow mode and image generation never wait for a selection and never save one', {timeout: 2_000}, async () => {
+  for (const options of [{mode: 'shadow', pending: true}, {intent: 'image-generation', pending: true}]) {
+    const {saved, reduced} = await memoryJoin(options);
+    assert.equal(reduced, false); assert.equal(saved.size, 0);
+  }
+});
+
+test('a saved selection stays in force across a mode change, and other saved requests keep full memory', async () => {
+  const chosen = {version: 1, outcome: 'selected', reason: 'selected', ids: ['M2'], selector: 's', certainty: 'high', elapsedMs: 1};
+  const source = `() => { ${between(declaration('savedMemoryDecision'), declaration('memorySelectionState'))} return memorySelectionState; }`;
+  const state = (saved: unknown, mode: string) => evaluate<() => string>(source, {savedMemorySelection: () => saved, memorySelectionMode: () => mode})();
+  for (const mode of ['on', 'shadow', 'off']) {
+    assert.equal(state(chosen, mode), 'on', `saved selection, now ${mode}`);
+    assert.equal(state({...chosen, outcome: 'full'}, mode), 'off', `saved full memory, now ${mode}`);
+    assert.equal(state(null, mode), mode, `new request, ${mode}`);
+  }
 });
