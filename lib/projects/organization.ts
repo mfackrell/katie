@@ -996,15 +996,12 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  if(commissioningStage){
   try{assertCodingCapacityManagerStage(node,topology,commissioningStage,batch);
    if(appointmentAgents)assertCommissioningWorkerIdentities(topology,appointmentAgents,batch);
-   if(packageRoles)assertCommissioningPackageRoles(node,topology,packageRoles,commissioningStage,batch);
   }
   catch(error){
    if(error instanceof ManagementCommandRejection)error.evidence.proposalHash=proposalHash;
    throw error;
   }
  }
- if(ordinaryPackage&&batch.some(c=>c.action==='commission_package'))
-  assertCommissioningPackageRoles(node,topology,ordinaryPackage.roles,ordinaryPackage.stage,batch);
  if(!completedPhaseHandoff&&batch.every(c=>c.action==='ready')&&exceptions.some(e=>e.owner_id===principalId&&e.status==='open')){
   const rejected=new ManagementCommandRejection('Ready-only response cannot abandon an owned open exception; correct, resolve with verified evidence, or escalate','unresolved_management_exception',1,'ready');
   rejected.evidence.proposalHash=proposalHash;throw rejected;
@@ -1031,6 +1028,14 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
      contract:workerContracts.find(c=>c.target_assignment===job.id)?.contract as ManagementRow|undefined};
    }});
   commands=batch;
+ }
+ // Who does the work of a package, and in which files, is the lead's own decision. It is judged on the completed
+ // commands: files a lead lists for composition or review, which write nothing, are no reason to refuse its decision.
+ const commissioned=commissioningStage?packageRoles&&{roles:packageRoles,stage:commissioningStage}
+  :batch.some(c=>c.action==='commission_package')?ordinaryPackage:null;
+ if(commissioned){
+  try{assertCommissioningPackageRoles(node,topology,commissioned.roles,commissioned.stage,batch);}
+  catch(error){if(error instanceof ManagementCommandRejection)error.evidence.proposalHash=proposalHash;throw error;}
  }
  for(const [index,c] of batch.entries()){
   const contracts=c.action==='commission_package'
