@@ -16,6 +16,10 @@ const migrationDir = new URL('../supabase/migrations/', import.meta.url);
 const migration = readdirSync(migrationDir).filter(file => file.endsWith('.sql')).sort()
   .filter(file => readFileSync(new URL(file, migrationDir), 'utf8').includes('create or replace function public.project_usage_metered(')).at(-1);
 const sql = migration ? readFileSync(new URL(migration, migrationDir), 'utf8') : '';
+// The later file that corrects its pause of a lead and its resume of a refused job.
+const corrections = readdirSync(migrationDir).filter(file => file.endsWith('.sql') && file !== migration).sort()
+  .filter(file => readFileSync(new URL(file, migrationDir), 'utf8').includes('create or replace function public.project_org_management_resting(')).at(-1);
+const corrected = corrections ? readFileSync(new URL(corrections, migrationDir), 'utf8') : '';
 const ledger = readFileSync(new URL('./fixtures/usage-never-stops-release.sql', import.meta.url), 'utf8');
 const CREATED = ['project_call_abandoned', 'project_lifecycle_context_limit', 'project_org_management_resting', 'project_usage_metered'];
 const PATCHED = ['benchmark_dollar_settlement', 'benchmark_finish_mission_call', 'benchmark_reconcile_uncertain_mission_call', 'claim_project_dispatch',
@@ -37,7 +41,7 @@ after(async () => { await release?.stop(); });
 async function scenario({shape = 'direct', covered = true, state = null, contracted = true, changed = true} = {}) {
   const db = await release.fresh();
   await db.query(ledger);
-  if (changed) await db.query(sql);
+  if (changed) { await db.query(sql); if (changed !== 'uncorrected') await db.query(corrected); }
   const ids = await seed(db, {shape, covered, state, contracted});
   await stored(db, `insert into public.model_registry(provider_name,model_id,normalized_model_id,pricing_status,pricing_verified_at,
     pricing_input_per_1m,pricing_output_per_1m) values('openai','fixture-model','fixture-model','verified',now(),3,15)`);
@@ -295,8 +299,107 @@ async function addWaiting(db, ids, resting) {
   assert.equal(await resting([`insert into public.project_organization_exceptions(project_id,origin_id,owner_id,reason,detail) values($1,$2,$3,'objective','Fixture question')`,
     ids.project, ids.developer, ids.root]), false, 'an exception from elsewhere');
   assert.equal(await resting([`insert into public.project_organization_exceptions(project_id,origin_id,owner_id,reason,detail) values($1,$2,$3,'objective','Fixture question')`,
-    ids.project, ids.reviewer, ids.root]), true, 'the exception of the failed work itself');
+    ids.project, ids.reviewer, ids.root]), false, 'another question of the worker whose work failed');
+  for (const detail of ['The source could not be read.', null]) assert.equal(await resting(
+    [`insert into public.mission_assignments(mission_id,job_key,role,agent_id,instruction,status,detail) select w.mission_id,'work','work',$2,'Find the sources','failed',$3
+      from public.project_organization_work w where w.project_id=$1 and w.status='blocked' order by w.mission_id limit 1`, ids.project, ids.agents.reviewer, detail],
+    [`insert into public.project_organization_exceptions(project_id,origin_id,owner_id,reason,detail) values($1,$2,$3,'routine',$4)`,
+      ids.project, ids.reviewer, ids.root, detail ?? 'Worker failed; inspect saved evidence before bounded repair']), true, 'the exception that the failed work itself raised');
 }
+
+// Minutes pass for the project, its sessions included.
+async function wait(db, ids, minutes) {
+  await elapse(db, ids.project, minutes);
+  await stored(db, "update public.agent_missions set updated_at=updated_at-$2*interval '1 minute' where project_id=$1", [ids.project, minutes]);
+}
+
+test('the corrections of the pause and of the resume change three functions, run twice and leave anything unexpected alone', async () => {
+  assert.ok(corrections > migration, 'a later file');
+  assert.match(corrected, /^begin;/m); assert.match(corrected, /^commit;\s*$/m);
+  assert.doesNotMatch(corrected, /^\s*(insert|update|delete|alter|drop|truncate|create table)\b/im);
+  const {db} = await scenario({changed: 'uncorrected'});
+  const definitions = () => scalar(db, `select jsonb_object_agg(proname,jsonb_build_array(md5(pg_get_functiondef(oid)),prosecdef,provolatile,proconfig,proacl::text))
+    from pg_proc where pronamespace='public'::regnamespace and prokind='f'`);
+  const old = await definitions();
+  await db.query(corrected);
+  const first = await definitions();
+  assert.deepEqual(Object.keys(first).filter(name => old[name]?.[0] !== first[name][0]).sort(),
+    ['project_org_management_resting', 'project_org_schedule_hierarchy', 'project_standing_resume']);
+  for (const name of Object.keys(old)) assert.deepEqual(first[name].slice(1), old[name].slice(1), name + ' keeps its privileges and settings');
+  await db.query(corrected);
+  assert.deepEqual(await definitions(), first, 'a second run changes nothing');
+  const other = (await scenario({changed: 'uncorrected'})).db;
+  const scheduler = await scalar(other, "select pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure) d");
+  await other.query(scheduler.replace('is asked again after a growing interval, because', 'is asked again later, because'));
+  await assert.rejects(other.query(corrected), /Unexpected predecessor of project_org_schedule_hierarchy/);
+  await other.query('rollback');
+});
+
+test('a manager that rests never makes the project stop because another lead has nothing to change', async () => {
+  // The final assessment asks the Director at every pass; the manager that has to commission its work is refused every time.
+  for (const changed of ['uncorrected', true]) {
+    const {db, ids} = await scenario({shape: 'hierarchy', state: 'queued', contracted: false, changed});
+    await stored(db, "update public.agent_missions set deadline=now()+interval '9 hours' where id=$1", [ids.lifecycle.mission]);
+    const asked = {manager: [], Director: []}, stops = [];
+    for (let minute = 0; minute < 45; minute++) {
+      if ((await project(db, ids.project)).status === 'blocked') { stops.push(minute); await resume(db, ids.project); }
+      const pass = await tick(db), node = pass.schedule?.nodeId;
+      if (node === ids.manager) { asked.manager.push(minute); await failSession(db); }
+      if (node === ids.root) {
+        asked.Director.push(minute);
+        const open = (await db.query("select id from public.project_organization_exceptions where project_id=$1 and owner_id=$2 and status='open'", [ids.project, ids.root])).rows;
+        await decide(db, open.length ? open.map(e => ({action: 'escalate', exceptionId: e.id})) : [{action: 'ready'}]);
+      }
+      await wait(db, ids, 1);
+    }
+    if (changed === true) {
+      assert.deepEqual(stops, []);
+      assert.ok(asked.manager.length >= 4 && asked.manager.at(-1) > 15, 'the manager is asked again and again: ' + asked.manager);
+      const gaps = asked.manager.slice(1).map((minute, i) => minute - asked.manager[i]);
+      assert.ok(gaps[0] <= 2 && gaps.slice(1).every(gap => gap >= 5) && gaps.at(-1) >= gaps[1], 'and less and less often: ' + asked.manager);
+    } else assert.ok(stops.length > 0, 'the release before stopped the project meanwhile');
+  }
+});
+
+test('a manager rests for the refusals the scheduler counted, and until its superior decides about it', async () => {
+  const {db, ids} = await scenario({shape: 'hierarchy', state: 'queued', contracted: false});
+  const scope = await scalar(db, 'select approved_hash from public.work_projects where id=$1', [ids.project]);
+  // `count` refused sessions of the manager, the latest `minutes` ago, one every minute before.
+  const refusals = (count, minutes, change = {}) => Array.from({length: count}, (_, i) => [
+    `with s as (insert into public.agent_missions(id,objective,team,status,token_allowance,deadline,project_id,project_kind,project_evidence,created_at,updated_at)
+       select gen_random_uuid(),'Decide',jsonb_build_array(to_jsonb(a)),'blocked',60000,now()+interval '1 hour',$1,'management',
+        jsonb_build_object('organizationNodeId',$2::text,'previousMissionId',$3::text),now()-$4*interval '1 minute',now()-$4*interval '1 minute' from public.managed_agents a where a.id=$5 returning id,created_at)
+     insert into public.mission_assignments(mission_id,job_key,role,agent_id,instruction,status,created_at,detail,result) select id,'decision','work',$5,'Decide','failed',created_at,$6,$7::jsonb from s`,
+    ids.project, ids.manager, change.about ?? ids.lifecycle.mission, minutes + i, change.agent ?? ids.agents.manager, change.detail ?? 'Refused.', JSON.stringify(change.result ?? {detail: 'Refused.'})]);
+  const rests = (...changes) => trial(db, changes, () => scalar(db, 'select public.project_org_management_resting($1,$2,$3) r', [ids.project, ids.manager, ids.lifecycle.mission]));
+  assert.equal(await rests(...refusals(1, 1)), false, 'one refusal is answered at once');
+  assert.equal(await rests(...refusals(2, 1)), true);
+  assert.equal(await rests(...refusals(8, 1)), true);
+  // In development only the sessions since the approval of the scope count, as in the scheduler.
+  const development = [["update public.work_projects set phase='development',approval_hash=approved_hash where id=$1", ids.project],
+    ["update public.agent_missions set project_kind='development' where id=$1", ids.lifecycle.mission],
+    [`insert into public.project_events(project_id,event,data,created_at) values($1,'approve',jsonb_build_object('approval_hash',$2::text,'previous_status','awaiting_approval'),now()-interval '5 minutes')`, ids.project, scope]];
+  assert.ok(scope, 'the fixture has an approved scope');
+  assert.equal(await rests(...development, ...refusals(7, 6), ...refusals(1, 1)), false, 'seven refusals before the approval and one after it');
+  assert.equal(await rests(...development, ...refusals(7, 6), ...refusals(2, 1)), true, 'two after it');
+  // A session whose evidence could not be prepared has its own way back.
+  const unprepared = refusals(2, 1, {detail: 'Management evidence could not be prepared within its input limit.', result: {detail: 'Management evidence could not be prepared.', managementContextPreparationFailed: true}});
+  const failed = await trial(db, unprepared, () => scalar(db, `select bool_and(public.project_management_context_preparation_failed(id)) f from public.agent_missions where project_id=$1 and objective='Decide'`, [ids.project]));
+  assert.equal(await rests(...unprepared), !failed, 'counted only when the scheduler counts it');
+  // Another leader, and a decision of the superior about this manager.
+  const [actor, leader] = [await scalar(db, 'select gen_random_uuid() id'), await scalar(db, 'select gen_random_uuid() id')];
+  const replaced = [["insert into public.actors(id,name,system_prompt) values($1,'Fixture successor','Fixture agent.')", actor],
+    ['insert into public.managed_agents(id,actor_id,config) select $1,$2,config from public.managed_agents where id=$3', leader, actor, ids.agents.manager],
+    ['update public.project_organization_nodes set agent_id=$2 where id=$1', ids.manager, leader]];
+  assert.equal(await rests(...refusals(4, 1), ...replaced), false, 'a new leader');
+  assert.equal(await rests(...refusals(4, 3), ...replaced, ...refusals(2, 1, {agent: leader})), true, 'its own refusals count');
+  const decision = commands => [`insert into public.project_organization_decisions(project_id,node_id,assignment_id,decision,created_at) values($1,$2,$3,$4::jsonb,now())`,
+    ids.project, ids.root, ids.decisionJob, JSON.stringify(commands)];
+  const free = ["delete from public.project_organization_decisions where assignment_id=$1", ids.decisionJob];
+  assert.equal(await rests(...refusals(4, 1), free, decision([{action: 'amend_delegation', nodeId: ids.manager}])), false, 'its delegation was changed');
+  assert.equal(await rests(...refusals(4, 1), free, decision([{action: 'amend_delegation', nodeId: ids.developer}])), true, 'the delegation of another node');
+  assert.equal(await rests(...refusals(4, 1), free, decision([{action: 'escalate', exceptionId: ids.manager}])), true, 'the matter was only passed on');
+});
 
 test('a covered project that an earlier release stopped for a refused request gets the one recorded rerun of its job', async () => {
   const refusal = {detail: 'No eligible model request fits the remaining mission allowance.', admissionDenied: true, requestedTokens: 100193, remainingTokens: 6118};
@@ -324,6 +427,16 @@ test('a covered project that an earlier release stopped for a refused request ge
   await stored(db, `insert into public.project_events(project_id,event,data) values($1,'worker_resource_amended',jsonb_build_object('kind','lifecycle-rerun-v1','assignmentId',$2::text))`,
     [ids.project, ids.lifecycle.review]);
   assert.equal(await scalar(db, 'select public.project_org_lifecycle_rerun_eligible($1) e', [ids.lifecycle.review]), false);
+  // As long as the job is not offered, because its manager's sessions failed twice for example, every further resume waits longer.
+  const held = await stopped();
+  const again = async minutes => { await elapse(held.db, held.ids.project, minutes); return (await resume(held.db, held.ids.project))?.resumed === true; };
+  const stop = async () => {
+    await stored(held.db, "update public.work_projects set status='blocked',detail=$2,updated_at=now() where id=$1", [held.ids.project, 'The assessment worker failed before its result could be verified: ' + refusal.detail]);
+    await stored(held.db, `insert into public.project_events(project_id,event,data) values($1,'block',jsonb_build_object('managementState',public.project_org_management_state($1,public.project_org_lifecycle_mission($1))))`, [held.ids.project]);
+  };
+  assert.equal(await again(0), true); await stop();
+  assert.deepEqual([await again(1), await again(8), await again(2)], [false, false, true], 'ten minutes after the second stop'); await stop();
+  assert.deepEqual([await again(11), await again(8), await again(2)], [false, false, true], 'twenty minutes after the third'); await stop();
   for (const [what, options] of [['a project that is not covered', {covered: false}], ['the release before', {changed: false}],
     ['a refusal without its figures', {result: {detail: refusal.detail, admissionDenied: true}}]]) {
     const other = await stopped(options);
