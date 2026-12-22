@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { formatLongTermMemoryForPrompt } from "../lib/memory/assemble-context";
 import {
-  buildSelectorPrompt, distinctiveMatches, formatSelectedMemory, indexLongTermMemory, isCoreMemory,
-  memorySelectionMode, parseSelection, selectLongTermMemory, startMemorySelection, type MemoryInventory,
+  buildSelectorPrompt, formatSelectedMemory, indexLongTermMemory, isCoreMemory,
+  memorySelectionMode, namedMemories, parseSelection, selectLongTermMemory, startMemorySelection, type MemoryInventory,
 } from "../lib/memory/select-long-term-memory";
 import { MEMORY_RECALL_PREFIX, SelectedMemoryContext, recallRequest, releasable } from "../lib/memory/memory-recall";
 import type { ChatGenerateParams, LlmProvider, ProviderResponse } from "../lib/providers/types";
@@ -103,14 +103,20 @@ test("selector output is trusted only when complete and exact", () => {
   assert.throws(() => parseSelection('{"ids":["M5","M999"],"uses_record":false,"need_all":false,"certainty":"high"}', value), /selector_unknown_id/);
 });
 
-test("rare words back up the selector; common words do not flood it", () => {
-  const value = inventory();
-  assert.deepEqual(distinctiveMatches("Did Quillon ever call back?", value), [idOf(value, "history.boat.purchase")]);
-  for (const form of ["Quillon's price?", "QUILLON\u2019S boat price"]) assert.ok(distinctiveMatches(form, value).includes(idOf(value, "history.boat.purchase")), form);
-  const named = indexLongTermMemory({ version: 3, entries: [...memory().entries, entry("people.ana", "Ana and Zo\u00eb ran the stall." + pad)] })!;
-  assert.deepEqual(distinctiveMatches("Heard from Ana?", named), [idOf(named, "people.ana")]);
-  assert.deepEqual(distinctiveMatches("what about Zo\u00eb", named), [idOf(named, "people.ana")]);
-  assert.deepEqual(distinctiveMatches("Tell me about an unrelated archived detail", value), []);
+test("a typed name backs up the selector; ordinary words never add a memory", () => {
+  const value = inventory(), boat = idOf(value, "history.boat.purchase");
+  for (const form of ["Did Quillon ever call back?", "quillon's price?", "QUILLON\u2019S number"]) assert.deepEqual(namedMemories(form, value), [boat], form);
+  const named = indexLongTermMemory({ version: 3, entries: [...memory().entries,
+    entry("people.ana", "The stall was run by Ana and Zo\u00eb, who were always saying it would close." + pad),
+    entry("pets.rook", "Rook slept on the bed. VERY loud dog, says the user, and Rook knew it." + pad)] })!;
+  const ana = idOf(named, "people.ana"), rook = idOf(named, "pets.rook");
+  assert.deepEqual(namedMemories("Heard from Ana?", named), [ana]);
+  assert.deepEqual(namedMemories("what about Zo\u00eb", named), [ana]);
+  assert.deepEqual(namedMemories("what about zo\u00eb", named), [], "three lower-case letters are too ambiguous");
+  assert.deepEqual(namedMemories("rook would have loved this", named), [rook]);
+  // Production, 2026-12-22: "saying", "around" and "walk" pulled ten unrelated memories into a joke.
+  for (const ordinary of ["i'm just saying, if a van is driving around, walk the other way", "a very loud storm near the lighthouse",
+    "bought a sailboat", "The archived detail about the launch"]) assert.deepEqual(namedMemories(ordinary, named), [], ordinary);
 });
 
 test("selection falls back to full memory on doubt, failure and small inventories", async () => {
@@ -118,7 +124,7 @@ test("selection falls back to full memory on doubt, failure and small inventorie
   const run = (text: string | Error, extra = {}) => selectLongTermMemory({ inventory: value, ...turn,
     providers: [provider(async () => { if (text instanceof Error) throw text; return reply(text); })], ...extra });
   const good = await run('{"ids":["M6"],"uses_record":false,"need_all":false,"certainty":"medium"}');
-  assert.deepEqual([good.outcome, good.ids, good.selector], ["selected", ["M6", "M5"], "anthropic:claude-haiku-5-5"]);
+  assert.deepEqual([good.outcome, good.ids, good.selector], ["selected", ["M6"], "anthropic:claude-haiku-5-5"]);
   assert.equal((await run('{"ids":[],"uses_record":false,"need_all":true,"certainty":"high"}')).reason, "all_memory_requested");
   assert.equal((await run('{"uses_record":true,"ids":["M6"],"need_all":false,"certainty":"high"}')).reason, "user_record_needed");
   assert.equal((await run('{"ids":[],"uses_record":false,"need_all":false,"certainty":"low"}')).reason, "selector_uncertain");
