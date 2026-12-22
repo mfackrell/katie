@@ -92,8 +92,8 @@ test("a Developer Orchestrator conversation also reads controls and pasted text,
   assert.match(stop.prompt,/SAVED_SOFTWARE_PROJECT: .*Build a stock page/);
   const talk=await run({executionKind:"conversation",action:"same",control:"demolish"});
   assert.deepEqual([talk.transition,talk.turn],[undefined,{control:"none",pasted:false}]);
-  const copied=await run({executionKind:"conversation",action:"same",control:"stop",pasted:true});
-  assert.deepEqual(copied.turn,{control:"stop",pasted:true});
+  const claimed=await run({executionKind:"conversation",action:"same",pasted:true,copiedReply:"It is off."});
+  assert.deepEqual(claimed.turn,{control:"none",pasted:false},"A claim without the sentence in the message does not count");
   const failed=await run("not a decision");
   assert.deepEqual([failed.transition,failed.turn,failed.kind],[undefined,{control:"unavailable",pasted:false},undefined]);
   const ordinary=await run({executionKind:"conversation",action:"same",control:"stop"},false);

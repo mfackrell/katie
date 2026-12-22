@@ -1014,14 +1014,24 @@ async function executeControlPlaneJsonTask<T>(args: {
  * decision model answered: nothing may be started, changed or stopped on a guess. */
 export type DeveloperTurn = {
   control: "none" | "stop" | "pause" | "resume" | "status" | "unclear" | "unavailable";
-  /** Mostly text copied from another conversation: its requests were made to someone else and may already be done. */
+  /** Holds text copied from another conversation: its requests were made to someone else and may already be done. */
   pasted: boolean;
 };
+/** A copied conversation holds the answer to its own request. The model only finds that sentence; it counts when it is
+ * really there, in a message of several lines. A plain yes or no of the model was right only half of the time. */
+function quotesCopiedReply(message: string, quote: unknown): boolean {
+  if (typeof quote !== "string" || !/\n/.test(message.trim())) return false;
+  const plain = (text: string) => text.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\s+/g, " ").trim().toLowerCase();
+  const found = plain(quote);
+  return found.length >= 4 && plain(message).includes(found);
+}
 const DEVELOPER_CONTROLS = ["none", "stop", "pause", "resume", "status", "unclear"] as const;
 const DEVELOPER_TURN_RULES = [
-  'DEVELOPER ORCHESTRATOR CONVERSATION: the user opened this conversation to have software built. Also return "control" and "pasted" in the same JSON object. Without an active project, same is a valid action: use it when the message neither starts nor changes a project.',
+  'DEVELOPER ORCHESTRATOR CONVERSATION: the user opened this conversation to have software built. Put "copiedReply" and "control" first in the same JSON object, before executionKind.',
+  'Fill copiedReply first, by searching the whole message, whatever it asks for: the exact sentence, copied character for character, in which someone answers a request or reports that work was done, is working or was verified ("Done. The header is green.", "Verified at 9 AM."). Users paste chats they had with other assistants, often without speaker names, so a message can open with a request and contain the answer to it further down. Use "" when nothing in the message answers a request or reports finished work, as in a brief or specification.',
   'control is what the current message asks for about SAVED_SOFTWARE_PROJECT, judged by meaning, whatever the wording or spelling: stop (end the work, for example "kill it", "call it off", "make the orchestrator quit"), pause (hold it for now), resume (carry on with held or blocked work), status (how it is going), unclear (the user seems to want the work halted, held or continued, but which one cannot be told), or none. A stopped project cannot be continued, so stop needs a wish to end the whole work: a correction ("stop, use blue instead") or behaviour inside the software being built ("stop the timer when the game ends") is none, a requirement. Without a saved project use none, except for a request to stop work, which is stop.',
-  'pasted is true when the message is mostly text copied from another conversation, log or report, for example turns of a chat with another assistant or statements of finished work, so that the requests in it were made to someone else or may already be done. Set it even when the copied text opens with an instruction. It is false for a brief or specification written as instructions, however long, and when the user\'s own words around the copied text ask for the build.',
+  'In this conversation the user\'s own request to have a page, site, app, game, tool, feature, fix or change made or delivered is software_build whatever its verb or form ("commission", "put together", "I want you to ship", "we need"), and the request itself is the authorization to cite. Asking what is possible, how hard or how something would work, is conversation.',
+  'Without an active project, same is a valid action: use it when the message neither starts nor changes a project.',
 ].join("\n");
 
 /** Task identity is a required control-plane decision, independent of response intent. */
@@ -1053,7 +1063,8 @@ export async function resolveProjectTransition(
     parse: raw => {
       const value=JSON.parse(extractJsonObject(raw) ?? raw) as Record<string,unknown>;
       const control = DEVELOPER_CONTROLS.find(item => item === value.control) ?? "none";
-      const turn:DeveloperTurn = {control:developer ? control : "none",pasted:Boolean(developer) && value.pasted === true};
+      const turn:DeveloperTurn = {control:developer ? control : "none",
+        pasted:Boolean(developer) && quotesCopiedReply(options.authoritativeUserMessage ?? message,value.copiedReply)};
       // A control of the saved project neither builds nor changes anything, so it needs no authorization to cite.
       if (turn.control !== "none" && !turn.pasted) return {transition:{action:"same"},execution:{kind:"conversation"},turn};
       if (value.executionKind !== "conversation" && value.executionKind !== "software_build") throw new Error("Missing execution kind");

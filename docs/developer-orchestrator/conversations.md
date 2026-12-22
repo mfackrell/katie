@@ -37,7 +37,8 @@ Every text message in a Developer Orchestrator conversation goes through the pro
 
 - `control`: `stop`, `pause`, `resume`, `status`, `unclear` or `none`, judged by meaning. `unclear` is answered with a
   question. Fixed commands still work without a model.
-- `pasted`: the message is mostly text copied from another conversation. Nothing starts or changes; Katie asks whether to
+- `copiedReply`: the sentence in which someone answers a request or reports finished work. It marks a copied
+  conversation when it is really in a message of several lines. Nothing starts or changes then; Katie asks whether to
   build something from it. The answer to that question starts the project, with the pasted text as reference only.
 
 When no decision model answers, the reply says so and nothing is started, changed or stopped. When a message does not

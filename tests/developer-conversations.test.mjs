@@ -121,13 +121,17 @@ test('a Developer Orchestrator conversation starts a project from any wording',a
 });
 
 test('a pasted conversation is asked about, never obeyed',async()=>{
- const pasted=message=>({...NEW(message),pasted:true});
+ const pasted=message=>({...NEW(message),copiedReply:'Export failures no longer end the run when a valid file was saved.'});
  const f=fixture({answer:pasted}),out=await f.run(PASTE);
- assert.equal(f.calls.length,0);assert.equal(out.projectReply,f.controls.PASTED_CONVERSATION_QUESTION);assert.match(f.prompts[0],/pasted is true when/);
+ assert.equal(f.calls.length,0);assert.equal(out.projectReply,f.controls.PASTED_CONVERSATION_QUESTION);assert.match(f.prompts[0],/Fill copiedReply first/);
  const active=fixture({saved:project(),answer:pasted}),reply=(await active.run(PASTE)).projectReply;
  assert.equal(active.calls.length,0);assert.match(reply,/haven’t changed the project/);
- const quoted=fixture({saved:project(),answer:message=>({...pasted(message),control:'stop'})});await quoted.run('They said: kill it now. Then the assistant answered that it was killed.');
+ const quoted=fixture({saved:project(),answer:message=>({...NEW(message),copiedReply:'It was killed.',control:'stop'})});await quoted.run('kill it now\n\nIt was killed.');
  assert.equal(quoted.calls.length,0,'A stop inside copied text is not the user stopping the project');
+ // The sentence must really be in the message, and one line is never a copied conversation.
+ for(const [message,copiedReply] of [['Build a stock page\nwith search','It is already live.'],['The export is done, now build the import','The export is done'],['Build a stock page\nwith search','']]){
+  const own=fixture({answer:text=>({...NEW(text),copiedReply})});await own.run(message);assert.deepEqual(own.calls.map(c=>c.name),['create_work_project'],message);
+ }
 });
 
 test('the answer to that question starts the project with the pasted text as reference only',async()=>{
