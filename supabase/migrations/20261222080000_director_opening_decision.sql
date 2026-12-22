@@ -12,7 +12,9 @@ begin;
 -- plan must exist for the current objective and every declared area must be staffed. The refusal names what is missing
 -- and the decisions that settle it. Independent review, reporting lines, scope and contracts keep their own rules.
 
--- What keeps the opening decision of a node from being complete, or null. The only definition of that rule.
+-- What keeps the opening decision of a node from being complete, or null. The only definition of that rule. The server
+-- keeps the first 350 characters of a refusal, with its envelope, for the next session (lib/missions/store.ts): the text
+-- stays below that, so the way out is never cut off, and lists the open areas in at most 100 characters.
 create or replace function public.project_org_plan_gap(p_node uuid)
  returns text
  language sql
@@ -20,11 +22,9 @@ create or replace function public.project_org_plan_gap(p_node uuid)
  set search_path to 'public', 'pg_temp'
 as $function$
  select case when plan.node_id is null then
-   'no plan is recorded for the current objective. Issue plan together with the appointments it needs, then ready.'
-  else (select 'no direct report holds the declared '||case when count(*)=1 then 'area ' else 'areas ' end
-    ||left(string_agg(declared.area,', ' order by declared.area),120)
-    ||'. Appoint a direct report with exactly that area for each (kind worker, or kind manager as functional_director), or issue a plan '
-    ||'that declares only the areas you staff ([] when direct workers suffice), then ready.'
+   'no plan for the current objective. Issue plan with the appointments it needs, then ready.'
+  else (select 'no direct report holds '||left(string_agg(declared.area,', ' order by declared.area),100)
+    ||'. Appoint a worker or functional_director with exactly that area for each, or plan only the areas you staff ([] is valid), then ready.'
    from jsonb_array_elements_text(plan.organizations) declared(area)
    where not exists(select 1 from public.project_organization_nodes report where report.parent_id=plan.node_id and report.area=declared.area)
    having count(*)>0) end
@@ -54,8 +54,7 @@ begin
  if position('public.project_org_plan_gap(' in body)>0 then return; end if;
  if (length(body)-length(replace(body,anchor,'')))/length(anchor)<>1 then
   raise exception 'Unexpected opening check in project_org_decide_hierarchy'; end if;
- execute replace(body,anchor,
-  $new$raise exception 'Director must establish its purpose and justified functional organizations: %',public.project_org_plan_gap(n.id);end if;$new$);
+ execute replace(body,anchor,$new$raise exception 'Director opening incomplete: %',public.project_org_plan_gap(n.id);end if;$new$);
 end $patch$;
 
 commit;

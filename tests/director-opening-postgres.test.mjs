@@ -15,10 +15,11 @@ const migration = readdirSync(migrationDir).filter(file => file.endsWith('.sql')
   .filter(file => readFileSync(new URL(file, migrationDir), 'utf8').includes('create or replace function public.project_org_plan_gap(')).at(-1);
 const sql = migration ? readFileSync(new URL(migration, migrationDir), 'utf8') : '';
 const REFUSED = 'Director must establish its purpose and justified functional organizations';
+const INCOMPLETE = 'Director opening incomplete: ';
 const BOUND = 'Project management cannot achieve its objective within bounded retry authority';
-const UNSTAFFED = areas => REFUSED + ': no direct report holds the declared ' + (areas.length === 1 ? 'area ' : 'areas ') + areas.join(', ')
-  + '. Appoint a direct report with exactly that area for each (kind worker, or kind manager as functional_director), or issue a plan that declares only the areas you staff ([] when direct workers suffice), then ready.';
-const UNPLANNED = REFUSED + ': no plan is recorded for the current objective. Issue plan together with the appointments it needs, then ready.';
+const WAY_OUT = '. Appoint a worker or functional_director with exactly that area for each, or plan only the areas you staff ([] is valid), then ready.';
+const UNSTAFFED = areas => INCOMPLETE + 'no direct report holds ' + areas.join(', ') + WAY_OUT;
+const UNPLANNED = INCOMPLETE + 'no plan for the current objective. Issue plan with the appointments it needs, then ready.';
 
 let release;
 before(async () => { release = await startRelease(); }, {timeout: 600000});
@@ -75,6 +76,14 @@ async function asked(db, ids) {
   throw new Error('No session was started');
 }
 
+// The reason as the server saves it: lib/missions/store.ts keeps the beginning of the body the REST layer answers with,
+// and the mission worker saves that as the detail of the assignment, which the next session of the node reads.
+async function savedReason(error) {
+  const body = JSON.stringify({code: error.code, details: null, hint: null, message: error.message});
+  const {rpc} = modules({'@/lib/data/supabase/admin': {getSupabaseAdminClient: () => ({rpc: async () => ({data: null, error: {message: body}})})}})('@/lib/missions/store');
+  return rpc('project_org_decide').then(() => assert.fail('the call is refused'), e => e.message);
+}
+
 // lib/missions/worker.ts for a session whose decision the database refused: nothing of the batch is stored, the
 // assignment keeps the reason and its session stops. Returns the reason the database gave.
 async function refused(db, commands) {
@@ -82,7 +91,7 @@ async function refused(db, commands) {
   assert.equal(claim?.mission.project_kind, 'management');
   const error = await db.query('select public.project_org_decide($1,$2,$3)', [claim.job.id, claim.job.lease, JSON.stringify(commands)]).then(() => null, e => e);
   assert.ok(error, 'the decision is refused');
-  const detail = ('Mission state operation failed: ' + JSON.stringify({code: error.code, details: null, hint: null, message: error.message})).slice(0, 600);
+  const detail = await savedReason(error);
   await db.query(`update public.mission_assignments set status='failed',lease=null,lease_until=null,detail=$2,result=jsonb_build_object('detail',$2::text) where id=$1`, [claim.job.id, detail]);
   await db.query("update public.agent_missions set status='blocked',detail=$2 where id=$1", [claim.mission.id, detail]);
   return {message: error.message, detail};
@@ -167,7 +176,7 @@ test('the refusal names the open areas and what settles them, and the next decis
   await asked(db, ids);
   const none = await refused(db, [READY]);
   assert.equal(none.message, UNSTAFFED(['independent-qa', 'intake-delivery']));
-  assert.ok(none.detail.includes('([] when direct workers suffice), then ready.'), 'the saved reason keeps the way out');
+  assert.ok(none.detail.includes(WAY_OUT + '"}'), 'the saved reason keeps the way out');
   await asked(db, ids);
   assert.equal((await refused(db, [developer(ids, 'intake-delivery'), READY])).message, UNSTAFFED(['independent-qa']));
   assert.equal(await nodeOf(db, ids, 'Developer'), undefined, 'a refused decision stores nothing');
@@ -187,7 +196,7 @@ test('the refusal names the open areas and what settles them, and the next decis
   await asked(third.db, third.ids);
   await decide(third.db, [plan(Array.from({length: 12}, (_, i) => 'a-rather-long-area-name-' + i))]);
   await asked(third.db, third.ids);
-  assert.ok((await refused(third.db, [READY])).detail.includes('then ready."}'));
+  assert.ok((await refused(third.db, [READY])).detail.includes(WAY_OUT + '"}'));
 });
 
 test('an area counts only through a direct report of this Director, and only for the current objective', async () => {
@@ -202,7 +211,7 @@ test('an area counts only through a direct report of this Director, and only for
   await stored(db, `insert into public.project_organization_nodes(project_id,parent_id,agent_id,kind,area,name,objective,acceptance,tools,token_limit,deadline,depth,decision_needed,management_level)
     values($1,$2,$3,'manager','delivery','Delivery Director','Deliver','["Delivered"]',array['manage','analysis','development'],1000000,now()+interval '8 hours',1,true,'functional_director')`,
   [ids.project, ids.root, ids.agents.manager]);
-  assert.match(await gap(db, ids.root), /^no direct report holds the declared area independent_qa\. /, 'a Functional Director holds an area as before');
+  assert.match(await gap(db, ids.root), /^no direct report holds independent_qa\. /, 'a Functional Director holds an area as before');
   // The same area below the Functional Director, or in another project, is not the Director's own staffing.
   const manager = await nodeOf(db, ids, 'Delivery Director');
   await stored(db, `insert into public.project_organization_nodes(project_id,parent_id,agent_id,kind,area,name,objective,acceptance,tools,token_limit,deadline,depth,decision_needed,management_level)
@@ -215,7 +224,7 @@ test('an area counts only through a direct report of this Director, and only for
   assert.equal(await gap(db, ids.root), null);
   // An objective that changed since needs a new plan.
   await stored(db, "update public.work_projects set clarifications='A later clarification' where id=$1", [ids.project]);
-  assert.match(await gap(db, ids.root), /^no plan is recorded for the current objective\. /);
+  assert.match(await gap(db, ids.root), /^no plan for the current objective\. /);
 });
 
 test('the Director is told how its opening is accepted before it decides', () => {
