@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash,createHmac} from "node:crypto";
-import {validConfig,parseCommand,parseSnapshot,parseRecords,parseReceipt,parseUsd,parseDraftSetup,parseApprovedDraftSetup,draftSetupFields} from "../lib/independent-time/owner-contract.ts";
+import {validConfig,parseCommand,parseSnapshot,parseRecords,parseReceipt,parseUsd,parseDraftSetup,parseApprovedDraftSetup,draftSetupFields,isApprovedDraftConfig,isIncorrectRescheduleDraft,canTerminateIncorrectRescheduleDraft} from "../lib/independent-time/owner-contract.ts";
 import {bridgeConfig,signOwnerRequest} from "../lib/independent-time/owner-signing.ts";
 const uuid="22222222-2222-4222-8222-222222222222",trialId="11111111-1111-4111-8111-111111111111",digest="9".repeat(64);
 const config={startsAt:"2027-01-01T00:00:00Z",expiresAt:"2027-01-29T00:00:00Z",scheduledAt:["2027-01-02T00:00:00Z","2027-01-04T00:00:00Z"],budgetMicrousd:100000000,sessionBudgetMicrousd:8000000,maxDurationSeconds:3600,maxScheduledSessions:12,maxTrialTokens:100000, maxSessionTokens:10000,maxSessionToolCalls:20,maxArtifactBytes:200000,maxContextBytes:20000,maxStepSeconds:40};
@@ -97,4 +97,21 @@ test("offline setup parser accepts only exact data shape and fills visible form 
   // The actual private-free Git fixture is deliberately not the approved source.
   // Even an exact evidence label cannot spoof the three independently pinned byte digests.
   assert.equal(await parseApprovedDraftSetup(JSON.stringify({...setup,selfAuthoredEvidenceRef:"katie-independent-time-bootstrap:e3ec132c-c944-55a7-a0a0-a4ca8950cdaa"})),null);
+});
+
+
+test("offline importer admits only the exact replacement configuration digest; original schedule is superseded and source proof remains required",async()=>{
+  const approved={...config,startsAt:"2026-12-28T20:00:00Z",expiresAt:"2027-01-25T20:00:00Z",scheduledAt:["2026-12-28","2026-12-30","2027-01-01","2027-01-04","2027-01-06","2027-01-08","2027-01-11","2027-01-13","2027-01-15","2027-01-18","2027-01-20","2027-01-22"].map(x=>x+"T20:00:00Z"),sessionBudgetMicrousd:8330000,maxTrialTokens:24000000,maxSessionTokens:2000000,maxSessionToolCalls:30,maxArtifactBytes:5000000,maxContextBytes:65536,maxStepSeconds:55};
+  const successor={...approved,startsAt:"2026-12-22T20:00:00Z",expiresAt:"2027-01-19T20:00:00Z",scheduledAt:["2026-12-22","2026-12-24","2026-12-26","2026-12-29","2026-12-31","2027-01-02","2027-01-05","2027-01-07","2027-01-09","2027-01-12","2027-01-14","2027-01-16"].map(x=>x+"T20:00:00Z")};
+  assert.equal(await isApprovedDraftConfig(approved),false);assert(await isApprovedDraftConfig(successor));
+  for(const bad of [null,config,{...successor,sessionBudgetMicrousd:8329999},{...successor,scheduledAt:successor.scheduledAt.slice(1)},{...successor,expiresAt:approved.expiresAt},{...successor,extra:true},{...successor,startsAt:approved.startsAt}])assert.equal(await isApprovedDraftConfig(bad),false);
+  for(const c of [approved,successor])assert.equal(await parseApprovedDraftSetup(JSON.stringify({version:1,config:c,charter:"synthetic charter",personality:"# Katie, sandbox personality layer, v1\nSynthetic fixture only.\n",selfAuthoredEvidenceRef:"katie-independent-time-bootstrap:e3ec132c-c944-55a7-a0a0-a4ca8950cdaa"})),null);
+});
+
+test("wrong-dated draft shortcut only permits its exact unactivated verified zero-use snapshot",()=>{
+  const wrong={...snapshot.trial,id:"f72feca1-4c08-45bf-8303-1e4b65909126",configSha256:"ccc054b56831e98c6233354b118ee22ddf550c86ac4aeebb1e518178cc8c7823",activePersonalityVersionId:"53c189f5-0437-4246-9344-e6d79728baf4",budgetDebitedMicrousd:0,invoicePendingCount:0};
+  assert(isIncorrectRescheduleDraft(wrong));assert(canTerminateIncorrectRescheduleDraft(wrong));
+  assert.equal(isIncorrectRescheduleDraft(null),false);assert.equal(isIncorrectRescheduleDraft({...wrong,id:trialId}),false);assert.equal(isIncorrectRescheduleDraft({...wrong,state:"terminated"}),false);
+  for(const change of [{id:trialId},{state:"active"},{configSha256:digest},{activePersonalityVersionId:null},{approvedBudgetMicrousd:0},{activeSessionId:uuid},{postedMicrousd:1},{reservedMicrousd:1},{unresolvedMicrousd:1},{budgetDebitedMicrousd:1},{invoicePendingCount:1},{budgetDebitedMicrousd:undefined},{invoicePendingCount:undefined}])assert.equal(canTerminateIncorrectRescheduleDraft({...wrong,...change}),false);
+  const command=parseCommand({action:"terminate",commandId:uuid,trialId:wrong.id,expectedRevision:wrong.revision,reason:"Replace incorrectly dated inactive draft"});assert(command);assert.equal(command.action,"terminate");assert.equal(command.trialId,wrong.id);
 });
