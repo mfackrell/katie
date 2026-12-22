@@ -153,9 +153,10 @@ export function impedimentBacksOff(latest:ImpedimentEvent|null,snapshotHash:stri
 
 /**
  * A recorded dispatch claim of a task: when it was made, for which release, whether a workflow run was created for it,
- * and whether it left the task where it was.
+ * and whether it left the task where it was. Of the latest granted run that is not known yet (null): only the approval
+ * that follows it records from which position the work goes on.
  */
-export type DispatchClaim={claimedAt:number;releaseSha:string|null;ran:boolean;fruitless:boolean};
+export type DispatchClaim={claimedAt:number;releaseSha:string|null;ran:boolean;fruitless:boolean|null};
 
 /** The saved position an approval starts its run from, as the approval records it. */
 export type SavedPosition={kind?:string|null;checkpointSha?:string|null;completedSha?:string|null;treeSha?:string|null;phase?:string|null;version?:string|null;nextAction?:string|null};
@@ -181,9 +182,12 @@ export function samePosition(a:SavedPosition|null|undefined,b:SavedPosition|null
  * The first such dispatch is followed at once. Each further one in a row for the same release waits longer, counted
  * from its claim and doubling up to the policy maximum. Another release may have removed the cause: the first attempt
  * under it never waits. A dispatch for which no workflow run was created is spaced by the age at which it was found
- * lost: it adds no wait and does not end the row. `claims` is the newest first; `release` is the commit this server runs.
+ * lost: it adds no wait and does not end the row. The latest run counts like the one before it while nobody knows what
+ * it left behind: a cause that already ended one run without a result is the likely end of the next one too, whatever
+ * kind of stop it reports. `claims` is the newest first; `release` is the commit this server runs.
  */
 export function fruitlessDispatchWait(claims:DispatchClaim[],release:string|null,now=Date.now()):number{
+ if(claims[0]?.fruitless===null)claims=[{...claims[0],fruitless:claims[1]?.fruitless===true},...claims.slice(1)];
  const latest=claims[0];
  if(!latest||!latest.fruitless||!latest.ran||!Number.isFinite(latest.claimedAt)||release!==null&&latest.releaseSha!==release)return 0;
  const other=claims.findIndex(claim=>!claim.fruitless||claim.releaseSha!==latest.releaseSha);

@@ -8,15 +8,19 @@
 -- failed for eight hours for another reason than a deployment, and two hours after the last sign of the upkeep: the
 -- stop itself, the time of its next announced attempt, or the end of a planned pause. Then the responsible manager
 -- decides as before. Only projects covered by a standing authorization wait here. Nothing is granted or decided.
+-- An offer that nobody decided is a question to the owner only in a project that is not covered. In a covered project
+-- such an offer is left behind whenever the run went on under its plan; it stays valid for a week, and as a reason to
+-- wait it kept the project from its manager after the bounded wait had ended.
 --
 -- A decided plan, and its continuation, revive the task, the assignment, the mission and the project of the run that
 -- ended. They revive its package as well while no manager decided about it: a package in review stayed there, and
 -- every later plan was refused for good.
 --
 -- The window of a new decision may end before the window of the approval it follows once that approval can authorize
--- nothing more. A coding task that cannot be prepared is decided by the manager of its package, not by the recovery
--- of parked dispatches, which ended the whole project; and a passing failure of the very first preparation, before
--- the task exists, is repeated like every other one.
+-- nothing more. A coding task of a covered project that cannot be prepared is decided by the manager of its package, not
+-- by the recovery of parked dispatches, which ended the whole project; a project that is not covered still tells its
+-- owner what is missing. A passing failure of the very first preparation, before the task exists, is repeated like every
+-- other one.
 begin;
 
 create or replace function public.project_delivery_step_owed(p_project uuid)
@@ -79,13 +83,21 @@ do $patch$
 declare body text:=pg_get_functiondef('public.project_waiting_on_owner(uuid)'::regprocedure);
 begin
  if position('project_delivery_step_owed' in body)>0 then return; end if;
- execute pg_temp.delivery_step_replace(body,
+ body:=pg_temp.delivery_step_replace(body,
 $old$ select exists(
   select 1
   from work_projects p$old$,
 $new$ select public.project_delivery_step_owed(p_project) or exists(
   select 1
   from work_projects p$new$,
+  'project_waiting_on_owner');
+ execute pg_temp.delivery_step_replace(body,
+$old$  where p.id=p_project
+$old$,
+$new$  where p.id=p_project
+   -- An offer to a covered project is decided by the upkeep, not by its owner: only the wait above holds it.
+   and not (p.organization_version=1 and public.project_standing_authorization(p.id) is not null)
+$new$,
   'project_waiting_on_owner');
 end $patch$;
 
@@ -165,9 +177,9 @@ $new$ -- The first preparation of a package saves this input itself. While the t
 $old$  UPDATE agent_missions SET status='blocked',detail=reason,updated_at=now() WHERE id=m.id;
 $old$,
 $new$  UPDATE agent_missions SET status='blocked',detail=reason,updated_at=now() WHERE id=m.id;
-  -- delivery-manager-decides: a package of a running project has a manager, who commissions its next attempt or
+  -- delivery-manager-decides: a package of a running covered project has a manager, who commissions its next attempt or
   -- reports what prevents it. The project itself is not ended by one coding task that could not be sent.
-  IF p.organization_version=1 AND p.status='running' AND p.deadline>now() AND p.approved_hash IS NOT NULL
+  IF p.organization_version=1 AND public.project_standing_authorization(p.id) IS NOT NULL AND p.status='running' AND p.deadline>now() AND p.approved_hash IS NOT NULL
    AND p.approved_hash IS NOT DISTINCT FROM p.approval_hash AND EXISTS(SELECT 1 FROM project_work_package_attempts x
     JOIN project_work_packages w ON w.id=x.package_id JOIN project_organization_nodes n ON n.id=w.manager_id AND n.status='active'
     WHERE x.mission_id=m.id AND w.project_id=p.id AND w.scope_hash=p.approved_hash) THEN

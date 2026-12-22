@@ -255,12 +255,18 @@ test('a granted run that left the task where it was counts like a dispatch that 
  assert.deepEqual(await run({positions:[start0,start0]}),{proposed:[],wait:before-1});
  assert.deepEqual(await run({positions:[untouched,start0]}),{proposed:[],wait:before-1},'the clean boundary of a run that changed nothing is where it started');
  assert.deepEqual(await run({positions:[candidate(),candidate(),candidate()]}),{proposed:[],wait:2*before-1});
- // One such run is followed at once, and so is a run that brought the task forward or stopped for its own work.
+ // What the latest run left behind is known only once the next approval exists. Until then it counts like the one before
+ // it, whatever stopped it: a repair that changes nothing ends every run in the same way, and each is followed by a new plan.
+ for(const stop of ['no_progress','plan_exhausted','scope_or_authority','run_time_exhausted','capacity_not_guaranteed',null]){
+  assert.deepEqual(await run({positions:[start0,start0],stop}),{proposed:[],wait:before-1},String(stop));
+  assert.deepEqual(await run({positions:[candidate('repair'),candidate('repair'),candidate('repair'),start0],stop}),{proposed:[],wait:2*before-1},stop+': the first run saved source, the others changed nothing');
+  assert.deepEqual(await run({positions:[candidate('repair'),start0],stop}),{proposed:['t'],wait:0},stop+': the run before it saved source');
+  assert.deepEqual(await run({positions:[start0],stop}),{proposed:['t'],wait:0},stop+': the first one is followed at once');
+ }
+ // One such run is followed at once, and so is a run that brought the task forward.
  assert.deepEqual(await run({positions:[start0]}),{proposed:['t'],wait:0});
  assert.deepEqual(await run({positions:[unfinished(),start0]}),{proposed:['t'],wait:0},'the first of the two saved source');
  assert.deepEqual(await run({positions:[candidate('final-review'),candidate('review')]}),{proposed:['t'],wait:0},'the first of the two finished a step');
- assert.deepEqual(await run({positions:[start0,start0],stop:'run_time_exhausted'}),{proposed:['t'],wait:0},'the latest run used its time for work');
- assert.deepEqual(await run({positions:[start0,start0],stop:null}),{proposed:['t'],wait:0});
  // Runs without a grant and granted runs that changed nothing make one row.
  assert.deepEqual(await run({positions:[{...start0,consumed_at:null},start0]}),{proposed:[],wait:before-1});
  assert.deepEqual(await run({positions:[start0,{...start0,consumed_at:null}]}),{proposed:[],wait:before-1});
@@ -342,6 +348,10 @@ test('the wait after fruitless dispatches doubles, ends, and starts again after 
  const granted={claimedAt:NOW-9*MINUTE,releaseSha:release,ran:true,fruitless:false},unsent={...granted,ran:false,fruitless:true};
  assert.equal(fruitlessDispatchWait([],release,NOW),0);
  assert.equal(fruitlessDispatchWait([granted,...denied(5)],release,NOW),0,'the latest dispatch achieved something');
+ const open=(releaseSha=release)=>({...denied(1,releaseSha)[0],fruitless:null});
+ assert.equal(fruitlessDispatchWait([open(),...denied(4)],release,NOW),fruitlessDispatchWait(denied(5),release,NOW),'an unknown result counts like the dispatch before it');
+ for(const before of [[],[granted],[unsent],denied(3,other),[open(),...denied(3)]])
+  assert.equal(fruitlessDispatchWait([open(),...before],release,NOW),0,JSON.stringify(before.slice(0,1)));
  assert.equal(fruitlessDispatchWait([unsent,...denied(5)],release,NOW),0,'no workflow run was created for the latest dispatch');
  assert.equal(fruitlessDispatchWait([...denied(2),unsent,...denied(1)],release,NOW),fruitlessDispatchWait(denied(3),release,NOW),'one without a workflow run is not counted and ends nothing');
  assert.equal(fruitlessDispatchWait(denied(1),release,NOW),0,'the first one is followed at once');

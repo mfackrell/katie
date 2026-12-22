@@ -161,13 +161,19 @@ project). For such a project
   itself; a job that such a figure refused before any model answered gets the one recorded rerun every failed job has.
 
 Its share of the usage was also the only thing that ended two loops, so both are spaced instead
-(`project_org_management_resting`). A manager below the Director whose decisions were refused twice is not asked again at
-the next pass, although its work still waits for it: its superior has the exception and decides first, and the manager is
-asked again after 5, 10, 20 and then every 30 minutes, counted from its last refused session. A lead whose own assigned work
-failed twice in a row waits the same way before it decides about it again, unless other work, an exception or a package
-waits for its decision. The interval stays below the time after which a project without progress is stopped, a decision that
-changes something or work that is completed ends it, and so does a word of the owner. The root keeps the interval of the
-standing resume ("A management session that fails" below).
+(`project_org_management_resting`, supabase/migrations/20261222095000_manager_pause_corrections.sql). A manager below the
+Director whose decisions were refused twice is not asked again at the next pass, although its work still waits for it: its
+superior has the exception and decides first, and the manager is asked again after 5, 10, 20 and then every 30 minutes,
+counted from its last refused session. The refusals are the ones the scheduler counts when it hands the matter to the
+superior: in development since the approval of the scope, and only those of the present leader. A lead whose own assigned
+work failed twice in a row waits the same way before it decides about it again, unless other work of the phase, a
+submission of a manager below it, an exception that the failed work did not raise or a package waits for its decision. A
+phase that this lead could have closed waits with it: it was asked after each failure and assigned the work again. The
+interval stays below the time after which a project without progress is stopped. A decision that changes something or work
+that is completed ends it, and so do a decision of the superior about the manager itself and a word of the owner. While one
+lead rests, another one whose last answer changed nothing does not stop the project. The root keeps the interval of the
+standing resume ("A management session that fails" below), and so does a project whose refused job lets it continue: when
+that job is not offered again, each further resume waits longer.
 
 Leases, deadlines, statuses, scope, the reviewer's independence, verified models, the attempts of an assignment and a package
 and the repair cycles are no usage and apply as before. A coding run still follows its delivery plan ("The delivery plan"
@@ -282,7 +288,10 @@ plan refuses it too.
   the reason and both release commits. The coding host follows the same rule:
   a checkpoint that recorded "no progress" is refused by the approval that
   recorded it and attempted again, from a fresh verification, only under newly
-  issued authority.
+  issued authority. In a covered project that authority is a new plan decided
+  under the standing authorization; plans in a row whose runs changed nothing
+  are spaced like lost dispatches ("Dispatches in a row that leave the task
+  where it was" below).
 
 ### A task that never ran
 
@@ -386,16 +395,17 @@ another commit than the claimed release, or the run stops before it receives its
 - GitHub may deliver the event of an earlier dispatch late. The dispatcher records which event starts the run of a
   repeated dispatch (`external.developerDispatchEvent`); the coding host refuses, before it asks for the grant, a run
   that another event started. The grant stays with the run the task waits for.
-- Dispatches in a row that leave the task where it was are spaced: a dispatch that ended without a grant, and a granted
-  run after which the next approval starts from the same source, phase and next step (of the latest run, one that an
-  infrastructure failure ended). The first one is followed at once. Before each further attempt for the same release
-  the upkeep waits, counted from the claim of the latest one: `upkeep.proposalRetrySeconds`, doubling up to
-  `upkeep.proposalRetryMaxSeconds` (`fruitlessDispatchWait` in lib/projects/delivery-impediments.ts). The wait always
-  ends, a run that brought the task forward starts the count again, and the first attempt under another release never
-  waits. A dispatch for which no workflow run was ever created adds no wait: its loss was found only after
-  `upkeep.lostDispatchSeconds`. Each wait is recorded once with the time of the next attempt (event
-  `developer_native_dispatch_paused`) and stated in the task's detail. A history that cannot be read decides nothing:
-  the pass leaves the task alone.
+- Dispatches in a row that leave the task where it was are spaced: a dispatch that ended without a grant, and a
+  granted run after which the next approval starts from the same source, phase and next step. What the latest run left
+  behind is known only with the next approval; until then it counts like the run before it, whatever kind of stop it
+  reported: a repair without progress is spaced like a failure outside the work. The first one is followed at once.
+  Before each further attempt for the same release the upkeep waits, counted from the claim of the latest one:
+  `upkeep.proposalRetrySeconds`, doubling up to `upkeep.proposalRetryMaxSeconds` (`fruitlessDispatchWait` in
+  lib/projects/delivery-impediments.ts). The wait always ends, a run that brought the task forward starts the count
+  again, and the first attempt under another release never waits. A dispatch for which no workflow run was ever
+  created adds no wait: its loss was found only after `upkeep.lostDispatchSeconds`. Each wait is recorded once with
+  the time of the next attempt (event `developer_native_dispatch_paused`) and stated in the task's detail. A history
+  that cannot be read decides nothing: the pass leaves the task alone.
 - The dispatcher makes the check for every live approval of a delivery plan it reads. The upkeep makes it for every
   claimed dispatch of an active development project, so a dispatch whose approval lapsed is found as well. It makes
   at most `upkeep.maxActionsPerPass` repository checks per pass and takes the claimed dispatches in rotation, so one
@@ -544,7 +554,8 @@ another commit than the claimed release, or the run stops before it receives its
 
   Nothing waits here for a task whose newest approval was revoked, for a project without a standing authorization, or
   for a package that already left `running`. A plan that is decided after the manager was asked still revives the
-  package (section 3).
+  package (section 3). An offer that nobody decided is no reason to wait in a covered project: it stays behind whenever
+  a run went on under its plan, and it is valid for a week.
 - An impediment is tried again after the delay it records. One that ends with a deployment is tried again as soon as
   production runs the head of `main`. A standing authorization that cannot be read is neither "covered" nor "not
   covered": the pass leaves the task alone and records nothing against its state.
@@ -699,7 +710,7 @@ named here and below bound only a project whose usage is not merely recorded:
 | A failed research, specification or assessment job with every call settled | the manager of its contract, once | one rerun through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
 | A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state; where usage is a record, also once by itself when only a recorded figure had refused the job |
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
-| A package's coding task that cannot be prepared or sent: its preparation failed for a reason that does not pass, or its saved input, identity or authority does not match (`development_dispatch_recovery_blocked` with `managerDecides`) | the manager of the package, while the project runs, its scope is approved and the manager is active | the package's own decisions: its next attempt, or a report of what prevents it | the rule above for a package without a bounded repair | the manager's decision. For every other mission the project stops as before |
+| A package's coding task that cannot be prepared or sent, in a covered project (another one stops and tells its owner what is missing): its preparation failed for a reason that does not pass, or its saved input, identity or authority does not match (`development_dispatch_recovery_blocked` with `managerDecides`) | the manager of the package, while the project runs, its scope is approved and the manager is active | the package's own decisions: its next attempt, or a report of what prevents it | the rule above for a package without a bounded repair | the manager's decision. For every other mission the project stops as before |
 | Lifecycle work whose assignment no deadline within its reporting line (its worker, its manager and every node above them, a node past its own deadline included) and the project can hold | nobody: it is offered to no manager, work yet to run is not claimed, and its line is not reactivated | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
 | A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
 | A lifecycle outcome above that a manager decides, while a node of the work's reporting line (its worker, its manager or a node above them) was already accepted | that manager, once the scheduler reactivates the line within the work's deadlines (`organization_reporting_line_reactivated`) | as for an active line | as for an active line | as for an active line |

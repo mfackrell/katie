@@ -22,7 +22,9 @@ async function predecessors(db) {
   await db.query(`create table managed_agents(id uuid,config jsonb,version integer,archived boolean);
     create table fixture_standing(owner_id uuid,project_id uuid);
     create function developer_standing_authorization(p_owner uuid,p_project uuid) returns uuid language sql stable as
-     $$select owner_id from fixture_standing where owner_id=p_owner and project_id=p_project limit 1$$;`);
+     $$select owner_id from fixture_standing where owner_id=p_owner and project_id=p_project limit 1$$;
+    create function project_standing_authorization(p_project uuid) returns uuid language sql stable as
+     $$select owner_id from fixture_standing where project_id=p_project limit 1$$;`);
   for (const name of ['developer_lifecycle_decide', 'developer_lifecycle_continue', 'developer_delivery_terms']) await db.query(definition(source(newestFile(name)), name));
   await db.query(dispatchRecovery());
 }
@@ -103,6 +105,7 @@ test('an unknown predecessor refuses the whole migration and leaves nothing behi
   await predecessors(drifted);
   for (const [name, find, put] of [
     ['project_waiting_on_owner(uuid)', ' select exists(\n  select 1\n  from work_projects p', ' select exists(\n  select 2\n  from work_projects p'],
+    ['project_waiting_on_owner(uuid)', '  where p.id=p_project\n', '  where p_project=p.id\n'],
     ['developer_lifecycle_decide(uuid,uuid,text,text,text)', 'deadline<a.deadline then', 'a.deadline>deadline then'],
     ['recover_project_development_dispatch(uuid)', "UPDATE agent_missions SET status='blocked',detail=reason", "UPDATE agent_missions SET detail=reason,status='blocked'"],
     ['recover_project_development_dispatch(uuid)', "ELSIF coalesce(length(j.payload->>'development_input'),0)=0 OR", "ELSIF coalesce(length(j.payload->>'development_input'),0)<1 OR"],
@@ -155,10 +158,33 @@ test('a covered project waits for the next step of a coding run that ended, and 
     select gen_random_uuid(),task_id,project_id,account_id,owner_id,actor_id,chat_id,mission_assignment_id,now(),deadline,developer_authority,created_at-interval '1 hour'
     from benchmark_native_spending_approvals where id=$1`, [p.approval]);
   assert.equal(await owed(p.project), true);
-  // An open question to the owner still is a wait of its own.
-  const asked = await stopped({covered: false});
-  await offerProposal(db, asked, asked.task);
-  assert.deepEqual([await owed(asked.project), await waiting(asked.project)], [false, true]);
+  // An open question to the owner still is a wait of its own, in a project that is not covered and in one without an
+  // organization.
+  for (const covered of [false, true]) {
+    const asked = await stopped({covered});
+    if (covered) await db.query('update work_projects set organization_version=0 where id=$1', [asked.project]);
+    await offerProposal(db, asked, asked.task);
+    assert.deepEqual([await owed(asked.project), await waiting(asked.project)], [false, true]);
+  }
+});
+
+test('an offer that was left undecided does not keep a covered project from its manager', async () => {
+  // Every stop saves an offer for a week. It stays undecided when the upkeep continued the run under its plan instead.
+  for (const [ending, end] of [
+    ['a recorded hand-over', p => note(p, {reason: 'plan_input_invalid', handOver: true})],
+    ['eight hours of failures', async p => { await note(p, {reason: 'proposal_failed', retryAfterSeconds: 900}, 9 * HOUR); await note(p, {reason: 'proposal_failed', retryAfterSeconds: 6 * HOUR}, HOUR); }],
+    ['two silent hours', p => ago('agent_tasks', 'updated_at', p.task, 3 * HOUR)],
+  ]) {
+    const p = await stopped({ageSeconds: 40 * HOUR});
+    await offerProposal(db, p, p.task);
+    await only([p.project]);
+    assert.equal(await waiting(p.project), true, 'the step of the upkeep is awaited');
+    assert.equal(await claimed(), null);
+    await end(p);
+    assert.equal(await waiting(p.project), false, ending);
+    assert.equal(await claimed(), p.project, ending);
+    assert.equal((await schedule(p.project)).nodeId, p.director, ending + ': the manager decides');
+  }
 });
 
 test('the wait ends when only the manager can decide, after eight hours of failures and two hours after the last sign', async () => {
@@ -359,7 +385,8 @@ test('a coding task that cannot be prepared is decided by the manager of its pac
     insert into project_runs(id,project_id,mission_id,binding) values('${id()}','${ids.project}','${ids.mission}','{"scopeHash":"${scope}"}');
     insert into project_organization_nodes(id,project_id,kind,status) values('${ids.manager}','${ids.project}','project_director','active');
     insert into project_work_packages(id,project_id,manager_id,scope_hash,status) values('${ids.package}','${ids.project}','${ids.manager}','${scope}','running');
-    insert into project_work_package_attempts(package_id,attempt,mission_id) values('${ids.package}',1,'${ids.mission}');`);
+    insert into project_work_package_attempts(package_id,attempt,mission_id) values('${ids.package}',1,'${ids.mission}');
+    insert into fixture_standing values('${id()}','${ids.project}');`);
   // One look of the recovery in a transaction that is rolled back.
   const look = async (...changes) => {
     await decide.query('begin');
@@ -384,6 +411,7 @@ test('a coding task that cannot be prepared is decided by the manager of its pac
     ['a project whose deadline passed', `update work_projects set deadline=now()-interval '1 minute' where id='${ids.project}';`],
     ['a scope that is no longer approved', `update work_projects set approval_hash='${hex('b', 64)}' where id='${ids.project}';`],
     ['a project without an organization', `update work_projects set organization_version=0 where id='${ids.project}';`],
+    ['a project that is not covered', 'delete from fixture_standing;'],
   ]) assert.deepEqual(await look(change), ended, what);
 
   // The very first preparation saves the input itself, before the task exists. A passing failure of it is repeated;

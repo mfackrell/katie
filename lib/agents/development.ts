@@ -864,13 +864,12 @@ export async function maintainDeliveryAuthorizations(){
   const [claims,losses]=await Promise.all([history('developer_native_dispatch_claimed'),history(DISPATCH_LOST_EVENT)]);
   if(claims.error||losses.error){console.warn('[Delivery upkeep] Dispatch history could not be read');return Infinity;}
   const own=(approvals.data??[]).filter(approval=>approval.task_id===task.id);
-  const ended=(task.external as {receipt?:{stop?:unknown}|null}|null)?.receipt?.stop;
   return fruitlessDispatchWait((claims.data??[]).map(claim=>{
    // A claim whose approval was not read ends the row, like a run that brought the task forward.
    const index=own.findIndex(approval=>approval.id===claim.data.approvalId),approval=own[index],next=own[index-1];
-   // A granted run is measured by the position the next approval starts from. Of the latest one only its stop is known
-   // yet: a failure outside the work counts, and the next approval shows whether source was saved nevertheless.
-   const fruitless=Boolean(approval)&&(approval.consumed_at===null||(next?samePosition(next,approval):ended==='infrastructure'));
+   // A granted run is measured by the position the next approval starts from. What the latest one left behind is not
+   // known yet (null), whatever stopped it.
+   const fruitless=Boolean(approval)&&(approval.consumed_at===null||(next?samePosition(next,approval):null));
    return {claimedAt:Date.parse(claim.created_at),releaseSha:typeof claim.data.releaseSha==='string'?claim.data.releaseSha:null,fruitless,
     ran:!(losses.data??[]).some(loss=>loss.data.approvalId===claim.data.approvalId&&loss.data.runs===0)};
   }),process.env.VERCEL_GIT_COMMIT_SHA??null,Date.now());
