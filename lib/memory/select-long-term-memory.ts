@@ -158,19 +158,30 @@ export function parseSelection(raw: string, inventory: MemoryInventory): ParsedS
   return { ids, ...flags, certainty: String(value.certainty) };
 }
 
-const COMMON = new Set(("about after again all also always and another any are because been before being but can could did does doing done every for from get got had has have having her here him his how into its just know let like made make many may more most much need never not now off old one only other our out over really right said same saw say see she should since some still such than that the their them then there these they thing things think this those through today told two use user want was way well were what when where which while who why will with would year years yes yet you your").split(" "));
-const words = (text: string) => (text.normalize("NFC").match(/\p{L}[\p{L}\p{N}'\u2019]*/gu) ?? []).map(word => word.replace(/['\u2019]s?$/u, ""));
-/** Distinctive words the user just typed (names, places) back up the model's judgment; they never replace it. */
-export function distinctiveMatches(message: string, inventory: MemoryInventory): string[] {
-  // Short words count only when capitalized: "Ana" is a name, "ran" is not.
-  const typed = [...new Set(words(message).filter(word => word.length >= 4 || word.length === 3 && /^\p{Lu}/u.test(word))
-    .map(word => word.toLowerCase()))].filter(word => !COMMON.has(word)).slice(0, 120);
-  const contextual = inventory.items.filter(item => !item.core)
-    .map(item => ({ id: item.id, words: new Set(words(`${item.entry.key.replace(/[._-]/g, " ")} ${item.entry.value}`).map(word => word.toLowerCase())) }));
+const words = (text: string) => (text.normalize("NFC").match(/\p{L}[\p{L}\p{N}'\u2019]*/gu) ?? []).map(word => word.replace(/['\u2019]s?$/iu, ""));
+const capitalized = (word: string) => word.length >= 3 && /^\p{Lu}/u.test(word);
+
+/** Words the memories only ever write with a capital, away from the start of a sentence: people, places, companies. */
+function properNames(texts: string[]): Set<string> {
+  const names = new Set<string>(), ordinary = new Set<string>();
+  for (const text of texts) for (const sentence of text.split(/[.!?:;\n"\u201c\u201d()]+/u)) words(sentence).forEach((word, at) => {
+    if (!/^\p{Lu}/u.test(word)) ordinary.add(word.toLowerCase());
+    else if (at > 0 && capitalized(word)) names.add(word.toLowerCase());
+  });
+  return new Set([...names].filter(name => !ordinary.has(name)));
+}
+
+/** A name the user just typed backs up the model's judgment. Ordinary words never do: they pull in unrelated memories. */
+export function namedMemories(message: string, inventory: MemoryInventory): string[] {
+  const contextual = inventory.items.filter(item => !item.core);
+  const names = properNames(contextual.map(item => item.entry.value));
+  // Names are often typed in lower case; very short ones ("ana") only count when capitalized.
+  const typed = new Set(words(message).filter(word => word.length >= 4 || capitalized(word))
+    .map(word => word.toLowerCase()).filter(word => names.has(word)));
   const found = new Set<string>();
-  for (const word of typed) {
-    const hits = contextual.filter(item => item.words.has(word));
-    if (hits.length && hits.length <= 4) hits.forEach(item => found.add(item.id));
+  for (const name of typed) {
+    const hits = contextual.filter(item => words(`${item.entry.key.replace(/[._-]/g, " ")} ${item.entry.value}`).some(word => word.toLowerCase() === name));
+    if (hits.length <= 4) hits.forEach(item => found.add(item.id));
   }
   return [...found].slice(0, 12);
 }
@@ -218,7 +229,7 @@ export async function selectLongTermMemory(input: Parameters<typeof buildSelecto
       if (parsed.needAll) return full("all_memory_requested", extra);
       if (parsed.certainty === "low") return full("selector_uncertain", extra);
       return { version: 1, outcome: "selected", reason: "selected", ...extra,
-        ids: [...new Set([...parsed.ids, ...distinctiveMatches(input.message, input.inventory)])] };
+        ids: [...new Set([...parsed.ids, ...namedMemories(input.message, input.inventory)])] };
     } catch (error) {
       reason = failureCode(error);
       console.warn("[MemorySelection] selector attempt failed", { selector, reason });

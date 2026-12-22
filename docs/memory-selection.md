@@ -21,7 +21,7 @@ The code is `lib/memory/select-long-term-memory.ts` (inventory, tiers, selector,
 
 - **Core**, always present in full: preferences, constraints, goals, behavioral patterns, corrections, explicitly saved
   memories, identity and residence. The separate authoritative corrections block is unchanged and still precedes everything.
-- **Contextual**: chosen by the selector, plus memories that share a distinctive word (a name, a place) with the message.
+- **Contextual**: chosen by the selector, plus up to a few memories about a name (person, place, company) the message mentions.
 - **Inactive**: not in the prompt in full. Their topic keys are listed, so the model knows they exist and does not claim
   something was forgotten. Nothing is deleted or rewritten.
 
