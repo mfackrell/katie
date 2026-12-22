@@ -5,6 +5,11 @@ import { runConversationGrading } from '@/lib/models/conversation-grading';
 /** Scheduled: grade a small sample of recent saved replies (see lib/models/conversation-grading.ts). */
 export async function GET(request: NextRequest) {
   if (!assertCronAuth(request)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  // Paused 2026-12-22: off unless CONVERSATION_GRADING_ENABLED=true.
+  if (process.env.CONVERSATION_GRADING_ENABLED !== 'true') {
+    console.info('[ConversationGrading] skipped_disabled');
+    return NextResponse.json({ ok: true, skipped: 'disabled' });
+  }
   try {
     const result = await runConversationGrading(new Date().toISOString());
     console.info('[ConversationGrading] run_complete', result);

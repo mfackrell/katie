@@ -5,7 +5,7 @@ import {
   buildGradingPrompt, parseGrade, pickGrader, runConversationGrading, selectForGrading,
   type GradingDeps, type RegistryGradingRow,
 } from "../lib/models/conversation-grading";
-import { chooseConversationExploration, EXPLORATION_ONE_IN } from "../lib/router/conversation-exploration";
+import { chooseConversationExploration, conversationExplorationEnabled, EXPLORATION_ONE_IN } from "../lib/router/conversation-exploration";
 import type { RegistryRoutingModel } from "../lib/models/registry";
 import type { LlmProvider } from "../lib/providers/types";
 
@@ -133,4 +133,17 @@ test("exploration hands roughly one in ten casual conversation turns to an unrat
   const graded = registry([...lookup].map(([key, value]) => [value.provider_name, value.model_id,
     key === "grok:grok-4.7" ? { ...value, ...rated } : value] as [string, string, Partial<RegistryRoutingModel>]));
   assert.equal(chooseConversationExploration({ ...same, registryLookup: graded }), null, "a rated model competes normally");
+});
+
+test("exploration and grading stay off unless explicitly enabled", async () => {
+  assert.equal(conversationExplorationEnabled({}), false);
+  assert.equal(conversationExplorationEnabled({ CONVERSATION_EXPLORATION_ENABLED: "1" }), false);
+  assert.equal(conversationExplorationEnabled({ CONVERSATION_EXPLORATION_ENABLED: "true" }), true);
+  const { readFileSync } = await import("node:fs");
+  const route = readFileSync("app/api/internal/conversation-grading/route.ts", "utf8");
+  assert.match(route, /CONVERSATION_GRADING_ENABLED !== 'true'/);
+  assert.ok(route.indexOf("skipped_disabled") < route.indexOf("runConversationGrading(new Date"), "skip precedes the run");
+  const router = readFileSync("lib/router/master-router.ts", "utf8");
+  assert.match(router, /consolidatedDecision && conversationExplorationEnabled\(\)/);
+  assert.match(router, /Judges' own pick, restored because exploration replaced it/);
 });

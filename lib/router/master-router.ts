@@ -1,5 +1,5 @@
 import { resolveRoutingEvidence } from "@/lib/router/observed-evidence";
-import { chooseConversationExploration } from "./conversation-exploration";
+import { chooseConversationExploration, conversationExplorationEnabled } from "./conversation-exploration";
 import { isTerminalAttemptError } from "@/lib/collaboration/attempt-policy";
 import type { ProjectTransition } from "@/lib/chat/task-progress";
 import {
@@ -1461,7 +1461,7 @@ export async function chooseProvider(
             summary: "LLM-primary routing path.",
             overrideReason: null
           };
-          const exploration = consolidatedDecision ? chooseConversationExploration({
+          const exploration = consolidatedDecision && conversationExplorationEnabled() ? chooseConversationExploration({
             requestId: traceRequestId, intent, responsePurpose: resolvedIntent.responsePurpose,
             secondaryIntents: resolvedIntent.secondaryIntents, hasImages: Boolean(options?.hasImages),
             hasVideoInput: Boolean(options?.hasVideoInput), selected: validated,
@@ -1475,6 +1475,12 @@ export async function chooseProvider(
               judges: `${validated.provider.name}:${validated.modelId}`, explored: `${explored.provider.name}:${explored.modelId}` });
             selected = { ...selected, provider: explored.provider, modelId: explored.modelId,
               reasoning: exploration.reason, summary: "Conversation exploration for an unrated verified model." };
+            // If the explored model fails (e.g. provider at capacity), recover
+            // with the judges' own pick before anything else.
+            qualifiedAlternatives = [{ provider: validated.provider, modelId: validated.modelId, score: 1,
+              qualification: `Judges' own pick, restored because exploration replaced it with ${explored.provider.name}:${explored.modelId}.`,
+              judges: [`${llmRouting.decisionProviderName}:${llmRouting.decisionModelId}`] },
+              ...qualifiedAlternatives.filter(item => !(item.provider.name === validated.provider.name && item.modelId === validated.modelId))];
           }
         }
       }
