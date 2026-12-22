@@ -256,7 +256,7 @@ async function runPipeline(f, selection, { message = SHORT_REPLY, history, outpu
     message, messageForGeneration: generationMessage, selectedDocumentSource: null, actorId: ACTOR_ID, chatId: CHAT_ID, requestId: 'current-request',
     taskProgressAssistantMessageId: 'current-answer', provider, providers: [provider], modelId: 'fixture-haiku',
     ownerCaptureTrace: undefined,
-    cacheablePersona: 'Katie persona', withCompleteMemory: params => params, recallProvider: value => value, name: 'Katie', personaForGeneration: 'Katie persona', summary: '', historyForProvider: history,
+    cacheablePersona: 'Katie persona', selectedMemory: null, recallProvider: value => value, name: 'Katie', personaForGeneration: 'Katie persona', summary: '', historyForProvider: history,
     attachments: [], images: [], storedWebsite: { fresh: false, context: '', previousWebsiteEvidence: undefined },
     mediaMemory: null, timelineContext: '', hasVideoInput: false, creativeNarrativeRequest: false,
     resolvedRequestIntent: 'general-text', resolvedRoutingIntentForReroute: { complexity: 'low' },

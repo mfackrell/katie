@@ -2920,9 +2920,6 @@ ${savedProjectSourceWarning.retainedObjective}`;
         }
       }
     }
-    // Reviews judge an answer against everything saved, inside a single deadline.
-    const withCompleteMemory = <T extends { persona: string }>(params: T): T =>
-      selectedMemory ? { ...params, persona: selectedMemory.complete(params.persona) } : params;
     const recallProvider = (value: LlmProvider, live?: { onRestart: () => void }) => selectedMemory?.wrap(value, live) ?? value;
 
     const modelTier = inferModelTier(modelId);
@@ -4356,12 +4353,12 @@ ${chunkWorkflowSummary}`;
                   result.text || streamedText,
                 ) },
                 params: {
-                  ...withCompleteMemory(reviewSourceParams ?? createParams(result.model)),
+                  ...(reviewSourceParams ?? createParams(result.model)),
                   ...(hasVideoInput ? { user: appendVideoEvidenceToUser((reviewSourceParams ?? createParams(result.model)).user, buildVideoTimingEvidence(attachments.filter(isVideoAttachment))) } : {}),
                   ...(result.researchEvidence ? { researchEvidence: result.researchEvidence } : {}),
                 },
                 assessmentParams: {
-                  ...withCompleteMemory(createParams(result.model, true)),
+                  ...createParams(result.model, true),
                   // Choose the independent task before appending evidence; never include the candidate draft.
                   user: appendVideoEvidenceToUser(buildVideoAssessmentUser({
                     baseUser: createParams(result.model, true).user, savedDraftOriginalTask,
@@ -4394,7 +4391,8 @@ ${chunkWorkflowSummary}`;
                 ].filter(Boolean).join("\n\n"),
                 prepareParams: (params, participant) => ({
                   ...params,
-                  persona: replaceKatieRuntimeContext(params.persona, buildKatieRuntimeContext({
+                  // Reviews judge an answer against everything saved, inside a single deadline.
+                  persona: replaceKatieRuntimeContext(selectedMemory?.complete(params.persona) ?? params.persona, buildKatieRuntimeContext({
                     provider: participant.provider, modelId: participant.modelId,
                     modelTier: inferModelTier(participant.modelId), classifiedIntent: resolvedRequestIntent,
                     routingAuthority: "explicit-preference", requestId,
