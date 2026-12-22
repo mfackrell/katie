@@ -111,7 +111,8 @@ test("a typed name backs up the selector; ordinary words never add a memory", ()
     entry("pets.rook", "Rook slept on the bed. VERY loud dog, says the user, and Rook knew it." + pad)] })!;
   const ana = idOf(named, "people.ana"), rook = idOf(named, "pets.rook");
   assert.deepEqual(namedMemories("Heard from Ana?", named), [ana]);
-  assert.deepEqual(namedMemories("what about zo\u00eb", named), [ana]);
+  assert.deepEqual(namedMemories("what about Zo\u00eb", named), [ana]);
+  assert.deepEqual(namedMemories("what about zo\u00eb", named), [], "three lower-case letters are too ambiguous");
   assert.deepEqual(namedMemories("rook would have loved this", named), [rook]);
   // Production, 2026-12-22: "saying", "around" and "walk" pulled ten unrelated memories into a joke.
   for (const ordinary of ["i'm just saying, if a van is driving around, walk the other way", "a very loud storm near the lighthouse",
