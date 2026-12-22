@@ -70,7 +70,7 @@ export function smartSqlRejection(error:unknown):{code:string;reason:string}|nul
 }
 
 /** What one more bounded repair of a package needs, as PostgreSQL measures it (project_org_package_repair_availability). */
-export type PackageRepairAvailability={packageId:string;managerId:string;available:boolean;limit:string|null;attempts:number;attemptLimit:number;
+export type PackageRepairAvailability={packageId:string;managerId:string;available:boolean;limit:string|null;attempts:number;attemptLimit:number;metered?:boolean;
  contracts:Array<{role:string;contractId:string;contractHash:string;admissions:number;assignmentLimit:number;packageAttemptLimit:number;
   estimateSeconds:number;remainingSeconds:number;deadline:string;latestDeadline:string;deadlineRequired:boolean;
   estimateTokens:number;usedTokens:number;tokenLimit:number}>};
@@ -92,7 +92,7 @@ export function packageRepairCapacityFields(availability:PackageRepairAvailabili
   const end=Math.min(Number.isFinite(wanted)?wanted:current,latest);
   check(c.role+'.estimate.seconds',Number(c.estimateSeconds),(end-now)/1000);
   if(!Number.isFinite(wanted))check(c.role+'.estimate.seconds(latest window)',Number(c.estimateSeconds),(latest-now)/1000);
-  check(c.role+'.usedTokens+estimate.tokens',Number(c.usedTokens)+Number(c.estimateTokens),Number(c.tokenLimit));
+  if(!availability?.metered)check(c.role+'.usedTokens+estimate.tokens',Number(c.usedTokens)+Number(c.estimateTokens),Number(c.tokenLimit));
   if(Number(c.admissions)>=Number(c.assignmentLimit))check(c.role+'.maxAssignments',Number(c.admissions)+1,Number(c.packageAttemptLimit));
  }
  return failures;

@@ -107,6 +107,7 @@ export async function assertWorkerResourceAdmission(db,rival){
    if(name==='project_org_remaining_tokens')return Number((await client.query('select project_org_remaining_tokens($1) n',[args.p_node])).rows[0].n);
    if(name==='project_worker_unspent_commitments')return Number((await client.query('select project_worker_unspent_commitments($1,$2,$3) n',[args.p_worker,args.p_replace,args.p_tokens])).rows[0].n);
    if(name==='project_provider_mode')return false;
+   if(name==='project_usage_metered')return false;
    if(name==='project_worker_request_correction')return (await client.query('select project_worker_request_correction($1) value',[args.p_target])).rows[0].value;
    // This schema predates the questions of a negative outcome: no work waits
    // for its manager and no window is reopenable, as before them.

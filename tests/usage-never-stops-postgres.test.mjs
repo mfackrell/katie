@@ -1,8 +1,8 @@
 import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
-import {startRelease, seed, stored, tick, claimAssignment, decide, elapse, resume, capacity, passedChecks, project, node, pkg, events, sessions,
-  contract, contractHash, one, scalar} from './helpers/negative-outcomes-lifecycle.mjs';
+import {startRelease, seed, stored, tick, claimAssignment, elapse, resume, capacity, passedChecks, project, node, pkg, events, contractHash, one, scalar}
+  from './helpers/negative-outcomes-lifecycle.mjs';
 import {modules} from './helpers/load-project-modules.mjs';
 
 // A lead sizes the work it hands out before anyone has done it: tokens for a contract, a worker, a package, a mission. The
@@ -305,6 +305,29 @@ test('lifecycle work declares what one request of its stage holds, in every proj
     assert.equal(await authorize(96000, game), CONTRACT);
   }
 });
+test('a corrected contract may exceed the share of its worker in a covered project', async () => {
+  for (const covered of [true, false]) {
+    const {db, ids} = await scenario({covered, state: 'queued', contracted: false});
+    await tick(db);
+    const claim = await claimAssignment(db), {review} = ids.lifecycle;
+    const saved = smart(ids, {instruction: await scalar(db, 'select instruction from public.mission_assignments where id=$1', [review]), deadline: later(1)});
+    await stored(db, `insert into public.project_worker_contracts(project_id,manager_id,worker_id,decision_assignment,target_assignment,role,contract,scope_hash,parent_hash,token_limit,max_assignments,deadline,agent_version)
+      select $1,$2,$3,$6,$4,'review',$5::jsonb,p.approved_hash,encode(sha256(convert_to($5::jsonb->>'parentObjective','UTF8')),'hex'),20000,1,($5::jsonb->>'deadline')::timestamptz,a.version
+      from public.managed_agents a join public.project_organization_nodes n on n.agent_id=a.id join public.work_projects p on p.id=n.project_id where n.id=$3`,
+    [ids.project, ids.manager, ids.reviewer, review, JSON.stringify(saved), claim.job.id]);
+    const expectedContractHash = await contractHash(db, saved);
+    const correct = (tokens, over = {}) => deciding(db, claim, [{action: 'authorize_assignment', assignmentId: review, expectedContractHash,
+      smart: {...saved, tokens, estimate: {...saved.estimate, tokens}, ...over}}], [],
+    () => scalar(db, 'select token_limit::text t from public.project_worker_contracts where target_assignment=$1', [review]));
+    const refused = 'Resource amendment exceeds existing authority or has execution evidence';
+    assert.equal(await correct(30000), '30000');
+    assert.equal(await correct(1500000), covered ? '1500000' : refused, "more than the worker's share");
+    // The rest of a correction is as exact as before: never less, never past the project, nothing else changed.
+    assert.equal(await correct(19000), refused);
+    assert.equal(await correct(30000, {deadline: later(24)}), refused);
+    assert.equal(await correct(30000, {instruction: 'Another one.'}), 'Resource amendment requires unchanged unexecuted assignment and exact prior contract');
+  }
+});
 test('the size rule of the database is the size rule of the request', async () => {
   const {db, ids} = await scenario({state: 'queued'});
   const {lifecycleContextLimit, missionInputLimit} = modules()('@/lib/missions/request-budget');
@@ -460,6 +483,29 @@ test('a specification review may have more than its stage without moving a share
       assert.ok(moved.commands.length && moved.commands.every(c => c.action === 'amend_delegation'), JSON.stringify(moved));
     }
     assert.equal(await plan(20000, ["update public.project_organization_nodes set status='blocked' where id=$1", ids.reviewer]), null, 'a reviewer that is not active');
+  }
+});
+
+test('a stage of a specification has the room of one call in a covered project, and its share in another', async () => {
+  for (const covered of [true, false]) {
+    const {db, ids} = await drafting({covered});
+    // The review is commissioned and claimed; what its mission used so far is the draft.
+    const claim = {job: {id: ids.lifecycle.review, lease: '00000000-0000-4000-8000-000000000001'}};
+    const room = (...changes) => trial(db, [["update public.mission_assignments set status='running',lease=$2,lease_until=now()+interval '5 minutes' where id=$1", claim.job.id, claim.job.lease],
+      [`insert into public.project_worker_admissions(assignment_id,contract_id,fingerprint) select j.id,c.id,public.project_smart_fingerprint(j)
+        from public.project_worker_contracts c,public.mission_assignments j where c.package_id=$2 and c.role='review' and j.id=$1`, claim.job.id, ids.package], ...changes],
+      () => scalar(db, 'select public.specification_call_capacity($1,$2) c', [claim.job.id, claim.job.lease]));
+    const given = await room(), spent = await room([`insert into public.mission_calls(id,job_id,lease,model,status,reserved_tokens,actual_tokens)
+      values(gen_random_uuid(),$1,$2,$3,'completed',20000,20000)`, claim.job.id, claim.job.lease, MODEL]);
+    assert.equal(given.authorized, true, JSON.stringify(given));
+    if (covered) {
+      assert.equal(given.metered, true);
+      for (const value of [given, spent]) assert.equal(value.stageRemainingTokens, given.stageRemainingTokens, 'what it used is recorded and takes nothing away');
+      assert.ok(given.stageRemainingTokens > 24000, JSON.stringify(given));
+    } else {
+      assert.equal('metered' in given, false);
+      assert.deepEqual([given.stageRemainingTokens, spent.stageRemainingTokens], [24000, 4000]);
+    }
   }
 });
 

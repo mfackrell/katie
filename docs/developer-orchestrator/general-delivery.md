@@ -138,6 +138,60 @@ Before 20261222080000 only a Functional Director counted, although the Director 
 and the refusal named nothing: a Director that had staffed its areas with workers was refused in every session, and the
 work it had assigned never started.
 
+### Usage of a covered project is a record
+
+A lead sizes the work it hands out before anyone has done it. Those figures (the tokens of a contract, a worker, a package,
+a mission or a specification stage, and what a call reserved) used to refuse the next call, contract, appointment, package,
+repair or resume, and a call that used more than it had reserved stopped the project. `project_usage_metered` is the one
+question behind the change (`20261222085000_usage_never_stops_covered_projects.sql`): it is true for a project of an
+organization that a standing authorization covers and that has no controls of its own (a provider trial, a benchmark
+project). For such a project
+
+- every call is still reserved, settled and recorded with its exposure, and no recorded figure refuses it: the room of a call
+  is what one call can hold, and a call above its reservation is recorded without stopping the project;
+- a lead's figures for its workers, contracts and packages bound nothing, and no share of another worker has to move for a
+  review;
+- the ways back of a stopped mission (a retried review or specification, a recovered dispatch, a provider that answers
+  again) stay open whatever the mission has used, and a project that an earlier release stopped for its usage resumes by
+  itself.
+
+Leases, deadlines, statuses, scope, the reviewer's independence, verified models, the attempts of an assignment and a package
+and the repair cycles are no usage and apply as before. A coding run still follows its delivery plan ("The delivery plan"
+above): the plan bounds each run, and a run that uses it up is followed by the next plan. Every other project keeps every
+limit. The server asks the same function where it would refuse a request first (`lib/missions/request-budget.ts`,
+`lib/projects/organization.ts`).
+
+### What a contract states by itself
+
+A decision is stored completely or not at all, so one wrong fact in one contract refused all of it. Leads were asked to copy
+or work out facts that the application already knows. `lib/projects/smart-completion.ts` now states them in every contract a
+lead writes, before the checks:
+
+| Fact | In | Stated as |
+|---|---|---|
+| `parentObjective`, `estimate.basis` | every contract | the objective of the node that decides; `declared_inventory` |
+| `deadline` | appointments, contracts, packages | the latest that the worker's, the lead's and the project's deadlines permit |
+| `maxAssignments`, `paths` | an assignment; read-only package work | one assignment and no files; a package contract at most the package's attempts |
+| `capability` | an assignment; saved lifecycle work | the capability of its command; what the role of the saved work needs |
+| `tokens`, `estimate.tokens` | every contract | raised where they do not cover the estimate, or a research call's reservation |
+| `inventory[].contextChars` | saved lifecycle work, packages | lowered in proportion to the room of one request; the request itself is bounded again when it runs |
+| the package's `tokens`, `maxAttempts`, `deadline` | `commission_package` | what its own contracts need, within what the project permits |
+| the saved contract | a correction (`expectedContractHash`) | the exact saved contract with its resources raised |
+
+What a lead decides is never written or changed: the objective, deliverable, instruction, acceptance criteria, reasons and
+estimated time of a contract and the exact files of a coding contract. A missing or oversized one is refused by name, as
+before, and work that a lead assigns directly with more inventory than one request holds goes back to be split. The checks of
+PostgreSQL are unchanged and see the completed contract.
+
+The size that saved lifecycle work may declare is the size of the request it runs in: `project_lifecycle_context_limit` in
+PostgreSQL and `lifecycleContextLimit` in the server are the same rule, and a test compares them. A game's specification and
+the independent review of its assessment hold 96,000 characters, everything else 48,000; the contract check had refused
+anything above 48,000 for both.
+
+The first limits of a coding package (`project_org_initial_native_package_limits`) keep room for its composition and review.
+Once a delivery plan had raised both of those contracts to the package's whole room for completion, the sum counted that room
+twice, and no later attempt had limits at all; the room is now never more than the package has beside its development.
+
 ### A changed objective
 
 A clarification (amend, answer, context) changes the objective the financial
@@ -449,7 +503,9 @@ bounded decision within what the work already authorises
 package attempts, the completion limit, contract and package tokens, cumulative
 token checks, the repair cycle limit, the identical-findings rule, the lease
 fences and the two-failure management bound stay as they are, and usage stays
-reserved, metered, settled and recorded.
+reserved, metered, settled and recorded. (Since 20261222085000 the token checks
+named here and below bound only a project whose usage is not merely recorded:
+"Usage of a covered project is a record" above.)
 
 | Event | Who decides | Bounded options | When nothing bounded remains | Way back |
 |---|---|---|---|---|

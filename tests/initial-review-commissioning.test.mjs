@@ -4,7 +4,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
 
-function fixture({available=30000,countFailure=false,badMarker=false,rebalance=false,specification=false,countTokens=1000,version=1}={}){
+function fixture({available=30000,countFailure=false,badMarker=false,rebalance=false,specification=false,countTokens=1000,version=1,metered=false}={}){
  const id=()=>randomUUID(),project=id(),principal=id(),writer=id(),reviewer=id(),writerAgent=id(),reviewerAgent=id(),managerAgent=id();
  const deadline=new Date(Date.now()+3600000).toISOString(),lease=id(),missionId=id(),managementId=id();
  const team=[writerAgent,reviewerAgent].map(agent=>({id:agent,version:1,archived:false,config:{instructions:'Verify saved source evidence.',maxInputChars:16000,maxActiveTasks:1,research:true,development:false}}));
@@ -37,10 +37,11 @@ function fixture({available=30000,countFailure=false,badMarker=false,rebalance=f
   '@/lib/projects/management-context':{...context,buildManagementDecisionContext:(...args)=>{managementInputs++;return context.buildManagementDecisionContext(...args);}},'@/lib/missions/store':{
   readMission:async()=>({mission,jobs:rows.mission_assignments.filter(j=>j.mission_id===missionId)}),rpc:async(name,args)=>{calls.push({name,args});
    if(name==='project_provider_mode')return false;
+   if(name==='project_usage_metered')return metered;
    if(name==='project_org_review_token_plan')return rebalance?{availableTokens:25000,commands:[
     {action:'amend_delegation',nodeId:writer,expectedTokens:100000,tokens:80000,reason:'Preserve commitments and reallocate unused authority.'},
     {action:'amend_delegation',nodeId:reviewer,expectedTokens:available,tokens:25000,reason:'Commission the existing independent review.'},
-   ]}:available>=args.p_tokens?{commands:[],availableTokens:available}:null;
+   ]}:available>=args.p_tokens?{commands:[],availableTokens:available,...(metered?{metered:true}:{})}:null;
    if(name==='project_org_decide')return true;
    throw Error('Unexpected RPC '+name);},
  }});
@@ -143,6 +144,13 @@ test('changed specification candidate, receipt, phase, prior findings or insuffi
  const f=fixture({specification:true,countTokens:15000,available:600000});await assert.rejects(f.run(),e=>e.evidence?.code==='initial_review_capacity'&&e.message.includes('existing stage allocation 24000'));
  assert.equal(f.calls.some(c=>c.name==='project_org_review_token_plan'),false);assert.equal(f.stats().modelCalls,0);assert.equal(f.managementInputs(),0);
  const withRevision=fixture({specification:true});assert.throws(()=>withRevision.load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewRequest({mission:withRevision.mission,job:withRevision.review},[withRevision.compose,withRevision.review,{...withRevision.compose,role:'revise',status:'queued'}]),/Initial project specification review required/);
+});
+
+test('where usage is only recorded a specification review gets what it needs, not what its stage was given',async()=>{
+ const f=fixture({specification:true,countTokens:15000,available:600000,metered:true});await f.run();
+ const [command]=f.calls.find(c=>c.name==='project_org_decide').args.p_commands;
+ assert.equal(command.assignmentId,f.review.id);assert.ok(command.smart.estimate.tokens>24000);
+ assert.equal(command.smart.tokens,600000);assert.deepEqual(f.stats(),{modelCalls:0,countCalls:1});
 });
 
 test('legacy specification reviews without normalization retain the established worker path',async()=>{

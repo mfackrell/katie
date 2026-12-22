@@ -349,6 +349,9 @@ $new$,name);
  body:=pg_temp.metered_replace(body,$old$    when not provider and used+(c.contract->'estimate'->>'tokens')::bigint>c.token_limit
 $old$,$new$    when not provider and not metered and used+(c.contract->'estimate'->>'tokens')::bigint>c.token_limit
 $new$,name);
+ -- The server explains a refused repair from these numbers; the figures of a metered project refuse nothing.
+ body:=pg_temp.metered_replace(body,$old$  'attempts',attempts,'attemptLimit',attempt_limit,'contracts',roles);$old$,
+  $new$  'attempts',attempts,'attemptLimit',attempt_limit,'contracts',roles)||case when metered then jsonb_build_object('metered',true) else '{}'::jsonb end;$new$,name);
  execute body;
 end $patch$;
 do $patch$
