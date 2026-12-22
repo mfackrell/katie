@@ -33,7 +33,9 @@ const params = (persona: string): ChatGenerateParams => ({ name: "Katie", person
 
 test("selection is on by default and can be switched off or to measuring only", () => {
   assert.equal(memorySelectionMode({}), "on");
+  assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: "" }), "on");
   assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: " Shadow" }), "shadow");
+  for (const value of ["false", "0", "disabled", '"off"', "none"]) assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: value }), "off", value);
   assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: "on" }), "on");
   assert.equal(memorySelectionMode({ KATIE_MEMORY_SELECTION: " OFF " }), "off");
 });
@@ -94,6 +96,10 @@ test("selector output is trusted only when complete and exact", () => {
     { ids: ["M5", "M6"], usesRecord: false, needAll: false, certainty: "high" });
   for (const bad of ["", "none", '{"ids":["M5"]}', '{"ids":["M5"],"need_all":false,"certainty":"high"}', '{"ids":[5],"uses_record":false,"need_all":false,"certainty":"high"}', '{"ids":["M5"],"uses_record":false,"need_all":false,"certainty":"sure"}'])
     assert.throws(() => parseSelection(bad, value), /selector_output_invalid/, bad);
+  for (const everything of ['{"uses_record":true,"ids":["M999"]}', '{"uses_record":true}', '{"need_all":true,"ids":"all"}']) {
+    const parsed = parseSelection(everything, value);
+    assert.ok(parsed.usesRecord || parsed.needAll, everything);
+  }
   assert.throws(() => parseSelection('{"ids":["M5","M999"],"uses_record":false,"need_all":false,"certainty":"high"}', value), /selector_unknown_id/);
 });
 

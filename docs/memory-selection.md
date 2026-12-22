@@ -56,11 +56,12 @@ whatever the mode is now, so it rebuilds the identical prompt.
 ## Control and rollback
 
 `KATIE_MEMORY_SELECTION` is `on`, `shadow` or `off`. `shadow` runs and logs the selection without changing any prompt;
-`off` skips it entirely. Changing it takes effect with the next production deployment, and requests already in progress
+`off`, and any value that is not recognized, skips it entirely. Changing it takes effect with the next production deployment, and requests already in progress
 finish as they started. This is the preferred rollback. Stored memory needs no rollback because it is never written.
 
-Promoting a deployment from before this feature is the fastest rollback, but a request interrupted midway and resumed on
-that older code may fail or show an internal recall line, because the older code does not know the protocol.
+The fastest rollback is promoting an earlier deployment. Prefer the one of #1323 (measuring only, commit 9e895b2): it
+already understands saved selections and recall lines. On a deployment from before the feature, a request interrupted
+midway and resumed there may fail or show an internal recall line.
 
 ## Observing it
 
@@ -77,7 +78,8 @@ owner's real memory in an isolated evaluation actor and are not stored in this r
   selected memory in 8 of 13 comparisons and the one with full memory in 3; 2 were ties. Mean scores out of 5, full then
   selected: accuracy 4.4 and 4.6, recall 4.7 and 4.7, relevance 4.4 and 4.8, continuity 4.2 and 4.8. The sample is small.
 - **Prompt size:** 43% fewer input tokens per reply at 199 saved memories (about 42,000 to 24,000 with
-  `claude-sonnet-5-5`). With 929 saved memories one answer went from 207,491 to 18,705, and both were correct.
+  `claude-sonnet-5-5`). With 929 saved memories one answer went from 207,491 to 18,705, and both were correct (measured
+  before patterns and goals became core, which adds about 2,000).
 - **Finding what matters:** each scenario's essential memories were marked beforehand. The released wording found 128 of
   135 over three repeats, before patterns and goals became core. `claude-haiku-5-5` missed fewer than
   `gemini-2.5-flash`, which stays as the second choice.

@@ -12,10 +12,10 @@ import type { LlmProvider } from "@/lib/providers/types";
 export const MEMORY_SELECTION_CHECKPOINT = "memory-selection:v1";
 export type MemorySelectionMode = "off" | "shadow" | "on";
 
-/** On unless told otherwise. "off" restores full-memory prompts; "shadow" measures without changing any prompt. */
+/** On by default. "shadow" measures without changing any prompt; any other value (off, false, 0, a typo) means off. */
 export function memorySelectionMode(env: Record<string, string | undefined> = process.env): MemorySelectionMode {
   const value = env.KATIE_MEMORY_SELECTION?.trim().toLowerCase();
-  return value === "off" || value === "shadow" ? value : "on";
+  return !value || value === "on" ? "on" : value === "shadow" ? "shadow" : "off";
 }
 
 type Entry = Record<string, unknown> & { key: string; value: string };
@@ -146,13 +146,16 @@ export function parseSelection(raw: string, inventory: MemoryInventory): ParsedS
   let value: Record<string, unknown>;
   try { value = JSON.parse(raw.slice(start, end + 1)) as Record<string, unknown>; }
   catch { throw new Error("selector_output_invalid"); }
-  if (!Array.isArray(value.ids) || !value.ids.every(id => typeof id === "string") || typeof value.need_all !== "boolean" || typeof value.uses_record !== "boolean" ||
-      !["high", "medium", "low"].includes(String(value.certainty))) throw new Error("selector_output_invalid");
+  const flags = { usesRecord: value.uses_record === true, needAll: value.need_all === true };
+  // Asking for everything is safe to follow whatever else is wrong with the reply.
+  if (flags.usesRecord || flags.needAll) return { ids: [], ...flags, certainty: String(value.certainty) };
+  if (!Array.isArray(value.ids) || !value.ids.every(id => typeof id === "string") || typeof value.need_all !== "boolean" ||
+      typeof value.uses_record !== "boolean" || !["high", "medium", "low"].includes(String(value.certainty))) throw new Error("selector_output_invalid");
   const known = new Set(inventory.items.map(item => item.id));
   const ids = [...new Set((value.ids as string[]).map(id => id.trim().toUpperCase()))];
   // One invented identifier means the list cannot be trusted to be complete.
   if (ids.some(id => !known.has(id))) throw new Error("selector_unknown_id");
-  return { ids, usesRecord: value.uses_record, needAll: value.need_all, certainty: String(value.certainty) };
+  return { ids, ...flags, certainty: String(value.certainty) };
 }
 
 const COMMON = new Set(("about after again all also always and another any are because been before being but can could did does doing done every for from get got had has have having her here him his how into its just know let like made make many may more most much need never not now off old one only other our out over really right said same saw say see she should since some still such than that the their them then there these they thing things think this those through today told two use user want was way well were what when where which while who why will with would year years yes yet you your").split(" "));
