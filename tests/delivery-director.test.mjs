@@ -78,6 +78,19 @@ test('two fresh pages of 13 individual decisions precede a separate package verd
  assert.deepEqual(deliveryDirectorCommands(current,[verdict]),[verdict]);
  assert.throws(()=>deliveryDirectorCommands(current,[{...verdict,assignmentId:'z'}]),/supplied current/);
 });
+test('an order that failed or was replaced has ended: only open exceptions and waiting work hold the package',()=>{
+ const data=fixture();
+ data.exceptions.forEach(e=>e.status='resolved');
+ data.work=[{id:'failed',status:'blocked',mission_id:'ended'},{id:'replaced',status:'blocked',mission_id:null},{id:'done',status:'completed',mission_id:'done'}];
+ assert.equal(stage(data).phase,'evaluation');
+ for(const status of ['queued','running']){
+  data.work[1].status=status;
+  assert.throws(()=>stage(data),/Outstanding work or exceptions/);
+ }
+ data.work[1].status='blocked';
+ data.exceptions[0].status='owner_required';
+ assert.throws(()=>stage(data),/Outstanding work or exceptions/);
+});
 test('no implicit resolutions, acceptance, other-worker verdicts or stale evidence',()=>{
  const data=fixture(),current=stage(data);
  const reject={action:'evaluate_package',packageId:'pkg',assignmentId:'a',accepted:false,findings:['Missing keyboard input']};
