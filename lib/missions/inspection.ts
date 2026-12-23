@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {parseJSON,type Mission} from './types';
 import {DEFAULT_MISSION_INPUT_LIMIT} from './request-budget';
-import {closestPaths,shares,size,sourceExcerpt,sourceLayout,sourceManifest} from './source-selection';
+import {closestPaths,piece,shares,size,sourceExcerpt,sourceLayout,sourceManifest} from './source-selection';
 
 // A read binding is separate from permission to dispatch a coding workflow.
 export {readOnlyRepositoryObjective} from './types';
@@ -17,12 +17,13 @@ export function inspectablePath(path:string){
 export function redactInspection(text:string){
  return text.replace(/(?:sk-proj-|sk-|ghp_|github_pat_)[A-Za-z0-9_-]{10,}/g,'[REDACTED_SECRET]')
   .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+={0,2}/gi,'Bearer [REDACTED]')
-  .replace(/((?:[A-Za-z_][\w-]*[_-])?(?:authorization|api[_-]?key|password|token|secret|credential|private[_-]?key)s?\s*:\s*(?:string|number|boolean|unknown|any)\s*=\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^\s,;]+)/gi,'$1"[REDACTED]"')
-  .replace(/((?:[A-Za-z_][\w-]*[_-])?(?:authorization|api[_-]?key|password|token|secret|credential|private[_-]?key)s?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^\s,;]+)/gi,(match,prefix:string)=>/:\s*$/.test(prefix)&&/^(?:string|number|boolean|unknown|any|never|object)(?=[)\];,=:{?]|$)/.test(match.slice(prefix.length))?match:prefix+'"[REDACTED]"');
+  .replace(/((?:authorization|api[_-]?key|password|token|secret|credential|private[_-]?key)s?\s*:\s*(?:string|number|boolean|unknown|any)\s*=\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^\s,;]+)/gi,'$1"[REDACTED]"')
+  .replace(/((?:authorization|api[_-]?key|password|token|secret|credential|private[_-]?key)s?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^\s,;]+)/gi,(match,prefix:string)=>/:\s*$/.test(prefix)&&/^(?:string|number|boolean|unknown|any|never|object)(?=[)\];,=:{?]|$)/.test(match.slice(prefix.length))?match:prefix+'"[REDACTED]"');
 }
 /** What a chooser answers: complete paths, and words that occur in the source. */
-const selectionSchema=z.object({paths:z.array(z.string()),find:z.array(z.string()).optional()});
-const MANIFEST_CHARS=32000,LAYOUT_CHARS=2500;
+const selectionSchema=z.object({paths:z.array(z.string()),find:z.array(z.string()).nullish()});
+/** A chosen path as the tree spells it. Nothing stays in it that PostgreSQL refuses in a JSON text. */
+const plainPath=(path:string)=>Buffer.from(path).toString().replace(/[\u0000"]/g,'').trim().replace(/^(?:\.?\/)+|\/+$/g,'');
 export type SourceRequest={
  repositoryId:string;
  /** The commit or branch to read; the default branch when it is left out. */
@@ -32,14 +33,17 @@ export type SourceRequest={
  choose:(input:string)=>Promise<string>;
  /** The characters all excerpts may take in a request together. */
  allowance:number;
- /** The characters one question to the chooser may take. */
+ /** The characters one question to the chooser may take, and the list of names in it. */
  questionLimit:number;
+ names?:number;
+ /** The characters of the layout; there is none without them. */
+ layout?:number;
  maxFiles:number;
  /** A second round chooses again with the first excerpts at hand; the first then leaves a third of the files to it. */
  rounds:1|2;
  /** No second round starts after this time. */
  until?:number;
- /** Read the files whose names are closest to the assignment when the chooser cannot answer. */
+ /** Read the files whose names are closest to the assignment when the answer names none that can be read. */
  closest?:boolean;
  checks?:boolean;
 };
@@ -55,61 +59,61 @@ export async function readRepositorySource(request:SourceRequest){
  const head=await gh.repos.getCommit({owner,repo,ref});
  const sha=head.data.sha;
  const tree=await gh.git.getTree({owner,repo,tree_sha:head.data.commit.tree.sha,recursive:'true'});
- const all=new Map(tree.data.tree.filter(x=>x.type==='blob'&&x.path&&x.sha&&x.size!==undefined&&x.size<=200000&&inspectablePath(x.path)).map(x=>[x.path!,x]));
- const paths=[...all.keys()],sources=new Map<string,{blobSha:string;sourceHash:string;text:string}>(),missing=new Set<string>(),unread=new Set<string>();
- const read=async(path:string)=>{
-  const entry=all.get(path)!;
-  // Git blob IDs come from this pinned tree. Symlinks/submodules are never followed.
-  if(entry.mode!=='100644'&&entry.mode!=='100755')throw Error('Only regular repository source files may be inspected');
-  const blob=await gh.git.getBlob({owner,repo,file_sha:entry.sha!});
-  if(blob.data.encoding!=='base64')throw Error('Unsupported source blob encoding');
-  const raw=Buffer.from(blob.data.content,'base64').toString('utf8');
-  if(raw.includes('\u0000'))throw Error('Binary source rejected');
-  sources.set(path,{blobSha:entry.sha!,sourceHash:createHash('sha256').update(raw).digest('hex'),text:redactInspection(raw)});
+ // Git blob IDs come from this pinned tree. Symlinks/submodules are never followed.
+ const all=new Map(tree.data.tree.filter(x=>x.type==='blob'&&(x.mode==='100644'||x.mode==='100755')&&x.path&&x.sha&&x.size!==undefined&&x.size<=1000000&&inspectablePath(x.path)).map(x=>[x.path!,x]));
+ // Only a complete tree shows that a path is absent, and not behind an entry that is no directory, such as a submodule.
+ const mayExist=(path:string)=>tree.data.truncated||tree.data.tree.some(x=>(x.path+'/').startsWith(path+'/')||x.type!=='tree'&&path.startsWith(x.path+'/'));
+ const paths=[...all.keys()],sources=new Map<string,{blobSha:string;sourceHash:string;text:string}>(),selected:string[]=[],missing=new Set<string>(),unread=new Set<string>();
+ const read=async(wanted:string[])=>{
+  const results=await Promise.allSettled(wanted.map(async path=>{
+   const {sha}=all.get(path)!,blob=await gh.git.getBlob({owner,repo,file_sha:sha!}),raw=Buffer.from(blob.data.content,'base64').toString('utf8');
+   // A binary file is no source.
+   if(blob.data.encoding==='base64'&&!raw.includes('\u0000'))sources.set(path,{blobSha:sha!,sourceHash:createHash('sha256').update(raw).digest('hex'),text:redactInspection(raw)});
+  }));
+  for(const path of wanted)if(sources.has(path))selected.push(path);else unread.add(path);
+  const failure=results.find(result=>result.status==='rejected');
+  if(failure&&!sources.size)throw failure.reason;
  };
- let files:Array<{path:string;blobSha:string;sourceHash:string;url:string;totalLines:number}&ReturnType<typeof sourceExcerpt>>=[],find:string[]=[],leftOut=false;
+ let files:Array<{path:string;blobSha:string;sourceHash:string;url:string;totalLines:number}&ReturnType<typeof sourceExcerpt>>=[],find:string[]=[],leftOut=false,guessed=false;
  for(let round=1;round<=request.rounds&&(round===1||Date.now()<(request.until??Infinity));round++){
   const known={assignment:request.assignment,repository:binding.repository_full_name,sha,...(round>1?{alreadyRead:files.map(({path,totalLines,shownLines,excerpt})=>({path,totalLines,shownLines,excerpt}))}:{})};
   // Bound path metadata before any inference; no source text or credentials here.
-  const manifest=sourceManifest(paths,request.assignment,Math.min(MANIFEST_CHARS,request.questionLimit-JSON.stringify(known).length-2000));
+  const manifest=sourceManifest(paths,request.assignment,Math.min(request.names??36000,request.questionLimit-JSON.stringify(known).length-2000));
   leftOut=tree.data.truncated||manifest.omittedFiles>0;
   const most=(round<request.rounds?Math.ceil(request.maxFiles*2/3):request.maxFiles)-files.length;
-  let chosen:string[]=[],words:string[]=[];
+  let chosen:string[]=[],words:string[]=[],answered=false,wrong:unknown;
   try{
-   const answer=selectionSchema.parse(parseJSON(await request.choose(JSON.stringify({...known,files:manifest.files,
-    instruction:`files lists the directories of this commit, each with the names of its files${leftOut?'; "(+N more)" counts names that are left out here and can still be chosen':''}. ${round===1?'Choose the source that decides the assignment':'alreadyRead is what the first choice showed. Choose what is still missing to decide the assignment: further files, or further words to find in the files already read'}. Return JSON only: {"paths":["path"],"find":["word"]}, with at most ${most} complete paths, the most important first, and at most 12 words or phrases exactly as the source spells them, such as a function, a route, a selector or a visible text. A long file is shown around these words and its declarations, so fewer files show more of each.${round===1?'':' Return empty lists when nothing is missing.'} No invented paths or commands.`}))));
-   chosen=[...new Set(answer.paths.map(path=>path.trim().replace(/^\.?\//,'')))];words=answer.find??[];
-   for(const path of chosen)if(!all.has(path))missing.add(path);
-   chosen=chosen.filter(path=>all.has(path));
-   if(round===1&&!chosen.length)throw Error('Read-only inspection selected a path outside the pinned source manifest');
+   const answer=await request.choose(JSON.stringify({...known,files:manifest.files,
+    instruction:`files lists ${manifest.omittedDirectories?`the directories of this commit that are closest to the assignment, without ${manifest.omittedDirectories} others`:'the directories of this commit'}, each with the names of its files${leftOut?'; "(+N more)" counts names that are left out here and can still be chosen':''}. ${round===1?'Choose the source that decides the assignment':'alreadyRead is what the first choice showed. Choose what is still missing to decide the assignment: further files, or further words to find in the files already read'}. Return JSON only: {"paths":["path"],"find":["word"]}, with at most ${most} complete paths, the most important first, and at most 12 words or phrases exactly as the source spells them, such as a function, a route, a selector or a visible text. A long file is shown around these words and its declarations, so fewer files show more of each.${round===1?'':' Return empty lists when nothing is missing.'} No invented paths or commands.`}));
+   answered=true;
+   const selection=selectionSchema.parse(parseJSON(answer));words=selection.find??[];
+   for(const path of new Set(selection.paths.map(plainPath)))if(all.has(path))chosen.push(path);else if(path)(mayExist(path)?unread:missing).add(path);
   }catch(error){
-   // What a first round has read stays useful when no second choice comes.
-   if(round===1&&!request.closest)throw error;
-   console.warn('[Missions] No choice of source files; '+(round===1?'the closest names are read':'the first choice stands'),{repositoryId:request.repositoryId,error:error instanceof Error?error.message.slice(0,350):'Unknown failure'});
-   if(round===1)chosen=closestPaths(paths,request.assignment,most);
+   // The next attempt asks a provider again that does not answer now. What a first round has read stays useful without a second one.
+   if(round===1&&!answered)throw error;
+   wrong=error;console.warn('[Missions] No usable choice of source files',{repositoryId:request.repositoryId,round,error:error instanceof Error?error.message.slice(0,350):'Unknown failure'});
   }
   find=[...new Set([...find,...words.slice(0,12)])];
-  const already=files.map(file=>file.path),wanted=chosen.filter(path=>!sources.has(path)).slice(0,most),results=await Promise.allSettled(wanted.map(read));
-  results.forEach((result,index)=>{if(result.status==='rejected')unread.add(wanted[index]);});
-  const failure=results.find(result=>result.status==='rejected');
-  if(!sources.size)throw failure?.status==='rejected'?failure.reason:Error('No source file could be read');
-  const selected=[...already,...wanted.filter(path=>sources.has(path))];
-  const complete=selected.map(path=>{const {text}=sources.get(path)!;return size(sourceExcerpt(text,{assignment:'',find:[]},Infinity).excerpt);}),room=shares(complete,request.allowance);
+  await read(chosen.filter(path=>!sources.has(path)).slice(0,most));
+  if(!sources.size&&request.closest){guessed=true;await read(closestPaths(paths,request.assignment,most));}
+  if(!sources.size)throw wrong??Error('Read-only inspection selected a path outside the pinned source manifest');
+  const complete=selected.map(path=>size(sourceExcerpt(sources.get(path)!.text,{assignment:'',find:[]},Infinity).excerpt)),room=shares(complete,request.allowance);
   files=selected.map((path,index)=>{
    const {text,...source}=sources.get(path)!;
    return{path,...source,url:`https://github.com/${owner}/${repo}/blob/${sha}/${path}`,totalLines:text.split('\n').length,...sourceExcerpt(text,{assignment:request.assignment,find},room[index])};
   });
-  if(!chosen.length&&!words.length)break;
  }
+ const named=(paths:Set<string>)=>[...paths].slice(0,12).map(path=>piece(path,0,200)).join(', ');
  const checks=request.checks?await gh.actions.listWorkflowRunsForRepo({owner,repo,head_sha:sha,per_page:8}).then(r=>r.data.workflow_runs.map(r=>({id:r.id,name:r.name,status:r.status,conclusion:r.conclusion,headSha:r.head_sha,url:r.html_url}))).catch(()=>null):undefined;
  return{kind:'read_only_repository_inspection',repository:binding.repository_full_name,sha,observedAt:new Date().toISOString(),
-  layout:sourceLayout(paths,files.map(f=>f.path),LAYOUT_CHARS),files,...(checks===undefined?{}:{checks}),
+  ...(request.layout?{layout:sourceLayout(paths,files.map(f=>f.path),request.layout)}:{}),files,...(checks===undefined?{}:{checks}),
   limitations:['Only the saved connected repository was read. No commands, writes, issues, PRs, deployments or production changes were performed.',
    'Secret-bearing spans may be redacted. Redacted text is not raw source and cannot establish a syntax or type error at the redaction boundary without independent evidence.',
    'Files and excerpts are a bounded selection, not proof that the entire source or running application was inspected. An ellipsis stands for lines that are not shown. Cite exact inspected lines and identify missing coverage.',
-   'layout names the files beside the ones shown and counts the files of other directories; dependencies, lock files, secrets, media and very large files are not counted.',
-   ...(missing.size?[`These paths do not exist among the readable files of this commit: ${[...missing].slice(0,12).map(path=>path.slice(0,200)).join(', ')}.`]:[]),
-   ...(unread.size?[`These chosen files could not be read: ${[...unread].join(', ')}.`]:[]),
+   ...(request.layout?['layout names the files beside the ones shown and counts the files of other directories; dependencies, lock files, secrets, media and very large files are not counted.']:[]),
+   ...(guessed?['The choice of files named none that can be read, so the files whose names are closest to the assignment were read instead.']:[]),
+   ...(missing.size?[`These paths do not exist in this commit: ${named(missing)}.`]:[]),
+   ...(unread.size?[`These chosen paths were not read, which says nothing about whether they exist: ${named(unread)}.`]:[]),
    ...(tree.data.truncated?['The source manifest was truncated; omitted paths were not inspected.']:leftOut?['Some file names were left out of the list the files were chosen from.']:[]),
    ...(checks===undefined?[]:checks===null?['CI history unavailable.']:['CI statuses are existing same-commit GitHub records, not tests executed by this worker.'])]};
 }
@@ -117,7 +121,10 @@ export async function readRepositorySource(request:SourceRequest){
 export const INSPECTION_RECORD_CHARS=12000;
 export async function repositoryInspection(mission:Mission,instruction:string,choose:(input:string)=>Promise<string>,allowance=16000,rounds:1|2=1){
  if(!mission.repository_id)throw Error('Read-only inspection requires a saved connected repository');
- return readRepositorySource({repositoryId:mission.repository_id,assignment:instruction,choose,allowance:Math.min(24000,Math.max(4000,allowance)),questionLimit:DEFAULT_MISSION_INPUT_LIMIT,maxFiles:8,rounds,checks:true});
+ const room=(most:number)=>Math.min(most,Math.max(4000,allowance));
+ return readRepositorySource({repositoryId:mission.repository_id,assignment:instruction,choose,questionLimit:DEFAULT_MISSION_INPUT_LIMIT,rounds,closest:true,checks:true,
+  // With one choice, as where usage is limited, the question and the inspection stay within the size such work was planned with.
+  ...(rounds===1?{names:16500,maxFiles:6,allowance:room(18000)}:{layout:2500,maxFiles:8,allowance:room(24000)})});
 }
 
 /** Operational audits only receive the missions explicitly delegated in the same

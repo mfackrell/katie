@@ -152,7 +152,9 @@ export async function assertManagedSpecificationReview(db,c){
  const readMission=async id=>({mission:(await one('select to_jsonb(m) m from agent_missions m where id=$1',[id])).m,jobs:(await db.query('select to_jsonb(j) j from mission_assignments j where mission_id=$1 order by created_at,id',[id])).rows.map(r=>r.j)});
  const adapter={from(table){
   assert.match(table,/^[a-z_]+$/);let columns='*',where=[],values=[],orders=[],single=false,range;
-  const q={select(v){assert.match(v,/^[a-z_,*]+$/);columns=v;return q;},eq(k,v){values.push(v);where.push(k+'=$'+values.length);return q;},in(k,v){values.push(v);where.push(k+'=any($'+values.length+')');return q;},order(k,o){orders.push(k+(o.ascending?' asc':' desc'));return q;},range(a,b){range=[a,b];return q;},single(){single=true;return q;},then(ok,bad){
+  const q={select(v){assert.match(v,/^[a-z_,*]+$/);columns=v;return q;},eq(k,v){values.push(v);where.push(k+'=$'+values.length);return q;},in(k,v){values.push(v);where.push(k+'=any($'+values.length+')');return q;},order(k,o){orders.push(k+(o.ascending?' asc':' desc'));return q;},range(a,b){range=[a,b];return q;},single(){single=true;return q;},maybeSingle(){single=true;return q;},then(ok,bad){
+   // This older schema has no readings of a repository, and an SQL error would end the surrounding transaction.
+   if(table==='mission_repository_readings')return Promise.resolve({data:null,error:{message:'relation "mission_repository_readings" does not exist'}}).then(ok,bad);
    return db.query('select '+columns+' from '+table+(where.length?' where '+where.join(' and '):'')+(orders.length?' order by '+orders.join(','):'')+(range?' limit '+(range[1]-range[0]+1)+' offset '+range[0]:''),values).then(r=>{for(const row of r.rows)for(const key of ['reserved_tokens','actual_tokens','token_limit'])if(row[key]!==null&&row[key]!==undefined)row[key]=Number(row[key]);return {data:JSON.parse(JSON.stringify(single?r.rows[0]:r.rows)),error:null};}).then(ok,bad);
   }};return q;
  }};
