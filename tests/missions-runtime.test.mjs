@@ -180,6 +180,54 @@ function modelFixture(responses,reserve=true,inputCount=12,capacity=null){let di
  return{call:load('@/lib/missions/model').missionModel,ledger,counts,reservations,count:()=>dispatches};
 }
 const response=(text,extra={})=>({status:'completed',output_text:text,output:[],usage:{total_tokens:12},...extra});
+test('a choice of source files is a short structured answer in any step, never a draft of the specification',async()=>{
+ const prior=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='fixture-only';
+ try{
+  for(const [kind,role,version] of [['specification','compose',1],['specification','revise',2],['organization_work','work',1]]){
+   const m={...mission(),project_kind:kind,project_evidence:{projectProfile:'game',specificationBudget:{version},repositoryReading:{}}},j=job(m,role,role);
+   const answer=JSON.stringify({paths:['lib/a.ts'],find:['needle']}),f=modelFixture([response(answer)],true,12,{authorized:true,metered:true,remainingTokens:120000,sharedRemainingTokens:120000,stageRemainingTokens:120000,callsRemaining:8,routingCallsRemaining:8});
+   assert.equal((await f.call({mission:m,job:j},'Choose files','{"files":{}}','none','source_selection')).text,answer);
+   const request=f.ledger[0];assert.equal(f.count(),1);
+   assert.equal(request.text.format.name,'mission_review_source_selection');assert.equal(request.text.format.strict,true);
+   assert.deepEqual(request.text.format.schema.required,['paths','find']);
+   assert.ok(request.max_output_tokens<=6000);assert.doesNotMatch(request.instructions,/COMPACT SERIALIZATION|GAME SPECIFICATION/i,kind+' '+role);
+  }
+ }finally{if(prior===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=prior;}
+});
+test('a specification that has read its repository gets room for the source and for a complete plan',()=>{
+ const {missionInputLimit,missionOutputLimit}=modules()('@/lib/missions/request-budget');
+ const claim=(role,evidence,kind='specification')=>({mission:{...mission(),project_kind:kind,project_evidence:evidence},job:{role,job_key:role,payload:{}}});
+ const recovery={savedSpecificationCheckpoint:{},specificationRecovery:{}},read={repositoryReading:{}};
+ for(const role of ['compose','review','revise']){
+  assert.equal(missionInputLimit(claim(role,read)),96000,role);assert.equal(missionInputLimit(claim(role,{})),48000,role+' without a reading');
+  assert.equal(missionInputLimit(claim(role,read,'research')),48000,'only a specification reads');
+ }
+ for(const role of ['compose','revise']){
+  assert.equal(missionOutputLimit(claim(role,{...recovery,...read}),'x'.repeat(40000)),missionOutputLimit(claim(role,read),'x'.repeat(40000)),'a corrected plan may be as long as a first one');
+  assert.equal(missionOutputLimit(claim(role,recovery),'x'),6000,'without a reading the saved plan is only corrected');
+ }
+});
+test('a repository review chooses its files with a short answer and reads as much as its request leaves room for',async()=>{
+ const named={contract:{objective:'Judge the plan',deliverable:'A verdict',acceptance:[],inventory:[]},project:{objective:'Build a board.',clarifications:null,phase:'specification'},missing:[],
+  results:[{assignmentId:'a',phase:'specification',step:'compose',role:'compose',finishedAt:'2026-01-01T00:00:00Z',result:{text:'The plan names lib/board/rules.ts.'}}]};
+ for(const [material,project,instruction] of [[named,'p','Review the board.'],[null,'p','Review the board.'],[named,'p','Review '+'x'.repeat(4900)],[null,null,'Review the board.']]){
+  const m={...mission(),project_id:project,project_kind:'organization_work',repository_id:'repo',objective:instruction,project_evidence:{approvedScopeHash:'h'}},j={...job(m),instruction,payload:{capability:'repository_review'}};
+  const seen=[],finished=[],inspections=[];
+  const {executeClaim}=modules({'@/lib/missions/inspection':{INSPECTION_RECORD_CHARS:12000,repositoryInspection:async(_,text,choose,allowance,rounds)=>{inspections.push({text,allowance,rounds,choice:await choose('manifest')});return{kind:'read_only_repository_inspection',files:[]};}},
+   '@/lib/missions/store':{rpc:async(name,args)=>{if(name==='project_ordered_work_material'){assert.deepEqual(args,{p_job:j.id,p_lease:j.lease});assert.equal(project,'p');return material;}assert.equal(name,'project_org_finish_work');finished.push(args);return true;}}})('@/lib/missions/worker');
+  const claim={mission:m,job:j};
+  await executeClaim(claim,async(_,text,input,tools,format)=>{seen.push({text,input,tools,format});return{text:'ok',model:'fixture'};});
+  assert.deepEqual(seen.map(x=>x.format),['source_selection',undefined]);assert.equal(seen[0].input,'manifest');assert.equal(finished.length,1);
+  const [inspection]=inspections,{missionInputLimit}=modules()('@/lib/missions/request-budget');
+  const {inspection:shown,...request}=JSON.parse(seen[1].input);
+  assert.deepEqual(shown,{kind:'read_only_repository_inspection',files:[]});assert.equal(request.instruction,instruction);
+  // The files are chosen for the order with the texts it names; without them for the order alone, as before.
+  if(material){assert.equal(inspection.text,JSON.stringify({...request,inspection:null}));assert.match(inspection.text,/lib\/board\/rules\.ts/);}
+  else{assert.equal(inspection.text,instruction);assert.deepEqual(request,{objective:m.objective,instruction,evidence:m.project_evidence});}
+  assert.equal(inspection.rounds,material?2:1);
+  assert.equal(inspection.allowance,missionInputLimit(claim)-JSON.stringify(material?{...request,inspection:null}:request).length-12000);
+ }
+});
 test('budget uses counted input with output headroom and conservatively falls back when unavailable',async()=>{
  const prior=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='fixture-only';try{const m=mission(),j=job(m),input='Long evidence '.repeat(2000),f=modelFixture([response('Analysis')],true,4000);await f.call({mission:m,job:j},'Analyze',input);assert.equal(f.reservations[0].p_tokens,4000+256+3000);assert.equal(f.counts[0].path,'/responses/input_tokens');assert.equal(f.counts[0].body.input[0].content,input);assert.equal(f.counts[0].body.max_output_tokens,undefined);assert.equal(f.counts[0].timeout,15000);const fallback=modelFixture([response('Analysis')],true,Error('Counting unavailable'));await fallback.call({mission:m,job:j},'Analyze',input);assert.ok(fallback.reservations[0].p_tokens>Buffer.byteLength(input)+3000);}finally{if(prior===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=prior;}
 });

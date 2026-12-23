@@ -4,7 +4,8 @@ import {projectReviewAssessment,PROJECT_ACCEPTANCE_IDS,PROJECT_REVIEW_INSTRUCTIO
 import {GAME_SPECIFICATION_FORMAT} from '@/lib/projects/game-specification-format';
 import {specificationCandidateEvidence,SPECIFICATION_STAGE_TOKENS} from '@/lib/projects/specification-recovery';
 import {WORKER_BASE,REVIEW_TIMING,staticResearchReviewEvidence} from './initial-review-request';
-import {SPECIFICATION_PHASE_RULE} from './specification-repair-request';
+import {specificationPhaseRule} from './specification-repair-request';
+import {requestWithReading,type RepositoryReading} from './source-selection';
 import {encodeOperationalEvidence} from './operational-evidence';
 import {researchRecoveryEvidence,movedPlanningEvidence} from './research-evidence';
 import {measureDeliverable} from './review-length';
@@ -63,9 +64,10 @@ export function initialSpecificationReviewRequest(claim:Claim,jobs:Assignment[])
   candidate:{key:target.job_key,result:substantive(target.result)},
   measuredLength:measureDeliverable(mission.objective,target.result.text),
   evidence:completed.filter(j=>j.role==='work'||j.role==='development').map(j=>({key:j.job_key,result:substantive(j.result)})),priorFindings:[]};
- const instruction=WORKER_BASE+SPECIFICATION_PHASE_RULE+'\n'+GAME_SPECIFICATION_FORMAT+'\n'+PROJECT_REVIEW_INSTRUCTION+GAME_REVIEW_REPRESENTATION+REVIEW_TIMING;
- const input='Independent assessment:\n'+JSON.stringify(assessment)+'\nRequired acceptance IDs:\n'+JSON.stringify(PROJECT_ACCEPTANCE_IDS)
-  +'\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence(payload));
+ const instruction=WORKER_BASE+specificationPhaseRule(mission.project_evidence)+'\n'+GAME_SPECIFICATION_FORMAT+'\n'+PROJECT_REVIEW_INSTRUCTION+GAME_REVIEW_REPRESENTATION+REVIEW_TIMING;
+ const input=requestWithReading((mission.project_evidence as {repositoryReading?:RepositoryReading}).repositoryReading,missionInputLimit(claim),repositoryReading=>
+  'Independent assessment:\n'+JSON.stringify(assessment)+'\nRequired acceptance IDs:\n'+JSON.stringify(PROJECT_ACCEPTANCE_IDS)
+  +'\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence(repositoryReading?{...payload,projectEvidence:{...projectEvidence,repositoryReading}}:payload)));
  if(!fitsMissionEnvelope(instruction,input,missionInputLimit(claim)))throw Error('Initial specification review evidence exceeds its bounded envelope');
  return {instruction,input,outputTokens:missionOutputLimit(claim,input),
   stageTokens:evidence.specificationBudget?.version===2?CONTINUATION_SPECIFICATION_TOKENS.review:SPECIFICATION_STAGE_TOKENS.review};

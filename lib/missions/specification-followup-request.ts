@@ -6,7 +6,8 @@ import {specificationCandidateEvidence,SPECIFICATION_STAGE_TOKENS} from '@/lib/p
 import {getObjectiveFirstInstruction} from '@/lib/chat/deliverable-standard';
 import {initialSpecificationReviewFormat,GAME_REVIEW_REPRESENTATION} from './initial-specification-review-request';
 import {WORKER_BASE,REVIEW_TIMING} from './initial-review-request';
-import {SPECIFICATION_PHASE_RULE,FINAL_DELIVERABLE_INSTRUCTION} from './specification-repair-request';
+import {specificationPhaseRule,FINAL_DELIVERABLE_INSTRUCTION} from './specification-repair-request';
+import {requestWithReading,type RepositoryReading} from './source-selection';
 import {encodeOperationalEvidence} from './operational-evidence';
 import {researchRecoveryEvidence,movedPlanningEvidence} from './research-evidence';
 import {measureDeliverable} from './review-length';
@@ -53,21 +54,23 @@ export function specificationFollowupStage(mission:Mission,jobs:Assignment[],exe
   checks:review.result.checks,clarification:review.result.clarification}];
  const candidateEvidence={key:candidate.job_key,result:specificationCandidateEvidence(candidate.result!)};
  const claim={mission,job:target};
+ const request=(build:(evidence:Record<string,unknown>)=>string)=>requestWithReading((mission.project_evidence as {repositoryReading?:RepositoryReading}).repositoryReading,missionInputLimit(claim),
+  repositoryReading=>build(repositoryReading?{...projectEvidence,repositoryReading}:projectEvidence));
  let instruction:string,input:string;
  if(target.role==='revise'){
   const agent=mission.team.find(a=>a.id===target.agent_id);if(!agent)throw Error('Saved specification correction worker unavailable');
-  instruction=WORKER_BASE+SPECIFICATION_PHASE_RULE+'\n'+GAME_SPECIFICATION_FORMAT+'\nSaved responsibilities: '+agent.config.instructions
+  instruction=WORKER_BASE+specificationPhaseRule(mission.project_evidence)+'\n'+GAME_SPECIFICATION_FORMAT+'\nSaved responsibilities: '+agent.config.instructions
    +'\n'+getObjectiveFirstInstruction()+'\n'+FINAL_DELIVERABLE_INSTRUCTION
    +'\nPreserve the complete saved candidate and resolve only actual independent findings against its original requirements. Resolve contractRef and stepsRef to their supplied full finalContract content. Return the complete expanded specification JSON, with every final and milestone contract, never reference-only serialization. Do not assert independent review passed; the existing reviewer evaluates the resulting full candidate.';
-  input=JSON.stringify(encodeOperationalEvidence({objective:mission.objective,projectPhase:'specification',projectEvidence,
-   assignment:target.instruction,candidate:candidateEvidence,priorReviewFindings:priorFindings}));
+  input=request(projectEvidence=>JSON.stringify(encodeOperationalEvidence({objective:mission.objective,projectPhase:'specification',projectEvidence,
+   assignment:target.instruction,candidate:candidateEvidence,priorReviewFindings:priorFindings})));
  }else{
   const assessment=validateAssessment(projectReviewAssessment(mission.objective,'specification'),[
    {id:'turn-1',text:'Saved lead responsibilities: '+mission.team[0].config.instructions},{id:'latest-user',text:mission.objective}]);
-  instruction=WORKER_BASE+SPECIFICATION_PHASE_RULE+'\n'+GAME_SPECIFICATION_FORMAT+'\n'+PROJECT_REVIEW_INSTRUCTION+GAME_REVIEW_REPRESENTATION+REVIEW_TIMING;
-  input='Independent assessment:\n'+JSON.stringify(assessment)+'\nRequired acceptance IDs:\n'+JSON.stringify(PROJECT_ACCEPTANCE_IDS)
+  instruction=WORKER_BASE+specificationPhaseRule(mission.project_evidence)+'\n'+GAME_SPECIFICATION_FORMAT+'\n'+PROJECT_REVIEW_INSTRUCTION+GAME_REVIEW_REPRESENTATION+REVIEW_TIMING;
+  input=request(projectEvidence=>'Independent assessment:\n'+JSON.stringify(assessment)+'\nRequired acceptance IDs:\n'+JSON.stringify(PROJECT_ACCEPTANCE_IDS)
    +'\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence({objective:mission.objective,projectEvidence,candidate:candidateEvidence,
-    measuredLength:measureDeliverable(mission.objective,candidate.result!.text as string),evidence:[],priorFindings}));
+    measuredLength:measureDeliverable(mission.objective,candidate.result!.text as string),evidence:[],priorFindings})));
  }
  if(!fitsMissionEnvelope(instruction,input,missionInputLimit(claim)))throw Error('Saved specification correction evidence exceeds its existing envelope');
  return {target,candidate,review,request:{instruction,input,outputTokens:missionOutputLimit(claim,input),
