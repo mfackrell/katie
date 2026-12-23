@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {checkedGameModel,runVerificationStages,verifierLimits,VERIFIER_LIMITS} from '../scripts/project-ci.mjs';
-import {boundVerificationResult,readVerificationResult,verificationRepairText} from '../scripts/benchmark/native-verification-summary.mjs';
+import {boundVerificationResult,readVerificationResult,verificationRepairText,verificationStopSummary} from '../scripts/benchmark/native-verification-summary.mjs';
+import {nativeStop,NATIVE_RUN_POLICY} from '../scripts/benchmark/native-run-policy.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
 import {rowGame} from './fixtures/played-games.mjs';
 import {inventory} from '../scripts/run-tests.mjs';
@@ -32,6 +33,9 @@ async function run(t,overrides){
  return{result,written:JSON.parse(bytes),bytes:bytes.length,line,file,calls:runners.calls};
 }
 const statuses=result=>Object.fromEntries(result.stages.map(stage=>[stage.id,stage.status]));
+// What a run says about a result at its end: the server reads nothing else of it when it returns the plan.
+const stopOf=file=>nativeStop({kind:'plan_exhausted',phase:'repair',detail:'no repair is left',verification:verificationStopSummary({passed:false,head:'b'.repeat(40),
+ structured:boundVerificationResult(readVerificationResult({files:[file],headSha:'b'.repeat(40)}))})}).verification;
 
 test('every stage passes: outcome passed, exit code 0, platform findings carried, bounded structured file',async t=>{
  const {result,written,calls}=await run(t,{});
@@ -121,17 +125,25 @@ test('a failed game and a failed browser stage carry what failed, for the repair
  assert.doesNotMatch(line,/"failures"/);assert.match(line,/"id":"game-model"[^}]*"failureCount":2/);assert.equal(result.stages[0].failures.length,2);
  const structured=boundVerificationResult(readVerificationResult({files:[file],headSha:'b'.repeat(40)})),text=verificationRepairText({passed:false,head:'b'.repeat(40),structured});
  for(const part of ['[opponent-missed-win] — scenario "position win-now, playout 1" — step 0','element level hard','at $.over expected true but actual false','[first-screen]','evidence: slowest move 3 ms'])assert.ok(text.includes(part),part+' in '+text);
+ const stop=stopOf(file);
+ assert.deepEqual([stop.failedStages,stop.failures],[['game-model','browser'],5]);
+ for(const part of ['Stages: game-model failed, typecheck passed','[opponent-missed-win] — scenario "position win-now, playout 1"','at $.over expected true but actual false','selector #new-game — locator.click: Timeout 5000ms exceeded.','[first-screen]'])
+  assert.ok(stop.summary.includes(part),part+' in '+stop.summary);
 });
 
 test('forty long failures in two stages stay inside the bounds of the printed line, of a stage and of the file',async t=>{
  const long='€'.repeat(3000),failures=Array.from({length:60},(_,i)=>({code:'opponent-allowed-loss',element:'level '+i,scenario:long,step:i,action:long,detail:long,evidence:long,difference:{path:long,expected:long,actual:long}}));
  const issues=Array.from({length:40},(_,i)=>({code:'first-screen',element:'#e'+i,detail:long,profiles:['mobile-390-dark'],scenarios:[long]})),failed=Array.from({length:40},(_,i)=>({scenario:long,profiles:['mobile-390-dark'],step:i+1,action:'click',selector:long,message:long}));
- const {written,bytes,line}=await run(t,{gameModel:()=>{throw gameError(failures);},browser:async()=>({report:browserReport(false,long),details:{matrix:{seconds:1,failures:failed,issues},visual:{seconds:1},platformFindings:[],notes:[]},visual:visual(true)})});
+ const {written,bytes,line,file}=await run(t,{gameModel:()=>{throw gameError(failures);},browser:async()=>({report:browserReport(false,long),details:{matrix:{seconds:1,failures:failed,issues},visual:{seconds:1},platformFindings:[],notes:[]},visual:visual(true)})});
  assert.ok(line.length<8000,String(line.length));assert.ok(bytes<=200_000,String(bytes));
  const [game,,,browser]=written.stages;
  assert.deepEqual([game.failureCount,browser.failureCount],[60,80]);
  for(const {failures:kept} of [game,browser]){assert.ok(kept.length>5&&kept.length<=40,String(kept.length));for(const failure of kept)for(const text of [failure.scenario,failure.detail??failure.message,failure.evidence??'',failure.difference?.expected??''])assert.ok(text.length<=600);}
  assert.equal(game.failures[0].step,0);assert.equal(game.failures[0].scenario,'€'.repeat(599)+'…');
+ // However long the findings of one stage are, the stop of the run names those of the other one too.
+ const {summary}=stopOf(file);
+ assert.ok(summary.length<=NATIVE_RUN_POLICY.stopSummaryLimit,String(summary.length));
+ for(const part of ['Stage game-model FAILED: Registered game checks failed: opponent-missed-win. (60 failures','Stage browser FAILED'])assert.ok(summary.includes(part),part+' in '+summary);
  // Short failures are all kept, up to forty.
  const short=await run(t,{gameModel:()=>{throw gameError(failures.map(({element,step})=>({code:'opponent-allowed-loss',element,step,detail:'d'})));}});
  assert.deepEqual([short.written.stages[0].failures.length,short.written.stages[0].failureCount],[40,60]);
