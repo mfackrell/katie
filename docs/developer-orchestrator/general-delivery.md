@@ -245,7 +245,23 @@ corrected plan used to fail when the plan needed more than twice the small limit
 
 The orders of one decision are saved at the same moment and used to run in a random order: a review could run before the
 text it was to review was written. They now run as their lead listed them (`project_org_order_position`), in every project.
-The lead is asked again after each of them while the others wait; its `ready` lets the next one run.
+
+A worker had one order at a time. When the first order of a decision had failed, the second one stayed in the queue, and the
+lead that ordered both again was refused because of it, session after session. Where usage is a record, the newest decision
+of a lead holds (`20261222100255_orders_follow_the_lead.sql`):
+
+- An order replaces the one that its worker has from an earlier decision and that has not started. What was replaced is
+  recorded (`organization_order_replaced`). One decision may give a worker several orders.
+- The orders of one decision run one after the other, and the lead is asked when all have ended or one has failed
+  (`project_org_orders_continue`). Where usage is a limit it is asked after each, as before.
+- A lead that names an ended order in `authorize_assignment` wants its work done again. The application makes a new order of
+  it, with the saved contract and what the lead changed.
+- Only completed work resolves an exception. When a lead resolves one with failed or unfinished work and orders new work in
+  the same decision, the exception stays open and the work goes on.
+- An order that no worker can take is refused with the reason and the workers that could take it.
+
+In every project an order that failed or was replaced has ended. It used to count as unfinished work for ever, so a small
+project with such an order could not be completed. What a failed order left open is its exception, which must be settled.
 
 A lead can only guess how long the named texts are, and most decisions that these projects had refused were refused for a
 guess slightly above the room of one request. The size of a direct order therefore refuses nothing where usage is a record.
