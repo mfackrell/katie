@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { canonicalJSON, contractHash, parseProjectContext, projectMarker, projectMarkerBytes, validateContract, PROJECT_MARKER_MAX_BYTES, PROJECT_MARKER_MAX_ENCODED } from '../scripts/project-context.mjs';
+import { canonicalJSON, contractHash, parseProjectContext, projectMarker, projectMarkerBytes, validateContract, PROJECT_MARKER_MAX_BYTES, PROJECT_MARKER_MAX_ENCODED, FIRST_SCREEN_VERSION } from '../scripts/project-context.mjs';
 const contract = () => ({ path: '/', scenarios: [{ name: 'Change game state', steps: [{ action: 'click', selector: '#move' }, { action: 'expectText', selector: '#state', value: 'Moved' }] }] });
 const metadata = () => { const c = contract(); return { version: 1, projectId: randomUUID(), baseSha: 'a'.repeat(40), baselineSha:'a'.repeat(40),allowedPaths:['app/pilot/'], contractHash: contractHash(c), contract: c }; };
 test('ordinary requests stay ordinary and exact marker round trips with stable canonical digest', () => {
@@ -72,4 +72,34 @@ test('a marker holds JSON up to the exported number of bytes, when it is made an
   assert.ok(projectMarkerBytes(over) < PROJECT_MARKER_MAX_BYTES);
   assert.deepEqual(parseProjectContext(projectMarker(over)), over);
   assert.throws(() => parseProjectContext(raw(over)), /Project marker exceeds bounds/);
+});
+
+test('a contract may name the elements of its first screen, each once, with the grid it holds', () => {
+  const list = [{ selector: '#board', cells: [8, 8] }, { selector: '#status' }, { selector: 'text=New Game' }];
+  const accept = firstscreen => { const c = { ...contract(), firstscreen }; assert.deepEqual(validateContract(c), c); return c; };
+  accept(list); accept([{ selector: '#a', cells: [1, 40] }]); accept([{ selector: '#a', cells: [40, 1] }]);
+  accept(Array.from({ length: 8 }, (_, i) => ({ selector: '#e' + i }))); accept([{ selector: 'x'.repeat(500) }]);
+  // It travels to the tools unchanged.
+  const c = accept(list), m = { ...metadata(), contract: c, contractHash: contractHash(c) };
+  assert.deepEqual(parseProjectContext(projectMarker(m)), m);
+  // Selectors that only start like a document selector name application UI.
+  accept([{ selector: 'html-board' }, { selector: 'body > main' }]);
+  const refused = [[], {}, null, '#board', Array.from({ length: 9 }, (_, i) => ({ selector: '#e' + i })), ['#board'], [null], [{}], [{ cells: [3, 3] }],
+    [{ selector: '' }], [{ selector: ' ' }], [{ selector: 7 }], [{ selector: 'x'.repeat(501) }], [{ selector: '#a\n' }], [{ selector: '#a' }, { selector: '#a', cells: [3, 3] }],
+    [{ selector: '#a', scenario: 'Change game state' }], [{ selector: '#a', cells: undefined, step: 1 }],
+    ...['html', 'body', ':root', '*', ' BODY '].map(selector => [{ selector }]),
+    ...[[], [3], [3, 3, 3], [0, 3], [3, 41], [3.5, 3], ['3', 3], [3, null], '3x3', { columns: 3, rows: 3 }, null].map(cells => [{ selector: '#a', cells }])];
+  for (const firstscreen of refused) assert.throws(() => validateContract({ ...contract(), firstscreen }), JSON.stringify(firstscreen));
+  assert.throws(() => validateContract({ ...contract(), firstScreen: list }), /Invalid project metadata fields/);
+});
+test('the first screen names no scenario, so every one-scenario slice of the contract is a valid contract', () => {
+  const step = { action: 'expectVisible', selector: '#board' };
+  const whole = { ...contract(), scenarios: ['One', 'Two', 'Three'].map(name => ({ name, steps: [step] })), firstscreen: [{ selector: '#board', cells: [3, 3] }, { selector: '#state' }] };
+  validateContract(whole);
+  for (const scenario of whole.scenarios) { const slice = { ...whole, scenarios: [scenario] }; assert.deepEqual(validateContract(slice), slice); }
+});
+test('a contract without a first screen keeps the hash it always had, and tools that judge one say so', () => {
+  assert.equal(contractHash(validateContract(contract())), 'a82d2eb36f0dd39f71d511dc260113412c5dd6d5e58826b173d223e026609c86');
+  assert.throws(() => validateContract({ ...contract(), firstscreen: undefined }), /Invalid project metadata fields/, 'the key is there with a list, or it is not there');
+  assert.equal(FIRST_SCREEN_VERSION, 1);
 });

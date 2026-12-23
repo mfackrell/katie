@@ -518,8 +518,76 @@ another commit than the claimed release, or the run stops before it receives its
   by rendering a path that does not exist on the same origin: only findings
   reproduced one for one there are listed as platform findings instead of
   candidate failures. Findings on contract targets are never excused.
+- The first screen: a browser contract can name in `firstscreen` one to eight
+  elements that a person must see at once (`{selector, cells?}`). Each of them
+  must lie completely inside the visible window with nothing scrolled, in the
+  six capture profiles and with the four phones turned sideways. `cells`
+  (`[columns, rows]`) is the grid inside the element: each cell needs the
+  smallest target size, 44 pixels on a phone and 24 on a desktop. This is
+  judged when the page has opened, after every passed assertion and at the end
+  of a scenario, never directly after a click or an input, when the page may be
+  on its way to the next state. Animations are measured at rest, and the page
+  keeps its state. The finding `first-screen` names the element, the edges or
+  sizes that miss and the remedy. A contract without the key is checked as
+  before.
+- What the reviewer sees: the picture of a phone profile is a sheet of labelled
+  panels with the page as opened and the last screen of a scenario, both upright
+  and turned sideways. On a desktop it shows the page as opened above the last
+  screen of a scenario. Scenarios that open a registered position of a game come
+  first, so that a late or finished game is among the pictures. In a later review
+  the sheet of a phone also shows the prior candidate as opened, and a desktop
+  picture compares the two candidates as opened, as before. A sheet that would be
+  too large loses panels, and the plain picture is used when that is not enough.
+  There are still six pictures.
+- A game is played: in acceptance `schemaVersion` 2 the verifier plays the game
+  through the interface of its engine file and judges the computer player by
+  what the plan declares for it (`scripts/project-game-probe.mjs`). The formats,
+  the checks and what they do not see are in
+  `lib/game-development/GAME_CONTRACT.md`.
+- The failures of the game stage and of the browser stage reach the repair as
+  records (code, element, scenario, step, first difference, remedy) and not only
+  as one shortened sentence. Measured times stand in `evidence`, which does not
+  belong to the identity of a failure, so a failure that comes back with another
+  time is recognised.
 - The deployed build is checked with the same engine, incrementally (see
   section 7).
+
+### What a plan declares for these checks
+
+- **The first screen.** Every listed selector is also the selector of an
+  `expectVisible` or `expectText` step of the same contract, and the contract of
+  the last milestone carries the list of `finalContract` (`validateProjectPlan`).
+  A plan without a game may have the list, but its writer is not offered it: the
+  strict format of its answer (`projectPlanOutput`) would turn an optional key
+  into a required one.
+- **The current format of a game.** A new draft needs acceptance `schemaVersion`
+  2 and a `firstscreen` in `finalContract`. This is checked where the mission
+  worker receives a draft or takes up a saved one that was refused
+  (`lib/projects/specification-admission.ts`). Everything that is wrong goes back
+  to the writer in one message, together with what the plan validator finds, and
+  counts as one of the three drafts of a specification assignment. Nothing that
+  was accepted before is checked again: not a stored plan, and not a composition
+  taken over from an earlier mission. The follow-up of a game in `schemaVersion`
+  1 and the revision of a candidate in it may stay in that version.
+- **A grid that cannot fit** is refused before any code is written. The server
+  compares its cells with the window that Katie's header and sidebar leave to the
+  route in every profile (`firstScreenFeasibility`). Routes under
+  `/project-pilots/` have neither. The refusal names such a route when the grid
+  fits there, and otherwise asks for the container in which the grid scrolls,
+  without `cells`. A route that the brief names keeps leading to the page.
+- **The target must know the format.** Older tools would refuse such a plan in
+  every coding run. Before a plan goes on to coding the project worker therefore
+  reads the tools of the target's default branch, as it does for every game, and
+  looks for `FIRST_SCREEN_VERSION`, for version 2 in `GAME_ACCEPTANCE_VERSIONS`
+  and for the game check in the workflow (`baseline` in
+  `lib/projects/worker.ts`). A plan without these parts asks for nothing more than
+  before.
+- **Limits.** Only listed elements are judged, so a list that is too short hides
+  a defect. The profiles are bare windows; the bars of a phone's browser take
+  more room. A demand that no code can meet, such as a share of wins that the
+  rules do not allow or a list that no layout satisfies, does not return the
+  project to its specification by itself: the coding run ends for lack of
+  progress.
 
 ## 6. Exceptions and waiting on the owner
 
@@ -1045,9 +1113,10 @@ named here and below bound only a project whose usage is not merely recorded:
   detail that names the reason; the policy bound (attempts per unit, total
   time) ends in a typed infrastructure stop that requests no repair.
 - Pixel measurement and the separation of platform findings are on. The
-  scenario matrix runs in the capture profiles; the larger profile set
-  (including phone landscape) is checked by the build-time verifier on the
-  same commit.
+  scenario matrix runs in the capture profiles, and the first screen of a
+  contract is judged in them as well; the larger profile set (including phone
+  landscape) is checked by the build-time verifier on the same commit. The
+  pictures of the deployed page are plain, without panels.
 - Purposes: the project browser check, the assessment visual gate, the release
   phase's integration Preview and its live production verification.
 

@@ -25,7 +25,10 @@ import { projectClosure, projectImpediment, assertProjectAssessmentBinding } fro
 import {runProjectRelease} from './release';
 import {resumeStandingProjects,type StandingDb,type StandingStart} from './standing-authorization';
 import {preflightManagementContext} from './management-context-preflight';
-export async function baseline(p: Project, providerControlled=false) {
+// What only the tools of the current format can judge. Older tools refuse such a plan, or pass over what they do not know.
+const needsCurrentTools=(plan:NonNullable<Project['spec']>)=>plan.game?.acceptance?.schemaVersion===2||[plan.finalContract,...plan.milestones.map(m=>m.contract)].some(c=>c.firstscreen);
+/** `plan` is the plan that is about to be coded: the target must have the tools that verify it. */
+export async function baseline(p: Project, providerControlled=false, plan: Project['spec']=null) {
  let fullBaseline:string|null=null;
  if(!providerControlled&&p.profile==='game'){
   const binding=await loadFullBenchmarkBinding(getSupabaseAdminClient(),p.id,process.env);
@@ -44,11 +47,20 @@ export async function baseline(p: Project, providerControlled=false) {
     throw Error('The project target must be owned by the existing authenticated human GitHub owner'); const workflow = await gh.repos.getContent({ owner, repo, path: '.github/workflows/autonomous-development.yml', ref: 'main' }); if (Array.isArray(workflow.data) || !('content' in workflow.data))
     throw Error('Target project workflow is unavailable'); const source = Buffer.from(workflow.data.content, 'base64').toString('utf8'); if (!source.includes('project-browser-check.mjs') || !source.includes('projectAcceptance'))
     throw Error('The target repository needs the versioned project execution integration before coding can be approved');
+ const content=(file:Awaited<ReturnType<typeof gh.repos.getContent>>)=>{if(Array.isArray(file.data)||!('content' in file.data))throw Error('Target game verification tools unavailable before coding approval');return Buffer.from(file.data.content,'base64').toString('utf8');};
+ const tools:{context?:string;rules?:string}={};
  if(p.profile==='game'){
   if(!source.includes('project-game-check.mjs')||!source.includes('project-game-rules.mjs'))throw Error('The target repository needs the versioned game model/context integration before coding can be approved');
   const [contextTool,ciTool,modelTool,rulesTool]=await Promise.all(['scripts/project-context.mjs','scripts/project-ci.mjs','scripts/project-game-check.mjs','scripts/project-game-rules.mjs'].map(path=>gh.repos.getContent({owner,repo,path,ref:'main'}))).catch(()=>{throw Error('Target requires all versioned game verification tools before coding approval');});
-  const content=(file:typeof contextTool)=>{if(Array.isArray(file.data)||!('content' in file.data))throw Error('Target game verification tools unavailable before coding approval');return Buffer.from(file.data.content,'base64').toString('utf8');};
   if(!/export const GAME_PROJECT_CONTEXT_VERSION\s*=\s*1\s*;/.test(content(contextTool))||!content(ciTool).includes('checkGameModel(context,root,dependencies)')||!content(modelTool).includes('runGameModelAcceptance')||!content(rulesTool).includes('export function validateGameAcceptance')||!content(rulesTool).includes('export function runGameModelAcceptance'))throw Error('Target game acceptance tools are incompatible; upgrade the connected target before coding approval');
+  Object.assign(tools,{context:content(contextTool),rules:content(rulesTool)});
+ }
+ if(plan&&needsCurrentTools(plan)){
+  // The new tools come to the target in one release, and each part names itself in its own file.
+  tools.context??=content(await gh.repos.getContent({owner,repo,path:'scripts/project-context.mjs',ref:'main'}));
+  if(!/export const FIRST_SCREEN_VERSION\s*=\s*1\s*;/.test(tools.context)||!source.includes('project-game-probe.mjs')
+   ||tools.rules!==undefined&&!/export const GAME_ACCEPTANCE_VERSIONS\s*=\s*Object\.freeze\(\[[^\]]*\b2\b[^\]]*\]\)/.test(tools.rules))
+   throw Error('Target verification tools are older than this plan and cannot judge its first screen, game positions or computer player; upgrade the connected target before coding starts');
  }
  const followup=await loadProjectFollowupSource(p);
  if(followup){
@@ -275,7 +287,7 @@ async function advance(p: Project) {
             // Every start of the plan is measured while the plan can still change.
             const capacity = await planCapacity(startDb(),p,spec,{source});
             if(!capacity.fits){await tooLarge(capacity);return;}
-            const base = await baseline(p,providerControlled);
+            const base = await baseline(p,providerControlled,spec);
             if(providerControlled){
                 await finish('spec',{spec,baseline:base,capacity,detail:'Specification independently reviewed. Awaiting approval of the exact coding scope.'});
                 return;
@@ -382,7 +394,7 @@ async function advance(p: Project) {
     if (p.phase === 'approval' && p.spec) {
         const capacity = await planCapacity(startDb(),p,p.spec,{source});
         if(!capacity.fits){await tooLarge(capacity);return;}
-        await finish('spec', { spec: p.spec, baseline: await baseline(p), capacity, detail: 'Specification and repository are ready for scope approval.' });
+        await finish('spec', { spec: p.spec, baseline: await baseline(p,false,p.spec), capacity, detail: 'Specification and repository are ready for scope approval.' });
         return;
     }
     if (p.phase === 'delivery') {

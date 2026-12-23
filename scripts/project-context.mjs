@@ -5,6 +5,8 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync, gunzipSync } from 'node:zlib';
 export const GAME_PROJECT_CONTEXT_VERSION = 1;
+// Tools that name this version judge a contract's `firstscreen`; a plan that declares one needs such tools at its target.
+export const FIRST_SCREEN_VERSION=1;
 // The fixed sizes of a project marker: the characters of its encoded form, the bytes it holds, and the bytes of the JSON
 // that a compressed one unpacks to. No approved plan reaches the last one: a specification has at most 40,000 characters
 // without its repeated browser steps, a marker holds each of them at most twice, and a character takes at most three bytes.
@@ -62,9 +64,26 @@ export function decodeProjectMarker(encoded) {
   if (json.length <= PROJECT_MARKER_MAX_BYTES || !json.equals(Buffer.from(canonicalJSON(context)))) throw Error('Compressed project marker without need or not canonical');
   return context;
 }
+// Names the document itself, which every page has: no statement about the application.
+const documentSelector = selector => /^(?:\*|html|body|:root)$/i.test(selector.trim());
+// The elements a person must see without scrolling. Each is named by a selector as the steps name theirs; `cells` is the
+// grid it holds, as [columns, rows]. No entry refers to a scenario, so a contract cut down to one scenario stays valid.
+function validateFirstScreen(list) {
+  if (!Array.isArray(list) || list.length < 1 || list.length > 8) throw Error('Expected 1-8 first-screen elements');
+  const selectors = new Set();
+  for (const entry of list) {
+    exact(entry, ['selector', ...(entry?.cells !== undefined ? ['cells'] : [])]);
+    string(entry.selector, 500);
+    if (documentSelector(entry.selector)) throw Error('A first-screen element must name application UI');
+    if (selectors.has(entry.selector)) throw Error('Duplicate first-screen selector');
+    selectors.add(entry.selector);
+    if (entry.cells !== undefined && (!Array.isArray(entry.cells) || entry.cells.length !== 2 || entry.cells.some(n => !Number.isInteger(n) || n < 1 || n > 40))) throw Error('First-screen cells must be [columns, rows], integers from 1 to 40');
+  }
+}
 export function validateContract(contract) {
-  exact(contract, ['path', 'scenarios']);
+  exact(contract, ['path', 'scenarios', ...(contract?.firstscreen !== undefined ? ['firstscreen'] : [])]);
   internalPath(contract.path);
+  if (contract.firstscreen !== undefined) validateFirstScreen(contract.firstscreen);
   if (!Array.isArray(contract.scenarios) || contract.scenarios.length < 1 || contract.scenarios.length > 20) throw Error('Expected 1-20 browser scenarios');
   let steps = 0;
   const names = new Set();
@@ -82,7 +101,7 @@ export function validateContract(contract) {
       else {
         string(step.selector, 500);
         // Reject trivial document-exists assertions. Assertions must name app UI.
-        if (step.action.startsWith('expect') && /^(?:\*|html|body|:root)$/i.test(step.selector.trim())) throw Error('Assertion must target application state');
+        if (step.action.startsWith('expect') && documentSelector(step.selector)) throw Error('Assertion must target application state');
         if (keys.includes('value') && !(step.action === 'expectText' && step.value === '')) string(step.value);
         if (step.action.startsWith('expect')) assertions++;
       }
