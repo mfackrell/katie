@@ -23,6 +23,7 @@ import { missionModel,MissionModelFailure } from './model';
 import {fitsMissionEnvelope,missionInputLimit} from './request-budget';
 import {specificationCandidateEvidence} from '@/lib/projects/specification-recovery';
 import { rpc,readMission } from './store';
+import {orderRequest,ORDER_RULE,type OrderMaterial} from './ordered-work';
 import {encodeOperationalEvidence} from './operational-evidence';
 import {encodeDevelopmentPackageEvidence,gameFailedChecks,gameRevisionRequest} from './development-package-evidence';
 import {applyMissionRevisionPatch,recoverMissionRevisionPatch,recoverMissionRevisionPrefix} from './revision-patch';
@@ -39,6 +40,8 @@ import { getObjectiveFirstInstruction } from '@/lib/chat/deliverable-standard';
 import { projectReviewAssessment, PROJECT_ACCEPTANCE_IDS, PROJECT_REVIEW_INSTRUCTION } from '@/lib/projects/completion';
 import { parseJSON,validatePlan,reviewSchema,type Claim } from './types';
 const BASE=WORKER_BASE;
+// The excerpts, the record around them and the CI history of an ordered repository review, beside its order.
+const INSPECTION_ROOM=30000;
 type Child={key:string;role:string;agent_id:string;instruction:string;dependencies:string[];payload?:Record<string,unknown>};
 export async function executeClaim(claim:Claim,model=missionModel){
  const {mission,job}=claim;
@@ -46,8 +49,13 @@ export async function executeClaim(claim:Claim,model=missionModel){
  if(mission.project_kind==='organization_work'){
    const capability=String(job.payload.capability);
    if(!['analysis','research','writing','repository_review'].includes(capability))throw Error('Unapproved organization work capability');
+   const limit=missionInputLimit(claim);
+   // Null where usage is a limit: the lead sized such an order without what the application would add to it.
+   const material=mission.project_id?await rpc<OrderMaterial|null>('project_ordered_work_material',{p_job:job.id,p_lease:job.lease}):null;
+   const request=material?orderRequest(material,{instruction:job.instruction,evidence:mission.project_evidence},limit-(capability==='repository_review'?INSPECTION_ROOM:0))
+    :{objective:mission.objective,instruction:job.instruction,evidence:mission.project_evidence};
    const inspection=capability==='repository_review'?await repositoryInspection(mission,job.instruction,async input=>(await model(claim,BASE+' Select paths for read-only repository inspection.',input,'none')).text,18000):null;
-   const response=await model(claim,BASE+'\nComplete only this manager-assigned work package. Do not delegate or change your authority.',JSON.stringify({objective:mission.objective,instruction:job.instruction,evidence:mission.project_evidence,inspection}),capability==='research'?'research':'none');
+   const response=await model(claim,BASE+'\nComplete only this manager-assigned work package. Do not delegate or change your authority.'+(material?ORDER_RULE:''),JSON.stringify({...request,inspection}),capability==='research'?'research':'none');
    await rpc('project_org_finish_work',{p_job:job.id,p_lease:job.lease,p_result:response});
    return;
  }

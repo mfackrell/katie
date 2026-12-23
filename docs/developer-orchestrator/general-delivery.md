@@ -194,15 +194,15 @@ lead writes, before the checks:
 | `maxAssignments`, `paths` | an assignment; read-only package work | one assignment and no files; a package contract at most the package's attempts, and one where it names no number |
 | `capability` | an assignment whose contract names none; saved lifecycle work | the capability of its command; what the saved work needs (its role, or the capability it was planned with) |
 | `tokens`, `estimate.tokens` | every contract | raised where they do not cover the estimate, or a research call's reservation; at most the largest figure a contract can state (999,999,999) |
-| `inventory[].contextChars` | saved lifecycle work, packages | lowered in proportion to the room of one request; the request itself is bounded again when it runs |
+| `inventory[].contextChars` | saved lifecycle work, packages, and direct orders (`assign`) where usage is a record | lowered in proportion to the room of one request; the request itself is bounded again when it runs |
 | the package's `tokens`, `maxAttempts`, `deadline` | `commission_package`, whichever lead and milestone | what its own contracts need, within what the project permits; the deadline is the earliest of the three workers it names, its lead and the project |
 | the package's `ceilingMicrousd` | `commission_package` that names none, where usage is a record | the ceiling recorded for the project |
 | the saved contract | a correction (`expectedContractHash`) | the exact saved contract with its resources raised |
 
 What a lead decides is never written or changed: the objective, deliverable, instruction, acceptance criteria, reasons and
 estimated time of a contract and the exact files of a coding contract. A missing or oversized one is refused by name, as
-before; work that a lead assigns directly with more inventory than one request holds goes back to be split, and assigned work
-whose command and contract name two different capabilities goes back to be decided. A refused package names the numbers of
+before; where usage is a limit, work that a lead assigns directly with more inventory than one request holds goes back to be
+split; and assigned work whose command and contract name two different capabilities goes back to be decided. A refused package names the numbers of
 each of its contracts. The checks of PostgreSQL are unchanged and see the completed contract.
 
 The size that saved lifecycle work may declare is the size of the request it runs in: `project_lifecycle_context_limit` in
@@ -213,6 +213,34 @@ anything above 48,000 for both.
 The first limits of a coding package (`project_org_initial_native_package_limits`) keep room for its composition and review.
 Once a delivery plan had raised both of those contracts to the package's whole room for completion, the sum counted that room
 twice, and no later attempt had limits at all; the room is now never more than the package has beside its development.
+
+### An order reaches its worker with what it names
+
+A lead orders analyses, research, texts and repository reviews directly (`assign`). It writes them from its own view of the
+project: "review the plan of assignment …", "compare it with the owner's requirements". The worker sees nothing but its own
+request, and that request held the text of the order and three identifiers. The worker reported that the material was
+missing, the lead ordered the same again, and the project went in circles: in the first two real projects 17 of 22
+ordered analyses ended this way. For a project whose usage is a record, `project_ordered_work_material`
+(`20261222100240_ordered_work_material.sql`) now collects, for the worker that holds the assignment:
+
+- the contract the lead wrote, with its deliverable and acceptance;
+- the owner's objective and answers;
+- the completed result of every assignment of this project whose identifier the inventory, instruction, objective or
+  deliverable of the contract names, in the order of the names, and after them the results of the earlier orders of the same
+  decision. The sessions of managers are decisions and are never passed on;
+- the names that stand for no such result, with the reason. An identifier of another project is only such a name.
+
+`lib/missions/ordered-work.ts` lays this out in the room of one request: the order is always whole, short texts are too, and
+long ones share what is left and say that they are shortened. A repository review keeps the room of its source files. The
+instruction of the leads says what a worker receives, so that an order names the assignments it needs and writes every other
+fact into its text.
+
+The orders of one decision are saved at the same moment and used to run in a random order: a review could run before the
+text it was to review was written. They now run as their lead listed them (`project_org_order_position`), in every project.
+
+A lead can only guess how long the named texts are, and most decisions that these projects had refused were refused for a
+guess slightly above the room of one request. The size of a direct order therefore refuses nothing where usage is a record.
+Where usage is a limit, an order keeps the request it was sized for, and a list that is too long goes back to be split.
 
 ### A changed objective
 
