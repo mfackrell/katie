@@ -1285,6 +1285,9 @@ Every other project keeps every rule it has.
   Between two versions a resume, like everything else the owner says, ends the pause.
 - **A changed objective ends the plan that was made for the old one.** An amendment ends every open research and plan mission
   of the project, also when a manager's session is the active mission at that moment.
+- **A replaced plan leaves nothing open.** Once another mission has replaced a research or plan mission, the scheduler stops
+  the jobs of the old one that still waited (`20261222100280_replaced_plans_are_over.sql`). The final assessment shows the
+  managers every open job, and one of an earlier phase could not be placed there.
 - **What the owner reads.** The project stays running, and the page and the conversation say what happens: "The independent
   review found open points in the plan. The plan is revised with them now. All finished work is kept.", and while the next
   version is written: "The next version of the plan is being written with everything its reviews found."
