@@ -8,7 +8,7 @@ import {modules} from './helpers/load-project-modules.mjs';
 // projects in the shapes of the refused decisions; no real identifiers.
 const load = modules();
 const {completeSmartCommands, latestDeadline} = load('@/lib/projects/smart-completion');
-const {smartContractFields, smartAssignmentCapacityFields, smartPackageCapacityFields, commissioningSmartCapacity, packageContextChars, packageRepairCapacityFields, smartJsonbChars, MAX_CONTRACT_TOKENS} =
+const {smartContractFields, smartAssignmentCapacityFields, smartPackageCapacityFields, commissioningSmartCapacity, commissioningSmartCapacityInstruction, packageContextChars, packageRepairCapacityFields, smartJsonbChars, MAX_CONTRACT_TOKENS} =
   load('@/lib/projects/smart-diagnostics');
 const {canonical} = load('@/lib/projects/contract');
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -200,6 +200,15 @@ test('a package is completed from the workers it names, whichever lead commissio
   // Without one of its workers on record nothing about the package is known.
   const unknown = packaged({reviewerId: 'nobody'});
   assert.equal(completeSmartCommands([unknown], facts(), NOW)[0], unknown);
+});
+
+test('the note of a commission says what the application does with the attempts its lead names', () => {
+  for (const [metered, stored] of [[true, [8, 8, 8, 8]], [false, [8, 8, 8, 1]]]) {
+    const note = commissioningSmartCapacityInstruction(capacity({metered}), NOW), shown = JSON.parse(note.slice(note.indexOf('{'), note.indexOf('. The numbers above')));
+    assert.ok(note.includes('the application writes parentObjective and the deadlines itself, sets maxAttempts to at most the maxAttempts above, raises tokens to estimate.tokens * maxAssignments,'), note);
+    assert.equal(shown.maxAttempts, 8);
+    assert.deepEqual([undefined, 20, 8, 1].map(maxAttempts => complete([packaged({maxAttempts})], {packages: packages({metered})})[0].maxAttempts), stored);
+  }
 });
 
 test('a figure above what a contract can state is written as the largest one that can be stated', () => {

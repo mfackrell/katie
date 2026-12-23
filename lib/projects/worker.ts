@@ -9,7 +9,6 @@ import { readTask } from '@/lib/agents/store';
 import { developmentPreview, dispatchOwnerRenewedNativeDevelopment, maintainDeliveryAuthorizations, recoverUnusedNativeStartup, projectAcceptanceSchema, reconcileDevelopment, retryImmutableProjectVerification, loadRetainedReviewSettlement, retainedDevelopmentEvidence } from '@/lib/agents/development';
 import { parseJSON } from '@/lib/missions/types';
 import { validateProjectPlan, digest, projectPlanSchema } from './contract';
-import {validateGameSpecificationResponse} from './game-specification-transport';
 import {projectAssessmentEvidence} from './game-evidence';
 import {loadProjectFollowupSource,projectFollowupBaseline,projectFollowupPlanningEvidence} from './followup';
 import {loadSpecificationRecovery,specificationProjectAdmission,specificationRecoveryKey} from './specification-recovery';

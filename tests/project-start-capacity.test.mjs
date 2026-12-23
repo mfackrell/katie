@@ -45,7 +45,7 @@ const rpc = async (name, args) => {
 };
 const db = {from: query, rpc: async (name, args) => { try { return {data: await rpc(name, args), error: null}; } catch (error) { return {data: null, error: {message: error.message}}; } }};
 const receipts = modules()('@/lib/projects/game-evidence'), {digest} = modules()('@/lib/projects/contract'), {startCapacityStatement} = modules()('@/lib/projects/start-capacity');
-const {runProjectBatch} = modules({
+const load = modules({
   '@/lib/projects/game-evidence': {...receipts, projectAssessmentEvidence: (...args) => { if (world.receipts) throw world.receipts; return receipts.projectAssessmentEvidence(...args); }},
   '@/lib/projects/store': {projectRpc: rpc, projectRuns: async () => structuredClone(world.runs), milestoneEvidence: async () => structuredClone(world.evidence), acceptanceBinding: binding => binding, getDevelopmentProjectContext: none},
   '@/lib/data/supabase/admin': {getSupabaseAdminClient: () => db},
@@ -66,7 +66,7 @@ const {runProjectBatch} = modules({
   '@/lib/projects/management-context-preflight': {preflightManagementContext: none},
   '@/scripts/benchmark/full-project-gate.mjs': {loadFullBenchmarkBinding: async () => world.binding ?? null},
   '@octokit/rest': {Octokit: class { constructor() { throw Error('The repository was read'); }}},
-})('@/lib/projects/worker');
+}), {runProjectBatch} = load('@/lib/projects/worker'), {planCapacityOfProject} = load('@/lib/projects/start-capacity');
 
 /**
  * One project in front of the real worker. `measure` changes the answer of the measurement, `state` its limits and
@@ -213,8 +213,10 @@ test('a plan is saved for approval only with the measurement that admits it', as
 });
 test('a plan that does not fit is not saved: it stops by name before anything else is decided', async () => {
   for (const [name, make] of Object.entries(admissions)) for (const [profile, grow, check] of [
-    ['software', plan => { plan.requirements = Array(30).fill('r'.repeat(400)); plan.milestones[1].instruction = 'x'.repeat(3000); }, /^Start capacity exceeded: development\.objective [\d,]+ of 12,000 characters \([\d,]+ over, milestone 2\)/],
-    ['game', plan => { plan.requirements = Array(30).fill('r'.repeat(400)); }, /^Start capacity exceeded: assessment\.objective [\d,]+ of 12,000 characters \([\d,]+ over, milestone 2\)/]]) {
+    ['software', plan => { plan.requirements = Array(30).fill('r'.repeat(400)); }, /^Start capacity exceeded: assessment\.objective [\d,]+ of 12,000 characters \([\d,]+ over, milestone 2\)\.$/],
+    // A coding run reads its contract in bytes. This text has fewer characters than a plan may have.
+    ['software', plan => { plan.milestones[0].contract.scenarios[0].steps.push(...Array.from({length: 6}, () => ({action: 'expectText', selector: '#state', value: '字'.repeat(1800)}))); }, /^Start capacity exceeded: development\.marker [\d,]+ of 32,000 bytes \([\d,]+ over, milestone 1\)\.$/],
+    ['game', plan => { plan.requirements = Array(30).fill('r'.repeat(400)); }, /^Start capacity exceeded: assessment\.objective [\d,]+ of 12,000 characters \([\d,]+ over, milestone 2\)\.$/]]) {
     // With a repository the baseline would be read from GitHub.
     const [p, given, spec] = make({profile, repository_id: randomUUID()});
     grow(spec);
@@ -226,6 +228,27 @@ test('a plan that does not fit is not saved: it stops by name before anything el
     assert.deepEqual([capacity.fits, capacity.checks.map(c => c.name)], [false, NAMES]);
     assert.equal(impediment.impediment, detail);
     assert.deepEqual(f.reads.filter(r => ['repo_sync_runs', 'model_registry'].includes(r.table) || r.filters.some(([key]) => key === 'update')), [], name);
+  }
+});
+
+// The strategy of a project and its accepted components can grow after its plan was written. A draft keeps 1,000 characters
+// free for that, so the plan that was drafted up to its limit is not refused when they are used.
+test('a plan that was drafted up to its limit stays admitted while the text of its project uses the room the draft kept', async () => {
+  const text = length => ({strategy: {purpose: 'p'.repeat(length)}, acceptedComponents: []});
+  for (const profile of ['software', 'game']) for (const [name, make] of Object.entries({...admissions, 'a stopped plan': over => reviewed(over), 'a stopped plan that waits for its repository': admissions['a plan that waits for its repository']})) {
+    const [p, given, spec] = make({profile, organization_version: 1}), at = length => coordinator(p, {...given, strategy: text(length)});
+    const draft = async length => { world = at(length); return planCapacityOfProject(db, p.id, spec); };
+    const checks = capacity => capacity.checks.filter(c => /objective|input/.test(c.name)), over = capacity => capacity.checks.filter(c => c.chars > c.limit).map(c => c.chars - c.limit);
+    const room = Math.min(...checks(await draft(0)).map(c => c.limit - c.chars));
+    assert.deepEqual([over(await draft(room)), over(await draft(room + 1))], [[], [1]], 'the draft uses its room to the last character');
+    for (const [longer, excess] of [[0, null], [1000, null], [1001, 1]]) {
+      const capacity = name.startsWith('a stopped plan') ? (await attested({...p}, {...given, strategy: text(room + longer)})).sent[0].p_evidence.server
+        : await (async () => { const f = at(room + longer); assert.deepEqual(await f.tick(), processed); assert.deepEqual(f.finishes().map(a => a.p_action), [excess ? 'block' : 'spec'], `${name} ${profile} ${longer}`); return f.finishes()[0].p_data.capacity; })();
+      assert.deepEqual([capacity.fits, over(capacity)], excess ? [false, [excess]] : [true, []], `${name} ${profile} ${longer}`);
+      // The numbers that are saved are those of the text as it is.
+      const grown = checks(await draft(room + longer));
+      assert.deepEqual(checks(capacity).map((check, index) => grown[index].chars - check.chars), [1000, 1000, 1000], name);
+    }
   }
 });
 
@@ -268,7 +291,7 @@ test('any other failure of a pass stays the coordination error it was', async ()
 // ---------------------------------------------------------------------------
 const LIST = 'TARGETED REPAIR ONLY. Preserve the approved scope and the verified prior milestones. Fix these findings:\n';
 const retry = (data = {}) => ({event: 'retry', data: {scopeHash: HASH, milestoneIndex: 0, detail: 'Fix these reviewer findings: Reset fails.', findings: ['Reset fails.', 'Row 2 is cut.'], ...data}});
-const findingsOf = ({objective, evidence}, p) => p.profile === 'game' ? evidence.approvedMilestone.unresolvedFindings : objective.match(/TARGETED REPAIR ONLY[^]*$/)?.[0] ?? null;
+const findingsOf = ({evidence}) => evidence.approvedMilestone.unresolvedFindings;
 const repairing = (over = {}) => { const p = project({...over, ...(over.profile === 'game' ? {spec: gamePlan()} : {})}); return [p, {runs: [run('development')], events: [retry()]}]; };
 test('a repair starts with the findings of its own event, also after a stop and a resume', async () => {
   for (const profile of ['software', 'game'])
@@ -276,12 +299,13 @@ test('a repair starts with the findings of its own event, also after a stop and 
     for (const detail of ['TARGETED REPAIR ONLY. Fix these reviewer findings: Reset fails.\nRow 2 is cut.', 'Start capacity exceeded: development.evidence 31,234 of 30,000 characters (1,234 over, milestone 1).', 'The stop was lifted.', null]) {
       const [p, given] = repairing({profile, detail}), f = coordinator(p, given);
       assert.deepEqual(await f.tick(), processed);
-      const start = f.finishes()[0].p_data, text = findingsOf(start, p), size = f.measured();
-      assert.ok(text.startsWith(LIST + '1. Reset fails.\n2. Row 2 is cut.'), text);
-      assert.doesNotMatch(start.objective + JSON.stringify(start.evidence ?? null), /Start capacity exceeded|The stop was lifted/);
-      // The room is measured with an empty text, and then the start itself.
+      const start = f.finishes()[0].p_data, size = f.measured();
+      assert.equal(findingsOf(start), LIST + '1. Reset fails.\n2. Row 2 is cut.');
+      assert.doesNotMatch(start.objective, /Reset fails|TARGETED REPAIR/, 'the evidence holds them once');
+      assert.doesNotMatch(start.objective + JSON.stringify(start.evidence), /Start capacity exceeded|The stop was lifted/);
+      // The room is measured with the longest text that findings may take, and then the start itself.
       assert.equal(size.length, 2);
-      assert.equal(findingsOf({objective: size[0].p_objective, evidence: size[0].p_evidence}, p), profile === 'game' ? '' : null);
+      assert.equal(findingsOf({evidence: size[0].p_evidence}), 'x'.repeat(6000));
       assert.deepEqual([size[1].p_objective, size[1].p_evidence], [start.objective, start.evidence]);
       const read = f.reads.find(r => r.table === 'project_events');
       assert.deepEqual(read.filters, [['select', 'event,data'], ['eq', 'project_id', p.id], ['in', 'event', ['retry', 'child']], ['order', 'created_at', {ascending: false}], ['limit', 1]]);
@@ -296,7 +320,7 @@ test('only a pending repair of this scope and milestone gives a start its findin
   for (const [name, change] of Object.entries(cases)) for (const profile of ['software', 'game']) {
     const [p, given] = repairing({profile, detail: 'The text of a stop.'}), f = coordinator(p, {...given, ...change});
     assert.deepEqual(await f.tick(), processed);
-    assert.equal(findingsOf(f.finishes()[0].p_data, p), null, name);
+    assert.equal(findingsOf(f.finishes()[0].p_data), null, name);
     assert.equal(f.measured().length, 1, name);
     assert.equal(f.reads.some(r => r.table === 'project_events'), name !== 'no attempt at this milestone', name);
   }
@@ -308,19 +332,38 @@ test('findings of every stored form are listed', async () => {
     [{findings: undefined, detail: 'Actual deployed browser acceptance failed.'}, '1. Actual deployed browser acceptance failed.']]) {
     const [p, given] = repairing(), f = coordinator(p, {...given, events: [retry(stored)]});
     await f.tick();
-    assert.ok(findingsOf(f.finishes()[0].p_data, p).startsWith(LIST + listed), JSON.stringify(stored));
+    assert.equal(findingsOf(f.finishes()[0].p_data), LIST + listed, JSON.stringify(stored));
   }
 });
 test('findings that do not fit are counted in the start, and a repair without any room for them stops by name', async () => {
-  const [p, given] = repairing({profile: 'game'}), long = 'Long finding. '.repeat(400), events = [retry({findings: ['Reset fails.', long, 'Row 2 is cut.', long]})];
-  const f = coordinator(p, {...given, events});
-  assert.deepEqual(await f.tick(), processed);
-  assert.deepEqual(f.finishes().map(a => a.p_action), ['child']);
-  assert.equal(findingsOf(f.finishes()[0].p_data, p), `${LIST}1. Reset fails.\n2. ${long.trim()}\n3. Row 2 is cut.\n1 of 4 findings are not shown, because this start has no room for them. The complete list is saved with the repair.`);
-  p.spec.milestones[0].instruction = 'x'.repeat(30000);
-  const full = coordinator(p, {...given, events});
-  await full.tick();
-  assert.match(block(full).detail, /^Start capacity exceeded: development\.evidence /);
+  const long = 'Long finding. '.repeat(400), events = [retry({findings: ['Reset fails.', long, 'Row 2 is cut.', long]})];
+  for (const profile of ['software', 'game']) {
+    const [p, given] = repairing({profile}), f = coordinator(p, {...given, events});
+    assert.deepEqual(await f.tick(), processed);
+    assert.deepEqual(f.finishes().map(a => a.p_action), ['child']);
+    assert.equal(findingsOf(f.finishes()[0].p_data), `${LIST}1. Reset fails.\n2. ${long.trim()}\n3. Row 2 is cut.\n1 of 4 findings are not shown, because this start has no room for them. The complete list is saved with the repair.`);
+    p.spec.milestones[0].instruction = 'x'.repeat(30000);
+    const full = coordinator(p, {...given, events});
+    await full.tick();
+    assert.match(block(full).detail, /^Start capacity exceeded: development\.evidence /);
+  }
+});
+// The reviewer writes a finding as long as it needs. Its length stops no repair, also where the text of the project has used
+// the whole objective of the start.
+test('a repair is never stopped by the length of its findings', async () => {
+  for (const profile of ['software', 'game']) for (const organization_version of [0, 1]) {
+    const [p, given] = repairing({profile, organization_version}), plain = coordinator(p, {...given, events: []});
+    await plain.tick();
+    p.clarifications = 'c'.repeat(12000 - [...plain.finishes()[0].p_data.objective].length);
+    for (const findings of [['f'.repeat(941)], ['f'.repeat(761), 'g'.repeat(5000)], ['f'.repeat(20000)], ['f'.repeat(9000), 'g'.repeat(8000)]]) {
+      const f = coordinator(p, {...given, events: [retry({findings})]});
+      assert.deepEqual([await f.tick(), f.finishes().map(a => a.p_action)], [processed, ['child']], JSON.stringify(f.finishes().at(-1)?.p_data).slice(0, 300));
+      const text = findingsOf(f.finishes()[0].p_data), whole = findings.every(finding => finding.length <= 5000);
+      assert.equal([...f.finishes()[0].p_data.objective].length, 12000);
+      if (whole) assert.equal(text, LIST + findings.map((finding, index) => `${index + 1}. ${finding}`).join('\n'));
+      else { assert.match(text, new RegExp(`^${LIST.replaceAll('.', '\\.')}${findings.length}\\. ${findings.length > 1 ? 'g' : 'f'}{5000,}…\\nThis is the beginning of one of ${findings.length} findings, `)); assert.equal(JSON.stringify(text).length - 2, 6000); }
+    }
+  }
 });
 test('findings that cannot be read are not forgotten: the start waits', async () => {
   const [p, given] = repairing(), f = coordinator(p, {...given, events: Error('timeout')});
@@ -333,14 +376,14 @@ test('findings that cannot be read are not forgotten: the start waits', async ()
 // ---------------------------------------------------------------------------
 test('receipts that are larger than the evidence of an assessment are a named stop, not an error', async () => {
   const [p, given] = starts.assessment();
-  p.preview.browserAcceptance.checks = [{name: 'Move', passed: true, detail: 'x'.repeat(24500)}];
+  p.preview.browserAcceptance.checks = [{name: 'Move', passed: true, detail: 'x'.repeat(29500)}];
   const f = coordinator(p, given);
   assert.deepEqual(await f.tick(), processed);
   const {detail, impediment, capacity: {checks: [check, ...others]}} = block(f);
   // The builder of the evidence counts it and names the limit it enforces.
-  assert.ok(check.chars > 24500 && check.chars < 26000, String(check.chars));
-  assert.deepEqual([check, others], [{name: 'assessment.evidence', chars: check.chars, limit: 24000}, []]);
-  assert.equal(detail, `Start capacity exceeded: assessment.evidence ${check.chars.toLocaleString('en-US')} of 24,000 characters (${(check.chars - 24000).toLocaleString('en-US')} over).`);
+  assert.ok(check.chars > 29500 && check.chars < 31000, String(check.chars));
+  assert.deepEqual([check, others], [{name: 'assessment.evidence', chars: check.chars, limit: 29000}, []]);
+  assert.equal(detail, `Start capacity exceeded: assessment.evidence ${check.chars.toLocaleString('en-US')} of 29,000 characters (${(check.chars - 29000).toLocaleString('en-US')} over).`);
   assert.equal(impediment.impediment, detail);
   assert.deepEqual(f.measured(), [], 'the receipts alone decide');
   // Only a refusal that states both numbers is one for a size.
@@ -350,28 +393,33 @@ test('receipts that are larger than the evidence of an assessment are a named st
     assert.deepEqual(g.finishes().map(a => [a.p_action, a.p_data.detail]), [['error', 'Project coordination error: Error; The receipts cannot be read']]);
   }
 });
-test('the receipts of an assessment are refused above the limit that admitted the plan, and not below it', async () => {
-  const [q, admission] = reviewed({profile: 'game'}), admitted = coordinator(q, admission);
-  await admitted.tick();
-  const {limit} = admitted.finishes()[0].p_data.capacity.checks.find(c => c.name === 'assessment.evidence');
-  const finished = async (filler, visualReview) => {
-    const [p, given] = starts.assessment(), f = coordinator(Object.assign(p, {profile: 'game', spec: gamePlan()}), given), {outcome} = given.runs[0];
-    p.preview.browserAcceptance.checks = [{name: 'Move', passed: true, detail: 'x'.repeat(filler)}];
-    outcome.taskId = 'task';
-    if (visualReview) outcome.verification.visualReview = {projectId: p.id, headSha: HEAD, contractHash: digest(p.spec.finalContract), passed: true, profiles: Array(6).fill('Seen on this screen.')};
-    assert.deepEqual(await f.tick(), processed);
-    return f;
-  };
-  const started = f => { const [{p_action, p_data}] = f.finishes(); assert.equal(p_action, 'child', p_data.detail); return p_data.evidence; };
-  const rest = block(await finished(2 * limit)).capacity.checks[0].chars - 2 * limit;
-  assert.equal(receipts.jsonbTextSize(started(await finished(limit - rest))), limit);
-  assert.deepEqual(block(await finished(limit - rest + 1)).capacity.checks, [{name: 'assessment.evidence', chars: limit + 1, limit}]);
-  // A saved visual review is copied up to the same limit. One character more, and the evidence cites it.
-  const copied = started(await finished(0, true)), room = limit - receipts.jsonbTextSize(copied);
-  for (const [filler, cited] of [[room, false], [room + 1, true]]) {
-    const evidence = started(await finished(filler, true)), {verification} = evidence.finalIntegratedEvidence;
-    assert.deepEqual([verification.visualReview === undefined, evidence.visualReviewRef !== undefined], [cited, cited]);
-    assert.equal(receipts.jsonbTextSize(evidence) <= limit, true);
+// The checks and the runs of the finished work can take more than its plan could foresee, so it has more room than the plan.
+test('the finished work may use 5,000 characters more than its plan was admitted with, and is refused only above them', async () => {
+  for (const profile of ['software', 'game']) {
+    const [q, admission] = reviewed({profile}), admitted = coordinator(q, admission);
+    await admitted.tick();
+    const plan = admitted.finishes()[0].p_data.capacity.checks.find(c => c.name === 'assessment.evidence').limit, limit = plan + 5000;
+    assert.deepEqual([plan, limit], [24000, 29000]);
+    const finished = async (filler, visualReview) => {
+      const [p, given] = starts.assessment(), f = coordinator(Object.assign(p, {profile, spec: profile === 'game' ? gamePlan() : softwarePlan()}), given), {outcome} = given.runs[0];
+      p.preview.browserAcceptance.checks = [{name: 'Move', passed: true, detail: 'x'.repeat(filler)}];
+      outcome.taskId = 'task';
+      if (visualReview) outcome.verification.visualReview = {projectId: p.id, headSha: HEAD, contractHash: digest(p.spec.finalContract), passed: true, profiles: Array(6).fill('Seen on this screen.')};
+      assert.deepEqual(await f.tick(), processed);
+      return f;
+    };
+    const started = f => { const [{p_action, p_data}] = f.finishes(); assert.equal(p_action, 'child', p_data.detail); return p_data.evidence; };
+    const rest = block(await finished(2 * limit)).capacity.checks[0].chars - 2 * limit;
+    assert.equal(receipts.jsonbTextSize(started(await finished(limit - rest))), limit);
+    assert.deepEqual(block(await finished(limit - rest + 1)).capacity.checks, [{name: 'assessment.evidence', chars: limit + 1, limit}]);
+    // A saved visual review is copied while the evidence is not larger than the plan was admitted with. One character more,
+    // and the evidence of a game cites it. Other software has no such citation and uses the room.
+    const copied = started(await finished(0, true)), room = plan - receipts.jsonbTextSize(copied);
+    for (const [filler, cited] of [[room, false], [room + 1, profile === 'game']]) {
+      const evidence = started(await finished(filler, true)), {verification} = evidence.finalIntegratedEvidence;
+      assert.deepEqual([verification.visualReview === undefined, evidence.visualReviewRef !== undefined], [cited, cited]);
+      assert.equal(receipts.jsonbTextSize(evidence) <= limit, true);
+    }
   }
 });
 
@@ -413,21 +461,23 @@ test('a stopped coding start is measured as the next pass starts it', async () =
 test('a stopped plan is measured wherever it is saved, with the numbers its admission has', async () => {
   for (const profile of ['software', 'game']) for (const organization_version of [0, 1]) {
     const spec = profile === 'game' ? gamePlan() : softwarePlan(), text = JSON.stringify(spec), over = {profile, organization_version};
-    const waiting = project({phase: 'approval', ...unapproved, spec, ...over}), completed = writing(over), exhausted = writing(over), revised = writing(over);
-    const job = failedDraft(text), revision = failedDraft(text, {role: 'revise', job_key: 'revise'});
+    const waiting = project({phase: 'approval', ...unapproved, spec, ...over}), completed = writing(over);
     const admission = coordinator({...completed}, draftMission(completed, {status: 'completed', result: text}));
     await admission.tick();
     const {capacity} = admission.finishes()[0].p_data;
-    for (const [p, given, draft] of [[waiting, {}, {}], [completed, draftMission(completed, {status: 'completed', result: text}), {}],
-      [exhausted, draftMission(exhausted, {jobs: [job, {...job, id: randomUUID(), role: 'review', status: 'waiting'}]}), {draftJobId: job.id}], [revised, draftMission(revised, {jobs: [{...job, id: randomUUID(), status: 'completed'}, revision]}), {draftJobId: revision.id}]]) {
+    for (const [p, given] of [[waiting, {}], [completed, draftMission(completed, {status: 'completed', result: text})]]) {
       const {sent} = await attested(p, given);
-      assert.deepEqual(sent, [{p_project: p.id, p_evidence: {server: capacity, ...draft, phase: p.phase, build: BUILD}}], `${profile} ${p.phase} ${Object.keys(draft)}`);
+      assert.deepEqual(sent, [{p_project: p.id, p_evidence: {server: capacity, phase: p.phase, build: BUILD}}], `${profile} ${p.phase}`);
     }
   }
 });
 test('a start that only its own pass can compose is answered with the build alone', async () => {
-  const text = JSON.stringify(softwarePlan()), invalid = JSON.stringify({...softwarePlan(), requirements: []});
+  const text = JSON.stringify(softwarePlan()), invalid = JSON.stringify({...softwarePlan(), requirements: []}), game = JSON.stringify(gamePlan());
   const cases = {
+    // The mission worker measures a saved draft itself before its writer goes on with it.
+    'a plan whose writer has used its drafts': () => { const p = writing(), job = failedDraft(text); return [p, draftMission(p, {jobs: [job, {...job, id: randomUUID(), role: 'review', status: 'waiting'}]})]; },
+    'a game plan whose writer has used its drafts': () => { const p = writing({profile: 'game'}); return [p, draftMission(p, {jobs: [failedDraft(game)]})]; },
+    'a revision that has used its drafts': () => { const p = writing({organization_version: 1}); return [p, draftMission(p, {jobs: [{...failedDraft(text), status: 'completed'}, failedDraft(text, {role: 'revise', job_key: 'revise'})]})]; },
     research: () => [starts.research()[0], {}], specification: () => [starts.specification()[0], {}], assessment: () => starts.assessment(),
     'a coding start that is running': () => { const p = project({active_mission_id: randomUUID()}); return [p, {}]; },
     'a completed plan that is not valid': () => { const p = writing(); return [p, draftMission(p, {status: 'completed', result: invalid})]; },
@@ -438,6 +488,9 @@ test('a start that only its own pass can compose is answered with the build alon
     'a failed review': () => { const p = writing(); return [p, draftMission(p, {jobs: [failedDraft(text, {role: 'review'})]})]; },
     'two failed jobs': () => { const p = writing(); return [p, draftMission(p, {jobs: [failedDraft(text), failedDraft(text)]})]; },
     'a writer that still works': () => { const p = writing(); return [p, draftMission(p, {status: 'running', jobs: [failedDraft(text)]})]; },
+    // Only the result of a completed mission is the plan of this phase.
+    'a blocked mission that holds the plan of an earlier pass': () => { const p = writing(); return [p, draftMission(p, {result: text, jobs: [failedDraft(text)]})]; },
+    'a running mission that holds the plan of an earlier pass': () => { const p = writing(); return [p, draftMission(p, {status: 'running', result: text, jobs: [failedDraft(text)]})]; },
     'a plan that is missing': () => [project({phase: 'approval', ...unapproved}), {}],
   };
   for (const [name, make] of Object.entries(cases)) {

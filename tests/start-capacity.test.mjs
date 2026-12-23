@@ -26,9 +26,10 @@ const gamePlan = () => { const g = gameFixture(); return {...softwarePlan(), all
 const project = (over = {}) => ({id: randomUUID(), profile: 'software', objective: 'Build a board – with every rule.', clarifications: 'Keep it small.', organization_version: 0, status: 'running',
   phase: 'development', milestone_index: 0, spec: softwarePlan(), approval_hash: HASH, approved_hash: HASH, baseline_sha: BASE, verified_sha: null, preview: null, detail: null,
   completion_contract: {version: 1, ownerAgentId: randomUUID(), stoppingCondition: 'The complete outcome is verified.'}, ...over});
+const planOf = profile => profile === 'game' ? gamePlan() : softwarePlan();
 const every = function* () {
   for (const profile of ['software', 'game']) for (const organization_version of [0, 1]) for (const milestone_index of [0, 1]) for (const verified_sha of [null, HEAD])
-    yield project({profile, organization_version, milestone_index, verified_sha, spec: profile === 'game' ? gamePlan() : softwarePlan()});
+    yield project({profile, organization_version, milestone_index, verified_sha, spec: planOf(profile)});
 };
 const same = (actual, expected, what) => { assert.equal(JSON.stringify(actual), JSON.stringify(expected), what); assert.deepEqual(JSON.parse(JSON.stringify(actual ?? null)), JSON.parse(JSON.stringify(expected ?? null)), what); };
 
@@ -49,6 +50,20 @@ test('the shared builders compose every start exactly as it was composed before'
     }
     const verified = {...p, preview: {url: 'https://pilot.example/board', headSha: HEAD, browserAcceptance: {passed: true, checks: [{name: 'Move', passed: true}]}}};
     assert.equal(capacity.assessmentObjective(verified, source), frozen.frozenAssessment(verified, source), label);
+  }
+});
+
+test('a coding start cites the plan of every project, so its text is the same for a short plan and for the longest one', () => {
+  for (const profile of ['software', 'game']) {
+    const p = project({profile, spec: planOf(profile)}), short = capacity.developmentStart(p, 'SOURCE', null), long = structuredClone(p), text = name => `<${name}> ` + 'x'.repeat(200);
+    Object.assign(long.spec, {summary: text('summary'), requirements: Array.from({length: 30}, () => text('requirement')), allowedPaths: Array.from({length: 12}, () => `app/${text('path')}/`)});
+    Object.assign(long.spec.milestones[0], {title: text('title'), instruction: text('instruction'), contract: {path: '/pilot', scenarios: [{name: text('scenario'), steps: Array.from({length: 100}, () => ({action: 'expectText', selector: '#state', value: text('step')}))}]}});
+    const start = capacity.developmentStart(long, 'SOURCE', text('finding'));
+    assert.equal(start.objective, short.objective, profile);
+    // The evidence holds the milestone once, the summary only where no game says what is built, and of the browser contract
+    // the hash and the names.
+    const held = name => JSON.stringify(start.evidence).split(`<${name}>`).length - 1;
+    assert.deepEqual(['title', 'instruction', 'scenario', 'finding', 'requirement', 'path', 'summary', 'step'].map(held), [1, 1, 1, 1, 30, 12, profile === 'game' ? 0 : 1, 0], profile);
   }
 });
 
@@ -141,9 +156,9 @@ test('a plan is measured as the project that is approved with it, so the approva
 
 // What a plan of an organization project gains between its approval and a coding start.
 test('a plan keeps the room its starts still need: a package, its instruction and paths, findings and growing project text', async () => {
-  assert.deepEqual({...capacity.START_RESERVE}, {packageSection: 2400, instruction: 1600, findings: 600, projectText: 1000, packagePaths: 600, assessmentReceipts: 500, previewReceipt: 3200});
+  assert.deepEqual({...capacity.START_RESERVE}, {packageSection: 2400, instruction: 1600, findings: 600, projectText: 1000, packagePaths: 600, assessmentReceipts: 500});
   for (const profile of ['software', 'game']) {
-    const legacy = project({profile, spec: profile === 'game' ? gamePlan() : softwarePlan()}), managed = {...legacy, organization_version: 1};
+    const legacy = project({profile, spec: planOf(profile)}), managed = {...legacy, organization_version: 1};
     const db = measuring({rpc: async () => ({data: false, error: null})}, legacy), source = frozen.frozenSource(legacy, organization, false), findings = 'x'.repeat(600);
     const plain = sizes(await capacity.planCapacity(db, legacy, legacy.spec)), starts = [0, 1].map(milestone_index => capacity.developmentStart({...legacy, milestone_index, baseline_sha: HEAD, verified_sha: HEAD}, source, findings));
     const longest = text => Math.max(...starts.map(start => [...text(start)].length));
@@ -151,7 +166,8 @@ test('a plan keeps the room its starts still need: a package, its instruction an
     assert.equal(plain['development.evidence'], longest(start => jsonbText(start.evidence ?? {})));
     assert.equal(plain['development.input'], longest(start => developmentInput('', start.objective)) + 180 + 1600);
     const known = capacity.projectMarkerContext(capacity.developmentBinding({...legacy, milestone_index: 1, verified_sha: HEAD}, null), {codingModel: 'm'.repeat(40), reviewModel: 'm'.repeat(40)}, {benchmarkContractHash: HASH});
-    if (profile === 'game') assert.equal(plain['development.marker'], Math.max(projectMarkerBytes(known), projectMarkerBytes({...known, contract: legacy.spec.milestones[0].contract, gameFinal: false})));
+    const first = {...known, contract: legacy.spec.milestones[0].contract, ...(profile === 'game' ? {gameFinal: false} : {})};
+    assert.equal(plain['development.marker'], Math.max(projectMarkerBytes(known), projectMarkerBytes(first)));
     // The same project under an organization: its source also holds the strategy and the accepted components.
     const strategy = [...frozen.frozenSource(managed, organization, false)].length - [...source].length, held = sizes(await capacity.planCapacity(db, managed, managed.spec));
     assert.equal(held['development.objective'], plain['development.objective'] + strategy + 2400 + 1000);
@@ -174,48 +190,57 @@ test('a plan names the milestone whose start comes closest to its limit', async 
   p.spec.milestones[0].instruction = 'x'.repeat(3000);
   p.spec.milestones[1].contract = {...browser('Reload'), scenarios: [{name: 'y'.repeat(2500), steps: browser('x').scenarios[0].steps}]};
   const measured = await capacity.planCapacity(db, p, p.spec), at = name => measured.checks.find(c => c.name === name).milestone;
-  assert.deepEqual([at('development.objective'), at('development.input'), at('development.marker')], [1, 1, 2]);
+  assert.deepEqual([at('development.evidence'), at('development.marker')], [1, 2]);
+  assert.deepEqual([at('development.objective'), at('development.input')], [1, 1], 'the text of a start has the same length for every milestone');
   assert.deepEqual([at('assessment.objective'), at('assessment.evidence')], [2, 2], 'the assessment follows the last milestone');
   assert.equal(measured.checks.length, 6);
+  // A milestone that is finished starts no more, so its size stops nothing.
+  p.spec.milestones[0].instruction = 'x'.repeat(30000);
+  const from = async index => (await capacity.planCapacity(db, p, p.spec, {from: index})).checks.filter(c => c.name === 'development.evidence').map(c => [c.milestone, c.chars > c.limit]);
+  assert.deepEqual([await from(undefined), await from(0), await from(1)], [[[1, true]], [[1, true]], [[2, false]]]);
 });
 
-test('the final assessment of a plan is measured with its preview, one check for each final scenario and room for the receipts of the finished work', async () => {
+test('the final assessment of a plan is measured with one check for each final scenario and room for the receipts of the finished work', async () => {
   for (const profile of ['software', 'game']) {
-    const p = project({profile, spec: profile === 'game' ? gamePlan() : softwarePlan()});
+    const p = project({profile, spec: planOf(profile)});
     p.spec.finalContract.scenarios.push({...p.spec.finalContract.scenarios[0], name: 'The second “scenario”'});
     const checks = p.spec.finalContract.scenarios.map(s => ({name: s.name, passed: true, detail: 'x'.repeat(100)})), size = sizes(await capacity.planCapacity(measuring({}, p), p, p.spec));
-    // A project without a game carries its preview in the objective.
-    const preview = {receipt: 'x'.repeat(3200), checks}, source = frozen.frozenSource(p, organization, false);
-    assert.equal(size['assessment.objective'], [...frozen.frozenAssessment({...p, preview}, source)].length, profile);
+    // The preview of every project stands in the evidence only.
+    const verified = {...p, preview: {receipt: 'x'.repeat(3200), checks}};
+    assert.equal(size['assessment.objective'], [...frozen.frozenAssessment(p, frozen.frozenSource(p, organization, false))].length, profile);
+    assert.deepEqual(sizes(await capacity.planCapacity(measuring({}, verified), verified, p.spec)), size, profile);
     const fixed = {gameRules: p.spec.game?.rules ?? null, approvedFinalContract: p.spec.finalContract, preview: {checks}, approvedScopeHash: 'x'.repeat(64)};
     assert.equal(size['assessment.evidence'], [...jsonbText(fixed)].length + 5000 + 500, profile);
   }
 });
 
 test('a plan fits up to each of its six limits and not one character further', async () => {
-  // One text of the plan that grows only with the named check, relative to the others.
+  // One text that grows until the named check is over its limit, and every check that is over then. A coding start cites its
+  // plan: its objective and its prepared input grow with the text of the project, its evidence and its marker with the plan.
   const cases = {
-    'development.objective': ['software', {}, (spec, fill) => { spec.milestones[0].instruction = fill; }],
-    'development.input': ['software', {inputLimit: 9000}, (spec, fill) => { spec.milestones[0].instruction = fill; }],
-    'development.evidence': ['game', {}, (spec, fill) => { spec.milestones[1].instruction = fill; }, 28000],
-    'development.marker': ['software', {agentLimit: 1e6, inputLimit: 1e6}, (spec, fill) => { spec.finalContract.scenarios[0].name = fill; spec.milestones[0].contract = spec.finalContract; }],
-    'assessment.objective': ['game', {}, (spec, fill) => { spec.requirements = [fill]; }],
-    'assessment.evidence': ['game', {}, (spec, fill) => { spec.game.rules.rules[0].description = fill; }],
+    'development.objective': [{}, (p, fill) => { p.objective = fill; }, ['development.objective', 'assessment.objective']],
+    'development.evidence': [{}, (p, fill) => { p.spec.milestones[1].instruction = fill; }, ['development.evidence'], 28000],
+    'development.input': [{inputLimit: 9000}, (p, fill) => { p.objective = fill; }, ['development.input']],
+    'development.marker': [{}, (p, fill) => { p.spec.milestones[0].contract.scenarios[0].steps[1].value = fill; }, ['development.marker']],
+    'assessment.objective': [{}, (p, fill) => { p.spec.requirements = [fill]; }, ['assessment.objective']],
+    // The browser contract of other software, and the rules of a game.
+    'assessment.evidence': [{}, (p, fill) => { if (p.spec.game) p.spec.game.rules.rules[0].description = fill; else { p.spec.finalContract.scenarios[0].steps[1].value = fill; p.spec.milestones[1].contract = p.spec.finalContract; } }, ['assessment.evidence']],
   };
-  for (const [name, [profile, limits, grow, start = 2000]] of Object.entries(cases)) {
-    const at = async length => {
-      const p = project({profile, spec: profile === 'game' ? gamePlan() : softwarePlan()});
-      grow(p.spec, 'x'.repeat(length));
-      return (await capacity.planCapacity(measuring({}, p, limits), p, p.spec)).checks.find(c => c.name === name);
+  assert.deepEqual(Object.keys(cases), NAMES);
+  for (const [name, [limits, grow, over, start = 2000]] of Object.entries(cases)) for (const profile of ['software', 'game']) {
+    const measure = async length => {
+      const p = project({profile, spec: planOf(profile)});
+      grow(p, 'x'.repeat(length));
+      return capacity.planCapacity(measuring({}, p, limits), p, p.spec);
     };
+    const at = async length => (await measure(length)).checks.find(c => c.name === name);
     // From this length on the changed text is the one that decides the check.
     const [first, next] = [await at(start), await at(start + 1)], room = start + Math.floor((first.limit - first.chars) / (next.chars - first.chars));
-    const [full, over] = [await at(room), await at(room + 1)];
-    assert.ok(full.chars <= full.limit && over.chars > over.limit, `${name} ${JSON.stringify([full, over])}`);
-    const p = project({profile, spec: profile === 'game' ? gamePlan() : softwarePlan()});
-    grow(p.spec, 'x'.repeat(room + 1));
-    const measured = await capacity.planCapacity(measuring({}, p, limits), p, p.spec);
+    const [full, more] = [await at(room), await at(room + 1)];
+    assert.ok(full.chars <= full.limit && more.chars > more.limit, `${name} ${profile} ${JSON.stringify([full, more])}`);
+    const measured = await measure(room + 1);
     assert.equal(measured.fits, false, name);
+    assert.deepEqual(measured.checks.filter(c => c.chars > c.limit).map(c => c.name), over, `${name} ${profile}`);
     assert.match(capacity.startCapacityDetail(measured), new RegExp(name.replace('.', '\\.')));
   }
 });
@@ -306,69 +331,91 @@ test('the boundary of a provider trial is part of the measured text, and only an
 // ---------------------------------------------------------------------------
 // The findings of a repair
 // ---------------------------------------------------------------------------
+const REPAIR = 'TARGETED REPAIR ONLY. Preserve the approved scope and the verified prior milestones. Fix these findings:\n';
+const missing = (n, all) => `\n${n} of ${all} findings are not shown, because this start has no room for them. The complete list is saved with the repair.`;
+// What a text takes in the evidence of a start, where it stands as JSON and is counted by the character.
+const held = text => [...JSON.stringify(text)].length - 2;
 const repair = async (p, findings, state = {}) => {
-  const db = measuring({}, p, state), source = 'SOURCE', compose = text => capacity.developmentStart(p, source, text), at = start => capacity.measureStart(db, p, 'development', start.objective, start.evidence);
-  const text = capacity.packFindings(p, findings, await at(compose('')));
-  return {text, measured: await at(compose(text)), fits: async other => (await at(compose(other))).fits};
+  const db = measuring({}, p, state), compose = text => capacity.developmentStart(p, 'SOURCE', text), at = async text => { const start = compose(text); return capacity.measureStart(db, p, 'development', start.objective, start.evidence); };
+  const widest = await at('x'.repeat(capacity.FINDINGS_ROOM)), text = capacity.packFindings(findings, widest), evidence = widest.checks.find(c => c.name === 'development.evidence');
+  return {text, evidence, measured: await at(text), room: capacity.FINDINGS_ROOM - Math.max(0, evidence.chars - evidence.limit), at};
+};
+/** A project whose coding start leaves exactly this room for its findings; without a number the start has more room than any findings may take. */
+const leaving = async (profile, room) => {
+  const p = project({profile, spec: planOf(profile)});
+  // A game is repeated in the evidence until that has no room for it, and cited from then on.
+  if (room !== undefined) for (const _start of ['with its game', 'with a cited game']) { const {evidence} = await repair(p, ['x']); p.spec.milestones[0].instruction += 'z'.repeat(evidence.limit + capacity.FINDINGS_ROOM - room - evidence.chars); }
+  assert.equal((await repair(p, ['x'])).room, room ?? 6000);
+  return p;
 };
 test('findings that fit are all listed, whole and in their order', async () => {
+  assert.equal(capacity.FINDINGS_ROOM, 6000);
   for (const profile of ['software', 'game']) {
-    const {text, measured} = await repair(project({profile, spec: profile === 'game' ? gamePlan() : softwarePlan()}), ['The reset “fails”.', 'Row 2\nis cut.', 'No focus ring.']);
-    assert.equal(text, 'TARGETED REPAIR ONLY. Preserve the approved scope and the verified prior milestones. Fix these findings:\n1. The reset “fails”.\n2. Row 2\nis cut.\n3. No focus ring.');
+    const {text, measured} = await repair(await leaving(profile), ['The reset “fails”.', 'Row 2\nis cut.', 'No focus ring.']);
+    assert.equal(text, REPAIR + '1. The reset “fails”.\n2. Row 2\nis cut.\n3. No focus ring.');
     assert.equal(measured.fits, true);
   }
 });
 test('findings that do not fit are left out whole and counted, and the start still fits', async () => {
-  // Quotes and line breaks take two characters in the evidence of a game and one in the objective of other software.
-  const long = 'quote " and\nline '.repeat(300), findings = ['First.', long, 'Third.', long, long, 'Last.'];
-  for (const [profile, field, limit] of [['game', 'instruction', 30000], ['software', 'instruction', 12000]]) for (const extra of [0, 1, 2, 7, 40]) {
-    const p = project({profile, spec: profile === 'game' ? gamePlan() : softwarePlan()}), name = profile === 'game' ? 'development.evidence' : 'development.objective';
-    const used = sizes((await repair(p, ['x'])).measured)[name];
-    // Room for one long finding and the short ones, but not for two.
-    p.spec.milestones[0][field] += 'z'.repeat(limit - used - (profile === 'game' ? 1.5 : 1) * long.length - 1200 + extra);
-    const {text, measured, fits} = await repair(p, findings);
+  for (const profile of ['software', 'game']) for (const given of [undefined, 6000, 5999, 4500, 2000]) {
+    // Quotes and line breaks take two characters in the evidence. There is room for one long finding and the short ones, but not for two.
+    const room = given ?? 6000, long = 'quote " and\nline '.repeat(Math.floor(room * 0.6 / 19)), findings = ['First.', long, 'Third.', long, long, 'Last.'];
+    const {text, measured, at} = await repair(await leaving(profile, given), findings);
+    assert.equal(text, REPAIR + `1. First.\n2. ${long}\n3. Third.\n6. Last.` + missing(2, 6));
     assert.equal(measured.fits, true);
-    assert.equal(text, `TARGETED REPAIR ONLY. Preserve the approved scope and the verified prior milestones. Fix these findings:\n1. First.\n2. ${long}\n3. Third.\n6. Last.\n`
-      + '2 of 6 findings are not shown, because this start has no room for them. The complete list is saved with the repair.');
-    assert.equal(await fits(text + '\n4. ' + long), false, 'the next finding had no room');
+    const next = text + '\n4. ' + long;
+    assert.ok(held(text) <= room && held(next) > room, 'the next finding has no room');
+    assert.equal((await at(next)).fits, given === undefined, 'the request for the report needs the rest of an evidence that has more room');
   }
 });
 test('the room for findings is used to the last character', async () => {
-  for (const profile of ['game', 'software']) {
-    const name = profile === 'game' ? 'development.evidence' : 'development.objective', limit = profile === 'game' ? 30000 : 12000;
-    const crowded = async findings => {
-      const p = project({profile, spec: profile === 'game' ? gamePlan() : softwarePlan()});
-      for (const _start of ['with its game', 'with a cited game']) p.spec.milestones[0].instruction += 'z'.repeat(limit - sizes((await repair(p, findings)).measured)[name]);
-      return p;
-    };
-    // Quotes, a line break and a character of two units in JavaScript. The second finding is longer than the sentence on what is not shown.
-    const long = 'a "b" \u{1F3B2}\n'.repeat(40).trim();
-    for (const findings of [['First.', long], ['First.', 'Second.'], [long]]) {
-      const p = await crowded(findings), full = await repair(p, findings);
-      assert.deepEqual([full.measured.fits, sizes(full.measured)[name]], [true, limit], `${profile}: a complete list that fits is shown complete`);
-      assert.ok(full.text.endsWith('Fix these findings:\n' + findings.map((finding, i) => `${i + 1}. ${finding}`).join('\n')));
+  for (const profile of ['software', 'game']) for (const given of [undefined, 6000, 1500]) {
+    const p = await leaving(profile, given), room = given ?? 6000, evidence = async findings => { const {text, measured} = await repair(p, findings); assert.equal(measured.fits, true); return [text, sizes(measured)['development.evidence']]; };
+    // Quotes, a line break and a character of two units in JavaScript.
+    const long = 'a "b" \u{1F3B2}\n'.repeat(40), padded = (text, by = 0) => long + 'x'.repeat(room - held(text) + by), full = REPAIR + '1. First.\n2. ' + long, beside = REPAIR + '1. First.\n3. ' + long + missing(1, 3), closed = full + '\n3. x';
+    for (const [findings, text] of [[['First.', padded(full)], REPAIR + '1. First.\n2. ' + padded(full)], [['First.', padded(full, 1)], REPAIR + '1. First.' + missing(1, 2)],
+      // The last finding is shorter than the sentence that counts what is missing, so only the complete list has room.
+      [['First.', padded(closed), 'x'], REPAIR + '1. First.\n2. ' + padded(closed) + '\n3. x'], [['First.', padded(closed, 1), 'x'], REPAIR + '1. First.\n3. x' + missing(1, 3)],
+      // The same holds for the findings that are shown beside one that never fits.
+      [['First.', 'x'.repeat(40000), padded(beside)], REPAIR + '1. First.\n3. ' + padded(beside) + missing(1, 3)], [['First.', 'x'.repeat(40000), padded(beside, 1)], REPAIR + '1. First.' + missing(2, 3)]]) {
+      const [shown, chars] = await evidence(findings);
+      assert.equal(shown, text);
+      if (given && held(text) === room) assert.equal(chars, 30000);
     }
-    // The same holds for the findings that are shown beside one that never fits.
-    const some = ['First.', 'x'.repeat(40000), 'Third.'], part = await repair(await crowded(some), some);
-    assert.deepEqual([part.measured.fits, sizes(part.measured)[name]], [true, limit]);
-    assert.match(part.text, /Fix these findings:\n1\. First\.\n3\. Third\.\n1 of 3 findings are not shown/);
-    const p = await crowded(['First.', long]);
-    p.spec.milestones[0].instruction += 'z';
-    const less = await repair(p, ['First.', long]);
-    assert.equal(less.measured.fits, true);
-    assert.match(less.text, /Fix these findings:\n1\. First\.\n1 of 2 findings are not shown/);
-    // Not one finding fits: the start is measured with the shortest one, so that it stops by name and never starts without them.
-    p.spec.milestones[0].instruction += 'z'.repeat(long.length + 200);
-    const none = await repair(p, ['longer finding', 'one', 'another finding']);
-    assert.equal(none.measured.fits, false);
-    assert.match(none.text, /Fix these findings:\n2\. one\n2 of 3 findings are not shown/);
+    assert.deepEqual([held(REPAIR + '1. First.\n2. ' + padded(full)), held(REPAIR + '1. First.\n2. ' + padded(closed) + '\n3. x'), held(REPAIR + '1. First.\n3. ' + padded(beside) + missing(1, 3))], [room, room, room]);
   }
 });
-test('the prepared input of a coding agent also bounds the findings', async () => {
-  const p = project({organization_version: 1}), queued = {contract: packageContract(p.spec, {milestoneIndex: 0, objective: 'Build'}), instruction: 'Write the board.', paths: ['app/pilot/page.tsx']};
-  const {text, measured} = await repair(p, ['Short.', 'x'.repeat(3000)], {package: queued, inputLimit: 4000});
-  assert.equal(measured.fits, true);
-  assert.match(text, /\n1\. Short\.\n1 of 2 findings are not shown/);
+test('when not one finding fits, a repair shows the beginning of the shortest one, and starts', async () => {
+  // The shortest is the one that takes the least room: quotes take two characters. A dice takes one, although JavaScript counts two.
+  const cases = [[['x'.repeat(9000), 'The reset fails. ' + 'y'.repeat(8000), '"'.repeat(7000)], 2, 1], [['\u{1F3B2}'.repeat(8000)], 1, 1], [['a'.repeat(20000), '\n"'.repeat(3100)], 2, 2]];
+  for (const profile of ['software', 'game']) for (const given of [undefined, 6000, 1000]) for (const [findings, number, width] of cases) {
+    const {text, measured, room} = await repair(await leaving(profile, given), findings), finding = [...`${number}. ${findings[number - 1]}`];
+    const cut = length => `${REPAIR}${finding.slice(0, length).join('')}…\nThis is the beginning of one of ${findings.length} findings, because this start has no room for more. The complete list is saved with the repair.`;
+    const length = [...text].length - [...cut(0)].length;
+    assert.equal(text, cut(length));
+    assert.ok(held(text) <= room && held(cut(length + 1)) > room && held(text) > room - width, 'as much of it as there is room for');
+    assert.equal(text.isWellFormed(), true, 'no character is cut in half');
+    assert.equal(measured.fits, true);
+  }
+  // Characters of two units are counted as the database counts them, so this finding has room.
+  const dice = '\u{1F3B2}'.repeat(5000);
+  assert.equal((await repair(await leaving('software'), [dice])).text, REPAIR + '1. ' + dice);
+});
+test('a start that has no room even for that stops with its numbers', async () => {
+  for (const profile of ['software', 'game']) {
+    const {text, measured} = await repair(await leaving(profile, 100), ['First.', 'Second.']), over = held(text) - 100;
+    assert.equal(text, REPAIR + '…\nThis is the beginning of one of 2 findings, because this start has no room for more. The complete list is saved with the repair.');
+    assert.deepEqual(measured.checks.filter(c => c.chars > c.limit), [{name: 'development.evidence', chars: 30000 + over, limit: 30000, milestone: 1}]);
+  }
+});
+test('the findings of a repair change neither the objective of its start nor the prepared input nor the marker', async () => {
+  for (const p of every()) {
+    const queued = {contract: packageContract(p.spec, command(p, {milestoneIndex: p.milestone_index})), instruction: 'Write the board.', paths: ['app/pilot/page.tsx']}, {measured, at} = await repair(p, ['x'.repeat(5000), 'Short.'], p.organization_version ? {package: queued} : {});
+    const others = capacity => capacity.checks.filter(c => c.name !== 'development.evidence'), none = await at(null);
+    assert.deepEqual(others(measured), others(none));
+    assert.equal(others(none).length, p.organization_version ? 3 : 2);
+    assert.ok(sizes(measured)['development.evidence'] > sizes(none)['development.evidence'] + 4500);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -420,14 +467,13 @@ test('a plan command is refused only for starts that fit without it', async () =
     const crowded = {...p, objective: 'o'.repeat(12000)};
     assert.equal(await capacity.strategyExcess(measuring(answers, crowded), crowded, long), null);
   }
-  // Milestones that are finished start no more.
-  const p = project({organization_version: 1, milestone_index: 1}), size = 5000;
-  p.spec.milestones[0].instruction = 'i'.repeat(size);
-  const strategy = {...organization.strategy, direction: 'd'.repeat(4500)};
-  assert.equal(await capacity.strategyExcess(measuring(answers, p), p, strategy), null);
-  assert.equal((await capacity.strategyExcess(measuring(answers, {...p, milestone_index: 0}), {...p, milestone_index: 0}, strategy)).fits, false);
-  // After the last milestone the final assessment and a repair of the last milestone still repeat it.
-  assert.equal((await capacity.strategyExcess(measuring(answers, {...p, milestone_index: 2}), {...p, milestone_index: 2}, long)).fits, false);
+  // Milestones that are finished start no more. After the last one the final assessment and a repair of the last milestone still repeat the command.
+  for (const [milestone_index, starting] of [[0, [0, 1]], [1, [1]], [2, [1]]]) {
+    const p = project({organization_version: 1, milestone_index}), calls = [];
+    assert.equal((await capacity.strategyExcess(measuring(answers, p, {calls}), p, long)).fits, false);
+    const once = [...starting.map(index => ['development', index]), ['assessment', null]];
+    assert.deepEqual(calls.map(c => [c.p_kind, c.p_milestone]), [...once, ...once], 'with the command and without it');
+  }
   // The command itself uses the room of an approved plan. A plan that is still to be approved keeps room for later growth.
   for (const [approved_hash, growth] of [[HASH, 0], [null, 1000]]) {
     const at = project({organization_version: 1, approved_hash}), known = measuring(answers, at);
@@ -468,10 +514,14 @@ test('no text for the writer reads as a limit of words or as a request for an au
   }
   for (const text of [capacity.startCapacityFeedback(over), capacity.startCapacityDetail(over)]) { assert.equal(measureDeliverable(text, 'x').wordLimit, null); assert.doesNotMatch(text, /\bwords\b/i); }
 });
-test('the statement for a writer names the limits that are enforced', () => {
-  const game = capacity.startCapacityStatement('game'), software = capacity.startCapacityStatement('software');
-  for (const [text, limits] of [[game, ['24,000 characters']], [software, ['12,000 characters']]]) for (const limit of limits) assert.ok(text.includes(limit), limit);
-  assert.doesNotMatch(game, /30,000|32,000|bytes/);
+test('the statement for a writer names the limits that are enforced', async () => {
+  const {SPECIFICATION_LIMIT} = modules()('@/lib/projects/contract'), number = n => n.toLocaleString('en-US'), p = project();
+  const limits = Object.fromEntries((await capacity.planCapacity(measuring({}, p), p, p.spec)).checks.map(c => [c.name, number(c.limit)]));
+  const game = capacity.startCapacityStatement('game'), software = capacity.startCapacityStatement('software'), receipts = `travel together in ${limits['assessment.evidence']} characters`;
+  for (const [text, parts] of [[game, [receipts]], [software, [`The complete plan takes at most ${number(SPECIFICATION_LIMIT)} characters, where a milestone contract that equals finalContract counts once.`, receipts, `the original user outcome, the direction of the project and all requirements in ${limits['assessment.objective']}.`]]])
+    for (const part of parts) assert.ok(text.includes(part), part);
+  assert.deepEqual([game, software].map(text => text.match(/\d+,\d+/g)), [['24,000'], ['20,000', '24,000', '12,000']], 'and no other one: a coding start only cites the plan');
+  assert.doesNotMatch(game + software, /bytes/);
   assert.ok(game.startsWith('\n\nSIZE OF THE PLAN: ') && software.startsWith('\n\nSIZE OF THE PLAN: '));
   assert.notEqual(game, software);
 });

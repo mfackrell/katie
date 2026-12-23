@@ -85,6 +85,9 @@ const writes=(profile,summary)=>(claim,input)=>{
  return JSON.stringify({edits:[{before,after:'"summary":'+JSON.stringify(summary)}],composerNotes:''});
 };
 const summaryOf=text=>JSON.parse(text).summary;
+const retryText='Repairing the saved validation failure with its rejected draft and actionable feedback.';
+// What is kept of a draft that lacks only room.
+const SAVED=['rejectedSpecification','specificationCharacters','specificationValidationFeedback','startCapacity'];
 
 for(const profile of Object.keys(profiles))for(const role of roles){
  test(`${profile}, ${role}: a draft that fits its starts is committed after one measurement of the complete plan`,async()=>{
@@ -114,8 +117,10 @@ for(const profile of Object.keys(profiles))for(const role of roles){
    assert.equal(done.p_result.specificationCharacters,done.p_result.rejectedSpecification.length);
    assert.deepEqual(done.p_result.startCapacity,capacity);
    assert.equal(done.p_result.specificationValidationFeedback,startCapacityFeedback(capacity));
-   if(attempt<3){assert.match(done.p_result.detail,/^Specification draft does not fit its start: development\.evidence 43,00\d of 30,000 characters/);assert.equal(done.p_result.startCapacityStopped,undefined);}
-   else{assert.equal(done.p_result.detail,startCapacityDetail(capacity));assert.ok(done.p_result.detail.startsWith(START_CAPACITY_PREFIX));assert.equal(done.p_result.startCapacityStopped,true);}
+   // The record is the draft and its numbers, the same before the stop and after it.
+   assert.deepEqual(Object.keys(done.p_result).filter(key=>!['detail','diagnostic'].includes(key)).sort(),SAVED,'attempt '+attempt);
+   if(attempt<3)assert.match(done.p_result.detail,/^Specification draft does not fit its start: development\.evidence 43,00\d of 30,000 characters/);
+   else{assert.equal(done.p_result.detail,startCapacityDetail(capacity));assert.ok(done.p_result.detail.startsWith(START_CAPACITY_PREFIX));}
   }
  });
  test(`${profile}, ${role}: a draft that is no valid plan is returned for that and is not measured`,async()=>{
@@ -135,20 +140,27 @@ for(const profile of Object.keys(profiles))for(const role of roles){
   assert.equal(run.measured.length,1);assert.equal(run.requests.length,0);
   assert.equal(Boolean(done.p_result.specificationNormalization),profile!=='an ordinary application','Its review is commissioned like that of a new draft');
  });
- test(`${profile}, ${role}: a job that stopped for its size measures again when it is requeued and pays for no further draft`,async()=>{
+ test(`${profile}, ${role}: a writer that goes on after its stop has its saved draft measured first, and writes one more only when that has no room`,async()=>{
   const run=start({profile,role,attempts:2});run.answer=()=>large();
-  const stop=await run.pass(writes(profile,'The last draft'));assert.equal(stop.p_status,'failed');
-  // The requeue of a standing authorization keeps the result and its text.
-  for(const text of [run.job.detail,'Worker lease expired; prior model-call reservation remains charged.']){
-   Object.assign(run.job,{status:'queued',detail:text});run.answer=()=>large(41000);
-   const again=await run.pass();
+  assert.equal((await run.pass(writes(profile,'Draft 1'))).p_status,'failed');
+  // A standing authorization queues the job again and keeps its result, its text and its attempts. The text decides nothing.
+  for(const [round,text] of [[2,run.job.detail],[3,'Worker lease expired; prior model-call reservation remains charged.'],[4,retryText]]){
+   Object.assign(run.job,{status:'queued',detail:text});run.measured.length=0;
+   run.answer=plan=>large((plan.summary==='Draft '+round?40000:41000)+round);
+   const again=await run.pass(writes(profile,'Draft '+round)),data=JSON.parse(run.requests.at(-1).input);
+   assert.deepEqual([run.requests.length,run.job.attempts],[round,round+2],'One draft for each time it goes on');
+   assert.deepEqual(run.measured.map(m=>m.plan.summary),['Draft '+(round-1),'Draft '+round]);
+   assert.equal(data.specificationValidationFeedback??data.validation,startCapacityFeedback(large(41000+round)),'The writer reads the numbers of now');
    assert.equal(again.p_status,'failed');assert.equal(again.p_mission_status,'blocked');
-   assert.equal(again.p_result.detail,startCapacityDetail(large(41000)),'The stop states the current numbers');
-   assert.equal(again.p_result.rejectedSpecification,stop.p_result.rejectedSpecification);assert.equal(again.p_result.startCapacityStopped,true);
+   assert.equal(again.p_result.detail,startCapacityDetail(large(40000+round)),'The stop states the numbers of its last draft');
+   assert.deepEqual(Object.keys(again.p_result).filter(key=>!['detail','diagnostic'].includes(key)).sort(),SAVED);
+   assert.equal(profiles[profile].plan(again.p_result.rejectedSpecification).summary,'Draft '+round);
   }
-  assert.equal(run.requests.length,1);
   Object.assign(run.job,{status:'queued'});run.answer=()=>small;
-  const done=await run.pass();assert.equal(done.p_status,'completed');assert.equal(summaryOf(done.p_result.text),'The last draft');assert.equal(run.requests.length,1);
+  const done=await run.pass();
+  assert.equal(done.p_status,'completed');assert.equal(done.p_mission_status,null);assert.equal(summaryOf(done.p_result.text),'Draft 4');
+  assert.equal(run.requests.length,4,'A saved draft that has room now is used without another request');
+  assert.deepEqual(plain(done.p_result.recovery),{kind:'revalidated_saved_specification',previousFailure:startCapacityFeedback(large(40004))});
  });
 }
 
@@ -156,7 +168,6 @@ const rejected=(profile,summary,capacity=large(),over={})=>{
  const draft=profiles[profile].text(summary);
  return {rejectedSpecification:draft,specificationCharacters:draft.length,specificationValidationFeedback:startCapacityFeedback(capacity),startCapacity:capacity,detail:'Specification draft does not fit its start: '+startCapacityDetail(capacity).slice(START_CAPACITY_PREFIX.length),...over};
 };
-const retryText='Repairing the saved validation failure with its rejected draft and actionable feedback.';
 
 for(const profile of Object.keys(profiles))for(const role of roles)test(`${profile}, ${role}: the next request carries the draft and the numbers measured now`,async()=>{
  const run=start({profile,role,attempts:1,saved:rejected(profile,'A large plan',large(43370))});run.answer=()=>run.requests.length?small:large(41234);
@@ -169,13 +180,19 @@ for(const profile of Object.keys(profiles))for(const role of roles)test(`${profi
   assert.equal(data.candidate.text,profiles[profile].text('A large plan'));assert.match(instruction,/TARGETED SPECIFICATION REPAIR/);
   assert.equal(done.p_result.revisionPatch.baseHash,sha(data.candidate.text),'The applied edits stay recorded');
  }
- else{assert.equal(data.rejectedDraft.specification.summary,'A large plan');assert.match(data.rejectedDraft.status,/REJECTED/);}
+ else{
+  assert.equal(data.rejectedDraft.specification.summary,'A large plan');assert.match(data.rejectedDraft.status,/REJECTED/);
+  // The contract of the last milestone equals the final one, so the request holds it once.
+  const {finalContract,milestones}=profiles[profile].plan(profiles[profile].text('A large plan')),[{contract:_contract,...milestone}]=milestones;
+  assert.deepEqual(data.rejectedDraft.specification.milestones,[{...milestone,contractRef:'finalContract'}]);assert.deepEqual(data.rejectedDraft.specification.finalContract,finalContract);
+  assert.match(data.rejectedDraft.instruction,profile==='a game'?/contractRef\/stepsRef resolve to the identical finalContract content\. Return fully expanded JSON, never references\./:/A contractRef in this draft stands for the identical finalContract; write every contract out\.$/);
+ }
  assert.equal(done.p_status,'completed');assert.equal(summaryOf(done.p_result.text),'A shorter plan');
  for(const key of ['startCapacity','rejectedSpecification','specificationValidationFeedback'])assert.equal(done.p_result[key],undefined,'An accepted plan carries no finding of an earlier draft');
 });
-for(const [profile,limit] of [['a game',96000],['an ordinary application',48000]])test(`${profile}: a request without room for the draft still carries the numbers`,async()=>{
+for(const [profile,role,limit] of [['a game','compose',96000],['a game','revise',96000],['an ordinary application','compose',48000],['an ordinary application','revise',96000]])test(`${profile}, ${role}: a request without room for the draft still carries the numbers`,async()=>{
  const request=async longer=>{
-  const run=start({profile,attempts:1,saved:rejected(profile,'A large plan '+'x'.repeat(1500))});run.answer=()=>run.requests.length?small:large(41234);
+  const run=start({profile,role,attempts:1,saved:rejected(profile,'A large plan '+'x'.repeat(1500))});run.answer=()=>run.requests.length?small:large(41234);
   run.mission.objective+='x'.repeat(longer);
   await run.pass(writes(profile,'A shorter plan'));return run.requests[0].input;
  };
@@ -184,14 +201,6 @@ for(const [profile,limit] of [['a game',96000],['an ordinary application',48000]
  assert.equal(data.rejectedDraft.specificationOmitted,true);assert.equal(data.rejectedDraft.specification,undefined);
  assert.equal(data.specificationValidationFeedback,startCapacityFeedback(large(41234)));assert.deepEqual(data.startCapacity,large(41234).checks);
  if(profile!=='a game')assert.match(input,/REVIEWED RESEARCH SENTINEL/,'A plan that is written again needs the reviewed research');
-});
-test('a retry the owner asked for after the stop pays for one more draft',async()=>{
- for(const profile of Object.keys(profiles)){
-  const run=start({profile,attempts:3,saved:rejected(profile,'A large plan',large(),{startCapacityStopped:true,detail:startCapacityDetail(large())}),detail:retryText});
-  run.answer=()=>run.requests.length?small:large();
-  const done=await run.pass(writes(profile,'A shorter plan'));
-  assert.equal(done.p_status,'completed',profile);assert.equal(run.requests.length,1);
- }
 });
 
 for(const [cause,answer] of Object.entries({'no measuring function':unavailable,'an error of the measurement itself':()=>{throw TypeError('Cannot read properties of undefined');}}))for(const profile of Object.keys(profiles)){
@@ -228,15 +237,17 @@ test('a wait keeps the whole record of the draft and what was decided about the 
  for(const [key,value] of Object.entries({...seed,startCapacity:large(),specificationValidationFeedback:startCapacityFeedback(large())}))assert.deepEqual(wait.p_result[key],value,key);
  run.answer=()=>run.requests.length?small:large();
  assert.equal((await run.pass(writes('a game','A shorter plan'))).p_status,'completed');assert.equal(run.job.attempts,2,'The wait belongs to the attempt that was already counted');
- // A job that stopped for its size stays stopped.
- const stopped=start({attempts:3,saved:rejected('a game','A large plan',large(),{startCapacityStopped:true,detail:startCapacityDetail(large())})});stopped.answer=unavailable;
- assert.equal((await stopped.pass()).p_status,'waiting_external');assert.equal((await stopped.pass()).p_result.startCapacityStopped,true);
- stopped.answer=()=>large();const failed=await stopped.pass();
- assert.equal(failed.p_status,'failed');assert.equal(failed.p_result.detail,startCapacityDetail(large()));assert.equal(stopped.requests.length,0);
- // A retry the owner asked for stays allowed.
- const asked=start({attempts:3,saved:rejected('a game','A large plan',large(),{startCapacityStopped:true,detail:startCapacityDetail(large())}),detail:retryText});asked.answer=unavailable;
- assert.equal((await asked.pass()).p_status,'waiting_external');asked.answer=()=>asked.requests.length?small:large();
- assert.equal((await asked.pass(writes('a game','A shorter plan'))).p_status,'completed');assert.equal(asked.requests.length,1);
+ // So does the draft of a writer that goes on after its stop. It decides about the next one when the size is known.
+ for(const detail of [startCapacityDetail(large()),retryText]){
+  const stopped=start({attempts:3,saved:rejected('a game','A large plan',large()),detail});stopped.answer=unavailable;
+  for(let pass=0;pass<3;pass++){
+   const held=await stopped.pass();assert.equal(held.p_status,'waiting_external');assert.equal(held.p_mission_status,null);
+   for(const key of SAVED)assert.deepEqual(held.p_result[key],rejected('a game','A large plan',large())[key],key);
+  }
+  assert.deepEqual([stopped.requests.length,stopped.job.attempts],[0,4]);
+  stopped.answer=()=>large(41000);const failed=await stopped.pass(writes('a game','Another large plan'));
+  assert.equal(failed.p_status,'failed');assert.equal(failed.p_result.detail,startCapacityDetail(large(41000)));assert.deepEqual([stopped.requests.length,stopped.job.attempts],[1,4]);
+ }
 });
 test('a new draft that waits does not carry the numbers of the draft before it',async()=>{
  const run=start({attempts:1,saved:rejected('a game','A large plan')});run.answer=()=>run.requests.length?unavailable():large();
@@ -256,15 +267,16 @@ test('a job that ends for another cause while its saved draft lacks only room na
   assert.ok(done.p_result.detail.startsWith(startCapacityDetail(capacity)+' Last attempt: '+cause.slice(0,20)),done.p_result.detail);assert.ok(done.p_result.detail.length<=600);
   assert.deepEqual(done.p_result.startCapacity,capacity);assert.equal(done.p_result.specificationValidationFeedback,startCapacityFeedback(capacity));
   assert.equal(profiles[profile].plan(done.p_result.rejectedSpecification).summary,'A large plan');
-  assert.equal(done.p_result.admissionDenied,true);assert.equal(done.p_result.startCapacityStopped,true);
-  // It counts as a stop for its size: a requeue that keeps the text pays for nothing.
-  Object.assign(run.job,{status:'queued'});const again=await run.pass();assert.equal(again.p_status,'failed');assert.equal(again.p_result.detail,startCapacityDetail(capacity));
+  assert.equal(done.p_result.admissionDenied,true);
+  // The writer goes on from here as after a stop for the size alone: with the saved draft, measured first.
+  Object.assign(run.job,{status:'queued'});run.answer=()=>small;const again=await run.pass();
+  assert.equal(again.p_status,'completed');assert.equal(summaryOf(again.p_result.text),'A large plan');assert.equal(run.requests.length,1);
  }
 });
 test('a job whose saved draft fits or was never measured keeps the text of its own failure',async()=>{
  for(const saved of [null,{rejectedSpecification:'{}',specificationValidationFeedback:'Required'},{rejectedSpecification:'{}',specificationValidationFeedback:'Required',startCapacity:small}]){
   const run=start({attempts:1,saved}),done=await run.pass(()=>{throw new MissionModelFailure('No eligible model request fits',{admissionDenied:true});});
-  assert.equal(done.p_status,'failed');assert.equal(done.p_result.detail,'No eligible model request fits');assert.equal(done.p_result.startCapacityStopped,undefined);
+  assert.equal(done.p_status,'failed');assert.equal(done.p_result.detail,'No eligible model request fits');
  }
 });
 test('the numbers stay with the draft they were measured for',async()=>{
@@ -272,7 +284,7 @@ test('the numbers stay with the draft they were measured for',async()=>{
  const run=start({attempts:2,saved:rejected('a game','A large plan')});run.answer=()=>large();
  const done=await run.pass(()=>JSON.stringify({...game('x'),summary:''}));
  assert.equal(done.p_status,'failed');assert.match(done.p_result.detail,/^Invalid game specification: /);
- assert.equal(done.p_result.startCapacity,undefined);assert.equal(done.p_result.startCapacityStopped,undefined);assert.doesNotMatch(done.p_result.specificationValidationFeedback,/characters/);
+ assert.equal(done.p_result.startCapacity,undefined);assert.doesNotMatch(done.p_result.specificationValidationFeedback,/characters/);
  // Edits that do not apply leave the measured draft as it is.
  const profile='a game in the compact format',patch=start({profile,attempts:2,saved:rejected(profile,'A large plan')});patch.answer=()=>large(42000);
  const kept=await patch.pass(()=>JSON.stringify({edits:[{before:'text that is not in the draft',after:'x'}],composerNotes:''}));
@@ -281,8 +293,43 @@ test('the numbers stay with the draft they were measured for',async()=>{
 });
 test('numbers that read like a transport status do not requeue a stopped job',async()=>{
  const numbers=large(45500);numbers.checks[1].limit=29429;
- const run=start({attempts:0,saved:rejected('a game','A large plan',numbers,{startCapacityStopped:true,detail:startCapacityDetail(numbers)})});run.answer=()=>numbers;
- const done=await run.pass();assert.equal(run.job.attempts,1);assert.equal(done.p_status,'failed');assert.equal(run.requests.length,0);
+ for(const attempts of [2,3,6]){
+  const run=start({attempts,saved:rejected('a game','A large plan',numbers)});run.answer=()=>numbers;
+  const done=await run.pass(writes('a game','Another large plan'));
+  assert.equal(done.p_result.detail,startCapacityDetail(numbers));assert.match(done.p_result.detail,/45,500 of 29,429/);
+  assert.equal(done.p_status,'failed');assert.deepEqual([run.job.attempts,run.requests.length],[attempts+1,1]);
+ }
+});
+// A passing fault ends one attempt. When a size refusal has used up another one already, the writer still gets a second try.
+const faults={
+ 'a timeout':()=>Error('Request timed out'),'a status of the provider':()=>Object.assign(Error('The provider answered'),{status:503}),
+ 'an error the provider calls its own':()=>new MissionModelFailure('The provider failed',{providerErrorCode:'server_error'}),
+};
+for(const [name,fault] of Object.entries(faults))test(`${name} is tried once more, also after a draft that lacked room`,async()=>{
+ const fails=()=>{throw fault();};
+ for(const profile of Object.keys(profiles)){
+  const run=start({profile});run.answer=()=>large();
+  assert.equal((await run.pass(writes(profile,'A large plan'))).p_status,'queued');
+  const again=await run.pass(fails);assert.deepEqual([again.p_status,again.p_mission_status,again.outcome,run.job.attempts],['queued',null,'retrying',2],profile);
+  for(const key of SAVED)assert.deepEqual(again.p_result[key],rejected(profile,'A large plan')[key],key);
+  // The third attempt is the last one, whatever ends it.
+  const other=structuredClone({job:run.job}),ends=async write=>{Object.assign(run.job,structuredClone(other.job));run.answer=plan=>plan.summary==='A shorter plan'?small:large();return run.pass(write);};
+  assert.equal(summaryOf((await ends(writes(profile,'A shorter plan'))).p_result.text),'A shorter plan');
+  const stop=await ends(fails);
+  assert.deepEqual([stop.p_status,stop.p_mission_status,run.job.attempts],['failed','blocked',3]);
+  assert.equal(stop.p_result.detail,startCapacityDetail(large())+' Last attempt: '+fault().message);
+  // Without a size refusal the bound is two attempts, as before.
+  const fresh=start({profile});fresh.answer=()=>small;
+  assert.equal((await fresh.pass(fails)).p_status,'queued');
+  const last=await fresh.pass(fails);assert.deepEqual([last.p_status,last.p_result.detail],['failed',fault().message]);
+ }
+});
+test('a denial after a draft that lacked room is not tried again',async()=>{
+ for(const denied of [Object.assign(Error('Access denied before the timeout'),{status:403}),new MissionModelFailure('No eligible model request fits',{admissionDenied:true})]){
+  const run=start();run.answer=()=>large();await run.pass(writes('a game','A large plan'));
+  const done=await run.pass(()=>{throw denied;});
+  assert.deepEqual([done.p_status,run.job.attempts],['failed',2]);assert.equal(done.p_result.detail,startCapacityDetail(large())+' Last attempt: '+denied.message);
+ }
 });
 
 test('a saved composition of an earlier mission is measured before its review is paid for',async()=>{
@@ -321,6 +368,18 @@ test('a revision that still equals the reviewed plan is not committed as an answ
   const run=start({profile,role:'revise',reviewed:'The reviewed plan',attempts:1,saved:{rejectedSpecification:profiles[profile].text('The reviewed plan'),specificationPatchFeedback:'Targeted revision changed too much content'}});
   const done=await run.pass(writes(profile,'An answered finding'));
   assert.equal(run.requests.length,1,profile);assert.equal(done.p_status,'completed');assert.equal(summaryOf(done.p_result.text),'An answered finding');
+  // Nor when its writer goes on after a stop: only the new draft is measured.
+  const stopped=start({profile,role:'revise',reviewed:'The reviewed plan',attempts:3,saved:rejected(profile,'The reviewed plan')}),next=await stopped.pass(writes(profile,'An answered finding'));
+  assert.deepEqual(stopped.measured.map(m=>m.plan.summary),['An answered finding'],profile);assert.equal(next.p_status,'completed');assert.equal(stopped.requests.length,1);
+ }
+});
+test('a plan that no database can store goes back to its writer with the reason, and is not measured',async()=>{
+ for(const profile of Object.keys(profiles))for(const character of ['\\u0000','\\ud83d','\\udfb2']){
+  // The writer spells the character as an escape, which is valid JSON.
+  const run=start({profile}),spelled=text=>text.replace('CHARACTER',character),done=await run.pass(()=>spelled(profiles[profile].text('A plan CHARACTER')));
+  assert.equal(done.p_status,'queued');assert.equal(run.measured.length,0);assert.equal(done.p_result.startCapacity,undefined);
+  assert.match(done.p_result.specificationValidationFeedback,/null character or half of a surrogate pair \(a broken emoji\), which no database can store; remove it/,`${profile} ${character}`);
+  const next=await run.pass(writes(profile,'A plan'));assert.equal(next.p_status,'completed',`${profile} ${character}`);assert.equal(run.requests.length,2);
  }
 });
 test('a correction that was started from a saved draft carries the numbers measured now',async()=>{

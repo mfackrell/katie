@@ -24,7 +24,7 @@ export function specificationView(p:ProjectPlan){
    return s;
   })}}}:view;
 }
-/** What a writer may return: the complete text of a plan without a game, and every part of a game plan once. */
+/** What a writer may return, measured on specificationView: what a plan repeats counts once. */
 export const SPECIFICATION_LIMIT=20000,GAME_SPECIFICATION_LIMIT=40000;
 // PostgreSQL stores neither of them, so a plan that holds one could never be measured or saved.
 const unstorable = (value: unknown): boolean => typeof value === 'string' ? /[\0\p{Cs}]/u.test(value) : Array.isArray(value) ? value.some(unstorable) : Boolean(value) && typeof value === 'object' && Object.entries(value as object).some(entry => entry.some(unstorable));

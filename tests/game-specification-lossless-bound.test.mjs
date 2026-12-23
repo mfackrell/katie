@@ -9,7 +9,8 @@ const recovery=readFileSync('lib/projects/specification-recovery.ts','utf8');
 const admission=readFileSync('supabase/migrations/20261027172000_specification_lifecycle_recovery.sql','utf8');
 const checkpointMigration=readFileSync('supabase/migrations/20261023194500_recover_latest_game_revision_checkpoint.sql','utf8');
 test('lossless game approval bound matches saved checkpoint capacity and preserves all validation gates',()=>{
- assert.match(validator,/canonical\(specificationView\(p\)\)\.length>40000/);
+ assert.match(validator,/canonical\(specificationView\(p\)\)\.length>GAME_SPECIFICATION_LIMIT/);
+ assert.match(validator,/export const SPECIFICATION_LIMIT=20000,GAME_SPECIFICATION_LIMIT=40000;/);
  assert.match(validator,/validateProjectGame\(p\.game,p\.allowedPaths,p\.finalContract\)/);
  assert.match(validator,/validateGameAssessmentCapacity\(p\)/);
  assert.match(validator,/digest\(p\.milestones\.at\(-1\)!\.contract\) !== digest\(p\.finalContract\)/);

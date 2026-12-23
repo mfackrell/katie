@@ -199,8 +199,9 @@ test('ordinary saved specification completes full-history review, bounded revisi
     assert.deepEqual(payload.priorReviewFindings.find(r=>r.key===historical.sourceJobId).findings,historical.findings);
    }
    assert.ok(input.length>48000,'actual full history requires the recovered revision input allowance');
-   assert.equal(budget.missionOutputLimit(claim,input),6000,'retained input does not increase output allowance');
-   t.diagnostic(`Ordinary specification revision: ${input.length} characters, output ceiling unchanged at 6000.`);
+   assert.equal(budget.missionOutputLimit(claim,input),12000,'a complete plan is written again, however much input is retained');
+   assert.equal(budget.specificationRoutingOutputFloor(claim,input),6000);
+   t.diagnostic(`Ordinary specification revision: ${input.length} characters, output ceiling 12000.`);
    return {text:JSON.stringify(fixed),model:'offline-revision-fixture'};
   }
   const payload=JSON.parse(input.split('\nEvidence and candidate:\n')[1]);
