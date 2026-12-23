@@ -61,7 +61,7 @@ export async function baseline(p: Project, providerControlled=false) {
  }
  if(p.verified_sha&&p.baseline_sha)return p.baseline_sha;if(fullBaseline)return fullBaseline;const b = await gh.repos.getBranch({ owner, repo, branch: 'main' }); return b.data.commit.sha; }
 // The instruction of a mission holds 12,000 characters, and the planning text below needs up to 3,200 of them. When the rest is longer, the direction and
-// the accepted results move to the evidence of the mission, and with them the owner's clarifications when his words alone need the room. Evidence is
+// the accepted results move to the evidence of the mission, and with them the owner's clarifications when these words alone need the room. Evidence is
 // limited too: a direction and results that are too long for it are shortened, the owner's words never.
 const PLANNING_SOURCE_CHARACTERS=8500;
 function planningEvidence(p: Project, organization: Awaited<ReturnType<typeof organizationProjectEvidence>>) {
@@ -160,7 +160,7 @@ async function advance(p: Project) {
         const m = current.mission;
         // A management session that committed its decisions after this pass had claimed the project gave it back to the mission it decided
         // about. Its result is no plan and no report: the next pass reads that mission.
-        if (!providerControlled && (m.project_kind === 'management' || m.project_kind === 'organization_work')) {
+        if (!providerControlled && p.organization_version === 1 && (m.project_kind === 'management' || m.project_kind === 'organization_work')) {
             await finish('wait', { detail: 'Delegated organization management is progressing.' });
             return;
         }
@@ -271,6 +271,8 @@ async function advance(p: Project) {
                 &&await projectRpc<boolean>('project_org_manager_attention',{p_mission:m.id})){
                 await finish('wait',{detail:'The '+p.phase+' window ended; its responsible manager decides whether to reopen it within the project deadline.'});return;
             }
+            // The refusal was saved after this pass had asked the scheduler: the plan is revised as at every other pass.
+            if (p.phase === 'specification' && m.status === 'blocked' && !providerControlled && await projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease})) return;
             await finish('block', { detail: 'A project milestone is blocked: ' + (notes || m.detail || m.status) });
             return;
         }

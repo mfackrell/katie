@@ -61,9 +61,9 @@ export function selectSpecificationRecovery(jobs:SpecificationJob[],originalRequ
 }
 const REVIEWS_HANDED_OVER=12,MISSIONS_READ=50;
 /** The text the next version of a covered project's plan starts from. Such a project revises its plan until the independent
- * review approves it, so nothing here ends the work. A valid text that no review has judged goes to the review as it is. Every
- * other text goes back to its writer with the findings of its reviews: one that was refused, one that does not validate, and
- * one whose requirements the owner changed. The findings of many rounds are larger than the evidence of a mission, so only
+ * review approves it, so nothing here ends the work. A valid text that no review has judged goes to the review as it is, which
+ * judges it against everything the owner has said by then. Every other text goes back to its writer with the findings of its
+ * reviews: one that was refused, and one that does not validate. The findings of many rounds are larger than the evidence of a mission, so only
  * the ids of the newest reviews are handed over; the mission worker reads them (lib/missions/plan-revision.ts). */
 export function selectPlanRevision(jobs:SpecificationJob[]){
  const ordered=[...jobs].sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at)||Date.parse(b.created_at)-Date.parse(a.created_at)||b.id.localeCompare(a.id));

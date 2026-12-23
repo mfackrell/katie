@@ -11,19 +11,23 @@ type Handover={savedSpecificationCheckpoint?:{status?:string;sourceMissionId?:st
  specificationRecovery?:{priorReviews?:Row[];diagnostics?:Array<{detail?:string}>}}|null;
 const contentHash=(text:unknown)=>{try{return digest(parseJSON(String(text)));}catch{return null;}};
 
-/** The reviews of the earlier versions, the text the next version starts from, and every text that a review refused. */
+/** The reviews of the earlier versions, the text the next version starts from, and every text that a review refused. The ones that were
+ * refused for what the owner asks now are in stillRefused: new words of the owner can make an unchanged text right. */
 export async function planLineage(mission:Mission,current:Assignment[]){
  const handed=mission.project_evidence as Handover,checkpoint=handed?.savedSpecificationCheckpoint,references=handed?.specificationRecovery?.priorReviews??[];
  const ids=[...new Set([...references.map(r=>r.sourceMissionId),checkpoint?.sourceMissionId].filter((id):id is string=>typeof id==='string'))];
  const sources=await Promise.all(ids.map(id=>readMission(id)));
  if(sources.some(s=>s.mission.project_id!==mission.project_id||s.mission.project_kind!=='specification'))throw Error('A saved plan does not belong to this project');
  const jobs=sources.flatMap(s=>s.jobs),source=checkpoint?.status==='revise'?jobs.find(j=>j.id===checkpoint.sourceJobId):undefined;
- const refused=new Set<string>();
+ // What the owner asks for, without what the organization adds to the objective.
+ const asked=(m:Mission)=>JSON.stringify([m.objective.split('\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE')[0],(m.project_evidence as {ownerClarifications?:unknown}|null)?.ownerClarifications??null]);
+ const sameWords=new Set([mission.id,...sources.filter(s=>asked(s.mission)===asked(mission)).map(s=>s.mission.id)]);
+ const refused=new Set<string>(),stillRefused=new Set<string>();
  for(const review of [...jobs,...current].filter(j=>j.role==='review'&&j.status==='completed'&&j.result?.verdict!=='pass'))
   for(const writer of [...jobs,...current].filter(j=>j.mission_id===review.mission_id&&review.dependencies.includes(j.job_key)&&typeof j.result?.text==='string')){
-   const hash=contentHash(writer.result!.text);if(hash)refused.add(hash);
+   const hash=contentHash(writer.result!.text);if(hash)refused.add(hash);if(hash&&sameWords.has(review.mission_id))stillRefused.add(hash);
   }
- return {refused,previous:source?savedPlanText(source):null,lastAttempt:handed?.specificationRecovery?.diagnostics?.[0]?.detail,
+ return {refused,stillRefused,previous:source?savedPlanText(source):null,lastAttempt:handed?.specificationRecovery?.diagnostics?.[0]?.detail,
   reviews:references.flatMap(r=>{
    const findings=specificationFindings(jobs.find(j=>j.id===r.sourceJobId&&j.role==='review'&&j.status==='completed')?.result??null);
    return findings?[{sourceJobId:r.sourceJobId,...findings} as Row]:[];
@@ -67,7 +71,7 @@ export function rejectedVersion(text:string,game:boolean){
 
 const RESEARCH_KEPT=4000;
 /** The request with as much of its evidence as its limit holds. The reviews of the oldest versions are left out first, then the
- * end of the research text, and for a writer the text he starts from. The newest review is about the current plan: it stays
+ * end of the research text, and for a writer the text to start from. The newest review is about the current plan: it stays
  * complete, unless it alone is longer than the room that the requirements and the plan leave. */
 export function fittedPlanRequest<T extends object>(request:T,fits:(request:T,reserved:number)=>boolean,reading=0):T{
  const data=request as Row,key=data.priorFindings!==undefined?'priorFindings':'priorReviewFindings',reviews=(data[key]??[]) as Row[];

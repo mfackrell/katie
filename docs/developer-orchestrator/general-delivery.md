@@ -1229,7 +1229,8 @@ Every other project keeps every rule it has.
 - **Ordered work goes first.** What a manager had already ordered runs before the next version starts, and before an
   approved plan is saved: an order belongs to the scope under which it was given and could not start after the approval. An
   order that may not start any more, because its scope, its manager, its worker or its time has changed, ends with that
-  reason and its manager decides anew (`project_org_return_assignment`); it is not offered again for ever.
+  reason and its manager decides anew (`project_org_return_assignment`); it is not offered again for ever. After a failed
+  order the older ones and the rest of its decision wait for the next decision of their lead; the plan goes on without them.
 - **Every such end counts.** The review refused the plan, in the first or in the second review (`plan_refused`); a worker
   failed, no provider answered or the window passed (`plan_interrupted`); or the approved text does not have the form of a
   plan, which the project worker finds when it saves it (`plan_invalid`). Only a question that the owner alone can answer
@@ -1238,11 +1239,15 @@ Every other project keeps every rule it has.
 - **Where the next version starts** (`selectPlanRevision`). From the newest saved text that has the form of a plan. A valid
   text that no review has judged goes to the review as it is. Every other one goes back to its writer together with the
   reviews of the earlier versions, the newest first, and with the reason why the last answer brought no usable text. The
-  writer also has the objective with everything the owner has said since. The instructions of the review are unchanged, and
-  each version is reviewed completely and independently.
+  writer and the reviewer have the objective with every answer, amendment and context of the owner; a project note is only
+  recorded. When these words change the objective, the Project Director plans for it before the next version is written.
+  The instructions of the review are unchanged, and each version is reviewed completely and independently. An answer of the
+  reviewer that cannot be used is asked for once more with the reason before the mission ends.
 - **An unchanged version is no version.** A text that a review has already refused is not reviewed again. Its writer is told
   that it is identical and has the findings once more. After the third such answer the mission ends, and the next one starts
-  with that reason.
+  with that reason. A text that was refused before the owner added something may be right now, so it is reviewed again.
+- **A word limit of the product is none of the plan.** "An answer of at most 40 words" in the outcome is a requirement the
+  plan has to contain; the plan itself is measured by its characters (`measureResult`).
 - **What a request leaves out.** The twelve newest reviews are handed over. When a request would pass its limit, the reviews
   of the oldest versions are left out first, then the end of the research text (4,000 characters always stay) and then, for a
   writer, the text it starts from; the request says so (`fittedPlanRequest`). The objective, the owner's words, the plan
@@ -1250,9 +1255,16 @@ Every other project keeps every rule it has.
   by finding. The evidence of the managers is a different case: as the last resort, after all history, the finished texts of
   the plan's mission are named by reference, because no manager decides about them.
 - **The pause.** The first two ended missions are followed by the next version at once. From the third in a row on it waits 5
-  minutes, doubling to one hour (`nextPlanAt` of the run). Whatever the owner says ends the pause and starts the count again.
+  minutes, doubling to one hour (`nextPlanAt` of the run). An answer, an amendment, more context or a note of the owner ends
+  the pause and starts the count again. "Continue" does not: the project is running, so there is nothing to continue.
+- **The owner's resume.** A project whose plan mission the owner stopped, or whose time passed while the project was paused,
+  goes on with the next version of the plan when the owner resumes it. It never does so by itself: a stop of the owner holds.
+  Between two versions a resume, like everything else the owner says, ends the pause.
+- **A changed objective ends the plan that was made for the old one.** An amendment ends every open research and plan mission
+  of the project, also when a manager's session is the active mission at that moment.
 - **What the owner reads.** The project stays running, and the page and the conversation say what happens: "The independent
-  review found open points in the plan. The plan is revised with them now. All finished work is kept."
+  review found open points in the plan. The plan is revised with them now. All finished work is kept.", and while the next
+  version is written: "The next version of the plan is being written with everything its reviews found."
 
 ## 7. Deployed acceptance
 
