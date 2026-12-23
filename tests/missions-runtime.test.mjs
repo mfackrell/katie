@@ -235,13 +235,18 @@ test('an ordered review with the longest record and a full request still fits, a
    git={getTree:async()=>({data:{truncated:false,tree:[...chosen,...unread].map(path=>({path,type:'blob',mode:'100644',sha:path,size:100}))}}),getBlob:async()=>({data:{encoding:'base64',content:Buffer.from('export const value = 1;\n'.repeat(400)).toString('base64')}})};
    actions={listWorkflowRunsForRepo:async()=>({data:{workflow_runs:Array.from({length:8},(_,id)=>({id,name:'c'.repeat(100),status:'completed',conclusion:'success',head_sha:'a'.repeat(40),html_url:'https://github.com/owner/repo/actions/runs/'+id}))}})};}
   const db={from:()=>({select:()=>({eq:()=>({maybeSingle:async()=>({data:{repository_full_name:'owner/repo'},error:null})})})})};
-  const m={...mission(),project_id:'p',project_kind:'organization_work',repository_id:'repo',project_evidence:{results:'e'.repeat(20000)}},inputs=[];
-  const {executeClaim}=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async()=>true}})('@/lib/missions/worker');
+  // Where usage is a limit the order stands with its evidence; where it is a record, with the texts it names.
+  const named={contract:{objective:'Judge the plan',deliverable:'A verdict',acceptance:[],inventory:[]},project:{objective:'Build a board.',clarifications:null,phase:'specification'},missing:[],
+   results:[{assignmentId:'a',phase:'specification',step:'compose',role:'compose',finishedAt:'2026-01-01T00:00:00Z',result:{text:'e'.repeat(40000)}}]};
+  for(const material of [null,named]){
+  const m={...mission(),project_id:'p',project_kind:'organization_work',repository_id:'repo',project_evidence:material?{approvedScopeHash:'h'}:{results:'e'.repeat(20000)}},inputs=[];
+  const {executeClaim}=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async name=>name==='project_ordered_work_material'?material:true}})('@/lib/missions/worker');
   await executeClaim({mission:m,job:{...job(m),payload:{capability:'repository_review'}}},async(_,text,input,tools,format)=>{if(format!=='source_selection')inputs.push(input);return{text:JSON.stringify({paths:[...chosen,...absent,...unread]}),model:'fixture'};});
   const [input]=inputs,{inspection,evidence}=JSON.parse(input);
   assert.ok(input.length<=48000,String(input.length));assert.deepEqual(evidence,m.project_evidence);
-  assert.deepEqual(inspection.files.map(file=>file.path),chosen);assert.ok(inspection.files.every(file=>file.truncated&&file.shownLines>0));
+  assert.deepEqual(inspection.files.map(file=>file.path),material?chosen:chosen.slice(0,6),'one choice of files shows six, two show eight');assert.ok(inspection.files.every(file=>file.truncated&&file.shownLines>0));
   for(const path of [...absent,...unread])assert.ok(inspection.limitations.some(text=>text.includes(path)),path);
+  }
  }finally{if(before===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=before;}
 });
 test('budget uses counted input with output headroom and conservatively falls back when unavailable',async()=>{
