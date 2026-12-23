@@ -29,16 +29,18 @@ export const SPECIFICATION_LIMIT=20000,GAME_SPECIFICATION_LIMIT=40000;
 // PostgreSQL stores neither of them, so a plan that holds one could never be measured or saved.
 const unstorable = (value: unknown): boolean => typeof value === 'string' ? /[\0\p{Cs}]/u.test(value) : Array.isArray(value) ? value.some(unstorable) : Boolean(value) && typeof value === 'object' && Object.entries(value as object).some(entry => entry.some(unstorable));
 export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.parse(raw); if (unstorable(p))
-    throw Error('Specification contains a null character or half of a surrogate pair (a broken emoji), which no database can store; remove it'); for (const prefix of p.allowedPaths)
-    if (!/^(?:app|apps|components|lib|public|tests|docs)\/[a-zA-Z0-9_./[\]-]+\/?$/.test(prefix) || prefix.split('/').some(s => s === '.' || s === '..') || /\.env|\.github|node_modules/.test(prefix))
-        throw Error('Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision'); for (const c of [...p.milestones.map(m => m.contract), p.finalContract]) {
+    throw Error('Specification contains a null character or half of a surrogate pair (a broken emoji), which no database can store; remove it');
+    // A writer has few drafts. It learns every refused path and scenario at once and by name, because it answers a rule that names no place with the same mistake again.
+    const contracts = [...p.milestones.map(m => m.contract), p.finalContract], refusals: string[] = [], named = (items: string[], room: number) => [...new Set(items)].map(item => [...item].slice(0, room).join('')).join('; ');
+    const paths = p.allowedPaths.filter(prefix => !/^(?:app|apps|components|lib|public|tests|docs)\/[a-zA-Z0-9_./[\]-]+\/?$/.test(prefix) || prefix.split('/').some(s => s === '.' || s === '..') || /\.env|\.github|node_modules/.test(prefix));
+    if (paths.length) refusals.push(`Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. Each path names a file or a directory below app/, apps/, components/, lib/, public/, tests/ or docs/. Refused: ${named(paths, 100)}`);
+    const silent = contracts.flatMap(c => c.scenarios.filter(s => !s.steps.some(s => s.action === 'expectText' || s.action === 'expectVisible') || s.steps.some(s => s.action.startsWith('expect') && 'selector' in s && /^(?:\*|html|body|:root)$/i.test(s.selector))).map(s => s.name));
+    if (silent.length) refusals.push(`Scenarios require actual application assertions. Each has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or *. Refused: ${named(silent, 80)}`);
+    if (refusals.length) throw Error(refusals.join('\n')); for (const c of contracts) {
     if (new Set(c.scenarios.map(s => s.name)).size !== c.scenarios.length)
         throw Error('Browser scenario names must be unique within each contract');
     const steps=c.scenarios.reduce((n,s)=>n+s.steps.length,0);
     if(steps>100)throw Error(`Browser contract ${c.path} has ${steps} total steps across ${c.scenarios.length} scenarios; maximum 100 TOTAL steps per contract. Consolidate repeated setup into end-to-end scenarios, retaining every required state assertion, invalid action and reload check. Updating finalContract also requires identical updates to the final milestone contract and registered browser scenarios.`);
-    for (const s of c.scenarios)
-        if (!s.steps.some(s => s.action === 'expectText' || s.action === 'expectVisible') || s.steps.some(s => s.action.startsWith('expect') && 'selector' in s && /^(?:\*|html|body|:root)$/i.test(s.selector)))
-            throw Error('Scenarios require actual application assertions');
     // A coding run reads its contract with these rules. What it would refuse goes back to the writer of the plan instead.
     const refused = (contract: unknown) => { try { validateContract(contract); return null; } catch (error) { return (error as Error).message; } }, reason = refused(c);
     if (reason) {

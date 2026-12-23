@@ -23,7 +23,7 @@ export function prepareTask4aSavedRecovery(savedRevision:string,missionResult:st
   throw Error('Original Task 4A path failure is not the expected artifact');
  let knownError=false;
  try{validateProjectPlan(original);}
- catch(error){knownError=error instanceof Error&&error.message===VALIDATION_ERROR;}
+ catch(error){knownError=error instanceof Error&&error.message.startsWith(VALIDATION_ERROR);}
  if(!knownError)throw Error('Original Task 4A validator failure is not the verified path error');
  const r=review as {verdict?:string;checks?:Array<{passed?:boolean}>};
  if(r?.verdict!=='pass'||!Array.isArray(r.checks)||r.checks.length!==6||r.checks.some(c=>c?.passed!==true))

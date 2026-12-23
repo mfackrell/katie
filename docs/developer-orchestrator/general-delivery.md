@@ -832,6 +832,11 @@ requirement is removed to make it fit.
   Where usage is only recorded, the writer of a plan without a game has room for
   12,000 output tokens, or for what its stage has left, but never less than
   6,000. Where usage is a limit it asks for 6,000, as before.
+- **Refused paths and scenarios are named, all at once.** A writer has few drafts,
+  and a rule that names no place is answered with the same mistake again. The
+  refusal of a plan therefore lists every entry of `allowedPaths` and every
+  browser scenario that has to change, with the rule of each
+  (`validateProjectPlan`), and the writer reads both rules before its first draft.
 - **When a size is measured.** The mission worker measures every draft of a
   plan before its review is paid for: a new draft, a saved draft and a
   composition that was taken over from an earlier mission. The project worker
