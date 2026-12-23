@@ -996,11 +996,14 @@ requirement is removed to make it fit.
   receipts. Above 24,000 the evidence cites the saved visual review of the
   finished work instead of repeating it (`visualReviewRef`), and the newest run
   of each phase and milestone stands for the earlier ones
-  (`earlierRunsNotShown` counts them). Every request of the assessment reads the
-  cited review again. The request for the report leaves out the excerpts of the
-  source where it has no room for them, then the steps of the browser contract
-  and at last what the review says about each screen (`receiptsNote`). The
-  independent review shows everything.
+  (`earlierRunsNotShown` counts them). Where the evidence would still have more
+  than 29,000, the checks that passed on the deployed page stand for the same
+  checks of the pull request, and `projectAcceptance` says so. A plan that is
+  admitted can therefore be assessed, however long the names of its checks are.
+  Every request of the assessment reads the cited review again. The request for
+  the report leaves out the excerpts of the source where it has no room for them,
+  then the steps of the browser contract and at last what the review says about
+  each screen (`receiptsNote`). The independent review shows everything.
 - **One marker.** Both dispatches write the project marker of the coding
   request with `projectMarkerContext`, and the plan is measured with the same
   function, so the measured size is the size of the marker. The dispatch of an

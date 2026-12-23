@@ -77,11 +77,10 @@ export function gameAssessmentCapacity(plan:ProjectPlan){
  // browser contract. Browser check results are represented once in the preview;
  // the previous estimator duplicated them and rejected otherwise valid plans.
  // Keep a 5 KB allowance for preview metadata, immutable receipts, milestone
- // history, identifiers and verification, or what the second copy of the results
- // takes where that is more. Source patches are separately bounded
+ // history, identifiers and verification. Source patches are separately bounded
  // by projectAssessmentEvidence and are not needed for the SQL 24 KB base envelope.
  const fixed={gameRules:plan.game.rules,approvedFinalContract:plan.finalContract,preview:{checks},approvedScopeHash:'x'.repeat(64)};
- return {requiredCharacters:size(fixed)+Math.max(5000,size(checks)),maximumCharacters:ASSESSMENT_BASE_LIMIT};
+ return {requiredCharacters:size(fixed)+5000,maximumCharacters:ASSESSMENT_BASE_LIMIT};
 }
 export function validateGameAssessmentCapacity(plan:ProjectPlan){
  const capacity=gameAssessmentCapacity(plan);
@@ -115,6 +114,14 @@ export function projectAssessmentEvidence(p:Project,history:Array<{phase:string;
   const newest=history.filter((run,index)=>!history.slice(index+1).some(later=>later.phase===run.phase&&later.index===run.index));
   if(newest.length<history.length)Object.assign(result,{milestones:newest,earlierRunsNotShown:history.length-newest.length});
  }
+ // The deployed page passed the checks of the pull request again. Without room for both lists, the one of the page stands for
+ // both. The database compares the receipt of a retained review settlement, so that one stays whole.
+ type Checks={checks?:Array<{name:string;passed:boolean}>}|undefined;
+ const tested=v?.projectAcceptance as Checks,deployed=(p.preview?.browserAcceptance as Checks)?.checks;
+ const once=`All ${tested?.checks?.length} checks of approvedFinalContract passed on the pull request. preview.browserAcceptance.checks names each of them as it passed again on the deployed page; the list of the pull request stays saved with its task.`;
+ if(size(result)>ASSESSMENT_LIMIT&&proof&&!v?.reviewSettlement&&tested?.checks&&size(tested.checks)>size(once)&&
+    tested.checks.every((check,index)=>check.passed&&deployed?.[index]?.passed&&check.name===deployed[index].name))
+  proof.verification.projectAcceptance={...tested,checks:once};
  // The stop that follows states both numbers.
  const chars=size(result);
  if(chars>ASSESSMENT_LIMIT)throw Object.assign(Error('Saved project receipts exceed the pre-approved assessment envelope; preserve them for diagnosis rather than truncate rules or browser evidence'),{chars,limit:ASSESSMENT_LIMIT});

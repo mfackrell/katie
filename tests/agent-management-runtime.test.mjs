@@ -303,7 +303,7 @@ test('root-page project specification dispatch carries the exact approved cumula
 });
 
 test('a repair is dispatched with the approved milestone and its findings, read twice from the saved records',async()=>{
- const {unpackDevelopmentRequest}=await import('../scripts/request-envelope.mjs'),{gameFixture}=await import('./fixtures/game-project.mjs');
+ const {unpackDevelopmentRequest}=await import('../scripts/request-envelope.mjs'),{gameFixture}=await import('./fixtures/game-project.mjs'),{PROVIDER_EXECUTION_MODEL:modelId}=await import('../scripts/benchmark/provider-execution-native.mjs');
  const {digest}=modules()('@/lib/projects/contract'),fixture=gameFixture(),findings='TARGETED REPAIR ONLY. Fix these findings:\n1. State ✓: expected "Ready", received ""\n2. Keyboard: no visible focus';
  for(const profile of ['software','game']){
   const spec={name:'Root app',summary:'Renders its state',requirements:['Render the state'],allowedPaths:['app/page.tsx'],milestones:[{title:'App',instruction:'Build the root app',contract:fixture.contract}],finalContract:fixture.contract,...(profile==='game'?{game:fixture.game}:{})};
@@ -316,7 +316,7 @@ test('a repair is dispatched with the approved milestone and its findings, read 
   class GitHub{users={getAuthenticated:async()=>({data:{login:'owner',type:'User'}})};repos={get:async()=>({data:{owner:{login:'owner',type:'User'}}})};actions={getWorkflow:async()=>({data:{path:'.github/workflows/autonomous-development.yml',state:'active'}})};issues={create:async p=>{published.push(p.body);return{data:{number:7,html_url:'https://github.com/owner/repo/issues/7'}};}};}
   const old=process.env.GITHUB_TOKEN;process.env.GITHUB_TOKEN='fixture-only';
   try{
-   const load=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/data/persistence-store':{getChatById:async()=>({actorId:task.actor_id})},'@/lib/providers':{getAvailableProviders:()=>[{name:'openai'}]},'@/lib/router/master-router':{chooseProvider:async()=>({provider:{name:'openai'},modelId:'gpt-5.3-codex',fallbackChain:[]})}});
+   const load=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/data/persistence-store':{getChatById:async()=>({actorId:task.actor_id})},'@/lib/providers':{getAvailableProviders:()=>[{name:'openai'}]},'@/lib/router/master-router':{chooseProvider:async()=>({provider:{name:'openai'},modelId,fallbackChain:[]})}});
    const {dispatchDevelopment}=load('@/lib/agents/development'),context=await load('@/lib/projects/store').getDevelopmentProjectContext(task.id,true);
    // Findings that changed since the job took its context are another approved request.
    evidence.approvedMilestone.unresolvedFindings=findings+'\n3. Something else';
