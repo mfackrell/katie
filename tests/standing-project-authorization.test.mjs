@@ -69,8 +69,6 @@ const replies=[
   covered:'Your standing authorization covers the project’s approvals, so none of them waits for you',ordinary:'request scoped coding approval'},
  {path:'change proposal',project:completed,next:{...base,id:randomUUID(),status:'running',phase:'research',detail:'Saved.'},message:'Can you add export support',rpc:'create_project_followup',
   covered:'Your standing authorization covers the new work’s approvals, so it starts without waiting for you.',ordinary:'The new work needs its own financial authorization and exact scope approval before coding.'},
- {path:'clarification',project:running,next:{...running,detail:'Your project clarification is saved. I will revise research/specification and request a new scope approval; prior work is preserved.'},message:'Please add CSV export to the inventory dashboard',rpc:'control_work_project',
-  covered:'your standing authorization covers the new scope approval',ordinary:'request a new scope approval'},
  {path:'context',project:running,next:{...running,phase:'specification',detail:'Reviewed research retained; specification and approval will be refreshed.'},message:'Project context: the dashboard keeps the existing navigation.',rpc:'control_work_project',
   covered:'your standing authorization covers its scope approval',ordinary:'specification and approval will be refreshed'},
  {path:'repository answer',project:asking,next:{...asking,status:'running',repository_id:repo},message:'owner/inventory',rpc:'control_work_project',
@@ -98,6 +96,11 @@ test('every reply that used to announce an owner approval says that the standing
  }
  assert.equal(logged.length,replies.length*2,'an unreadable coverage keeps the ordinary wording and is logged');
  assert.ok(logged.every(line=>line.startsWith('[Projects] Standing coverage unavailable for the reply')));
+});
+
+test('a wish for a running project is answered with what the database did with it',async()=>{
+ const detail='Your words are saved.';
+ for(const state of [{standing},{standing:null}])assert.ok((await conversation({project:running,next:{...running,detail},...state}).say('Please add CSV export to the inventory dashboard')).includes(detail));
 });
 
 const spec={summary:'A saved checklist.',requirements:['Items persist after reload.'],allowedPaths:['app/checklist/'],

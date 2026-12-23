@@ -43,12 +43,16 @@ export const projectModificationIntent = (text:string) => /^(?:add|change|amend|
 export function isProjectFollowupSource(p: Project): boolean {
  return ['completed','stopped','failed'].includes(p.status) || p.status==='blocked' && ['assessment','browser_check','delivery'].includes(p.phase);
 }
+/** A fixed command is the whole message: what to do, with which work and when. A sentence that only begins like one ("stop it when the
+ * board is full", "wait, the pieces should be red") says something about the software; it is read by meaning, like every other message. */
 function projectControl(text:string):'pause'|'stop'|'resume'|null {
- const t=actionText(text);if(/^(?:do not|don't) (?:continue|proceed|keep working|keep going|do (?:any )?more work|do (?:it|that|this))\b|^(?:hold off|hold on|wait)(?:\b|$)/i.test(t))return 'pause';const match=/^(pause|stop|cancel|halt|abort|quit|resume|continue)\b\s*(.*)$/i.exec(t);if(!match)return null;
- const tail=match[2].replace(/[.!?]+$/,'').trim().replace(/^(?:all|any|any more|all of the)\s+/i,'');
- const directed=!tail||/^(?:(?:working|work)(?: on)?\s+)?(?:(?:this|the|my)\s+)?(?:project|work|working|coding|building|development|execution|research|investigating|jobs?|tasks?|agents?)\b/i.test(tail)||/^(?:now|right now|for now|please|immediately|it|this|that)(?:\b|$)/i.test(tail);
- if(!/resume|continue/i.test(match[1])){if(!directed)return null;return /pause/i.test(match[1])?'pause':'stop';}
- return directed?'resume':null;
+ if(text.length>200)return null;
+ const t=actionText(text).replace(/(?:[\s.,!?]+(?:right now|for now|now|immediately|at once|for today|today|please|thanks|thank you)(?=[\s.,!?]|$))*[\s.,!?]*$/i,'');
+ if(/^(?:(?:do not|don't) (?:continue|proceed|keep working|keep going|do (?:any )?more work|do (?:it|that|this))|hold off|hold on|wait)$/i.test(t))return 'pause';
+ const match=/^(pause|stop|cancel|halt|abort|quit|resume|continue)(?:\s+(.+))?$/i.exec(t);if(!match)return null;
+ const work=(match[2]??'').replace(/^(?:all of the|any more|all|any)\s+/i,'').replace(/^work(?:ing)?(?:\s+on)?\s+(?=\S)/i,'');
+ if(!/^(?:|it|this|that|(?:(?:this|the|my)\s+)?(?:(?:[\w-]+\s+)?project|work|working|coding|building|development|execution|research|investigating|jobs?|tasks?|agents?))$/i.test(work))return null;
+ return /^(?:resume|continue)$/i.test(match[1])?'resume':/^pause$/i.test(match[1])?'pause':'stop';
 }
 export const isProjectResumeIntent = (text:string) => projectControl(text)==='resume';
 /** Stopping already-bound work must remain available during task ambiguity. */
@@ -67,13 +71,16 @@ export function referencedProjectBrief(history:Message[]):string|null {
  const identity=(t:{m:Message;index:number})=>t.m.id??'user-turn-'+(t.index+1);
  return 'ORIGINAL USER BRIEF ['+identity(anchor)+']:\n'+anchor.m.content+'\n\nSAVED USER FOLLOW-UPS (in conversation order; questions are context, not permission to expand this project):\n'+followups.map(t=>'USER MESSAGE ['+identity(t)+']:\n'+t.m.content).join('\n\n');
 }
+const ANSWER_SAVED = 'I saved your answer to the project question and will continue planning with that decision.';
 const marker = /<!-- katie-project-status:[a-f0-9-]+:([^ ]+) -->/;
 /** Whether the owner's standing authorization decides this saved project's approvals (see standingDecidesProject).
- * Reply wording only: the decisions are the database's. An unreadable coverage keeps the ordinary wording. */
+ * The decisions themselves are the database's. An unreadable coverage keeps the ordinary wording and way. */
 async function standingDecides(p: Project) {
     try { return !!await standingDecidesProject(getSupabaseAdminClient() as unknown as StandingDb, p); }
     catch (error) { console.error('[Projects] Standing coverage unavailable for the reply', error instanceof Error ? error.message : 'Unknown error'); return false; }
 }
+/** Whether the project waits for his answer to its question. Then a message is also read as an answer, in any words. */
+export const projectAwaitsAnswer = async (p: Project | null): Promise<boolean> => p?.status === 'awaiting_input' && !p.approved_hash && await standingDecides(p);
 /** Asked instead of acting on a copied conversation. The next message decides; see the answer below. */
 export const PASTED_CONVERSATION_QUESTION = 'This looks like a pasted conversation, so I haven’t started anything. Do you want me to build something from it? If so, tell me what to build.';
 /** Whether this is a conversation of the Developer Orchestrator. Set when it was created, never by a message. */
@@ -90,6 +97,7 @@ export function developerConversationNote(input: { developerConversation: boolea
         return 'DEVELOPER ORCHESTRATOR CONVERSATION: software projects are started, changed, paused and stopped here by a separate controller that reads the user’s messages. '
             + 'It did nothing with this message, so never say or imply that a project was started, changed or stopped by it. '
             + (input.project ? `The saved project is ${input.project.status} in phase ${input.project.phase}. ` : 'There is no project in this conversation yet. ')
+            + (input.project?.status === 'awaiting_input' ? `It waits for the user’s answer to this question: ${input.project.detail} This message was not read as the answer, so end with that question. ` : '')
             + 'The user can start a project by describing what to build in the message text, and stop, pause or continue it in plain words. Never tell them that this is impossible here.';
     if (!input.softwareBuildIntent && !startProjectIntent(input.message) && !/\bdevelop\w*\W+orch\w*/i.test(input.message)) return null;
     return 'SOFTWARE PROJECTS: this is an ordinary conversation. Projects of the Developer Orchestrator start, change and stop only in its own conversations, which the user opens with “Developer Orchestrator” in the menu. '
@@ -140,9 +148,21 @@ export async function handleProjectChat(input: {
         const resumeHash = action === 'resume' ? await preflightManagementResume(p!) : null;
         return projectRpc<Project>('control_work_project', { p_id: p!.id, p_actor: input.actorId, p_chat: input.chatId, p_action: action, ...opts, ...(resumeHash ? {p_hash: resumeHash} : {}) });
     };
+    // His words are taken up whole or not at all. What no longer fits is told to him, and the project goes on as it was.
+    const say = async (action: 'amend' | 'answer', said: string, saved?: string) => {
+        try { const n = await mutate(action, { p_text: said }); return reply(n, saved ?? n.detail!); }
+        catch (error) {
+            if (!(error instanceof Error) || !/Clarification exceeds project context limit/.test(error.message) || !await standingDecides(p!)) throw error;
+            return reply(p!, 'That message is longer than this project can still take in, so nothing has changed and the work goes on. Please send me the most important part of it in fewer words.');
+        }
+    };
     const live = !!p && !['completed', 'stopped', 'failed'].includes(p.status);
     if (!spoken && !pasted && live && meant === 'unclear')
         return reply(p!, 'Do you want me to stop this project, pause it, or leave it as it is? Nothing has changed yet.');
+    if (!command && !pasted && meant === 'answer' && await projectAwaitsAnswer(p)) {
+        if (!tracked) throw Error('Durable tracking is required for a project answer');
+        return say('answer', text, ANSWER_SAVED);
+    }
     // A finished product that is not live yet: his word decides about its release.
     if (p?.status === 'completed' && (command === 'stop' || command === 'pause' || command === 'resume')) {
         const told = await projectRpc<string | null>('project_release_word', { p_project: p.id, p_actor: input.actorId, p_chat: input.chatId, p_word: command });
@@ -150,6 +170,11 @@ export async function handleProjectChat(input: {
     }
     if (!live && (command === 'stop' || command === 'pause'))
         return 'No project is running in this conversation, so there is nothing to stop.';
+    // His own stop holds until he says that the work goes on. Then it goes on where it stood.
+    if (command === 'resume' && p?.status === 'stopped' && await standingDecides(p)) {
+        if (!tracked) throw Error('Durable tracking is required for project resumption');
+        const resumed = await mutate('resume'); return reply(resumed, resumed.detail!);
+    }
     if (command === 'resume' && !spoken && p && (p.status === 'completed' || p.status === 'stopped'))
         return reply(p, `This project is ${p.status}, so it can’t be continued. Tell me what to build or change and I’ll start a new one.`);
     if (command === 'resume' && !spoken && p?.status === 'running')
@@ -164,7 +189,8 @@ export async function handleProjectChat(input: {
     }
     if (projectModificationIntent(text) && !command && meant !== 'status' && input.softwareBuildIntent===false) return null;
     const changesSaved = input.softwareBuildIntent===true && !!p && input.savedProjectId===p.id;
-    if (p && !newSoftwareProject && isProjectFollowupSource(p) && (projectModificationIntent(text) || changesSaved) && input.softwareBuildIntent===true) {
+    // A covered project that is held shortly before its end still goes on by itself, so his wish belongs to it and not to a second project.
+    if (p && !newSoftwareProject && isProjectFollowupSource(p) && (projectModificationIntent(text) || changesSaved) && input.softwareBuildIntent===true && !(p.status==='blocked' && await standingDecides(p))) {
         if(!tracked)throw Error('Durable tracking is required for a project change proposal');
         if(p.status==='blocked' && (p.active_mission_id || !/^[a-f0-9]{40}$/.test(p.verified_sha??'')))
             return reply(p,'This project still has pending work or lacks an exact retained source. No change was started. Resolve that recorded state before preparing a separate change proposal.');
@@ -231,7 +257,7 @@ export async function handleProjectChat(input: {
         const directlyBound=pendingQuestion&&latestAssistant?.content===projectMessage(p.id,p.status,p.detail!)&&shortChoice;
         if(pendingQuestion&&(explicitAnswer||directlyBound)){
             if(!tracked)throw Error('Durable tracking is required for a project answer');
-            const n=await mutate('answer',{p_text:explicitAnswer?.[1]??text});return reply(n,'I saved your answer to the project question and will continue planning with that decision.');
+            return say('answer',explicitAnswer?.[1]??text,ANSWER_SAVED);
         }
         // A different non-software outcome must not amend a saved coding
         // scope merely because its wording overlaps the old objective.
@@ -241,9 +267,7 @@ export async function handleProjectChat(input: {
         const projectReference=related||/\b(?:the|this|my) (?:game|app|website|project)\b|\b(?:edition|requirement|keyboard|multiplayer|undo|button|controls?|localStorage|reload|persistence|interface|screen|layout|component|accessibility|opponent|rules?|turns?|pieces?|dark mode)\b|^(?:please )?(?:make|change|update|keep|retain|preserve|fix) (?:it|this|that)\b/i.test(actionText(text));
         if (changesSaved || projectReference && (projectModificationIntent(text) || /^(?:what|how) about\b/i.test(text) || !/^\s*(?:what|why|how|can|would|could|is|are)\b/i.test(text))) {
             if(!tracked)throw Error('Durable tracking is required for a project clarification');
-            const n=await mutate('amend',{p_text:text});
-            if(await standingDecides(n))return reply(n,'Your project clarification is saved. I will revise the research and specification; your standing authorization covers the new scope approval. Prior work is preserved.'+(n.status==='paused'?' The project remains paused until you explicitly resume it.':''));
-            return reply(n,n.detail!);
+            return say('amend',text);
         }
         if (start || follow)
             return reply(p, 'A Developer Orchestrator project is already active in this chat. Ask for its status, pause or stop it, or start a separate chat for a different project.');

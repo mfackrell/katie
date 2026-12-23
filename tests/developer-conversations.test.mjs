@@ -38,19 +38,22 @@ const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.Com
 const NEW=message=>({executionKind:'software_build',executionSourceQuote:message.slice(0,60).trim(),action:'new',sourceQuote:message.slice(0,60).trim()});
 const TALK=()=>({executionKind:'conversation',action:'same'});
 
-function fixture({purpose='developer',saved=null,answer=NEW,history=[],repos=[{id:repo,repository_full_name:'owner/inventory'}],guest=false,release=null}={}){
+// One loader serves every conversation; the one that speaks is the current one.
+let current=null;
+const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>current.db},'@/lib/projects/store':{projectForChat:async()=>current.saved,projectRpc:(...call)=>current.rpc(...call)},
+ '@/lib/projects/management-context-preflight':{preflightManagementResume:async()=>null}});
+const controls=load('@/lib/developer/project-conversation'),context=load('@/lib/developer/project-context');
+const progress=load('@/lib/chat/task-progress'),router=load('@/lib/router/model-intent');
+function fixture({purpose='developer',saved=null,answer=NEW,history=[],repos=[{id:repo,repository_full_name:'owner/inventory'}],guest=false,release=null,covered=false,refused=null}={}){
  const calls=[],prompts=[],words=[];
  // Null: no release of this project waits for his word.
- const rpc=async(name,args)=>{if(name==='project_release_word'){words.push(plain(args));return release;}calls.push({name,args:plain(args)});
+ const rpc=async(name,args)=>{if(name==='project_release_word'){words.push(plain(args));return release;}calls.push({name,args:plain(args)});if(refused)throw Error(refused);
   const status=args.p_action==='stop'?'stopped':args.p_action==='pause'?'paused':'running';
   return {...(saved??project()),id:args.p_id,status,detail:args.p_action?`Project ${status}.`:'Researching.'};};
  const db={from:table=>({select(){return this;},eq(){return this;},order(){return this;},limit:async()=>({data:repos,error:null}),
-  maybeSingle:async()=>({data:table==='chats'?{purpose}:null,error:null})})};
- const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/projects/store':{projectForChat:async()=>saved,projectRpc:rpc},
-  '@/lib/projects/management-context-preflight':{preflightManagementResume:async()=>null}});
- const controls=load('@/lib/developer/project-conversation'),context=load('@/lib/developer/project-context');
- const progress=load('@/lib/chat/task-progress'),router=load('@/lib/router/model-intent');
+  maybeSingle:async()=>({data:table==='chats'?{purpose}:null,error:null})}),rpc:async name=>({data:name==='project_provider_mode'?false:covered?id:null,error:null})};
  async function run(message){
+  current={db,saved,rpc};
   const provider={name:'openai',listModels:async()=>[],generate:async params=>{prompts.push(params.user);const value=answer(message);if(value===null)throw Error('provider down');
    return {text:JSON.stringify(value),model:params.modelId,provider:'openai'};}};
   // An active task in the ledger is what had the pasted text classified in the first place.
@@ -195,4 +198,63 @@ test('status and requirement changes are read by meaning in the saved project',a
  const message='Could the header be blue instead',change=fixture({saved:project(),answer:()=>({executionKind:'software_build',executionSourceQuote:message,action:'amend',sourceQuote:message})});
  await change.run(message);assert.deepEqual(change.calls.map(c=>[c.name,c.args.p_action,c.args.p_text]),[['control_work_project','amend',message]]);
  const question=fixture({saved:project(),answer:TALK});await question.run('Does the header look blue to you?');assert.equal(question.calls.length,0);
+});
+
+const WISH=message=>({executionKind:'software_build',executionSourceQuote:message,action:'amend',sourceQuote:message}),actions=f=>f.calls.map(c=>[c.name,c.args.p_action,c.args.p_text]);
+test('a command is the whole message; a sentence that only begins like one is a wish for the software',async()=>{
+ for(const [action,messages] of [
+  ['stop',['Stop','stop it.','Stop working on it','please cancel the inventory project, thanks!','halt all work right now','No, stop!']],
+  ['pause',['Pause it','Wait','wait please','hold on.','Hold off for now','do not proceed for now']],
+  ['resume',['Resume','Continue working on the project','please continue now','Resume work']],
+ ])for(const message of messages){
+  const f=fixture({saved:project(action==='resume'?'paused':'running'),answer:()=>null});await f.run(message);
+  assert.deepEqual([f.prompts.length,actions(f)],[0,[['control_work_project',action,undefined]]],message);
+ }
+ for(const message of ['Stop it when the board is full','Cancel that rule about flying kings','Cancel the work on sound, keep the rest','Wait, the pieces should be red','Hold on, the computer is too weak','Don’t do it like that','Pause it between two moves','Stop the project list from overflowing','Continue it with sounds','wait until I have moved before the computer answers']){
+  const f=fixture({saved:project(),answer:WISH});await f.run(message);assert.deepEqual(actions(f),[['control_work_project','amend',message]],message);
+ }
+});
+
+test('the open question of a covered project is answered in any words, and a remark leaves it open',async()=>{
+ const asking=project('awaiting_input',{detail:'Which page should show the board?'}),answer=()=>({control:'answer',action:'same',executionKind:'conversation'});
+ for(const message of ['The start page','yes','yes, do that','you choose','Make it the start page and add a dark mode']){
+  const f=fixture({saved:asking,covered:true,answer}),out=await f.run(message);
+  assert.deepEqual(actions(f),[['control_work_project','answer',message]],message);assert.match(out.projectReply,/I saved your answer/);assert.match(f.prompts[0],/waits for the user: its detail asks a question/);
+ }
+ const remark=fixture({saved:asking,covered:true,answer:TALK}),out=await remark.run('Nice, thank you');
+ assert.deepEqual([remark.calls.length,out.projectReply],[0,null]);assert.match(out.note,/Which page should show the board\?/);
+ // Nothing is read as an answer when no covered project asks.
+ for(const f of [fixture({saved:asking,answer}),fixture({saved:project(),covered:true,answer})]){
+  const other=await f.run('The start page');assert.deepEqual([f.calls.length,other.projectReply],[0,null]);assert.doesNotMatch(f.prompts[0],/waits for the user: its detail/);
+ }
+ const wish=fixture({saved:project(),covered:true,answer:message=>({...WISH(message),control:'answer'})});
+ await wish.run('Make it the start page');assert.deepEqual(actions(wish),[['control_work_project','amend','Make it the start page']]);
+});
+
+test('a wish for a covered project that is held shortly before its end belongs to that project',async()=>{
+ const message='Please add CSV export';
+ for(const phase of ['delivery','browser_check','assessment'])for(const active_mission_id of [null,randomUUID()]){
+  const f=fixture({saved:project('blocked',{phase,active_mission_id}),covered:true,answer:WISH});await f.run(message);assert.deepEqual(actions(f),[['control_work_project','amend',message]],phase);
+ }
+ const uncovered=fixture({saved:project('blocked',{phase:'assessment'}),answer:WISH});await uncovered.run(message);assert.deepEqual(uncovered.calls.map(c=>c.name),['create_project_followup']);
+ const finished=fixture({saved:project('completed',{phase:'assessment'}),covered:true,answer:WISH});await finished.run(message);assert.deepEqual(finished.calls.map(c=>c.name),['create_project_followup']);
+});
+
+test('words that no longer fit change nothing and are answered',async()=>{
+ const refused='Clarification exceeds project context limit',f=fixture({saved:project(),covered:true,answer:WISH,refused});
+ assert.match((await f.run('Please add CSV export')).projectReply,/nothing has changed and the work goes on/);
+ await assert.rejects(fixture({saved:project(),answer:WISH,refused}).run('Please add CSV export'),/exceeds project context limit/);
+ await assert.rejects(fixture({saved:project(),covered:true,answer:WISH,refused:'Another refusal'}).run('Please add CSV export'),/Another refusal/);
+ // A wish reaches a project whose saved record is too large to be shown to the reader in full.
+ const large=project('running',{objective:'a'.repeat(8000),clarifications:'b'.repeat(4000),spec:{requirements:Array(30).fill('c'.repeat(500)),allowedPaths:Array(60).fill('app/'+'d'.repeat(90)+'/')}}),wish=fixture({saved:large,answer:WISH});
+ await wish.run('Please add CSV export');assert.deepEqual(actions(wish),[['control_work_project','amend','Please add CSV export']]);
+});
+
+test('a covered project that he stopped goes on when he says so',async()=>{
+ const answer=()=>({control:'resume',action:'same',executionKind:'conversation'});
+ for(const message of ['Resume','ok go on with it']){
+  const f=fixture({saved:project('stopped'),covered:true,answer}),out=await f.run(message);
+  assert.deepEqual(actions(f),[['control_work_project','resume',undefined]],message);assert.match(out.projectReply,/Project running/);
+ }
+ const finished=fixture({saved:project('completed'),covered:true,answer});assert.match((await finished.run('ok go on with it')).projectReply,/can’t be continued/);assert.equal(finished.calls.length,0);
 });

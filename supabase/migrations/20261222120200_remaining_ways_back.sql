@@ -72,6 +72,9 @@ select pg_temp.patch('public.control_work_project(uuid,uuid,uuid,text,text,text,
 $old$detail='Project '||p_action||'d. An already admitted external dispatch may still finish; no new work will be authorized.',updated_at=now() where id=p.id;$old$,
 $new$detail=case when public.project_usage_metered(p.id) then 'The work on this project is '||case when p_action='pause' then 'paused' else 'stopped' end||'. Everything that is finished is kept. Say "resume" to go on.'
    else 'Project '||p_action||'d. An already admitted external dispatch may still finish; no new work will be authorized.' end,updated_at=now() where id=p.id;$new$);
+select pg_temp.patch('public.control_work_project(uuid,uuid,uuid,text,text,text,uuid)',
+$old$detail='Resuming the saved project and its existing budgets.'$old$,
+$new$detail=case when public.project_usage_metered(p.id) then 'The work on this project continues. Everything that is finished is kept.' else 'Resuming the saved project and its existing budgets.' end$new$);
 -- What an owner wrote while a version was being built is taken up as soon as that version is finished or its plan has gone back.
 create or replace function public.project_take_saved_words() returns integer
 language plpgsql security definer set search_path to 'public','pg_temp' as $function$

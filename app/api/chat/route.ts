@@ -27,8 +27,8 @@ import { PresentationStreamFilter, parsePresentationTail, PRESENTATION_GENERATIO
 import { quarantineUnavailableModel } from "@/lib/models/registry";
 import { runSelfInspection } from "@/lib/tools/self-inspection";
 import { authorizeSelfToolCaller } from "@/lib/tools/authorization";
-import {handleProjectChat, isDeveloperConversation, developerConversationNote, pastedConversationOffered, startProjectIntent, gameProjectIntent, followupProjectIntent, isProjectStopIntent, isProjectResumeIntent, projectModificationIntent, isProjectFollowupSource} from '@/lib/developer/project-conversation';
-import {projectConversationContext, savedProjectForTurn} from '@/lib/developer/project-context';
+import {handleProjectChat, isDeveloperConversation, developerConversationNote, pastedConversationOffered, projectAwaitsAnswer, startProjectIntent, gameProjectIntent, followupProjectIntent, isProjectStopIntent, isProjectResumeIntent, projectModificationIntent, isProjectFollowupSource} from '@/lib/developer/project-conversation';
+import {savedProjectForTurn} from '@/lib/developer/project-context';
 import {executeExecutiveCommand} from '@/lib/executive/transport';
 import { maskPdfSourceNames, pdfPageTaskForSource } from "@/lib/uploads/pdf-inventory";
 import { pdfSourceOccurrence, selectFreshPdfSources, selectPdfEvidenceSource } from "@/lib/chat/pdf-source-selection";
@@ -1180,13 +1180,11 @@ async function executeChat(request: NextRequest) {
         (developerIntake || !(classifyUserTurn(message) === "conversation" && !newAttachments.length && !boundDeveloperModification))) {
       const contextProviders = getAvailableProviders();
       const entries = await Promise.all(contextProviders.map(async provider => ({provider, models: await provider.listModels()})));
-      const developerContext = !savedBenchmarkProject ? null : boundDeveloperModification
-        ? projectConversationContext(savedBenchmarkProject,actorId,chatId)
-        : developerIntake ? savedProjectForTurn(savedBenchmarkProject,actorId,chatId) : null;
+      const developerContext = savedBenchmarkProject && (boundDeveloperModification || developerIntake) ? savedProjectForTurn(savedBenchmarkProject,actorId,chatId) : null;
       const projectTransition = await resolveProjectTransition(taskIdentityText,
         {activeProject:developerContext??priorTaskProgress.projectContext,savedProjects:developerContext?[{id:developerContext.userMessageId,text:developerContext.text,sourceChatId:chatId}]:contextProjects},
         {decisionProviders: selectControlPlaneDecisionModels(entries), authoritativeUserMessage:message,
-         ...(developerIntake ? {developer:{project:savedBenchmarkProject, pastedTextOffered:pastedConversationOffered(attachmentHistory), onTurn:(turn:DeveloperTurn) => { developerReading.turn = turn; }}} : {}),
+         ...(developerIntake ? {developer:{project:savedBenchmarkProject, awaitsAnswer:await projectAwaitsAnswer(savedBenchmarkProject), pastedTextOffered:pastedConversationOffered(attachmentHistory), onTurn:(turn:DeveloperTurn) => { developerReading.turn = turn; }}} : {}),
          onExecutionKind: decision => { softwareBuildIntent = softwareBuildIntent || decision.kind === "software_build"; },
          requestId: request.headers.get("x-request-id") ?? taskProgressUserMessageId,
          conversationContext: JSON.stringify({recentUserTurns: attachmentHistory.filter(turn => turn.role === "user").slice(-6).map(turn => ({id:turn.id,text:turn.content}))})});
