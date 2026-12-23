@@ -198,6 +198,10 @@ begin
  end if;
  return null;
 end $function$;
+-- What an assessment has found is told from an assessment without a result also while the project is stopped.
+select pg_temp.patch('public.project_org_independent_failure(uuid,text)',
+$old$ or p.status<>'running' or $old$,
+$new$ or not (p.status='running' or p.status='blocked' and public.project_usage_metered(p.id)) or $new$);
 
 -- 6. The minute pass itself.
 select pg_temp.patch('public.project_standing_resume(uuid,jsonb)',
@@ -316,7 +320,7 @@ $new$);
 -- The finding of a deployed check names the step that failed: the next run and the plan read it, and a later step is another finding.
 select pg_temp.patch('public.project_org_independent_failure(uuid,text)',
 $old$coalesce(u.result->'check'->>'detail','Failed acceptance check')$old$,
-$new$coalesce('step '||(u.result#>>'{record,failure,step}')||' '||(u.result#>>'{record,failure,action}')||' "'||left(u.result#>>'{record,failure,selector}',200)||'"'||coalesce(', expected "'||left(s.v->'steps'->((u.result#>>'{record,failure,step}')::integer-1)->>'value',300)||'"','')||': ','')||coalesce(u.result->'check'->>'detail','Failed acceptance check')$new$);
+$new$case when public.project_usage_metered(p.id) then coalesce('step '||(u.result#>>'{record,failure,step}')||' '||(u.result#>>'{record,failure,action}')||' "'||left(u.result#>>'{record,failure,selector}',200)||'"'||coalesce(', expected "'||left(s.v->'steps'->((u.result#>>'{record,failure,step}')::integer-1)->>'value',300)||'"','')||': ','') else '' end||coalesce(u.result->'check'->>'detail','Failed acceptance check')$new$);
 -- A covered project never waits for the recovery of an old build: the upkeep of its coding task continues it.
 select pg_temp.patch('public.project_org_retained_native_build_wait(uuid)',
 $old$ AND p.deadline>now() AND p.approved_hash IS NOT NULL AND p.approved_hash=p.approval_hash
@@ -336,7 +340,7 @@ $new$ and (a.deadline>now() or public.project_usage_metered(p.id) and (m.project
 -- took the same project and the first result was lost. What holds a step longer than five is a request without an answer: then the next pass helps.
 select pg_temp.patch('public.claim_work_project()',
 $old$lease_until=now()+interval '2 minutes',updated_at=now() where id=p.id returning * into p;$old$,
-$new$lease_until=now()+interval '5 minutes',updated_at=now() where id=p.id returning * into p;$new$);
+$new$lease_until=now()+case when public.project_usage_metered(p.id) then interval '5 minutes' else interval '2 minutes' end,updated_at=now() where id=p.id returning * into p;$new$);
 -- What the owner of a covered project reads about a stop: the server goes on by itself, or his own word holds the work. Nothing is asked of him;
 -- the recorded reason stays in the impediment of the project.
 select pg_temp.patch('public.finish_work_project(uuid,uuid,text,jsonb)',
