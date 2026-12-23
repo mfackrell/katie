@@ -482,7 +482,7 @@ export function DeveloperScreen() {
     .filter((c) => c.purpose === "developer")
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return (
-    <div className="mx-auto max-w-5xl px-5 py-10 sm:px-10">
+    <div className="mx-auto max-w-5xl px-5 py-10 sm:px-10" data-testid="developer-intake-root">
       <Heading
         title="Developer Orchestrator"
         description="Have software built, changed and released. Projects start only here, never from a regular conversation."
@@ -554,7 +554,7 @@ export function NewConversationScreen() {
   const create = () => open(actor, text, specialist
     ? { draft: `Ask ${specialist.replaceAll("_", " ")} orchestrator to ${text}` } : {});
   return (
-    <div className="mx-auto max-w-3xl px-5 py-16">
+    <div className="mx-auto max-w-3xl px-5 py-16" data-testid="developer-intake-root">
       <Heading
         title="What would you like to get done?"
         description={
