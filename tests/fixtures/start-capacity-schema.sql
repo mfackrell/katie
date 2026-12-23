@@ -152,7 +152,11 @@ begin
 
   spec_required:=120000; spec_milestones:=1;
   spec_checkpoint_data:=payload->'evidence'->'savedSpecificationCheckpoint';
-  if spec_checkpoint_data is not null then
+  if spec_checkpoint_data->>'status'='revise' and public.project_usage_metered(p.id) then
+   if not exists(select 1 from mission_assignments j join agent_missions m on m.id=j.mission_id where j.id::text=spec_checkpoint_data->>'sourceJobId'
+    and m.project_id=p.id and m.project_kind='specification' and j.role in ('compose','revise')
+    and coalesce(j.result->>'text',j.result->>'rejectedSpecification') is not null) then raise exception 'Saved specification checkpoint does not belong to this project lineage';end if;
+  elsif spec_checkpoint_data is not null then
    select j.* into spec_source from mission_assignments j join agent_missions m on m.id=j.mission_id
     where j.id::text=spec_checkpoint_data->>'sourceJobId'
       and m.project_id=p.id and m.project_kind='specification' and j.status='completed'
@@ -166,19 +170,19 @@ begin
    spec_required:=90000; -- review 24K + revision 40K + final review 24K + routing 2K
    -- Derive equivalence from locked authoritative state, never caller evidence.
    spec_recovery_key:=encode(sha256(convert_to(project_canonical(jsonb_build_object('sourceHash',spec_hash,'objective',p.objective,'clarifications',coalesce(p.clarifications,''))),'UTF8')),'hex');
-   if exists(select 1 from project_events where project_id=p.id and event='specification_recovery_dispatched' and data->>'recoveryKey'=spec_recovery_key) then
+   if not public.project_usage_metered(p.id) and exists(select 1 from project_events where project_id=p.id and event='specification_recovery_dispatched' and data->>'recoveryKey'=spec_recovery_key) then
     spec_block:='This exact saved specification and authoritative requirements already had a recovery attempt. No equivalent work was launched; prior artifacts and charges remain recorded.';
    end if;
-  elsif exists(select 1 from mission_assignments j join agent_missions m on m.id=j.mission_id
+  elsif not public.project_usage_metered(p.id) and exists(select 1 from mission_assignments j join agent_missions m on m.id=j.mission_id
     where m.project_id=p.id and m.project_kind='specification' and (j.result->>'text' is not null or j.result->>'rejectedSpecification' is not null) and j.role in ('compose','revise')) then
    spec_block:='Saved specification artifacts must be recovered or explicitly diagnosed; blank regeneration is not authorized.';
   end if;
   select coalesce(sum(greatest(coalesce(actual_tokens,0),coalesce(reserved_tokens,0))),0) into spec_spent from agent_missions where project_id=p.id;
   spec_future:=spec_milestones*120000+benchmark_project_assessment_cap(p.id); -- existing child ceiling: development + whole-project assessment
-  if spec_block is null and p.token_allowance-spec_spent<spec_required+spec_future then
+  if spec_block is null and p.token_allowance-spec_spent<spec_required+spec_future and not public.project_usage_metered(p.id) then
    spec_block:=format('Mandatory specification stages require %s tokens and remaining development/assessment headroom requires %s; %s remain of %s after %s charged. Owner resource approval is required; no mission was launched.',spec_required,spec_future,greatest(0,p.token_allowance-spec_spent),p.token_allowance,spec_spent);
   end if;
-  if spec_block is null and (select count(*) from project_runs where project_id=p.id)+spec_milestones+2>p.max_missions then
+  if spec_block is null and (select count(*) from project_runs where project_id=p.id)+spec_milestones+2>p.max_missions and not public.project_usage_metered(p.id) then
    spec_block:='Mandatory specification, development and final assessment require additional mission slots. Owner resource approval is required; no mission was launched.';
   end if;
   if spec_block is not null then
@@ -233,7 +237,8 @@ begin
    -- lifecycle without paying another model to invent a task plan or research.
    update mission_assignments set status='completed',result=jsonb_build_object('output','Server-owned specification phase; no planning inference claimed.') where mission_id=spec_mid and job_key='plan';
    insert into mission_assignments(mission_id,job_key,role,agent_id,instruction,dependencies,payload) values
-    (spec_mid,'compose','compose',spec_agents[1],'Produce the assigned specification. Reuse the saved checkpoint verbatim when present; preserve the original requirements.','{}','{}'),
+    (spec_mid,'compose','compose',spec_agents[1],case when spec_checkpoint_data->>'status'='revise' then 'Write the next complete version of the specification. Start from the previous version, resolve every finding of its reviews and preserve the original requirements.'
+     else 'Produce the assigned specification. Reuse the saved checkpoint verbatim when present; preserve the original requirements.' end,'{}','{}'),
     (spec_mid,'review','review',spec_agents[2],'Independently verify the complete specification against the original requirements, reviewed research and saved findings.',array['compose'],'{}');
 
    if spec_cont.id is not null then
@@ -329,7 +334,7 @@ AS $function$ declare p work_projects;mid uuid;kind text;seq integer;contract js
    p_data:=p_data||jsonb_build_object('evidence',coalesce(p_data->'evidence','{}'::jsonb)||jsonb_build_object('packageExecutionAuthorizationId',(select authorization_id from project_package_execution_receipts where project_id=p.id)));
   end if;
   if p.active_mission_id is not null then raise exception 'A milestone is already bound';end if;
-  seq:=(select count(*)+1 from project_runs where project_id=p.id);if seq>p.max_missions then update work_projects set status='blocked',detail='Project milestone allowance exhausted.' where id=p.id;else
+  seq:=(select count(*)+1 from project_runs where project_id=p.id);if seq>p.max_missions and not public.project_usage_metered(p.id) then update work_projects set status='blocked',detail='Project milestone allowance exhausted.' where id=p.id;else
    kind:=p_data->>'kind';goal:=p_data->>'objective';if kind is distinct from p.phase or kind not in ('research','specification','development','assessment') or length(goal) not between 1 and 12000 then raise exception 'Invalid project milestone';end if;
    if kind='development' and (p.approved_hash is distinct from p.approval_hash or p.approved_hash is null or p.cycles>=p.max_cycles or p.phase<>'development') then raise exception 'Approved coding allowance required';end if;
    agents:=p.team;
@@ -936,6 +941,8 @@ begin
    end if;
   end if;
  end if;
+ if public.project_org_refused_plan(p.id) is not null or kind is null and p.phase='specification' and p.approved_hash is null
+  and p.active_mission_id is null and public.project_usage_metered(p.id) then kind:='plan_refused'; end if;
  if kind is null then return null; end if;
  standing:=public.project_standing_authorization(p.id);
  if standing is null then return null; end if;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
+import {planRoom} from './helpers/plan-room.mjs';
 
 // The plan of a covered project is revised until its independent review approves it. The project worker hands the newest
 // saved text and the reviews of the earlier versions to the next specification mission (selectPlanRevision), and the
@@ -10,17 +11,19 @@ import {gameFixture} from './fixtures/game-project.mjs';
 // recovery it had. The real workers run on recording stores; synthetic identifiers only.
 const load=modules();
 const {selectPlanRevision}=load('@/lib/projects/specification-recovery');
-const {digest,validateProjectPlan,canonical}=load('@/lib/projects/contract');
+const {digest,validateProjectPlan,canonical,projectPlanSchema,specificationView}=load('@/lib/projects/contract');
 const {PROJECT_ACCEPTANCE_IDS}=load('@/lib/projects/completion');
 const {fittedPlanRequest,IDENTICAL_PLAN}=load('@/lib/missions/plan-revision');
 const contract={path:'/board',scenarios:[{name:'Move token',steps:[{action:'click',selector:'#move'},{action:'expectText',selector:'#state',value:'Moved'}]}]};
 const plan=(version,more={})=>({name:'Token board',summary:`A usable board. Version ${version}.`,requirements:['Move the token.'],allowedPaths:['app/board/'],
  milestones:[{title:'Board',instruction:'Build the board and its moves.',contract}],finalContract:contract,...more});
 const text=(...args)=>JSON.stringify(validateProjectPlan(plan(...args)));
-// Within the form of a plan, and above the 20,000 characters that its last milestone and the final contract share.
+// Within the form of a plan, and above the 20,000 characters that a plan may count.
 const tooLong=version=>JSON.stringify(plan(version,{requirements:Array.from({length:30},(_,i)=>`Requirement ${i}: `+'the board keeps its state. '.repeat(17)),
  milestones:[1,2].map(n=>({title:'Step '+n,instruction:`Step ${n}. `+'Build it. '.repeat(330),contract}))}));
-const TOO_LONG=/Specification exceeds the bounded/;
+const TOO_LONG=/Specification needs [\d,]+ characters, maximum 20,000/;
+// A saved plan as its writer sees it.
+const seen=saved=>JSON.parse(JSON.stringify(specificationView(projectPlanSchema.parse(JSON.parse(saved)))));
 const gameText=version=>{const f=gameFixture();return JSON.stringify(validateProjectPlan({name:'Counter',summary:`A complete original counter game. Version ${version}.`,requirements:['Counter starts at zero and increments by one'],
  allowedPaths:f.allowedPaths,milestones:[{title:'Counter',instruction:'Implement the pure engine and the board.',contract:f.contract}],finalContract:f.contract,game:f.game}));};
 const OBJECTIVE='ORIGINAL USER OUTCOME (must remain authoritative):\nCreate a token board with a reset.';
@@ -77,9 +80,13 @@ test('an answer without the form of a plan never replaces an earlier text that h
 // A specification mission with the real mission worker. history: the jobs of the earlier missions, oldest first.
 // Both workers are loaded once; desk is the store of the test that runs.
 let desk;
-const {executeClaim}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async id=>desk.missions.get(id),
+// room: what the starts of a plan need, for the texts it is given for; every other plan has room.
+const room=planRoom(load),TOO_LARGE={version:1,fits:false,checks:[{name:'development.objective',chars:12640,limit:12000,milestone:1}]};
+const {executeClaim}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},...room,
+ '@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},
+ '@/lib/projects/start-capacity':{...room['@/lib/projects/start-capacity'],planCapacityOfProject:async(_db,_project,measured)=>desk.large?.has(digest(measured))?TOO_LARGE:{version:1,fits:true,checks:[]}},'@/lib/missions/store':{readMission:async id=>desk.missions.get(id),
  rpc:async(name,args)=>{assert.equal(name,'commit_mission_work');desk.commits.push(args);return true;}}})('@/lib/missions/worker');
-function mission({history=[],covered=true,profile=null,research='Reviewed research: the board needs no server.',evidence={}}={}){
+function mission({history=[],covered=true,profile=null,research='Reviewed research: the board needs no server.',evidence={},large}={}){
  const project=randomUUID(),recovery=selectPlanRevision(history),missions=new Map(),commits=[],inputs=[];
  for(const id of new Set(history.map(j=>j.mission_id)))missions.set(id,{mission:{id,project_id:project,project_kind:'specification'},jobs:history.filter(j=>j.mission_id===id)});
  const {text:_text,...reference}=recovery.checkpoint??{};
@@ -91,7 +98,7 @@ function mission({history=[],covered=true,profile=null,research='Reviewed resear
  // Runs one job. answer: what the model returns, or a function of what it is shown.
  const run=async(role,key,answer,{result=null,instruction='Produce the assigned specification.',dependencies=[]}={})=>{
   const job={id:randomUUID(),mission_id:m.id,job_key:key,role,agent_id:m.team[role==='review'?1:0].id,instruction,status:'running',payload:{},result,dependencies,attempts:1,lease:randomUUID()};
-  jobs.push(job);desk={missions,commits};
+  jobs.push(job);desk={missions,commits,large};
   const model=async(claim,instructions,input)=>{
    const shown=JSON.parse(input.split('\nEvidence and candidate:\n').at(-1));inputs.push({key,instructions,input,shown});
    return {text:typeof answer==='function'?answer(shown):answer,model:'fixture'};
@@ -109,7 +116,7 @@ test('the writer of the next mission gets the current plan and every review of t
  const h=mission({history});
  assert.ok((await h.run('compose','compose',text(5))).commit);
  const {shown,instructions}=h.inputs[0];
- assert.deepEqual(shown.previousPlan.specification,JSON.parse(text(4)));
+ assert.deepEqual(shown.previousPlan.specification,seen(text(4)));assert.match(JSON.stringify(shown.previousPlan),/contractRef stands for the identical finalContract content; return fully expanded JSON/);
  assert.match(shown.previousPlan.status,/not approved/);assert.equal(shown.previousPlan.characterLimit,20000);
  assert.deepEqual(shown.priorReviewFindings.map(r=>r.findings[0]),[4,3,2,1].map(n=>`Open point ${n}: the reset has no scenario.`));
  assert.equal(shown.objective,OBJECTIVE);assert.match(shown.projectEvidence.reviewedResearch.text,/no server/);
@@ -162,11 +169,11 @@ test('a saved game plan that was refused is not handed to a review again without
 test('a plan that breaks the form returns to its writer with the reason, in the mission and at the start of the next one',async()=>{
  const long=tooLong(3);
  const h=mission(),first=await h.run('compose','compose',long);
- assert.match(first.error,/^Invalid project specification: Specification exceeds/);assert.equal(first.saved.rejectedSpecification,long);
+ assert.match(first.error,/^Invalid project specification: Specification needs/);assert.equal(first.saved.rejectedSpecification,long);
  assert.ok((await h.run('compose','compose',text(1),{result:first.saved})).commit);
  const again=h.inputs[1].shown;
- assert.match(again.rejectedDraft.currentValidation,TOO_LONG);assert.equal(again.rejectedDraft.characterLimit,20000);assert.deepEqual(again.rejectedDraft.specification,JSON.parse(long));
- assert.equal(again.rejectedDraft.characters,canonical(JSON.parse(long)).length);
+ assert.match(again.rejectedDraft.currentValidation,TOO_LONG);assert.equal(again.rejectedDraft.characterLimit,20000);assert.deepEqual(again.rejectedDraft.specification,seen(long));
+ assert.equal(again.rejectedDraft.characters,canonical(seen(long)).length,'a contract that the plan repeats counts once');
 
  // Production's second project: both versions of its first mission were too long, and the review judged them all the same.
  const next=mission({history:written([[{text:long},refusal(1)],[{text:long.replace('Version 3','Version 4')},refusal(2)]])});
@@ -174,8 +181,21 @@ test('a plan that breaks the form returns to its writer with the reason, in the 
  const shown=next.inputs[0].shown;
  assert.match(shown.specificationValidationFeedback,TOO_LONG);assert.match(shown.rejectedDraft.specification.summary,/Version 4/);
  assert.deepEqual(shown.priorReviewFindings.map(r=>r.findings[0]),['Open point 2: the reset has no scenario.','Open point 1: the reset has no scenario.']);
- // A project that is not covered keeps its rule: the worker saves the text and the approval step judges it.
- assert.equal((await mission({covered:false}).run('compose','compose',long)).commit.p_result.text,long);
+ assert.match((await mission({covered:false}).run('compose','compose',long)).error,TOO_LONG,'the form is checked in every project');
+});
+
+test('a writer that starts from a valid version without room gets its measured numbers, and its next version is measured again',async()=>{
+ const large=new Set([digest(plan(2)),digest(plan(3))]),h=mission({history:written([[{text:text(1)},refusal(1)],[{text:text(2)},passed]]),large});
+ const first=await h.run('compose','compose',text(3));
+ const [{shown}]=h.inputs;
+ assert.deepEqual(shown.startCapacity,TOO_LARGE.checks);assert.match(shown.specificationValidationFeedback,/development\.objective 12,640 of 12,000 characters/);
+ assert.deepEqual(shown.rejectedDraft.specification,seen(text(2)));assert.equal('previousPlan' in shown,false);assert.equal(shown.priorReviewFindings.length,2);
+ assert.match(first.error,/does not fit its start/);assert.deepEqual([first.saved.rejectedSpecification,first.saved.startCapacity],[text(3),TOO_LARGE]);
+ assert.equal((await h.run('compose','compose',text(4),{result:first.saved})).commit.p_result.text,text(4));
+ // Without a measurement nothing is decided: the version is kept, and no model is asked.
+ const unknown=mission({history:written([[{text:text(1)},refusal(1)],[{text:text(2)},passed]]),large:{has(){throw Error('connection lost');}}});
+ const waiting=await unknown.run('compose','compose',()=>assert.fail('No request'));
+ assert.equal(waiting.saved.startCapacityUnavailable,true);assert.equal(waiting.saved.rejectedSpecification,text(2));
 });
 
 test('a saved plan is only read from the same project',async()=>{
@@ -218,25 +238,27 @@ test('what a request leaves out has an order: the oldest reviews, the end of the
 });
 
 // The real project worker on a recording store. answers: what the database says to a call; saved: rows of mission_assignments.
+const organization={'@/lib/projects/organization':{organizationProjectEvidence:async()=>desk.organization}},fitting=async()=>({version:1,fits:true,checks:[]});
 const {runProjectBatch}=modules({
+ '@/lib/projects/start-capacity':{...modules(organization)('@/lib/projects/start-capacity'),measureStart:fitting,planCapacity:async()=>desk.capacity??fitting()},
  '@/lib/projects/store':{projectRpc:(...args)=>desk.projectRpc(...args),projectRuns:async()=>desk.runs,acceptanceBinding:c=>c,milestoneEvidence:async list=>desk.evidence(list)},
  '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:table=>rows(table==='mission_assignments'?desk.saved:[])})},
  '@/lib/missions/store':{readMission:async id=>desk.missions.get(id)},'@/lib/agents/store':{readTask:async id=>({id})},
  '@/lib/agents/development':{dispatchOwnerRenewedNativeDevelopment:async()=>false,recoverUnusedNativeStartup:async()=>false,projectAcceptanceSchema:load('@/lib/agents/development').projectAcceptanceSchema,developmentPreview:async()=>null,maintainDeliveryAuthorizations:async()=>{}},
- '@/lib/projects/organization':{organizationProjectEvidence:async()=>desk.organization},
+ ...organization,
  '@/lib/projects/preview':{advanceDeployedPreview:async()=>null,verifyDeployedPreview:async()=>{throw Error('not used');},PreviewAccessUnavailable:class extends Error{}},
 })('@/lib/projects/worker');
 function rows(data){
  const q=Object.fromEntries(['select','update','eq','neq','not','in','is','lt','gt','order','range'].map(k=>[k,()=>q])),none=async()=>({data:null,error:null}),all=async()=>({data,error:null});
  return Object.assign(q,{limit:async()=>({data:[],error:null}),maybeSingle:none,single:none,returns:all,then:ok=>all().then(ok)});
 }
-function coordinator({project={},mission=null,runs=[],saved=[],answers={},organization={}}){
+function coordinator({project={},mission=null,runs=[],saved=[],answers={},organization={},capacity}){
  const calls=[],missions=new Map(runs.map(r=>[r.mission_id,{mission:{id:r.mission_id,project_id:null,status:r.outcome?.superseded?'blocked':'completed',result:r.kind==='research'?'Reviewed research: the board needs no server.':null},jobs:[]}]));
  const p={id:randomUUID(),actor_id:randomUUID(),chat_id:randomUUID(),objective:'Create a token board with a reset.',clarifications:'',repository_id:randomUUID(),repository_full_name:'example/board',status:'running',phase:'specification',
   spec:null,approval_hash:null,approved_hash:null,baseline_sha:'a'.repeat(40),verified_sha:null,preview:null,milestone_index:0,cycles:0,max_cycles:8,max_missions:64,token_allowance:600000,team:[],profile:'software',
   deadline:new Date(Date.now()+3600000).toISOString(),active_mission_id:mission?.id??null,lease:randomUUID(),detail:null,result:null,organization_version:1,...project};
  if(mission)missions.set(mission.id,{mission:{project_id:p.id,...mission},jobs:[]});
- const own={runs,saved,missions,organization,
+ const own={runs,saved,missions,organization,capacity,
   evidence:list=>(own.milestones=list).map(r=>({phase:r.kind,missionStatus:r.outcome?.superseded?'blocked':'completed',result:missions.get(r.mission_id).mission.result,evidence:r.outcome??{}})),
   projectRpc:async(name,args)=>{
    calls.push({name,args:structuredClone(args)});
@@ -278,6 +300,17 @@ test('a plan that passed its review without a valid form goes back to its writer
  const valid={id:randomUUID(),project_kind:'specification',status:'completed',result:text(1)},c=coordinator({project:{repository_id:null},mission:valid,runs:[research(),{kind:'specification',mission_id:valid.id,ordinal:2,milestone_index:0,outcome:null}]});
  await c.pass();
  assert.equal(c.named('project_org_revise_plan').length,0);assert.equal(c.named('finish_work_project')[0].args.p_action,'spec');
+});
+
+test('a reviewed plan that is too large for a start goes back to its writer in a covered project; another project stops with the numbers',async()=>{
+ for(const covered of [true,false]){
+  const mission={id:randomUUID(),project_kind:'specification',status:'completed',result:text(1)};
+  const c=coordinator({mission,capacity:TOO_LARGE,runs:[research(),{kind:'specification',mission_id:mission.id,ordinal:2,milestone_index:0,outcome:null}],answers:{project_org_revise_plan:covered}});
+  await c.pass();
+  const [asked]=c.named('project_org_revise_plan'),ended=c.named('finish_work_project').map(x=>[x.args.p_action,x.args.p_data.detail]);
+  assert.match(asked.args.p_invalid,/^Start capacity exceeded: development\.objective 12,640 of 12,000 characters/);
+  assert.deepEqual(ended.map(([action])=>action),covered?[]:['block']);if(!covered)assert.match(ended[0][1],/^Start capacity exceeded: /);
+ }
 });
 
 test('a management session that ended while the project was being claimed is not taken for the plan',async()=>{

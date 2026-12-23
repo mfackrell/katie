@@ -12,6 +12,7 @@ let current;
 const capacityModule=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>current.client()}})('@/lib/projects/start-capacity');
 const {START_CAPACITY_PREFIX,startCapacityDetail,startCapacityFeedback,StartCapacityUnavailable}=capacityModule;
 const load=modules({
+ '@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},
  '@/lib/missions/inspection':{workflowInspection:async()=>null},
  '@/lib/missions/store':{readMission:async()=>({mission:current.mission,jobs:current.jobs}),rpc:async(name,args)=>current.rpc(name,args)},
  '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>current.client()},

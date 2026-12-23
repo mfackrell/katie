@@ -345,7 +345,7 @@ test('an order is not refused for a size its lead could only guess, and its lead
   assert.deepEqual([stored.smart.inventory.map(x => x.item), stored.smart.instruction, stored.smart.parentObjective], [order.smart.inventory.map(x => x.item), order.smart.instruction, LEAD]);
   assert.match(s.instruction(), /name the assignment ids it needs and write every other fact into the instruction/);
   assert.match(s.instruction(), /by its full id \(a shortened id names nothing\)/);
-  assert.match(s.instruction(), /they are no reason to split work, whatever a general rule above says/);
+  assert.match(s.instruction(), /they are no reason to split work, whatever a rule above or below says/);
   assert.match(s.instruction(), /run one after the other as you list them/);
   assert.match(s.instruction(), /at most one in a decision.*ready alone lets the rest run/);
   // Where usage is a limit the lead splits the list itself, and is told so, as before.
