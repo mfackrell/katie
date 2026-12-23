@@ -80,7 +80,7 @@ test('an answer without the form of a plan never replaces an earlier text that h
 // A specification mission with the real mission worker. history: the jobs of the earlier missions, oldest first.
 // Both workers are loaded once; desk is the store of the test that runs.
 let desk;
-const {executeClaim}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async id=>desk.missions.get(id),
+const {executeClaim}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},'@/lib/missions/store':{readMission:async id=>desk.missions.get(id),
  rpc:async(name,args)=>{assert.equal(name,'commit_mission_work');desk.commits.push(args);return true;}}})('@/lib/missions/worker');
 function mission({history=[],covered=true,profile=null,research='Reviewed research: the board needs no server.',evidence={},objective=OBJECTIVE}={}){
  const project=randomUUID(),recovery=selectPlanRevision(history),missions=new Map(),commits=[],inputs=[];
@@ -211,7 +211,7 @@ test('an answer of the reviewer that cannot be used is asked for once more with 
   const h=mission({covered});await h.run('compose','compose',text(1));
   const job={id:randomUUID(),mission_id:h.m.id,job_key:'review',role:'review',agent_id:h.m.team[1].id,instruction:'Review it.',status:'running',payload:{},result:null,dependencies:['compose'],attempts:0,lease:randomUUID()};
   h.jobs.push(job);const seen=[],commits=[];let free=true;
-  const {runMissionBatch}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async()=>({mission:h.m,jobs:h.jobs}),
+  const {runMissionBatch}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},'@/lib/missions/store':{readMission:async()=>({mission:h.m,jobs:h.jobs}),
    rpc:async(name,args)=>{if(name==='commit_mission_work'){commits.push(args);return true;}if(!name.startsWith('claim_mission_work')||!free)return null;free=false;job.attempts++;return {mission:h.m,job};}}})('@/lib/missions/worker');
   const model=async(_claim,instructions,input)=>{seen.push({instructions,input});return {text:seen.length===1?unusable:second,model:'fixture'};};
   await runMissionBatch(model);

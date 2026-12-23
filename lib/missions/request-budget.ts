@@ -25,7 +25,7 @@ export function lifecycleContextLimit(role:unknown,mission:{project_kind?:unknow
  return gameSpecification||gameAssessment?96000:DEFAULT_MISSION_INPUT_LIMIT;
 }
 export function missionInputLimit(claim:Claim):number {
- const evidence=claim.mission.project_evidence as {projectProfile?:string;gameContract?:unknown;gameRules?:unknown;savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown;organizationNodeId?:unknown;providerContinuationWindow?:unknown}|null;
+ const evidence=claim.mission.project_evidence as {projectProfile?:string;gameContract?:unknown;gameRules?:unknown;savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown;repositoryReading?:unknown;organizationNodeId?:unknown;providerContinuationWindow?:unknown}|null;
  // Management evidence includes source history, current SMART contracts and
  // worker results. Reuse the existing evidence envelope only for a project-
  // bound management assignment; native claim/node and financial admission still
@@ -44,6 +44,8 @@ export function missionInputLimit(claim:Claim):number {
  const repositoryAudit=Boolean(claim.mission.repository_id)&&readOnlyRepositoryObjective(claim.mission.objective);
  const operationalAudit=/\baudit\b/i.test(claim.mission.objective)&&/\b(?:workflow|operational|assignment histor|execution record)/i.test(claim.mission.objective);
  const recoveredSpecificationStage=isPlanRevision(claim.mission)||['review','revise'].includes(claim.job.role)&&claim.mission.project_kind==='specification'&&Boolean(evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery);
+ // A specification is written and reviewed against the source of its repository; both fit one request with the plan.
+ const readSpecification=claim.mission.project_kind==='specification'&&Boolean(evidence?.repositoryReading);
  // A complete generated game completion report must fit its independent review.
  // Keep compose output bounds unchanged; native token/$ admission is authoritative.
  const gameCompletionReview=claim.job.role==='review'&&Boolean(evidence?.gameContract||evidence?.gameRules)&&['development','assessment'].includes(claim.mission.project_kind??'');
@@ -51,7 +53,7 @@ export function missionInputLimit(claim:Claim):number {
  // Use the existing large-input envelope only for this delegated management work.
  const packageManagement=Boolean(claim.mission.project_id)&&claim.mission.project_kind==='management'&&claim.job.role==='work'&&typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string';
  if(gameCompletionReview)return developmentPackageInputLimit('review',true);
- return packageManagement||finalStage&&((evidence?.projectProfile==='game'&&claim.mission.project_kind==='specification')||recoveredSpecificationStage||repositoryAudit||operationalAudit)?96000:DEFAULT_MISSION_INPUT_LIMIT;
+ return packageManagement||finalStage&&((evidence?.projectProfile==='game'&&claim.mission.project_kind==='specification')||recoveredSpecificationStage||readSpecification||repositoryAudit||operationalAudit)?96000:DEFAULT_MISSION_INPUT_LIMIT;
 }
 /** Size the first audited deliverable for its full evidence-backed scope. A
  * known short word cap stays small; an unbounded audit must not buy a predictably
@@ -61,8 +63,8 @@ export function missionOutputLimit(claim:Claim,input:string):number {
  if(['compose','revise'].includes(claim.job.role)){
   if(claim.mission.project_kind==='specification'&&(claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game')return (claim.mission.project_evidence as {specificationBudget?:{version?:number}})?.specificationBudget?.version===2?10000:16000;
   // Recovery needs room for retained input findings, not a larger deliverable.
-  const evidence=claim.mission.project_evidence as {savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown}|null;
-  if(claim.mission.project_kind==='specification'&&evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery&&!isPlanRevision(claim.mission))return 6000;
+  const evidence=claim.mission.project_evidence as {savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown;repositoryReading?:unknown}|null;
+  if(claim.mission.project_kind==='specification'&&evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery&&!isPlanRevision(claim.mission)&&!evidence?.repositoryReading)return 6000;
   const limit=claim.mission.project_kind==='specification'?null:measureDeliverable(claim.mission.objective,'').wordLimit;
   return missionInputLimit(claim)>48000&&(limit===null||limit>1200)?12000:6000;
  }

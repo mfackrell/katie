@@ -68,7 +68,7 @@ const RESEARCH_KEPT=4000;
 /** The request with as much of its evidence as its limit holds. The reviews of the oldest versions are left out first, then the
  * end of the research text, and for a writer the text to start from. The newest review is about the current plan: it stays
  * complete, unless it alone is longer than the room that the requirements and the plan leave. */
-export function fittedPlanRequest<T extends object>(request:T,fits:(request:T)=>boolean):T{
+export function fittedPlanRequest<T extends object>(request:T,fits:(request:T,reserved:number)=>boolean,reading=0):T{
  const data=request as Row,key=data.priorFindings!==undefined?'priorFindings':'priorReviewFindings',reviews=(data[key]??[]) as Row[];
  const evidence=data.projectEvidence as Row|undefined,research=evidence?.reviewedResearch as Row|undefined,text=typeof research?.text==='string'?research.text:'';
  const draftKey=data.previousPlan!==undefined?'previousPlan':data.rejectedDraft!==undefined?'rejectedDraft':null;
@@ -82,7 +82,8 @@ export function fittedPlanRequest<T extends object>(request:T,fits:(request:T)=>
   for(let characters=text.length-2000;characters>RESEARCH_KEPT-2000;characters-=2000)parts.push([newest,Math.max(RESEARCH_KEPT,characters),draft]);
  }
  for(const finding of [4000,2000,1000,500])parts.push([newest,Math.min(text.length,RESEARCH_KEPT),true,finding]);
- for(const part of parts){const fitted=build(...part);if(fits(fitted))return fitted;}
+ // The source of the repository takes the room of the older reviews and of the end of the research, never that of the plan.
+ for(const room of reading?[reading,0]:[0])for(const part of room?parts.filter(([,,draft,finding])=>draft&&finding===undefined):parts){const fitted=build(...part);if(fits(fitted,room))return fitted;}
  return request;
 }
 function shortened(review:Row,limit:number):Row{

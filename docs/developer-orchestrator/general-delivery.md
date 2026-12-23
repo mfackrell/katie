@@ -233,11 +233,9 @@ ordered analyses ended this way. For a project whose usage is a record, `project
   (`20261222100250_ordered_work_corrections.sql`). An identifier of another project is only such a name.
 
 `lib/missions/ordered-work.ts` lays this out in the room of one request: the order is always whole, short texts are too, and
-long ones share what is left and say that they are shortened. A repository review keeps the room of its source files. It is
-offered the files that its order names first, because the list of a large repository ends early; a readable file that the list
-leaves out can be chosen as well, and a chosen path that does not exist is reported instead of failing the order. The
-instruction of the leads says what a worker receives, so that an order names the assignments it needs by their full
-identifiers and writes every other fact into its text.
+long ones share what is left and say that they are shortened. A repository review keeps the room of its source files; how
+they are chosen stands in the next section. The instruction of the leads says what a worker receives, so that an order names
+the assignments it needs by their full identifiers and writes every other fact into its text.
 
 An answer that is cut at its limit is repeated once, on the same model. Where usage is a record the repetition has the whole
 room of an answer (12,000 tokens) at once; elsewhere it has twice the first limit, at most the same. An order for a complete
@@ -273,6 +271,60 @@ project with such an order could not be completed. What a failed order left open
 A lead can only guess how long the named texts are, and most decisions that these projects had refused were refused for a
 guess slightly above the room of one request. The size of a direct order therefore refuses nothing where usage is a record.
 Where usage is a limit, an order keeps the request it was sized for, and a list that is too long goes back to be split.
+
+### A plan is written against the repository
+
+The specification names files, routes, selectors, visible texts, helpers and tests. Its writer and its reviewers had only
+the research, which reads the web, so a plan for existing software was written against a repository nobody had looked at.
+Its review then refused it for exactly that: baseline claims without evidence, test hooks and directories that do not exist.
+A Project Director that ordered a repository review first got no further: the file list its worker chose from ended after 430
+of 2,136 files, at the letter "l" of the alphabet, so four reviews in a row reported that the source was not included.
+
+For a project whose usage is a record and that has a repository, the first step of a specification mission that writes now
+reads the repository before it writes (`lib/missions/specification-reading.ts`):
+
+- It reads the commit the work starts from: the verified head or the starting commit of the earlier work, otherwise the head
+  of the default branch.
+- A model chooses up to twelve files from the names of the readable files, by directory. It gets the outcome and, where they
+  exist, the earlier work's files, the plan and what its reviews found, the current review first. A second choice follows with
+  the first excerpts at hand. In a very large repository the list shows the directories and names closest to the assignment
+  and counts the others, which can still be chosen.
+- The excerpts share 45,000 characters. A file that fits is shown completely; a longer one is shown around the wanted words,
+  its declarations, routes and hooks, with the line numbers of the file. `layout` names what lies beside the files and counts
+  the rest.
+- A chosen path that does not exist in the commit is reported as absent, so nobody has to guess whether it does. A path that
+  exists but was not read (a directory, a secret, a lock file, a file of another kind or of more than a megabyte, a file the
+  host did not deliver) is reported as not read, so nobody takes it for missing.
+- The reading is saved once for the mission (`mission_repository_readings`, `checkpoint_mission_repository_reading`,
+  supabase/migrations/20261222100270_specification_reads_repository.sql), because the context of an admitted mission can no
+  longer change. The writer, both reviews and the revision see this one reading, and a review a lead commissions is prepared
+  with it, so nobody judges a plan by another commit than the one it was written against. A mission that continues a refused
+  plan makes its own reading, for that plan and its findings.
+- The phase rule says what follows from it (`specificationPhaseRule`): every existing name in the plan comes from the reading,
+  the earlier work or the request; every other name is new, and the plan says that this work creates it. It also says how the
+  browser contract is executed: on the built application without network, sign-in or stored data, and on the deployment in a
+  signed-out browser. The contract covers what the application itself shows there. What needs a session, an AI model, saved
+  data or another person stays a requirement, names its own proof and is judged after deployment.
+- A specification with a reading has 96,000 characters for a request and room for a complete plan in every step. When a
+  request would be longer, only the excerpts are shortened (`requestWithReading`), never the plan, the findings or the
+  requirements; the lines that declare or address something stay longest.
+- The writer of a revision gets the reviewer's own advice beside the checks that failed.
+
+A repository that cannot be read does not stop the work, and neither does a choice of files that fails: chance files are not
+saved as the mission's view of the repository. The step continues as before, its saved result says why
+(`repositoryReadingUnavailable`), and the next step that writes tries again. A choice of files takes at most 45 seconds, each
+call to GitHub 15, and no second choice starts after 70 seconds, so that the plan keeps most of the worker's time; a text that
+still runs out of time is written once more with the saved reading. A project whose usage is limited keeps the calls and
+requests it was planned with. When a project stops being covered while its plan is written, the requests with the reading may
+need more than its mission is allowed; it then waits at the review and goes on once it is covered again.
+
+Ordered repository reviews (`repository_review`) and read-only audits use the same selection. The files that the order names
+come first, a file that the list leaves out can be chosen, and a path that does not exist or was not read is reported instead
+of failing the work. When the answer names no file that can be read, or has a wrong form, the files whose names are closest
+to the order are read and the record says so; a provider that does not answer is asked again by the next attempt. Where usage
+is a record, a review chooses twice and shows up to eight files with 24,000 characters; otherwise it chooses once, and its
+question and its six files keep the size such work was planned with. Where usage is a record, the files are chosen for the
+order together with the texts it names. The excerpts take the room that the request leaves.
 
 ### A changed objective
 
