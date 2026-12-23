@@ -218,6 +218,16 @@ test('a run that stopped early never makes the next plan smaller', () => {
     }
     assert.equal(next.basis.observed.expected.nativeCalls, first.basis.observed.expected.nativeCalls);
   }
+  // The host records a phase that committed nothing with its few calls. They raise nothing and make the rest no cheaper:
+  // what people are told to expect stays what it was before the first run.
+  const recorded = completed => amend(stopped(4), i => { i.history.phases = [4, 4].map(calls => ({stage: 'implementation', completed, calls, inputTokens: calls * 12500, outputTokens: calls * 500, seconds: calls * 10})); });
+  const told = deliveryPlan(recorded(false)), expected = plan => plan.basis.observed.expected;
+  assert.equal(told.basis.observed.native.phases.implementation.source, 'observed');
+  assert.deepEqual([expected(told).nativeCalls, expected(told).nativeTokens], [expected(first).nativeCalls, expected(first).nativeTokens]);
+  for (const phase of NATIVE_PHASES) assert.equal(told.native.phases[phase].maxCalls, first.native.phases[phase].maxCalls, phase);
+  assert.match(told.contingency.statement, /this task's observed usage, never below the policy priors, which alone size a phase that was never observed, plus/);
+  // A phase that ended with a result shows what the work costs.
+  assert.ok(expected(deliveryPlan(recorded(true))).nativeCalls < expected(first).nativeCalls);
   // A run that needed more than the prior still raises it, for its calls and for the size of one call.
   const long = deliveryPlan(stopped(80));
   assert.equal(long.native.phases.implementation.maxCalls, Math.ceil(80 * policy.native.margins.callsPercent / 100));

@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {modules} from './helpers/load-project-modules.mjs';
+import {deliveryPolicyDigest} from '../scripts/benchmark/delivery-plan.mjs';
 
 // One pass of maintainDeliveryAuthorizations (lib/agents/development.ts), run as written against a database that
 // answers its queries from a small set of rows. Which tasks the pass reads, which it leaves to the dispatcher, and
@@ -33,7 +34,8 @@ const needsOwner={state:'none',stale:false,capacity:null,snapshotHash:'h'.repeat
 // claims: the recorded dispatch claims of a task (by task id, newest first), or null when they cannot be read; losses:
 // the same for the dispatches found lost. impediment: the latest recorded one of a task (by task id). qualified: what
 // the check of the running release answers (a commit, null, or an error it throws).
-function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,limits=policy,now=NOW,live={},claims={},losses={},impediment={},qualified=null,release='c'.repeat(40)}){
+// plans: the plan the newest approval of a task holds (by task id).
+function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,limits=policy,now=NOW,live={},plans={},claims={},losses={},impediment={},qualified=null,release='c'.repeat(40)}){
  const seen={statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],grantReads:[],impediments:[],named:[],claimReads:[],lossReads:[],paused:[],committed:[],releaseAsked:0};
  const answer=(table,calls)=>{
   const where=(kind,column)=>calls.find(call=>call[0]===kind&&call[1]===column)?.[2];
@@ -66,7 +68,9 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,limits=poli
  const db={from:table=>{const calls=[];const q={select(columns){calls.push(['select',columns]);return q;},eq(column,value){calls.push(['eq',column,value]);return q;},
    in(column,values){calls.push(['in',column,[...values]]);return q;},is(){return q;},or(){return q;},order(column,options){calls.push(['order',column,options]);return q;},limit(count){calls.push(['limit',count]);return q;},
    returns:async()=>shaped(answer(table,calls),calls),maybeSingle:async()=>{const rows=shaped(answer(table,calls),calls);return {data:rows.data[0]??null,error:null};}};return q;},
-  rpc:async(name,args)=>{assert.equal(name,'benchmark_lifecycle_live');seen.live.push(args.p_task);return {data:live[args.p_task]??needsOwner,error:null};}};
+  rpc:async(name,args)=>{
+   if(name==='developer_delivery_capacity')return {data:{plan:plans[args.p_task]??null},error:null};
+   assert.equal(name,'benchmark_lifecycle_live');seen.live.push(args.p_task);return {data:live[args.p_task]??needsOwner,error:null};}};
  const context={Date:clock(now),process:{env:{KATIE_NATIVE_BENCHMARK_DISPATCH:'enabled',VERCEL_ENV:'production',VERCEL_GIT_COMMIT_SHA:release}},console:{warn(){},error(){},info(){}},
   getSupabaseAdminClient:()=>db,deliveryPolicy:{upkeep:limits},...upkeepHelpers,
   standingAuthorization:async()=>{seen.coverageAsked++;if(coverage===null)throw Error('standing authorization unavailable');return coverage?'authorization':null;},
@@ -220,6 +224,31 @@ test('a blocked task whose claimed approval allows no further run is planned in 
  const next=pass({tasks,approvals,live:{'t-stopped':{...asks('a-stopped'),continuation:{eligible:true,reason:'lost_dispatch',ownerDecisionRequired:false,previousReleaseSha:'1'.repeat(40)}}}});
  await next.summary;
  assert.deepEqual([next.seen.continued,next.seen.proposed],[['t-stopped'],[]]);
+});
+
+test('under the standing authorization the next run is sized by the policy this server runs',async()=>{
+ // A release that changes the policy finds a plan of the former one: decided, with runs left after a stop that may be
+ // continued, or still a proposal that nobody decided. Either would give the next run the former caps.
+ const current={policyDigest:deliveryPolicyDigest(JSON.parse(readFileSync('config/delivery-policy.json','utf8')))},former={policyDigest:'0'.repeat(64)};
+ const blocked=id=>({id,status:'blocked',repository_full_name:'owner/repo',external:{developerApprovalId:'a-'+id,developerDispatchSince:old,attempted:true,receipt:{outcome:'BLOCKED',run_id:5}}});
+ const tasks=[blocked('t')],approvals=[approval('a-t','t',{consumed_at:old})];
+ const continuable={state:'none',stale:false,proposal:null,capacity:{approvalId:'a-t',consumed:true},snapshotHash:'h'.repeat(64),taskId:'t',
+  continuation:{eligible:true,reason:'infrastructure',ownerDecisionRequired:false,previousReleaseSha:'1'.repeat(40)}};
+ const undecided=plan=>({state:'pending',stale:false,proposal:{id:'p',proposal:{proposed:{delivery:plan}}},capacity:{approvalId:'a-t',consumed:true},snapshotHash:'h'.repeat(64),taskId:'t',
+  continuation:{eligible:false,reason:'stop_reason_terminal',ownerDecisionRequired:true}});
+ const steps=async options=>{const h=pass({tasks,approvals,...options});await h.summary;return [h.seen.continued,h.seen.proposed,h.seen.committed];};
+ assert.deepEqual(await steps({live:{t:continuable},plans:{t:former}}),[[],['t'],[]],'a decided plan of the former policy gives no further run');
+ assert.deepEqual(await steps({live:{t:undecided(former)}}),[[],['t'],[]],'nor is its proposal committed');
+ // A plan of this policy goes on as before, and so does one whose policy cannot be read.
+ for(const plan of [current,{},null]){
+  assert.deepEqual(await steps({live:{t:continuable},plans:{t:plan}}),[['t'],[],[]],JSON.stringify(plan));
+  assert.deepEqual(await steps({live:{t:undecided(plan)}}),[[],[],['t']],JSON.stringify(plan));
+ }
+ // Without the standing authorization, or while it cannot be read, the owner's decision and the owner's proposal stand.
+ for(const coverage of [false,null]){
+  assert.deepEqual(await steps({live:{t:continuable},plans:{t:former},coverage}),[['t'],[],[]],String(coverage));
+  assert.deepEqual(await steps({live:{t:undecided(former)},coverage}),[[],[],[]],String(coverage));
+ }
 });
 
 // Saved positions as approvals record them: the commit a first run starts from, the clean boundary a run leaves that

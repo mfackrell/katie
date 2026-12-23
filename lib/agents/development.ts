@@ -2,11 +2,11 @@ import {authenticateTask4aVerifierRelease} from '../../scripts/benchmark/task4a-
 import {task4aVerifierReader,validateTask4aVerifierCheckpoint} from '../../scripts/benchmark/task4a-verifier-recovery.mjs';
 import {authenticateTask4aFailedRun,loadTask4aLinkedDiagnostics} from '../../scripts/benchmark/task4a-failed-run-link.mjs';
 import {encodeDeveloperHandoff,readDeveloperHandoff,classifyDeveloperDispatchAuthority,type DeveloperDispatchPayload} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
-import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryContinued,FirstRunBaseline,DispatchStop} from '@/lib/projects/lifecycle-owner-types';
+import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryStoredProposal,DeliveryContinued,FirstRunBaseline,DispatchStop} from '@/lib/projects/lifecycle-owner-types';
 import deliveryPolicy from '@/config/delivery-policy.json';
 import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,fruitlessDispatchWait,samePosition,endsWithDeployment,RELEASE_UNQUALIFIED,recordLifecycleImpediment,recordDispatchRefusal,recordDispatchPause,type SavedPosition} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
-import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval} from '@/lib/projects/delivery-upkeep';
+import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval,sizedByAnotherPolicy} from '@/lib/projects/delivery-upkeep';
 import {awaitsDecision,commitOnStandingAuthorization,projectStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
@@ -910,6 +910,14 @@ export async function maintainDeliveryAuthorizations(){
    const live=read.data;snapshotHash=live.snapshotHash;
    // The one dispatch of a blocked task's claimed approval is over; what the database asks for it is done in this pass.
    let action=deliveryUpkeepAction(live,process.env.VERCEL_GIT_COMMIT_SHA??null,task.status==='blocked'?claimedDispatchApproval(task.external):null);
+   // The caps of a plan are the ones its policy gave it. Under the owner's standing authorization the next run is sized by
+   // the policy this server runs: neither a decided plan nor an undecided proposal of another policy goes on. Without that
+   // authorization the owner's decision, or the proposal the owner was asked about, stands.
+   if(action==='continue'||awaitsDecision(live)){
+    const plan=action==='continue'?(await db.rpc<DeliveryCapacity>('developer_delivery_capacity',{p_task:task.id})).data?.plan
+     :(live.proposal?.proposal as Partial<DeliveryStoredProposal>|undefined)?.proposed?.delivery;
+    if(sizedByAnotherPolicy(plan)&&await coverage(authority)===true)action='propose';
+   }
    if(action==='wait'){
     if(!awaitsDecision(live))continue;
     const covered=await coverage(authority);

@@ -31,6 +31,12 @@ amounts, fail closed) are unchanged.
   one run that wrote nothing gave the next one a fifth of the room, and that one
   could not write anything either. The same holds for the seconds of a call, from
   which the number of runs follows.
+- A plan carries the digest of the policy that sized it. Under the owner's
+  standing authorization the next run always gets the caps of the policy the
+  server runs: a decided plan of another policy is not continued and a waiting
+  proposal of another policy is not committed, a new one is made and decided in
+  the same pass (`sizedByAnotherPolicy`, lib/projects/delivery-upkeep.ts). Where
+  the owner decides, the owner's decision and the owner's proposal stand.
 - The plan states two different amounts and they must not be confused:
   the **maximum authorized exposure** (what every ledger is raised to cover,
   the worst case) and the **expected cost** (what the remaining work is

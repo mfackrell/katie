@@ -1,3 +1,5 @@
+import deliveryPolicy from '@/config/delivery-policy.json';
+import {deliveryPolicyDigest} from '../../scripts/benchmark/delivery-plan.mjs';
 import type {LifecycleLive} from './lifecycle-owner-types';
 
 const COMMIT=/^[a-f0-9]{40}$/;
@@ -34,6 +36,12 @@ export function dispatchClaimedAt(external:unknown):number|null{
 export function claimedDispatchApproval(external:unknown):string|null{
  const saved=record(external);
  return saved&&typeof saved.developerApprovalId==='string'&&saved.developerApprovalId!==''&&typeof saved.developerDispatchSince==='string'?saved.developerApprovalId:null;
+}
+
+/** Whether a delivery plan was sized by another policy than the one this server runs (pure). A plan that names none is not judged. */
+export function sizedByAnotherPolicy(plan:unknown):boolean{
+ const named=record(plan)?.policyDigest;
+ return typeof named==='string'&&named!==deliveryPolicyDigest(deliveryPolicy);
 }
 
 /**

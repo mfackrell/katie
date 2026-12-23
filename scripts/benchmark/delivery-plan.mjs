@@ -292,12 +292,14 @@ function historyOf(history) {
   const runs = (Array.isArray(source.native?.runs) ? source.native.runs : [])
     .map(run => group(run, ['calls', 'reservedTokens', 'actualTokens', 'peakReservedTokens'], 'history.native.runs'))
     .filter(run => run.calls > 0);
-  const phases = Object.fromEntries(NATIVE_PHASES.map(phase => [phase, {instances: 0, calls: 0, maxCalls: 0, seconds: 0}]));
+  const phases = Object.fromEntries(NATIVE_PHASES.map(phase => [phase, {instances: 0, unfinished: 0, calls: 0, maxCalls: 0, seconds: 0}]));
   for (const item of Array.isArray(source.phases) ? source.phases : []) {
     const phase = STAGE_PHASE[item?.stage];
     if (!phase || !isInt(item.calls) || item.calls === 0) continue;
     const seconds = Number.isFinite(item.seconds) && item.seconds > 0 ? Math.ceil(item.seconds) : 0;
     phases[phase].instances += 1;
+    // The host marks a writing phase that committed nothing.
+    if (item.completed === false) phases[phase].unfinished += 1;
     phases[phase].calls = safe(phases[phase].calls + item.calls, 'history.phases.calls');
     phases[phase].maxCalls = Math.max(phases[phase].maxCalls, item.calls);
     phases[phase].seconds = safe(phases[phase].seconds + seconds, 'history.phases.seconds');
@@ -389,9 +391,11 @@ function phaseEstimate(phase, context) {
   const writes = phase === 'implementation' || phase === 'repair';
   const runCalls = observed.runs.reduce((most, run) => Math.max(most, run.calls), 0);
   const prior = priorCalls(phase, scope, knownDefects, policy);
+  // The same holds for what the phase is expected to use, as long as one of the observed instances ended without a result.
+  const average = seen => Math.max(ceilDiv(seen.calls, seen.instances), seen.unfinished ? prior : 0);
   let basis, expected, source;
-  if (own.instances) { basis = own.maxCalls; expected = ceilDiv(own.calls, own.instances); source = 'observed'; }
-  else if (kin.instances) { basis = kin.maxCalls; expected = ceilDiv(kin.calls, kin.instances); source = 'observed_kindred_phase'; }
+  if (own.instances) { basis = own.maxCalls; expected = average(own); source = 'observed'; }
+  else if (kin.instances) { basis = kin.maxCalls; expected = average(kin); source = 'observed_kindred_phase'; }
   else if (writes && runCalls) { basis = runCalls; expected = Math.max(runCalls, prior); source = 'observed_run'; }
   else { basis = prior; expected = prior; source = 'prior'; }
   const maxCalls = Math.max(policy.native.phases[phase].minimumCalls, percent(Math.max(basis, prior), policy.native.margins.callsPercent, 'calls'));
@@ -449,7 +453,9 @@ function assemble(context, contingencyRepairs, contingencyTurnLimit) {
   const expectedReviews = maxReviews ? Math.min(maxReviews + 1, expectedRepairs + (REVIEW_LEAD[nextAction] ? 1 : 0)) : 0;
   const expectedNativeCalls = implementing * estimate.implementation.expectedCalls + expectedRepairs * estimate.repair.expectedCalls +
     expectedReviews * Math.min(reviewCalls, Math.max(estimate.review.expectedCalls, estimate.final_review.expectedCalls));
-  const expectedPerCall = observed.native.calls > 0 ? ceilDiv(observed.native.actualTokens, observed.native.calls) : policy.native.expected.tokensPerCall;
+  // Calls of phases that ended without a result are the short ones at the start of a conversation.
+  const unfinished = NATIVE_PHASES.some(phase => observed.phases[phase].unfinished) || !NATIVE_PHASES.some(phase => observed.phases[phase].instances);
+  const expectedPerCall = Math.max(observed.native.calls > 0 ? ceilDiv(observed.native.actualTokens, observed.native.calls) : 0, unfinished ? policy.native.expected.tokensPerCall : 0);
   const expectedNativeTokens = Math.min(nativeTokens, times(expectedNativeCalls, expectedPerCall, 'native.expected'));
 
   // Wall time: every native call plus one verification pass per resume, implementation and repair round.
@@ -570,8 +576,7 @@ function contingencyStatement(draft, context, clamp) {
   const sources = new Set(NATIVE_PHASES.filter(phase => draft.phases[phase].maxCalls > 0).map(phase => draft.estimate[phase].source));
   const basis = sources.size === 0 ? 'No paid native phase remains.'
     : [...sources].every(source => source === 'prior') ? 'Native call and token caps are policy priors for a task without settled history'
-      : sources.has('prior') ? 'Native call and token caps are this task\'s observed usage, with policy priors where a phase was never observed,'
-        : 'Native call and token caps are this task\'s observed usage, never below the policy priors,';
+      : 'Native call and token caps are this task\'s observed usage, never below the policy priors,' + (sources.has('prior') ? ' which alone size a phase that was never observed,' : '');
   const parts = [
     'The maximum covers ' + plural(draft.maxRepairs, 'repair round') + ' (' + draft.expectedRepairs + ' expected from ' +
       plural(draft.knownDefects, 'known defect') + ', ' + draft.contingencyRepairs + ' contingency) and up to ' + plural(draft.maxReviews + (draft.maxReviews ? 1 : 0), 'review') + '.',
