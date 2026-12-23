@@ -74,6 +74,12 @@ async function standingDecides(p: Project) {
     try { return !!await standingDecidesProject(getSupabaseAdminClient() as unknown as StandingDb, p); }
     catch (error) { console.error('[Projects] Standing coverage unavailable for the reply', error instanceof Error ? error.message : 'Unknown error'); return false; }
 }
+function deterministicProjectCreationDenial(error: unknown): boolean {
+    if (!(error instanceof Error)) return false;
+    const message = error.message.trim();
+    if (!message) return false;
+    return /\b(?:active project|prevents creation|already active|not authorized|unauthori[sz]ed|permission denied|forbidden|owner access|policy|scope|consent|ownership|conflict)\b/i.test(message);
+}
 /** Asked instead of acting on a copied conversation. The next message decides; see the answer below. */
 export const PASTED_CONVERSATION_QUESTION = 'This looks like a pasted conversation, so I haven’t started anything. Do you want me to build something from it? If so, tell me what to build.';
 /** Whether this is a conversation of the Developer Orchestrator. Set when it was created, never by a message. */
@@ -291,6 +297,10 @@ export async function handleProjectChat(input: {
         });
     }
     catch (error) {
+        if (deterministicProjectCreationDenial(error)) {
+            console.warn('[Projects] Durable project creation denied', error.message);
+            throw error;
+        }
         console.error('[Projects] Durable project creation could not be confirmed', error instanceof Error ? error.message : 'Unknown error');
         return 'I could not confirm that a durable project record was created, so nothing was started. Please send the request again.';
     }
