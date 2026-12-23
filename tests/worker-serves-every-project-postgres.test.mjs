@@ -4,8 +4,9 @@ import {readFileSync, readdirSync} from 'node:fs';
 import {startCluster} from './helpers/controller-hygiene-postgres.mjs';
 
 // A saved team allows a worker one active task. That count covered every project of the worker, so the plan of one project
-// waited for the coding run of another. For a covered project it now counts the work of that project only. The function and
-// the migration are loaded exactly as written into an isolated PostgreSQL. Synthetic rows only; no real identifiers.
+// waited for the coding run of another. The work of a covered project now counts within that project only, and a task that is
+// open already is never stopped by another project. The function and the migration are loaded exactly as written into an isolated
+// PostgreSQL. Synthetic rows only; no real identifiers.
 const dir = 'supabase/migrations/', first = '20261016234048_autonomous_missions.sql';
 const migration = readdirSync(dir).filter(file => file.endsWith('_worker_serves_every_project.sql'));
 const sql = migration.length === 1 ? readFileSync(dir + migration[0], 'utf8') : '';
@@ -84,18 +85,43 @@ test('within its own project the worker does one thing at a time', () => within(
   assert.equal(await active(next, other), 0, 'another worker of the team is free');
 }));
 
-test('everything else is counted as before: limited projects, tasks started by hand, and a question without an assignment', () => within(async () => {
-  const [a, limited] = [await project(true), await project(false)];
-  const hand = await task(id(), 'pending');
-  await coding(a);
+test('everything else is counted together as before: limited projects, tasks started by hand, and a question without an assignment', () => within(async () => {
+  const [limited, second] = [await project(false), await project(false)];
   await job(await mission(limited), running);
-  const plain = [];
-  for (const asks of [await job(await mission(limited)), await job(await mission(null)), hand, id(), null]) plain.push(await active(asks));
-  assert.deepEqual(plain, [3, 3, 2, 3, 3]);
+  await task(id(), 'pending');
+  const asking = [await job(await mission(limited)), await job(await mission(second)), await job(await mission(null)), await task(id(), 'draft'), id(), null];
+  const counts = async () => { const all = []; for (const asks of asking) all.push(await active(asks)); return all; };
+  const alone = await counts(), now = await value("select pg_get_functiondef('public.active_managed_work(uuid,uuid)'::regprocedure)");
   await db.query(original.replace('create function', 'create or replace function'));
-  const before = [];
-  for (const row of (await db.query('select id from mission_assignments where status=\'queued\' order by id')).rows) before.push(await active(row.id));
-  assert.deepEqual([...before, await active(hand), await active(null)], [3, 3, 2, 3], 'the same numbers as before the change');
+  assert.deepEqual([alone, await counts()], [Array(6).fill(2), Array(6).fill(2)], 'the same numbers as before the change');
+  // The work of a covered project did not wait for them, so it does not keep them waiting either.
+  const a = await project(true);
+  await coding(a);
+  await job(await mission(a), running);
+  assert.deepEqual(await counts(), Array(6).fill(4), 'before the change it did');
+  await db.query(now);
+  assert.deepEqual(await counts(), Array(6).fill(2));
+}));
+
+test('a task that is open holds its place: a coding run is looked at until it ends, whatever was let in after it', () => within(async () => {
+  const [a, b, limited, second] = [await project(true), await project(true), await project(false), await project(false)];
+  const open = [await coding(limited), await coding(a), await coding(b), await task(id(), 'pending')];
+  const counts = async () => { const all = []; for (const asks of open) all.push(await active(asks)); return all; };
+  assert.deepEqual(await counts(), [0, 0, 0, 0]);
+  // The owner withdraws the authorization while the runs are open: neither run waits for the other, and new work waits.
+  await db.query('delete from covered');
+  assert.deepEqual(await counts(), [0, 0, 0, 0]);
+  assert.equal(await active(await job(await mission(second))), 4);
+}));
+
+test('a coding run that starts is counted a second time: the work of a covered project does not refuse it, other work does as before', () => within(async () => {
+  const [a, limited] = [await project(true), await project(false)];
+  await coding(a);
+  const starts = await job(await mission(limited), running);         // its assignment was taken, its task is still a draft
+  await task(starts, 'draft');
+  assert.equal(await active(starts), 0);
+  await task(id(), 'pending');
+  assert.equal(await active(starts), 1);
 }));
 
 test('what is over is not counted: ended tasks, expired leases and stopped missions of the same project', () => within(async () => {

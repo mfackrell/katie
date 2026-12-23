@@ -1,10 +1,12 @@
 begin;
 -- The saved team of a project allows each of its workers a number of active tasks, usually one. The count covered every
 -- project the worker serves: while a coding run of one project was open, the plan and the code of every other project with
--- the same worker waited, for hours. For the assignment of a covered project the limit now holds within that project.
+-- the same worker waited, for hours. The work of a covered project now counts within that project only: no other work keeps
+-- it waiting, and it keeps no other work waiting.
 --
--- Everything else is counted as before: within one project, for an assignment of a project whose usage is limited, for a
--- task started by hand, and when nobody asks. The limit itself, the grants and the claim functions stay as they are.
+-- Everything else is counted together as before: the projects whose usage is limited, missions without a project and tasks
+-- started by hand. A task that is open already is never stopped by another project: a coding run is looked at until it ends.
+-- The limit itself, the grants and the claim functions stay as they are.
 do $known$
 begin
  -- The function is replaced as a whole, so only a text this migration knows may stand there: the one of
@@ -17,19 +19,23 @@ end $known$;
 
 create or replace function public.active_managed_work(p_agent uuid,p_exclude uuid default null) returns bigint
 language sql stable set search_path=public as $$
- with asking as (
-  -- The covered project whose assignment asks. No row for every other case.
-  select m.project_id from mission_assignments j join agent_missions m on m.id=j.mission_id
-  where j.id=p_exclude and m.project_id is not null and project_usage_metered(m.project_id)
- ), active as (
+ with active as (
   select t.id,(select m.project_id from mission_assignments j join agent_missions m on m.id=j.mission_id where j.id=t.id) project_id
   from agent_tasks t where t.agent_id=p_agent and t.status in ('running','pending','dispatching','submitted')
   union all
   select j.id,m.project_id from mission_assignments j join agent_missions m on m.id=j.mission_id
   where j.agent_id=p_agent and j.status='running' and j.lease_until>now() and m.status in ('running','awaiting_approval')
    and not exists(select 1 from agent_tasks t where t.id=j.id and t.status in ('running','pending','dispatching','submitted'))
+ ), asking as (
+  -- The project whose assignment asks (null for a mission without a project, a task started by hand, and nobody), and
+  -- whether the task that asks is open already.
+  select (select m.project_id from mission_assignments j join agent_missions m on m.id=j.mission_id where j.id=p_exclude) project_id,
+   exists(select 1 from agent_tasks t where t.id=p_exclude and t.status in ('running','pending','dispatching','submitted')) open
  )
- select count(*) from active where active.id is distinct from p_exclude
-  and (not exists(select 1 from asking) or active.project_id=(select asking.project_id from asking));
+ -- The work of the same project always counts. Work of another project counts only among those that are not covered, and
+ -- never against a task that is open already: that holds its place, and must be looked at until it ends.
+ select count(*) from active,asking where active.id is distinct from p_exclude
+  and (active.project_id=asking.project_id
+   or not asking.open and not project_usage_metered(asking.project_id) and not project_usage_metered(active.project_id));
 $$;
 commit;

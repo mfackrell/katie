@@ -822,11 +822,12 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   Tests: `tests/native-wip-checkpoint.test.mjs`.
 - The gateway asks the database before every model call whether the grant is live, and reserves the call. A question
   without an answer is asked again twice, after two and four seconds. When it stays unanswered, or when the reservation
-  is not answered, no call is made and the run stops as an interruption (`infrastructure`), so its plan goes on. Only an
-  answer ends the authority: the grant is not live, or the reservation is refused (`scope_or_authority`). A reservation
-  without an answer may exist. It stays counted, it is never asked for twice, and it is settled like every call whose
-  outcome stayed unknown (section 6). The settlement of a reply is asked again after the pauses of the worker
-  (`NATIVE_WORKER.pauses`): the reply is paid for, and the same settlement always gives the same answer.
+  is not answered, no call is made. The worker of a delivery plan then asks with a new request after its pauses
+  (`NATIVE_WORKER.pauses`), and when these are used up, or without them, the run stops as an interruption
+  (`infrastructure`), so its plan goes on. Only an answer ends the authority: the grant is not live, or the reservation
+  is refused (`scope_or_authority`). A reservation without an answer may exist. It stays counted, it is never asked for
+  twice, and it is settled like every call whose outcome stayed unknown (section 6). The settlement of a reply is asked
+  again after the same pauses: the reply is paid for, and the same settlement always gives the same answer.
   Tests: `tests/benchmark-authenticated-native-gateway.test.mjs`.
 - A run that ends in order writes a typed stop to its completion receipt.
   Checkpoint evidence is stored durably (`developer_checkpoint_evidence`) so
@@ -1221,12 +1222,21 @@ same worker often serves several projects. The count of its open work
 (`active_managed_work`) covered all of them, so a coding run of one project kept
 the plan and the code of every other project with that worker waiting for hours.
 
-The assignment of a covered project now counts the open work of its own project
-only (`20261222110800_worker_serves_every_project.sql`). Within one project a
-worker still does one thing at a time. Projects whose usage is limited, missions
-without a project and tasks started by hand are counted as before, over all work
-of the worker. Two coding runs never share anything they write: each has its own
-task, branch, grant and workflow group.
+The open work of a covered project now counts within that project only
+(`20261222110800_worker_serves_every_project.sql`): nothing else keeps it waiting,
+and it keeps nothing else waiting. Within one project a worker still does one
+thing at a time. Projects whose usage is limited, missions without a project and
+tasks started by hand are counted together as before. A task that is open already
+is never stopped by another project, so a coding run is looked at until it ends.
+Two coding runs never share anything they write: each has its own task, branch,
+grant and workflow group.
+
+Since the coding runs of several projects can now be open at the same time, work is
+taken in the order in which it became due
+(`20261222110950_due_work_takes_turns.sql`). The mission worker takes at most three
+pieces every minute, and it took the oldest assignment first: an open coding run is
+looked at again a minute after every look, for hours, so six of them left no place
+for the later steps of any other project.
 
 ### A negative outcome goes to its manager
 

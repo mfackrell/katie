@@ -730,7 +730,7 @@ async function firstPlanImpediment(task:AgentTask,projectId:string):Promise<{tex
  }catch{return {text:task.details??null,covered:false};}
 }
 
-// The state of every development workflow run created between two instants (milliseconds), of every event.
+// The number and state of every development workflow run created between two instants (milliseconds), of every event.
 // Null when the listing is incomplete: more runs than the repository serves for one listing, or pages that do not
 // add up to the total it reports.
 async function developmentRunsCreatedBetween(binding:{owner:string;repo:string},from:number,to:number){
@@ -745,15 +745,26 @@ async function developmentRunsCreatedBetween(binding:{owner:string;repo:string},
   for(const run of rows)runs.set(run.id,run.status);
   if(runs.size>=total||rows.length<RUN_LISTING_PAGE)break;
  }
- return total!==null&&runs.size===total&&total<RUN_LISTING_PAGE*RUN_LISTING_PAGES?[...runs.values()]:null;
+ return total!==null&&runs.size===total&&total<RUN_LISTING_PAGE*RUN_LISTING_PAGES?[...runs]:null;
+}
+
+// Whether every one of these runs holds the execution grant of another open coding task. A run takes one grant only, so
+// none of them can be the silent dispatch of this task: the coding runs of several projects are open at the same time.
+async function heldByOtherTasks(task:AgentTask,runs:number[]){
+ if(!runs.length)return true;
+ const open=await getSupabaseAdminClient().from('agent_tasks').select('id').eq('kind','development').in('status',['dispatching','submitted']).limit(200).returns<{id:string}>();
+ if(open.error||!Array.isArray(open.data))return false;
+ const held=new Set<number>();
+ for(const other of open.data)if(other.id!==task.id){const run=(await grantedRuns(other.id))?.latest?.runId;if(run)held.add(Number(run));}
+ return runs.every(run=>held.has(run));
 }
 
 // A claimed dispatch that started no work and can no longer start any is recorded as a typed, continuable stop.
 // Work only happens under an execution grant, and a run receives the grant only through the signed handoff of its
 // dispatch, which expires handoffValiditySeconds after the claim. The dispatch is therefore lost when its approval
 // is unconsumed and has no execution grant, the handoff window is over, and every workflow run created in that
-// window is completed: a run that is still queued or in progress may be this dispatch; a completed run that never
-// received the grant did no work; and after the signed handoff expired no run can receive it. Runs of every event
+// window is completed or works for another task: any other run that is still queued or in progress may be this dispatch;
+// a completed run that never received the grant did no work; and after the signed handoff expired no run can receive it. Runs of every event
 // count, and a listing that cannot be read completely decides nothing. The stop names the approval, so the database
 // reads it as the stop of exactly that dispatch and decides whether the plan allows another run. The run receipt is
 // never written here: a task with or without one is recovered the same way.
@@ -768,12 +779,12 @@ async function recoverLostDispatch(approval:DeliveryApproval,task:AgentTask){
  const binding=await repository(task);
  const runs=await developmentRunsCreatedBetween(binding,since-RUN_CLOCK_MARGIN_MS,windowEnd).catch(error=>{
   console.warn('[Delivery] Workflow runs of a claimed dispatch could not be listed',error instanceof Error?error.message:'Unknown failure');return null;});
- if(!runs||runs.some(status=>status!=='completed'))return false;
+ if(!runs||!await heldByOtherTasks(task,runs.filter(([,status])=>status!=='completed').map(([id])=>id)).catch(()=>false))return false;
  // Read again after the listing: a dispatch that was granted in the meantime is never recorded as lost.
  if(!await dispatchUngranted(approval.id))return false;
  const stop:DispatchStop={kind:'infrastructure',continuable:true,phase:'dispatch',approvalId:approval.id,claimedAt,
   releaseSha:typeof task.external.developerReleaseSha==='string'?task.external.developerReleaseSha:null,
-  detail:'No execution grant was issued for the claimed dispatch, and every workflow run created while its signed handoff was valid is completed.'};
+  detail:'No execution grant was issued for the claimed dispatch, and every workflow run created while its signed handoff was valid is completed or works for another task.'};
  const db=getSupabaseAdminClient();
  // Only the exact row that was inspected: any concurrent transition leaves it untouched.
  const blocked=await db.from('agent_tasks').eq('id',task.id).eq('status',task.status).eq('updated_at',seen).updateReturning<{id:string}>({status:'blocked',

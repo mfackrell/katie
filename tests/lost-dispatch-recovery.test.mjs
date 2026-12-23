@@ -26,12 +26,14 @@ function listed(params,runs){
 }
 
 const pick=(row,columns)=>row&&columns!=='*'?Object.fromEntries(columns.split(',').map(name=>name.trim()).filter(name=>name in row).map(name=>[name,row[name]])):row;
-function harness({task,runs=[],grants=[],consumedAt=null,listing=listed,upkeep=policy,approvalReadFails=false,grantReadFails=false}){
+function harness({task,runs=[],grants=[],consumedAt=null,listing=listed,upkeep=policy,approvalReadFails=false,grantReadFails=false,others=[],granted=async()=>null}){
  const seen={listings:[],reads:[],writes:[],events:[],refusals:[],warnings:[]};
  const row={...task,external:structuredClone(task.external)};
  const db={from:table=>{
   const filters={};
-  let columns='*';const q={select(names='*'){columns=names;return q;},eq(column,value){filters[column]=value;return q;},limit(){return q;},
+  let columns='*';const q={select(names='*'){columns=names;return q;},eq(column,value){filters[column]=value;return q;},in(column,values){filters[column]=values;return q;},limit(){return q;},
+   // The open coding tasks of every project.
+   returns:async()=>{seen.reads.push(table);return {data:[row,...others].filter(other=>filters.status.includes(other.status)).map(other=>pick(other,columns)),error:null};},
    maybeSingle:async()=>{seen.reads.push(table);
     return approvalReadFails?{data:null,error:{message:'unavailable'}}:{data:table==='benchmark_native_spending_approvals'?pick({id:filters.id,consumed_at:consumedAt},columns):null,error:null};},
    then:(resolve,reject)=>{seen.reads.push(table);
@@ -43,8 +45,8 @@ function harness({task,runs=[],grants=[],consumedAt=null,listing=listed,upkeep=p
    insert:async event=>{seen.events.push({table,...event});return {error:null};}};
   return q;}};
  const github=()=>({actions:{listWorkflowRuns:async params=>{seen.listings.push(params);return listing(params,runs,{grants,seen});}}});
- const recover=new Function('github','repository','getSupabaseAdminClient','RUN_CLOCK_MARGIN_MS','DISPATCH_LOST_EVENT','deliveryPolicy','console',body+';return recoverLostDispatch;')(
-  github,async()=>({owner:'o',repo:'r',fullName:'o/r'}),()=>db,MARGIN,'developer_native_dispatch_lost',{upkeep},{warn:(...text)=>seen.warnings.push(text),error:()=>{}});
+ const recover=new Function('github','repository','getSupabaseAdminClient','RUN_CLOCK_MARGIN_MS','DISPATCH_LOST_EVENT','deliveryPolicy','console','grantedRuns',body+';return recoverLostDispatch;')(
+  github,async()=>({owner:'o',repo:'r',fullName:'o/r'}),()=>db,MARGIN,'developer_native_dispatch_lost',{upkeep},{warn:(...text)=>seen.warnings.push(text),error:()=>{}},granted);
  return {seen,row,recover:approval=>recover(approval,task,async reason=>{seen.refusals.push(reason);return true;})};
 }
 
@@ -104,6 +106,27 @@ test('a run of the handoff window that is not completed may be the dispatch: not
  // Nor does a run from before the claim.
  const earlier=harness({task:stopped(),runs:[{id:13,event:'workflow_dispatch',status:'in_progress',created_at:at(-MARGIN/1000-120)}]});
  assert.equal(await earlier.recover(successor),true);
+});
+
+test('a run that works for another project does not hold the check back; a run nobody can place still does',async()=>{
+ const working=id=>({id,event:'issues',status:'in_progress',created_at:at(20+id)});
+ // The coding run of another project was started in the same minute and works for hours under its own grant.
+ const others=[{id:'other',status:'submitted'},{id:'starting',status:'dispatching'},{id:'over',status:'blocked'}];
+ const granted=async id=>id==='other'?{latest:{runId:'31'},withoutRecord:[]}:id==='over'?{latest:{runId:'33'},withoutRecord:[]}:id==='starting'?{latest:null,withoutRecord:[]}:assert.fail('the task itself is not asked');
+ const h=harness({task:stopped(),runs:[working(31),completed(8,30,'issues')],others,granted});
+ assert.equal(await h.recover(successor),true);
+ assert.equal(h.seen.writes.length,1);
+ assert.deepEqual([h.seen.events.length,h.seen.events[0].data.runs],[1,2]);
+ // Any run whose grant is not known may be this dispatch.
+ for(const runs of [[working(32)],[working(31),working(32)],[working(33)]]){
+  const waits=harness({task:stopped(),runs,others,granted});
+  assert.equal(await waits.recover(successor),false,JSON.stringify(runs.map(run=>run.id)));
+  assert.deepEqual([waits.seen.writes,waits.seen.events],[[],[]]);
+ }
+ for(const unread of [async()=>null,async()=>{throw Error('Granted runs of the task unavailable');}]){
+  const waits=harness({task:stopped(),runs:[working(31)],others,granted:unread});
+  assert.equal(await waits.recover(successor),false,'an answer that is missing places no run');
+ }
 });
 
 test('a granted dispatch is never lost and costs no repository call',async()=>{
