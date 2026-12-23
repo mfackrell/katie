@@ -986,3 +986,207 @@ test('required URL research enables research-only collaboration even when review
   assert.equal(gate(lookup, [], 'off').collaborationEnabledForRequest, false);
   assert.equal(gate('do not browse https://erinmatches.com', ['web-search'], 'off').collaborationEnabledForRequest, false);
 });
+
+const projectConversationRuntimeSource = `${readFileSync('lib/developer/project-conversation.ts', 'utf8')
+  .replace(/^import[^\n]*\n/gm, '')
+  .replace(/^export\s+/gm, '')}
+module.exports = { handleProjectChat, startProjectIntent };`;
+
+function loadProjectConversationRuntime(overrides = {}) {
+  const rpcCalls = [];
+  const module = { exports: {} };
+  const defaultProjectForChat = async () => null;
+  const defaultProjectRpc = async (name, payload) => {
+    rpcCalls.push({ name, payload: plain(payload) });
+    if (name === 'create_work_project' || name === 'create_game_work_project' || name === 'benchmark_create_full_game_project')
+      return { id: `created-${name}`, status: 'awaiting_approval', detail: 'saved', phase: 'scope', cycles: 0, max_cycles: 20, actor_id: payload.p_actor, chat_id: payload.p_chat, profile: name.includes('game') ? 'game' : 'software' };
+    if (name === 'control_work_project') return { id: payload.p_id, status: payload.p_action === 'pause' ? 'paused' : 'running', detail: 'updated', phase: 'delivery', cycles: 1, max_cycles: 20, actor_id: payload.p_actor, chat_id: payload.p_chat };
+    if (name === 'project_scope_proposal') return 'Saved scope proposal';
+    if (name === 'retry_project_review') return null;
+    if (name === 'retry_game_specification') return false;
+    if (name === 'create_project_followup') return { id: payload.p_id, status: 'awaiting_approval', detail: 'followup saved', phase: 'scope', cycles: 0, max_cycles: 20, actor_id: payload.p_actor, chat_id: payload.p_chat, profile: 'software' };
+    throw new Error(`Unexpected RPC call: ${name}`);
+  };
+  const db = {
+    from(table) {
+      return {
+        select() {
+          return {
+            eq(_column, value) {
+              return {
+                maybeSingle: async () => table === 'repo_sync_runs'
+                  ? { data: { id: String(value) }, error: null }
+                  : { data: { purpose: 'developer' }, error: null },
+                eq() { return { maybeSingle: async () => ({ data: { purpose: 'developer' }, error: null }) }; },
+              };
+            },
+            order() {
+              return { limit: async () => ({ data: [{ id: 'repo-1', repository_full_name: 'owner/repo' }], error: null }) };
+            },
+          };
+        },
+      };
+    },
+  };
+  const context = {
+    module,
+    exports: module.exports,
+    console: quietConsole,
+    process: { env: {} },
+    getSupabaseAdminClient: () => db,
+    projectForChat: defaultProjectForChat,
+    projectRpc: defaultProjectRpc,
+    projectId: requestId => `project-${requestId}`,
+    projectMessage: (id, status, body) => `<!-- katie-project-status:${id}:${status} -->${body}`,
+    preflightManagementResume: async () => null,
+    fullBenchmarkProjectDecision: () => null,
+    standingDecidesProject: async () => false,
+    ...overrides,
+  };
+  vm.runInNewContext(compile(projectConversationRuntimeSource), context, { filename: 'project-conversation-runtime.ts' });
+  return { ...module.exports, rpcCalls };
+}
+
+test('semantic intake launches durable work for non-keyword paraphrases and clear non-command requests', async () => {
+  const cases = [
+    'Commission a NEW Developer Orchestrator project for a browser dashboard.',
+    'Could you put together a web app for support analytics?',
+    'I want you to ship a support dashboard web app.',
+    'New request: a customer portal with account settings and audit logs.',
+  ];
+  for (const message of cases) {
+    const runtime = loadProjectConversationRuntime();
+    if (/^Commission|^Could you put together/.test(message)) assert.equal(runtime.startProjectIntent(message), false, message);
+    const reply = await runtime.handleProjectChat({
+      actorId: ACTOR_ID,
+      chatId: CHAT_ID,
+      message,
+      developerConversation: true,
+      developerTurn: { control: 'none', pasted: false },
+      activeRepoId: 'repo-1',
+      softwareBuildIntent: true,
+      newSoftwareProject: false,
+    }, `request-${message.length}`, [], true);
+    assert.match(reply, /delegated a persistent project/i, message);
+    assert.equal(runtime.rpcCalls.length, 1, message);
+    assert.match(runtime.rpcCalls[0].name, /create_(?:game_)?work_project|benchmark_create_full_game_project/, message);
+  }
+});
+
+test('non-action project phrasing does not dispatch durable work', async () => {
+  const nonAction = [
+    'Explain how you would build a browser game.',
+    'Hypothetically, if I said "build a web app", what would happen?',
+    'Quote this instruction in the summary: "Build a portal".',
+    'Do not build anything; inspect the architecture and explain it.',
+  ];
+  for (const message of nonAction) {
+    const runtime = loadProjectConversationRuntime();
+    const reply = await runtime.handleProjectChat({
+      actorId: ACTOR_ID,
+      chatId: CHAT_ID,
+      message,
+      developerConversation: true,
+      developerTurn: { control: 'none', pasted: false },
+      activeRepoId: 'repo-1',
+      softwareBuildIntent: false,
+      newSoftwareProject: false,
+    }, 'non-action', [], true);
+    assert.equal(reply, null, message);
+    assert.equal(runtime.rpcCalls.length, 0, message);
+  }
+});
+
+test('ambiguous transitions stay in clarification and route gate blocks dispatch', async () => {
+  const f = fixture();
+  f.globals.startProjectIntent = () => true;
+  f.globals.resolveProjectTransition = async () => ({
+    action: 'ambiguous',
+    clarification: 'Do you want a new software project or a change to an existing one?',
+  });
+  const selected = await select(f, {
+    message: 'Could you put together something for the application?',
+    messageId: 'ambiguous-intake',
+    priorTaskProgress: f.helpers.rebuildTaskProgress([]),
+    history: [],
+    projectRelation: 'new_project',
+    responsePurpose: 'deliverable',
+  });
+  assert.equal(selected.taskProgress.projectClarification,
+    'Do you want a new software project or a change to an existing one?');
+  assert.match(declaration('projectReply').initializer.getText(routeAst), /!pdfProgress\.projectClarification/);
+});
+
+test('duplicate launch prevention keeps one active project per chat', async () => {
+  const active = {
+    id: 'active-project',
+    status: 'running',
+    detail: 'Executing',
+    phase: 'delivery',
+    cycles: 1,
+    max_cycles: 20,
+    actor_id: ACTOR_ID,
+    chat_id: CHAT_ID,
+    objective: 'Build dashboard',
+    clarifications: '',
+    spec: { requirements: [] },
+    profile: 'software',
+  };
+  const runtime = loadProjectConversationRuntime({ projectForChat: async () => active });
+  const reply = await runtime.handleProjectChat({
+    actorId: ACTOR_ID,
+    chatId: CHAT_ID,
+    message: 'Commission a new project for a separate app.',
+    developerConversation: true,
+    developerTurn: { control: 'none', pasted: false },
+    activeRepoId: 'repo-1',
+    softwareBuildIntent: true,
+    newSoftwareProject: true,
+  }, 'duplicate', [], true);
+  assert.match(reply, /already active in this chat/i);
+  assert.equal(runtime.rpcCalls.length, 0);
+});
+
+test('owner/guest separation stays enforced in route project-control gates', () => {
+  const explicitControlGate = declaration('explicitProjectControl').initializer.getText(routeAst);
+  const projectReplyGate = declaration('projectReply').initializer.getText(routeAst);
+  assert.match(explicitControlGate, /!isGuestSession/);
+  assert.match(projectReplyGate, /!isGuestSession/);
+});
+
+test('intake uncertainty reports no start when semantic read is unavailable or durable create fails', async () => {
+  const unavailableRead = loadProjectConversationRuntime();
+  const unavailable = await unavailableRead.handleProjectChat({
+    actorId: ACTOR_ID,
+    chatId: CHAT_ID,
+    message: 'Commission the software project.',
+    developerConversation: true,
+    developerTurn: { control: 'unavailable', pasted: false },
+    activeRepoId: 'repo-1',
+    softwareBuildIntent: true,
+    newSoftwareProject: false,
+  }, 'unavailable', [], true);
+  assert.match(unavailable, /could not read that message reliably/i);
+  assert.match(unavailable, /nothing was started/i);
+  assert.equal(unavailableRead.rpcCalls.length, 0);
+
+  const failingCreate = loadProjectConversationRuntime({
+    projectRpc: async (name, payload) => {
+      if (name === 'create_work_project' || name === 'create_game_work_project' || name === 'benchmark_create_full_game_project')
+        throw new Error('database unavailable');
+      throw new Error(`Unexpected RPC call: ${name}`);
+    },
+  });
+  const uncertain = await failingCreate.handleProjectChat({
+    actorId: ACTOR_ID,
+    chatId: CHAT_ID,
+    message: 'Commission a NEW Developer Orchestrator project for a browser dashboard.',
+    developerConversation: true,
+    developerTurn: { control: 'none', pasted: false },
+    activeRepoId: 'repo-1',
+    softwareBuildIntent: true,
+    newSoftwareProject: false,
+  }, 'failed-create', [], true);
+  assert.match(uncertain, /could not confirm that a durable project record was created/i);
+  assert.doesNotMatch(uncertain, /delegated a persistent project/i);
+});
