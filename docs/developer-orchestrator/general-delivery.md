@@ -1219,8 +1219,12 @@ Every other project keeps every rule it has.
 - **The plan's next step comes before a manager.** `project_org_plan_step` runs first in the scheduler. When a specification
   mission ended without an approved plan, it ends the run of that mission (`project_org_revise_plan`: the run is marked
   `superseded` with its reason, its round and its last review, and `plan_revision` is recorded), and the next pass of the
-  project worker starts the next version. The managers' open decisions and ordered work are kept and follow after it. The
-  ended mission with its texts, reviews and usage stays as it is; it is no milestone for the later steps.
+  project worker starts the next version. The managers' open decisions are kept and follow after it. The ended mission with
+  its texts, reviews and usage stays as it is; it is no milestone for the later steps.
+- **Ordered work goes first.** What a manager had already ordered runs before the next version starts, and before an
+  approved plan is saved: an order belongs to the scope under which it was given and could not start after the approval. An
+  order that may not start any more, because its scope, its manager, its worker or its time has changed, ends with that
+  reason and its manager decides anew (`project_org_return_assignment`); it is not offered again for ever.
 - **Every such end counts.** The review refused the plan, in the first or in the second review (`plan_refused`); a worker
   failed, no provider answered or the window passed (`plan_interrupted`); or the approved text does not have the form of a
   plan, which the project worker finds when it saves it (`plan_invalid`). Only a question that the owner alone can answer

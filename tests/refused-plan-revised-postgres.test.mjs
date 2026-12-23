@@ -1,7 +1,7 @@
 import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
-import {startRelease, seed, stored, tick, decide, elapse, resume, project, node, events, one, scalar} from './helpers/negative-outcomes-lifecycle.mjs';
+import {startRelease, seed, stored, tick, decide, elapse, resume, project, node, events, one, scalar, claimAssignment, completeJob} from './helpers/negative-outcomes-lifecycle.mjs';
 import {modules} from './helpers/load-project-modules.mjs';
 
 // When the second review of a specification mission refused the plan, nobody could go on: a manager cannot change the
@@ -17,7 +17,7 @@ const ledger = readFileSync(new URL('./fixtures/usage-never-stops-release.sql', 
 // The release's answer for every project that is no benchmark of its own; its fixture leaves the function out.
 const ASSESSMENT = "create or replace function public.benchmark_project_assessment_cap(p_project uuid) returns integer language sql stable set search_path to 'public' as 'select 120000'";
 const CREATED = {project_org_plan_step: 'uuid,uuid', project_org_refused_plan: 'uuid', project_org_revise_plan: 'uuid,uuid,text'};
-const PATCHED = ['finish_work_project', 'finish_work_project_lifecycle', 'project_org_schedule_hierarchy', 'project_standing_resume'];
+const PATCHED = ['finish_work_project', 'finish_work_project_lifecycle', 'project_org_return_assignment', 'project_org_schedule_hierarchy', 'project_standing_resume'];
 const {digest, validateProjectPlan} = modules()('@/lib/projects/contract');
 const contract = {path: '/board', scenarios: [{name: 'Move token', steps: [{action: 'click', selector: '#move'}, {action: 'expectText', selector: '#state', value: 'Moved'}]}]};
 const plan = version => JSON.stringify(validateProjectPlan({name: 'Token board', summary: `A usable board. Version ${version}.`, requirements: ['Move the token.'], allowedPaths: ['app/board/'],
@@ -71,7 +71,7 @@ async function start(db, ids, source, more = {}) {
   return project(db, ids.project);
 }
 
-test('the migration adds three functions, changes four, keeps every privilege, runs twice and leaves anything unexpected alone', async () => {
+test('the migration adds three functions, changes five, keeps every privilege, runs twice and leaves anything unexpected alone', async () => {
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
   assert.doesNotMatch(sql, /^\s*(insert|update|delete|alter|drop|truncate|create table)\b[^\n]*;\s*$/im, 'no record and no other object is changed');
   const {db} = await scenario({changed: false});
@@ -88,6 +88,8 @@ test('the migration adds three functions, changes four, keeps every privilege, r
     assert.equal(await scalar(db, 'select has_function_privilege($1,$2,$3) p', [role, `public.${name}(${args})`, 'execute']), allowed, name + ' ' + role);
   await db.query(sql);
   assert.deepEqual(await definitions(), first, 'a second run changes nothing');
+  const text = "select pg_get_functiondef(oid) d from pg_proc where pronamespace='public'::regnamespace and proname=$1", expected = [];
+  for (const name of PATCHED) expected.push(await scalar(db, text, [name]));
 
   const other = (await scenario({changed: false})).db, body = "select pg_get_functiondef('public.finish_work_project_lifecycle(uuid,uuid,text,jsonb)'::regprocedure) d";
   await other.query((await scalar(other, body)).replace('if seq>p.max_missions then', 'if seq>=p.max_missions then'));
@@ -95,6 +97,15 @@ test('the migration adds three functions, changes four, keeps every privilege, r
   await assert.rejects(other.query(sql), /Unexpected definition of finish_work_project_lifecycle: the statement to change occurs 0 times/);
   await other.query('rollback');
   assert.equal(await scalar(other, all), before);
+
+  // Another release may ask for the coverage in the same functions before: that never hides a change of this one.
+  const third = (await scenario({changed: false})).db, mark = '\n-- project_usage_metered of another release\n';
+  for (const name of PATCHED) await third.query((await scalar(third, text, [name])).replace('AS $function$', () => 'AS $function$' + mark));
+  await third.query(sql);
+  for (const [n, name] of PATCHED.entries()) {
+    const now = await scalar(third, text, [name]);
+    assert.ok(now.includes(mark)); assert.equal(now.replace(mark, ''), expected[n], name);
+  }
 });
 
 test('the run of a refused plan ends, the next version starts from the saved plan, and everything saved stays', async () => {
@@ -245,14 +256,64 @@ test('a project that stopped here before continues by itself, also when a manage
   }
 });
 
-test('the open decisions and the ordered work of the managers wait while the plan takes its next step, and follow then', async () => {
-  const {db, ids} = await scenario();
+// An analysis that the Project Director orders from one of its workers, given in a session of its own; it waits then.
+async function order(db, ids, worker) {
+  const root = await node(db, ids.root);
   await stored(db, 'update public.project_organization_nodes set decision_needed=true where id=$1', [ids.root]);
-  await ended(db, ids, {jobs: REFUSED()});
-  assert.deepEqual((await tick(db)).schedule, {handled: true}); assert.equal((await node(db, ids.root)).decision_needed, true);
-  const p = await start(db, ids, await scalar(db, "select j.id from public.mission_assignments j join public.agent_missions m on m.id=j.mission_id where m.project_id=$1 and j.job_key='revision'", [ids.project]));
-  const asked = await tick(db);
-  assert.equal(asked.schedule.nodeId, ids.root, 'the writer needs a contract, so his manager is asked now');
+  assert.equal((await tick(db)).schedule.nodeId, ids.root);
+  await decide(db, [{action: 'assign', nodeId: worker, capability: 'analysis', smart: {objective: 'Compare the plan with the rules', deliverable: 'One comparison', instruction: 'Compare the plan with every rule.',
+    parentObjective: root.objective, capability: 'analysis', acceptance: [{criterion: 'Every rule is compared', evidence: 'One line for each rule'}], inventory: [{item: 'The rules', contextChars: 1000}],
+    estimate: {basis: 'declared_inventory', rationale: 'One comparison.', uncertainty: 'Low.', tokens: 20000, seconds: 600}, paths: [], tokens: 20000, maxAssignments: 1, deadline: new Date(Date.now() + 2 * 3600e3).toISOString()}}]);
+  for (let i = 0; i < 3 && (await project(db, ids.project)).active_mission_id; i++) await tick(db);
+  await stored(db, 'update public.project_organization_nodes set decision_needed=true where id=$1', [ids.root]);
+  return scalar(db, "select id from public.project_organization_work where project_id=$1 and node_id=$2 and status='queued'", [ids.project, worker]);
+}
+const orders = async (db, ids) => (await db.query('select w.node_id,w.status,m.status mission,m.detail from public.project_organization_work w left join public.agent_missions m on m.id=w.mission_id where w.project_id=$1 order by w.created_at,w.id', [ids.project])).rows;
+
+test('work that a manager had ordered runs before the next step of the plan, and the open decisions of the managers follow', async () => {
+  const {db, ids} = await scenario(); assert.ok(await order(db, ids, ids.reviewer));
+  const mission = await ended(db, ids, {jobs: REFUSED()});
+  assert.deepEqual((await tick(db)).schedule, {handled: true}, 'the run of the refused plan ends first');
+  assert.equal((await tick(db)).schedule.nodeId, ids.reviewer, 'then the order starts; its manager is not asked');
+  await completeJob(db, await claimAssignment(db), {text: 'Every rule is met.'}); await tick(db);
+  assert.deepEqual((await orders(db, ids)).map(w => [w.node_id, w.status]), [[ids.reviewer, 'completed']]);
+  assert.equal((await tick(db)).action, 'lifecycle', 'the project worker starts the next version');
+  assert.equal((await node(db, ids.root)).decision_needed, true);
+  const p = await start(db, ids, await jobId(db, mission, 'revision')); assert.ok(p.active_mission_id);
+  assert.equal((await tick(db)).schedule.nodeId, ids.root, 'the writer needs a contract, so his manager is asked now');
   await decide(db, [{action: 'ready'}]);
-  assert.equal((await project(db, ids.project)).status, 'running'); assert.ok(p.active_mission_id);
+  assert.equal((await project(db, ids.project)).status, 'running');
+});
+
+test('an order that waits runs before the approved plan is saved, because it was given without that approval and could not start any more', async () => {
+  for (const dependent of [false, true]) {
+    const {db, ids} = await scenario(); await order(db, ids, ids.reviewer); await order(db, ids, ids.developer);
+    // One whose turn cannot come yet, because its worker waits for another one's accepted work, does not hold the plan.
+    if (dependent) await stored(db, 'insert into public.project_organization_dependencies(project_id,node_id,depends_on) values($1,$2,$3)', [ids.project, ids.developer, ids.reviewer]);
+    const mission = await ended(db, ids, {status: 'completed', jobs: [written('compose', 1), judged('review', {verdict: 'pass', checks: []})]}), started = [];
+    let turn;
+    for (let i = 0; i < 6 && (turn = await tick(db)).action !== 'lifecycle'; i++) if (turn.schedule?.nodeId) { started.push(turn.schedule.nodeId); await completeJob(db, await claimAssignment(db), {text: 'Done.'}); }
+    assert.equal(turn.action, 'lifecycle', 'the project worker saves the approved plan');
+    assert.equal((await project(db, ids.project)).active_mission_id, mission);
+    assert.deepEqual(started, dependent ? [ids.reviewer] : [ids.reviewer, ids.developer], 'in the order in which they were given');
+    assert.deepEqual((await orders(db, ids)).map(w => w.status), ['completed', dependent ? 'queued' : 'completed']);
+  }
+});
+
+test('an order that may not start any more ends for a covered project, and its manager decides anew', async () => {
+  for (const covered of [true, false]) {
+    const {db, ids} = await scenario({covered}); await order(db, ids, ids.reviewer);
+    await stored(db, 'update public.project_organization_nodes set decision_needed=false where id=$1', [ids.root]);
+    assert.equal((await tick(db)).schedule.nodeId, ids.reviewer);
+    // The worker's definition changed after the order was given.
+    await stored(db, 'update public.managed_agents set version=version+1 where id=$1', [ids.agents.reviewer]);
+    assert.equal(await claimAssignment(db), null);
+    assert.equal((await events(db, ids.project, 'assignment_returned_to_manager')).length, 1);
+    await tick(db);
+    const [given] = await orders(db, ids), p = await project(db, ids.project);
+    if (!covered) { assert.deepEqual([given.status, given.mission, Boolean(p.active_mission_id)], ['running', 'running', true], 'every other project keeps its rule'); continue; }
+    assert.deepEqual([given.status, given.mission, given.detail, p.active_mission_id, p.status], ['blocked', 'blocked', 'This order may not start any more: SMART authority changed or expired', null, 'running']);
+    assert.equal((await tick(db)).schedule.nodeId, ids.root);
+    await decide(db, [{action: 'ready'}]);
+  }
 });

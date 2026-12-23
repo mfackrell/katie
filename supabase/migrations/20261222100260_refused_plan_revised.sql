@@ -82,24 +82,30 @@ end $function$;
 
 -- The plan of a covered project belongs to the project worker: it saves the approved plan, puts the question of a reviewer
 -- to the owner and starts the next version. No manager can decide any of these, so none is asked first; the managers' open
--- decisions and ordered work are kept and follow. 'done': this pass is over. 'worker': the project worker goes on.
+-- decisions are kept and follow. What they had already ordered runs before: an order that is still waiting when the plan is
+-- approved was given without that approval and would never start. 'done': this pass is over. 'worker': the project worker
+-- goes on. 'order': the next order starts.
 create or replace function public.project_org_plan_step(p_project uuid, p_lease uuid)
  returns text
  language plpgsql
  security definer
  set search_path to 'public', 'pg_temp'
 as $function$
-declare p public.work_projects; newest public.project_runs;
+declare p public.work_projects; plan public.agent_missions; newest public.project_runs;
 begin
  select * into p from public.work_projects where id=p_project;
  if p.phase is distinct from 'specification' or p.approved_hash is not null or not public.project_usage_metered(p.id) then return null; end if;
  if p.active_mission_id is not null then
-  if not exists(select 1 from public.agent_missions m where m.id=p.active_mission_id and m.project_id=p.id and m.project_kind='specification'
-   and m.status in ('completed','blocked')) then return null; end if;
-  return case when public.project_org_revise_plan(p.id,p_lease) then 'done' else 'worker' end;
+  select * into plan from public.agent_missions m where m.id=p.active_mission_id and m.project_id=p.id and m.project_kind='specification'
+   and m.status in ('completed','blocked');
+  if plan.id is null then return null; end if;
+  if plan.status='blocked' then return case when public.project_org_revise_plan(p.id,p_lease) then 'done' else 'worker' end; end if;
+ else
+  select * into newest from public.project_runs r where r.project_id=p.id order by r.ordinal desc limit 1;
+  if newest.kind is distinct from 'specification' or newest.outcome->'superseded' is distinct from 'true'::jsonb then return null; end if;
  end if;
- select * into newest from public.project_runs r where r.project_id=p.id order by r.ordinal desc limit 1;
- if newest.kind is distinct from 'specification' or newest.outcome->'superseded' is distinct from 'true'::jsonb then return null; end if;
+ if exists(select 1 from public.project_organization_work w where w.project_id=p.id and w.status='queued'
+  and public.project_org_dependencies_ready(w.node_id)) then return 'order'; end if;
  if (newest.outcome->>'nextPlanAt')::timestamptz>clock_timestamp() and not exists(select 1 from public.project_events e where e.project_id=p.id
    and e.event in ('resume','note','context','amend','answer','approve') and e.created_at>(newest.outcome->>'planEndedAt')::timestamptz) then
   update public.work_projects set lease=null,lease_until=null,updated_at=now()
@@ -124,16 +130,38 @@ begin
  return replace(p_body,p_old,p_new);
 end $function$;
 
--- The scheduler: the plan's next step comes before every decision of a manager.
+-- The scheduler: the plan's next step comes before every new decision of a manager.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);
 begin
  if position('project_org_plan_step' in body)>0 then return; end if;
- execute pg_temp.plan_replace(body,$old$ if p.organization_version=0 then return null;end if;
+ body:=pg_temp.plan_replace(body,$old$ if p.organization_version=0 then return null;end if;
 $old$,$new$ if p.organization_version=0 then return null;end if;
- -- The next step of a covered project's plan is the project worker's, not a manager's.
- case public.project_org_plan_step(p.id,p_lease) when 'done' then return jsonb_build_object('handled',true); when 'worker' then return null; else null; end case;
+ -- The next step of a covered project's plan is the project worker's, not a manager's. An order that waits goes before it.
+ case public.project_org_plan_step(p.id,p_lease) when 'done' then return jsonb_build_object('handled',true); when 'worker' then return null;
+  when 'order' then select * into w from project_organization_work where project_id=p.id and status='queued' limit 1; else null; end case;
 $new$,'project_org_schedule_hierarchy');
+ execute pg_temp.plan_replace(body,$old$ and not public.project_org_management_braked(p.id,id,previous_mid) and not public.project_org_management_resting(p.id,id,previous_mid)
+$old$,$new$ and not public.project_org_management_braked(p.id,id,previous_mid) and not public.project_org_management_resting(p.id,id,previous_mid)
+ and w.id is null
+$new$,'project_org_schedule_hierarchy');
+end $patch$;
+
+-- An order that may not start any more: its contract belongs to a scope, a manager, a worker or a time that has changed, and
+-- nobody can renew it. It was offered again every five minutes, and its project waited for it. For a covered project it ends
+-- now; its manager is told, as before, and may give a new one.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_return_assignment(uuid,text)'::regprocedure);
+begin
+ if position('This order may not start any more' in body)>0 then return; end if;
+ execute pg_temp.plan_replace(body,$old$ if manager is null then return false; end if;
+$old$,$new$ if manager is null then return false; end if;
+ -- The contract of an order cannot be renewed: the order ends, and its manager decides anew.
+ if m.project_kind='organization_work' and public.project_usage_metered(m.project_id) then
+  update public.agent_missions set status='blocked',detail='This order may not start any more: '||p_reason,updated_at=now()
+   where id=m.id and status='running';
+ end if;
+$new$,'project_org_return_assignment');
 end $patch$;
 
 -- A project that stopped here before this rule existed, or on the way to its next version, continues like after every
@@ -154,7 +182,7 @@ end $patch$;
 do $patch$
 declare body text:=pg_get_functiondef('public.finish_work_project(uuid,uuid,text,jsonb)'::regprocedure);
 begin
- if position('project_usage_metered' in body)>0 then return; end if;
+ if position('Write the next complete version of the specification' in body)>0 then return; end if;
  body:=pg_temp.plan_replace(body,$old$  if spec_checkpoint_data is not null then
 $old$,$new$  if spec_checkpoint_data->>'status'='revise' and public.project_usage_metered(p.id) then
    if not exists(select 1 from mission_assignments j join agent_missions m on m.id=j.mission_id where j.id::text=spec_checkpoint_data->>'sourceJobId'
