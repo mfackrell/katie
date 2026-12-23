@@ -31,7 +31,9 @@ on:
 jobs:
   actual-sdk-input-count:
     needs: native-gateway
-    if: github.head_ref == 'qualify/native-sdk-input-count' && github.event.pull_request.head.repo.full_name == github.repository
+    # Counting is free of charge and generates nothing: every pull request of this repository that changes the worker
+    # learns here whether the provider accepts its real requests.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -116,7 +118,7 @@ jobs:
       - name: Real SDK ends a writing round at its request cap as a finished turn
         env:
           KATIE_REQUIRE_NATIVE_SDK: '1'
-        run: node --test tests/native-round-end.test.mjs
+        run: node --test tests/native-round-end.test.mjs tests/native-worker-room.test.mjs
       - name: Install sandbox and permit user namespace inside disposable runner
         run: |
           command -v bwrap >/dev/null || (sudo apt-get update && sudo apt-get install -y bubblewrap)
@@ -148,8 +150,9 @@ jobs:
           KATIE_NATIVE_PROBE_VISUAL: '1'
           KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS: enabled
         run: node scripts/benchmark/native-development-child-contained-probe.mjs
-      - name: Qualify actual child against immutable production benchmark baseline without billing
+      - name: Qualify the worker of a delivery plan against immutable production benchmark baseline without billing
         env:
+          KATIE_NATIVE_PROBE_WORKER: '1'
           KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS: enabled
           KATIE_NATIVE_PROBE_BASELINE: 0015bcdb8ac9ad94b7c74d1a4cd76737903b1319
           KATIE_NATIVE_PROBE_CAPTURE_FIRST_REQUESTS: '1'

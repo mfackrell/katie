@@ -29,7 +29,8 @@ import {randomBytes} from 'node:crypto';
 import {spawn,execFileSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {createNativeHttpBridge,nativeChildInterruptionRetryable} from './native-http-bridge.mjs';
-import {createResponsesProvider,NATIVE_INPUT_COUNT_VERSION} from './native-provider-receipts.mjs';
+import {NATIVE_WORKER} from './shared-native-policy.mjs';
+import {createResponsesProvider,patientFetch,NATIVE_INPUT_COUNT_VERSION} from './native-provider-receipts.mjs';
 import {assertBenchmarkDollarCeiling,readVerifiedBenchmarkPricing} from './paid-dollar-ceiling.mjs';
 import {tokenDigest} from './authenticated-native-gateway.mjs';
 import {readNativeHandoff} from './native-dispatch-contract.mjs';
@@ -473,7 +474,7 @@ const commitCandidate=(label)=>{
   if(!toolsRoot)denied('trusted scope tools unavailable');
   snapshot('before-scope');
   try{execFileSync('node',[join(toolsRoot,'project-tools','project-scope.mjs'),requestFile],{cwd:boundary.root,timeout:20000,stdio:'pipe'});diagnostics.scope.push({passed:true});}
-  catch(error){diagnostics.scope.push({passed:false,detail:sanitizeEvidence(error.stderr?.toString()||error.message,diagnosticSecrets)});saveDiagnostics();throw Error('NATIVE_PROJECT_SCOPE_FAILED: see retained diagnostics');}
+  catch(error){const detail=sanitizeEvidence(error.stderr?.toString()||error.message,diagnosticSecrets);diagnostics.scope.push({passed:false,detail});saveDiagnostics();throw Error('NATIVE_PROJECT_SCOPE_FAILED: '+detail);}
   execFileSync('node',[join(toolsRoot,'project-tools','recovery-scope.mjs'),requestFile],{cwd:boundary.root,timeout:20000,stdio:'inherit'});
   if(!git('diff','--cached','--name-only'))return trustedCheckpointSha;
   git('-c','user.name=katie-native-checkpoint','-c','user.email=katie-native-checkpoint@users.noreply.github.com','commit','-m',label);
@@ -492,7 +493,9 @@ mkdirSync(sockdir,{mode:0o700});
 const perRequestCap=providerExecution?null:task4aSuccessorRequestCap({approval,defaultCap:Math.min(120000,Number(approval.max_tokens),Number(account.cap_tokens))});
 if(!providerExecution&&(!Number.isSafeInteger(perRequestCap)||perRequestCap<=0))denied('invalid frozen request reservation');
 const providerAbort=providerExecution?new AbortController():null;
-const upstream=createResponsesProvider({apiKey:providerKey,usageOptional:providerExecution,signal:providerAbort?.signal});
+// How the worker of a run under a delivery plan works; every other run keeps the plain session.
+const worker=planGated&&!forecastRules?NATIVE_WORKER:null;
+const upstream=createResponsesProvider({apiKey:providerKey,usageOptional:providerExecution,signal:providerAbort?.signal,...(worker?{replySeconds:worker.replySeconds,pauses:worker.pauses,fetchImpl:patientFetch}:{})});
 let gatewayFailure=null,capacityPhase=null,capacityReceipts=[];
 const recordProviderRequest=async ({id,operation,hash},receipt)=>{
  const {data,error}=await db.rpc('project_provider_request',{p_job:providerRun.p_task,p_attempt:providerRun.p_run,p_scope:providerRun.p_scope,
@@ -534,7 +537,7 @@ const authorityEndsAt=Date.parse(approval?.deadline);
 const runDeadline=deliveryBounds?createNativeRunDeadline({startedAt:runStartedAt,timeoutSeconds:deliveryBounds.timeoutSeconds,authorityEndsAt:Number.isFinite(authorityEndsAt)?authorityEndsAt:null}):null;
 let stopPhase='implementation';
 const server=createNativeHttpBridge({
- beforeRequest:preserveWip,phaseBudget,
+ beforeRequest:preserveWip,phaseBudget,worker,
  onFailure:classification=>{gatewayFailure??=classification;},
  // A writing round of a delivery plan that reaches its call or token cap ends as a finished
  // turn; reviews and runs without a plan keep the stop.
@@ -592,8 +595,9 @@ try{
     '--setenv','KATIE_NATIVE_BRIDGE_TOKEN',clientToken,
     '--setenv','KATIE_NATIVE_BASELINE_SHA',proof.baselineSha
     ,...(visual?['--setenv','KATIE_NATIVE_VISUAL_REVIEW','1']:[])
-    // Under a delivery plan, a writing turn that left nothing to commit is followed up once in the
-    // same session (same phase instance, same caps) before the lifecycle judges its progress.
+    ,...(worker?['--setenv','KATIE_NATIVE_WORKER','1']:[])
+    // Under a delivery plan, a writing turn that left nothing to commit is followed up (same phase
+    // instance, same caps) before the lifecycle judges its progress.
     ,...(planGated&&!forecastRules&&!reviewing?['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1']:[])
     ,...(planGated&&!forecastRules&&Number.isSafeInteger(phaseBudget.snapshot()?.maxCalls)?['--setenv','KATIE_NATIVE_ROUND_CALLS',String(phaseBudget.snapshot().maxCalls)]:[])
    ]

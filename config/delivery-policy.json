@@ -22,33 +22,33 @@
       "reservationPercent": 125
     },
     "reservation": {
-      "baseTokens": 14000,
+      "baseTokens": 46000,
       "perChangedLineTokens": 6,
       "perContractStepTokens": 20,
       "perAllowedPathTokens": 400,
-      "growthPerCallTokens": 800
+      "growthPerCallTokens": 2500
     },
     "phases": {
       "implementation": {
-        "baseCalls": 6,
-        "perAllowedPathCalls": 1,
+        "baseCalls": 12,
+        "perAllowedPathCalls": 2,
         "perScenarioCalls": 1,
         "minimumCalls": 6
       },
       "repair": {
-        "baseCalls": 4,
-        "perKnownDefectCalls": 1,
+        "baseCalls": 8,
+        "perKnownDefectCalls": 2,
         "perChangedFileCalls": 1,
         "minimumCalls": 6
       },
       "review": {
-        "baseCalls": 2,
-        "changedFilesPerCall": 4,
+        "baseCalls": 4,
+        "changedFilesPerCall": 2,
         "minimumCalls": 3
       },
       "final_review": {
-        "baseCalls": 2,
-        "changedFilesPerCall": 4,
+        "baseCalls": 4,
+        "changedFilesPerCall": 2,
         "minimumCalls": 3
       }
     },
@@ -60,11 +60,11 @@
       "contingencyRepairs": 6
     },
     "expected": {
-      "tokensPerCall": 12000
+      "tokensPerCall": 24000
     },
     "run": {
       "timeoutSeconds": 16200,
-      "secondsPerCall": 90,
+      "secondsPerCall": 120,
       "verificationBaseSeconds": 600,
       "verificationSecondsPerScenarioProfile": 60,
       "verificationSecondsPerModelScenario": 5
@@ -140,25 +140,25 @@
     "platform.organizationCeilingCapMicrousd": "Fallback copy of the highest organization money ceiling the database accepts.",
     "platform.proposalValiditySeconds.min": "Fallback copy of the shortest proposal validity the database accepts.",
     "platform.proposalValiditySeconds.max": "Fallback copy of the longest proposal validity the database accepts.",
-    "native.margins.callsPercent": "Stated margin on calls per native phase: cap = observed (or prior) calls x this percentage / 100, rounded up.",
-    "native.margins.reservationPercent": "Stated margin on the per-call token reservation of a native phase: cap = projected peak reservation x this percentage / 100, rounded up.",
-    "native.reservation.baseTokens": "Prior for one native call's reservation when the task has no settled native call yet: fixed part.",
+    "native.margins.callsPercent": "Stated margin on calls per native phase: cap = the larger of the observed and the prior calls x this percentage / 100, rounded up.",
+    "native.margins.reservationPercent": "Stated margin on the per-call token reservation of a native phase: cap = the larger of the observed and the prior projection x this percentage / 100, rounded up.",
+    "native.reservation.baseTokens": "Prior for one native call's reservation, never undercut by an observation: fixed part. It holds the worker's instructions and the longest reply (NATIVE_WORKER.replyTokens in shared-native-policy.mjs).",
     "native.reservation.perChangedLineTokens": "Prior: extra reservation tokens per changed line already in the candidate (the worker reads its own change).",
     "native.reservation.perContractStepTokens": "Prior: extra reservation tokens per acceptance-contract step (the contract is part of every request).",
     "native.reservation.perAllowedPathTokens": "Prior: extra reservation tokens per allowed path (files the worker may read or write).",
-    "native.reservation.growthPerCallTokens": "Prior for how much the reservation grows per additional call inside one phase when no run history exists to measure it.",
-    "native.phases.implementation.baseCalls": "Prior calls of one implementation phase without history: fixed part.",
+    "native.reservation.growthPerCallTokens": "Prior for how much the reservation grows per additional call inside one phase: the command output that every call adds to the conversation, up to the largest single reservation the platform admits.",
+    "native.phases.implementation.baseCalls": "Prior calls of one implementation phase, never undercut by an observation: fixed part.",
     "native.phases.implementation.perAllowedPathCalls": "Prior: implementation calls per allowed path.",
     "native.phases.implementation.perScenarioCalls": "Prior: implementation calls per acceptance scenario.",
     "native.phases.implementation.minimumCalls": "Floor for the implementation call cap after the margin.",
-    "native.phases.repair.baseCalls": "Prior calls of one repair phase without history: fixed part.",
+    "native.phases.repair.baseCalls": "Prior calls of one repair phase, never undercut by an observation: fixed part.",
     "native.phases.repair.perKnownDefectCalls": "Prior: repair calls per known defect addressed in one round (at most defectsPerRepairRound defects per round).",
     "native.phases.repair.perChangedFileCalls": "Prior: repair calls per file already changed by the candidate.",
     "native.phases.repair.minimumCalls": "Floor for the repair call cap after the margin.",
-    "native.phases.review.baseCalls": "Prior calls of one independent review without history: fixed part.",
+    "native.phases.review.baseCalls": "Prior calls of one independent review, never undercut by an observation: fixed part.",
     "native.phases.review.changedFilesPerCall": "Prior: one more review call for every this many changed files.",
     "native.phases.review.minimumCalls": "Floor for the review call cap after the margin.",
-    "native.phases.final_review.baseCalls": "Prior calls of one final review without history: fixed part.",
+    "native.phases.final_review.baseCalls": "Prior calls of one final review, never undercut by an observation: fixed part.",
     "native.phases.final_review.changedFilesPerCall": "Prior: one more final-review call for every this many changed files.",
     "native.phases.final_review.minimumCalls": "Floor for the final-review call cap after the margin.",
     "native.rounds.defectsPerRepairRound": "Known defects one repair round is expected to fix. Expected repair rounds = known defects / this, rounded up.",

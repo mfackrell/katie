@@ -25,6 +25,11 @@ amounts, fail closed) are unchanged.
   repair rounds, management turns, percentages). The policy file documents each
   value. Platform bounds that no policy file may exceed live in SQL
   (`developer_delivery_platform()`).
+- What was observed raises the cap of a coding phase and never lowers it below
+  the policy's prior for its scope. A run that ended after a few calls shows what
+  it used, not what the work needs. When the cap followed the observation alone,
+  one run that wrote nothing gave the next one a fifth of the room, and that one
+  could not write anything either.
 - The plan states two different amounts and they must not be confused:
   the **maximum authorized exposure** (what every ledger is raised to cover,
   the worst case) and the **expected cost** (what the remaining work is
@@ -591,15 +596,53 @@ another commit than the claimed release, or the run stops before it receives its
   (`native-development-child-contained-probe.mjs`, source-write step). The
   worker is also told that any other way of writing a file is acceptable and
   that a missing editing tool is no reason to stop.
-- A writing turn (implementation or repair) of a plan-governed run that leaves
-  nothing to commit (no tracked change against the committed candidate and no
-  untracked file) is followed up once, in the same session, with a fixed note
-  (`NATIVE_UNCHANGED_FOLLOW_UP`). A work tree that carries restored work in
-  progress is not such a turn. The follow-up belongs to the same phase
-  instance: its calls are metered and capped by the same phase budget, and it
-  takes no additional plan round. If nothing changed afterwards either, the
-  lifecycle stops the run for lack of progress as before.
-  Tests: `tests/native-worker-editing.test.mjs`.
+- **How the worker of a plan-governed run works** is one record,
+  `NATIVE_WORKER` in `shared-native-policy.mjs`. The host passes it to the
+  gateway bridge and tells the worker process with `KATIE_NATIVE_WORKER`; every
+  other authority kind keeps the plain session. It exists because the first real
+  runs of a new project wrote no file at all, each for another reason below.
+  - *It reasons.* The SDK sends no reasoning effort for a model it has no data
+    for, and the provider then lets the model answer without any reasoning. Every
+    session states the effort.
+  - *A reply has room.* The gateway sets the reply's limit: `replyTokens`,
+    reasoning included, or what the request leaves of its 120,000 tokens, but
+    never less than 4,096. With the provider's own count of the request nothing
+    is added for reasoning that is handed back, because the count holds it
+    already. A reply may take `replySeconds`; the host asks with `patientFetch`,
+    because the built-in fetch gives up after five silent minutes.
+  - *A busy provider does not end it.* A request that the provider refuses for the
+    moment (429 or 5xx, nothing was generated) is sent again after `pauses`. An
+    answer that broke off is not asked for again, because its usage is unknown.
+  - *A command output reaches it.* 40,000 bytes instead of the SDK's 10,000 for
+    an unknown model. When the conversation reaches `compactTokens`, the SDK
+    replaces its older part by a summary, which costs one call.
+  - *It is told how a turn ends*: a reply without a command ends it, and nobody
+    reads a plan, a question or an offer.
+- **A turn that ended before the work was done goes on**, at most
+  `continuations` times in one phase instance and always inside its request and
+  token cap; no additional plan round is taken.
+  - A writing turn (implementation or repair) that leaves nothing to commit (no
+    tracked change against the committed candidate and no untracked file) is told
+    so in the same session, also against its own report
+    (`NATIVE_UNCHANGED_FOLLOW_UP`). When it changes nothing again, the round
+    starts anew in a new session, because the old one believes its report. After
+    `unchangedTurns` of them the lifecycle stops the run for lack of progress. A
+    work tree that carries restored work in progress is not such a turn.
+  - A reply that was cut off at its limit reaches the worker as a notice of the
+    platform instead of half a command (`NATIVE_REPLY_CUT_NOTICE`). Its usage is
+    settled, and the session goes on with shorter replies.
+  - A conversation that has no room for another request is refused before
+    anything is reserved. It reaches the worker as a notice as well
+    (`NATIVE_CONVERSATION_FULL_NOTICE`), and the round goes on in a new session
+    with the files as they are.
+  - A review that still ends with one of these two notices has no verdict and
+    fails like any incomplete turn.
+  Tests: `tests/native-worker-room.test.mjs` (with the real SDK in the gateway
+  qualification, which also lets the real provider count the real first requests
+  of the four phases), `tests/native-worker-editing.test.mjs`.
+- A run whose candidate is identical to its baseline says so ("No file was
+  changed"), and its stop carries that sentence. Before, it was reported as a
+  violation of the approved scope that nobody had committed.
 - A worker sees the same locked packages as the trusted verifier. The
   development workflow installs the SDK beside the locked dependencies
   without discarding the lockfile and fails if the manifest or the lockfile
@@ -626,9 +669,9 @@ another commit than the claimed release, or the run stops before it receives its
   reaches its call or token cap ends as a finished turn. The gateway bridge
   answers the next request itself with a fixed notice
   (`NATIVE_ROUND_END_NOTICE`): no provider is called, nothing is reserved or
-  charged, the cap on provider calls holds exactly. The lifecycle then commits
-  and verifies what the round changed and continues with the plan's next
-  round. A review that reaches its cap has no verdict and still stops the run
+  charged, the cap on provider calls holds exactly. No further turn follows. The
+  lifecycle then commits and verifies what the round changed and continues with
+  the plan's next round. A review that reaches its cap has no verdict and still stops the run
   (`plan_exhausted`), as does every run without a delivery plan.
   Tests: `tests/native-round-end.test.mjs` (with the real SDK in the gateway
   qualification).

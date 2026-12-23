@@ -1,5 +1,6 @@
 // A worker must be able to edit files however it tries to, and a writing turn that
-// changed nothing gets one follow-up in the same session before the run is judged.
+// changed nothing gets a follow-up in the same session before the run is judged. What a worker of a
+// delivery plan gets beyond that is in native-worker-room.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,existsSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
@@ -130,7 +131,7 @@ test('workers are told how to edit; reviewers are not; the host switches the fol
  const child=read('scripts/benchmark/native-development-child.mjs');
  const start=child.indexOf('const prompts='),end=child.indexOf('const {reviewMessage}=',start);
  assert.ok(start>=0&&end>start);
- const prompt=phase=>vm.runInNewContext(child.slice(start,end)+'anchored',{phase,baseline:'a'.repeat(40),process:{env:{KATIE_NATIVE_VISUAL_REVIEW:'0'}}});
+ const prompt=phase=>vm.runInNewContext(child.slice(start,end)+'anchored',{phase,baseline:'a'.repeat(40),process:{env:{KATIE_NATIVE_VISUAL_REVIEW:'0'}},worker:null});
  for(const phase of ['implementation','repair']){
   const text=prompt(phase);
   assert.match(text,/EDITING FILES: change files with the `apply_patch` shell command \(the patch on standard input/);
@@ -140,7 +141,7 @@ test('workers are told how to edit; reviewers are not; the host switches the fol
  for(const phase of ['review','final-review'])assert.doesNotMatch(prompt(phase),/EDITING FILES/);
  // The child examines the work tree only when the host asked for it, and never for a review.
  assert.match(child,/const unchanged=!reviewing&&process\.env\.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1'\?\(\)=>worktreeMatchesHead\(root\):null;/);
- assert.match(child,/prompt:anchored\+nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\)\),reviewImages,unchanged,/);
+ assert.match(child,/prompt:anchored\+nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\)\),reviewImages,unchanged,worker,/);
  const host=read('scripts/benchmark/native-development-host.mjs');
  // Only where a delivery plan caps the phase: never under the earlier forecast rules, never for a review.
  assert.match(host,/\.\.\.\(planGated&&!forecastRules&&!reviewing\?\['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1'\]:\[\]\)/);

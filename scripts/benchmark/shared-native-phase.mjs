@@ -1,5 +1,6 @@
 import {mkdirSync,readFileSync,realpathSync} from 'node:fs';
 import {posix} from 'node:path';
+import {NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE} from './shared-native-policy.mjs';
 // One SDK execution path for Native, Thin and Full. The trusted host owns
 // isolation, authorization and the metered Responses gateway.
 export const BENCHMARK_ARMS=Object.freeze(['native','thin','full']);
@@ -27,12 +28,20 @@ export function nativePromptRequest(request){
   :'\n\nTHE IMMUTABLE OWNER REQUEST. Everything after this line is the complete content of /trusted/AGENT_REQUEST.md, so do not read that file.\n\n'+request;
 }
 // What a worker is told when its turn ended and the work tree holds nothing to commit.
-export const NATIVE_UNCHANGED_FOLLOW_UP='Your turn ended without changing any file, so the assigned work is still open. Make the required changes to the files in your write scope now, then run your local checks again. Any way of editing that works in this sandbox is acceptable: when an editing tool or command is missing or fails, write the file with another shell command, for example a here-document redirected to the file. Nobody can answer questions, enable tools or widen your scope during this run, so do not stop to ask. If you are certain that no file needs to change, state the concrete reason in your final message.';
+export const NATIVE_UNCHANGED_FOLLOW_UP='Your turn ended without changing any file, so the assigned work is still open, whatever your last message reports: the work tree is the same as before your turn. Make the required changes to the files in your write scope now, then run your local checks again. Any way of editing that works in this sandbox is acceptable: when an editing tool or command is missing or fails, write the file with another shell command, for example a here-document redirected to the file. Nobody can answer questions, enable tools or widen your scope during this run, so do not stop to ask. If you are certain that no file needs to change, state the concrete reason in your final message.';
+// What it is told when that happens again: in a new session, because the old one believes its own report.
+export const NATIVE_UNCHANGED_NEW_SESSION='\n\nEARLIER SESSION: an earlier session of this round ended without changing any file, whatever it reported. Nothing of the work of this round exists yet. Read only what the first change needs, then write files.';
+export const NATIVE_REPLY_CUT_FOLLOW_UP='Your last reply was longer than one reply can be. It was cut off: nothing of it was carried out or kept. Continue where you were, with shorter replies: one file with one command, a long file in several parts.';
+export const NATIVE_CONVERSATION_FULL_NEW_SESSION='\n\nEARLIER SESSION: an earlier session of this round had no room left for its conversation. Whatever it changed is in this checkout (see `git status` and `git diff`): continue from there instead of starting again. Read only what you need, and long files in parts.';
 // `unchanged` (optional, writing phases only): resolves true when the turn left nothing to
-// commit in the work tree. Such a turn is followed, once and in the same session, by
-// NATIVE_UNCHANGED_FOLLOW_UP; its calls are metered and capped like every other call of the phase.
+// commit in the work tree. Such a turn is followed by NATIVE_UNCHANGED_FOLLOW_UP in the same session. Every further
+// turn of a phase is metered and capped like every other call of the phase.
+// `worker` (optional, NATIVE_WORKER): the phase reasons with the stated effort and goes on after a turn that ended before
+// the work was done: a reply that was cut off is continued, a conversation without room is continued in a new session,
+// and so is a round that still changed nothing after its follow-up. A review that ends with a notice of the platform
+// has no verdict and fails like any incomplete turn.
 export async function executeSharedNativePhase({Codex,arm,phase,gateway,bearer,model,
- home,state,root,prompt,onEvent=()=>{},sandboxMode,reviewImages=[],unchanged=null}){
+ home,state,root,prompt,onEvent=()=>{},sandboxMode,reviewImages=[],unchanged=null,worker=null}){
  assertNativeArmPhase(arm,phase);
  if(typeof Codex!=='function'||!bearer||!model||!gateway||!root||!home||!state||
     typeof prompt!=='string'||!prompt.trim())throw Error('SHARED_NATIVE_SESSION_INVALID');
@@ -49,11 +58,12 @@ export async function executeSharedNativePhase({Codex,arm,phase,gateway,bearer,m
  const env=nativeSdkEnvironment({home,state,bearer,path:process.env.PATH||''});
  mkdirSync(env.TMPDIR,{recursive:true,mode:0o700});
  const codex=new Codex({baseUrl:gateway,apiKey:bearer,env});
- const thread=codex.startThread({workingDirectory:root,skipGitRepoCheck:false,sandboxMode:sdkMode,model});
+ const session=()=>codex.startThread({workingDirectory:root,skipGitRepoCheck:false,sandboxMode:sdkMode,model,...(worker?{modelReasoningEffort:worker.effort}:{})});
+ let thread=session();
  let message='';
  const turn=async input=>{
   const {events}=await thread.runStreamed(input);
-  let completed=false;
+  let completed=false;message='';
   for await(const event of events){
    await onEvent(event);
    if(event.type==='item.completed'&&event.item?.type==='agent_message'&&typeof event.item.text==='string')message=event.item.text;
@@ -62,9 +72,21 @@ export async function executeSharedNativePhase({Codex,arm,phase,gateway,bearer,m
   }
   if(!completed)throw Error('NATIVE_TURN_INCOMPLETE');
  };
- await turn(reviewImages.length?[{type:'text',text:prompt},...reviewImages.map(path=>({type:'local_image',path}))]:prompt);
- let followedUp=false;
- if(unchanged&&await unchanged()===true){followedUp=true;await turn(NATIVE_UNCHANGED_FOLLOW_UP);}
+ const opening=text=>reviewImages.length?[{type:'text',text},...reviewImages.map(path=>({type:'local_image',path}))]:text;
+ await turn(opening(prompt));
+ let followedUp=false,fruitless=0;
+ for(let further=0;further<(worker?.continuations??1);further++){
+  // The round has no request left: whatever is sent now is answered with the same notice.
+  if(worker&&message===NATIVE_ROUND_END_NOTICE)break;
+  if(worker&&message===NATIVE_REPLY_CUT_NOTICE)await turn(NATIVE_REPLY_CUT_FOLLOW_UP);
+  else if(worker&&message===NATIVE_CONVERSATION_FULL_NOTICE){thread=session();await turn(opening(prompt+NATIVE_CONVERSATION_FULL_NEW_SESSION));}
+  else if(unchanged&&fruitless<(worker?.unchangedTurns??1)&&await unchanged()===true){
+   followedUp=true;fruitless++;
+   if(fruitless===1)await turn(NATIVE_UNCHANGED_FOLLOW_UP);
+   else{thread=session();await turn(opening(prompt+NATIVE_UNCHANGED_NEW_SESSION));}
+  }else break;
+ }
+ if(reviewing&&[NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE].includes(message))throw Error('NATIVE_TURN_INCOMPLETE');
  return {completed:true,reviewMessage:message,threadId:thread.id??null,arm,phase,followedUp};
 }
 

@@ -2,7 +2,8 @@ import {createNativeReasoningProvenance,nativeAdmissionDiagnostic} from './nativ
 import {createServer} from 'node:http';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {forwardAuthorizedModelRequest} from './authenticated-native-gateway.mjs';
-import {assertNativeRequestTools} from './shared-native-policy.mjs';
+import {assertNativeRequestTools,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE} from './shared-native-policy.mjs';
+export {NATIVE_ROUND_END_NOTICE};
 
 // Fixed classifications only: never pass database messages, request content or
 // credentials to the child or a recovery decision. Every bridge failure is fatal
@@ -20,11 +21,13 @@ export function nativeGatewayFailureClass(error){
 // answers the next request itself: no provider is called, nothing is reserved or charged, and
 // the cap on provider calls holds exactly. The work done so far is committed and verified by
 // the lifecycle, and the plan's next round continues from it.
-export const NATIVE_ROUND_END_NOTICE='Platform notice: this round has used all of its model requests, so no further command can run in it. The files changed so far are kept and are verified next.';
-export function nativeRoundEndReply(model){
- const item={id:'msg_katie_round_end',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:NATIVE_ROUND_END_NOTICE,annotations:[],logprobs:[]}]};
- const response={id:'katie-round-end',object:'response',created_at:Math.floor(Date.now()/1000),model:typeof model==='string'?model.slice(0,120):'',status:'completed',output:[item],
-  usage:{input_tokens:0,output_tokens:0,total_tokens:0}};
+export const nativeRoundEndReply=model=>nativeNoticeReply(model,NATIVE_ROUND_END_NOTICE,'round_end');
+// Any notice of the platform: a complete reply that asks for no command, so the turn ends. `inputTokens` is what the
+// conversation holds when the platform knows it; the SDK plans its summaries with it.
+export function nativeNoticeReply(model,text,name,inputTokens=0){
+ const item={id:'msg_katie_'+name,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[],logprobs:[]}]};
+ const response={id:'katie-'+name.replaceAll('_','-'),object:'response',created_at:Math.floor(Date.now()/1000),model:typeof model==='string'?model.slice(0,120):'',status:'completed',output:[item],
+  usage:{input_tokens:inputTokens,output_tokens:0,total_tokens:inputTokens}};
  const events=[['response.created',{type:'response.created',response:{...response,status:'in_progress',output:[]}}],
   ['response.output_item.added',{type:'response.output_item.added',output_index:0,item}],['response.output_item.done',{type:'response.output_item.done',output_index:0,item}],
   ['response.completed',{type:'response.completed',response}]];
@@ -37,8 +40,10 @@ export function nativeChildInterruptionRetryable(outcome,gatewayFailure){
 // Runs in the trusted execution host, outside the agent's mount namespace.
 // The caller must supply a server-owned grant and DB client. This bridge
 // deliberately does not forward model requests unless all dependencies exist.
+// `worker` (NATIVE_WORKER, plan-governed runs only): how much one reply may hold. The session of such a run goes on after
+// a reply that was cut off and after a conversation that has no room left, so both reach it as a notice, not as a denial.
 export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
- providerNamespace,upperTokens,upstream,recordReceipt,clientToken,fullMission=false,developerProjectId=null,task4a=false,successorEnvelope=null,onFailure=()=>{},phaseBudget=null,requireInputCount=false,beforeRequest=()=>{},providerExecutionForward,imageProvenance,roundEnd=()=>false}){
+ providerNamespace,upperTokens,upstream,recordReceipt,clientToken,fullMission=false,developerProjectId=null,task4a=false,successorEnvelope=null,onFailure=()=>{},phaseBudget=null,requireInputCount=false,beforeRequest=()=>{},providerExecutionForward,imageProvenance,roundEnd=()=>false,worker=null}){
  if((!providerExecutionForward&&(!db||!grantToken||(!trialId&&!developerProjectId)||(trialId&&developerProjectId)||!upstream||!recordReceipt))||
     typeof clientToken!=='string'||clientToken.length<12)
   throw Error('NATIVE_GATEWAY_NOT_CONFIGURED');
@@ -56,6 +61,11 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    res.writeHead(401,{'cache-control':'no-store'});res.end();return;
   }
   let body=null;
+  const notice=(reply,diagnostic)=>{
+   if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.error(diagnostic);
+   res.writeHead(200,{'content-type':reply.contentType,'cache-control':'no-store'});
+   res.end(reply.body);
+  };
   try{
    let raw='';
    for await(const chunk of req){
@@ -70,21 +80,20 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    const result=providerExecutionForward?await providerExecutionForward(body,reasoningProvenance):await forwardAuthorizedModelRequest({
     db,grantToken,trialId,developerProjectId,task4a,executionEpoch,model:body.model,
     requestBody:body,upperTokens,successorEnvelope,upstream,providerNamespace,recordReceipt,reasoningProvenance,imageProvenance,
-    fullMission:typeof fullMission==='function'?fullMission():fullMission,requireInputCount,phaseBudget
+    fullMission:typeof fullMission==='function'?fullMission():fullMission,requireInputCount,phaseBudget,replyTokens:worker?.replyTokens??null
    });
    if(!result||typeof result.body!=='string')throw Error('UPSTREAM_RESPONSE_INVALID');
+   // The provider was called and its usage is settled; only the reply is unusable.
+   if(worker&&result.cut===true&&body.stream===true)return notice(nativeNoticeReply(body.model,NATIVE_REPLY_CUT_NOTICE,'reply_cut',result.usage?.input_tokens),'NATIVE_GATEWAY_REPLY_CUT');
    res.writeHead(200,{'content-type':result.contentType||'application/json',
     'cache-control':'no-store'});
    res.end(result.body);
   }catch(error){
    // Only the per-round budget of a streamed request, and only where the host says the
    // round may end this way (a writing phase of a plan-governed run).
-   if(error?.message==='GATEWAY_PHASE_BUDGET_EXHAUSTED'&&body?.stream===true&&roundEnd()===true){
-    const reply=nativeRoundEndReply(body.model);
-    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.error('NATIVE_GATEWAY_ROUND_END');
-    res.writeHead(200,{'content-type':reply.contentType,'cache-control':'no-store'});
-    res.end(reply.body);return;
-   }
+   if(error?.message==='GATEWAY_PHASE_BUDGET_EXHAUSTED'&&body?.stream===true&&roundEnd()===true)return notice(nativeRoundEndReply(body.model),'NATIVE_GATEWAY_ROUND_END');
+   // Refused before anything was reserved: the conversation is larger than one request may be.
+   if(worker&&body?.stream===true&&(error?.message==='GATEWAY_REQUEST_EXCEEDS_GRANT'||error?.requestTooLarge===true))return notice(nativeNoticeReply(body.model,NATIVE_CONVERSATION_FULL_NOTICE,'conversation_full'),'NATIVE_GATEWAY_CONVERSATION_FULL');
    onFailure(nativeGatewayFailureClass(error));
    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled'){
     const code=String(error?.message||'UNKNOWN');

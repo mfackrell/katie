@@ -2,6 +2,8 @@ import {assertTask4aSuccessorRequest} from './task4a-successor-envelope.mjs';
 import {admitNativeRequest,nativeAdmissionError} from './native-request-admission.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 
+const SMALLEST_REPLY=4096,PROTOCOL_HEADROOM=1024;
+
 // Trusted gateway process only. Never supply its service-role DB client,
 // provider credentials, or bearer grant to the native agent's shell environment.
 export const tokenDigest=token=>{
@@ -10,7 +12,7 @@ export const tokenDigest=token=>{
 };
 export async function forwardAuthorizedModelRequest({
  db,grantToken,trialId,executionEpoch,model,requestBody,
- upperTokens,upstream,providerNamespace,recordReceipt,fullMission=false,reasoningProvenance,imageProvenance,requireInputCount=false,developerProjectId=null,task4a=false,successorEnvelope=null,phaseBudget=null
+ upperTokens,upstream,providerNamespace,recordReceipt,fullMission=false,reasoningProvenance,imageProvenance,requireInputCount=false,developerProjectId=null,task4a=false,successorEnvelope=null,phaseBudget=null,replyTokens=null
 }){
  if(!db||typeof db.rpc!=='function'||typeof upstream!=='function'||
     typeof recordReceipt!=='function'||(!trialId&&!developerProjectId)||(trialId&&developerProjectId)||!providerNamespace||
@@ -31,7 +33,9 @@ export async function forwardAuthorizedModelRequest({
  if(successorEnvelope&&(!task4a||!requireInputCount||syntheticFixture))throw Error('TASK4A_SUCCESSOR_COUNT_REQUIRED');
  if(!requestBody||typeof requestBody!=='object'||Array.isArray(requestBody))
   throw nativeAdmissionError('request-object',requestBody);
- const outputCap=requestBody.max_output_tokens==null?4096:requestBody.max_output_tokens;
+ // `replyTokens` (plan-governed runs): what one reply may hold, its reasoning included, where the request leaves room for it.
+ const flexible=requestBody.max_output_tokens==null&&replyTokens!==null;
+ let outputCap=flexible?Math.min(replyTokens,upperTokens):requestBody.max_output_tokens==null?SMALLEST_REPLY:requestBody.max_output_tokens;
  if(!syntheticFixture&&(!Number.isSafeInteger(outputCap)||outputCap<1||outputCap>upperTokens))
   throw Error('GATEWAY_OUTPUT_LIMIT_DENIED');
  const candidate={...requestBody,max_output_tokens:outputCap};
@@ -39,9 +43,16 @@ export async function forwardAuthorizedModelRequest({
  // Freeze a detached payload: count and inference use exactly this context,
  // even if the caller mutates its input while the count is pending.
  const freeze=value=>{if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value);}return value;};
- const boundedBody=freeze(JSON.parse(JSON.stringify(admission.body)));
+ let boundedBody=freeze(JSON.parse(JSON.stringify(admission.body)));
  if(Buffer.byteLength(JSON.stringify(boundedBody),'utf8')>2_000_000)throw Error('GATEWAY_REQUEST_EXCEEDS_GRANT');
- let admissionTokens=syntheticFixture?upperTokens:admission.plaintextBytes+admission.opaqueTokens+outputCap+1024;
+ // A long request leaves less room for the reply, but never less than the smallest one. Only the reply's own limit
+ // changes: the context is the counted one.
+ const fitReply=held=>{
+  const room=Math.max(SMALLEST_REPLY,upperTokens-held-PROTOCOL_HEADROOM);
+  if(flexible&&room<outputCap){outputCap=room;boundedBody=freeze({...boundedBody,max_output_tokens:room});}
+ };
+ if(!syntheticFixture&&typeof upstream.countInputTokens!=='function')fitReply(admission.plaintextBytes+admission.opaqueTokens);
+ let admissionTokens=syntheticFixture?upperTokens:admission.plaintextBytes+admission.opaqueTokens+outputCap+PROTOCOL_HEADROOM;
  if((requireInputCount||admission.imageCount>0)&&typeof upstream.countInputTokens!=='function')throw Error('GATEWAY_INPUT_COUNT_UNAVAILABLE');
  if(!syntheticFixture&&typeof upstream.countInputTokens==='function'){
   const counted=await upstream.countInputTokens(boundedBody);
@@ -50,9 +61,12 @@ export async function forwardAuthorizedModelRequest({
   const inputTokens=counted.inputTokens;
   if(!Number.isSafeInteger(inputTokens)||inputTokens<0||inputTokens>120000)throw Error('GATEWAY_INPUT_COUNT_INVALID');
   // Retain opaque provenance as conservative extra headroom even though the
-  // provider count includes request formatting and reasoning context.
-  admissionTokens=successorEnvelope?assertTask4aSuccessorRequest({envelope:successorEnvelope,inputTokens,opaqueTokens:admission.opaqueTokens,outputTokens:outputCap}):inputTokens+admission.opaqueTokens+outputCap+1024;
-  if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.log('NATIVE_GATEWAY_INPUT_COUNT',JSON.stringify({inputTokens,opaqueHeadroom:admission.opaqueTokens,outputCap,protocolHeadroom:1024,reservationTokens:admissionTokens,requestHash}));
+  // provider count includes request formatting and reasoning context. A worker that reasons hands back an item with
+  // every reply: counted a second time at the size of a whole reply, a few of them would fill any request.
+  const opaqueTokens=replyTokens===null?admission.opaqueTokens:0;
+  fitReply(inputTokens+opaqueTokens);
+  admissionTokens=successorEnvelope?assertTask4aSuccessorRequest({envelope:successorEnvelope,inputTokens,opaqueTokens,outputTokens:outputCap}):inputTokens+opaqueTokens+outputCap+PROTOCOL_HEADROOM;
+  if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.log('NATIVE_GATEWAY_INPUT_COUNT',JSON.stringify({inputTokens,opaqueHeadroom:opaqueTokens,outputCap,protocolHeadroom:PROTOCOL_HEADROOM,reservationTokens:admissionTokens,requestHash}));
  }
  if(!Number.isSafeInteger(admissionTokens)||admissionTokens>upperTokens)
   throw Error('GATEWAY_REQUEST_EXCEEDS_GRANT');

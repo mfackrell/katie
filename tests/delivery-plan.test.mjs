@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {NATIVE_WORKER} from '../scripts/benchmark/shared-native-policy.mjs';
 import {
   deliveryPlan, deliveryPlanProblems, deliveryPolicyDigest, assertDeliveryPolicy, proposalValidUntil,
   DeliveryPlanError, DELIVERY_POLICY_KEYS, NATIVE_PHASES,
@@ -144,11 +145,17 @@ test('a resumed task is sized from its own history, defects and organization', (
   // 5 known defects at 4 per round = 2 expected rounds, plus the policy's contingency.
   assert.deepEqual(plan.native.rounds, {expectedRepairs: 2, contingencyRepairs: policy.native.rounds.contingencyRepairs,
     maxRepairs: 2 + policy.native.rounds.contingencyRepairs, maxReviews: 4 + policy.native.rounds.contingencyRepairs});
-  // Repair was never observed: it takes the observed implementation maximum (10 calls) plus the stated margin.
+  // Repair was never observed: it takes the observed implementation maximum (10 calls), but never less than the prior of
+  // its scope (4 defects a round, 7 changed files), plus the stated margin.
+  const rule = policy.native.phases;
   assert.equal(plan.basis.observed.native.phases.repair.source, 'observed_kindred_phase');
-  assert.equal(plan.native.phases.repair.maxCalls, Math.ceil(10 * policy.native.margins.callsPercent / 100));
-  // Review was observed with 2 calls; the policy floor applies and both review kinds share one cap.
-  assert.equal(plan.native.phases.review.maxCalls, Math.max(policy.native.phases.review.minimumCalls, Math.ceil(2 * policy.native.margins.callsPercent / 100)));
+  const repairPrior = rule.repair.baseCalls + 4 * rule.repair.perKnownDefectCalls + 7 * rule.repair.perChangedFileCalls;
+  assert.ok(repairPrior > 10);
+  assert.equal(plan.native.phases.repair.maxCalls, Math.ceil(repairPrior * policy.native.margins.callsPercent / 100));
+  const busier = deliveryPlan(amend(input, i => { i.history.phases[1].calls = 90; }));
+  assert.equal(busier.native.phases.repair.maxCalls, Math.ceil(90 * policy.native.margins.callsPercent / 100), 'what was needed before raises the cap');
+  // Review was observed with 2 calls: the prior of 7 changed files holds, and both review kinds share one cap.
+  assert.equal(plan.native.phases.review.maxCalls, Math.ceil((rule.review.baseCalls + Math.ceil(7 / rule.review.changedFilesPerCall)) * policy.native.margins.callsPercent / 100));
   assert.deepEqual(plan.native.phases.final_review, plan.native.phases.review);
   // Reservation: observed peak, measured growth, stated margin, never above the platform per-call maximum.
   assert.equal(plan.basis.observed.native.reservation.source, 'observed');
@@ -192,6 +199,36 @@ test('contingency is explicit and stated in plain language', () => {
   assert.doesNotMatch(plan.contingency.statement, /reduced/);
   const priors = deliveryPlan(fresh());
   assert.match(priors.contingency.statement, /policy priors for a task without settled history/);
+});
+
+test('a run that stopped early never makes the next plan smaller', () => {
+  const first = deliveryPlan(fresh());
+  // Two runs that ended after a few calls without completing a phase: no phase observation exists, only their calls.
+  const stopped = calls => amend(fresh(), i => {
+    i.history = {native: {calls: 2 * calls, reservedTokens: 2 * calls * 18000, actualTokens: 2 * calls * 13000, peakReservedTokens: 23803, inputTokens: 2 * calls * 12500, outputTokens: 2 * calls * 500,
+      runs: [{calls, reservedTokens: calls * 18000, actualTokens: calls * 13000, peakReservedTokens: 18000}, {calls, reservedTokens: calls * 18000, actualTokens: calls * 13000, peakReservedTokens: 23803}]}, phases: []};
+  });
+  for (const calls of [1, 3, 6]) {
+    const input = stopped(calls), next = deliveryPlan(input);
+    assert.deepEqual(deliveryPlanProblems(next, validation(input)), []);
+    assert.equal(next.basis.observed.native.phases.implementation.source, 'observed_run');
+    for (const phase of NATIVE_PHASES) {
+      assert.equal(next.native.phases[phase].maxCalls, first.native.phases[phase].maxCalls, calls + ' calls, ' + phase);
+      assert.ok(next.native.phases[phase].maxTokens >= first.native.phases[phase].maxTokens, calls + ' calls, ' + phase);
+    }
+    assert.equal(next.basis.observed.expected.nativeCalls, first.basis.observed.expected.nativeCalls);
+  }
+  // A run that needed more than the prior still raises it, for its calls and for the size of one call.
+  const long = deliveryPlan(stopped(80));
+  assert.equal(long.native.phases.implementation.maxCalls, Math.ceil(80 * policy.native.margins.callsPercent / 100));
+  const heavy = deliveryPlan(amend(stopped(3), i => { i.history.native.peakReservedTokens = 90000; i.history.native.runs[1].peakReservedTokens = 90000; }));
+  assert.equal(heavy.native.phases.implementation.maxCalls, first.native.phases.implementation.maxCalls);
+  assert.ok(heavy.native.phases.implementation.maxTokens > first.native.phases.implementation.maxTokens);
+});
+
+test('the prior of one call holds the longest reply of the worker beside its instructions', () => {
+  assert.ok(policy.native.reservation.baseTokens >= NATIVE_WORKER.replyTokens + 12500 + 1024, 'about 12,500 tokens hold the instructions and the request');
+  assert.ok(policy.native.reservation.baseTokens + policy.native.reservation.growthPerCallTokens < policy.platform.maxReservationTokens);
 });
 
 test('every role is priced at its assigned model for the expected cost and at the routing maximum for the limit', () => {
@@ -297,14 +334,14 @@ test('remaining phases follow the next action of the checkpoint', () => {
 
 test('caps respect the platform maxima; contingency is clamped visibly and never silently', () => {
   const input = resumed();
-  const full = deliveryPlan(input);
+  const full = deliveryPlan(input), roomy = 100 * full.totals.maxTokens;
   // A per-call maximum below the projected reservation caps every phase's per-call share.
   const tight = deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxReservationTokens: 20000}; }));
   for (const phase of ['repair', 'review', 'final_review']) assert.equal(tight.native.phases[phase].maxTokens, tight.native.phases[phase].maxCalls * 20000);
   assert.ok(stage(tight, 'completion').tokensPerCall <= 20000);
   // A token maximum that the full plan exceeds removes contingency rounds, and the plan says so in plain words.
   const noContingency = deliveryPlan({...input, policy: amend(policy, p => { p.native.rounds.contingencyRepairs = 0; })});
-  const limited = amend(input, i => { i.snapshot.deliveryContext.platform = {maxCumulativeTokens: full.totals.maxTokens - 1, maxProjectTokens: 20000000}; });
+  const limited = amend(input, i => { i.snapshot.deliveryContext.platform = {maxCumulativeTokens: full.totals.maxTokens - 1, maxProjectTokens: roomy}; });
   const clamped = deliveryPlan(limited);
   assert.ok(clamped.native.rounds.contingencyRepairs < full.native.rounds.contingencyRepairs);
   assert.equal(clamped.contingency.repairs, clamped.native.rounds.contingencyRepairs);
@@ -316,7 +353,7 @@ test('caps respect the platform maxima; contingency is clamped visibly and never
   const spent = 3000000;
   const accountTokens = plan => spent + plan.native.maxTokens + stage(plan, 'completion').maxTokens + stage(plan, 'assessment').maxTokens;
   const busy = amend(input, i => { i.snapshot.deliveryContext.account = {spentTokens: spent, heldTokens: 0};
-    i.snapshot.deliveryContext.platform = {maxCumulativeTokens: accountTokens(full) - 1, maxProjectTokens: 20000000}; });
+    i.snapshot.deliveryContext.platform = {maxCumulativeTokens: accountTokens(full) - 1, maxProjectTokens: roomy}; });
   const account = deliveryPlan(busy);
   assert.ok(account.native.rounds.contingencyRepairs < full.native.rounds.contingencyRepairs);
   assert.match(account.contingency.statement, /platform maximum for the developer account token total\./);
@@ -345,7 +382,7 @@ test('caps respect the platform maxima; contingency is clamped visibly and never
   // When even the plan without any contingency does not fit, no plan is produced.
   assert.throws(() => deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxCumulativeTokens: 300000, maxProjectTokens: 20000000}; })),
     error => error instanceof DeliveryPlanError && error.reason === 'platform_maximum_exceeded' && error.detail.ledger === 'plan.maxTokens');
-  assert.throws(() => deliveryPlan(amend(busy, i => { i.snapshot.deliveryContext.platform.maxCumulativeTokens = spent + 1000000; })),
+  assert.throws(() => deliveryPlan(amend(busy, i => { i.snapshot.deliveryContext.platform.maxCumulativeTokens = noContingency.totals.maxTokens + 1; i.snapshot.deliveryContext.account.spentTokens = noContingency.totals.maxTokens; })),
     error => error instanceof DeliveryPlanError && error.reason === 'platform_maximum_exceeded' && error.detail.ledger === 'account.cumulativeTokens');
   assert.throws(() => deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxDurationSeconds: 3600}; })), error => error.reason === 'platform_maximum_exceeded' && error.detail.ledger === 'window.seconds');
   assert.throws(() => deliveryPlan(amend(input, i => { i.snapshot.deliveryContext.platform = {maxCalls: 0}; })), error => error.reason === 'input_invalid');
