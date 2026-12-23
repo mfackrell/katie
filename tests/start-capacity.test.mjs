@@ -372,11 +372,8 @@ const REPAIR = 'TARGETED REPAIR ONLY. Preserve the approved scope and the verifi
 const missing = (n, all) => `\n${n} of ${all} findings are not shown, because this start has no room for them. The complete list is saved with the repair.`;
 // What a text takes in the evidence of a start, where it stands as JSON and is counted by the character.
 const held = text => [...JSON.stringify(text)].length - 2;
-/** A text of findings that counts these as not shown. It says how each of them begins where the room holds that for all. */
-const counted = (text, room, findings, numbers) => {
-  const named = text + missing(numbers.length, findings.length) + ' The ones not shown begin:\n' + numbers.map(n => { const line = [...`${n}. ${findings[n - 1].replace(/\s+/g, ' ')}`]; return line.slice(0, 100).join('') + (line.length > 100 ? '…' : ''); }).join('\n');
-  return held(named) <= room ? named : text + missing(numbers.length, findings.length);
-};
+/** What a text of findings adds about those that it does not show. */
+const named = (findings, numbers) => missing(numbers.length, findings.length) + ' The ones not shown begin:\n' + numbers.map(n => { const line = [...`${n}. ${findings[n - 1].replace(/\s+/g, ' ')}`]; return line.slice(0, 100).join('') + (line.length > 100 ? '…' : ''); }).join('\n');
 const repair = async (p, findings, state = {}) => {
   const db = measuring({}, p, state), compose = text => capacity.developmentStart(p, 'SOURCE', text), at = async text => { const start = compose(text); return capacity.measureStart(db, p, 'development', start.objective, start.evidence); };
   const widest = await at('x'.repeat(capacity.FINDINGS_ROOM)), text = capacity.packFindings(findings, widest), evidence = widest.checks.find(c => c.name === 'development.evidence');
@@ -403,8 +400,8 @@ test('findings that do not fit are left out whole and counted, and the start sti
     // Quotes and line breaks take two characters in the evidence. There is room for one long finding and the short ones, but not for two.
     const room = given ?? 6000, long = 'quote " and\nline '.repeat(Math.floor(room * 0.6 / 19)), findings = ['First.', long, 'Third.', long, long, 'Last.'];
     const {text, measured, at} = await repair(await leaving(profile, given), findings);
-    assert.equal(text, counted(REPAIR + `1. First.\n2. ${long}\n3. Third.\n6. Last.`, room, findings, [4, 5]));
-    assert.match(text, /\n4\. quote " and line quote .{70,80}…\n5\. quote " and line /, 'what is not shown is named');
+    assert.equal(text, REPAIR + `1. First.\n2. ${long}\n3. Third.\n6. Last.` + named(findings, [4, 5]));
+    assert.match(text, /\n4\. quote " and line quote .{70,80}…\n5\. quote " and line /);
     assert.equal(measured.fits, true);
     const next = text + '\n4. ' + long;
     assert.ok(held(text) <= room && held(next) > room, 'the next finding has no room');
@@ -419,23 +416,30 @@ test('a repair names every check that failed, also those whose finding has no ro
     assert.equal(measured.fits, true);
     assert.deepEqual(findings.map((_, i) => text.includes(`\n${i + 1}. scenario-${i + 1}-stays-visible: `)), Array(12).fill(true), text.slice(-1500));
     assert.deepEqual(findings.filter(finding => text.includes(finding)), findings.slice(0, 2));
+    // The beginnings keep their room, even where one more finding would fit without them.
+    const shorter = findings.map(finding => finding.slice(0, 1850)), some = (await repair(await leaving(profile), shorter)).text;
+    assert.ok(held(REPAIR + shorter.slice(0, 3).join('\n') + missing(9, 12)) < 6000);
+    assert.equal(some, REPAIR + shorter.slice(0, 2).map((finding, i) => `${i + 1}. ${finding}`).join('\n') + named(shorter, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
+    // Without room for all of them beside a whole finding, they are counted.
+    const many = Array.from({length: 70}, (_, i) => `scenario-${i + 1}: ` + 'x'.repeat(500)), text70 = (await repair(await leaving(profile), many)).text;
+    assert.equal(text70, REPAIR + many.slice(0, 11).map((finding, i) => `${i + 1}. ${finding}`).join('\n') + missing(59, 70));
   }
 });
 test('the room for findings is used to the last character', async () => {
   for (const profile of ['software', 'game']) for (const given of [undefined, 6000, 1500]) {
     const p = await leaving(profile, given), room = given ?? 6000, evidence = async findings => { const {text, measured} = await repair(p, findings); assert.equal(measured.fits, true); return [text, sizes(measured)['development.evidence']]; };
     // Quotes, a line break and a character of two units in JavaScript.
-    const long = 'a "b" \u{1F3B2}\n'.repeat(40), padded = (text, by = 0) => long + 'x'.repeat(room - held(text) + by), full = REPAIR + '1. First.\n2. ' + long, beside = REPAIR + '1. First.\n3. ' + long + missing(1, 3), closed = full + '\n3. x';
+    const long = 'a "b" \u{1F3B2}\n'.repeat(40), padded = (text, by = 0) => long + 'x'.repeat(room - held(text) + by), full = REPAIR + '1. First.\n2. ' + long, large = ['First.', 'x'.repeat(40000), long], beside = REPAIR + '1. First.\n3. ' + long + named(large, [2]), closed = full + '\n3. x';
     for (const [findings, whole, not = []] of [[['First.', padded(full)], REPAIR + '1. First.\n2. ' + padded(full)], [['First.', padded(full, 1)], REPAIR + '1. First.', [2]],
       // The last finding is shorter than the sentence that counts what is missing, so only the complete list has room.
       [['First.', padded(closed), 'x'], REPAIR + '1. First.\n2. ' + padded(closed) + '\n3. x'], [['First.', padded(closed, 1), 'x'], REPAIR + '1. First.\n3. x', [2]],
-      // The same holds for the findings that are shown beside one that never fits. There is no room to say how that one begins.
-      [['First.', 'x'.repeat(40000), padded(beside)], REPAIR + '1. First.\n3. ' + padded(beside), [2]], [['First.', 'x'.repeat(40000), padded(beside, 1)], REPAIR + '1. First.', [2, 3]]]) {
-      const [shown, chars] = await evidence(findings), text = not.length ? counted(whole, room, findings, not) : whole;
+      // The same holds for the findings that are shown beside one that never fits.
+      [large.with(2, padded(beside)), REPAIR + '1. First.\n3. ' + padded(beside), [2]], [large.with(2, padded(beside, 1)), REPAIR + '1. First.', [2, 3]]]) {
+      const [shown, chars] = await evidence(findings), text = whole + (not.length ? named(findings, not) : '');
       assert.equal(shown, text);
       if (given && held(text) === room) assert.equal(chars, 30000);
     }
-    assert.deepEqual([held(REPAIR + '1. First.\n2. ' + padded(full)), held(REPAIR + '1. First.\n2. ' + padded(closed) + '\n3. x'), held(REPAIR + '1. First.\n3. ' + padded(beside) + missing(1, 3))], [room, room, room]);
+    assert.deepEqual([held(REPAIR + '1. First.\n2. ' + padded(full)), held(REPAIR + '1. First.\n2. ' + padded(closed) + '\n3. x'), held(REPAIR + '1. First.\n3. ' + padded(beside) + named(large, [2]))], [room, room, room]);
   }
 });
 test('when not one finding fits, a repair shows the beginning of the shortest one, and starts', async () => {

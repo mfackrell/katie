@@ -916,10 +916,11 @@ requirement is removed to make it fit.
   complete milestone in the objective is read as it is.
 - **The findings of a repair.** They stand in the evidence of the coding start,
   whole and in their order, in at most 6,000 characters (`packFindings`). The
-  text counts the findings that it does not show, and says how each of them
-  begins where the whole ones leave room for that, so the coder knows every
-  check that failed. When none fits whole, it shows the beginning of the
-  shortest one. A repair never stops for the length of a finding.
+  text counts the findings that it does not show and says how each of them
+  begins, so the coder knows every check that failed. When no whole finding has
+  room beside all beginnings, it only counts them. When none fits whole at all,
+  it shows the beginning of the shortest one. A repair never stops for the
+  length of a finding.
 - **A game that is too large to copy.** The evidence of a coding start holds a
   copy of the approved game contract while the whole evidence has at most 29,000
   characters. A larger one names the source of the contract and its hash

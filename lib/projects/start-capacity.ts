@@ -255,25 +255,25 @@ export const FINDINGS_ROOM=6000;
 /**
  * Packs the findings of a repair, whole and in their order, into the room their start leaves. `widest` is that start,
  * measured with a findings text of FINDINGS_ROOM characters, so a game is cited in it when it has to be; what exceeds the
- * limit there is taken from the room. The text counts what it does not show, and says how each of those begins when the
- * whole ones leave room for that: the first words name the check that failed. When no finding fits whole, it shows the
- * beginning of the shortest one: a repair that names no finding is no repair.
+ * limit there is taken from the room. The text counts what it does not show and says how each of those begins, because the
+ * first words name the check that failed; it only counts them when no whole finding has room beside all beginnings. When no
+ * finding fits whole at all, it shows the beginning of the shortest one: a repair that names no finding is no repair.
  */
 export function packFindings(findings:string[],widest:StartCapacity):string{
  // The findings stand in the evidence of the start, as JSON.
  const evidence=widest.checks.find(c=>c.name==='development.evidence'),room=FINDINGS_ROOM-(evidence?Math.max(0,evidence.chars-evidence.limit):0);
  const size=(text:string)=>[...JSON.stringify(text)].length-2,rest='The complete list is saved with the repair.';
  const head='TARGETED REPAIR ONLY. Preserve the approved scope and the verified prior milestones. Fix these findings:\n';
- const text=(shown:string[])=>head+shown.join('\n')
+ const numbered=findings.map((finding,index)=>`${index+1}. ${finding}`),beginning=(finding:string)=>{const start=[...finding.replace(/\s+/g,' ')];return start.slice(0,100).join('')+(start.length>100?'…':'');};
+ const counted=(shown:string[])=>head+shown.join('\n')
   +(shown.length<findings.length?`\n${findings.length-shown.length} of ${findings.length} findings are not shown, because this start has no room for them. ${rest}`:'');
- const beginning=(finding:string)=>{const words=[...finding.replace(/\s+/g,' ')];return words.length>100?words.slice(0,100).join('')+'…':words.join('');};
- const numbered=findings.map((finding,index)=>`${index+1}. ${finding}`),shown:string[]=[];
+ const named=(shown:string[])=>counted(shown)+(shown.length<findings.length?' The ones not shown begin:\n'+numbered.filter(finding=>!shown.includes(finding)).map(beginning).join('\n'):'');
  // A shorter list also names what is missing, so it can need more room than the complete one.
- if(size(text(numbered))<=room)return text(numbered);
- for(const finding of numbered)if(size(text([...shown,finding]))<=room)shown.push(finding);
- if(shown.length){
-  const named=text(shown)+' The ones not shown begin:\n'+numbered.filter(finding=>!shown.includes(finding)).map(beginning).join('\n');
-  return size(named)<=room?named:text(shown);
+ if(size(counted(numbered))<=room)return counted(numbered);
+ for(const text of [named,counted]){
+  const shown:string[]=[];
+  for(const finding of numbered)if(size(text([...shown,finding]))<=room)shown.push(finding);
+  if(shown.length)return text(shown);
  }
  const shortest=[...numbered.reduce((least,finding)=>size(finding)<size(least)?finding:least)];
  const cut=(length:number)=>`${head}${shortest.slice(0,length).join('')}…\nThis is the beginning of one of ${findings.length} findings, because this start has no room for more. ${rest}`;
