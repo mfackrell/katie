@@ -325,6 +325,17 @@ async function recoverEndedRun(task:AgentTask){
  return context!==null&&!['dispatching','submitted'].includes((await reconcileDevelopment(task,acceptanceBinding(context),undefined,seen)).status);
 }
 
+// Every call of a coding task and every dispatch claim of its project, read page by page: one answer of the database is
+// cut at the database's own maximum of rows and does not say so.
+async function codingHistory(taskId:string,projectId:string){
+ const db=getSupabaseAdminClient(),{completeManagementRows}=await import('@/lib/projects/organization');
+ const [missionCalls,dispatchEvents]=await Promise.all([
+  completeManagementRows<Record<string,unknown>>(()=>db.from('mission_calls').select('*').eq('job_id',taskId),'id'),
+  completeManagementRows<Record<string,unknown>>(()=>db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',projectId).eq('event','developer_native_dispatch_claimed'),'id')
+ ]);
+ return {missionCalls,dispatchEvents};
+}
+
 // A capacity-denied package can have paid, settled work but no changed source.
 // Authenticate that distinct state through the existing trusted diagnostics
 // loader; it must never be represented as a fabricated WIP commit.
@@ -349,14 +360,10 @@ export async function authenticatedNativePackageCapacityCheckpoint(taskId:string
   const previous=await db.from('benchmark_native_spending_approvals').select('*').eq('id',latest.previous_developer_approval_id).maybeSingle<Record<string,unknown>>();
   if(previous.error||!previous.data)throw Error('Original native package approval unavailable');priorApproval=previous.data;
  }
- const [calls,events]=await Promise.all([
-  db.from('mission_calls').select('*').eq('job_id',taskId).order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
-  db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',context.projectId).eq('event','developer_native_dispatch_claimed').order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>()
- ]);
- if(calls.error||events.error||!calls.data||!events.data||calls.data.length>=2000||events.data.length>=2000)throw Error('Complete native package source receipts unavailable');
+ const history=await codingHistory(taskId,context.projectId);
  const [owner,repo]=task.repository_full_name.split('/'),repository=task.repository_full_name;
  const evidence=await authenticateNativePackageCleanBaseline({intent:'ordinary-package-capacity-correction',task,context,
-  snapshot:snap.data,priorApproval,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,
+  snapshot:snap.data,priorApproval,...history,handoffKey:key,
   github:async(path,binary=false)=>{
    if(!path.startsWith('/repos/'+repository+'/actions/'))throw Error('Native package recovery endpoint rejected');
    const result=await client.request('GET '+path);
@@ -387,14 +394,12 @@ async function readRetainedNativePackageInspection(ownerId:string,taskId:string,
   position.capacity.approvalId!==position.lifecycle.approvalId||
   (rejected?position.source.inspectionKind!=='rejected-checkpoint-inspection':position.source.inspectionKind!==undefined))throw Error('Authoritative retained capacity inspection unavailable');
  const readHistory=async()=>{
- const [calls,events,approvals]=await Promise.all([
-  db.from('mission_calls').select('*').eq('job_id',taskId).order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
-  db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',context.projectId).eq('event','developer_native_dispatch_claimed').order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
+ const [history,approvals]=await Promise.all([
+  codingHistory(taskId,context.projectId),
   db.from('benchmark_native_spending_approvals').select('*').eq('task_id',taskId).eq('project_id',context.projectId).order('id',{ascending:true}).limit(101).returns<Record<string,unknown>>()
  ]);
- if(calls.error||events.error||approvals.error||!calls.data||!events.data||!approvals.data||
-  calls.data.length>=2000||events.data.length>=2000||approvals.data.length>100)throw Error('Complete retained native history unavailable');
- return {historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data};
+ if(approvals.error||!approvals.data||approvals.data.length>100)throw Error('Complete retained native history unavailable');
+ return {historicalApprovals:approvals.data,...history};
  };
  const [owner,repo]=task.repository_full_name.split('/'),repository=task.repository_full_name;
  const input={task,context,snapshot:position.lifecycle,handoffKey:key,
@@ -480,16 +485,14 @@ async function authenticatedRetainedDispatch(taskId:string,approvalId:string,rel
  if(initial.error||!snapshot||snapshot.authorityKind!=='ordinary-developer'||snapshot.approvalId!==approvalId)throw Error('Retained successor snapshot unavailable');
  const offerId=task.external.lifecycleProposalId;
  if(typeof offerId!=='string'||!offerId)throw Error('Retained owner proposal unavailable');
- const [calls,events,approvals,offer,decision,window]=await Promise.all([
-  db.from('mission_calls').select('*').eq('job_id',taskId).order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
-  db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',context.projectId).eq('event','developer_native_dispatch_claimed').order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
+ const [history,approvals,offer,decision,window]=await Promise.all([
+  codingHistory(taskId,context.projectId),
   db.from('benchmark_native_spending_approvals').select('*').eq('task_id',taskId).eq('project_id',context.projectId).order('id',{ascending:true}).limit(101).returns<Record<string,unknown>>(),
   db.from('benchmark_lifecycle_proposals').select('*').eq('id',offerId).maybeSingle<Record<string,unknown>>(),
   db.from('benchmark_lifecycle_decisions').select('*').eq('proposal_id',offerId).maybeSingle<Record<string,unknown>>(),
   db.from('project_execution_windows').select('*').eq('id',approvalId).maybeSingle<Record<string,unknown>>()
  ]);
- if(calls.error||events.error||approvals.error||offer.error||decision.error||window.error||!calls.data||!events.data||!approvals.data||
-  !offer.data||!decision.data||calls.data.length>=2000||events.data.length>=2000||approvals.data.length>100)
+ if(approvals.error||offer.error||decision.error||window.error||!approvals.data||!offer.data||!decision.data||approvals.data.length>100)
   throw Error('Complete retained owner decision and history unavailable');
  const repository=task.repository_full_name,[owner,repo]=repository.split('/');
  let ownerHistory:{historicalOffers:Record<string,unknown>[];historicalDecisions:Record<string,unknown>[]}|undefined;
@@ -504,7 +507,7 @@ async function authenticatedRetainedDispatch(taskId:string,approvalId:string,rel
   ownerHistory={historicalOffers:offers.data,historicalDecisions:decisions.data};
  }
  const evidence=await authenticateRetainedCapacityDispatch({intent:'ordinary-retained-wip-capacity-correction',task,context,
-  snapshot,historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,executionWindow:window.data??undefined,...ownerHistory,
+  snapshot,historicalApprovals:approvals.data,...history,handoffKey:key,executionWindow:window.data??undefined,...ownerHistory,
   github:async(path,binary=false)=>{
    if(!path.startsWith('/repos/'+repository+'/actions/'))throw Error('Retained native recovery endpoint rejected');
    const result=await client.request('GET '+path);

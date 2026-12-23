@@ -20,7 +20,7 @@ export type NativePackageCleanBaselineProof={
 };
 const deny=(reason:string):never=>{throw Error('NATIVE_PACKAGE_CLEAN_BASELINE_DENIED: '+reason);};
 const row=(value:unknown):Row=>value&&typeof value==='object'&&!Array.isArray(value)?value as Row:deny('record unavailable');
-const rows=(value:unknown):Row[]=>Array.isArray(value)&&value.length<2000?value.map(row):deny('complete bounded inventory required');
+const rows=(value:unknown):Row[]=>Array.isArray(value)?value.map(row):deny('complete inventory required');
 const text=(value:unknown):string=>typeof value==='string'&&value.length>0?value:deny('identity unavailable');
 const integer=(value:unknown):number=>Number.isSafeInteger(Number(value))&&Number(value)>=0&&value!==null&&value!==''?Number(value):deny('invalid accounting value');
 const stamp=(value:unknown):number=>typeof value==='string'&&Number.isFinite(Date.parse(value))?Date.parse(value):deny('timestamp unavailable');
