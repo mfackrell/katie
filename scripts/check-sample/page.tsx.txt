@@ -1,0 +1,15 @@
+'use client';
+
+import {useState} from 'react';
+
+// A sample that exists only on a branch for checks: a page that is plainly right has to pass the whole verification.
+export default function CheckSample(){
+  const [moved,setMoved]=useState(false);
+  return (
+    <main style={{minHeight:'100vh',boxSizing:'border-box',background:'#ffffff',color:'#111111',padding:24,fontFamily:'sans-serif'}}>
+      <h1 data-testid="title" style={{fontSize:28,margin:'0 0 16px',color:'#111111'}}>Check sample</h1>
+      <p data-testid="state" style={{fontSize:20,margin:'0 0 16px',color:'#111111'}}>{moved?'Moved':'Waiting'}</p>
+      <button data-testid="move" type="button" onClick={()=>setMoved(true)} style={{minWidth:140,minHeight:56,fontSize:20,color:'#ffffff',background:'#1d4ed8',border:'2px solid #1e3a8a',borderRadius:8}}>Move</button>
+    </main>
+  );
+}
