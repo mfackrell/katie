@@ -14,8 +14,8 @@ import {createNativePhaseBudget} from '../scripts/benchmark/native-run-policy.mj
 import {forwardAuthorizedModelRequest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
 import {createNativeReasoningProvenance} from '../scripts/benchmark/native-request-admission.mjs';
 import {createResponsesProvider,patientFetch} from '../scripts/benchmark/native-provider-receipts.mjs';
-import {executeSharedNativePhase,NATIVE_UNCHANGED_FOLLOW_UP,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION} from '../scripts/benchmark/shared-native-phase.mjs';
-import {nativeCodexConfig,NATIVE_WORKER,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE} from '../scripts/benchmark/shared-native-policy.mjs';
+import {executeSharedNativePhase,nativePromptRequest,NATIVE_UNCHANGED_FOLLOW_UP,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW} from '../scripts/benchmark/shared-native-phase.mjs';
+import {nativeCodexConfig,NATIVE_WORKER,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE} from '../scripts/benchmark/shared-native-policy.mjs';
 
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const scratchRoot=mkdtempSync(join(tmpdir(),'native-worker-room-'));
@@ -55,10 +55,18 @@ test('every session of a worker reasons; a run without a delivery plan keeps its
  assert.match(config,new RegExp('^tool_output_token_limit = '+NATIVE_WORKER.commandOutputTokens+'$','m'));
  assert.match(config,new RegExp('^model_auto_compact_token_limit = '+NATIVE_WORKER.compactTokens+'$','m'));
  assert.ok(config.indexOf('tool_output_token_limit')<config.indexOf('[model_providers'),'settings of the SDK itself stand before the first table');
- assert.doesNotMatch(nativeCodexConfig(),/token_limit/);
+ assert.doesNotMatch(nativeCodexConfig(),/token_limit|features/);
+ // A summary would take the screenshots and the differences from a review: it keeps its conversation or starts anew.
+ for(const phase of ['implementation','repair'])assert.equal(nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER,phase),config);
+ for(const phase of ['review','final-review'])assert.equal(nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER,phase),config.replace(/^model_auto_compact_token_limit.*\n/m,''));
+ assert.match(config,/\n\[features\]\nmulti_agent = false\n$/,'one worker, without helpers of other models');
  // What one request may hold: the conversation at which a summary replaces its older part, the outputs of one more
  // reply, and the smallest reply.
  assert.ok(NATIVE_WORKER.compactTokens+4*NATIVE_WORKER.commandOutputTokens+4096+1024<=120000);
+ // The approved request stands in the prompt as long as a summary keeps the prompt whole. A longer one is read from its file.
+ const words='ä'.repeat(NATIVE_WORKER.promptRequestBytes/2);
+ for(const worker of [NATIVE_WORKER,null])assert.ok(nativePromptRequest(words,worker).endsWith(words));
+ assert.equal(nativePromptRequest(words+'.',NATIVE_WORKER),'');assert.ok(nativePromptRequest(words+'.').endsWith(words+'.'));
 });
 
 test('a round that changed nothing is contradicted once, then starts again in a new session',async()=>{
@@ -83,7 +91,7 @@ test('a reply that was cut off is continued in its session, a conversation witho
  const images=['mobile-390-light','mobile-390-dark','mobile-430-light','mobile-430-dark','desktop-light','desktop-dark'].map(name=>'/trusted/visual/'+name+'.jpg');
  const review=await runPhase([NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_REPLY_CUT_NOTICE,'PASS'],{phase:'final-review',reviewImages:images});
  assert.equal(review.result.reviewMessage,'PASS');
- assert.deepEqual(review.seen.inputs[1],[2,[{type:'text',text:review.prompt+NATIVE_CONVERSATION_FULL_NEW_SESSION},...images.map(path=>({type:'local_image',path}))]]);
+ assert.deepEqual(review.seen.inputs[1],[2,[{type:'text',text:review.prompt+NATIVE_CONVERSATION_FULL_NEW_REVIEW},...images.map(path=>({type:'local_image',path}))]]);
  assert.deepEqual(review.seen.inputs[2],[2,NATIVE_REPLY_CUT_FOLLOW_UP]);
 });
 
@@ -106,7 +114,7 @@ test('the further turns are bounded, a used-up round gets none, and a review nev
 });
 
 test('the texts for the worker are general and hold no amount',()=>{
- for(const text of [NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE])
+ for(const text of [NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE])
   assert.doesNotMatch(text,/\d|tic-tac|\btoe\b|checkers|chess|milestone|mission|playwright/i,text);
  for(const notice of [NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE])assert.match(notice,/^Platform notice: /);
  assert.equal(new Set([NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE]).size,3);
@@ -137,7 +145,8 @@ async function gateway({worker=NATIVE_WORKER,count=()=>12000,answer=()=>({body:s
  return {log,url,close:()=>new Promise(resolve=>server.close(resolve)),
   post:async body=>{const response=await fetch(url+'/responses',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)});return {status:response.status,text:await response.text()};}};
 }
-const request={model,stream:true,input:[{role:'user',content:[{type:'input_text',text:'synthetic'}]}]};
+// Every turn of a session offers the SDK's tools; its request for a summary offers none.
+const summary={model,stream:true,input:[{role:'user',content:[{type:'input_text',text:'synthetic'}]}]},request={...summary,tools:[{type:'function',name:'exec_command',parameters:{}}]};
 const finalResponse=text=>JSON.parse(text.split('\n').filter(line=>line.startsWith('data: {')).at(-1).slice(6)).response;
 
 test('one reply may hold as much as the request leaves room for; the reservation covers it',async()=>{
@@ -227,6 +236,39 @@ test('a conversation that no longer fits reaches the worker as a notice before a
  }
  // Any other refusal stays one, for a worker as well.
  const denied=await gateway({count:()=>-1});try{assert.equal((await denied.post(request)).status,403);assert.equal(denied.log.failures.length,1);}finally{await denied.close();}
+});
+
+test('no notice becomes the memory of a session: the summary of a conversation is asked for again with less, or says where the work is',async()=>{
+ const lastEvent=text=>JSON.parse(text.split('\n').filter(line=>line.startsWith('data: {')).at(-1).slice(6));
+ for(const tokens of [116000,125000]){
+  const run=await gateway({count:()=>tokens});
+  try{
+   // The provider's own error for it: the SDK leaves out the oldest part of the conversation and asks again.
+   const event=lastEvent((await run.post(summary)).text);
+   assert.deepEqual([event.type,event.response.status,event.response.error.code],['response.failed','failed','context_length_exceeded']);
+   assert.deepEqual([run.log.asked.length,run.log.reserved.length,run.log.failures.length],[0,0,0]);
+  }finally{await run.close();}
+  const plain=await gateway({worker:null,count:()=>tokens});try{assert.equal((await plain.post(summary)).status,403);assert.equal(plain.log.failures.length,1);}finally{await plain.close();}
+ }
+ const cut={body:stream([message('half a summary')],usageOf(110000,5000),{cut:true}),usage:usageOf(110000,5000),cut:true},run=await gateway({answer:()=>cut});
+ try{
+  assert.equal(finalResponse((await run.post(summary)).text).output[0].content[0].text,NATIVE_CONVERSATION_FULL_NEW_SESSION.trim());
+  assert.deepEqual([run.log.settled,run.log.failures],[[115000],[]]);
+ }finally{await run.close();}
+});
+
+test('a picture that the worker opened with the tool of the SDK ends no round: a sentence takes its place',async()=>{
+ const picture={type:'input_image',image_url:'data:image/png;base64,AAAA'},opened=output=>({...request,input:[...request.input,{type:'function_call',call_id:'c',name:'view_image',arguments:'{}'},{type:'function_call_output',call_id:'c',output}]});
+ const run=await gateway();
+ try{
+  for(const [output,sent] of [[[picture],[{type:'input_text',text:NATIVE_PICTURE_NOTICE}]],[[{type:'input_text',text:'kept'},picture],[{type:'input_text',text:'kept'},{type:'input_text',text:NATIVE_PICTURE_NOTICE}]],['plain text','plain text']]){
+   assert.equal((await run.post(opened(output))).status,200);assert.deepEqual(run.log.asked.at(-1).input.at(-1).output,sent);
+  }
+  assert.deepEqual(run.log.failures,[]);
+  // Nothing else about pictures changes: one in a message still needs its provenance.
+  assert.equal((await run.post({...request,input:[{role:'user',content:[picture]}]})).status,403);assert.deepEqual(run.log.failures,['request-schema']);
+ }finally{await run.close();}
+ const plain=await gateway({worker:null});try{assert.equal((await plain.post(opened([picture]))).status,403);assert.deepEqual(plain.log.failures,['request-schema']);}finally{await plain.close();}
 });
 
 test('the provider says which reply was cut off and how large a request is; a reply may take the stated time',async()=>{
@@ -332,7 +374,7 @@ test('the host makes a worker of every phase under a delivery plan and of no oth
  assert.match(host,/phaseBudget,worker,/);
  assert.match(host,/,\.\.\.\(worker\?\['--setenv','KATIE_NATIVE_WORKER','1'\]:\[\]\)/);
  assert.match(child,/const worker=process\.env\.KATIE_NATIVE_WORKER==='1'\?NATIVE_WORKER:null;/);
- assert.match(child,/nativeCodexConfig\(gateway,worker\)/);assert.match(child,/reviewImages,unchanged,worker,/);
+ assert.match(child,/nativeCodexConfig\(gateway,worker,phase\)/);assert.match(child,/nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\),worker\)/);assert.match(child,/reviewImages,unchanged,worker,/);
  // The real SDK does it in the real container, and the real provider counts the requests that come out of it.
  const qualification=read('.github/workflows/benchmark-gateway-qualification.yml');
  assert.match(qualification,/KATIE_NATIVE_PROBE_WORKER: '1'\n(?: {10}.*\n)*? {10}KATIE_NATIVE_PROBE_CAPTURE_FIRST_REQUESTS: '1'/);
@@ -343,13 +385,17 @@ test('the host makes a worker of every phase under a delivery plan and of no oth
 // Runs where the pinned SDK is installed (see native-round-end.test.mjs); the gateway qualification requires it.
 const sdk=await import('@openai/codex-sdk').then(module=>module.Codex,()=>null);
 if(process.env.KATIE_REQUIRE_NATIVE_SDK==='1')assert.ok(sdk,'the pinned SDK is required here');
-if(sdk)test('with the real SDK, a worker reasons, reads a long output whole, survives a cut reply, summarizes a long conversation and starts again after an empty round',async()=>{
+const workspace=()=>{
  const scratch=mkdtempSync(join(scratchRoot,'sdk-')),home=join(scratch,'home'),state=join(home,'.codex'),root=join(scratch,'work');
  mkdirSync(state,{recursive:true});mkdirSync(root,{recursive:true});
  execFileSync('git',['init','-q',root]);execFileSync('git',['-C',root,'-c','user.email=worker@example.invalid','-c','user.name=worker','commit','-q','--allow-empty','-m','baseline'],{stdio:'ignore'});
- const command=(n,cmd)=>({id:'fc_'+n,type:'function_call',name:'exec_command',call_id:'call_'+n,status:'completed',arguments:JSON.stringify({cmd,max_output_tokens:60000})});
- const reasoning=n=>({id:'rs_'+n,type:'reasoning',summary:[],encrypted_content:Buffer.from('synthetic-reasoning-'+n).toString('base64')});
- const reply=(output,usage,extra={})=>({body:stream(output,usage,extra),usage,...(extra.cut?{cut:true}:{})});
+ return {home,state,root};
+};
+const call=(n,name,args)=>({id:'fc_'+n,type:'function_call',name,call_id:'call_'+n,status:'completed',arguments:JSON.stringify(args)}),command=(n,cmd)=>call(n,'exec_command',{cmd,max_output_tokens:60000});
+const reasoning=n=>({id:'rs_'+n,type:'reasoning',summary:[],encrypted_content:Buffer.from('synthetic-reasoning-'+n).toString('base64')});
+const reply=(output,usage,extra={})=>({body:stream(output,usage,extra),usage,...(extra.cut?{cut:true}:{})});
+if(sdk)test('with the real SDK, a worker reasons, reads a long output whole, survives a cut reply, summarizes a long conversation and starts again after an empty round',async()=>{
+ const {home,state,root}=workspace();
  // One letter more than the worker is given of an output would lose its middle.
  const long="node -e \"process.stdout.write('A'.repeat(15000)+'MIDDLE'+'B'.repeat(15000))\"";
  const script=[
@@ -378,5 +424,31 @@ if(sdk)test('with the real SDK, a worker reasons, reads a long output whole, sur
   assert.ok(!asked[3].tools?.length&&text(asked[4]).includes('SUMMARY OF THE WORK SO FAR')&&!text(asked[4]).includes('MIDDLE'),'a summary replaces the older part of the conversation');
   assert.equal(readFileSync(join(root,'notes.txt'),'utf8'),'kept');
   assert.ok(text(asked[5]).includes(NATIVE_UNCHANGED_FOLLOW_UP));
+ }finally{await run.close();}
+});
+
+if(sdk)test('with the real SDK, a conversation that is too long for its own summary goes on, and an opened picture ends nothing',async()=>{
+ const {home,state,root}=workspace(),size=body=>Math.ceil(Buffer.byteLength(JSON.stringify([body.input,body.instructions,body.tools]))/4);
+ // Five long outputs one by one and seven more in one reply: together more than one request may hold.
+ for(let n=1;n<=12;n++)writeFileSync(join(root,'f'+n+'.txt'),('file '+n+' ').repeat(6000).slice(0,39000));
+ writeFileSync(join(root,'picture.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64'));
+ const read=n=>command(n,'cat f'+n+'.txt'),sent=body=>JSON.stringify(body.input),turns=[];let summaries=0;
+ const run=await gateway({count:(n,body)=>size(body),answer:(n,body)=>{
+  const usage=usageOf(size(body),200,50);
+  if(!body.tools?.length){summaries++;return reply([message('SUMMARY OF THE WORK SO FAR')],usage);}
+  turns.push(body);
+  if(!summaries)return reply([reasoning(turns.length),...(turns.length<6?[read(turns.length)]:[6,7,8,9,10,11,12].map(read))],usage);
+  return reply(sent(body).includes('call_13')?[message('Finished.')]:[call(13,'view_image',{path:join(root,'picture.png')})],usage);
+ }});
+ try{
+  writeFileSync(join(state,'config.toml'),nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER).replace(NATIVE_GATEWAY_URL,run.url));
+  const result=await executeSharedNativePhase({Codex:sdk,arm:'full',phase:'implementation',gateway:run.url,bearer:token,model:'gpt-5.3-codex',home,state,root,prompt:'Synthetic qualification only.',
+   sandboxMode:'danger-full-access',worker:NATIVE_WORKER,unchanged:async()=>false});
+  assert.equal(result.reviewMessage,'Finished.');assert.deepEqual(run.log.failures,[]);assert.equal(summaries,1);
+  const refused=run.log.counted.filter(body=>!body.tools?.length&&size(body)>120000-4096-1024);
+  assert.ok(refused.length>0,'the first request for the summary was too large');assert.equal(run.log.asked.length,turns.length+1,'and never reached the provider');
+  assert.ok(sent(turns[6]).includes('SUMMARY OF THE WORK SO FAR')&&!sent(turns[6]).includes('Platform notice'));
+  assert.deepEqual(turns[7].input.at(-1).output,[{type:'input_text',text:NATIVE_PICTURE_NOTICE}]);
+  assert.equal(JSON.stringify(turns.map(body=>body.tools)).includes('spawn_agent'),false,'no sub-agents are offered');
  }finally{await run.close();}
 });

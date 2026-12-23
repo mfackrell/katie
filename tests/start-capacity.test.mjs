@@ -608,5 +608,7 @@ test('the shared module needs neither the project worker nor a mission module to
   };
   visit('lib/projects/start-capacity.ts');
   assert.ok(seen.has('lib/projects/contract.ts') && seen.has('lib/projects/game-evidence.ts'), 'the imports are followed');
-  assert.deepEqual([...seen].filter(file => file.startsWith('lib/missions/') || /^lib\/projects\/(worker|organization)\.ts$/.test(file)), []);
+  // A module that imports nothing itself (the helper that cuts texts) brings nothing with it.
+  const alone = file => !/^import (?!type )/m.test(readFileSync(file, 'utf8'));
+  assert.deepEqual([...seen].filter(file => file.startsWith('lib/missions/') && !alone(file) || /^lib\/projects\/(worker|organization)\.ts$/.test(file)), []);
 });

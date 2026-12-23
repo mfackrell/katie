@@ -2,7 +2,8 @@ import {createNativeReasoningProvenance,nativeAdmissionDiagnostic} from './nativ
 import {createServer} from 'node:http';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {forwardAuthorizedModelRequest} from './authenticated-native-gateway.mjs';
-import {assertNativeRequestTools,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE} from './shared-native-policy.mjs';
+import {assertNativeRequestTools,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE} from './shared-native-policy.mjs';
+import {NATIVE_CONVERSATION_FULL_NEW_SESSION} from './shared-native-phase.mjs';
 export {NATIVE_ROUND_END_NOTICE};
 
 // Fixed classifications only: never pass database messages, request content or
@@ -39,6 +40,20 @@ export function nativeRequestUnanswered(error){
  const cause=error?.message==='GATEWAY_UPSTREAM_UNCERTAIN'?error.cause:null;
  return /^GATEWAY_(?:PROVIDER_HTTP_5\d\d|AUTHORITATIVE_RECEIPT_MISSING)$/.test(cause?.message)||typeof cause?.code==='string'&&/^E(?!RR_)[A-Z_]+$/.test(cause.code);
 }
+// A request without tools is the SDK's own: it asks for a summary of a long conversation, and whatever answers it is all
+// that the session knows afterwards. A notice would become that memory, and the phase would never see it. When there is
+// too much to summarize, the SDK gets the provider's own error for it: it leaves out the oldest part and asks again.
+const asksForSummary=body=>!body?.tools?.length;
+function nativeTooLongReply(model){
+ const response={id:'katie-too-long',object:'response',created_at:Math.floor(Date.now()/1000),model:typeof model==='string'?model.slice(0,120):'',status:'failed',output:[],
+  error:{code:'context_length_exceeded',message:'The conversation is longer than one request may be.'}};
+ return {contentType:'text/event-stream',body:'event: response.failed\ndata: '+JSON.stringify({type:'response.failed',response})+'\n\n'};
+}
+// The SDK offers a tool that opens a picture and cannot leave it out. What it opened stands in every later request of the
+// session, so a denial would end the round for one look at a file.
+const withoutOpenedPictures=body=>!Array.isArray(body?.input)?body:{...body,input:body.input.map(item=>
+ ['function_call_output','custom_tool_call_output'].includes(item?.type)&&Array.isArray(item.output)&&item.output.some(part=>part?.type==='input_image')
+  ?{...item,output:item.output.map(part=>part?.type==='input_image'?{type:'input_text',text:NATIVE_PICTURE_NOTICE}:part)}:item)};
 export function nativeChildInterruptionRetryable(outcome,gatewayFailure){
  return !gatewayFailure&&outcome?.code===null&&['SIGKILL','SIGHUP'].includes(outcome?.signal);
 }
@@ -82,6 +97,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    }
    body=JSON.parse(raw);
    assertNativeRequestTools(body);
+   if(worker)body=withoutOpenedPictures(body);
    // Preserve completed tool writes BEFORE admission can reject the next call.
    // This callback has no authority to reserve tokens or issue execution grants.
    await beforeRequest();
@@ -101,7 +117,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    }
    if(!result||typeof result.body!=='string')throw Error('UPSTREAM_RESPONSE_INVALID');
    // The provider was called and its usage is settled; only the reply is unusable.
-   if(worker&&result.cut===true&&body.stream===true)return notice(nativeNoticeReply(body.model,NATIVE_REPLY_CUT_NOTICE,'reply_cut',result.usage?.input_tokens),'NATIVE_GATEWAY_REPLY_CUT');
+   if(worker&&result.cut===true&&body.stream===true)return notice(nativeNoticeReply(body.model,asksForSummary(body)?NATIVE_CONVERSATION_FULL_NEW_SESSION.trim():NATIVE_REPLY_CUT_NOTICE,'reply_cut',result.usage?.input_tokens),'NATIVE_GATEWAY_REPLY_CUT');
    res.writeHead(200,{'content-type':result.contentType||'application/json',
     'cache-control':'no-store'});
    res.end(result.body);
@@ -110,7 +126,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    // round may end this way (a writing phase of a plan-governed run).
    if(error?.message==='GATEWAY_PHASE_BUDGET_EXHAUSTED'&&body?.stream===true&&roundEnd()===true)return notice(nativeRoundEndReply(body.model),'NATIVE_GATEWAY_ROUND_END');
    // Refused before anything was reserved: the conversation is larger than one request may be.
-   if(worker&&body?.stream===true&&(error?.message==='GATEWAY_REQUEST_EXCEEDS_GRANT'||error?.requestTooLarge===true))return notice(nativeNoticeReply(body.model,NATIVE_CONVERSATION_FULL_NOTICE,'conversation_full'),'NATIVE_GATEWAY_CONVERSATION_FULL');
+   if(worker&&body?.stream===true&&(error?.message==='GATEWAY_REQUEST_EXCEEDS_GRANT'||error?.requestTooLarge===true))return notice(asksForSummary(body)?nativeTooLongReply(body.model):nativeNoticeReply(body.model,NATIVE_CONVERSATION_FULL_NOTICE,'conversation_full'),'NATIVE_GATEWAY_CONVERSATION_FULL');
    onFailure(nativeGatewayFailureClass(error));
    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled'){
     const code=String(error?.message||'UNKNOWN');

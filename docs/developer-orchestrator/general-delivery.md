@@ -624,8 +624,22 @@ another commit than the claimed release, or the run stops before it receives its
     request, which has a reservation and a place in the round of its own. The free
     count of a request is asked again after any failure of the moment.
   - *A command output reaches it.* 40,000 bytes instead of the SDK's 10,000 for
-    an unknown model. When the conversation reaches `compactTokens`, the SDK
-    replaces its older part by a summary, which costs one call.
+    an unknown model. When the conversation of a writing phase reaches
+    `compactTokens`, the SDK replaces its older part by a summary, which costs
+    one call. No notice may take the place of that summary, because it is all the
+    session knows afterwards: for a conversation that is too long to be
+    summarized the bridge answers with the provider's own error, so that the SDK
+    leaves out the oldest part and asks again, and a summary that was cut off is
+    replaced by the sentence that tells a new session where the work is. The
+    approved request stands in the prompt only as long as a summary keeps the
+    prompt whole (`promptRequestBytes`); a longer one is read from its file. A
+    review is never summarized, because a summary keeps neither the screenshots
+    nor the differences it judges.
+  - *It works alone and with text.* The SDK's sub-agents are switched off: it
+    offers them with models that no grant covers. A picture that the worker opens
+    with the SDK's own tool is replaced by a sentence (`NATIVE_PICTURE_NOTICE`),
+    because the refusal of such a request would end the round. The screenshots of
+    a review are attached to its request as before.
   - *It is told how a turn ends*: a reply without a command ends it, and nobody
     reads a plan, a question or an offer.
 - **A turn that ended before the work was done goes on**, at most
@@ -644,7 +658,7 @@ another commit than the claimed release, or the run stops before it receives its
   - A conversation that has no room for another request is refused before
     anything is reserved. It reaches the worker as a notice as well
     (`NATIVE_CONVERSATION_FULL_NOTICE`), and the round goes on in a new session
-    with the files as they are.
+    with the files as they are. A review starts anew with its screenshots.
   - A review that still ends with one of these two notices has no verdict and
     fails like any incomplete turn.
   Tests: `tests/native-worker-room.test.mjs` (with the real SDK in the gateway

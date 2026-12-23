@@ -21,6 +21,9 @@ export const NATIVE_WORKER=Object.freeze({
  // What reaches the model of one command output (about four bytes a token), and the size of the conversation at which
  // the SDK replaces its older part by a summary. One gateway request holds at most 120,000 tokens, the reply included.
  commandOutputTokens:10000,compactTokens:72000,
+ // Of all that a worker was told, the SDK's summary keeps 80,000 bytes and cuts the middle out of the rest. An owner request
+ // that does not fit there with the platform's own instructions is read from its file instead of standing in the prompt.
+ promptRequestBytes:70000,
  // The further turns of one phase instance, all of them inside its request cap.
  continuations:6,unchangedTurns:3
 });
@@ -28,15 +31,22 @@ export const NATIVE_COMMAND_OUTPUT_BYTES=NATIVE_WORKER.commandOutputTokens*4;
 // Fixed sentences that the gateway answers with itself. They end a turn like a last message; the worker's session
 // recognizes them (shared-native-phase.mjs).
 export const NATIVE_ROUND_END_NOTICE='Platform notice: this round has used all of its model requests, so no further command can run in it. The files changed so far are kept and are verified next.';
-// Where the SDK asked for the summary of a conversation, the notice stands in place of that conversation from then on.
-export const NATIVE_REPLY_CUT_NOTICE='Platform notice: the last reply was longer than one reply can be. It was cut off and nothing of it was carried out. The files changed before it are kept: `git status` and `git diff` show them.';
-export const NATIVE_CONVERSATION_FULL_NOTICE='Platform notice: this conversation has no room for another request. The files changed so far are kept: `git status` and `git diff` show them.';
-export function nativeCodexConfig(gateway=NATIVE_GATEWAY_URL,worker=null){
+export const NATIVE_REPLY_CUT_NOTICE='Platform notice: the last reply was longer than one reply can be. It was cut off and nothing of it was carried out.';
+export const NATIVE_CONVERSATION_FULL_NOTICE='Platform notice: this conversation has no room for another request. The files changed so far are kept.';
+// The SDK hands a picture that its own tool opened to the model. Only the screenshots of a review may reach it, and they are
+// attached to the request, so this sentence takes the place of any other picture.
+export const NATIVE_PICTURE_NOTICE='Platform notice: pictures cannot be opened here. The screenshots that belong to a review are attached to its request.';
+// A summary keeps text only: a reviewer would go on without the screenshots and the differences that it judges. A review
+// whose conversation has no room left starts anew instead, with the screenshots attached again.
+// Sub-agents are switched off: the SDK offers them with other models, which no grant covers, and they would share the
+// requests of the round.
+export function nativeCodexConfig(gateway=NATIVE_GATEWAY_URL,worker=null,phase='implementation'){
  if(gateway!==NATIVE_GATEWAY_URL)throw Error('NATIVE_GATEWAY_POLICY_MISMATCH');
  return [
   'model_provider = "contained_gateway"',
   'web_search = "disabled"',
-  ...(worker?['tool_output_token_limit = '+worker.commandOutputTokens,'model_auto_compact_token_limit = '+worker.compactTokens]:[]),
+  ...(worker?['tool_output_token_limit = '+worker.commandOutputTokens]:[]),
+  ...(worker&&!['review','final-review'].includes(phase)?['model_auto_compact_token_limit = '+worker.compactTokens]:[]),
   '[model_providers.contained_gateway]',
   'name = "Contained gateway"',
   'wire_api = "responses"',
@@ -45,6 +55,7 @@ export function nativeCodexConfig(gateway=NATIVE_GATEWAY_URL,worker=null){
   'base_url = "'+gateway+'"',
   'request_max_retries = 0',
   'stream_max_retries = 0',
+  ...(worker?['[features]','multi_agent = false']:[]),
   ''
  ].join('\n');
 }

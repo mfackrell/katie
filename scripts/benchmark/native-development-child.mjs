@@ -21,7 +21,7 @@ const root='/work',home='/tmp/native-home',state=join(home,'.codex');
 mkdirSync(state,{recursive:true});
 const gateway=NATIVE_GATEWAY_URL;
 const worker=process.env.KATIE_NATIVE_WORKER==='1'?NATIVE_WORKER:null;
-writeFileSync(join(state,'config.toml'),nativeCodexConfig(gateway,worker));
+writeFileSync(join(state,'config.toml'),nativeCodexConfig(gateway,worker,phase));
 const bearer=process.env.KATIE_NATIVE_BRIDGE_TOKEN;
 const model=process.env.KATIE_NATIVE_MODEL;
 assertNativeEffectivePolicy({gateway,model,arm,phase});
@@ -64,7 +64,7 @@ const anchored=efficiency+turns+allowance+(reviewing?prompts[phase]+reviewStanda
 // lifecycle's own measure of a repair without progress.
 const unchanged=!reviewing&&process.env.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1'?()=>worktreeMatchesHead(root):null;
 const {reviewMessage}=await executeSharedNativePhase({
- Codex,arm,phase,gateway,bearer,model,home,state,root,prompt:anchored+nativePromptRequest(readFileSync('/trusted/AGENT_REQUEST.md','utf8')),reviewImages,unchanged,worker,
+ Codex,arm,phase,gateway,bearer,model,home,state,root,prompt:anchored+nativePromptRequest(readFileSync('/trusted/AGENT_REQUEST.md','utf8'),worker),reviewImages,unchanged,worker,
  onEvent:event=>{const safe=summarizeNativeEvent(event,[bearer]);if(safe&&event.type==='item.completed'&&['command_execution','file_change'].includes(event.item?.type))safe.worktree=worktreeEvidence(root,[bearer]);if(safe)process.stdout.write('NATIVE_EXECUTION_EVENT='+JSON.stringify(safe)+'\n');}
 });
 if(phase==='review'||phase==='final-review'){

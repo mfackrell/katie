@@ -23,8 +23,8 @@ export function nativeSdkEnvironment({home,state,bearer,path=''}){
 // command asks for, so the prompt carries the request itself. A request that still holds its marker is mostly encoded data,
 // and a longer one than this would take too much of every model request: the worker reads those from the file.
 export const NATIVE_PROMPT_REQUEST_MAX=100000;
-export function nativePromptRequest(request){
- return request.length>NATIVE_PROMPT_REQUEST_MAX||request.includes('<!-- katie-project:')?''
+export function nativePromptRequest(request,worker=null){
+ return request.length>NATIVE_PROMPT_REQUEST_MAX||worker&&Buffer.byteLength(request)>worker.promptRequestBytes||request.includes('<!-- katie-project:')?''
   :'\n\nTHE IMMUTABLE OWNER REQUEST. Everything after this line is the complete content of /trusted/AGENT_REQUEST.md, so do not read that file.\n\n'+request;
 }
 // What a worker is told when its turn ended and the work tree holds nothing to commit.
@@ -33,6 +33,7 @@ export const NATIVE_UNCHANGED_FOLLOW_UP='Your turn ended without changing any fi
 export const NATIVE_UNCHANGED_NEW_SESSION='\n\nEARLIER SESSION: an earlier session of this round ended without changing any file, whatever it reported. Nothing of the work of this round exists yet. Read only what the first change needs, then write files.';
 export const NATIVE_REPLY_CUT_FOLLOW_UP='Your last reply was longer than one reply can be. It was cut off: nothing of it was carried out or kept. Continue where you were, with shorter replies: one file with one command, a long file in several parts.';
 export const NATIVE_CONVERSATION_FULL_NEW_SESSION='\n\nEARLIER SESSION: an earlier session of this round had no room left for its conversation. Whatever it changed is in this checkout (see `git status` and `git diff`): continue from there instead of starting again. Read only what you need, and long files in parts.';
+export const NATIVE_CONVERSATION_FULL_NEW_REVIEW='\n\nEARLIER SESSION: an earlier session of this review had no room left for its conversation, and nothing that it found is kept. Its model requests count toward the allowance of this round. Review the work yourself from the beginning. Read only what you need, and long files and differences in parts.';
 // `unchanged` (optional, writing phases only): resolves true when the turn left nothing to
 // commit in the work tree. Such a turn is followed by NATIVE_UNCHANGED_FOLLOW_UP in the same session. Every further
 // turn of a phase is metered and capped like every other call of the phase.
@@ -79,7 +80,7 @@ export async function executeSharedNativePhase({Codex,arm,phase,gateway,bearer,m
   // The round has no request left: whatever is sent now is answered with the same notice.
   if(worker&&message===NATIVE_ROUND_END_NOTICE)break;
   if(worker&&message===NATIVE_REPLY_CUT_NOTICE)await turn(NATIVE_REPLY_CUT_FOLLOW_UP);
-  else if(worker&&message===NATIVE_CONVERSATION_FULL_NOTICE){thread=session();await turn(opening(prompt+NATIVE_CONVERSATION_FULL_NEW_SESSION));}
+  else if(worker&&message===NATIVE_CONVERSATION_FULL_NOTICE){thread=session();await turn(opening(prompt+(reviewing?NATIVE_CONVERSATION_FULL_NEW_REVIEW:NATIVE_CONVERSATION_FULL_NEW_SESSION)));}
   else if(unchanged&&fruitless<(worker?.unchangedTurns??1)&&await unchanged()===true){
    followedUp=true;fruitless++;
    if(fruitless===1)await turn(NATIVE_UNCHANGED_FOLLOW_UP);
