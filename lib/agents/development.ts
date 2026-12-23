@@ -18,11 +18,13 @@ import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gat
 import {getDevelopmentProjectContext,acceptanceBinding,projectRpc,type Context} from '@/lib/projects/store';
 import {closeSupersededExceptions} from '@/lib/projects/exception-closure';
 import {digest} from '@/lib/projects/contract';
+import {projectMarkerContext} from '@/lib/projects/start-capacity';
 import {getAvailableProviders} from '@/lib/providers';
 import {chooseProvider} from '@/lib/router/master-router';
 import { Octokit } from "@octokit/rest";
 import { inflateRawSync } from "node:zlib";
 import { packDevelopmentRequest, unpackDevelopmentRequest } from '../../scripts/request-envelope.mjs';
+import { projectMarker } from '../../scripts/project-context.mjs';
 import { encodeNativeHandoff, readNativeHandoff } from '../../scripts/benchmark/native-dispatch-contract.mjs';
 import { z } from "zod";
 import { getSupabaseAdminClient } from "@/lib/data/supabase/admin";
@@ -1166,7 +1168,6 @@ export async function dispatchDevelopment(task: AgentTask, project?: Context, as
   if(project){
     const saved=await getDevelopmentProjectContext(task.id,true);
     if(!saved||JSON.stringify(saved)!==JSON.stringify(project)||digest(project.contract)!==project.contractHash)throw Error('Project dispatch does not match approved DB binding');
-    const {version,projectId,baseSha,baselineSha,allowedPaths,cumulativePaths,contractHash,contract,game,gameFinal}=project;
     if (project.originalUserOutcome && project.approvedMilestone) {
       approvedSource = 'ORIGINAL USER OUTCOME (authoritative; do not replace with assistant summaries):\n' +
         project.originalUserOutcome + '\n\nAPPROVED MILESTONE (source-bound):\n' +
@@ -1174,7 +1175,7 @@ export async function dispatchDevelopment(task: AgentTask, project?: Context, as
     }
     const routed=providerDeadline?{codingModel:'gpt-5.3-codex',reviewModel:'gpt-5.3-codex'}:benchmarkModel?{codingModel:benchmarkModel,reviewModel:benchmarkModel}:
       await chooseTrustedGithubModels(task.input+'\n'+task.snapshot.instructions);
-    projectHeader='<!-- katie-project: '+Buffer.from(JSON.stringify({version,projectId,baseSha,baselineSha,allowedPaths,...(cumulativePaths?{cumulativePaths}:{}),contractHash,contract,...(benchmarkContractHash?{benchmarkContractHash}:{}),...(providerDeadline?{providerExecution:true}:{}),...routed,...(game?{game,gameFinal}:{})})).toString('base64url')+' -->\n\n';
+    projectHeader='<!-- katie-project: '+Buffer.from(JSON.stringify(projectMarkerContext(project,routed,{benchmarkContractHash,...(providerDeadline?{providerExecution:true}:{})}))).toString('base64url')+' -->\n\n';
   }
   const requestBody = `${projectHeader}${approvedSource}${task.input}\n\n## Saved agent responsibilities\n${task.snapshot.instructions}\n\nDefinition version: ${task.definition_version}. Approved managed task: ${task.id}.\nUse the existing owner-only implementation, independent tests, review, bounded repair and draft PR workflow. No deployment or automatic merge.`;
   let providerExecutionRelease:string|null=null;
@@ -1803,10 +1804,12 @@ async function dispatchOrdinaryNativeDevelopment(onlyTaskId?:string,replacement=
   }
   const proof:DeveloperDispatchPayload={...authority,taskId:task.id,projectId:c.projectId,approvalId:a.id,accountId:a.account_id,scopeHash:c.scopeHash,contractHash:c.contractHash,baselineSha:c.baselineSha,releaseSha:release,expiresAt:Math.min(Date.now()+deliveryPolicy.upkeep.handoffValiditySeconds*1000,Date.parse(a.deadline))};
   const header=encodeDeveloperHandoff({...proof,productionRuntime:sealNativeProductionRuntime(process.env.SUPABASE_SERVICE_ROLE_KEY??'',proof,key)},key);
-  const {version,projectId,baseSha,baselineSha,allowedPaths,cumulativePaths,contractHash,contract,game,gameFinal}=c;
-  const projectHeader='<!-- katie-project: '+Buffer.from(JSON.stringify({version,projectId,baseSha,baselineSha,allowedPaths,...(cumulativePaths?{cumulativePaths}:{}),contractHash,contract,codingModel:a.model,reviewModel:a.model,...(game?{game,gameFinal}:{})})).toString('base64url')+' -->';
   const source=c.originalUserOutcome&&c.approvedMilestone?c.originalUserOutcome+'\n'+JSON.stringify(c.approvedMilestone)+'\n':'';
-  const body=packDevelopmentRequest(marker(task)+'\n\n'+header+'\n'+projectHeader+'\n'+source+task.input+'\n\nSaved agent responsibilities:\n'+task.snapshot.instructions+'\nDefinition version: '+task.definition_version,marker(task));
+  let body:string;
+  try{
+   const projectHeader=projectMarker(projectMarkerContext(c,{codingModel:a.model,reviewModel:a.model}));
+   body=packDevelopmentRequest(marker(task)+'\n\n'+header+'\n'+projectHeader+'\n'+source+task.input+'\n\nSaved agent responsibilities:\n'+task.snapshot.instructions+'\nDefinition version: '+task.definition_version,marker(task));
+  }catch(error){await refuse('request_unavailable',error);continue;} // A request that cannot be written denies this approval, not the ones after it.
   const issue=Number(task.external.issueNumber);
   const pregrantTransport=task.external.pregrantTransportRun!==undefined&&
     a.developer_authority?.retainedCapacityAmendment?.version==='authenticated-retained-wip-capacity-v1';

@@ -669,8 +669,9 @@ export async function assertCodingCapacityNative(db,{project,owner,release,gener
  // financial gate) also rejects declared sizing above the worker allocation.
  for(const [bad,field] of [[reviewBad({tokens:16001}),'worker.'+reviewer99.id+'.totalContractTokens'],
   [{...planned103,tasks:{...planned103.tasks,compose:{...planned103.tasks.compose,tokens:16001}}},'worker.'+coder99.id+'.totalContractTokens'],
-  // Two assignments of this estimate need more than the reviewer's allocation holds.
-  [reviewBad({maxAssignments:2}),'worker.'+reviewer99.id+'.totalContractTokens']]){
+  // Two assignments of this estimate need more than the reviewer's allocation holds. The package has to allow both:
+  // the lead's own lower number of attempts stays here, and a contract never states more than its package.
+  [{...reviewBad({maxAssignments:2}),maxAttempts:2},'worker.'+reviewer99.id+'.totalContractTokens']]){
   const writes=decisionWrites;
   await deny(()=>execute(c,[bad]),e=>e.evidence?.code==='smart_contract_capacity'&&e.evidence?.capacityFields?.some(f=>f.field===field));
   assert.equal(decisionWrites,writes);

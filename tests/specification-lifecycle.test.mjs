@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
+import {planRoom} from './helpers/plan-room.mjs';
+import {measuring} from './helpers/start-measure.mjs';
 const fixture=JSON.parse(readFileSync('tests/fixtures/take-eleven-specification-696.json','utf8'));
 const load=modules(),helper=load('@/lib/projects/specification-recovery');
 const old=fixture.jobs.find(j=>j.id==='31853738-0216-499c-b708-196b84781e30');
@@ -52,7 +54,7 @@ function harness(checkpoint=helper.selectSpecificationRecovery(fixture.jobs,fixt
   project_evidence:{projectProfile:'game',savedSpecificationCheckpoint:checkpoint,reviewedResearch:{text:fixture.reviewedResearch.result,reviewedMissionId:fixture.reviewedResearch.reviewedMissionId},
    specificationRecovery:{priorReviews:helper.selectSpecificationRecovery(fixture.jobs,fixture.project.objective).priorReviews}}};
  const jobs=[];
- const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{
+ const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},...planRoom(load),'@/lib/missions/store':{
   readMission:async(id)=>id===mission.id?({mission,jobs}):({mission:{project_id:mission.project_id,project_kind:'specification'},jobs:[latest]}),rpc:async(name,args)=>{assert.equal(name,'commit_mission_work');commits.push(args);return true;}
  }});
  const job=(role,key)=>({id:randomUUID(),mission_id:mission.id,job_key:key,role,agent_id:team[role==='review'?1:0].id,
@@ -197,8 +199,9 @@ test('ordinary saved specification completes full-history review, bounded revisi
     assert.deepEqual(payload.priorReviewFindings.find(r=>r.key===historical.sourceJobId).findings,historical.findings);
    }
    assert.ok(input.length>48000,'actual full history requires the recovered revision input allowance');
-   assert.equal(budget.missionOutputLimit(claim,input),6000,'retained input does not increase output allowance');
-   t.diagnostic(`Ordinary specification revision: ${input.length} characters, output ceiling unchanged at 6000.`);
+   assert.equal(budget.missionOutputLimit(claim,input),12000,'a complete plan is written again, however much input is retained');
+   assert.equal(budget.specificationRoutingOutputFloor(claim,input),6000);
+   t.diagnostic(`Ordinary specification revision: ${input.length} characters, output ceiling 12000.`);
    return {text:JSON.stringify(fixed),model:'offline-revision-fixture'};
   }
   const payload=JSON.parse(input.split('\nEvidence and candidate:\n')[1]);
@@ -241,15 +244,17 @@ test('recovery equivalence includes authoritative requirements, not changing rev
 });
 test('actual project worker permits clarified recovery but blocks identical candidate and authoritative scope',async()=>{
  const p={...fixture.project,id:randomUUID(),profile:'software',active_mission_id:null,status:'running',lease:randomUUID(),milestone_index:0};
- const recovered=helper.selectSpecificationRecovery(fixture.jobs,fixture.project.objective);
+ // The findings of every review in this fixture are more than the evidence of one start may hold. The newest review is enough here.
+ const review=fixture.jobs.filter(j=>j.role==='review').at(-1),jobs=fixture.jobs.filter(j=>j.role!=='review'||j===review);
+ const recovered=helper.selectSpecificationRecovery(jobs,fixture.project.objective);
  const previous={id:randomUUID(),sourceHash:recovered.checkpoint.fullSpecificationHash,recoveryKey:helper.specificationRecoveryKey(recovered.checkpoint.fullSpecificationHash,p.objective,p.clarifications)};
  const calls=[];
  const db={from:table=>{
   const filters=[];const chain={select(){return this;},eq(k,v){filters.push([k,v]);return this;},in(){return this;},order(){return this;},limit(){return this;},returns(){return this;},
-   then(resolve){const data=table==='mission_assignments'?fixture.jobs:table==='project_events'?[previous].filter(e=>filters.every(([k,v])=>k.startsWith('data->>')?e[k.slice(7)]===v:true)):[];return Promise.resolve({data,error:null}).then(resolve);}};return chain;
+   then(resolve){const data=table==='mission_assignments'?jobs:table==='project_events'?[previous].filter(e=>filters.every(([k,v])=>k.startsWith('data->>')?e[k.slice(7)]===v:true)):[];return Promise.resolve({data,error:null}).then(resolve);}};return chain;
  }};
  const runs=[{kind:'specification',mission_id:latest.mission_id},{kind:'research',mission_id:randomUUID()}];
- const runtime=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
+ const runtime=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>measuring(db,p)},
   '@/lib/projects/specialist-dispatch':{runSpecialistResourceBatch:async()=>{}},
   '@/lib/projects/recovery-budget':{announceBlockedRecoveryResources:async()=>{}},
   '@/lib/projects/store':{projectRpc:async(name,args)=>{if(name==='claim_work_project')return p;if(name==='project_dispatch_recovery_candidates')return [];if(name==='project_followup_source'){assert.equal(args.p_project,p.id);return null;}assert.equal(name,'finish_work_project');calls.push(args);return true;},projectRuns:async()=>runs,
@@ -263,7 +268,7 @@ test('actual project worker permits clarified recovery but blocks identical cand
 });
 test('checkpoint persistence failures retain their actual failure classification',async()=>{
  const r=helper.selectSpecificationRecovery(fixture.jobs,fixture.project.objective),h=harness(r.checkpoint);
- const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async()=>({mission:h.mission,jobs:[]}),rpc:async()=>{throw Error('Checkpoint persistence transport failed');}}});
+ const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},...planRoom(load),'@/lib/missions/store':{readMission:async()=>({mission:h.mission,jobs:[]}),rpc:async()=>{throw Error('Checkpoint persistence transport failed');}}});
  await assert.rejects(runtime('@/lib/missions/worker').executeClaim({mission:h.mission,job:h.job('compose','compose')},async()=>assert.fail('No generation')),/Checkpoint persistence transport failed/);
 });
 test('routing cannot spend the mandatory execution output or future-stage headroom',async()=>{

@@ -1,5 +1,5 @@
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
-import {canonical,digest,gameSpecificationView,validateProjectPlan} from './contract';
+import {canonical,digest,specificationView,validateProjectPlan} from './contract';
 import {parseJSON} from '@/lib/missions/types';
 
 // Hard stage ceilings, not permission to spend or predicted actual usage.
@@ -75,6 +75,6 @@ export function specificationCandidateEvidence(result:Record<string,unknown>){
  // Review the validated canonical contract, not the composition-only wire format.
  // Keep its complete scenarios visible once and bind every identical occurrence
  // explicitly; omitting both fields made a real reviewer infer missing tests.
- return {specification:plan.game?gameSpecificationView(plan):plan,fullSpecificationHash:digest(plan),sources:result.sources,calculations:result.calculations,
+ return {specification:plan.game?specificationView(plan):plan,fullSpecificationHash:digest(plan),sources:result.sources,calculations:result.calculations,
   referenceNote:'Server-validated lossless view of the complete saved specification. finalContract contains every full browser scenario and step. A milestone with contractRef:"finalContract" has exactly that complete contract in the saved artifact; game browser scenarios with stepsRef have exactly the referenced finalContract steps. Every distinct contract remains inline. Resolve these explicit references before assessing missing contracts or test coverage. Serialization instructions apply to composition transport, not gameplay requirements. Independently check every original requirement and prior finding against this current candidate; neither normalization nor structural validation establishes semantic approval.'};
 }
