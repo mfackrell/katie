@@ -24,6 +24,7 @@ import { projectClosure, projectImpediment, assertProjectAssessmentBinding } fro
 import {runProjectRelease} from './release';
 import {resumeStandingProjects,type StandingDb,type StandingStart} from './standing-authorization';
 import {preflightManagementContext} from './management-context-preflight';
+import {organizationProjectEvidence} from './organization';
 export async function baseline(p: Project, providerControlled=false) {
  let fullBaseline:string|null=null;
  if(!providerControlled&&p.profile==='game'){
@@ -59,6 +60,19 @@ export async function baseline(p: Project, providerControlled=false) {
   return pinned;
  }
  if(p.verified_sha&&p.baseline_sha)return p.baseline_sha;if(fullBaseline)return fullBaseline;const b = await gh.repos.getBranch({ owner, repo, branch: 'main' }); return b.data.commit.sha; }
+// The instruction of a mission holds 12,000 characters, and the planning text below needs up to 3,200 of them. When the rest is longer, the direction and
+// the accepted results move to the evidence of the mission, and with them the owner's clarifications when these words alone need the room. Evidence is
+// limited too: a direction and results that are too long for it are shortened, the owner's words never.
+const PLANNING_SOURCE_CHARACTERS=8500;
+function planningEvidence(p: Project, organization: Awaited<ReturnType<typeof organizationProjectEvidence>>) {
+    const short=(value:unknown,room:number)=>{const text=JSON.stringify(value??null);return text.length<=room?value??null:text.slice(0,room)+'...';};
+    const components=(organization.acceptedComponents??[]) as unknown[];
+    const outcome=`ORIGINAL USER OUTCOME (must remain authoritative):\n${p.objective}`,strategy='\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE: supplied in projectEvidence.organization (data, within original scope).';
+    const separate=outcome.length+p.clarifications.length+strategy.length+1>PLANNING_SOURCE_CHARACTERS;
+    return {source:outcome+(separate?'\nThe later clarifications of the owner are supplied complete in projectEvidence.ownerClarifications. They are as authoritative as this outcome.':'\n'+p.clarifications)+strategy,
+        evidence:{organization:{direction:short(organization.direction,6000),acceptedComponents:components.map(c=>short(c,Math.floor(6000/components.length)))},
+            ...(separate?{ownerClarifications:p.clarifications}:{})}};
+}
 // The database verifies a failed final assessment or deployed check against its
 // stored result, derives and bounds the findings, and reopens the one accepted
 // package that carries the verified head; otherwise it names the limit.
@@ -140,10 +154,16 @@ async function advance(p: Project) {
     let assessmentVisual:Awaited<ReturnType<typeof projectVisualAcceptance>>|null=null;
     const game=p.profile==='game';
     const continuation=await activeContinuation(p,providerControlled);
-    const source=await projectSource(p,providerControlled);
+    let source=await projectSource(p,providerControlled);
     if (p.active_mission_id) {
         const current = await readMission(p.active_mission_id);
         const m = current.mission;
+        // A management session that committed its decisions after this pass had claimed the project gave it back to the mission it decided
+        // about. Its result is no plan and no report: the next pass reads that mission.
+        if (!providerControlled && p.organization_version === 1 && (m.project_kind === 'management' || m.project_kind === 'organization_work')) {
+            await finish('wait', { detail: 'Delegated organization management is progressing.' });
+            return;
+        }
         if (m.status === 'awaiting_approval') {
             // Never try to modify an admitted signed package assignment.
             if(typeof (m.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string')throw Error('Signed package development is stranded in obsolete approval state');
@@ -251,6 +271,8 @@ async function advance(p: Project) {
                 &&await projectRpc<boolean>('project_org_manager_attention',{p_mission:m.id})){
                 await finish('wait',{detail:'The '+p.phase+' window ended; its responsible manager decides whether to reopen it within the project deadline.'});return;
             }
+            // The refusal was saved after this pass had asked the scheduler: the plan is revised as at every other pass.
+            if (p.phase === 'specification' && m.status === 'blocked' && !providerControlled && await projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease})) return;
             await finish('block', { detail: 'A project milestone is blocked: ' + (notes || m.detail || m.status) });
             return;
         }
@@ -269,12 +291,20 @@ async function advance(p: Project) {
             return;
         }
         if (p.phase === 'specification') {
-            const spec = validateProjectPlan(parseJSON(m.result ?? ''));
-            if(game&&!spec.game)throw Error('Game specification requires source-grounded rules and registered model/browser acceptance');
+            let spec: ReturnType<typeof validateProjectPlan>;
+            // The same text fails at every pass. A covered project gives it back to its writer with the reason; for any other one nothing changes.
+            const revise=(reason:string)=>projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease,p_invalid:reason}).catch(()=>false);
+            try {
+                spec = validateProjectPlan(parseJSON(m.result ?? ''));
+                if(game&&!spec.game)throw Error('Game specification requires source-grounded rules and registered model/browser acceptance');
+            } catch (error) {
+                if (await revise(error instanceof Error?error.message:'The reviewed plan is not a valid specification.')) return;
+                throw error;
+            }
             // Every start of the plan is measured while the plan can still change. The room that a draft keeps for a
             // longer project text was there to be used: the reviewed plan is measured with the text as it is.
             const capacity = await planCapacity(startDb(),p,spec,{source,projectText:0});
-            if(!capacity.fits){await tooLarge(capacity);return;}
+            if(!capacity.fits){if(!await revise(startCapacityDetail(capacity)))await tooLarge(capacity);return;}
             const base = await baseline(p,providerControlled);
             if(providerControlled){
                 await finish('spec',{spec,baseline:base,capacity,detail:'Specification independently reviewed. Awaiting approval of the exact coding scope.'});
@@ -432,8 +462,10 @@ async function advance(p: Project) {
       assessmentVisual=await visualGate(finalRun?.outcome?.verification,true);
       if(!assessmentVisual.passed&&!assessmentVisual.pendingAssessmentReview)return;
     }
+    // Where usage is only recorded (project_usage_metered), no figure below stops the project, and its plan is revised until it is approved.
+    const covered=!providerControlled&&p.organization_version===1&&await projectRpc<boolean>('project_usage_metered',{p_project:p.id})===true;
     const recovery=!providerControlled&&p.phase==='specification'&&!p.active_mission_id
-      ? await loadSpecificationRecovery(p.id,runs,source) : null;
+      ? await loadSpecificationRecovery(p.id,runs,source,covered) : null;
     if(recovery?.hasPriorDraft&&!recovery.checkpoint&&!continuation){
       await finish('block',{detail:'Saved specification artifacts fail current validation; full regeneration is not authorized.',
         impediment:projectImpediment(p,'No valid saved specification checkpoint',recovery.diagnostics.map(d=>d.sourceJobId+': '+d.detail),'Repair the recorded validation failures against the retained source artifacts.')});return;
@@ -477,7 +509,7 @@ async function advance(p: Project) {
         }
         }
     }
-    if(!providerControlled){
+    if(!providerControlled&&!covered){
         // Do not spawn more research or planning jobs when cumulative spend has
         // consumed the aggregate budget. SQL reservations remain authoritative.
         const { data: spend, error: spendError } = await getSupabaseAdminClient().from('agent_missions')
@@ -511,32 +543,36 @@ async function advance(p: Project) {
             return;
         }
     }
-    const evidence = await milestoneEvidence(runs);
+    // An ended version of the plan is no milestone: neither the next steps nor the final assessment need it.
+    const evidence = await milestoneEvidence(runs.filter(r=>!r.outcome?.planEndedAt));
     let objective: string, capacity: StartCapacity | undefined;
     const priorSource=['research','specification'].includes(p.phase)?await loadProjectFollowupSource(p):null;
-    let priorProject:ReturnType<typeof projectFollowupPlanningEvidence>|null=null;
-    try{if(priorSource)priorProject=projectFollowupPlanningEvidence(priorSource);}
+    let priorForms:ReturnType<typeof projectFollowupPlanningEvidence>=[];
+    try{if(priorSource)priorForms=projectFollowupPlanningEvidence(priorSource,p.objective);}
     catch(error){await refusedForSize(error,p.phase==='research'?'research.evidence':'specification.evidence');return;}
-    let projectEvidence: unknown = priorProject?{priorProject}:undefined;
+    let projectEvidence: unknown;
+    const planning=covered&&['research','specification'].includes(p.phase)&&source.length>PLANNING_SOURCE_CHARACTERS?planningEvidence(p,await organizationProjectEvidence(p.id)):null;
+    if(planning)source=planning.source;
     if (p.phase === 'research')
-        objective = researchObjective(p,source,Boolean(priorProject));
+        objective = researchObjective(p,source,Boolean(priorSource));
     else if (p.phase === 'specification') {
         const research=[...evidence].reverse().find(e=>e.phase==='research'&&e.missionStatus==='completed'&&!e.evidence?.superseded);
         if(!research?.result)throw Error('Latest reviewed research is unavailable for specification');
         const previous=[...evidence].reverse().find(e=>e.phase==='development'&&e.evidence?.head===p.verified_sha);
         const v=previous?.evidence?.verification as {changedFiles?:Array<{path:string;status?:string;patch?:string}>}|undefined;let bytes=0;
         projectEvidence=p.verified_sha?{priorVerifiedImplementation:{head:p.verified_sha,baseline:p.baseline_sha,changedFiles:(v?.changedFiles??[]).slice(0,20).map(f=>{const include=typeof f.patch==='string'&&bytes+f.patch.length<=4000;if(include)bytes+=f.patch!.length;return{path:f.path,status:f.status,...(include?{patch:f.patch}:{patchOmitted:true})};}),omittedFileCount:Math.max(0,(v?.changedFiles?.length??0)-20),note:'Bounded planning evidence only; original requirements remain authoritative and native coding reads the complete inherited commit.'}}:undefined;
-        projectEvidence={...(projectEvidence as Record<string,unknown>??{}),...(priorProject?{priorProject}:{}),...(game?{projectProfile:'game'}:{}),reviewedResearch:{text:research.result,reviewedMissionId:research.evidence?.reviewedMissionId??null,phase:'research'}};
+        projectEvidence={...(projectEvidence as Record<string,unknown>??{}),...(game?{projectProfile:'game'}:{}),reviewedResearch:{text:research.result,reviewedMissionId:research.evidence?.reviewedMissionId??null,phase:'research'}};
         if(recovery?.checkpoint){
             const {text:_savedText,...checkpointReference}=recovery.checkpoint;
             void _savedText;
             projectEvidence={...(projectEvidence as Record<string,unknown>),savedSpecificationCheckpoint:checkpointReference,
               specificationRecovery:{fingerprint:recovery.fingerprint,priorReviews:recovery.priorReviews,diagnostics:recovery.diagnostics}};
-        }
+        }else if(covered&&recovery?.diagnostics.length)
+            projectEvidence={...(projectEvidence as Record<string,unknown>),previousAttempt:{detail:recovery.diagnostics[0].detail,note:'The last attempt at this specification ended without a usable text, for this reason.'}};
         // Keep the complete independently reviewed research as structured evidence,
         // not a second copy inside the 12 KB mission instruction. The original
         // user objective remains unchanged and authoritative.
-        objective = specificationObjective(p,source,Boolean(priorProject));
+        objective = specificationObjective(p,source,Boolean(priorSource));
     }
     else if (p.phase === 'development')
         ({objective,evidence:projectEvidence,capacity}=await pendingDevelopmentStart(p,runs,source,continuation));
@@ -551,8 +587,14 @@ async function advance(p: Project) {
     }
     else
         throw Error('Unknown project phase');
-    const startEvidence={...(projectEvidence as Record<string,unknown>??{}),...continuationEvidence(continuation)};
+    const ownEvidence={...(projectEvidence as Record<string,unknown>??{}),...(planning?.evidence??{}),...(covered&&p.phase==='specification'?{planRevision:true}:{}),...continuationEvidence(continuation)};
+    let startEvidence:Record<string,unknown>=ownEvidence;
     const measure=(text:string)=>measureStart(startDb(),p,p.phase as StartKind,text,startEvidence);
+    // A start takes the longest form of its predecessor that it has room for.
+    for(const priorProject of priorForms){
+        startEvidence={...ownEvidence,priorProject};capacity=await measure(objective);
+        if(capacity.checks.every(c=>c.name!==`${p.phase}.evidence`||c.chars<=c.limit))break;
+    }
     if(p.phase==='specification'){
         // The writer learns the size of a plan from its own objective, when that start still has room for the text.
         const stated=objective+startCapacityStatement(p.profile??'software'),size=await measure(stated);

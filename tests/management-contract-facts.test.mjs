@@ -65,24 +65,25 @@ function session({phase = 'research', job = null, saved = null, metered = true, 
   };
   const claim = {mission: {id: id(30), project_id: project, project_kind: 'management', calls: 0, project_evidence: {organizationNodeId: root, previousMissionId: lifecycle}},
     job: {id: id(31), agent_id: agent.director, role: 'work', lease: id(32), payload: {organizationNodeId: root}}};
-  let instruction = '';
+  let instruction = '', input = '';
   // Runs the session with this answer. Returns the commands the database was given.
   const decide = async commands => {
     current = {db, rpc};
-    await executeManagementClaim(claim, async (_claim, text) => { instruction = text; return {text: JSON.stringify(commands)}; });
+    await executeManagementClaim(claim, async (_claim, text, given) => { instruction = text; input = given; return {text: JSON.stringify(commands)}; });
     return plain(calls.filter(c => c.name === 'project_org_decide').at(-1).args.p_commands);
   };
-  return {rows, calls, decide, instruction: () => instruction};
+  return {rows, calls, decide, instruction: () => instruction, input: () => input};
 }
 const decided = s => s.calls.filter(c => c.name === 'project_org_decide').length;
 const refused = message => 'Mission state operation failed: ' + JSON.stringify({code: 'P0001', details: null, hint: null, message});
 const TOO_LARGE = 'SMART estimated workload exceeds single-worker context, resources or execution window; decompose before dispatch';
 const hash = value => createHash('sha256').update(canonical(value)).digest('hex');
 
+// A package that got only facts wrong.
+const packageCommand = () => ({action: 'commission_package', milestoneIndex: 1, workerId: developer, writerId: developer, reviewerId: reviewer, objective: 'Build the second part', deliverables: ['The second part'], interfaces: [], acceptance: ['It works'], paths: ['app/game/'], dependencies: [],
+  tokens: 5, tasks: {development: contract({capability: 'development', paths: ['app/game/page.tsx'], tokens: 300000, inventory: [{item: 'Rules', contextChars: 40000}]}), compose: contract({paths: ['x']}), review: contract()}});
 test('a package that got only facts wrong is stored with the facts, whichever milestone it is for', async () => {
-  const roles = {workerId: developer, writerId: developer, reviewerId: reviewer};
-  const given = {action: 'commission_package', milestoneIndex: 1, ...roles, objective: 'Build the second part', deliverables: ['The second part'], interfaces: [], acceptance: ['It works'], paths: ['app/game/'], dependencies: [],
-    tokens: 5, tasks: {development: contract({capability: 'development', paths: ['app/game/page.tsx'], tokens: 300000, inventory: [{item: 'Rules', contextChars: 40000}]}), compose: contract({paths: ['x']}), review: contract()}};
+  const given = packageCommand();
   const s = session({phase: 'development', milestone: 1});
   const [stored, ready] = await s.decide([given, {action: 'ready'}]);
   assert.deepEqual(ready, {action: 'ready'});
@@ -211,9 +212,13 @@ test('the deadline of a lead bounds its package and the contracts in it, and is 
 
 test('where usage is a limit, a contract over the share of its worker is named with what that share has left', async () => {
   const work = (tokens, over = {}) => ({action: 'assign', nodeId: reviewer, capability: 'analysis', smart: contract({tokens, ...over})}), limited = {metered: false, refusal: TOO_LARGE};
-  const field = (actual, limit, name = 'smart.tokens') => ({field: name, actual, limit});
+  const field = (actual, limit, name = 'smart.tokens') => ({field: name, actual, limit}), estimated = (actual, limit) => field(actual, limit, 'smart.estimate.tokens*maxAssignments');
   const single = await named(session(limited), [work(150000)]);
   assert.deepEqual([single.code, single.position, single.action, single.capacityFields], ['smart_contract_capacity', 1, 'assign', [field(150000, 100000)]]);
+  // The application raises the tokens to what a contract estimates. A lead that reads only the tokens lowers a number that comes back.
+  const estimate = tokens => ({estimate: {...contract().estimate, tokens}});
+  assert.deepEqual((await named(session(limited), [work(1000, estimate(150000))])).capacityFields, [estimated(150000, 100000), field(150000, 100000)]);
+  assert.equal((await named(session(limited), [work(1000, estimate(100000))])).capacityFields, undefined);
   // The command that was over is named beside the one with too much inventory. One was corrected and the other refused again.
   const {capacityFields} = await named(session(limited), [work(150000), work(30000, {inventory: [{item: 'Rules', contextChars: 90000}]})]);
   assert.deepEqual([capacityFields[0], capacityFields[1].field], [field(150000, 100000, 'command 1 smart.tokens'), 'command 2 smart.contextChars']);
@@ -221,9 +226,9 @@ test('where usage is a limit, a contract over the share of its worker is named w
   // Saved contracts of the worker and the ones before it in the decision take from the share. Those of another worker do not.
   const saved = [[id(50), reviewer, 30000], [id(51), developer, 90000]].map(([contractId, worker, tokens]) => ({id: contractId, project_id: project, manager_id: root, worker_id: worker, target_assignment: null, package_id: null, work_id: null, contract: contract({tokens}), token_limit: tokens}));
   const third = await named(session({...limited, contracted: saved}), [work(20000), work(50000), work(20001)]);
-  assert.deepEqual([third.position, third.capacityFields], [3, [field(20001, 0)]]);
+  assert.deepEqual([third.position, third.capacityFields], [3, [estimated(20000, 0), field(20001, 0)]]);
   // More than the whole share may be in use already. Then nothing is left, and no number below nothing is named.
-  assert.deepEqual((await named(session({...limited, share: 25000, contracted: saved}), [work(20000)])).capacityFields, [field(20000, 0)]);
+  assert.deepEqual((await named(session({...limited, share: 25000, contracted: saved}), [work(20000)])).capacityFields, [estimated(20000, 0), field(20000, 0)]);
   const exact = await named(session({...limited, contracted: saved}), [work(20000), work(50000)]);
   assert.deepEqual([exact.position, exact.capacityFields], [null, undefined]);
   // The coder and the writer of a package are one worker here, and its contracts share one figure.
@@ -344,10 +349,137 @@ test('an order is not refused for a size its lead could only guess, and its lead
   assert.ok(smartJsonbChars(stored.smart) + sizes[0] + sizes[1] <= 48000 && sizes[0] + sizes[1] > 46000, sizes.join());
   assert.deepEqual([stored.smart.inventory.map(x => x.item), stored.smart.instruction, stored.smart.parentObjective], [order.smart.inventory.map(x => x.item), order.smart.instruction, LEAD]);
   assert.match(s.instruction(), /name the assignment ids it needs and write every other fact into the instruction/);
+  assert.match(s.instruction(), /by its full id \(a shortened id names nothing\)/);
+  assert.match(s.instruction(), /for repository_review, and for no other capability, also source files of the connected repository/);
+  assert.match(s.instruction(), /they are no reason to split work, whatever a rule above or below says/);
   assert.match(s.instruction(), /run one after the other as you list them/);
+  assert.match(s.instruction(), /you are asked again when all of them have ended or one has failed/);
+  assert.match(s.instruction(), /A new assign replaces the one its worker has from an earlier decision and that has not started/);
+  assert.match(s.instruction(), /One that another worker still has waiting runs after your new ones and gets their results/);
   // Where usage is a limit the lead splits the list itself, and is told so, as before.
   const limited = session({metered: false});
   const [unchanged] = await limited.decide([order]);
   assert.deepEqual(unchanged.smart.inventory, order.smart.inventory);
   assert.doesNotMatch(limited.instruction(), /WHAT THE WORKER OF AN ASSIGN RECEIVES/);
+});
+
+// One order of the reviewer that ended, with the open exception that PostgreSQL wrote about it.
+function afterOrder({status = 'blocked', capability = 'analysis', metered = true, ...phase} = {}) {
+  const s = session({metered, ...phase}), saved = contract({instruction: 'Compare the plan with every rule.', deadline: at(10), estimate: {basis: 'declared_inventory', rationale: 'One comparison.', uncertainty: 'Low.', tokens: 20000, seconds: 900}, tokens: 20000, maxAssignments: 1, paths: [], capability});
+  const [work, mission, job, exception] = [40, 41, 42, 43].map(id), done = status === 'completed';
+  s.rows.project_organization_work = [{id: work, project_id: project, node_id: reviewer, decision_id: id(44), capability, instruction: saved.instruction, mission_id: mission, status, created_at: at(-2)}];
+  s.rows.agent_missions.push({id: mission, project_id: project, project_kind: 'organization_work', status: done ? 'completed' : 'blocked', objective: saved.instruction, project_evidence: {}, deadline: at(9), team: [], repository_id: null});
+  s.rows.mission_assignments.push({id: job, mission_id: mission, job_key: 'plan', role: 'work', agent_id: agent.reviewer, instruction: saved.instruction, payload: {capability}, dependencies: [], status: done ? 'completed' : 'failed', attempts: 1,
+    result: done ? {text: 'Compared.'} : {detail: 'Model output incomplete'}, detail: done ? null : 'Model output incomplete', lease: null, lease_until: null, updated_at: at(-1)});
+  s.rows.project_organization_assignments.push({assignment_id: job, node_id: reviewer, created_at: at(-1)});
+  s.rows.project_worker_contracts.push({id: id(45), project_id: project, manager_id: root, worker_id: reviewer, target_assignment: null, package_id: null, work_id: work, role: 'work', contract: saved, token_limit: 20000});
+  s.rows.project_organization_exceptions = [{id: exception, project_id: project, origin_id: reviewer, owner_id: root, reason: 'routine', detail: 'Model output incomplete', status: 'open', created_at: at(-1)}];
+  return {...s, job, exception, saved};
+}
+
+test('work that a lead wants done again is a new order, whichever command it names it with', async () => {
+  for (const capability of ['analysis', 'repository_review']) {
+    const s = afterOrder({capability});
+    s.rows.project_organization_nodes.find(n => n.id === reviewer).tools.push('repository_review');
+    // The answer of a real project: the saved contract with a new estimate, its hash, and no objective of the lead.
+    const {parentObjective, ...given} = {...s.saved, tokens: 30000, estimate: {...s.saved.estimate, tokens: 30000}};
+    const stored = await s.decide([{action: 'authorize_assignment', assignmentId: s.job, expectedContractHash: hash(s.saved), smart: given}, {action: 'ready'}]);
+    assert.deepEqual(stored.map(c => c.action), ['assign', 'ready']);
+    const [again] = stored;
+    assert.deepEqual([again.nodeId, again.capability, again.smart.capability, again.assignmentId, again.expectedContractHash], [reviewer, capability, capability, undefined, undefined]);
+    assert.deepEqual([again.smart.parentObjective, again.smart.instruction, again.smart.tokens, again.smart.maxAssignments], [LEAD, s.saved.instruction, 30000, 1]);
+    assert.equal(Date.parse(again.smart.deadline) > Date.parse(s.saved.deadline), true, 'the new order has a deadline of its own');
+  }
+  // Without a contract the saved one is ordered again, and another capability is the lead's decision.
+  const s = afterOrder();
+  assert.deepEqual((await s.decide([{action: 'authorize_assignment', assignmentId: s.job}]))[0].smart.instruction, s.saved.instruction);
+  const t = afterOrder();
+  const [changed] = await t.decide([{action: 'authorize_assignment', assignmentId: t.job, smart: {capability: 'research', instruction: 'Look the rules up.'}}]);
+  assert.deepEqual([changed.capability, changed.smart.capability, changed.smart.instruction, changed.smart.deliverable], ['research', 'research', 'Look the rules up.', t.saved.deliverable]);
+  // Where usage is a limit the command stays what it is, and is refused.
+  const limited = afterOrder({metered: false});
+  await assert.rejects(limited.decide([{action: 'authorize_assignment', assignmentId: limited.job, expectedContractHash: hash(limited.saved), smart: {...limited.saved, parentObjective: undefined}}]), /Correct SMART fields/);
+  assert.equal(decided(limited), 0);
+});
+
+test('an exception that a lead resolves too early stays open, and the work it orders goes on', async () => {
+  const again = {action: 'assign', nodeId: reviewer, capability: 'analysis', smart: contract()};
+  const s = afterOrder(), early = {action: 'resolve', exceptionId: s.exception, assignmentId: s.job, evidence: 'The work is ordered again.'};
+  assert.deepEqual((await s.decide([early, again, {action: 'ready'}])).map(c => c.action), ['assign', 'ready']);
+  // The work that goes on may also be waiting work of the phase, or a package.
+  const waiting = afterOrder({job: {dependencies: ['earlier']}});
+  assert.deepEqual((await waiting.decide([{...early, exceptionId: waiting.exception, assignmentId: waiting.job}, {action: 'authorize_assignment', assignmentId: assignment, smart: contract()}])).map(c => c.action), ['authorize_assignment']);
+  const building = afterOrder({phase: 'development', milestone: 1});
+  assert.deepEqual((await building.decide([{...early, exceptionId: building.exception, assignmentId: building.job}, packageCommand()])).map(c => c.action), ['commission_package']);
+  // Completed work resolves it, together with new orders or alone.
+  for (const commands of [[again], []]) {
+    const done = afterOrder({status: 'completed'}), resolve = {...early, assignmentId: done.job};
+    assert.deepEqual((await done.decide([resolve, ...commands])).map(c => c.action), ['resolve', ...commands.map(c => c.action)]);
+  }
+  // Without new work there is nothing that could go on: the lead is told what a resolution needs.
+  for (const [given, commands] of [[afterOrder(), [early]], [afterOrder(), [early, {action: 'ready'}]], [afterOrder({metered: false}), [early, again]]]) {
+    await assert.rejects(given.decide(commands), /authenticated completed assignment evidence/);
+    assert.equal(decided(given), 0);
+  }
+});
+
+test('an order that no worker can take is refused with the reason and the workers there are', async () => {
+  const smart = contract(), named = new RegExp(`Your direct workers and their tools: ${developer} \\(development, analysis, research\\); ${reviewer} \\(analysis, research\\)\\.`);
+  for (const [command, reason] of [
+    [{nodeId: developer, capability: 'development'}, /assign takes capability analysis, research, writing or repository_review\. Coding is ordered with commission_package/],
+    [{nodeId: reviewer, capability: 'repository_review'}, /This worker does not have the tool repository_review/],
+  ]) {
+    const s = session(), refused = await s.decide([{action: 'assign', smart: {...smart, capability: command.capability}, ...command}]).catch(error => error);
+    assert.match(refused.message, reason); assert.match(refused.message, named);
+    assert.deepEqual([refused.evidence.code, refused.evidence.position, refused.evidence.action, decided(s)], ['assign_worker', 1, 'assign', 0]);
+  }
+  const late = session();
+  late.rows.project_organization_nodes.find(n => n.id === reviewer).deadline = at(-1);
+  await assert.rejects(late.decide([{action: 'assign', nodeId: reviewer, capability: 'analysis', smart}]), new RegExp(`one of your direct workers whose deadline has not passed\\. Your direct workers and their tools: ${developer} \\([a-z, ]+\\)\\.$`));
+  // Writing is done with the tool analysis. A project whose usage is a limit gets the answers it had.
+  const written = await session().decide([{action: 'assign', nodeId: reviewer, capability: 'writing', smart: {...smart, capability: 'writing'}}]);
+  assert.equal(written[0].capability, 'writing');
+  const limited = capability => session({metered: false}).decide([{action: 'assign', nodeId: capability === 'development' ? developer : reviewer, capability, smart: {...smart, capability}}]);
+  await assert.rejects(limited('repository_review'), /Correct SMART fields against the contract schema: smart\.capability/);
+  assert.equal((await limited('development'))[0].capability, 'development', 'PostgreSQL refuses it');
+});
+
+test('a lead can name any order that has ended or waits, and nothing else becomes one', async () => {
+  const name = (s, over = {}) => [{action: 'authorize_assignment', assignmentId: s.job, ...over}, {action: 'ready'}];
+  const row = s => s.rows.project_organization_work[0];
+  // Completed work done again, with the contract of this very order and a new estimate that names only its tokens.
+  const done = afterOrder({status: 'completed'});
+  done.rows.project_worker_contracts.unshift({...done.rows.project_worker_contracts[0], id: id(46), work_id: id(47), contract: {...done.saved, instruction: 'Another order.'}});
+  const [again] = await done.decide(name(done, {smart: {estimate: {tokens: 30000}}}));
+  assert.deepEqual([again.action, again.smart.instruction, again.smart.estimate.tokens, again.smart.estimate.rationale], ['assign', done.saved.instruction, 30000, done.saved.estimate.rationale]);
+  // An order that has not started has no assignment. Its lead sees only the id of its row.
+  const waiting = afterOrder();
+  Object.assign(row(waiting), {status: 'queued', mission_id: null}); waiting.job = row(waiting).id;
+  assert.deepEqual((await waiting.decide(name(waiting))).map(c => [c.action, c.nodeId]), [['assign', reviewer], ['ready', undefined]]);
+  // An order that runs is neither ended nor waiting, and a session of the lead is nobody's work.
+  const running = afterOrder();
+  row(running).status = 'running'; Object.assign(running.rows.mission_assignments.at(-1), {status: 'running', result: null, detail: null, lease: id(48), lease_until: at(1)});
+  assert.equal((await running.decide([{action: 'authorize_assignment', assignmentId: running.job, smart: running.saved}]))[0].action, 'authorize_assignment', 'PostgreSQL refuses it');
+  await assert.rejects(running.decide([{action: 'authorize_assignment', assignmentId: row(running).id, smart: running.saved}]), /must be an assignment of one of your direct workers/);
+  const own = afterOrder(); own.job = id(49);
+  own.rows.mission_assignments.push({...own.rows.mission_assignments[0], id: own.job, mission_id: id(50), agent_id: agent.director}); own.rows.agent_missions.push({...own.rows.agent_missions[0], id: id(50), project_kind: 'management', status: 'blocked'});
+  own.rows.project_organization_assignments.push({assignment_id: own.job, node_id: root, created_at: at(-1)});
+  for (const named of [own.job, id(51)]) await assert.rejects(own.decide([{action: 'authorize_assignment', assignmentId: named, smart: own.saved}]), /must be an assignment of one of your direct workers.*ordered with assign and its nodeId/);
+});
+
+test('the refusal of a resolution says what the lead can do', async () => {
+  const s = afterOrder();
+  await assert.rejects(s.decide([{action: 'resolve', exceptionId: s.exception, assignmentId: s.job, evidence: 'It is ordered again.'}, {action: 'ready'}]), /order its work again with assign, or name a completed assignment/);
+  const limited = afterOrder({metered: false});
+  await assert.rejects(limited.decide([{action: 'resolve', exceptionId: limited.exception, assignmentId: limited.job, evidence: 'It is ordered again.'}]), /from the reporting subtree$/);
+});
+
+test('a lead sees the newest order of each worker, not every one that failed or was replaced', async () => {
+  const s = afterOrder(), [failed] = s.rows.project_organization_work, [saved] = s.rows.project_worker_contracts;
+  const older = [60, 61, 62].map((n, i) => ({...failed, id: id(n), mission_id: i ? null : id(n + 10), created_at: at(-5 - i)}));
+  s.rows.project_organization_work.push(...older); s.rows.project_worker_contracts.push(...older.map((w, i) => ({...saved, id: id(80 + i), work_id: w.id})));
+  await s.decide([{action: 'authorize_assignment', assignmentId: s.job}]);
+  const seen = JSON.parse(s.input());
+  assert.deepEqual(seen.work.map(w => w.id), [failed.id]);
+  assert.deepEqual(seen.workerContracts.map(c => c.work_id), [failed.id]);
 });

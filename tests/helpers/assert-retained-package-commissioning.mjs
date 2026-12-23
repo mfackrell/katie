@@ -79,6 +79,7 @@ export async function assertRetainedPackageCommissioning(db,c){
  const projectRpc=async(name,args)=>{
   if(name==='claim_work_project')return p;
   if(name==='project_provider_mode')return false;
+  if(name==='project_usage_metered')return false;
   if(name==='project_dispatch_recovery_candidates')return [];
   if(name==='project_org_schedule')return (await one('select project_org_schedule($1,$2) s',[project,projectLease])).s;
   if(name==='finish_work_project'){

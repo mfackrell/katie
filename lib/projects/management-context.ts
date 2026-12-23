@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {DEFAULT_MISSION_INPUT_LIMIT,PROJECT_MANAGEMENT_INPUT_LIMIT,lifecycleContextLimit} from '@/lib/missions/request-budget';
+import {DEFAULT_MISSION_INPUT_LIMIT,PROJECT_MANAGEMENT_INPUT_LIMIT,lifecycleContextLimit,isPlanRevision} from '@/lib/missions/request-budget';
 import {compactExceptionLedgerText} from './exception-ledger-text';
 import {canonical} from './contract';
 
@@ -117,7 +117,11 @@ export function selectManagementEvidenceIds(bindings:AssignmentBinding[],statuse
    required(typeof status==='string'&&status.length>0,'missing assignment status');
    if(!terminal.has(status))selected.add(b.assignment_id);
   }
-  const latestComplete=history.find(b=>byStatus.get(b.assignment_id)?.status==='completed');
+  // The assignments of one mission are created at one moment, so which of them is the latest is chance. A lead decides about
+  // coded work by its coding assignment, and a finished planning step is not the result when the worker finished more of it.
+  const complete=history.filter(b=>byStatus.get(b.assignment_id)?.status==='completed'),key=(b:AssignmentBinding)=>byStatus.get(b.assignment_id)?.job_key;
+  const missionId=complete[0]&&byStatus.get(complete[0].assignment_id)?.mission_id,same=complete.filter(b=>missionId&&byStatus.get(b.assignment_id)?.mission_id===missionId);
+  const latestComplete=same.find(b=>key(b)==='implement')??same.find(b=>key(b)!=='plan')??complete[0];
   const latestFailure=history.find(b=>['failed','blocked','stopped'].includes(byStatus.get(b.assignment_id)?.status??''));
   // Completed management decisions are already in the durable decision ledger.
   // A ready/replacement decision does not cure the previous failure. Retain
@@ -371,7 +375,10 @@ function managementResponseEvidence(row:ManagementRow):ManagementRow{
 // work, running or leased assignments, and every result of the active mission,
 // of a mission with pending work, of the mission under this decision and of an
 // active package attempt are always complete. If that is still not enough, the
-// original failure stands.
+// original failure stands. One exception: a covered project's plan is revised until
+// its review approves it. No manager decides about that text, and its writer and
+// its reviewer are always given it complete, so what the plan mission under this
+// decision has finished is named after all history, before the project would stop.
 const HISTORICAL_RESULT_FIELD_CHARS=1000;
 const FINISHED=new Set(['completed','failed','blocked','stopped','cancelled','canceled']);
 function referenceHistoricalResults(payload:ManagementRow,input:Inputs,limit:number,aliasedFinalContract:boolean):string|null{
@@ -382,19 +389,20 @@ function referenceHistoricalResults(payload:ManagementRow,input:Inputs,limit:num
  const current=new Set<string>([String(project.active_mission_id??''),...input.currentMissionIds,
   ...(input.pendingMissions??[]).map(m=>String(m.id)),
   ...input.workPackageAttempts.filter(a=>activePackages.has(String(a.package_id))).map(a=>String(a.mission_id))]);
+ const plans=new Set((input.pendingMissions??[]).filter(isPlanRevision).map(m=>String(m.id)));
  const evidence=payload.evidence as ManagementRow[];
- const candidates:{row:number;field:string;chars:number}[]=[];
+ const candidates:{row:number;field:string;chars:number;plan:boolean}[]=[];
  evidence.forEach((row,i)=>{
-  const mission=missions.get(String(row.mission_id)),result=row.result;
-  if(!mission||mission.project_id!==project.id||!FINISHED.has(String(mission.status))||current.has(String(mission.id))
+  const mission=missions.get(String(row.mission_id)),result=row.result,plan=plans.has(String(row.mission_id));
+  if(!mission||mission.project_id!==project.id||!plan&&(!FINISHED.has(String(mission.status))||current.has(String(mission.id)))
    ||!FINISHED.has(String(row.status))||row.hasActiveLease||row.lease_until!=null
    ||!result||typeof result!=='object'||Array.isArray(result))return;
   for(const [field,value] of Object.entries(result as ManagementRow)){
    const chars=JSON.stringify(value??null).length;
-   if(chars>HISTORICAL_RESULT_FIELD_CHARS)candidates.push({row:i,field,chars});
+   if(chars>HISTORICAL_RESULT_FIELD_CHARS)candidates.push({row:i,field,chars,plan});
   }
  });
- candidates.sort((a,b)=>b.chars-a.chars||a.row-b.row||a.field.localeCompare(b.field));
+ candidates.sort((a,b)=>Number(a.plan)-Number(b.plan)||b.chars-a.chars||a.row-b.row||a.field.localeCompare(b.field));
  const referenced:string[]=[];
  let rows=evidence;
  for(const c of candidates){
@@ -406,7 +414,7 @@ function referenceHistoricalResults(payload:ManagementRow,input:Inputs,limit:num
    opening:Array.from(raw).slice(0,240).join('')}}});
   referenced.push('#/evidence/'+c.row+'/result/'+c.field.replace(/~/g,'~0').replace(/\//g,'~1'));
   const next={...payload,evidence:rows,historicalResultReferences:[...referenced],
-   historicalResultPolicy:'This decision context did not fit its input limit in full. Only the result fields listed in historicalResultReferences were replaced by a historical-result-reference. Each belongs to a finished assignment of a finished earlier mission and names its durable source, SHA-256, size and opening characters. That assignment row, its status, detail, instruction and every other result field are complete. Current contracts, open exceptions, pending work and all results of current missions are complete. A referenced body is not available in this turn: decide on the evidence present and do not guess what a referenced body said.'};
+   historicalResultPolicy:'This decision context did not fit its input limit in full. Only the result fields listed in historicalResultReferences were replaced by a historical-result-reference. Each belongs to a finished assignment of a finished earlier mission'+(c.plan?', or of the plan that is being written and reviewed,':'')+' and names its durable source, SHA-256, size and opening characters. That assignment row, its status, detail, instruction and every other result field are complete. Current contracts, open exceptions, pending work and all '+(c.plan?'other ':'')+'results of current missions are complete. A referenced body is not available in this turn: decide on the evidence present and do not guess what a referenced body said.'};
   const plain=JSON.stringify(next);
   if(plain.length<=limit)return plain;
   const exact=JSON.stringify(compactExactManagementValues(next,aliasedFinalContract));
@@ -545,7 +553,9 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
  const attempts=[...packageAttempts]
   .sort((a,b)=>String(a.package_id).localeCompare(String(b.package_id))||Number(b.attempt)-Number(a.attempt))
   .filter((a,i,all)=>all.findIndex(x=>x.package_id===a.package_id)===i);
- const currentWork=input.work.filter(w=>!['completed','accepted','cancelled','canceled','closed'].includes(String(w.status)));
+ // An order that failed or was replaced has ended. Only the newest order of a worker can still matter; the older ones are history, like completed work.
+ const currentWork=input.work.filter(w=>!['completed','accepted','cancelled','canceled','closed'].includes(String(w.status))
+  &&!(w.status==='blocked'&&input.work.some(later=>later.node_id===w.node_id&&Date.parse(String(later.created_at))>Date.parse(String(w.created_at)))));
  const activeWorkIds=new Set(currentWork.map(w=>String(w.id)));
  const currentContracts=sortedLatest(input.workerContracts.filter(c=>
    (!c.package_id&&!c.work_id&&(!c.target_assignment||chosen.has(String(c.target_assignment))))||activePackageIds.has(String(c.package_id))||activeWorkIds.has(String(c.work_id))))

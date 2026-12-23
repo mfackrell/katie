@@ -174,12 +174,86 @@ test('a second unsuccessful review blocks instead of creating an endless repair 
  await executeClaim({mission:m,job:review},async(_,instruction)=>({text:instruction.includes('KATIE_REQUIRED_DRAFT_REVIEW')?JSON.stringify(verdict('revise')):JSON.stringify(assessment),sources:[],calculations:[],model:'fixture'}));
  assert.equal(committed.p_mission_status,'blocked');assert.equal(committed.p_children.length,0);assert.equal(committed.p_final,null);
 });
-function modelFixture(responses,reserve=true,inputCount=12,capacity=null){let dispatches=0;const ledger=[],counts=[],reservations=[];
+function modelFixture(responses,reserve=true,inputCount=12,capacity=null){let dispatches=0;const ledger=[],counts=[],reservations=[],rpcs=[];
  class Client{post=async(path,options)=>{counts.push({path,...options});if(inputCount instanceof Error)throw inputCount;return{input_tokens:inputCount};};responses={create:async request=>{dispatches++;ledger.push(request);return responses.shift();}};}
- const load=modules({'@/lib/orchestration/routing':{orchestrationChoices:async input=>[{provider:{name:'openai'},modelId:input.planning||input.research||input.review||/Analyze/.test(input.instruction)?'gpt-5.4':'gpt-5-mini',reasoning:'Injected transport fixture'}],orchestrationFailure:async()=>{}},'openai':{__esModule:true,default:Client},'@/lib/missions/store':{rpc:async(name,args)=>{if(name==='specification_call_capacity'&&capacity)return capacity;if(name==='reserve_mission_call'){reservations.push(args);return reserve;}return true;}}});
- return{call:load('@/lib/missions/model').missionModel,ledger,counts,reservations,count:()=>dispatches};
+ const load=modules({'@/lib/orchestration/routing':{orchestrationChoices:async input=>[{provider:{name:'openai'},modelId:input.planning||input.research||input.review||/Analyze/.test(input.instruction)?'gpt-5.4':'gpt-5-mini',reasoning:'Injected transport fixture'}],orchestrationFailure:async()=>{}},'openai':{__esModule:true,default:Client},'@/lib/missions/store':{rpc:async(name,args)=>{rpcs.push(name);if(name==='specification_call_capacity'&&capacity)return capacity;if(name==='reserve_mission_call'){reservations.push(args);return reserve;}return true;}}});
+ return{call:load('@/lib/missions/model').missionModel,ledger,counts,reservations,rpcs,count:()=>dispatches};
 }
 const response=(text,extra={})=>({status:'completed',output_text:text,output:[],usage:{total_tokens:12},...extra});
+test('a choice of source files is a short structured answer in any step, never a draft of the specification',async()=>{
+ const prior=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='fixture-only';
+ try{
+  for(const [kind,role,version] of [['specification','compose',1],['specification','revise',2],['organization_work','work',1]]){
+   const m={...mission(),project_kind:kind,project_evidence:{projectProfile:'game',specificationBudget:{version},repositoryReading:{}}},j=job(m,role,role);
+   const answer=JSON.stringify({paths:['lib/a.ts'],find:['needle']}),f=modelFixture([response(answer)],true,12,{authorized:true,metered:true,remainingTokens:120000,sharedRemainingTokens:120000,stageRemainingTokens:120000,callsRemaining:8,routingCallsRemaining:8});
+   assert.equal((await f.call({mission:m,job:j},'Choose files','{"files":{}}','none','source_selection')).text,answer);
+   const request=f.ledger[0];assert.equal(f.count(),1);assert.equal(f.rpcs.includes('checkpoint_mission_specification_draft'),false,'it is not saved as a draft');
+   assert.equal(request.text.format.name,'mission_review_source_selection');assert.equal(request.text.format.strict,true);
+   assert.deepEqual(request.text.format.schema.required,['paths','find']);
+   assert.ok(request.max_output_tokens<=6000);assert.doesNotMatch(request.instructions,/COMPACT SERIALIZATION|GAME SPECIFICATION/i,kind+' '+role);
+  }
+ }finally{if(prior===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=prior;}
+});
+test('a specification that has read its repository gets room for the source and for a complete plan',()=>{
+ const {missionInputLimit,missionOutputLimit}=modules()('@/lib/missions/request-budget');
+ const claim=(role,evidence,kind='specification')=>({mission:{...mission(),project_kind:kind,project_evidence:evidence},job:{role,job_key:role,payload:{}}});
+ const recovery={savedSpecificationCheckpoint:{},specificationRecovery:{}},read={repositoryReading:{}};
+ for(const role of ['compose','review','revise']){
+  assert.equal(missionInputLimit(claim(role,read)),96000,role);assert.equal(missionInputLimit(claim(role,{})),48000,role+' without a reading');
+  assert.equal(missionInputLimit(claim(role,read,'research')),48000,'only a specification reads');
+ }
+ for(const role of ['compose','revise']){
+  assert.equal(missionOutputLimit(claim(role,{...recovery,...read}),'x'.repeat(40000)),missionOutputLimit(claim(role,read),'x'.repeat(40000)),'a corrected plan may be as long as a first one');
+  assert.equal(missionOutputLimit(claim(role,recovery),'x'),12000,'every step writes the complete plan');
+ }
+});
+test('a repository review chooses its files with a short answer and reads as much as its request leaves room for',async()=>{
+ const named={contract:{objective:'Judge the plan',deliverable:'A verdict',acceptance:[],inventory:[]},project:{objective:'Build a board.',clarifications:null,phase:'specification'},missing:[],
+  results:[{assignmentId:'a',phase:'specification',step:'compose',role:'compose',finishedAt:'2026-01-01T00:00:00Z',result:{text:'The plan names lib/board/rules.ts.'}}]};
+ for(const [material,project,instruction] of [[named,'p','Review the board.'],[null,'p','Review the board.'],[named,'p','Review '+'x'.repeat(4900)],[null,null,'Review the board.']]){
+  const m={...mission(),project_id:project,project_kind:'organization_work',repository_id:'repo',objective:instruction,project_evidence:{approvedScopeHash:'h'}},j={...job(m),instruction,payload:{capability:'repository_review'}};
+  const seen=[],finished=[],inspections=[];
+  const {executeClaim}=modules({'@/lib/missions/inspection':{INSPECTION_RECORD_CHARS:12000,repositoryInspection:async(_,text,choose,allowance,rounds)=>{inspections.push({text,allowance,rounds,choice:await choose('manifest')});return{kind:'read_only_repository_inspection',files:[]};}},
+   '@/lib/missions/store':{rpc:async(name,args)=>{if(name==='project_ordered_work_material'){assert.deepEqual(args,{p_job:j.id,p_lease:j.lease});assert.equal(project,'p');return material;}assert.equal(name,'project_org_finish_work');finished.push(args);return true;}}})('@/lib/missions/worker');
+  const claim={mission:m,job:j};
+  await executeClaim(claim,async(_,text,input,tools,format)=>{seen.push({text,input,tools,format});return{text:'ok',model:'fixture'};});
+  assert.deepEqual(seen.map(x=>x.format),['source_selection',undefined]);assert.equal(seen[0].input,'manifest');assert.equal(finished.length,1);
+  const [inspection]=inspections,{missionInputLimit}=modules()('@/lib/missions/request-budget');
+  const {inspection:shown,...request}=JSON.parse(seen[1].input);
+  assert.deepEqual(shown,{kind:'read_only_repository_inspection',files:[]});assert.equal(request.instruction,instruction);
+  // The files are chosen for the order with the texts it names; without them for the order alone, as before.
+  if(material){assert.equal(inspection.text,JSON.stringify({...request,inspection:null}));assert.match(inspection.text,/lib\/board\/rules\.ts/);}
+  else{assert.equal(inspection.text,instruction);assert.deepEqual(request,{objective:m.objective,instruction,evidence:m.project_evidence});}
+  assert.equal(inspection.rounds,material?2:1);
+  assert.equal(inspection.allowance,missionInputLimit(claim)-JSON.stringify(material?{...request,inspection:null}:request).length-12000);
+ }
+});
+test('an order that reads no repository keeps its request',async()=>{
+ const m={...mission(),project_id:'p',project_kind:'organization_work',repository_id:'repo',project_evidence:{approvedScopeHash:'h'}},j={...job(m),payload:{capability:'analysis'}},seen=[];
+ await modules({'@/lib/missions/store':{rpc:async()=>null}})('@/lib/missions/worker').executeClaim({mission:m,job:j},async(_,text,input)=>{seen.push(input);return{text:'ok',model:'fixture'};});
+ assert.deepEqual(seen,[JSON.stringify({objective:m.objective,instruction:j.instruction,evidence:m.project_evidence,inspection:null})]);
+});
+test('an ordered review with the longest record and a full request still fits, and only its excerpts give way',async()=>{
+ const before=process.env.GITHUB_TOKEN;process.env.GITHUB_TOKEN='fixture-only';try{
+  const long=(directory,end)=>Array.from({length:12},(_,i)=>`${directory}/${String(i).padStart(2,'0')}-${'n'.repeat(185)}.${end}`),chosen=long('lib','ts').slice(0,8),absent=long('gone','ts'),unread=long('view','vue');
+  class GitHub{repos={get:async()=>({data:{default_branch:'main'}}),getCommit:async()=>({data:{sha:'a'.repeat(40),commit:{tree:{sha:'tree'}}}})};
+   git={getTree:async()=>({data:{truncated:false,tree:[...chosen,...unread].map(path=>({path,type:'blob',mode:'100644',sha:path,size:100}))}}),getBlob:async()=>({data:{encoding:'base64',content:Buffer.from('export const value = 1;\n'.repeat(400)).toString('base64')}})};
+   actions={listWorkflowRunsForRepo:async()=>({data:{workflow_runs:Array.from({length:8},(_,id)=>({id,name:'c'.repeat(100),status:'completed',conclusion:'success',head_sha:'a'.repeat(40),html_url:'https://github.com/owner/repo/actions/runs/'+id}))}})};}
+  const db={from:()=>({select:()=>({eq:()=>({maybeSingle:async()=>({data:{repository_full_name:'owner/repo'},error:null})})})})};
+  // Where usage is a limit the order stands with its evidence; where it is a record, with the texts it names.
+  const named={contract:{objective:'Judge the plan',deliverable:'A verdict',acceptance:[],inventory:[]},project:{objective:'Build a board.',clarifications:null,phase:'specification'},missing:[],
+   results:[{assignmentId:'a',phase:'specification',step:'compose',role:'compose',finishedAt:'2026-01-01T00:00:00Z',result:{text:'e'.repeat(40000)}}]};
+  for(const material of [null,named]){
+  const m={...mission(),project_id:'p',project_kind:'organization_work',repository_id:'repo',project_evidence:material?{approvedScopeHash:'h'}:{results:'e'.repeat(20000)}},inputs=[];
+  const {executeClaim}=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async name=>name==='project_ordered_work_material'?material:true}})('@/lib/missions/worker');
+  await executeClaim({mission:m,job:{...job(m),payload:{capability:'repository_review'}}},async(_,text,input,tools,format)=>{if(format!=='source_selection')inputs.push(input);return{text:JSON.stringify({paths:[...chosen,...absent,...unread]}),model:'fixture'};});
+  const [input]=inputs,{inspection,evidence}=JSON.parse(input);
+  assert.ok(input.length<=48000,String(input.length));assert.deepEqual(evidence,m.project_evidence);
+  assert.deepEqual(inspection.files.map(file=>file.path),material?chosen:chosen.slice(0,6),'one choice of files shows six, two show eight');assert.ok(inspection.files.every(file=>file.truncated&&file.shownLines>0));
+  for(const path of [...absent,...unread])assert.ok(inspection.limitations.some(text=>text.includes(path)),path);
+  }
+ }finally{if(before===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=before;}
+});
 test('budget uses counted input with output headroom and conservatively falls back when unavailable',async()=>{
  const prior=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='fixture-only';try{const m=mission(),j=job(m),input='Long evidence '.repeat(2000),f=modelFixture([response('Analysis')],true,4000);await f.call({mission:m,job:j},'Analyze',input);assert.equal(f.reservations[0].p_tokens,4000+256+3000);assert.equal(f.counts[0].path,'/responses/input_tokens');assert.equal(f.counts[0].body.input[0].content,input);assert.equal(f.counts[0].body.max_output_tokens,undefined);assert.equal(f.counts[0].timeout,15000);const fallback=modelFixture([response('Analysis')],true,Error('Counting unavailable'));await fallback.call({mission:m,job:j},'Analyze',input);assert.ok(fallback.reservations[0].p_tokens>Buffer.byteLength(input)+3000);}finally{if(prior===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=prior;}
 });

@@ -214,6 +214,43 @@ test('the final assessment of a plan is measured with one check for each final s
   }
 });
 
+// Each check is named in the contract, in the published preview and in the receipt of the candidate.
+test('a plan that is admitted at its limit can be assessed and reported, however long the names of its checks are', async () => {
+  const load = modules(), {projectAssessmentEvidence, assessmentRequestEvidence, jsonbTextSize} = load('@/lib/projects/game-evidence'), {digest} = load('@/lib/projects/contract');
+  const {encodeDevelopmentPackageEvidence} = load('@/lib/missions/development-package-evidence'), seen = new Set();
+  for (const profile of ['software', 'game']) for (const scenarios of [3, 10, 20]) for (const length of [20, 105, 150, 200]) {
+    const label = `${profile}, ${scenarios} checks named with ${length} characters`, spec = planOf(profile);
+    const contract = {path: '/pilot', scenarios: Array.from({length: scenarios}, (_, i) => ({name: `Check ${i + 1} `.padEnd(length, 'n'), steps: [{action: 'click', selector: '#move'}, {action: 'expectText', selector: '#state', value: 'Moved'}]}))};
+    Object.assign(spec, {finalContract: contract, milestones: Array.from({length: 6}, (_, i) => ({title: `Part ${i + 1}`, instruction: 'Build this part', contract}))});
+    const p = project({profile, spec}), admitted = async () => (await capacity.planCapacity(measuring({}, p), p, spec)).checks.find(c => c.name === 'assessment.evidence'), {chars, limit} = await admitted();
+    const last = contract.scenarios[0].steps[1], fill = 'x'.repeat(limit - chars);
+    if (profile === 'game') spec.game.rules.rules[0].description += fill; else last.value += fill;
+    assert.equal((await admitted()).chars, 24000, label);
+    // The finished work: every check passed twice, every milestone after a failed run, and a saved review of six screens.
+    const url = 'https://pilot.example/board', contractHash = digest(contract), checks = contract.scenarios.map(s => ({name: s.name, passed: true, detail: '2 rendered application assertion(s) passed'}));
+    const finished = {...p, phase: 'assessment', milestone_index: 6, verified_sha: HEAD, preview: {url, headSha: HEAD, provider: 'hosting', immutable: true, statusId: 23244719239, deploymentId: 8091471281,
+      browserAcceptance: {url, version: 1, passed: true, headSha: HEAD, projectId: p.id, contractHash, statusId: 23244719239, deploymentId: 8091471281, checkedAt: '2026-12-01T22:53:06.809Z', checks}}};
+    const history = [{phase: 'research', index: 0, status: 'completed'}, {phase: 'specification', index: 0, status: 'completed'}, ...Array.from({length: 12}, (_, i) => ({phase: 'development', index: i >> 1, status: i % 2 ? 'completed' : 'blocked', head: String(i).padStart(40, '0')}))];
+    for (const text of [160, 1200]) {
+      const review = {version: 1, projectId: p.id, headSha: HEAD, contractHash, manifestHash: HASH, passed: true, previousHeadSha: BASE, profiles: ['mobile-390-light', 'mobile-390-dark', 'mobile-430-light', 'mobile-430-dark', 'desktop-light', 'desktop-dark']
+        .map(id => ({id, screenshotSha256: HASH, reviewImageSha256: HASH, previousScreenshotSha256: HASH, passed: true, findings: 'r'.repeat(text), comparison: {regression: false, findings: 'r'.repeat(text)}}))};
+      const outcome = {head: HEAD, taskId: randomUUID(), verification: {pullRequest: 'https://pilot.example/pull/42', observedHeadSha: HEAD, testedHeadSha: HEAD, reviewedHeadSha: HEAD, baseSha: BASE,
+        projectAcceptance: {version: 1, projectId: p.id, contractHash, headSha: HEAD, passed: true, checks}, visualReview: review, changedFiles: Array.from({length: 8}, (_, i) => ({path: `app/pilot/part-${i}.tsx`, status: 'added', additions: 40, deletions: 0, patch: '+'.repeat(900)}))}};
+      const evidence = projectAssessmentEvidence(finished, history, outcome), {verification} = evidence.finalIntegratedEvidence;
+      assert.ok(jsonbTextSize(evidence) <= 29000, `${label}: ${jsonbTextSize(evidence)}`);
+      assert.deepEqual([evidence.approvedFinalContract, evidence.preview, verification.projectAcceptance, evidence.gameRules], [contract, finished.preview, outcome.verification.projectAcceptance, spec.game?.rules], label);
+      const requested = await assessmentRequestEvidence(evidence, p.id, async () => [{kind: 'development', binding: {projectId: p.id, scopeHash: HASH, contractHash}, outcome}]);
+      assert.deepEqual(requested.finalIntegratedEvidence.verification.visualReview, review, label);
+      // Its start has the longest objective, and a lead that says a lot about the report.
+      const request = {objective: 'o'.repeat(12000), projectPhase: 'assessment', projectEvidence: requested, assignment: 'a'.repeat(3000), evidence: []}, report = encodeDevelopmentPackageEvidence(request, 'assessment', 48000);
+      assert.ok(JSON.stringify(report).length <= 48000, `${label}: ${JSON.stringify(report).length}`);
+      assert.ok(JSON.stringify(request).length <= 96000, label);
+      seen.add(`${profile} ${text} ${report === request}`);
+    }
+  }
+  assert.deepEqual([...seen].sort(), ['game 1200 false', 'game 160 true', 'software 1200 false', 'software 160 true'], 'Only a review with unusually long texts shortens the request for the report');
+});
+
 test('a plan fits up to each of its six limits and not one character further', async () => {
   // One text that grows until the named check is over its limit, and every check that is over then. A coding start cites its
   // plan: its objective and its prepared input grow with the text of the project, its evidence and its marker with the plan.
@@ -335,6 +372,11 @@ const REPAIR = 'TARGETED REPAIR ONLY. Preserve the approved scope and the verifi
 const missing = (n, all) => `\n${n} of ${all} findings are not shown, because this start has no room for them. The complete list is saved with the repair.`;
 // What a text takes in the evidence of a start, where it stands as JSON and is counted by the character.
 const held = text => [...JSON.stringify(text)].length - 2;
+/** A text of findings that counts these as not shown. It says how each of them begins where the room holds that for all. */
+const counted = (text, room, findings, numbers) => {
+  const named = text + missing(numbers.length, findings.length) + ' The ones not shown begin:\n' + numbers.map(n => { const line = [...`${n}. ${findings[n - 1].replace(/\s+/g, ' ')}`]; return line.slice(0, 100).join('') + (line.length > 100 ? '…' : ''); }).join('\n');
+  return held(named) <= room ? named : text + missing(numbers.length, findings.length);
+};
 const repair = async (p, findings, state = {}) => {
   const db = measuring({}, p, state), compose = text => capacity.developmentStart(p, 'SOURCE', text), at = async text => { const start = compose(text); return capacity.measureStart(db, p, 'development', start.objective, start.evidence); };
   const widest = await at('x'.repeat(capacity.FINDINGS_ROOM)), text = capacity.packFindings(findings, widest), evidence = widest.checks.find(c => c.name === 'development.evidence');
@@ -361,11 +403,22 @@ test('findings that do not fit are left out whole and counted, and the start sti
     // Quotes and line breaks take two characters in the evidence. There is room for one long finding and the short ones, but not for two.
     const room = given ?? 6000, long = 'quote " and\nline '.repeat(Math.floor(room * 0.6 / 19)), findings = ['First.', long, 'Third.', long, long, 'Last.'];
     const {text, measured, at} = await repair(await leaving(profile, given), findings);
-    assert.equal(text, REPAIR + `1. First.\n2. ${long}\n3. Third.\n6. Last.` + missing(2, 6));
+    assert.equal(text, counted(REPAIR + `1. First.\n2. ${long}\n3. Third.\n6. Last.`, room, findings, [4, 5]));
+    assert.match(text, /\n4\. quote " and line quote .{70,80}…\n5\. quote " and line /, 'what is not shown is named');
     assert.equal(measured.fits, true);
     const next = text + '\n4. ' + long;
     assert.ok(held(text) <= room && held(next) > room, 'the next finding has no room');
     assert.equal((await at(next)).fits, given === undefined, 'the request for the report needs the rest of an evidence that has more room');
+  }
+});
+// The checks of a deployed page failed in twelve scenarios, each with a long text for every screen.
+test('a repair names every check that failed, also those whose finding has no room', async () => {
+  const findings = Array.from({length: 12}, (_, i) => `scenario-${i + 1}-stays-visible: ` + 'mobile: Step 2 expected the saved text.\n'.repeat(48));
+  for (const profile of ['software', 'game']) {
+    const {text, measured} = await repair(await leaving(profile), findings);
+    assert.equal(measured.fits, true);
+    assert.deepEqual(findings.map((_, i) => text.includes(`\n${i + 1}. scenario-${i + 1}-stays-visible: `)), Array(12).fill(true), text.slice(-1500));
+    assert.deepEqual(findings.filter(finding => text.includes(finding)), findings.slice(0, 2));
   }
 });
 test('the room for findings is used to the last character', async () => {
@@ -373,12 +426,12 @@ test('the room for findings is used to the last character', async () => {
     const p = await leaving(profile, given), room = given ?? 6000, evidence = async findings => { const {text, measured} = await repair(p, findings); assert.equal(measured.fits, true); return [text, sizes(measured)['development.evidence']]; };
     // Quotes, a line break and a character of two units in JavaScript.
     const long = 'a "b" \u{1F3B2}\n'.repeat(40), padded = (text, by = 0) => long + 'x'.repeat(room - held(text) + by), full = REPAIR + '1. First.\n2. ' + long, beside = REPAIR + '1. First.\n3. ' + long + missing(1, 3), closed = full + '\n3. x';
-    for (const [findings, text] of [[['First.', padded(full)], REPAIR + '1. First.\n2. ' + padded(full)], [['First.', padded(full, 1)], REPAIR + '1. First.' + missing(1, 2)],
+    for (const [findings, whole, not = []] of [[['First.', padded(full)], REPAIR + '1. First.\n2. ' + padded(full)], [['First.', padded(full, 1)], REPAIR + '1. First.', [2]],
       // The last finding is shorter than the sentence that counts what is missing, so only the complete list has room.
-      [['First.', padded(closed), 'x'], REPAIR + '1. First.\n2. ' + padded(closed) + '\n3. x'], [['First.', padded(closed, 1), 'x'], REPAIR + '1. First.\n3. x' + missing(1, 3)],
-      // The same holds for the findings that are shown beside one that never fits.
-      [['First.', 'x'.repeat(40000), padded(beside)], REPAIR + '1. First.\n3. ' + padded(beside) + missing(1, 3)], [['First.', 'x'.repeat(40000), padded(beside, 1)], REPAIR + '1. First.' + missing(2, 3)]]) {
-      const [shown, chars] = await evidence(findings);
+      [['First.', padded(closed), 'x'], REPAIR + '1. First.\n2. ' + padded(closed) + '\n3. x'], [['First.', padded(closed, 1), 'x'], REPAIR + '1. First.\n3. x', [2]],
+      // The same holds for the findings that are shown beside one that never fits. There is no room to say how that one begins.
+      [['First.', 'x'.repeat(40000), padded(beside)], REPAIR + '1. First.\n3. ' + padded(beside), [2]], [['First.', 'x'.repeat(40000), padded(beside, 1)], REPAIR + '1. First.', [2, 3]]]) {
+      const [shown, chars] = await evidence(findings), text = not.length ? counted(whole, room, findings, not) : whole;
       assert.equal(shown, text);
       if (given && held(text) === room) assert.equal(chars, 30000);
     }
@@ -474,10 +527,11 @@ test('a plan command is refused only for starts that fit without it', async () =
     const once = [...starting.map(index => ['development', index]), ['assessment', null]];
     assert.deepEqual(calls.map(c => [c.p_kind, c.p_milestone]), [...once, ...once], 'with the command and without it');
   }
-  // The command itself uses the room of an approved plan. A plan that is still to be approved keeps room for later growth.
-  for (const [approved_hash, growth] of [[HASH, 0], [null, 1000]]) {
-    const at = project({organization_version: 1, approved_hash}), known = measuring(answers, at);
-    const {checks} = await capacity.planCapacity(known, at, at.spec, {projectText: growth}), room = Math.min(...checks.filter(c => /objective|input/.test(c.name)).map(c => c.limit - c.chars));
+  // The command itself uses the room that a reviewed plan was given to grow, approved or not. Before a plan is written that room is kept.
+  const outline = {path: '/', scenarios: []}, smallest = {name: '', summary: '', requirements: [], allowedPaths: [], milestones: [{title: '', instruction: '', contract: outline}], finalContract: outline};
+  for (const [over, growth] of [[{}, 0], [{approved_hash: null}, 0], [{phase: 'research', spec: null, approval_hash: null, approved_hash: null, baseline_sha: null}, 1000]]) {
+    const at = project({organization_version: 1, ...over}), known = measuring(answers, at);
+    const {checks} = await capacity.planCapacity(known, at, at.spec ?? smallest, {projectText: growth}), room = Math.min(...checks.filter(c => /objective|input/.test(c.name)).map(c => c.limit - c.chars));
     const longer = by => ({...organization.strategy, direction: organization.strategy.direction + 'd'.repeat(by)});
     assert.equal(await capacity.strategyExcess(known, at, longer(room)), null, 'growth ' + growth);
     assert.deepEqual((await capacity.strategyExcess(known, at, longer(room + 1))).checks.map(c => c.chars - c.limit), [1], 'growth ' + growth);

@@ -74,6 +74,17 @@ test('estimate, attempts, deadline and remaining time are measured against the s
  assert.deepEqual(smartAssignmentCapacityFields(contract({deadline:'2030-01-01T00:00:00Z'}),limits({deadlines:[undefined,'soon']}),NOW),[]);
 });
 
+test('an estimate is measured against what the share of the worker has left, as the tokens are',()=>{
+ const over=(tokens,estimate,remainingTokens)=>smartAssignmentCapacityFields(contract({tokens,estimate:{...contract().estimate,tokens:estimate}}),limits({remainingTokens}),NOW),
+  estimated=(actual,limit)=>({field:'smart.estimate.tokens*maxAssignments',actual,limit}),tokens=(actual,limit)=>({field:'smart.tokens',actual,limit});
+ assert.deepEqual(over(60000,30000,60000),[]);
+ assert.deepEqual(over(60001,30000,60000),[tokens(60001,60000)]);
+ assert.deepEqual(over(60002,30001,60000),[estimated(60002,60000),tokens(60002,60000)]);
+ // Both numbers can be met at once: an estimate at its limit needs exactly the tokens that are left.
+ assert.deepEqual(over(50000,30000,60000),[estimated(60000,50000)]);
+ assert.deepEqual(over(60000,30000,-5),[estimated(60000,0),tokens(60000,0)]);
+});
+
 test('something that is not a contract reports nothing and never throws',()=>{
  for(const value of [null,undefined,'text',7,[],{},{inventory:[{contextChars:1}],estimate:null}])
   assert.deepEqual(smartAssignmentCapacityFields(value,limits(),NOW),[]);

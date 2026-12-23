@@ -168,9 +168,13 @@ test('a package whose files no coding run accepts is refused with the rule and t
       assert.deepEqual(s.warnings, []);
     }
   }
-  // The files are named before the size, because a shorter package with the same files would still not start.
-  const both = of(files(13)); both.deliverables = ['d'.repeat(11000)];
-  assert.equal((await session(software).refused(manager, [both])).evidence.code, 'smart_contract_scope');
+  // Files and sizes are named in one refusal: of one package, and of several with the numbers of their commands.
+  const large = {deliverables: ['d'.repeat(11000)]}, answer = async batch => { const {message, evidence} = await session(software).refused(manager, batch); assert.equal(evidence.reason, message); return [message, evidence.code, evidence.position, evidence.smartFields, evidence.capacityFields]; };
+  const [wrong, , , paths] = await answer([of(files(13))]), [over, , , , sizes] = await answer([{...of(files(1)), ...large}]), named = [{...sizes[0], field: 'command 2 development.objective'}];
+  assert.deepEqual([paths, sizes.map(f => f.field)], [['tasks.development.paths'], ['development.objective']]);
+  assert.deepEqual(await answer([of(files(13)), {...of(files(1)), ...large}]), [`command 1 ${wrong} command 2 ${over}`, 'smart_contract_scope', null, ['command 1 tasks.development.paths'], named]);
+  const [message, ...both] = await answer([{action: 'ready'}, {...of(files(13)), ...large}]);
+  assert.deepEqual([message.startsWith(wrong + ' Start capacity exceeded: '), both[0], both[1], both[2], both[3].map(f => f.field)], [true, 'smart_contract_scope', 2, paths, ['development.objective']]);
   // The instruction states the rule that is enforced.
   const line = MANAGEMENT_INSTRUCTION.split('\n').find(text => text.startsWith('commission_package: '));
   assert.ok(line.includes('tasks.development.paths names every file the coding run may write: 1 to 12 exact files, written only with letters, digits and . _ / [ ] -, for a game with its registered engine file (game.enginePath of the approved specification) among them.'));

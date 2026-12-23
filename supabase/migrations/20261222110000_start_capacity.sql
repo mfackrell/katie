@@ -9,8 +9,8 @@
 -- * A start that does not fit is one named stop, start_capacity. Under the owner's standing authorization it is
 --   measured again, at most once an hour while it is held. Every measurement that holds it is recorded, and it resumes
 --   when it fits. A measurement that was tried once is not tried again, so a start that is refused for another reason
---   than the measured one does not repeat without end. The writer of a plan is not held: it goes on with its last draft
---   and the measured numbers, after pauses that grow to one hour. The older recoveries of a game's plan leave it this stop.
+--   than the measured one does not repeat without end. A draft that is too large is no such stop: its project gets the next
+--   version of its plan (20261222100260_refused_plan_revised.sql), whose writer has the draft and the measured numbers.
 --
 -- Two repeated texts leave a coding start. Its package section cites the approved milestone by index and contract hash,
 -- and its evidence no longer repeats the completion contract of the project. Both stay complete where they are stored.
@@ -231,17 +231,12 @@ begin if position('public.project_plan_capacity_valid(' in body)>0 then return; 
   if not public.project_plan_capacity_valid(p_data->'capacity') then raise exception 'Plan capacity measurement required before approval';end if;$new$,'finish_work_project_lifecycle plan capacity');
 end $patch$;
 
--- 5. One named stop for a start that does not fit, whether it was measured beforehand or refused by the start. It is
--- decided before lifecycle_job_failed: a writer whose saved draft lacks only room stopped for the size of the plan,
--- whatever ended its last attempt: its answer, a provider that did not answer or a worker that ended.
+-- 5. One named stop for a start that does not fit, whether it was measured beforehand or refused by the start.
 do $patch$ declare body text:=pg_get_functiondef('public.project_org_named_stop_kind(text)'::regprocedure);
 begin if position('start_capacity' in body)>0 then return; end if;
  execute pg_temp.start_capacity_replace(body,
   $old$  when p_detail like 'The % worker failed before its result could be verified: %' then 'lifecycle_job_failed'$old$,
   $new$  when p_detail like 'Start capacity exceeded: %' then 'start_capacity'
-  when p_detail like 'The % worker failed before its result could be verified: Start capacity exceeded: %' then 'start_capacity'
-  when p_detail like 'The % worker failed before its result could be verified: Specification draft does not fit its start: %' then 'start_capacity'
-  when p_detail like 'Provider unavailable; saved work and authorization are preserved. Start capacity exceeded: %' then 'start_capacity'
   when p_detail like 'Project coordination error: %' and (p_detail like '%Project milestone context exceeds its bounded input%'
    or p_detail like '%Work package exceeds bounded mission context%' or p_detail like '%Project evidence exceeds bounded context%'
    or p_detail like '%Saved project receipts exceed the pre-approved assessment envelope%'
@@ -249,8 +244,7 @@ begin if position('start_capacity' in body)>0 then return; end if;
   when p_detail like 'The % worker failed before its result could be verified: %' then 'lifecycle_job_failed'$new$,'project_org_named_stop_kind');
 end $patch$;
 
--- 6. The way back. A start resumes on a measurement that fits and was not tried before. The writer of a plan goes on with
--- its last draft and the measured numbers, whatever they are: only another draft can change them.
+-- 6. The way back. A start resumes on a measurement that fits and was not tried before.
 do $patch$ declare body text:=pg_get_functiondef('public.project_standing_resume(uuid,jsonb)'::regprocedure);
 begin if position('start_capacity' in body)>0 then return; end if;
  body:=pg_temp.start_capacity_replace(body,
@@ -259,9 +253,7 @@ begin if position('start_capacity' in body)>0 then return; end if;
  elsif p.detail like 'Project coordination error: %' or p.detail='Project coordination failed' then kind:='coordination_error';$new$,'project_standing_resume kind order');
  body:=pg_temp.start_capacity_replace(body,
   $old$  if kind<>'management_unchanged' and not named_changed and not refused_figure then$old$,
-  $new$  -- The rounds of a writer keep their distance: the later settlement of its own calls also changes this state.
-  if kind='start_capacity' and m.project_kind='specification' and m.status='blocked' then named_changed:=false; end if;
-  if kind not in ('management_unchanged','start_capacity') and not named_changed and not refused_figure then$new$,'project_standing_resume named wait');
+  $new$  if kind not in ('management_unchanged','start_capacity') and not named_changed and not refused_figure then$new$,'project_standing_resume named wait');
  body:=pg_temp.start_capacity_replace(body,
   $old$'activeMissionId',p.active_mission_id,'missionWindow',restored));$old$,
   $new$'activeMissionId',p.active_mission_id,'missionWindow',restored)||case when kind='start_capacity' then jsonb_build_object('evidence',p_evidence) else '{}'::jsonb end);$new$,'project_standing_resume recorded measurement');
@@ -271,8 +263,6 @@ begin if position('start_capacity' in body)>0 then return; end if;
   -- The size of a start changes only with the start, its limits or the build that composes it. The server measures the
   -- start, or before approval the plan, with the code that composes it. The database measures its own part of the start.
   declare measured jsonb; server jsonb; capacity_key text; reason text; last_hold jsonb; held_until timestamptz;
-   writing constant boolean:=coalesce(m.project_kind='specification' and m.status='blocked',false);
-   writer public.project_worker_contracts; needed interval; renewed timestamptz;
   begin
    if p_evidence is null then
     select max(e.created_at)+interval '1 hour' into held_until from public.project_events e
@@ -280,44 +270,29 @@ begin if position('start_capacity' in body)>0 then return; end if;
     if held_until>clock_timestamp() then
      return jsonb_build_object('waiting',true,'kind',kind,'until',held_until,'reason','This start was measured within the last hour and is held.');
     end if;
-   end if;
-   if writing then
-    -- No draft of the plan fitted. Its writer goes on in every round: the mission worker measures the saved draft first
-    -- and sends it to review without another model call when it fits by now. Otherwise the writer gets it back with its
-    -- numbers for one more draft. Any other failed work of the mission keeps its own rules.
-    select j.id into job from public.mission_assignments j where j.mission_id=m.id and j.status='failed' and j.role in ('compose','revise')
-     and j.lease is null and j.lease_until is null and jsonb_typeof(j.result->'rejectedSpecification')='string'
-     and not exists(select 1 from public.mission_assignments x where x.mission_id=m.id and x.status='failed' and x.id<>j.id);
-    select c.* into writer from public.project_worker_contracts c where c.target_assignment=job;
-    -- project_org_work_window answers only when the deadlines leave the assignment too little time.
-    reason:=case when job is null then 'the saved draft of this stop is not available'
-     else 'the writer cannot go on: '||public.project_org_work_window(job,writer.id,writer.worker_id,writer.manager_id) end;
-    capacity_key:=encode(sha256(convert_to(reason,'UTF8')),'hex');
-   elsif p_evidence is null then
     return jsonb_build_object('attest',true,'kind',kind,'projectId',p.id,'phase',p.phase,'milestoneIndex',p.milestone_index,
      'activeMissionId',p.active_mission_id,'round',rounds+1);
-   else
-    server:=nullif(p_evidence->'server','null'::jsonb);
-    if p_evidence->>'phase' is distinct from p.phase
-     or coalesce(p_evidence->>'build','') !~ '^[0-9a-f]{40}$' or coalesce(jsonb_typeof(server),'object')<>'object'
-     or coalesce(jsonb_typeof(p_evidence->'objective'),'null') not in ('null','string')
-     or jsonb_typeof(p_evidence->'objective')='string' and p.phase not in ('research','specification','development','assessment')
-    then reason:='the measurement is not for this stop';
-    else
-     if jsonb_typeof(p_evidence->'objective')='string' then
-      measured:=public.project_start_measure(p.id,p.phase,p_evidence->>'objective',p_evidence->'evidence');
-     end if;
-     -- A start that only the project worker can compose has no measurement here. Its build stands for it: one try each.
-     if server is not null and server->'fits' is distinct from 'true'::jsonb or measured is not null and measured->'fits' is distinct from 'true'::jsonb
-     then reason:='the start does not fit its limits'; end if;
-    end if;
-    -- The same sizes under the same limits from the same build are the same measurement, whenever it was made.
-    capacity_key:=encode(sha256(convert_to(public.project_canonical(jsonb_build_object('phase',p.phase,'milestoneIndex',p.milestone_index,
-     'build',p_evidence->'build','server',server,'measured',measured)),'UTF8')),'hex');
-    if reason is null and exists(select 1 from public.project_events e where e.project_id=p.id and e.event='standing_project_retry'
-      and e.data->>'kind'=kind and e.created_at>since and e.data->'evidence'->>'key'=capacity_key)
-    then reason:='this measurement was already tried and the start stopped again'; end if;
    end if;
+   server:=nullif(p_evidence->'server','null'::jsonb);
+   if p_evidence->>'phase' is distinct from p.phase
+    or coalesce(p_evidence->>'build','') !~ '^[0-9a-f]{40}$' or coalesce(jsonb_typeof(server),'object')<>'object'
+    or coalesce(jsonb_typeof(p_evidence->'objective'),'null') not in ('null','string')
+    or jsonb_typeof(p_evidence->'objective')='string' and p.phase not in ('research','specification','development','assessment')
+   then reason:='the measurement is not for this stop';
+   else
+    if jsonb_typeof(p_evidence->'objective')='string' then
+     measured:=public.project_start_measure(p.id,p.phase,p_evidence->>'objective',p_evidence->'evidence');
+    end if;
+    -- A start that only the project worker can compose has no measurement here. Its build stands for it: one try each.
+    if server is not null and server->'fits' is distinct from 'true'::jsonb or measured is not null and measured->'fits' is distinct from 'true'::jsonb
+    then reason:='the start does not fit its limits'; end if;
+   end if;
+   -- The same sizes under the same limits from the same build are the same measurement, whenever it was made.
+   capacity_key:=encode(sha256(convert_to(public.project_canonical(jsonb_build_object('phase',p.phase,'milestoneIndex',p.milestone_index,
+    'build',p_evidence->'build','server',server,'measured',measured)),'UTF8')),'hex');
+   if reason is null and exists(select 1 from public.project_events e where e.project_id=p.id and e.event='standing_project_retry'
+     and e.data->>'kind'=kind and e.created_at>since and e.data->'evidence'->>'key'=capacity_key)
+   then reason:='this measurement was already tried and the start stopped again'; end if;
    if reason is not null then
     select e.data into last_hold from public.project_events e where e.project_id=p.id and e.event='standing_project_hold'
      and e.data->>'kind'=kind and e.created_at>since order by e.created_at desc,e.id desc limit 1;
@@ -326,47 +301,11 @@ begin if position('start_capacity' in body)>0 then return; end if;
      'standingAuthorizationId',standing,'server',server,'measured',measured,'build',p_evidence->'build'));
     return jsonb_build_object('held',true,'kind',kind,'reason',reason,'key',capacity_key);
    end if;
-   if job is not null then
-    -- The stop also used up the windows of the writer's contract and of its mission. A manager cannot renew this contract:
-    -- a contract is amended only for an assignment without a result, and the saved draft is a result. So each window gets
-    -- back what was left of it when the project stopped. It covers at least the time the contract estimates for one
-    -- assignment and the wait for a worker, and it ends with the deadlines of the reporting line and of the project.
-    needed:=interval '15 minutes'+case when coalesce(writer.contract->'estimate'->>'seconds','') ~ '^[1-9][0-9]{0,8}$'
-     then (writer.contract->'estimate'->>'seconds')::integer else 0 end*interval '1 second';
-    renewed:=greatest(writer.deadline,least(p.deadline,clock_timestamp()+greatest(writer.deadline-stopped,needed),
-     (select min(n.deadline) from public.project_organization_nodes n where n.id in (writer.worker_id,writer.manager_id))));
-    update public.project_worker_contracts c set deadline=renewed,contract=jsonb_set(c.contract,'{deadline}',to_jsonb(renewed))
-     where c.id=writer.id and c.deadline<renewed;
-    -- A provider that failed ended the last attempt, not the next one: its record would name a later stop after it.
-    update public.mission_assignments set status='queued',available_at=now(),
-     result=(result-'providerFailure')#-'{diagnostic,providerAvailability}' where id=job;
-    -- project_restore_mission_window below moves the window of the running mission by the time since the stop.
-    update public.agent_missions set status='running',detail=null,deadline=greatest(deadline,stopped+needed),updated_at=now() where id=m.id;
-    p_evidence:=jsonb_build_object('requeuedAssignmentId',job,'contractId',writer.id,
-     'previousContractDeadline',writer.deadline,'contractDeadline',renewed,'previousMissionDeadline',m.deadline);
-   else
-    p_evidence:=(p_evidence-'objective'-'evidence')||jsonb_build_object('measured',measured,'key',capacity_key);
-   end if;
+   p_evidence:=(p_evidence-'objective'-'evidence')||jsonb_build_object('measured',measured,'key',capacity_key);
   end;
  end if;
 
  -- The mission whose window the stop suspended: the lifecycle mission that is$new$,'project_standing_resume start capacity');
-end $patch$;
-
--- 7. Two older recoveries of a blocked game plan start again from the composition that its review sent back, and so give
--- up the last draft. In a covered project the rounds of the writer continue this stop, so both leave it alone.
-do $patch$ declare body text:=pg_get_functiondef('public.recover_game_specification_checkpoint(uuid)'::regprocedure); anchor text:=
- $old$     OR p.deadline<=now()+interval '10 minutes' THEN RETURN false; END IF;$old$;
-begin if position('start_capacity' in body)>0 then return; end if;
- execute pg_temp.start_capacity_replace(body,anchor,anchor||$new$
-  IF public.project_org_named_stop_kind(p.detail)='start_capacity' AND public.project_standing_authorization(p.id) IS NOT NULL THEN RETURN false; END IF;$new$,'recover_game_specification_checkpoint covered writer');
-end $patch$;
-
-do $patch$ declare body text:=pg_get_functiondef('public.recover_game_revision_timeout(uuid)'::regprocedure); anchor text:=
- $old$   or p.approved_hash is not null then return false; end if;$old$;
-begin if position('start_capacity' in body)>0 then return; end if;
- execute pg_temp.start_capacity_replace(body,anchor,anchor||$new$
- if public.project_org_named_stop_kind(p.detail)='start_capacity' and public.project_standing_authorization(p.id) is not null then return false; end if;$new$,'recover_game_revision_timeout covered writer');
 end $patch$;
 
 commit;

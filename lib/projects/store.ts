@@ -77,9 +77,9 @@ export async function projectRuns(id: string) { const { data, error } = await ge
 /** The approved plan of a project, for a development that cites it. The cause stays in the text: it decides about a retry. */
 export async function approvedPlan(id: string): Promise<ProjectPlan | null> { const { data, error } = await getSupabaseAdminClient().from('work_projects').select('spec').eq('id', id).maybeSingle<{ spec: ProjectPlan | null }>(); if (error)
     throw Error('Approved plan unavailable: ' + error.message); return data?.spec ?? null; }
-/** The findings a repair started with. */
+/** The findings a repair started with. A start that an earlier version saved holds the last detail of its project there, whatever it was. */
 async function unresolvedFindings(missionId: string): Promise<string | null> { const { data, error } = await getSupabaseAdminClient().from('agent_missions').select('project_evidence').eq('id', missionId).maybeSingle<{ project_evidence: { approvedMilestone?: { unresolvedFindings?: unknown } } | null }>(); if (error)
-    throw Error('Saved development evidence unavailable'); const findings = data?.project_evidence?.approvedMilestone?.unresolvedFindings; return typeof findings === 'string' && findings ? findings : null; }
+    throw Error('Saved development evidence unavailable'); const findings = data?.project_evidence?.approvedMilestone?.unresolvedFindings; return typeof findings === 'string' && /^(?:TARGETED REPAIR ONLY|Actual deployed browser acceptance failed)\./.test(findings) ? findings : null; }
 export async function getDevelopmentProjectContext(jobId: string, forDispatch = false): Promise<Context | null> { const db = getSupabaseAdminClient(); const { data: j, error: e } = await db.from('mission_assignments').select('mission_id').eq('id', jobId).maybeSingle<{
     mission_id: string;
 }>(); if (e)
@@ -91,7 +91,7 @@ export async function getDevelopmentProjectContext(jobId: string, forDispatch = 
     if(forDispatch&&p.profile==='game'&&!await projectRpc<boolean>('game_project_specialist_valid',{p_id:p.id}))throw Error('Pinned game specialist changed before dispatch');
     // The objective of a coding assignment names the approved milestone and the findings of a repair. The coder reads both here.
     const spec=p.spec,stage=spec&&p.approved_hash===p.approval_hash?spec.milestones[r.milestone_index]:undefined,findings=stage?await unresolvedFindings(j.mission_id):null;
-    return {...r.binding,...(p.organization_version===1?{organizationVersion:1}:{}),...(spec&&stage?{originalUserOutcome:`ORIGINAL USER OUTCOME (authoritative):\n${p.objective}\n${p.clarifications}`,approvedMilestone:{title:stage.title,...(spec.game?{}:{summary:spec.summary}),instruction:stage.instruction,requirements:spec.requirements,allowedPaths:spec.allowedPaths,...(findings?{unresolvedFindings:findings}:{})}}:{}),...(p.profile==='game'&&spec?.game?{game:spec.game,gameFinal:r.milestone_index===spec.milestones.length-1}:{})}; }
+    return {...r.binding,...(p.organization_version===1?{organizationVersion:1}:{}),...(spec&&stage?{originalUserOutcome:`ORIGINAL USER OUTCOME (authoritative):\n${p.objective}\n${p.clarifications}`,approvedMilestone:{title:stage.title,...(p.profile==='game'?{}:{summary:spec.summary}),instruction:stage.instruction,requirements:spec.requirements,allowedPaths:spec.allowedPaths,...(findings?{unresolvedFindings:findings}:{})}}:{}),...(p.profile==='game'&&spec?.game?{game:spec.game,gameFinal:r.milestone_index===spec.milestones.length-1}:{})}; }
 export const acceptanceBinding = (c: Context) => ({ projectId: c.projectId, contractHash: c.contractHash, scenarioNames: c.contract.scenarios.map(s => s.name),...(c.cumulativePaths?{packageScope:{baseSha:c.baseSha,paths:c.allowedPaths}}:{}) });
 export async function milestoneEvidence(runs: Run[]) { const result = []; for (const r of runs.filter(r => r.outcome)) {
     const { mission } = await readMission(r.mission_id);

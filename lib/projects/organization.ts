@@ -4,6 +4,7 @@ import {rpc,readMission} from '@/lib/missions/store';
 import {initialResearchReviewRequest,initialReviewCapacity,initialReviewCountRequest,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
+import {withSavedReading} from '@/lib/missions/specification-reading';
 import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {initialDevelopmentScopeCommand} from './initial-development-scope';
 import {countInitialReviewInput,countBoundedMissionInput} from './initial-review-commissioning';
@@ -71,7 +72,7 @@ export async function executiveChoices(choices:OrchestrationChoice[]):Promise<Or
  return result;
 }
 // Where usage is only recorded (project_usage_metered), the rules that divide an allowance do not bind.
-export const METERED_INSTRUCTION='\nUSAGE OF THIS PROJECT IS RECORDED, NOT LIMITED: The token and ceiling figures of its appointments, contracts and packages are estimates that are written down. They need not fit a share, the sum of sibling allocations, earlier contracts or what was used before, whatever a rule above or below says, and no exception with reason resources is needed for them. Size each job by the work it has.\nWHAT THE WORKER OF AN ASSIGN RECEIVES: the contract you write, the owner\'s project objective, the complete saved result of every assignment whose id the inventory, instruction, objective or deliverable of the contract names, and the results of the earlier assigns of the same decision; for repository_review also source files of the connected repository. It sees nothing else of this context: name the assignment ids it needs and write every other fact into the instruction. Inventory sizes of an assign are estimates too: the application lowers them to the room of one request. The assigns of one decision run one after the other as you list them. A worker takes one assign at a time: give none to a worker whose earlier one is still queued or running in work.';
+export const METERED_INSTRUCTION='\nUSAGE OF THIS PROJECT IS RECORDED, NOT LIMITED: The token and ceiling figures of its appointments, contracts and packages are estimates that are written down. They need not fit a share, the sum of sibling allocations, earlier contracts or what was used before, whatever a rule above or below says, and no exception with reason resources is needed for them. Size each job by the work it has.\nWHAT THE WORKER OF AN ASSIGN RECEIVES: the contract you write, the owner\'s project objective, the saved result of every assignment that the inventory, instruction, objective or deliverable of the contract names by its full id (a shortened id names nothing), and the results of the earlier assigns of the same decision; for repository_review, and for no other capability, also source files of the connected repository. It sees nothing else of this context: name the assignment ids it needs and write every other fact into the instruction. All of this shares the room of one request, and a text that does not fit loses its end: name only what the job needs. Inventory sizes of an assign are estimates too: the application lowers them to that room, and they are no reason to split work, whatever a rule above or below says. The assigns of one decision run one after the other as you list them, and you are asked again when all of them have ended or one has failed. A new assign replaces the one its worker has from an earlier decision and that has not started (queued in work, without a mission). One that another worker still has waiting runs after your new ones and gets their results. An assign that has ended is not authorized again: its work is a new assign. An exception about it stays open until completed work resolves it.';
 export const MANAGEMENT_INSTRUCTION=`You are a management-only agent in a persistent software organization. Return ONLY a JSON array of management commands. Never write code, perform research, run tests, or substitute your own technical output for execution workers. Managers manage; workers execute.
 Native research reserves ${RESEARCH_TOOL_TOKENS_PER_CALL} tokens per permitted search call (one to four calls) and ${DEFAULT_WORK_OUTPUT_TOKENS} output tokens, PLUS actual input and routing. Estimate research for that complete workload; the application raises a lower estimate to this execution floor. Use analysis only when supplied evidence actually suffices, never to relabel required live research.
 For an existing unexecuted ordinary lifecycle assignment, authorize_assignment may correct resources by including expectedContractHash on the command equal to the supplied current contractHash. Copy the complete saved contract, changing only tokens, estimate.tokens and deadline. Preserve instruction, capability, scope, acceptance and all other fields. The corrected limits must fit the worker's existing delegation including its other contracts and future review. Substantive paid execution or external dispatch cannot use this correction. A native-verified routing-only request denial is corrected deterministically by the application, preserving every paid routing receipt. The same correction runs a failed lifecycle assignment once more when the application lists it for a rerun (every call settled, offered once), corrects a contracted assignment that admission returned to you, and reopens a lifecycle mission stopped only by its own window within the project, manager and worker deadlines. Do not create replacement assignments or repeat the planning stage.
@@ -518,7 +519,8 @@ export function deliveryDirectorStage(data:DeliveryInput,limit:number){
  // response cap. A new turn re-reads open rows after the prior SQL commit.
  const page=pending?[]:open.slice(0,13);
  const phase=pending?'revision':page.length?'resolution':'evaluation';
- if(!pending&&!page.length&&(unresolved.length||data.work.some(w=>['queued','running','blocked'].includes(String(w.status)))))
+ // An order that failed or was replaced has ended, and nothing changes its row again. What its failure left open is its exception.
+ if(!pending&&!page.length&&(unresolved.length||data.work.some(w=>['queued','running'].includes(String(w.status)))))
   throw new ManagementCommandRejection('Outstanding work or exceptions outside this decision prevent package acceptance','delivery_incomplete');
  const deadline=new Date(Math.min(...[project.deadline,pkg.deadline,...nodes.map(n=>n.deadline)].map(d=>Date.parse(String(d))))).toISOString();
  // Once a correction has passed, the original report is superseded. Carry
@@ -835,7 +837,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   &&statuses.some(j=>j.id===pendingStage[0].assignmentId&&['review','revision','review_again'].includes(String(j.job_key)))
   &&!(Array.isArray(retainedReviews)&&retainedReviews.length)
   &&typeof pendingReviewMission.objective==='string'&&staticResearchReviewEvidence(pendingReviewMission.objective)
-  ?await readMission(String(pendingReviewMission.id)):null;
+  ?await readMission(String(pendingReviewMission.id)).then(async saved=>({...saved,mission:await withSavedReading(saved.mission)})):null;
  const followup=specificationReviewSaved?specificationFollowupStage(specificationReviewSaved.mission,specificationReviewSaved.jobs):null;
  const firstSpecification=specificationReviewSaved!=null&&initialSpecificationReviewFormat(specificationReviewSaved.mission,
   specificationReviewSaved.jobs.find(j=>j.job_key==='compose'&&j.status==='completed'))
@@ -1032,6 +1034,11 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   }
   batch=completeSmartCommands(batch,{principal:focused.find(n=>n.id===principalId),projectDeadline:(projectRecord.data as ManagementRow).deadline,
    workers:directWorkers,target:assignmentId=>{
+    // An order that has not started has no assignment: its lead can name it only by its row in work.
+    const ended=statuses.find(s=>s.id===assignmentId),ordered=metered&&work.find(w=>w.id===assignmentId?w.status!=='running'
+     :ended&&w.mission_id===ended.mission_id&&['completed','blocked'].includes(String(w.status)));
+    if(ordered)return {role:'work',capability:ordered.capability,worker:directWorkers.find(n=>n.id===ordered.node_id),contextChars:0,endedOrder:true,
+     contract:workerContracts.find(c=>c.work_id===ordered.id)?.contract as ManagementRow|undefined};
     const job=evidence.find(e=>e.id===assignmentId);if(!job)return null;
     const worker=directWorkers.find(n=>bindings.some(b=>b.assignment_id===job.id&&b.node_id===n.id));
     return {role:job.role,capability:(job.payload as ManagementRow|null|undefined)?.capability,worker,contextChars:contractContextChars(worker,job),
@@ -1050,6 +1057,15 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   catch(error){if(error instanceof ManagementCommandRejection)error.evidence.proposalHash=proposalHash;throw error;}
  }
  for(const [index,c] of batch.entries()){
+  // PostgreSQL refuses an order for the wrong worker with one sentence for every reason. The lead is told which one it is.
+  const misplaced=!metered?null:c.action==='assign'?misplacedOrder(c,directWorkers)
+   // The session of a lead, or an id that is no assignment of this project, is nobody's work.
+   :c.action==='authorize_assignment'&&(!statuses.some(s=>s.id===c.assignmentId)||bindings.some(b=>b.assignment_id===c.assignmentId&&focused.some(n=>n.id===b.node_id&&n.kind!=='worker')))
+    ?'assignmentId of an authorize_assignment must be an assignment of one of your direct workers that assignmentExecution lists with commissioningRequired=true. Work for a worker is ordered with assign and its nodeId.':null;
+  if(misplaced){
+   const rejected=new ManagementCommandRejection(misplaced,'assign_worker',index+1,c.action);
+   rejected.evidence.proposalHash=proposalHash;throw rejected;
+  }
   const contracts=c.action==='commission_package'
    ?['development','compose','review'].map(role=>({contract:(c.tasks as ManagementRow|undefined)?.[role],path:'tasks.'+role,role,worker:focused.find(n=>n.id===c[role==='development'?'workerId':role==='compose'?'writerId':'reviewerId'])}))
    :['assign','authorize_assignment'].includes(String(c.action))?[{contract:c.smart,path:'smart',role:c.action==='assign'?'work':undefined,worker:focused.find(n=>n.id===c.nodeId)}]:[];
@@ -1091,7 +1107,18 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   managementRowsByIds<ManagementRow>(resolutionIds,ids=>db.from('mission_assignments').select('id,status,result,mission_id').in('id',ids),'id'),
  ]);
  const resolutionMissions=await managementRowsByIds<ManagementRow>(resolutionEvidence.map(e=>String(e.mission_id)),ids=>db.from('agent_missions').select('id,status,project_id').eq('project_id',claim.mission.project_id).in('id',ids),'id');
- assertManagementEvidenceCommands(node,topology,commands as ManagementRow[],{exceptions,bindings:resolutionBindings,evidence:resolutionEvidence,missions:resolutionMissions});
+ const resolutionContext={exceptions,bindings:resolutionBindings,evidence:resolutionEvidence,missions:resolutionMissions,
+  ...(metered?{advice:'. A failed assignment is no evidence: order its work again with assign, or name a completed assignment that made it unnecessary.'}:{})};
+ // Only completed work resolves an exception. Where a lead names failed or unfinished work and orders new work in the same
+ // decision, the exception stays open and the work goes on: its result is what resolves it.
+ if(metered&&!deterministic&&batch.some(c=>['assign','authorize_assignment','commission_package','repair_package'].includes(String(c.action)))){
+  batch=batch.filter(c=>{
+   if(c.action!=='resolve')return true;
+   try{assertManagementEvidenceCommands(node,topology,[c],resolutionContext);return true;}catch{return false;}
+  });
+  commands=batch;
+ }
+ assertManagementEvidenceCommands(node,topology,commands as ManagementRow[],resolutionContext);
  if(nativePackageCapacity&&nativePackageCheckpoint){
   // The model chooses the bounded resources. Authenticate again after that
   // paid decision, then use the existing immutable lifecycle proposal record.
@@ -1459,8 +1486,19 @@ export function assertManagementCommands(principal:{id:string;kind:string;manage
 
 // Context preflight adds useful diagnostics; SQL remains the authenticated
 // authority and checks mission completion, subtree membership and the lease.
+/** Why an order (assign) can reach no worker, in the words its lead needs; null when it can. The rule is that of project_org_decide_hierarchy. */
+export function misplacedOrder(command:ManagementRow,workers:ManagementRow[],now=Date.now()):string|null{
+ const ready=workers.filter(w=>Date.parse(String(w.deadline))>now),tools=(w:ManagementRow)=>Array.isArray(w.tools)?w.tools as string[]:[];
+ const yours='Your direct workers and their tools: '+(ready.map(w=>`${w.id} (${tools(w).join(', ')})`).join('; ')||'none; appoint one first')+'.';
+ const capability=String(command.capability),needed=capability==='writing'?'analysis':capability;
+ if(!['analysis','research','writing','repository_review'].includes(capability))
+  return 'assign takes capability analysis, research, writing or repository_review. Coding is ordered with commission_package, for a milestone of the approved plan. '+yours;
+ const worker=ready.find(w=>w.id===command.nodeId);
+ if(!worker)return 'nodeId of an assign must be one of your direct workers whose deadline has not passed. '+yours;
+ return tools(worker).includes(needed)?null:`This worker does not have the tool ${needed} that the assign needs. `+yours;
+}
 export function assertManagementEvidenceCommands(principal:ReportingNode,nodes:ReportingNode[],
- commands:ManagementRow[],context:{exceptions:ManagementRow[];bindings:AssignmentBinding[];evidence:ManagementRow[];missions?:ManagementRow[]}){
+ commands:ManagementRow[],context:{exceptions:ManagementRow[];bindings:AssignmentBinding[];evidence:ManagementRow[];missions?:ManagementRow[];advice?:string}){
  for(const [index,c] of commands.entries()){
   if(c.action==='escalate'){
    if(!context.exceptions.some(e=>e.id===c.exceptionId&&e.owner_id===principal.id&&e.status==='open'&&typeof e.reason==='string'&&e.reason!=='routine'))
@@ -1481,7 +1519,7 @@ export function assertManagementEvidenceCommands(principal:ReportingNode,nodes:R
    node=nodes.find(n=>n.id===node?.parent_id);
   }
   if(!exception||!assignment||!subordinate)
-   throw new ManagementCommandRejection('Exception resolution needs an owned open exception and authenticated completed assignment evidence from the reporting subtree','exception_evidence',index+1,c.action);
+   throw new ManagementCommandRejection('Exception resolution needs an owned open exception and authenticated completed assignment evidence from the reporting subtree'+(context.advice??''),'exception_evidence',index+1,c.action);
  }
 }
 
@@ -1507,15 +1545,14 @@ export async function assertStartsFit(projectId:string,principal:{kind:string},b
    return null;
   }
  };
- const refuse=(over:Array<{position:number;reason:string;capacity:StartCapacity}>,action:unknown)=>{
-  const named=(position:number,text:string)=>over.length>1?'command '+position+' '+text:text;
-  const rejected=new ManagementCommandRejection(over.map(x=>named(x.position,x.reason)).join(' '),'smart_contract_capacity',over.length===1?over[0].position:null,action);
-  rejected.evidence.capacityFields=over.flatMap(x=>x.capacity.checks.filter(c=>c.chars>c.limit).map(c=>({field:named(x.position,c.name),actual:c.chars,limit:c.limit})));
+ // A fault without a size is one of the files.
+ const refuse=(faults:Array<{position:number;reason:string;capacity?:StartCapacity}>,action:unknown)=>{
+  const one=faults.every(x=>x.position===faults[0].position),named=(position:number,text:string)=>one?text:'command '+position+' '+text;
+  const files=faults.filter(x=>!x.capacity),sizes=faults.flatMap(x=>(x.capacity?.checks??[]).filter(c=>c.chars>c.limit).map(c=>({field:named(x.position,c.name),actual:c.chars,limit:c.limit})));
+  const rejected=new ManagementCommandRejection(faults.map(x=>named(x.position,x.reason)).join(' '),files.length?'smart_contract_scope':'smart_contract_capacity',one?faults[0].position:null,action);
+  if(files.length)rejected.evidence.smartFields=files.map(x=>named(x.position,'tasks.development.paths'));
+  if(sizes.length)rejected.evidence.capacityFields=sizes;
   rejected.evidence.proposalHash=proposalHash;throw rejected;
- };
- const refuseFiles=(position:number,reason:string)=>{
-  const rejected=new ManagementCommandRejection(reason,'smart_contract_scope',position,'commission_package');
-  rejected.evidence.smartFields=['tasks.development.paths'];rejected.evidence.proposalHash=proposalHash;throw rejected;
  };
  const db=getSupabaseAdminClient() as unknown as StartDb;
  const strategy=plan&&(({purpose,direction,outcomes,milestones,organizations})=>({purpose,direction,outcomes,milestones,organizations}))(plan.command) as ProjectStrategy|undefined;
@@ -1524,13 +1561,13 @@ export async function assertStartsFit(projectId:string,principal:{kind:string},b
   if(excess)refuse([{position:plan.position,reason:strategyCapacityReason(excess),capacity:excess}],'plan');
  }
  // Every package is measured before one is refused, so that one answer names all that has to change.
- const over:Parameters<typeof refuse>[0]=[];
+ const faults:Parameters<typeof refuse>[0]=[];
  for(const {command,position} of packages){
   const size=await measure(position,async()=>packageStartCapacity(db,await savedProject(projectId),command,strategy));
-  if(size?.files)refuseFiles(position,size.files);
-  if(size&&!size.proposed.fits)over.push({position,reason:packageCapacityReason(size),capacity:size.without.fits?size.proposed:size.without});
+  if(size?.files)faults.push({position,reason:size.files});
+  if(size&&!size.proposed.fits)faults.push({position,reason:packageCapacityReason(size),capacity:size.without.fits?size.proposed:size.without});
  }
- if(over.length)refuse(over,'commission_package');
+ if(faults.length)refuse(faults,'commission_package');
 }
 
 // Pass the director's strategy and accepted organization outputs into the

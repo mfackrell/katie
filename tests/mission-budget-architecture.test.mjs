@@ -116,14 +116,14 @@ test('timeout reservation stays charged but accurate next-provider counting leav
  assert.equal(h.actual(),30);assert.equal(h.events.find(e=>e.kind==='route').planning,true);
 });
 
-test('a plan without a game is requested with the output its allowance has room for, and exactly that is reserved',async()=>{
- const limited={authorized:true,remainingTokens:118000,stageRemainingTokens:30000,callsRemaining:9,routingCallsRemaining:9};
- for(const role of ['compose','revise'])for(const [capacity,output] of [[{...limited,metered:true,remainingTokens:60000,stageRemainingTokens:60000},12000],[limited,12000],[{...limited,stageRemainingTokens:19000},8744],[{...limited,stageRemainingTokens:16256},6000]]){
+test('a plan without a game is requested with more output only where usage is recorded, and exactly that is reserved',async()=>{
+ const limited={authorized:true,remainingTokens:118000,stageRemainingTokens:30000,callsRemaining:9,routingCallsRemaining:9},metered=room=>({...limited,metered:true,remainingTokens:room,stageRemainingTokens:room});
+ for(const role of ['compose','revise'])for(const [capacity,output] of [[metered(60000),12000],[metered(19000),8744],[metered(16256),6000],[limited,6000],[{...limited,remainingTokens:900000,stageRemainingTokens:900000},6000]]){
   const h=fixture({capacity});h.c.job.role=role;h.c.mission.project_evidence={projectProfile:'software',specificationBudget:{version:1}};
   await h.call(h.c,'Write complete JSON','Evidence');
   assert.deepEqual([h.inferences.map(i=>i.body.max_tokens),h.reservations.map(r=>r.p_tokens)],[[output],[10000+256+output]],role+JSON.stringify(capacity));
  }
- // Less than the 6,000 tokens it always had are not asked for: the allowance refuses the request as before.
+ // Fewer than the 6,000 tokens it always had are not asked for: the allowance refuses the request as before.
  const h=fixture({capacity:{...limited,stageRemainingTokens:16255}});h.c.mission.project_evidence={projectProfile:'software',specificationBudget:{version:1}};
  await assert.rejects(h.call(h.c,'Write complete JSON','Evidence'),/No eligible model request fits/);assert.equal(h.inferences.length,0);
  // A mission without stages has no capacity of a stage, and keeps its 6,000.
@@ -172,7 +172,7 @@ test('review and execution use the same separate request envelopes without dropp
  const model=readFileSync('lib/missions/model.ts','utf8');
  assert.match(worker,/fitsMissionEnvelope\(reviewFrame,reviewInput,missionInputLimit\(claim\)\)/);
  assert.match(model,/fitsMissionEnvelope\(instruction,input,missionInputLimit\(claim\)\)/);
- assert.match(worker,/const decision=parseJSON\(checked.text\);\s*const evaluated=validateAnswerReview\(decision,assessment,projectReview\?PROJECT_ACCEPTANCE_IDS:undefined\)/);
+ assert.match(worker,/decision=parseJSON\(checked\.text\);\s*evaluated=validateAnswerReview\(decision,assessment,projectReview\?PROJECT_ACCEPTANCE_IDS:undefined\)/);
 });
 
 test('read-only repository final stages retain complete 53K review evidence within a counted 96K envelope',()=>{

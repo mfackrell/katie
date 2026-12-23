@@ -205,10 +205,11 @@ export async function planCapacityOfProject(db:StartDb,projectId:string,spec:Pro
  return planCapacity(db,await savedProject(projectId),spec);
 }
 
-// What a coding run says about the marker of this start, whatever its size. Its own reader is asked.
+// What a coding run says about the marker of this start, whatever its size. Its own reader is asked, without the models that
+// only a dispatch names.
 function markerError(p:Project,packagePaths:string[]|null):string|null{
- const context=projectMarkerContext(developmentBinding({...p,baseline_sha:VERIFIED_HEAD,verified_sha:VERIFIED_HEAD},packagePaths),{codingModel:'gpt-5-codex',reviewModel:'gpt-5-codex'});
- try{validateProjectContext(JSON.parse(JSON.stringify(context)));return null;}catch(error){return (error as Error).message;}
+ const context=projectMarkerContext(developmentBinding({...p,baseline_sha:VERIFIED_HEAD,verified_sha:VERIFIED_HEAD},packagePaths),{codingModel:'',reviewModel:''});
+ try{validateProjectContext(JSON.parse(JSON.stringify({...context,codingModel:undefined,reviewModel:undefined})));return null;}catch(error){return (error as Error).message;}
 }
 /** Why no coding run could start with the files of a package. Only the files are the manager's to correct, so a marker that is refused without them as well is no reason. */
 function packageFilesReason(p:Project,files:string[]|null):string|null{
@@ -238,7 +239,8 @@ async function strategyCapacity(db:StartDb,p:Project,strategy:ProjectStrategy):P
  const source=await sourceOf(db,p,strategy);
  if(p.spec&&p.approved_hash&&p.approved_hash===p.approval_hash)
   return planCapacity(db,p,p.spec,{source,projectText:0,from:Math.min(p.milestone_index,p.spec.milestones.length-1)});
- const plan=await planCapacity(db,p,p.spec??smallest,{source});
+ // A saved plan was reviewed with the room for growth that this command may use. One that is still to be written keeps it.
+ const plan=await planCapacity(db,p,p.spec??smallest,{source,...(p.spec?{projectText:0}:{})});
  // The wording of a follow-up project is the longer one.
  const row=await measured(db,p,'specification',specificationObjective(p,source,true),{});
  return capacity([{name:'specification.objective',chars:row.objective.chars,limit:row.objective.limit},...plan.checks]);
@@ -253,7 +255,8 @@ export const FINDINGS_ROOM=6000;
 /**
  * Packs the findings of a repair, whole and in their order, into the room their start leaves. `widest` is that start,
  * measured with a findings text of FINDINGS_ROOM characters, so a game is cited in it when it has to be; what exceeds the
- * limit there is taken from the room. The text counts what it does not show. When no finding fits whole, it shows the
+ * limit there is taken from the room. The text counts what it does not show, and says how each of those begins when the
+ * whole ones leave room for that: the first words name the check that failed. When no finding fits whole, it shows the
  * beginning of the shortest one: a repair that names no finding is no repair.
  */
 export function packFindings(findings:string[],widest:StartCapacity):string{
@@ -263,11 +266,15 @@ export function packFindings(findings:string[],widest:StartCapacity):string{
  const head='TARGETED REPAIR ONLY. Preserve the approved scope and the verified prior milestones. Fix these findings:\n';
  const text=(shown:string[])=>head+shown.join('\n')
   +(shown.length<findings.length?`\n${findings.length-shown.length} of ${findings.length} findings are not shown, because this start has no room for them. ${rest}`:'');
+ const beginning=(finding:string)=>{const words=[...finding.replace(/\s+/g,' ')];return words.length>100?words.slice(0,100).join('')+'…':words.join('');};
  const numbered=findings.map((finding,index)=>`${index+1}. ${finding}`),shown:string[]=[];
  // A shorter list also names what is missing, so it can need more room than the complete one.
  if(size(text(numbered))<=room)return text(numbered);
  for(const finding of numbered)if(size(text([...shown,finding]))<=room)shown.push(finding);
- if(shown.length)return text(shown);
+ if(shown.length){
+  const named=text(shown)+' The ones not shown begin:\n'+numbered.filter(finding=>!shown.includes(finding)).map(beginning).join('\n');
+  return size(named)<=room?named:text(shown);
+ }
  const shortest=[...numbered.reduce((least,finding)=>size(finding)<size(least)?finding:least)];
  const cut=(length:number)=>`${head}${shortest.slice(0,length).join('')}…\nThis is the beginning of one of ${findings.length} findings, because this start has no room for more. ${rest}`;
  let length=0;

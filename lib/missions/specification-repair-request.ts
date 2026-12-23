@@ -9,14 +9,16 @@ import {GAME_RULE_CATEGORIES} from '../../scripts/project-game-rules.mjs';
 import {parseJSON,type Claim,type Assignment} from './types';
 import {jsonObjectInput} from './json-object-input';
 import {fitsMissionEnvelope,missionInputLimit,missionOutputLimit} from './request-budget';
+import {requestWithReading,type RepositoryReading} from './source-selection';
 import {smartJsonbChars} from '@/lib/projects/smart-diagnostics';
 import {fittedInventory} from '@/lib/projects/smart-completion';
 import type {ReviewInputCount} from '@/lib/projects/initial-review-commissioning';
 
 type Row=Record<string,unknown>;
 /** The retained V1 correction has one rejected paid draft and no completed
- * technical work in its fresh child. Commission and execute this same input;
- * full validation, output limits and independent review remain unchanged. */
+ * technical work in its fresh child. Commission and execute this same input,
+ * with the reading of the repository once its step has made one; full validation,
+ * output limits and independent review remain unchanged. */
 export function retainedSpecificationRepairRequest(claim:Claim,jobs:Assignment[]){
  const {mission,job}=claim,evidence=mission.project_evidence as Row|null;
  const checkpoint=evidence?.rejectedSpecificationCheckpoint as Row|undefined;
@@ -38,9 +40,10 @@ export function retainedSpecificationRepairRequest(claim:Claim,jobs:Assignment[]
  const rejectedDraft={currentValidation,assessmentCapacity:gameAssessmentCapacity(plan),allowedRuleCategories:GAME_RULE_CATEGORIES,missingRuleCoverage,
   uniqueCharacters:canonical(specificationView(plan)).length,uniqueCharacterLimit:40000,status:'REJECTED, not approved evidence',
   specification:specificationView(plan),instruction:'Repair this saved draft against validation feedback and the original requirements. Server-generated contractRef/stepsRef resolve to the identical finalContract content. Return fully expanded JSON, never references. Prefer one complete milestone when the original brief permits it. Keep at most 100 total browser steps per contract; consolidate repeated setup while retaining all requirements. Also keep unique specification content below 40,000 characters.'};
- const input=JSON.stringify({objective:mission.objective,projectPhase:mission.project_kind,rejectedDraft,coverageRepair:gameCoverageRepair(plan),
-  assignment:job.instruction,specificationValidationFeedback:job.result?.specificationValidationFeedback,evidence:[]});
- const instruction=WORKER_BASE+SPECIFICATION_PHASE_RULE+'\n'+GAME_SPECIFICATION_FORMAT+'\nSaved responsibilities: '+agent.config.instructions+'\n'+getObjectiveFirstInstruction()+'\n'+FINAL_DELIVERABLE_INSTRUCTION;
+ const input=requestWithReading(evidence?.repositoryReading as RepositoryReading|undefined,missionInputLimit(claim),repositoryReading=>JSON.stringify({
+  objective:mission.objective,projectPhase:mission.project_kind,...(repositoryReading?{projectEvidence:{repositoryReading}}:{}),rejectedDraft,coverageRepair:gameCoverageRepair(plan),
+  assignment:job.instruction,specificationValidationFeedback:job.result?.specificationValidationFeedback,evidence:[]}));
+ const instruction=WORKER_BASE+specificationPhaseRule(evidence)+'\n'+GAME_SPECIFICATION_FORMAT+'\nSaved responsibilities: '+agent.config.instructions+'\n'+getObjectiveFirstInstruction()+'\n'+FINAL_DELIVERABLE_INSTRUCTION;
  if(!fitsMissionEnvelope(instruction,input,missionInputLimit(claim)))throw Error('Retained specification correction exceeds its existing worker envelope');
  return {instruction,input,outputTokens:missionOutputLimit(claim,input)};
 }
@@ -87,5 +90,12 @@ export function retainedSpecificationSmart(input:{request:NonNullable<ReturnType
  return smart;
 }
 
-export const SPECIFICATION_PHASE_RULE = '\nSERVER-ASSIGNED PROJECT PHASE: specification. This mission produces the complete specification JSON requested in its objective, using the supplied reviewed research. The original build goal defines requirements for that specification; implementation belongs to later approved development missions. This read-only phase does not need repository execution tools. The project controller checks the connected repository and execution prerequisites before coding approval. Do not infer that the project lacks a repository from this mission having no repository write binding, and do not claim to have inspected it. Follow this phase and the authoritative objective if a generated assignment instead requests implementation or a repository-access blocker report.';
+const NOT_INSPECTED=', and do not claim to have inspected it';
+export const SPECIFICATION_PHASE_RULE = '\nSERVER-ASSIGNED PROJECT PHASE: specification. This mission produces the complete specification JSON requested in its objective, using the supplied reviewed research. The original build goal defines requirements for that specification; implementation belongs to later approved development missions. This read-only phase does not need repository execution tools. The project controller checks the connected repository and execution prerequisites before coding approval. Do not infer that the project lacks a repository from this mission having no repository write binding'+NOT_INSPECTED+'. Follow this phase and the authoritative objective if a generated assignment instead requests implementation or a repository-access blocker report.';
 export const FINAL_DELIVERABLE_INSTRUCTION = 'Return only the final deliverable addressing the entire objective and saved review findings. When reporting completed development, the verified changedFiles patches, validation excerpts and immutable SHAs are authoritative. Report the actual work; never rewrite a file or reconstruct a diff as if it were committed. Quote exact content only from the supplied patch. Never invent check commands or outputs; cite the supplied check evidence. Apply whole-deliverable length limits to the ENTIRE response, including evidence, tables and source links. Apply section-specific length limits only to their named sections. Do not add a separate package, duplicated calculations, process commentary, or an offer of future work outside that limit.';
+const BROWSER_CONTRACT_RULE='\nBROWSER CONTRACT: its scenarios are executed on the built application in a sandbox without network, credentials, sign-in or stored data, and again on its deployment in a signed-out browser. Every scenario starts with an empty browser; a download, a popup or a request to another host fails it. The final contract therefore covers the entire goal as far as the application itself shows it under these conditions; a scenario that cannot pass under them can never be completed. What needs a signed-in session, an AI model, the saved data of an account or another person stays a full requirement outside the contract: it names its own proof, such as a test with a stand-in that exists only in that test, and the independent assessment after deployment judges it. A switch in the product that simulates such a result for the contract is a defect.';
+/** The phase rule of a specification: with a reading of the repository, what exists is known, what is new is said to be new, and the contract asks only for what can be executed. */
+export function specificationPhaseRule(evidence:unknown):string{
+ if(!(evidence as {repositoryReading?:unknown}|null|undefined)?.repositoryReading)return SPECIFICATION_PHASE_RULE;
+ return SPECIFICATION_PHASE_RULE.replace(NOT_INSPECTED,'')+'\nREPOSITORY READING: projectEvidence.repositoryReading is the server\'s own read-only reading of the connected repository at the commit it names: numbered excerpts of chosen files and the layout of its directories. It is the evidence for what exists, and it is newer than the reviewed research, which had no access to the repository. Every existing file, route, selector, visible text, interface, helper or test hook that the specification builds on comes from this reading, from the prior project or from the original request. Everything else the specification names is new: its requirements or instructions say that this work creates it, and its files are inside allowedPaths. Such a new name needs no evidence that it already exists; it is right when it is used consistently and this work can create it within allowedPaths. What the reading does not show is unknown, not missing; only the paths it reports as not existing are known to be absent. Where the specification depends on existing source that is not shown, it says that the implementation reads that source first, and states no detail of it as a fact. Never claim to have read more than the excerpts.'+BROWSER_CONTRACT_RULE;
+}

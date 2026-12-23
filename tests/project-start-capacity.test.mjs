@@ -62,7 +62,7 @@ const load = modules({
   '@/lib/projects/recovery-budget': {announceBlockedRecoveryResources: async () => false},
   '@/lib/projects/specification-route-recovery': {recoverSpecificationRoute: async () => false},
   '@/lib/projects/specification-recovery': {loadSpecificationRecovery: none, specificationProjectAdmission: () => ({missionTokens: 1, futureTokens: 1, requiredTokens: 2, requiredMissionSlots: 1}), specificationRecoveryKey: () => 'key'},
-  '@/lib/projects/followup': {loadProjectFollowupSource: async () => world.predecessor, projectFollowupBaseline: () => BASE, projectFollowupPlanningEvidence: source => source},
+  '@/lib/projects/followup': {loadProjectFollowupSource: async () => world.predecessor, projectFollowupBaseline: () => BASE, projectFollowupPlanningEvidence: forms => [forms].flat()},
   '@/lib/projects/management-context-preflight': {preflightManagementContext: none},
   '@/scripts/benchmark/full-project-gate.mjs': {loadFullBenchmarkBinding: async () => world.binding ?? null},
   '@octokit/rest': {Octokit: class { constructor() { throw Error('The repository was read'); }}},
@@ -124,6 +124,19 @@ test('a follow-up project starts with the wording for its predecessor', async ()
     const {objective, evidence} = f.finishes()[0].p_data;
     assert.deepEqual([objective.includes(wording), evidence.priorProject ?? null], [predecessor !== null, predecessor], phase);
   }
+});
+test('a follow-up project takes the longest form of its predecessor that its start has room for', async () => {
+  const long = {id: 'long', text: 'x'.repeat(30000)}, middle = {id: 'middle', text: 'x'.repeat(20000)}, short = {id: 'short'};
+  for (const phase of ['research', 'specification']) for (const [predecessor, research, taken] of [[[middle, short], 'Reviewed.', middle], [[long, middle, short], 'Reviewed.', middle], [[long, middle, short], 'r'.repeat(12000), phase === 'research' ? middle : short]]) {
+    const [p, given] = starts[phase](), f = coordinator(p, {...given, predecessor, evidence: [{...RESEARCH, result: research}]});
+    assert.deepEqual([await f.tick(), f.finishes().map(a => a.p_action)], [processed, ['child']]);
+    const {objective, evidence} = f.finishes()[0].p_data;
+    assert.deepEqual(evidence.priorProject, taken, phase);
+    assert.deepEqual([f.measured().at(-1).p_objective, f.measured().at(-1).p_evidence], [objective, evidence], 'what starts is what was measured');
+  }
+  const [p, given] = starts.research(), f = coordinator(p, {...given, predecessor: [long, {...long, id: 'last'}]});
+  await f.tick();
+  assert.match(block(f).detail, /^Start capacity exceeded: research\.evidence 30,\d{3} of 30,000 characters/);
 });
 // A project of the full benchmark in an approved continuation. Its starts name the continuation.
 const CONTINUATION = {id: randomUUID(), plan_hash: 'f'.repeat(64), deadline: new Date(Date.now() + 3600000).toISOString(), plan: {specificationTokens: 1, developmentTokens: 1, assessmentTokens: 1, additionalTokenCap: 3}};
@@ -341,7 +354,7 @@ test('findings that do not fit are counted in the start, and a repair without an
     const [p, given] = repairing({profile}), f = coordinator(p, {...given, events});
     assert.deepEqual(await f.tick(), processed);
     assert.deepEqual(f.finishes().map(a => a.p_action), ['child']);
-    assert.equal(findingsOf(f.finishes()[0].p_data), `${LIST}1. Reset fails.\n2. ${long.trim()}\n3. Row 2 is cut.\n1 of 4 findings are not shown, because this start has no room for them. The complete list is saved with the repair.`);
+    assert.equal(findingsOf(f.finishes()[0].p_data), `${LIST}1. Reset fails.\n2. ${long.trim()}\n3. Row 2 is cut.\n1 of 4 findings are not shown, because this start has no room for them. The complete list is saved with the repair. The ones not shown begin:\n4. ${'Long finding. '.repeat(7).trim()}…`);
     p.spec.milestones[0].instruction = 'x'.repeat(30000);
     const full = coordinator(p, {...given, events});
     await full.tick();
@@ -413,9 +426,9 @@ test('the finished work may use 5,000 characters more than its plan was admitted
     assert.equal(receipts.jsonbTextSize(started(await finished(limit - rest))), limit);
     assert.deepEqual(block(await finished(limit - rest + 1)).capacity.checks, [{name: 'assessment.evidence', chars: limit + 1, limit}]);
     // A saved visual review is copied while the evidence is not larger than the plan was admitted with. One character more,
-    // and the evidence of a game cites it. Other software has no such citation and uses the room.
+    // and the evidence cites it: the plan was admitted without it.
     const copied = started(await finished(0, true)), room = plan - receipts.jsonbTextSize(copied);
-    for (const [filler, cited] of [[room, false], [room + 1, profile === 'game']]) {
+    for (const [filler, cited] of [[room, false], [room + 1, true]]) {
       const evidence = started(await finished(filler, true)), {verification} = evidence.finalIntegratedEvidence;
       assert.deepEqual([verification.visualReview === undefined, evidence.visualReviewRef !== undefined], [cited, cited]);
       assert.equal(receipts.jsonbTextSize(evidence) <= limit, true);

@@ -39,9 +39,9 @@ const stage=data=>deliveryDirectorStage(data,96000);
 test('simultaneous compose and implementation preserve original evidence only on the active attempt',()=>{
  const data=fixture();
  const selected=selectManagementEvidenceIds(data.bindings,data.jobs,['root','coder','qa']);
- assert.deepEqual(selected,['q','z']);
+ assert.deepEqual(selected,['a','q'],'the lead judges the coded work, whichever of the two stands first');
  const ids=deliveryEvidenceIds(selected,[...data.jobs,{...data.jobs[0],id:'old',mission_id:'prior'}],'mission');
- assert.deepEqual(ids,['q','z','a']);
+ assert.deepEqual(ids,['a','q','z']);
  assert.deepEqual(deliveryEvidenceIds(selected,data.jobs,null),selected);
  const context=stage(data).input;
  assert.match(context,/Independent check/);
@@ -77,6 +77,19 @@ test('two fresh pages of 13 individual decisions precede a separate package verd
  assert.deepEqual(JSON.parse(current.input).package.contract.acceptance,data.packages[0].contract.acceptance);
  assert.deepEqual(deliveryDirectorCommands(current,[verdict]),[verdict]);
  assert.throws(()=>deliveryDirectorCommands(current,[{...verdict,assignmentId:'z'}]),/supplied current/);
+});
+test('an order that failed or was replaced has ended: only open exceptions and waiting work hold the package',()=>{
+ const data=fixture();
+ data.exceptions.forEach(e=>e.status='resolved');
+ data.work=[{id:'failed',status:'blocked',mission_id:'ended'},{id:'replaced',status:'blocked',mission_id:null},{id:'done',status:'completed',mission_id:'done'}];
+ assert.equal(stage(data).phase,'evaluation');
+ for(const status of ['queued','running']){
+  data.work[1].status=status;
+  assert.throws(()=>stage(data),/Outstanding work or exceptions/);
+ }
+ data.work[1].status='blocked';
+ data.exceptions[0].status='owner_required';
+ assert.throws(()=>stage(data),/Outstanding work or exceptions/);
 });
 test('no implicit resolutions, acceptance, other-worker verdicts or stale evidence',()=>{
  const data=fixture(),current=stage(data);

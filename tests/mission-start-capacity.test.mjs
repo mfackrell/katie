@@ -12,6 +12,7 @@ let current;
 const capacityModule=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>current.client()}})('@/lib/projects/start-capacity');
 const {START_CAPACITY_PREFIX,startCapacityDetail,startCapacityFeedback,StartCapacityUnavailable}=capacityModule;
 const load=modules({
+ '@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},
  '@/lib/missions/inspection':{workflowInspection:async()=>null},
  '@/lib/missions/store':{readMission:async()=>({mission:current.mission,jobs:current.jobs}),rpc:async(name,args)=>current.rpc(name,args)},
  '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>current.client()},
@@ -138,7 +139,7 @@ for(const profile of Object.keys(profiles))for(const role of roles){
   assert.equal(done.p_status,'completed');assert.equal(done.p_mission_status,null);assert.equal(summaryOf(done.p_result.text),'The saved plan');
   assert.deepEqual(plain(done.p_result.recovery),{kind:'revalidated_saved_specification',previousFailure:'Start capacity exceeded: older numbers'});
   assert.equal(run.measured.length,1);assert.equal(run.requests.length,0);
-  assert.equal(Boolean(done.p_result.specificationNormalization),profile!=='an ordinary application','Its review is commissioned like that of a new draft');
+  assert.deepEqual(Object.keys(done.p_result).sort(),['calculations','recovery','sources','text'],'No model answered this pass, so nothing in its result says so');
  });
  test(`${profile}, ${role}: a writer that goes on after its stop has its saved draft measured first, and writes one more only when that has no room`,async()=>{
   const run=start({profile,role,attempts:2});run.answer=()=>large();

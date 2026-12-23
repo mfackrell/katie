@@ -81,11 +81,34 @@ test('what a package may state for its requests did not change, and no request h
  assert.equal(developmentPackageInputLimit('review',false),48000);
  for(const role of ['compose','revise','review'])for(const evidence of [{gameContract:{}},{},null]){
   const claim={mission:{project_id:'project',project_kind:'development',objective:'Approved outcome',project_evidence:evidence,repository_id:null},job:{role,payload:{}}};
-  // The writer of the report has the ordinary envelope. The independent review reads the complete plan, with a game or without.
-  assert.equal(missionInputLimit(claim),role==='review'?96000:48000);
+  // The writer of the report has the ordinary envelope. The independent review reads the complete plan, with a game or
+  // without, and a report that it returned is written again beside its findings.
+  assert.equal(missionInputLimit(claim),role==='compose'?48000:96000);
   assert.ok(missionInputLimit(claim)>=developmentPackageInputLimit(role==='review'?role:'compose',Boolean(evidence?.gameContract)));
   // A review outside a project has no plan to read, unless its evidence carries a game.
   claim.mission.project_id=null;assert.equal(missionInputLimit(claim),role==='review'&&evidence?.gameContract?96000:48000);
+ }
+});
+
+test('a final report without room for all receipts leaves out excerpts, then the steps of the contract, then the texts of the review',()=>{
+ const head='c'.repeat(40),screens=['mobile-390-light','mobile-390-dark','mobile-430-light','mobile-430-dark','desktop-light','desktop-dark'];
+ for(const rules of [{},{gameRules:{rules:[{id:'turn',description:'One move for each turn'}]}}]){
+  const profiles=screens.map(id=>({id,screenshotSha256:'1'.repeat(64),passed:true,findings:'Readable and complete. '.repeat(20),comparison:{regression:false,findings:'As before. '.repeat(20)}}));
+  const steps=[{action:'click',selector:'#save'},{action:'expectText',selector:'#state',value:'Saved'}],checks=[{name:'Save',passed:true,detail:'2 rendered assertions passed'}];
+  const input={objective:'Assess the delivered result',projectPhase:'assessment',evidence:[],projectEvidence:{...rules,approvedScopeHash:'b'.repeat(64),approvedFinalContract:{path:'/app',scenarios:[{name:'Save',steps}]},preview:{browserAcceptance:{passed:true,checks}},
+   finalIntegratedEvidence:{head,taskId:'task',verification:{testedHeadSha:head,projectAcceptance:{passed:true,checks},visualReview:{passed:true,headSha:head,profiles},changedFileCount:3,omittedFileCount:1,
+    changedFiles:[{path:'app/a.ts',status:'added',additions:1,deletions:0,patch:'+'.repeat(3000)},{path:'app/b.ts',status:'added',patchUnavailable:true}]}}}},saved=clone(input),size=value=>JSON.stringify(value).length;
+  const shown=limit=>clone(encode(input,'assessment',limit)),noted=changed=>{const value=clone(saved);value.projectEvidence.receiptsNote=shown(size(input)-1).projectEvidence.receiptsNote;changed(value.projectEvidence,value.projectEvidence.finalIntegratedEvidence.verification);return value;};
+  assert.equal(encode(input,'assessment',size(input)),input,'What fits is complete');
+  const files=(_evidence,proof)=>{proof.changedFiles[0]={path:'app/a.ts',status:'added',additions:1,deletions:0,patchUnavailable:true};},contract=evidence=>{evidence.approvedFinalContract.scenarios[0].steps='2 steps, not shown';},texts=(_evidence,proof)=>{for(const screen of proof.visualReview.profiles){delete screen.findings;delete screen.comparison;}};
+  const forms=[[files],[files,contract],[files,contract,texts]].map(changes=>noted((...of)=>changes.forEach(change=>change(...of))));
+  assert.match(forms[0].projectEvidence.receiptsNote,/^This request has no room for the complete receipts/);
+  let above=size(input);
+  for(const form of forms){assert.deepEqual(shown(above-1),form);assert.ok(size(form)<above);above=size(form);}
+  assert.equal(encode(input,'assessment',above-1),input,'What fits in no form is refused with its complete size');
+  // The independent review has no such form, whatever its size, and no other phase has one.
+  assert.equal(encode(input,'assessment'),input);assert.equal(encode(input,'research',1000),input);
+  assert.deepEqual(clone(input),saved);
  }
 });
 

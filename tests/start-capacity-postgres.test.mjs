@@ -55,11 +55,10 @@ const refused = (promise, message) => assert.rejects(promise, error => { assert.
 // ---------------------------------------------------------------------------
 // pg_get_functiondef of the functions the migration changes, as production defines them before it.
 const PREDECESSORS = {
-  finish_work_project: 'd60896c6e4abe64f7166e65057ab2300', finish_work_project_lifecycle: '5be73ac0b09b98319a6f69d659a1930a',
+  finish_work_project: '55e49988c0dc5240a6346a68ce2bca57', finish_work_project_lifecycle: 'ddae0ad972378cf18b98089cbe336920',
   prepare_mission_development: '08737931fdfe45ab705638c68ec39231',
   project_org_named_stop_kind: '2ee7326868b17cd97c86573cbbb465b0', project_org_retained_package_proposal: '2f1625dcda5ae5898a4c4830782ce716',
-  project_package_command: '5facd96a060abf6951f39795d90948b5', project_standing_resume: 'f924e4a201f26bb8009078683ad4d3d4',
-  recover_game_revision_timeout: '5138310a57eb8b9c43537bc82e037674', recover_game_specification_checkpoint: 'd5fa3a738da3787de16903681fa97325'};
+  project_package_command: '5facd96a060abf6951f39795d90948b5', project_standing_resume: '35b71bc71fb6ea9980bc75d136e89383'};
 const CREATED = ['project_development_input(text,text,text)', 'project_package_contract(jsonb,jsonb)', 'project_plan_capacity_valid(jsonb)',
   'project_specification_budget(integer,bigint,text,text)', 'project_start_evidence(jsonb,text,text,jsonb)', 'project_start_goal(text,jsonb,integer)',
   'project_start_measure(uuid,text,text,jsonb,jsonb,integer)', 'project_start_package_text(jsonb,integer)'];
@@ -83,7 +82,7 @@ test('the migration is one transaction that grants only its own functions and ch
   assert.doesNotMatch(sql, /^(insert|update|delete|alter|drop|truncate)\b/im, 'no data and no other object changes');
 });
 
-test('the migration changes the bodies of nine production functions, nothing else of them and no other function, and can run again', async () => {
+test('the migration changes the bodies of seven production functions, nothing else of them and no other function, and can run again', async () => {
   await databases.before.end();
   await admin.query('create database migrated_capacity template before_capacity');
   databases.before = await cluster.connect('before_capacity');
@@ -118,9 +117,7 @@ const PLACES = [
   ['project_standing_resume', "'Project coordination failed' then kind", 'project_standing_resume kind order'],
   ['project_standing_resume', "kind<>'management_unchanged' and not named_changed", 'project_standing_resume named wait'],
   ['project_standing_resume', "'missionWindow',restored));", 'project_standing_resume recorded measurement'],
-  ['project_standing_resume', '-- The mission whose window the stop suspended', 'project_standing_resume start capacity'],
-  ['recover_game_specification_checkpoint', "now()+interval '10 minutes' THEN RETURN false", 'recover_game_specification_checkpoint covered writer'],
-  ['recover_game_revision_timeout', 'approved_hash is not null then return false', 'recover_game_revision_timeout covered writer']];
+  ['project_standing_resume', '-- The mission whose window the stop suspended', 'project_standing_resume start capacity']];
 test('a function that is not as production defines it stops the migration by name', async () => {
   const db = await fresh('before'), statements = read(CAPACITY).replace(/^begin;$/m, '').replace(/^commit;\s*$/m, '');
   for (const [name, fragment, what] of PLACES) await within(db, async () => {
@@ -731,16 +728,15 @@ const kindOf = (db, detail) => scalar(db, 'select project_org_named_stop_kind($1
 test('a start that does not fit is one named stop, before the stop of a failed job, and no other stop changes its name', async () => {
   const older = await fresh('before'), db = await fresh(), failed = phase => `The ${phase} worker failed before its result could be verified: `;
   const unavailable = 'Provider unavailable; saved work and authorization are preserved. ';
-  // A writer whose saved draft lacks only room stopped for that, whatever ended its last attempt.
-  for (const detail of [OVER, failed('specification') + OVER, failed('assessment') + OVER,
-    failed('specification') + OVER + ' Last attempt: Model output incomplete: incomplete', unavailable + OVER + ' Last attempt: Request timed out.',
-    failed('specification') + QUEUED,
+  for (const detail of [OVER,
     'Project coordination error: Error; Project milestone context exceeds its bounded input. Narrow the specification; original requirements have not been truncated.',
     'Project coordination error: Error; Saved project receipts exceed the pre-approved assessment envelope; preserve them for diagnosis rather than truncate rules or game evidence.',
     coordinationError('Work package exceeds bounded mission context'), coordinationError('Objective exceeds saved agent input limit'),
     coordinationError('Project evidence exceeds bounded context; narrow the acceptance package without dropping original requirements')])
     assert.equal(await kindOf(db, detail), 'start_capacity', detail);
+  // A draft that is too large keeps the name of every failed job: the next version of the plan follows it.
   for (const detail of [failed('specification') + 'Provider returned an incomplete response.', failed('specification') + 'The plan says: ' + OVER,
+    failed('specification') + OVER, failed('assessment') + OVER, failed('specification') + QUEUED, unavailable + OVER + ' Last attempt: Request timed out.',
     unavailable + 'Request timed out.', unavailable + 'The plan says: ' + OVER, QUEUED,
     coordinationError('Approved coding allowance required'), 'Project coordination failed', 'The plan says: ' + OVER, 'Start capacity unavailable',
     'Work package exceeds bounded mission context', 'Objective exceeds saved agent input limit', '',
@@ -988,216 +984,17 @@ const sessions = async (db, ids) => (await db.query("select id,status from agent
 const others = (db, ids) => scalar(db, `select jsonb_build_object('contracts',(select jsonb_agg(to_jsonb(c) order by c.id) from project_worker_contracts c where c.target_assignment is distinct from $1),
  'jobs',(select jsonb_agg(to_jsonb(j) order by j.id) from mission_assignments j where j.id<>$1))`, [ids.writer]);
 
-test('a writer whose drafts did not fit goes on with its saved draft, whatever its size, without a measurement and without its manager', async () => {
-  // After five minutes both windows are still open; after a day both have ended.
-  for (const shape of SHAPES) for (const hours of [1 / 12, 26]) {
-    const db = await fresh(), ids = await exhaustedWriter(db, {shape});
-    assert.equal(ids.stop.namedStop, 'start_capacity');
-    // The reviewer of the same mission has a contract with the same window.
-    await stored(db, `insert into project_worker_contracts select (jsonb_populate_record(c,jsonb_build_object('id',gen_random_uuid(),'target_assignment',j.id))).*
-      from project_worker_contracts c join mission_assignments j on j.mission_id=$2 and j.job_key='review' where c.target_assignment=$1`, [ids.writer, ids.mission]);
-    await lineDeadline(db, ids, 72);
-    await standStill(db, ids, hours);
-    await stored(db, "update mission_assignments set available_at=now()+interval '1 hour' where id=$1", [ids.writer]);
-    const before = await writerState(db, ids), managers = await sessions(db, ids), rest = await others(db, ids);
-    assert.equal(managers.length, 2, 'the assignment of the plan and its one rerun');
-    assert.equal(rest.contracts.filter(other => new Date(other.deadline).getTime() === before.contract.deadline.getTime()).length, 1);
-    const resumed = await resume(db, ids.project);
-    assert.deepEqual([resumed.resumed, resumed.kind, resumed.round], [true, 'start_capacity', 1], JSON.stringify(resumed));
-    assert.deepEqual(await others(db, ids), rest, 'only the assignment with the saved draft and its contract change');
-    const after = await writerState(db, ids), [{data: {evidence}}] = await events(db, ids.project, 'standing_project_retry');
-    // The mission worker recognizes its saved draft by its result and its detail, and counts its attempts.
-    const {status, available_at: due, updated_at: a, ...job} = after.job, {status: ended, available_at: b, updated_at: c, ...saved} = before.job;
-    assert.deepEqual([status, ended, after.mission.status, after.mission.detail], ['queued', 'failed', 'running', null]);
-    assert.deepEqual(job, saved, 'the draft, its findings and its attempts are kept');
-    assert.ok(await seconds(db, due.toISOString()) <= 0);
-    // The windows the stop used up: an hour of the contract was left at the stop, and two hours of the mission.
-    const {deadline, contract: terms, ...grant} = after.contract, {deadline: closed, contract: agreed, ...granted} = before.contract;
-    assert.deepEqual([grant, {...terms, deadline: null}, after.admission], [granted, {...agreed, deadline: null}, before.admission], 'only the window of the contract changes');
-    assert.equal(new Date(terms.deadline).getTime(), deadline.getTime());
-    for (const [window, minutes] of [[deadline, 60], [after.mission.deadline, 120]]) {
-      const left = await seconds(db, window.toISOString()) / 60;
-      assert.ok(left > minutes - 2 && left < minutes + 0.1, `${shape} ${hours} ${left} of ${minutes} minutes`);
-    }
-    assert.deepEqual(Object.keys(evidence).sort(), ['contractDeadline', 'contractId', 'previousContractDeadline', 'previousMissionDeadline', 'requeuedAssignmentId']);
-    assert.deepEqual([evidence.requeuedAssignmentId, evidence.contractId], [ids.writer, before.contract.id]);
-    for (const [recorded, value] of [[evidence.previousContractDeadline, closed], [evidence.contractDeadline, deadline], [evidence.previousMissionDeadline, before.mission.deadline]])
-      assert.equal(new Date(recorded).getTime(), value.getTime());
-    // The next pass leaves the project to its mission and the saved draft is claimed: no manager is asked.
-    assert.equal((await tick(db)).action, 'lifecycle');
-    const claim = await claimAssignment(db);
-    assert.deepEqual([claim?.job.id, claim?.job.attempts, claim?.job.result], [ids.writer, 5, before.job.result], `${shape} after ${hours} hours`);
-    assert.deepEqual(await sessions(db, ids), managers);
-  }
-});
-
-test('the writer goes on in every round, after five, ten, twenty and forty minutes and then once an hour', async () => {
-  const db = await fresh(), ids = await exhaustedWriter(db), managers = await sessions(db, ids);
-  for (const [i, minutes] of [5, 10, 20, 40, 60, 60, 60].entries()) {
-    const {created_at: stopped} = (await events(db, ids.project, 'block')).at(-1), waiting = await resume(db, ids.project);
-    assert.deepEqual([waiting.waiting, waiting.kind, waiting.round], [true, 'start_capacity', i + 1], JSON.stringify(waiting));
-    assert.ok(Math.abs(await seconds(db, waiting.until, `'${stopped.toISOString()}'::timestamptz`) - minutes * 60) < 1, `round ${i + 1} is due ${minutes} minutes after the stop`);
-    await elapse(db, ids.project, minutes - 1);
-    assert.equal((await resume(db, ids.project)).waiting, true);
-    await elapse(db, ids.project, 1);
-    assert.deepEqual([(await resume(db, ids.project)).resumed, await resume(db, ids.project)], [true, null], 'one start in each round');
-    // One attempt: a draft that fits would go to its review here, and this one does not fit either.
-    const claim = await attempt(db, ids, 5 + i);
-    assert.equal(claim.job.result.rejectedSpecification, oversized(4 + i).rejectedSpecification, 'the writer gets its last draft back');
-    await stops(db, ids);
-  }
-  assert.deepEqual((await events(db, ids.project, 'standing_project_retry')).map(e => e.data.round), [1, 2, 3, 4, 5, 6, 7]);
-  assert.deepEqual([await holds(db, ids.project), await sessions(db, ids)], [[], managers], 'nothing is held and no manager is asked again');
-});
-
-test('a provider that does not answer, or a worker that ends, costs the writer one round and not the way back', async () => {
-  const db = await fresh(), ids = await exhaustedWriter(db), next = async (minutes, round) => {
-    await elapse(db, ids.project, minutes);
-    const resumed = await resume(db, ids.project);
-    assert.deepEqual([resumed.resumed, resumed.kind, resumed.round], [true, 'start_capacity', round], JSON.stringify(resumed));
-  };
-  // The call of the round has no answer. The stop names the size first and the provider after it.
-  await next(5, 1);
-  const call = await reserveCall(db, await claimed(db, ids, 5), 'fixture:model', 4000);
-  await failed(db, ids, {...oversized(4, ' Last attempt: Request timed out.'), providerFailure: true, diagnostic: {providerAvailability: [{provider: 'fixture', reason: 'unavailable'}]}});
-  assert.equal((await stops(db, ids, UNAVAILABLE + OVER + ' Last attempt: Request timed out.')).namedStop, 'start_capacity');
-  // Its call is settled later. That changes the recorded state of the project, and does not bring the next round forward.
-  await settleCall(db, call, 4000, 'model');
-  const waiting = await resume(db, ids.project);
-  assert.deepEqual([waiting.waiting, waiting.round], [true, 2], JSON.stringify(waiting));
-  await next(10, 2);
-  assert.deepEqual((await writerState(db, ids)).job.result, {...oversized(4, ' Last attempt: Request timed out.'), diagnostic: {}}, 'the failure of the provider ended with its attempt');
-  // The process that claimed the draft ends. The draft of the attempt before is still saved.
-  await lost(db, ids, 6);
-  assert.equal((await stops(db, ids)).namedStop, 'start_capacity');
-  await next(20, 3);
-  assert.equal((await attempt(db, ids, 7)).job.result.rejectedSpecification, oversized(4).rejectedSpecification);
-});
-
-test('a writer whose worker ended twice after its first draft goes on with that draft', async () => {
-  const db = await fresh(), ids = await writing(db);
-  await attempt(db, ids, 1);
-  await lost(db, ids, 2);
-  await rerun(db, ids);
-  await lost(db, ids, 3);
-  assert.equal((await stops(db, ids, FAILED + QUEUED)).namedStop, 'start_capacity');
-  await elapse(db, ids.project, 5);
-  assert.equal((await resume(db, ids.project)).resumed, true);
-  assert.equal((await attempt(db, ids, 4)).job.result.rejectedSpecification, oversized(1).rejectedSpecification);
-});
-
-test('the windows of the saved draft cover its estimate and end with the reporting line and the project', async () => {
-  // Five minutes of the contract were left at the stop: less than the assignment needs.
-  for (const [end, contractMinutes, missionMinutes] of [[null, 30, 30], ['developer', 24, 30], ['manager', 24, 30], ['project', 24, 24]]) {
-    const db = await fresh(), ids = await exhaustedWriter(db);
-    await stored(db, `update project_worker_contracts set deadline=now()+interval '5 minutes',contract=jsonb_set(contract,'{deadline}',to_jsonb(now()+interval '5 minutes')) where target_assignment=$1`, [ids.writer]);
-    await stored(db, "update agent_missions set deadline=now() where id=$1", [ids.mission]);
-    await standStill(db, ids, 2);
-    await lineDeadline(db, ids, 72);
-    if (end) await stored(db, `update ${end === 'project' ? 'work_projects' : 'project_organization_nodes'} set deadline=now()+interval '24 minutes' where id=$1`, [ids[end]]);
-    assert.equal((await resume(db, ids.project)).resumed, true);
-    const {contract: {deadline, contract: terms}, mission} = await writerState(db, ids);
-    for (const [window, minutes] of [[deadline, contractMinutes], [new Date(terms.deadline), contractMinutes], [mission.deadline, missionMinutes]]) {
-      const left = await seconds(db, window.toISOString()) / 60;
-      assert.ok(left > minutes - 1 && left < minutes + 0.1, `${end} ends first: ${left} of ${minutes} minutes`);
-    }
-    assert.equal((await claimAssignment(db))?.job.id, ids.writer);
-  }
-  // A window that is still open is not shortened by a line that ends earlier.
-  const db = await fresh(), ids = await exhaustedWriter(db, {contractHours: 5});
-  await elapse(db, ids.project, 5);
-  await lineDeadline(db, ids, 3);
-  const {contract} = await writerState(db, ids);
-  assert.equal((await resume(db, ids.project)).resumed, true);
-  assert.deepEqual((await writerState(db, ids)).contract, contract);
-  const [{data: {evidence}}] = await events(db, ids.project, 'standing_project_retry');
-  assert.deepEqual([evidence.previousContractDeadline, evidence.contractDeadline].map(Date.parse), [contract.deadline.getTime(), contract.deadline.getTime()], 'the record names the window that applies');
-});
-
-test('a writer that cannot go on holds the project with the reason, once an hour, until it can', async () => {
-  const db = await fresh(), ids = await exhaustedWriter(db);
-  await elapse(db, ids.project, 5);
-  const held = async reason => {
-    const state = await writerState(db, ids), result = await resume(db, ids.project), recorded = await holds(db, ids.project);
-    assert.deepEqual([result.held, recorded.length, recorded[0]?.key, recorded[0]?.unchanged], [true, 1, result.key, false], JSON.stringify(result));
-    assert.match(result.reason, reason);
-    assert.equal(recorded[0].reason, result.reason);
-    assert.deepEqual([await writerState(db, ids), (await project(db, ids.project)).status], [state, 'blocked']);
-    assert.equal((await resume(db, ids.project)).waiting, true, 'and is not looked at again for an hour');
-  };
-  const missing = new RegExp('^' + NO_DRAFT + '$');
-  for (const sql of ["update mission_assignments set result=result-'rejectedSpecification' where id=$1", "update mission_assignments set result=jsonb_set(result,'{rejectedSpecification}','{}') where id=$1",
-    "update mission_assignments set lease=gen_random_uuid() where id=$1", "update mission_assignments set lease_until=now() where id=$1", "update mission_assignments set role='review' where id=$1",
-    "update mission_assignments set status='completed' where id=$1", "update mission_assignments set status='failed' where job_key='review' and mission_id=(select mission_id from mission_assignments where id=$1)"])
-    await within(db, async () => { await rewrite(db, sql, [ids.writer]); await held(missing); });
-  // The reporting line or the project ends before the assignment can.
-  for (const [table, where] of [['work_projects', 'id=$1'], ['project_organization_nodes', "project_id=$1 and kind='worker'"], ['project_organization_nodes', 'project_id=$1 and parent_id is null']])
-    await within(db, async () => {
-      const [{deadline}] = (await db.query(`select max(deadline) deadline from ${table} where ${where}`, [ids.project])).rows, ends = at => rewrite(db, `update ${table} set deadline=$2 where ${where}`, [ids.project, at]);
-      await ends(new Date(Date.now() + 5 * 60e3));
-      await held(/^the writer cannot go on: the compose assignment needs 900 seconds and the deadlines of its reporting line and of the project leave (299|300)$/);
-      await ends(deadline);
-      await rewrite(db, "update project_events set created_at=created_at-interval '1 hour' where project_id=$1", [ids.project]);
-      assert.equal((await resume(db, ids.project)).resumed, true, 'the reason is gone');
-    });
-  // A revision that did not fit is a saved draft too.
-  await within(db, async () => {
-    await rewrite(db, "update mission_assignments set role='revise' where id=$1", [ids.writer]);
-    assert.equal((await resume(db, ids.project)).resumed, true);
-  });
-  // Only a specification has a draft. The blocked mission of another phase is left as it is.
-  await within(db, async () => {
-    await rewrite(db, "update agent_missions set project_kind='assessment' where id=$1", [ids.mission]);
-    await rewrite(db, "update work_projects set phase='assessment' where id=$1", [ids.project]);
-    assert.equal((await resume(db, ids.project)).attest, true);
-    assert.equal((await answer(db, ids.project, uncomposed('assessment'))).resumed, true);
-    const {job, mission} = await writerState(db, ids);
-    assert.deepEqual([job.status, mission.status], ['failed', 'blocked']);
-  });
-});
-
-test('the older recoveries of a game plan leave a covered writer its last draft, and take every other stop as before the migration', async () => {
-  const late = ' Last attempt: Request timed out.';
-  for (const [name, stopped, last] of [['recover_game_specification_checkpoint', FAILED + OVER, OVER], ['recover_game_revision_timeout', UNAVAILABLE + OVER + late, OVER + late]]) {
-    // The review sent the first composition back, and no revision of it fitted.
-    const game = async (template, covered) => {
-      const db = await fresh(template), ids = await exhaustedWriter(db, {covered});
-      await stored(db, "update work_projects set profile='game',detail=$2 where id=$1", [ids.project, stopped]);
-      await stored(db, "update mission_assignments set job_key='revision',role='revise',detail=$2 where id=$1", [ids.writer, last]);
-      await stored(db, `insert into mission_assignments select (jsonb_populate_record(j,jsonb_build_object('id',gen_random_uuid(),'job_key','compose','role','compose',
-        'status','completed','detail',null,'result',$2::jsonb))).* from mission_assignments j where j.id=$1`, [ids.writer, JSON.stringify({text: JSON.stringify(plan())})]);
-      await stored(db, "update mission_assignments set status='completed',result=$2 where mission_id=$1 and job_key='review'", [ids.mission, JSON.stringify({verdict: 'changes_requested', findings: ['One rule is missing.']})]);
-      return {db, ids};
-    };
-    const older = async ({db, ids}) => [await scalar(db, `select ${name}($1)`, [ids.project]), (await project(db, ids.project)).status];
-    for (const [template, covered] of [['before', true], ['before', false], ['after', false]])
-      assert.deepEqual(await older(await game(template, covered)), [true, 'running'], `${name} ${template} ${covered}`);
-    const stoppedGame = await game('after', true), {db, ids} = stoppedGame, state = await writerState(db, ids);
-    await within(db, async () => {
-      await rewrite(db, 'update work_projects set detail=$2 where id=$1', [ids.project, FAILED + 'Invalid project plan.' + late]);
-      assert.deepEqual(await older(stoppedGame), [true, 'running'], 'a stop for another reason');
-    });
-    assert.deepEqual([await older(stoppedGame), await writerState(db, ids)], [[false, 'blocked'], state], name);
-    await elapse(db, ids.project, 5);
-    assert.equal((await resume(db, ids.project)).resumed, true);
-    const {job} = await writerState(db, ids);
-    assert.deepEqual([job.status, job.result], ['queued', state.job.result], 'the writer goes on with its last revision');
-  }
-});
-
-test('the writer of an uncovered project stops and gets its one rerun as before the migration: only the name of the stop is new', async () => {
+test('the writer of an uncovered project stops and gets its one rerun as before the migration', async () => {
   const story = async template => {
     const db = await fresh(template), ids = await exhaustedWriter(db, {covered: false});
     await elapse(db, ids.project, 60);
     const answers = [await resume(db, ids.project), await answer(db, ids.project, measuredPlan('specification'))], {status, detail} = await project(db, ids.project), {job, mission} = await writerState(db, ids);
-    const {namedStop, managementState, ...stop} = ids.stop;
-    return {namedStop, same: {answers, status, detail, job: [job.status, job.attempts, job.result], mission: mission.status, stop: Object.keys(stop).sort(),
-      events: (await events(db, ids.project)).map(({event, data}) => [event, Object.keys(data ?? {}).sort()]).sort()}};
+    return {namedStop: ids.stop.namedStop, answers, status, detail, job: [job.status, job.attempts, job.result], mission: mission.status, stop: Object.keys(ids.stop).sort(),
+      events: (await events(db, ids.project)).map(({event, data}) => [event, Object.keys(data ?? {}).sort()]).sort()};
   };
   const before = await story('before'), after = await story('after');
-  assert.deepEqual([before.namedStop, after.namedStop], ['lifecycle_job_failed', 'start_capacity']);
-  assert.deepEqual(after.same, before.same);
-  assert.deepEqual([after.same.answers, after.same.status, after.same.job[0], after.same.mission], [[null, null], 'blocked', 'failed', 'blocked']);
+  assert.deepEqual(after, before);
+  assert.deepEqual([after.namedStop, after.answers, after.status, after.job[0], after.mission], ['lifecycle_job_failed', [null, null], 'blocked', 'failed', 'blocked']);
 });
 
 test('a provider trial asks the manager of its writer, as before the migration', async () => {
