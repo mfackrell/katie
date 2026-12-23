@@ -5,7 +5,7 @@ import {definition} from './helpers/migration-source.mjs';
 import {file, startWaysBack, put, apart, uuid, functions, rules, records} from './helpers/ways-back-lifecycle.mjs';
 import {modules} from './helpers/load-project-modules.mjs';
 
-// What an owner writes while his project is being built, what of the work belongs to no phase any more, the first review
+// What an owner writes while their project is being built, what of the work belongs to no phase any more, the first review
 // of a later version, and the model that is asked after what did not bring the project further. The migration runs exactly as written over the release's own definitions and the ways back
 // of every stop, through the calls of the service. Synthetic projects only; no real identifiers.
 const sql = file('_remaining_ways_back.sql');
@@ -138,7 +138,7 @@ test('what an owner writes while a version is being built waits for the end of t
   });
 });
 
-test('his words wait only for a version whose coding has begun and goes on by itself', async () => {
+test('their words wait only for a version whose coding has begun and goes on by itself', async () => {
   const {db, ids} = await ways.planned();
   const after = (...changes) => apart(db, async () => { for (const change of changes) typeof change === 'string' ? await put(db, change) : await change(); return underWay(db, ids); });
   const external = value => `update public.agent_tasks set external='${value}'`;
@@ -152,7 +152,7 @@ test('his words wait only for a version whose coding has begun and goes on by it
   assert.equal(await after('delete from public.project_work_package_attempts'), false, 'no attempt');
   assert.equal(await after("update public.agent_tasks set kind='general'"), false);
   assert.equal(await after(() => set(db, ids, 'organization_version=0,max_missions=16')), false, 'not covered');
-  // He stopped the coding himself, so nothing is finished first.
+  // They stopped the coding themselves, so nothing is finished first.
   await apart(db, async () => {
     await scalar(db, "select public.control_mission($1,'stop')", [ids.developmentMission]);
     assert.equal(await underWay(db, ids), false);
@@ -163,7 +163,7 @@ test('his words wait only for a version whose coding has begun and goes on by it
   });
 });
 
-test('in every other phase his words are taken up at once, and everything that was made for the old ones is over', async () => {
+test('in every other phase their words are taken up at once, and everything that was made for the old ones is over', async () => {
   const {db, ids} = await ways.planned({phase: 'assessment'});
   const over = {superseded: true, reason: 'Explicit user clarification requires revised scope approval'};
   for (const phase of ['research', 'specification', 'development', 'delivery', 'browser_check', 'assessment']) for (const status of ['running', 'blocked', 'paused', 'awaiting_input', 'awaiting_approval']) await apart(db, async () => {
@@ -190,7 +190,7 @@ test('in every other phase his words are taken up at once, and everything that w
   for (const status of ['completed', 'stopped']) await apart(db, async () => { await set(db, ids, `status='${status}'`); await assert.rejects(says(db, ids, 'amend', 'Make the board blue.'), /./); });
 });
 
-test('his words have the room that a project has for them, whatever of them already waits', async () => {
+test('their words have the room that a project has for them, whatever of them already waits', async () => {
   const {db, ids} = await ways.planned(), room = /Clarification exceeds project context limit/;
   await set(db, ids, "clarifications=repeat('a',3000)");
   for (const text of ['', '   ', 'b'.repeat(4001)]) await refuses(db, () => says(db, ids, 'amend', text), room);
@@ -218,7 +218,7 @@ test('words that cannot be taken up now wait on, and keep no project from going 
   assert.equal((await project(db, ids.project)).clarifications, '\nUSER AMENDMENT: Make the board blue.');
 });
 
-test('his stop and his pause hold until he says resume, and then the work goes on where it stood', async () => {
+test('their stop and their pause hold until they say resume, and then the work goes on where it stood', async () => {
   const {db, ids} = await ways.planned();
   for (const [phase, active] of [['research', null], ['development', ids.developmentMission], ['delivery', null], ['assessment', null]]) for (const [word, status] of [['stop', 'stopped'], ['pause', 'paused']]) await apart(db, async () => {
     await set(db, ids, `phase='${phase}',active_mission_id=${active ? `'${active}'` : 'null'}`);

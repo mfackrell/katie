@@ -6,7 +6,7 @@ begin;
 -- possible. Now the same finished work is prepared again on the newest state of the default branch, after a pause that
 -- doubles up to a longest one. Each try is a whole release: integration, full qualification, deployed checks, merge.
 -- Nothing is tried again while its owner holds it, or when a newer finished version uses the same files; the same
--- question is asked before the integration and before the merge. His "stop", "pause" and "resume" now reach a finished
+-- question is asked before the integration and before the merge. Their "stop", "pause" and "resume" now reach a finished
 -- product that is not live yet. Releases of projects that are not covered keep every rule they had.
 
 do $require$
@@ -62,7 +62,7 @@ begin
  return jsonb_build_object('tried',tried,'failed',failed);
 end $function$;
 
--- 4. The owner's word about a finished product that is not live yet. Null: there is no release that it concerns, and his word is answered as before.
+-- 4. The owner's word about a finished product that is not live yet. Null: there is no release that it concerns, and their word is answered as before.
 create or replace function public.project_release_word(p_project uuid, p_actor uuid, p_chat uuid, p_word text) returns text
 language plpgsql security definer set search_path to 'public','pg_temp' as $function$
 declare r public.project_releases; note text;
@@ -79,7 +79,7 @@ begin
  return note;
 end $function$;
 
--- 5. What the owner of a covered project reads: the server tries again, nothing is asked of him.
+-- 5. What the owner of a covered project reads: the server tries again, nothing is asked of them.
 select pg_temp.patch('public.project_release_close_failed(project_releases,text,jsonb,text)',
 $old$    perform project_publish(r.project_id, p_text);
 $old$,

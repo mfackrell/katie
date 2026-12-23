@@ -79,7 +79,7 @@ async function standingDecides(p: Project) {
     try { return !!await standingDecidesProject(getSupabaseAdminClient() as unknown as StandingDb, p); }
     catch (error) { console.error('[Projects] Standing coverage unavailable for the reply', error instanceof Error ? error.message : 'Unknown error'); return false; }
 }
-/** Whether the project waits for his answer to its question. Then a message is also read as an answer, in any words. */
+/** Whether the project waits for their answer to its question. Then a message is also read as an answer, in any words. */
 export const projectAwaitsAnswer = async (p: Project | null): Promise<boolean> => p?.status === 'awaiting_input' && !p.approved_hash && await standingDecides(p);
 /** Asked instead of acting on a copied conversation. The next message decides; see the answer below. */
 export const PASTED_CONVERSATION_QUESTION = 'This looks like a pasted conversation, so I haven’t started anything. Do you want me to build something from it? If so, tell me what to build.';
@@ -148,7 +148,7 @@ export async function handleProjectChat(input: {
         const resumeHash = action === 'resume' ? await preflightManagementResume(p!) : null;
         return projectRpc<Project>('control_work_project', { p_id: p!.id, p_actor: input.actorId, p_chat: input.chatId, p_action: action, ...opts, ...(resumeHash ? {p_hash: resumeHash} : {}) });
     };
-    // His words are taken up whole or not at all. What no longer fits is told to him, and the project goes on as it was.
+    // Their words are taken up whole or not at all. What no longer fits is told to them, and the project goes on as it was.
     const say = async (action: 'amend' | 'answer', said: string, saved?: string) => {
         try { const n = await mutate(action, { p_text: said }); return reply(n, saved ?? n.detail!); }
         catch (error) {
@@ -163,14 +163,14 @@ export async function handleProjectChat(input: {
         if (!tracked) throw Error('Durable tracking is required for a project answer');
         return say('answer', text, ANSWER_SAVED);
     }
-    // A finished product that is not live yet: his word decides about its release.
+    // A finished product that is not live yet: their word decides about its release.
     if (p?.status === 'completed' && (command === 'stop' || command === 'pause' || command === 'resume')) {
         const told = await projectRpc<string | null>('project_release_word', { p_project: p.id, p_actor: input.actorId, p_chat: input.chatId, p_word: command });
         if (told) return reply(p, told);
     }
     if (!live && (command === 'stop' || command === 'pause'))
         return 'No project is running in this conversation, so there is nothing to stop.';
-    // His own stop holds until he says that the work goes on. Then it goes on where it stood.
+    // Their own stop holds until they say that the work goes on. Then it goes on where it stood.
     if (command === 'resume' && p?.status === 'stopped' && await standingDecides(p)) {
         if (!tracked) throw Error('Durable tracking is required for project resumption');
         const resumed = await mutate('resume'); return reply(resumed, resumed.detail!);
@@ -189,7 +189,7 @@ export async function handleProjectChat(input: {
     }
     if (projectModificationIntent(text) && !command && meant !== 'status' && input.softwareBuildIntent===false) return null;
     const changesSaved = input.softwareBuildIntent===true && !!p && input.savedProjectId===p.id;
-    // A covered project that is held shortly before its end still goes on by itself, so his wish belongs to it and not to a second project.
+    // A covered project that is held shortly before its end still goes on by itself, so their wish belongs to it and not to a second project.
     if (p && !newSoftwareProject && isProjectFollowupSource(p) && (projectModificationIntent(text) || changesSaved) && input.softwareBuildIntent===true && !(p.status==='blocked' && await standingDecides(p))) {
         if(!tracked)throw Error('Durable tracking is required for a project change proposal');
         if(p.status==='blocked' && (p.active_mission_id || !/^[a-f0-9]{40}$/.test(p.verified_sha??'')))

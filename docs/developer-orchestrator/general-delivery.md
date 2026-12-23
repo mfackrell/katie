@@ -492,7 +492,7 @@ objective, the earlier receipt stays, and a replay changes nothing. An
 uncovered project that the progress watchdog blocked while it waited stays
 blocked after the confirmation until its owner resumes it.
 
-### What an owner says while his project is being built
+### What an owner says while their project is being built
 
 Whatever the owner of a covered project writes, the project goes on and no finished work is lost
 (`20261222120200_remaining_ways_back.sql`, `lib/developer/project-conversation.ts`).
@@ -506,8 +506,8 @@ Whatever the owner of a covered project writes, the project goes on and no finis
   (`amend_saved`) and taken up by the first pass after that version was accepted or its plan went back (`amend_taken`,
   `project_take_saved_words`). The reply says which of the two happens.
 - **An answer.** While the project waits for an answer, a message that answers the question in any words is the answer.
-- **"Stop" and "pause" hold until he says "resume".** Then the project goes on where it stood, also after a "stop", so a word
-  that was read wrongly never costs him the project.
+- **"Stop" and "pause" hold until the owner says "resume".** Then the project goes on where it stood, also after a "stop", so a word
+  that was read wrongly never costs them the project.
 - **Room.** All later words together have 8,000 characters. A message that no longer fits changes nothing, and the reply asks
   for its most important part in fewer words.
 
@@ -1298,9 +1298,9 @@ beforehand: whatever blocked the project, the minute pass takes it up again
 (`20261222120000_every_stop_way_back.sql`). It is the first step of the pass (`runProjectBatch`), because everything after
 it can use up the pass's time, and a project that raises is reported in `failed` and stops nobody else.
 
-- **What holds a project** (`project_held`). `held_by_owner`: his newest no (a stopped mission, a refused coding run, a
-  cancelled release, its closed pull request, "stop" to a finished product) is newer than his newest "resume", or a coding
-  run that he stopped has not ended yet. `superseded`: a newer finished version was made from this project; for a finished
+- **What holds a project** (`project_held`). `held_by_owner`: their newest no (a stopped mission, a refused coding run, a
+  cancelled release, its closed pull request, "stop" to a finished product) is newer than their newest "resume", or a coding
+  run that they stopped has not ended yet. `superseded`: a newer finished version was made from this project; for a finished
   project also one of the same repository that shares an approved path, because its release would put these paths back to
   its own content. "resume" sets a blocked or paused project running at once.
 - **The pause.** 5, 10, 20, 40 and 60 minutes, then hourly. Every round since the last step forward counts, whatever its
@@ -1345,13 +1345,13 @@ it can use up the pass's time, and a project that raises is reported in `failed`
 - **What a person does on GitHub.** The issue of a coding task is found and used whether it is open or closed. The draft
   pull request of a finished result asks for nothing: in a covered project its tested commit is accepted, delivered and
   released all the same when somebody closes the draft or deletes its branch meanwhile, and a commit that is accepted
-  already also when he merges the draft or adds to it (`developmentEvidence`, `developmentPreview`). His no is "stop" in
-  the conversation, or the closing of the pull request of the release, which holds until he says "resume" (section 8).
+  already also when they merge the draft or add to it (`developmentEvidence`, `developmentPreview`). Their no is "stop" in
+  the conversation, or the closing of the pull request of the release, which holds until they say "resume" (section 8).
 - **What the owner reads.** At a stop: "The last step came to no usable result. The work goes on by itself after a short
   pause. Everything that is finished is kept."; the recorded reason stays in the impediment of the project, and nothing is
-  asked of him. Then "The work on this project continues. Everything that is finished is kept.", and after a returned plan:
+  asked of them. Then "The work on this project continues. Everything that is finished is kept.", and after a returned plan:
   "Building and checking the product has shown points that the plan does not settle yet. The plan is revised with them, and
-  then the work goes on. Everything that is finished is kept." While his own word holds the project: "The work on this
+  then the work goes on. Everything that is finished is kept." While their own word holds the project: "The work on this
   project is stopped. Everything that is finished is kept. Say "resume" to go on."
 - **What only repeats.** A key that is missing, a provider that stays away and a check that cannot be met although the plan
   is right are tried again hourly for ever; the project says that it goes on. A coding run that ends where it began for

@@ -1,35 +1,13 @@
 import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync, readdirSync} from 'node:fs';
 import {startRelease, seed, tick, events, one, scalar} from './helpers/negative-outcomes-lifecycle.mjs';
-import {definition} from './helpers/migration-source.mjs';
+import {file, EARLIER as BEFORE, put, uuid, functions} from './helpers/ways-back-lifecycle.mjs';
 
 // Coding runs, their results and releases of a covered project go on. This suite runs the migration exactly as written
 // over the release's own definitions and the migrations it stands on, through the calls of the service, on a covered
 // project and on one that is not. Synthetic projects only; no real identifiers.
-const dir = new URL('../supabase/migrations/', import.meta.url);
-const file = suffix => readFileSync(new URL(readdirSync(dir).find(name => name.endsWith(suffix)), dir), 'utf8');
-const fixture = name => readFileSync(new URL('./fixtures/' + name + '.sql', import.meta.url), 'utf8');
-const between = (text, from, to) => {
-  const start = text.indexOf(from), end = text.indexOf(to, start);
-  assert.ok(start >= 0 && end > start, from);
-  return text.slice(start, end + to.length);
-};
 const sql = file('_runs_and_releases_go_on.sql');
-// What it stands on, in the order of its migrations. Two of those need more of the service than the captured release
-// holds; of them the parts that are read here.
-const step = file('_delivery_next_step.sql'), record = file('_run_without_record.sql');
-const replacing = (text, helper, name) => between(text, `create or replace function pg_temp.${helper}`, '$replace$;') + between(text, `do $patch$\ndeclare body text:=pg_get_functiondef('public.${name}(`, 'end $patch$;');
-const EARLIER = ['set check_function_bodies=off', fixture('usage-never-stops-release'), ...['_project_release_phase.sql', '_release_requests_production_build.sql',
-  '_project_research_review_recovery.sql', '_director_opening_decision.sql', '_usage_never_stops_covered_projects.sql', '_manager_pause_corrections.sql'].map(file),
-definition(step, 'project_delivery_step_owed'), replacing(step, 'delivery_step_replace', 'project_waiting_on_owner'),
-...['_ordered_work_material.sql', '_ordered_work_corrections.sql', '_orders_follow_the_lead.sql', '_refused_plan_revised.sql', '_failures_and_owner_words_first.sql',
-  '_specification_reads_repository.sql', '_replaced_plans_are_over.sql'].map(file), fixture('start-capacity-schema'),
-...['_start_capacity.sql', '_direct_package_staff.sql', '_package_pair_assesses.sql'].map(file),
-between(record, 'create table if not exists public.developer_granted_runs(', 'for each statement execute function public.developer_granted_runs_immutable();'),
-definition(record, 'developer_run_without_record'), definition(record, 'developer_task_without_record'), replacing(record, 'run_record_replace', 'project_delivery_step_owed'),
-...['_worker_serves_every_project.sql', '_plan_pause_counts_repetitions.sql', '_covered_projects_open_themselves.sql', '_a_step_has_time_to_think.sql',
-  '_every_stop_way_back.sql', '_release_way_back.sql'].map(file)];
+const EARLIER = [...BEFORE, file('_every_stop_way_back.sql'), file('_release_way_back.sql')];
 const CREATED = {project_release_return: 'uuid', project_result_unsettled: 'uuid'};
 const PATCHED = ['project_coding_plan_ended', 'project_org_schedule', 'project_release_way_back', 'project_settle_unknown_calls'];
 const LOST = 'The answer to one request of this work was lost on its way. The finished result is decided as soon as that is cleared up.';
@@ -47,14 +25,6 @@ before(async () => {
   now_ = second.name;
 }, {timeout: 600000});
 after(async () => { await release?.stop(); });
-
-// Rows are written as stored records, without the guards that admit them live.
-const put = async (db, statement, args = []) => {
-  await db.query('set session_replication_role=replica');
-  try { return await db.query(statement, args); } finally { await db.query('set session_replication_role=origin').catch(() => {}); }
-};
-const uuid = db => scalar(db, 'select gen_random_uuid() id');
-const functions = db => scalar(db, `select jsonb_object_agg(oid::regprocedure::text,jsonb_build_array(proname,md5(pg_get_functiondef(oid)),prosecdef,proconfig,proacl::text)) from pg_proc where pronamespace='public'::regnamespace and prokind='f'`);
 
 test('the migration adds and changes the named functions, touches no record, runs twice and leaves anything unexpected alone', async () => {
   const {db} = await copy(was), old = await functions(db);

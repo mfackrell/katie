@@ -1,4 +1,4 @@
-// What a person does to the draft pull request of a finished coding task: he closes it, merges it, deletes its branch or adds to it. The tested commit of a
+// What a person does to the draft pull request of a finished coding task: they close it, merge it, delete its branch or add to it. The tested commit of a
 // covered project is accepted and delivered all the same; every other project keeps its earlier rule. A closed issue is found and used like an open one.
 import test from 'node:test';
 import assert from 'node:assert/strict';

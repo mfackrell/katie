@@ -751,7 +751,7 @@ test('a failed release of a covered project is tried again by itself, after a gr
       await db.query('select project_release_fail($1, $2, $3, $4, null)', [r.id, lease, 'stopped_by_owner', {}]);
     }
     await past(`update project_releases set failed_at = now() - interval '30 days' where project_id = $1`, [project]);
-    assert.deepEqual([(await pass()).claimed, (await row(project)).state, logged], [0, 'failed', []], 'his no holds, however long, and is no error');
+    assert.deepEqual([(await pass()).claimed, (await row(project)).state, logged], [0, 'failed', []], 'their no holds, however long, and is no error');
     await db.query(`update held set reason = 'superseded' where project_id = $1`, [project]);
     assert.match(await word(project, 'resume'), /^A newer finished version uses the same files\./);
     await assert.rejects(db.query('select project_release_project(r, true) from project_releases r where project_id = $1', [project]), /PROJECT_RELEASE_SUPERSEDED/);

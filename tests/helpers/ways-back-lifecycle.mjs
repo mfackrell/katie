@@ -14,7 +14,7 @@ const between = (text, from, to) => {
 };
 // What they stand on, in the order of its migrations. Two of those need more of the service than the captured release
 // holds; of them the parts that are read here.
-const step = file('_delivery_next_step.sql'), record = file('_run_without_record.sql');
+const step = file('_delivery_next_step.sql'), record = file('_run_without_record.sql'), recovery = file('_one_shot_director_recovery.sql');
 const replacing = (text, helper, name) => between(text, `create or replace function pg_temp.${helper}`, '$replace$;') + between(text, `do $patch$\ndeclare body text:=pg_get_functiondef('public.${name}(`, 'end $patch$;');
 export const EARLIER = ['set check_function_bodies=off', fixture('usage-never-stops-release'), ...['_project_release_phase.sql', '_release_requests_production_build.sql',
   '_project_research_review_recovery.sql', '_director_opening_decision.sql', '_usage_never_stops_covered_projects.sql', '_manager_pause_corrections.sql'].map(file),
@@ -24,7 +24,9 @@ definition(step, 'project_delivery_step_owed'), replacing(step, 'delivery_step_r
 ...['_start_capacity.sql', '_direct_package_staff.sql', '_package_pair_assesses.sql'].map(file),
 between(record, 'create table if not exists public.developer_granted_runs(', 'for each statement execute function public.developer_granted_runs_immutable();'),
 definition(record, 'developer_run_without_record'), definition(record, 'developer_task_without_record'), replacing(record, 'run_record_replace', 'project_delivery_step_owed'),
-...['_worker_serves_every_project.sql', '_plan_pause_counts_repetitions.sql', '_covered_projects_open_themselves.sql', '_a_step_has_time_to_think.sql'].map(file),
+...['_worker_serves_every_project.sql', '_plan_pause_counts_repetitions.sql', '_a_step_has_time_to_think.sql'].map(file),
+// The recovery of a provider trial is only defined here, because the opening of a project changes its session.
+recovery.slice(recovery.indexOf('create function public.project_admit_director_recovery'), recovery.indexOf('-- Preserve the installed claimant')), file('_covered_projects_open_themselves.sql'),
 // An uncovered resume looks for work of earlier recoveries first, and there is none here. The account of the benchmark here is a developer's.
 ...[['_retained_package_transport_retry.sql', 'project_org_retained_transport_failure'], ['_retained_transport_watchdog.sql', 'project_org_retained_transport_watchdog_receipt']].map(([from, name]) => between(file(from), `CREATE FUNCTION public.${name}(`, '$function$;')),
 ...['project_org_management_archive_retry', 'project_org_native_dispatch_wait', 'project_org_approved_management_retry'].map(name => `create or replace function public.${name}(uuid,uuid) returns jsonb language sql as 'select null::jsonb'`),

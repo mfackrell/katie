@@ -46,7 +46,7 @@ const controls=load('@/lib/developer/project-conversation'),context=load('@/lib/
 const progress=load('@/lib/chat/task-progress'),router=load('@/lib/router/model-intent');
 function fixture({purpose='developer',saved=null,answer=NEW,history=[],repos=[{id:repo,repository_full_name:'owner/inventory'}],guest=false,release=null,covered=false,refused=null}={}){
  const calls=[],prompts=[],words=[];
- // Null: no release of this project waits for his word.
+ // Null: no release of this project waits for their word.
  const rpc=async(name,args)=>{if(name==='project_release_word'){words.push(plain(args));return release;}calls.push({name,args:plain(args)});if(refused)throw Error(refused);
   const status=args.p_action==='stop'?'stopped':args.p_action==='pause'?'paused':'running';
   return {...(saved??project()),id:args.p_id,status,detail:args.p_action?`Project ${status}.`:'Researching.'};};
@@ -180,7 +180,7 @@ test('a wish to continue answers plainly when there is nothing to continue',asyn
  const failed=fixture({saved:project('failed'),answer});await failed.run('ok go on with it');assert.deepEqual(failed.calls.map(c=>c.args.p_action),['resume']);
 });
 
-test('his word to a finished product that is not live yet decides about its release',async()=>{
+test('their word to a finished product that is not live yet decides about its release',async()=>{
  const release='The release is stopped. The finished work is kept. Say "resume" to release it.';
  for(const [control,message] of [['stop','call it off'],['pause','leave it for now'],['resume','ok go on with it']]){
   const f=fixture({saved:project('completed'),release,answer:()=>({control,action:'same',executionKind:'conversation'})}),out=await f.run(message);
@@ -250,7 +250,7 @@ test('words that no longer fit change nothing and are answered',async()=>{
  await wish.run('Please add CSV export');assert.deepEqual(actions(wish),[['control_work_project','amend','Please add CSV export']]);
 });
 
-test('a covered project that he stopped goes on when he says so',async()=>{
+test('a covered project that they stopped goes on when they say so',async()=>{
  const answer=()=>({control:'resume',action:'same',executionKind:'conversation'});
  for(const message of ['Resume','ok go on with it']){
   const f=fixture({saved:project('stopped'),covered:true,answer}),out=await f.run(message);

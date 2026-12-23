@@ -20,9 +20,9 @@ begin
  execute replace(body,p_old,p_new); return 'patched';
 end $$;
 
--- 1. The owner's words while his project is being built. A wish or a correction needs a new version of the plan. The version whose coding has begun is
---    finished first, because only an accepted version is the base of the next one: his words wait for it, and nothing of the work is lost. They wait only
---    while that work goes on by itself. In every other phase, and when he stopped the work himself, they are taken up at once.
+-- 1. The owner's words while their project is being built. A wish or a correction needs a new version of the plan. The version whose coding has begun is
+--    finished first, because only an accepted version is the base of the next one: their words wait for it, and nothing of the work is lost. They wait only
+--    while that work goes on by itself. In every other phase, and when they stopped the work themselves, they are taken up at once.
 create or replace function public.project_version_under_way(p_project uuid) returns boolean
 language sql stable security definer set search_path to 'public','pg_temp' as $$
  select exists(select 1 from public.work_projects p join public.project_work_packages w on w.project_id=p.id and w.scope_hash=p.approved_hash and w.milestone_index=p.milestone_index
@@ -61,7 +61,7 @@ $new$ if p_action='amend' and p.status not in ('completed','stopped') and public
     ||case when p.status='paused' then ' The project stays paused until you say "resume".' else '' end,updated_at=now() where id=p.id;
  elsif p_action='amend' and p.status not in ('completed','stopped') then
 $new$);
--- His "stop" and "pause" hold until he says "resume". Then the project goes on where it stood, so that a word that was read wrongly never costs him the project.
+-- The owner's "stop" and "pause" hold until the owner says "resume". Then the project goes on where it stood, so that a word that was read wrongly never costs them the project.
 select pg_temp.patch('public.control_work_project(uuid,uuid,uuid,text,text,text,uuid)',
 $old$ if p_action='resume' and p.status in ('blocked','paused') and p.phase<>'specification' and p_hash is null and p.deadline>now() and public.project_usage_metered(p.id) then
 $old$,
@@ -127,7 +127,7 @@ $old$,
 $new$   and e.created_at>public.project_last_step(p.id);
 $new$);
 -- How many places further in its ranking an assignment looks for its model. A manager changes after every round without a step forward. A text goes back to its
--- writer with what was found, so he changes only after as many rounds and versions as the plan has coding cycles, and never to a model that reviews such texts of
+-- writer with what was found, so it changes only after as many rounds and versions as the plan has coding cycles, and never to a model that reviews such texts of
 -- the project. A review keeps its model.
 create or replace function public.project_model_turn(p_job uuid) returns jsonb
 language sql stable security definer set search_path to 'public','pg_temp' as $$

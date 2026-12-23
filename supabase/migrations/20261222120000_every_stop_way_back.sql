@@ -175,7 +175,7 @@ begin
    else coalesce((select jsonb_build_array(e.data->>'missionDetail') from public.project_events e where e.project_id=p.id and e.event='standing_management_retry' and e.data->>'missionDetail'<>''
     and e.created_at>(select max(a.created_at) from public.project_events a where a.project_id=p.id and a.event='approve') order by e.created_at desc limit 1),'[]'::jsonb) end);
  end if;
- -- The mission that a person stopped is over for its manager too, once he has said "resume".
+ -- The mission that a person stopped is over for its manager too, once they have said "resume".
  if m.status='stopped' and not returned then update public.agent_missions set status='blocked' where id=m.id returning * into m; end if;
  -- A coding task of a mission that is over keeps its developer busy only as long as its run can still be at work.
  if not public.project_coding_run_at_work(p.id) then
@@ -305,7 +305,7 @@ begin
 end $function$;
 
 -- 8. What else stood in the way.
--- His "resume" always starts a blocked or paused project again. In the plan phase his words belong to the next version of the plan, as before.
+-- The owner's "resume" always starts a blocked or paused project again. In the plan phase their words belong to the next version of the plan, as before.
 select pg_temp.patch('public.control_work_project(uuid,uuid,uuid,text,text,text,uuid)',
 $old$ if p_action='status' then return to_jsonb(p);end if;
 $old$,
@@ -341,7 +341,7 @@ $new$ and (a.deadline>now() or public.project_usage_metered(p.id) and (m.project
 select pg_temp.patch('public.claim_work_project()',
 $old$lease_until=now()+interval '2 minutes',updated_at=now() where id=p.id returning * into p;$old$,
 $new$lease_until=now()+case when public.project_usage_metered(p.id) then interval '5 minutes' else interval '2 minutes' end,updated_at=now() where id=p.id returning * into p;$new$);
--- What the owner of a covered project reads about a stop: the server goes on by itself, or his own word holds the work. Nothing is asked of him;
+-- What the owner of a covered project reads about a stop: the server goes on by itself, or their own word holds the work. Nothing is asked of them;
 -- the recorded reason stays in the impediment of the project.
 select pg_temp.patch('public.finish_work_project(uuid,uuid,text,jsonb)',
 $old$ if p.status in ('blocked','failed') and p.impediment is not null then

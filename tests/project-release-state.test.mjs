@@ -530,7 +530,7 @@ test('release: a moved default branch before the merge re-integrates, bounded by
   assert.equal(x.row.failure_reason, 'base_moved');
 });
 
-test('release: a release pull request that a person closed ends the release as his no, whatever else has changed', async () => {
+test('release: a release pull request that a person closed ends the release as their no, whatever else has changed', async () => {
   const at = async (state, pull, head = BASE) => {
     const w = world(), {get} = w.gh.pulls, end = change => {
       w.gh.pulls.get = async a => ({data: {...(await get(a)).data, ...change}});

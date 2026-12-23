@@ -2393,7 +2393,7 @@ export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcc
 
 // The receipt, the deployment and the release of a covered project all name its tested commit. What a person does to the
 // draft of that commit, such as closing or merging it or deleting its branch, changes none of them and asks for no stop:
-// his "stop" and the closing of the release's own pull request do. What cannot be read counts as no.
+// their "stop" and the closing of the release's own pull request do. What cannot be read counts as no.
 async function commitCounts(project?:ProjectAcceptanceBinding){
   if(!project)return false;
   try{return (await getSupabaseAdminClient().rpc<boolean>('project_usage_metered',{p_project:project.projectId})).data===true;}catch{return false;}

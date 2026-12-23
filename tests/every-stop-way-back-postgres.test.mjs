@@ -1,38 +1,12 @@
 import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {startRelease, seed, tick, decide, resume, project, pkg, events, one, scalar, acceptOrganization} from './helpers/negative-outcomes-lifecycle.mjs';
-import {definition, files, source} from './helpers/migration-source.mjs';
+import {file, EARLIER, put, apart, uuid} from './helpers/ways-back-lifecycle.mjs';
 
 // Every stop of a covered project has a recorded way back. This suite runs both migrations exactly as written over the
 // release's own definitions, through the calls of the service, on a covered project in every phase and on ones that are
 // not covered. Synthetic projects only; no real identifiers.
-const file = suffix => source(files.find(name => name.endsWith(suffix)));
-const fixture = name => readFileSync(new URL('./fixtures/' + name + '.sql', import.meta.url), 'utf8');
-const between = (text, from, to) => {
-  const start = text.indexOf(from), end = text.indexOf(to, start);
-  assert.ok(start >= 0 && end > start, from);
-  return text.slice(start, end + to.length);
-};
 const sql = file('_every_stop_way_back.sql'), releases = file('_release_way_back.sql');
-// What they stand on, in the order of its migrations. Two of those need more of the service than the captured release
-// holds; of them the parts that are read here.
-const step = file('_delivery_next_step.sql'), record = file('_run_without_record.sql');
-const replacing = (text, helper, name) => between(text, `create or replace function pg_temp.${helper}`, '$replace$;') + between(text, `do $patch$\ndeclare body text:=pg_get_functiondef('public.${name}(`, 'end $patch$;');
-const EARLIER = ['set check_function_bodies=off', fixture('usage-never-stops-release'), ...['_project_release_phase.sql', '_release_requests_production_build.sql',
-  '_project_research_review_recovery.sql', '_director_opening_decision.sql', '_usage_never_stops_covered_projects.sql', '_manager_pause_corrections.sql'].map(file),
-definition(step, 'project_delivery_step_owed'), replacing(step, 'delivery_step_replace', 'project_waiting_on_owner'),
-...['_ordered_work_material.sql', '_ordered_work_corrections.sql', '_orders_follow_the_lead.sql', '_refused_plan_revised.sql', '_failures_and_owner_words_first.sql',
-  '_specification_reads_repository.sql', '_replaced_plans_are_over.sql'].map(file), fixture('start-capacity-schema'),
-...['_start_capacity.sql', '_direct_package_staff.sql', '_package_pair_assesses.sql'].map(file),
-between(record, 'create table if not exists public.developer_granted_runs(', 'for each statement execute function public.developer_granted_runs_immutable();'),
-definition(record, 'developer_run_without_record'), definition(record, 'developer_task_without_record'), replacing(record, 'run_record_replace', 'project_delivery_step_owed'),
-...['_worker_serves_every_project.sql', '_plan_pause_counts_repetitions.sql', '_covered_projects_open_themselves.sql', '_a_step_has_time_to_think.sql'].map(file),
-// An uncovered resume looks for work of earlier recoveries first, and there is none here. The account of the benchmark here is a developer's.
-...[['_retained_package_transport_retry.sql', 'project_org_retained_transport_failure'], ['_retained_transport_watchdog.sql', 'project_org_retained_transport_watchdog_receipt']].map(([from, name]) => between(file(from), `CREATE FUNCTION public.${name}(`, '$function$;')),
-...['project_org_management_archive_retry', 'project_org_native_dispatch_wait', 'project_org_approved_management_retry'].map(name => `create or replace function public.${name}(uuid,uuid) returns jsonb language sql as 'select null::jsonb'`),
-"create function benchmark_effective_account_cap_benchmark(uuid) returns bigint language sql as 'select null::bigint'",
-between(file('_ordinary_developer_authority.sql'), 'create function benchmark_effective_account_cap(', '$$;').replace('create', 'create or replace')];
 const CREATED = {project_coding_plan_ended: 'uuid', project_coding_run_at_work: 'uuid', project_held: 'uuid', project_org_return_plan: 'uuid,text,jsonb', project_standing_prepare: 'uuid,text,integer'};
 const PATCHED = ['claim_work_project', 'control_work_project', 'developer_current_mission_authority', 'finish_work_project', 'project_org_decide_before_director_recovery', 'project_org_decide_hierarchy',
   'project_org_direct_package_evidence', 'project_org_independent_failure', 'project_org_management_resting', 'project_org_retained_native_build_wait', 'project_org_schedule_before_director_recovery',
@@ -58,15 +32,6 @@ before(async () => {
   now_ = second.name;
 }, {timeout: 600000});
 after(async () => { await release?.stop(); });
-
-// Rows are written as stored records, without the guards that admit them live.
-const put = async (db, statement, args = []) => {
-  await db.query('set session_replication_role=replica');
-  try { return await db.query(statement, args); } finally { await db.query('set session_replication_role=origin').catch(() => {}); }
-};
-// Every case of a table starts from the same rows.
-const apart = async (db, work) => { await db.query('begin'); try { return await work(); } finally { await db.query('rollback'); } };
-const uuid = db => scalar(db, 'select gen_random_uuid() id');
 
 // A project whose plan of one milestone was written, reviewed and approved ten days ago. In development its first coding
 // run went to GitHub; in a later phase its code is verified and its package accepted.
@@ -280,7 +245,7 @@ test('as many rounds as the plan has coding cycles send it back to its writer, a
   }
   for (const [state, findings] of [['refused', null], ['completed', [PREVIEW]]]) assert.deepEqual(await after(STANDSTILL, 8, all(phase('assessment'),
     () => put(db, 'select public.fixture_lifecycle_mission($1,$2,true)', [ids, state]))), findings, state);
-  // A mission that he stopped stays so when its plan goes back.
+  // A mission that they stopped stays so when its plan goes back.
   await apart(db, async () => {
     await put(db, "update public.agent_missions set status='stopped',updated_at=now()-interval '20 hours' where id=$1", [ids.developmentMission]);
     await happened(db, ids, 'resume', {}, 1100); await stopped(db, ids, UNNAMED, {rounds: 8});
@@ -384,14 +349,14 @@ test('at most twenty findings go back with a plan, the text of the stop stands f
     await put(db, 'update public.agent_missions set status=$2 where id=$1', [ids.developmentMission, status]);
     assert.equal(await back(db, ids, 'a_reason'), true); assert.equal((await mission(db, ids.developmentMission)).status, then);
   });
-  // It waits for a word of the owner that is under way, and his next one waits for it: both take the same locks first.
+  // It waits for a word of the owner that is under way, and the next one waits for it: both take the same locks first.
   const locks = (...steps) => apart(db, async () => {
     for (const step of steps) await step();
     return (await db.query("select locktype,classid,objid,mode from pg_locks where pid=pg_backend_pid() and (locktype='advisory' or relation='public.work_projects'::regclass and mode='RowShareLock') order by 1")).rows;
   });
-  const his = await locks(() => says(db, ids, 'status'));
-  assert.equal(his.length, 2);
-  assert.deepEqual(await locks(() => set(db, ids, 'approved_hash=null'), () => back(db, ids, 'a_reason')), his);
+  const own = await locks(() => says(db, ids, 'status'));
+  assert.equal(own.length, 2);
+  assert.deepEqual(await locks(() => set(db, ids, 'approved_hash=null'), () => back(db, ids, 'a_reason')), own);
 });
 
 const REPAIR = 'Final package repair unavailable within its bounded authority: ', IDENTICAL = 'The same acceptance failure remains after targeted repair. No identical repair was started; saved work, findings and usage records are retained.';
@@ -460,7 +425,7 @@ test('research and an assessment without a result make room for new ones, a refu
   const as = columns => () => put(db, `update public.agent_missions set ${columns} where id=$1`, [lifecycle]);
   assert.deepEqual(await after(), {...replaced, phase: 'assessment', scope: ids.scope});
   assert.equal((await after(null, 'x'.repeat(3000))).outcome.detail, 'x'.repeat(2000));
-  // Also one that he stopped himself, once he has said "resume".
+  // Also one that they stopped themselves, once they have said "resume".
   assert.deepEqual(await after(async () => { await as("status='stopped',updated_at=now()-interval '5 hours'")(); await happened(db, ids, 'resume', {}, 240); }), {...replaced, phase: 'assessment', scope: ids.scope});
   assert.deepEqual(await after(async () => { await as("project_kind='research'")(); await set(db, ids, "phase='research',approved_hash=null,approval_hash=null,spec=null,verified_sha=null"); }), {...replaced, phase: 'research', scope: null});
   for (const status of ['running', 'completed', 'awaiting_approval']) assert.deepEqual(await after(as(`status='${status}'`)), {...stays, mission: status, phase: 'assessment', scope: ids.scope}, status);
@@ -531,7 +496,7 @@ test('a coding run is at work until twice its longest time has passed since its 
 
 const ended = (db, ids) => scalar(db, 'select public.project_coding_plan_ended($1)', [ids.developmentJob]);
 const says = (db, ids, word, hash = null) => scalar(db, 'select public.control_work_project($1,$2,$3,$4,$5,$6)', [ids.project, ids.actor, ids.chat, word, word, hash]);
-test("the owner's stop of a mission holds until he says resume, and then waits for the run that is at work", async () => {
+test("the owner's stop of a mission holds until they say resume, and then waits for the run that is at work", async () => {
   const {db, ids} = await planned();
   assert.equal((await scalar(db, "select public.control_mission($1,'stop')", [ids.developmentMission])).status, 'stopped');
   const text = 'A project milestone is blocked: Stopped. No new work will be dispatched. An in-flight provider or accepted GitHub job may still finish.';
@@ -540,13 +505,13 @@ test("the owner's stop of a mission holds until he says resume, and then waits f
   const holds = {waiting: true, kind: 'held_by_owner'};
   assert.deepEqual([await held(db, ids.project), await resume(db, ids.project)], ['held_by_owner', holds]);
   await apart(db, async () => {
-    // Not even a run that ended where it began sends his plan back meanwhile.
+    // Not even a run that ended where it began sends their plan back meanwhile.
     await put(db, 'update public.benchmark_native_spending_approvals set created_at=now()-interval \'10 hours\'');
     await put(db, `update public.agent_tasks set status='blocked',external=$2 where id=$1`, [ids.developmentJob, JSON.stringify(receipt({stages: ['build']}))]);
     await approval(db, ids, {...began(['build']), ago: 9, run: '7'});
     assert.equal(await ended(db, ids), false);
     await put(db, "update public.agent_missions set status='running' where id=$1", [ids.developmentMission]);
-    assert.equal(await ended(db, ids), true, 'only his stop held it');
+    assert.equal(await ended(db, ids), true, 'only their stop held it');
   });
 
   assert.equal((await says(db, ids, 'resume')).status, 'running');
@@ -595,7 +560,7 @@ test('only a no of the owner or a newer finished version holds a covered project
   assert.equal(await holds(missionStopped(10), event('resume', 9)), null);
   for (const word of ['note', 'answer', 'approve', 'amend']) assert.equal(await holds(missionStopped(10), event(word, 9)), 'held_by_owner', word);
 
-  // His refusal of a coding run: the newest decision about it counts.
+  // Their refusal of a coding run: the newest decision about it counts.
   const decided = (decision, minutes, digit = 'd', of = ids.developmentJob) => async () => {
     await put(db, "insert into public.benchmark_lifecycle_proposals(id,owner_id,task_id,project_id,snapshot_hash,fingerprint,proposal,checkpoint,created_at,expires_at) values(repeat($1,64),$2,$3,$4,'x','x','{}','{}',now()-interval '1 day',now()+interval '1 day')", [digit, ids.owner, of, ids.project]);
     await put(db, "insert into public.benchmark_lifecycle_decisions(proposal_id,owner_id,decision,developer_approval_id,created_at) values(repeat($1,64),$2,$3,$4,now()-$5*interval '1 minute')", [digit, ids.owner, decision, decision === 'approved' ? ids.approval : null, minutes]);
@@ -608,7 +573,7 @@ test('only a no of the owner or a newer finished version holds a covered project
   assert.equal(await holds(decided('rejected', 10), () => set(db, ids, 'active_mission_id=null')), null, 'a run of an earlier mission');
   assert.equal(await holds(decided('rejected', 10), () => put(db, "update public.mission_assignments set role='work' where id=$1", [ids.developmentJob])), null, 'no coding job');
 
-  // A release that a person ended, and his word about a finished product.
+  // A release that a person ended, and their word about a finished product.
   const failedRelease = (reason, minutes, state = 'failed', of = ids) => () => put(db, `insert into public.project_releases(project_id,verified_sha,task_id,issue_number,repository,development_run_id,scope_prefixes,scope_hash,contract_hash,authorization_id,state,failure_reason,failed_from,failed_at,closed_at)
     values($1,repeat('ab',20),$2,7,'example/demo-game',4242,'["app/demo/"]',$3,repeat('c',64),gen_random_uuid(),$4,$5,'qualifying',now()-$6*interval '1 minute',now())`, [of.project, of.developmentJob, ids.scope, state, reason, minutes]);
   for (const [reason, answer] of [['cancelled_by_operator', 'held_by_owner'], ['pull_request_not_open', 'held_by_owner'], ['qualification_timeout', null], ['base_moved', null]]) {
@@ -644,7 +609,7 @@ test('only a no of the owner or a newer finished version holds a covered project
   for (const status of ['blocked', 'running']) assert.equal(await holds(() => version({paths: ['app/demo/']}), () => set(db, ids, `status='${status}'`)), null, 'only a finished one is held by a path');
   assert.equal(await holds(() => version({paths: ['app/demo/']}), () => set(db, ids, "status='completed',spec=spec-'allowedPaths'")), null);
 
-  // The newer version counts before his word: "resume" does not bring an old one back over it. What is not covered is never held.
+  // The newer version counts before their word: "resume" does not bring an old one back over it. What is not covered is never held.
   assert.equal(await holds(() => version({from: own}), missionStopped(10), event('resume', 5)), 'superseded');
   assert.equal(await holds(() => version({from: own}), missionStopped(10)), 'superseded');
   for (const step of [() => put(db, 'delete from public.developer_standing_authorizations'), () => set(db, ids, 'organization_version=0,max_missions=16')]) assert.equal(await holds(() => version({from: own}), missionStopped(10), step), null);
@@ -772,9 +737,9 @@ test('waiting for a coding run that is at work is no standstill', async () => {
   assert.deepEqual(await after(3, 'submitted', () => put(db, 'delete from public.developer_standing_authorizations')), standstill, 'not covered');
 });
 
-test('the owner of a covered project reads that it goes on, or that his own word holds it, and the reason stays recorded', async () => {
+test('the owner of a covered project reads that it goes on, or that their own word holds it, and the reason stays recorded', async () => {
   const {db, ids} = await planned({run: OVER}), old = 'Blocked at development: ' + UNNAMED;
-  // One message holds the state of a project: the last text is the one that he reads.
+  // One message holds the state of a project: the last text is the one that they read.
   const reads = (more, data = {detail: UNNAMED}) => apart(db, async () => { await more?.(); const p = await acted(db, ids, 'block', data); return [p.status, p.detail, p.impediment.impediment, (await texts(db, ids)).at(-1)]; });
   const covered = text => ['blocked', UNNAMED, UNNAMED, text];
   assert.deepEqual(await reads(), covered('The last step came to no usable result. The work goes on by itself after a short pause. Everything that is finished is kept.'));
@@ -784,7 +749,7 @@ test('the owner of a covered project reads that it goes on, or that his own word
   assert.deepEqual([status, detail, impediment, said.startsWith(old)], ['blocked', UNNAMED, UNNAMED, true]);
 });
 
-test("the owner's resume starts every stopped or paused covered project again, in the plan phase his words belong to the next version", async () => {
+test("the owner's resume starts every stopped or paused covered project again, in the plan phase their words belong to the next version", async () => {
   const {db, ids} = await planned({run: OVER});
   const said = (columns, word = 'resume', hash = null) => apart(db, async () => {
     await set(db, ids, `failures=3,lease=gen_random_uuid(),lease_until=now()+interval '1 minute',progress_signature='x',progress_since=now(),${columns}`);
@@ -1052,7 +1017,7 @@ const CALLS = {
     ...NAMED.flatMap(detail => [[detail, async (db, ids) => { await stopped(db, ids, detail, {rounds: 9}); return resume(db, ids.project); }], [detail + ' and nothing changed', async (db, ids) => { await stopped(db, ids, detail, {rounds: 9}); await same(db, ids); return resume(db, ids.project); }]]),
     ['a usage stop', async (db, ids) => { const detail = 'Actual provider usage exceeded reserved authority; receipt preserved for reconciliation.'; await stopped(db, ids, detail); await happened(db, ids, 'usage_stop', {previousStatus: 'running'}, 180); return resume(db, ids.project); }],
     ['a finished newer version', async (db, ids) => { await stopped(db, ids, STANDSTILL); await newer(db, ids, {from: ids.project}); return resume(db, ids.project); }],
-    ['a mission that he stopped', async (db, ids) => { await scalar(db, "select public.control_mission($1,'stop')", [ids.developmentMission]); await stopped(db, ids, STANDSTILL); return resume(db, ids.project); }],
+    ['a mission that they stopped', async (db, ids) => { await scalar(db, "select public.control_mission($1,'stop')", [ids.developmentMission]); await stopped(db, ids, STANDSTILL); return resume(db, ids.project); }],
     ['waiting', async (db, ids) => { await acted(db, ids, 'wait'); await set(db, ids, "progress_since=now()-interval '3 hours'"); return (await acted(db, ids, 'wait')).detail; }],
     ['a stop', async (db, ids) => (await acted(db, ids, 'block', {detail: UNNAMED})).impediment], ['an error', async (db, ids) => (await acted(db, ids, 'error', {detail: UNNAMED})).impediment],
     ['the recovery of an old build', async (db, ids) => { await retainedBuild(db, ids); return [await scalar(db, 'select public.project_org_retained_native_build_wait($1)', [ids.project]), await tick(db)]; }],
@@ -1066,10 +1031,10 @@ const CALLS = {
       await decide(db, [grant(ids)]); const between = await needed(), again = await tick(db); await decide(db, [order(ids), READY]); return [asked, between, again, await needed(), await tick(db)];
     }],
     ['what a lead waits for', async (db, ids) => { await set(db, ids, 'active_mission_id=null'); await put(db, "update public.project_work_packages set status='review' where id=$1", [ids.package]); return scalar(db, 'select public.project_org_management_resting($1,$2,null)', [ids.project, ids.root]); }],
-    ...['stop', 'pause', 'note', 'status'].map(word => ['his ' + word, (db, ids) => says(db, ids, word)]), ['his stop of a finished product', async (db, ids) => { await set(db, ids, "status='completed'"); return says(db, ids, 'stop'); }],
-    ...['blocked', 'paused'].map(status => [`his resume of a ${status} project`, async (db, ids) => { await set(db, ids, `status='${status}'`); return says(db, ids, 'resume'); }]),
-    ['his resume in the plan phase', async (db, ids) => { await set(db, ids, "status='blocked',phase='specification',approved_hash=null,approval_hash=null,active_mission_id=null"); return says(db, ids, 'resume'); }],
-    ['his resume with a hash', async (db, ids) => { await set(db, ids, "status='blocked'"); return says(db, ids, 'resume', ids.scope); }],
+    ...['stop', 'pause', 'note', 'status'].map(word => ['the word ' + word, (db, ids) => says(db, ids, word)]), ['a stop of a finished product', async (db, ids) => { await set(db, ids, "status='completed'"); return says(db, ids, 'stop'); }],
+    ...['blocked', 'paused'].map(status => [`the resume of a ${status} project`, async (db, ids) => { await set(db, ids, `status='${status}'`); return says(db, ids, 'resume'); }]),
+    ['a resume in the plan phase', async (db, ids) => { await set(db, ids, "status='blocked',phase='specification',approved_hash=null,approval_hash=null,active_mission_id=null"); return says(db, ids, 'resume'); }],
+    ['a resume with a hash', async (db, ids) => { await set(db, ids, "status='blocked'"); return says(db, ids, 'resume', ids.scope); }],
   ],
   assessment: [
     ['a tick', db => tick(db)], ['the evidence of its package', (db, ids) => scalar(db, 'select public.project_org_direct_package_evidence($1)', [ids.project])],
@@ -1080,7 +1045,7 @@ const CALLS = {
     ['an assessment without a result', async (db, ids) => { await put(db, "select public.fixture_lifecycle_mission($1,'refused',true)", [ids]); await put(db, "update public.agent_missions set status='blocked' where project_kind='assessment'"); await stopped(db, ids, UNIT, {rounds: 9}); return resume(db, ids.project); }],
     ['a coding window that is over', async (db, ids) => { const {mission} = await put(db, "select public.fixture_lifecycle_mission($1,'refused',true) l", [ids]).then(r => r.rows[0].l); await approval(db, ids); await bound(db, ids, mission);
       const live = await authority(db, mission); await put(db, "update public.benchmark_native_spending_approvals set deadline=now()-interval '1 hour'"); return [live, await authority(db, mission)]; }],
-    ['his resume', async (db, ids) => { await set(db, ids, "status='blocked'"); return says(db, ids, 'resume'); }],
+    ['the resume', async (db, ids) => { await set(db, ids, "status='blocked'"); return says(db, ids, 'resume'); }],
   ],
 };
 // Four kinds of projects that are not covered: one without an authorization, and three that have one.
