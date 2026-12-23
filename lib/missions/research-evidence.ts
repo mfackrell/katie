@@ -51,3 +51,12 @@ export function researchRecoveryEvidence(value:unknown,includeCandidate:boolean)
  const review=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw as Record<string,unknown>:{};
  return {...evidence,researchRecovery:{sourceMissionId:r.sourceMissionId,...(includeCandidate?{lastCandidate:r.lastCandidate}:{}),independentFindings:{verdict:review.verdict,findings:review.findings,clarification:review.clarification,checks:Array.isArray(review.checks)?review.checks.filter(c=>c&&typeof c==='object'&&(c as Record<string,unknown>).passed===false):[]}}};
 }
+/** The specification mission of a covered project (lib/projects/worker.ts marks it): its plan is revised until the independent review approves it. */
+export const isPlanRevision=(mission:{project_kind?:string|null;project_evidence?:unknown})=>
+ mission.project_kind==='specification'&&(mission.project_evidence as {planRevision?:unknown}|null)?.planRevision===true;
+/** Evidence that steers the workflow and is no evidence for a model. */
+export const WORKFLOW_EVIDENCE=['savedSpecificationCheckpoint','specificationRecovery','planRevision'];
+/** What a long instruction of a covered project hands over in the evidence instead (planningEvidence, lib/projects/worker.ts). */
+export function movedPlanningEvidence(evidence:Record<string,unknown>){
+ return Object.fromEntries(['organization','ownerClarifications'].filter(key=>evidence[key]!==undefined).map(key=>[key,evidence[key]]));
+}

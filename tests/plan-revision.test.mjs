@@ -1,0 +1,297 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {modules} from './helpers/load-project-modules.mjs';
+import {gameFixture} from './fixtures/game-project.mjs';
+
+// The plan of a covered project is revised until its independent review approves it. The project worker hands the newest
+// saved text and the reviews of the earlier versions to the next specification mission (selectPlanRevision), and the
+// mission worker shows them to the writer and the reviewer (lib/missions/plan-revision.ts). Every other project keeps the
+// recovery it had. The real workers run on recording stores; synthetic identifiers only.
+const load=modules();
+const {selectPlanRevision}=load('@/lib/projects/specification-recovery');
+const {digest,validateProjectPlan,canonical}=load('@/lib/projects/contract');
+const {PROJECT_ACCEPTANCE_IDS}=load('@/lib/projects/completion');
+const {fittedPlanRequest,IDENTICAL_PLAN}=load('@/lib/missions/plan-revision');
+const contract={path:'/board',scenarios:[{name:'Move token',steps:[{action:'click',selector:'#move'},{action:'expectText',selector:'#state',value:'Moved'}]}]};
+const plan=(version,more={})=>({name:'Token board',summary:`A usable board. Version ${version}.`,requirements:['Move the token.'],allowedPaths:['app/board/'],
+ milestones:[{title:'Board',instruction:'Build the board and its moves.',contract}],finalContract:contract,...more});
+const text=(...args)=>JSON.stringify(validateProjectPlan(plan(...args)));
+// Within the form of a plan, and above the 20,000 characters that its last milestone and the final contract share.
+const tooLong=version=>JSON.stringify(plan(version,{requirements:Array.from({length:30},(_,i)=>`Requirement ${i}: `+'the board keeps its state. '.repeat(17)),
+ milestones:[1,2].map(n=>({title:'Step '+n,instruction:`Step ${n}. `+'Build it. '.repeat(330),contract}))}));
+const TOO_LONG=/Specification exceeds the bounded/;
+const gameText=version=>{const f=gameFixture();return JSON.stringify(validateProjectPlan({name:'Counter',summary:`A complete original counter game. Version ${version}.`,requirements:['Counter starts at zero and increments by one'],
+ allowedPaths:f.allowedPaths,milestones:[{title:'Counter',instruction:'Implement the pure engine and the board.',contract:f.contract}],finalContract:f.contract,game:f.game}));};
+const OBJECTIVE='ORIGINAL USER OUTCOME (must remain authoritative):\nCreate a token board with a reset.';
+
+// The saved jobs of specification missions, one after the other. A version is {text}, {rejected} (it did not validate) or
+// {cut} (no text at all), with the findings of its review, 'pass', or null when no review judged it.
+let clock=Date.parse('2026-01-01T00:00:00Z');
+const at=()=>new Date(clock+=60000).toISOString();
+const refusal=(n,length=0)=>({verdict:'revise',findings:[`Open point ${n}: the reset has no scenario.`+'x'.repeat(length)],checks:PROJECT_ACCEPTANCE_IDS.map((id,i)=>({id,passed:i>0,evidence:i?'Checked.':`Open point ${n}: the reset has no scenario.`+'x'.repeat(length)}))});
+const passed={verdict:'pass',findings:[],checks:PROJECT_ACCEPTANCE_IDS.map(id=>({id,passed:true,evidence:'Checked.'}))};
+function written(versions,mission=randomUUID()){
+ return versions.flatMap(([saved,review],i)=>{
+  const key=i?'revision':'compose',job=(role,job_key,dependencies,status,result)=>({id:randomUUID(),mission_id:mission,job_key,role,status,dependencies,result,created_at:at(),updated_at:at()});
+  const writer=job(i?'revise':'compose',key,i?['review']:[],saved.text?'completed':'failed',saved.text?{text:saved.text}:saved.rejected?{rejectedSpecification:saved.rejected,detail:'Invalid project specification: Required'}
+   :{detail:'Model output incomplete: incomplete (max_output_tokens)',incompleteReason:'max_output_tokens',partialText:saved.cut});
+  return review?[writer,job('review',i?'review_again':'review',[key],'completed',review)]:[writer];
+ });
+}
+
+test('the next version starts from the newest text and takes the reviews of all earlier versions with it, the newest first',()=>{
+ const first=written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]]),second=written([[{text:text(3)},refusal(3)],[{text:text(4)},refusal(4)]]);
+ const r=selectPlanRevision([...second,...first]);
+ assert.deepEqual([r.checkpoint.status,r.checkpoint.sourceJobId,r.checkpoint.text,r.hasPriorDraft,r.fingerprint],['revise',second[2].id,text(4),true,null]);
+ assert.equal('fullSpecificationHash' in r.checkpoint,false);
+ assert.deepEqual(r.priorReviews,[second[3],second[1],first[3],first[1]].map(j=>({sourceJobId:j.id,sourceMissionId:j.mission_id,verdict:'revise'})),'references only: the findings of many rounds do not fit the evidence of a mission');
+ const many=selectPlanRevision(Array.from({length:10},(_,i)=>written([[{text:text(2*i+1)},refusal(2*i+1)],[{text:text(2*i+2)},refusal(2*i+2)]])).flat());
+ assert.equal(many.priorReviews.length,12);
+ assert.ok(JSON.stringify(many.priorReviews).length<2000);
+});
+
+test('a valid text that no review judged goes to the review; every other one goes back to its writer',()=>{
+ const unjudged=written([[{text:text(1)},refusal(1)],[{text:text(2)},null]]);
+ const saved=selectPlanRevision(unjudged);
+ assert.deepEqual([saved.checkpoint.status,saved.checkpoint.sourceJobId,saved.checkpoint.fullSpecificationHash],['unreviewed',unjudged[2].id,digest(plan(2))]);
+ assert.equal(selectPlanRevision(written([[{text:text(1)},passed]])).checkpoint.status,'revise','an approved plan whose requirements the owner changed');
+ const long=tooLong(3);
+ assert.throws(()=>validateProjectPlan(JSON.parse(long)),TOO_LONG);
+ assert.equal(selectPlanRevision(written([[{text:long},null]])).checkpoint.status,'revise','a text above the size limit of a plan');
+ assert.deepEqual(selectPlanRevision([]),{checkpoint:null,priorReviews:[],diagnostics:[],hasPriorDraft:false,fingerprint:null});
+});
+
+test('an answer without the form of a plan never replaces an earlier text that has it, and its failure is handed over',()=>{
+ for(const [bad,said] of [[{rejected:'I cannot write this plan.'},/Invalid project specification/],[{cut:'{"name":"Tok'},/max_output_tokens/]]){
+  const jobs=[...written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]]),...written([[bad,null]])],r=selectPlanRevision(jobs);
+  assert.deepEqual([r.checkpoint.status,r.checkpoint.text],['revise',text(2)]);
+  assert.equal(r.diagnostics.length,1);assert.match(r.diagnostics[0].detail,said);
+  const alone=selectPlanRevision(written([[bad,null]]));
+  assert.equal(alone.checkpoint?.text??null,bad.rejected??null);assert.match(alone.diagnostics[0].detail,said);
+ }
+ const early=[...written([[{cut:'{'},null]]),...written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]])];
+ assert.deepEqual(selectPlanRevision(early).diagnostics,[],'a failure before the newest text is over');
+});
+
+// A specification mission with the real mission worker. history: the jobs of the earlier missions, oldest first.
+// Both workers are loaded once; desk is the store of the test that runs.
+let desk;
+const {executeClaim}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async id=>desk.missions.get(id),
+ rpc:async(name,args)=>{assert.equal(name,'commit_mission_work');desk.commits.push(args);return true;}}})('@/lib/missions/worker');
+function mission({history=[],covered=true,profile=null,research='Reviewed research: the board needs no server.',evidence={}}={}){
+ const project=randomUUID(),recovery=selectPlanRevision(history),missions=new Map(),commits=[],inputs=[];
+ for(const id of new Set(history.map(j=>j.mission_id)))missions.set(id,{mission:{id,project_id:project,project_kind:'specification'},jobs:history.filter(j=>j.mission_id===id)});
+ const {text:_text,...reference}=recovery.checkpoint??{};
+ const m={id:randomUUID(),project_id:project,project_kind:'specification',objective:OBJECTIVE,status:'running',
+  team:[{id:randomUUID(),config:{instructions:'Write the plan.'}},{id:randomUUID(),config:{instructions:'Review independently.'}}],
+  project_evidence:{...(covered?{planRevision:true}:{}),...(profile?{projectProfile:profile}:{}),reviewedResearch:{text:research,reviewedMissionId:randomUUID(),phase:'research'},
+   ...(recovery.checkpoint?{savedSpecificationCheckpoint:reference,specificationRecovery:{fingerprint:null,priorReviews:recovery.priorReviews,diagnostics:recovery.diagnostics}}:{}),...evidence}};
+ const jobs=[];missions.set(m.id,{mission:m,jobs});
+ // Runs one job. answer: what the model returns, or a function of what it is shown.
+ const run=async(role,key,answer,{result=null,instruction='Produce the assigned specification.',dependencies=[]}={})=>{
+  const job={id:randomUUID(),mission_id:m.id,job_key:key,role,agent_id:m.team[role==='review'?1:0].id,instruction,status:'running',payload:{},result,dependencies,attempts:1,lease:randomUUID()};
+  jobs.push(job);desk={missions,commits};
+  const model=async(claim,instructions,input)=>{
+   const shown=JSON.parse(input.split('\nEvidence and candidate:\n').at(-1));inputs.push({key,instructions,input,shown});
+   return {text:typeof answer==='function'?answer(shown):answer,model:'fixture'};
+  };
+  try{await executeClaim({mission:m,job},model);}
+  catch(error){jobs.splice(jobs.indexOf(job),1);return {error:error.message,saved:error.partial};}
+  Object.assign(job,{status:'completed',result:commits.at(-1).p_result});return {commit:commits.at(-1)};
+ };
+ return {m,run,commits,inputs,jobs};
+}
+const review=(verdict,findings='Checked.')=>JSON.stringify({verdict,findings,checks:PROJECT_ACCEPTANCE_IDS.map((id,i)=>({id,passed:verdict==='approve'||i>0,evidence:verdict==='approve'||i>0?'Checked.':findings}))});
+
+test('the writer of the next mission gets the current plan and every review of the earlier versions complete',async()=>{
+ const history=[...written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]]),...written([[{text:text(3)},refusal(3)],[{text:text(4)},refusal(4)]])];
+ const h=mission({history});
+ assert.ok((await h.run('compose','compose',text(5))).commit);
+ const {shown,instructions}=h.inputs[0];
+ assert.deepEqual(shown.previousPlan.specification,JSON.parse(text(4)));
+ assert.match(shown.previousPlan.status,/not approved/);assert.equal(shown.previousPlan.characterLimit,20000);
+ assert.deepEqual(shown.priorReviewFindings.map(r=>r.findings[0]),[4,3,2,1].map(n=>`Open point ${n}: the reset has no scenario.`));
+ assert.equal(shown.objective,OBJECTIVE);assert.match(shown.projectEvidence.reviewedResearch.text,/no server/);
+ for(const key of ['savedSpecificationCheckpoint','specificationRecovery','planRevision'])assert.equal(key in shown.projectEvidence,false);
+ const other=mission({covered:false});await other.run('compose','compose',text(5));
+ assert.equal(instructions,other.inputs[0].instructions,'the instructions of the writer are the ones of every specification');
+
+ // Its reviewer gets the same history, and the same instructions as the reviewer of every other specification.
+ await h.run('review','review',review('revise','Open point 5: the reset has no scenario.'),{dependencies:['compose']});
+ await h.run('revise','revision',text(6),{instruction:'Resolve these findings.',dependencies:['review']});
+ await h.run('review','review_again',review('approve'),{dependencies:['revision']});
+ await other.run('review','review',review('approve'),{dependencies:['compose']});
+ const [,first,revision,again]=h.inputs,fresh=other.inputs[1];
+ assert.equal(first.instructions,fresh.instructions);assert.equal(again.instructions,fresh.instructions);
+ assert.deepEqual(first.shown.priorFindings.map(r=>r.findings[0]).slice(0,2),['Open point 4: the reset has no scenario.','Open point 3: the reset has no scenario.']);
+ assert.deepEqual(JSON.parse(again.shown.candidate.result.text),JSON.parse(text(6)));
+ assert.match(again.shown.priorFindings[0].findings[0],/Open point 5/);assert.equal(again.shown.priorFindings.length,5);
+ assert.match(revision.shown.priorReviewFindings[0].findings[0],/Open point 5/);assert.equal(revision.shown.priorReviewFindings.length,5);
+ assert.equal(h.commits.at(-1).p_mission_status,'completed');
+});
+
+test('a version that a review refused already is not reviewed again: its writer is told, and the next answer counts',async()=>{
+ const history=written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]]);
+ for(const same of [text(1),text(2),JSON.stringify(plan(2),null,1)]){
+  const h=mission({history}),first=await h.run('compose','compose',same);
+  assert.match(first.error,/identical to one that the independent review refused/);assert.equal(h.commits.length,0);
+  assert.equal(first.saved.specificationValidationFeedback,IDENTICAL_PLAN);
+  const second=await h.run('compose','compose',text(3),{result:first.saved});
+  assert.equal(second.commit.p_result.text,text(3));
+  assert.match(h.inputs[1].shown.specificationValidationFeedback,/Change the specification until every finding in priorReviewFindings is resolved/);
+  assert.equal(h.inputs[1].shown.priorReviewFindings.length,2);
+ }
+ // The second half of a mission is held to the same rule.
+ const h=mission();
+ await h.run('compose','compose',text(1));await h.run('review','review',review('revise','The reset has no scenario.'),{dependencies:['compose']});
+ assert.match((await h.run('revise','revision',text(1),{dependencies:['review']})).error,/identical to one that the independent review refused/);
+ assert.ok((await h.run('revise','revision',text(2),{dependencies:['review']})).commit);
+});
+
+test('a saved game plan that was refused is not handed to a review again without a change',async()=>{
+ const refused=written([[{text:gameText(1)},refusal(1)],[{text:gameText(2)},refusal(2)]]),h=mission({history:refused,profile:'game'});
+ const stuck=await h.run('compose','compose',()=>gameText(3),{result:{rejectedSpecification:gameText(2),specificationValidationFeedback:'Saved'}});
+ assert.equal(stuck.commit.p_result.text,gameText(3));assert.equal(h.inputs.length,1,'the writer is asked');
+ assert.equal(h.inputs[0].shown.priorReviewFindings.length,2);assert.ok(h.inputs[0].shown.projectEvidence.reviewedResearch,'the research stays with a draft that has reviews');
+ // A saved draft that validates now and that no review refused still goes to the review without a new request.
+ const other=mission({profile:'game'});
+ assert.equal((await other.run('compose','compose',()=>assert.fail('No request'),{result:{rejectedSpecification:gameText(1),specificationValidationFeedback:'Saved'}})).commit.p_result.recovery.kind,'revalidated_saved_specification');
+});
+
+test('a plan that breaks the form returns to its writer with the reason, in the mission and at the start of the next one',async()=>{
+ const long=tooLong(3);
+ const h=mission(),first=await h.run('compose','compose',long);
+ assert.match(first.error,/^Invalid project specification: Specification exceeds/);assert.equal(first.saved.rejectedSpecification,long);
+ assert.ok((await h.run('compose','compose',text(1),{result:first.saved})).commit);
+ const again=h.inputs[1].shown;
+ assert.match(again.rejectedDraft.currentValidation,TOO_LONG);assert.equal(again.rejectedDraft.characterLimit,20000);assert.deepEqual(again.rejectedDraft.specification,JSON.parse(long));
+ assert.equal(again.rejectedDraft.characters,canonical(JSON.parse(long)).length);
+
+ // Production's second project: both versions of its first mission were too long, and the review judged them all the same.
+ const next=mission({history:written([[{text:long},refusal(1)],[{text:long.replace('Version 3','Version 4')},refusal(2)]])});
+ assert.ok((await next.run('compose','compose',text(5))).commit);
+ const shown=next.inputs[0].shown;
+ assert.match(shown.specificationValidationFeedback,TOO_LONG);assert.match(shown.rejectedDraft.specification.summary,/Version 4/);
+ assert.deepEqual(shown.priorReviewFindings.map(r=>r.findings[0]),['Open point 2: the reset has no scenario.','Open point 1: the reset has no scenario.']);
+ // A project that is not covered keeps its rule: the worker saves the text and the approval step judges it.
+ assert.equal((await mission({covered:false}).run('compose','compose',long)).commit.p_result.text,long);
+});
+
+test('a saved plan is only read from the same project',async()=>{
+ const h=mission({history:written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]])});
+ h.m.project_id=randomUUID();
+ assert.match((await h.run('compose','compose',text(3))).error,/does not belong to this project/);
+});
+
+test('findings of any size reach the writer: a long instruction points to them, and only the oldest evidence is left out',async()=>{
+ const h=mission();
+ await h.run('compose','compose',text(1));
+ await h.run('review','review',review('revise','The reset has no scenario. '.repeat(400)),{dependencies:['compose']});
+ const [revision]=h.commits.at(-1).p_children;
+ assert.equal(revision.instruction,'Resolve every substantive finding of the independent review. They are listed complete in priorReviewFindings.');
+ await h.run('revise','revision',text(2),{instruction:revision.instruction,dependencies:['review']});
+ assert.equal(h.inputs.at(-1).shown.priorReviewFindings[0].findings.join('').length>=10000,true);
+
+ const history=Array.from({length:6},(_,i)=>written([[{text:text(2*i+1)},refusal(2*i+1,12000)],[{text:text(2*i+2)},refusal(2*i+2,12000)]])).flat();
+ const {missionInputLimit}=load('@/lib/missions/request-budget'),full=mission({history});
+ await full.run('compose','compose',text(13));await full.run('review','review',review('approve'),{dependencies:['compose']});
+ for(const [{shown,input,key},list] of [[full.inputs[0],'priorReviewFindings'],[full.inputs[1],'priorFindings']]){
+  assert.ok(input.length<=missionInputLimit({mission:full.m,job:{role:key}}));assert.equal(missionInputLimit({mission:full.m,job:{role:key}}),96000);
+  const [newest]=shown[list];
+  assert.equal(newest.findings[0],refusal(12,12000).findings[0],'the review of the current plan is complete');
+  assert.ok(shown[list].length>1&&shown[list].length<12);assert.equal(shown.olderReviewsLeftOut,12-shown[list].length);
+  assert.equal(shown.objective,OBJECTIVE);assert.match(shown.projectEvidence.reviewedResearch.text,/no server/);
+ }
+});
+
+test('what a request leaves out has an order: the oldest reviews, the end of the research, the old text, and never the requirements',()=>{
+ const request={objective:'o'.repeat(2000),projectEvidence:{reviewedResearch:{text:'r'.repeat(9000)}},previousPlan:{status:'EARLIER',specification:{body:'p'.repeat(9000)}},priorReviewFindings:[4,3,2,1].map(n=>({key:String(n),findings:[String(n).repeat(3000)]}))};
+ const at=limit=>fittedPlanRequest(request,r=>JSON.stringify(r).length<=limit);
+ assert.deepEqual(at(40000),request,'nothing is left out of a request that fits');
+ const some=at(29000);assert.deepEqual(some.priorReviewFindings.map(r=>r.key),['4','3']);assert.equal(some.olderReviewsLeftOut,2);assert.equal(some.projectEvidence.reviewedResearch.text.length,9000);
+ const newest=at(22000);assert.deepEqual(newest.priorReviewFindings,[request.priorReviewFindings[0]]);assert.equal(newest.projectEvidence.reviewedResearch.text.length+newest.projectEvidence.reviewedResearch.leftOutCharacters,9000);
+ assert.ok(newest.projectEvidence.reviewedResearch.text.length>=4000);assert.ok(newest.previousPlan.specification);
+ const old=at(12000);assert.equal(old.previousPlan.specification,undefined);assert.match(old.previousPlan.leftOut,/Write the complete specification anew/);assert.deepEqual(old.priorReviewFindings,[request.priorReviewFindings[0]]);
+ for(const r of [some,newest,old])assert.equal(r.objective,request.objective);
+ assert.equal(fittedPlanRequest(request,()=>false),request,'what can never fit is refused by the size check of every request');
+});
+
+// The real project worker on a recording store. answers: what the database says to a call; saved: rows of mission_assignments.
+const {runProjectBatch}=modules({
+ '@/lib/projects/store':{projectRpc:(...args)=>desk.projectRpc(...args),projectRuns:async()=>desk.runs,acceptanceBinding:c=>c,milestoneEvidence:async()=>desk.evidence()},
+ '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:table=>rows(table==='mission_assignments'?desk.saved:[])})},
+ '@/lib/missions/store':{readMission:async id=>desk.missions.get(id)},'@/lib/agents/store':{readTask:async id=>({id})},
+ '@/lib/agents/development':{dispatchOwnerRenewedNativeDevelopment:async()=>false,recoverUnusedNativeStartup:async()=>false,projectAcceptanceSchema:load('@/lib/agents/development').projectAcceptanceSchema,developmentPreview:async()=>null,maintainDeliveryAuthorizations:async()=>{}},
+ '@/lib/projects/organization':{organizationProjectEvidence:async()=>desk.organization},
+ '@/lib/projects/preview':{advanceDeployedPreview:async()=>null,verifyDeployedPreview:async()=>{throw Error('not used');},PreviewAccessUnavailable:class extends Error{}},
+})('@/lib/projects/worker');
+function rows(data){
+ const q=Object.fromEntries(['select','update','eq','neq','not','in','is','lt','gt','order','range'].map(k=>[k,()=>q])),none=async()=>({data:null,error:null}),all=async()=>({data,error:null});
+ return Object.assign(q,{limit:async()=>({data:[],error:null}),maybeSingle:none,single:none,returns:all,then:ok=>all().then(ok)});
+}
+function coordinator({project={},mission=null,runs=[],saved=[],answers={},organization={}}){
+ const calls=[],missions=new Map(runs.map(r=>[r.mission_id,{mission:{id:r.mission_id,project_id:null,status:r.outcome?.superseded?'blocked':'completed',result:r.kind==='research'?'Reviewed research: the board needs no server.':null},jobs:[]}]));
+ const p={id:randomUUID(),actor_id:randomUUID(),chat_id:randomUUID(),objective:'Create a token board with a reset.',clarifications:'',repository_id:randomUUID(),repository_full_name:'example/board',status:'running',phase:'specification',
+  spec:null,approval_hash:null,approved_hash:null,baseline_sha:'a'.repeat(40),verified_sha:null,preview:null,milestone_index:0,cycles:0,max_cycles:8,max_missions:64,token_allowance:600000,team:[],profile:'software',
+  deadline:new Date(Date.now()+3600000).toISOString(),active_mission_id:mission?.id??null,lease:randomUUID(),detail:null,result:null,organization_version:1,...project};
+ if(mission)missions.set(mission.id,{mission:{project_id:p.id,...mission},jobs:[]});
+ const own={runs,saved,missions,organization,
+  evidence:()=>runs.map(r=>({phase:r.kind,missionStatus:r.outcome?.superseded?'blocked':'completed',result:missions.get(r.mission_id).mission.result,evidence:r.outcome??{}})),
+  projectRpc:async(name,args)=>{
+   calls.push({name,args:structuredClone(args)});
+   if(name==='claim_work_project')return structuredClone(p);
+   if(name in answers)return answers[name];
+   return name==='project_dispatch_recovery_candidates'?[]:name==='finish_work_project'?true:name==='project_provider_mode'?false:null;
+  }};
+ const pass=async()=>{desk=own;const quiet=[console.error,console.warn,console.info];console.error=console.warn=console.info=()=>{};try{return await runProjectBatch();}finally{[console.error,console.warn,console.info]=quiet;}};
+ return {p,pass,calls,started:()=>calls.find(c=>c.name==='finish_work_project'&&c.args.p_action==='child')?.args.p_data,named:name=>calls.filter(c=>c.name===name)};
+}
+const research=()=>({kind:'research',mission_id:randomUUID(),ordinal:1,milestone_index:0,outcome:{reviewedMissionId:randomUUID()}});
+const endedRun=(mission_id,ordinal)=>({kind:'specification',mission_id,ordinal,milestone_index:0,outcome:{superseded:true,reason:'plan_refused'}});
+
+test('the project worker starts the next version from the newest saved plan, however many versions were refused and whatever was used',async()=>{
+ const versions=Array.from({length:5},(_,i)=>written([[{text:text(2*i+1)},refusal(2*i+1)],[{text:text(2*i+2)},refusal(2*i+2)]])),runs=[research(),...versions.map((v,i)=>endedRun(v[0].mission_id,i+2))];
+ const covered={project_usage_metered:true},c=coordinator({runs,saved:versions.flat(),answers:covered,project:{token_allowance:1000,max_missions:1}});
+ await c.pass();
+ const {evidence,kind,objective}=c.started();
+ assert.equal(kind,'specification');assert.equal(evidence.planRevision,true);
+ assert.deepEqual([evidence.savedSpecificationCheckpoint.status,evidence.savedSpecificationCheckpoint.sourceJobId],['revise',versions[4][2].id]);assert.equal('text' in evidence.savedSpecificationCheckpoint,false);
+ assert.equal(evidence.specificationRecovery.priorReviews.length,10);assert.equal(evidence.specificationRecovery.priorReviews[0].sourceJobId,versions[4][3].id);
+ assert.match(evidence.reviewedResearch.text,/no server/);assert.match(objective,/Create a token board with a reset\./);assert.match(objective,/Produce ONLY the requested project specification JSON/);
+ // Another project keeps its bounds: the same refused plan does not start again without a figure that allows it.
+ const other=coordinator({runs,saved:versions.flat(),answers:{project_usage_metered:false},project:{token_allowance:1000,max_missions:1}});await other.pass();
+ assert.equal(other.started(),undefined);
+});
+
+test('a plan that passed its review without a valid form goes back to its writer in a covered project, and nothing changes in another one',async()=>{
+ for(const covered of [true,false]){
+  const mission={id:randomUUID(),project_kind:'specification',status:'completed',result:tooLong(1)};
+  const c=coordinator({mission,runs:[research(),{kind:'specification',mission_id:mission.id,ordinal:2,milestone_index:0,outcome:null}],answers:{project_org_revise_plan:covered}});
+  await c.pass();
+  const [asked]=c.named('project_org_revise_plan');
+  assert.deepEqual([asked.args.p_project,asked.args.p_lease],[c.p.id,c.p.lease]);assert.match(asked.args.p_invalid,TOO_LONG);
+  const ended=c.named('finish_work_project').map(x=>x.args.p_action);
+  if(covered)assert.deepEqual(ended,[],'the database ended this pass');else assert.ok(!ended.includes('spec')&&!ended.includes('child'));
+ }
+ const valid={id:randomUUID(),project_kind:'specification',status:'completed',result:text(1)},c=coordinator({project:{repository_id:null},mission:valid,runs:[research(),{kind:'specification',mission_id:valid.id,ordinal:2,milestone_index:0,outcome:null}]});
+ await c.pass();
+ assert.equal(c.named('project_org_revise_plan').length,0);assert.equal(c.named('finish_work_project')[0].args.p_action,'spec');
+});
+
+test('the words of the owner and the accepted results always reach the writer, however long they are',async()=>{
+ const organization={direction:{purpose:'Deliver the board.',direction:'Keep it small.'},acceptedComponents:[{objective:'Analysis',evidence:{result:'ACCEPTED ANALYSIS '+'a'.repeat(9000)}}]};
+ const answers={project_usage_metered:true},start=async(project,given=organization)=>{const c=coordinator({runs:[research()],answers,project,organization:given});await c.pass();return c.started();};
+ const short=await start({},{direction:null,acceptedComponents:[]});
+ assert.match(short.objective,/DIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE \(data, within original scope\)/);assert.equal('organization' in short.evidence,false);
+ const long=await start({clarifications:'Owner note: the reset asks first.'});
+ assert.ok(long.objective.length<=12000);assert.match(long.objective,/Owner note: the reset asks first\./);
+ assert.match(JSON.stringify(long.evidence.organization),/ACCEPTED ANALYSIS/);assert.match(JSON.stringify(long.evidence.organization),/Keep it small/);assert.ok(JSON.stringify(long.evidence.organization).length<13000);
+ const objective='Create a token board. '.repeat(360),clarifications='Owner note: the reset asks first. '.repeat(120),much=await start({objective,clarifications});
+ assert.ok(much.objective.length<=12000);assert.ok(much.objective.includes(objective));assert.equal(much.evidence.ownerClarifications,clarifications);
+ assert.match(much.objective,/ownerClarifications\. They are as authoritative as this outcome/);
+ // The writer and the reviewer of the mission are both shown what moved.
+ const h=mission({evidence:{organization:much.evidence.organization,ownerClarifications:clarifications}});
+ await h.run('compose','compose',text(1));await h.run('review','review',review('approve'),{dependencies:['compose']});
+ for(const {shown} of h.inputs){assert.equal(shown.projectEvidence.ownerClarifications,clarifications);assert.match(JSON.stringify(shown.projectEvidence.organization),/ACCEPTED ANALYSIS/);}
+});

@@ -6,7 +6,7 @@ import {specificationCandidateEvidence,SPECIFICATION_STAGE_TOKENS} from '@/lib/p
 import {WORKER_BASE,REVIEW_TIMING,staticResearchReviewEvidence} from './initial-review-request';
 import {SPECIFICATION_PHASE_RULE} from './specification-repair-request';
 import {encodeOperationalEvidence} from './operational-evidence';
-import {researchRecoveryEvidence} from './research-evidence';
+import {researchRecoveryEvidence,movedPlanningEvidence} from './research-evidence';
 import {measureDeliverable} from './review-length';
 import {missionOutputLimit,fitsMissionEnvelope,missionInputLimit,CONTINUATION_SPECIFICATION_TOKENS} from './request-budget';
 import type {Assignment,Claim} from './types';
@@ -58,7 +58,7 @@ export function initialSpecificationReviewRequest(claim:Claim,jobs:Assignment[])
  const recovery=persisted.recoveryCoverage as {sourceMissionId?:string;findings?:string}|undefined;
  const projectEvidence={projectProfile:'game',reviewedResearch:persisted.reviewedResearch,reviewedResearchMissionId:research?.reviewedMissionId,
   recoverySourceMissionId:recovery?.sourceMissionId,recoveryValidationFindings:recovery?.findings,
-  originalEvidence:'The full reviewed research is included; earlier drafts remain in durable mission records'};
+  originalEvidence:'The full reviewed research is included; earlier drafts remain in durable mission records',...movedPlanningEvidence(persisted)};
  const payload={objective:mission.objective,projectEvidence,
   candidate:{key:target.job_key,result:substantive(target.result)},
   measuredLength:measureDeliverable(mission.objective,target.result.text),

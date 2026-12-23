@@ -1,5 +1,6 @@
 import {rpc} from './store';
 import {measureDeliverable} from './review-length';
+import {isPlanRevision} from './research-evidence';
 import {readOnlyRepositoryObjective,DEFAULT_WORK_OUTPUT_TOKENS,RESEARCH_TOOL_TOKENS_PER_CALL,type Claim} from './types';
 import {SPECIFICATION_STAGE_TOKENS} from '@/lib/projects/specification-recovery';
 
@@ -40,7 +41,7 @@ export function missionInputLimit(claim:Claim):number {
  // native counting and the existing fenced reservation still admit each call.
  const repositoryAudit=Boolean(claim.mission.repository_id)&&readOnlyRepositoryObjective(claim.mission.objective);
  const operationalAudit=/\baudit\b/i.test(claim.mission.objective)&&/\b(?:workflow|operational|assignment histor|execution record)/i.test(claim.mission.objective);
- const recoveredSpecificationStage=['review','revise'].includes(claim.job.role)&&claim.mission.project_kind==='specification'&&Boolean(evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery);
+ const recoveredSpecificationStage=isPlanRevision(claim.mission)||['review','revise'].includes(claim.job.role)&&claim.mission.project_kind==='specification'&&Boolean(evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery);
  // A complete generated game completion report must fit its independent review.
  // Keep compose output bounds unchanged; native token/$ admission is authoritative.
  const gameCompletionReview=claim.job.role==='review'&&Boolean(evidence?.gameContract||evidence?.gameRules)&&['development','assessment'].includes(claim.mission.project_kind??'');
@@ -59,7 +60,7 @@ export function missionOutputLimit(claim:Claim,input:string):number {
   if(claim.mission.project_kind==='specification'&&(claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game')return (claim.mission.project_evidence as {specificationBudget?:{version?:number}})?.specificationBudget?.version===2?10000:16000;
   // Recovery needs room for retained input findings, not a larger deliverable.
   const evidence=claim.mission.project_evidence as {savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown}|null;
-  if(claim.mission.project_kind==='specification'&&evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery)return 6000;
+  if(claim.mission.project_kind==='specification'&&evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery&&!isPlanRevision(claim.mission))return 6000;
   const limit=measureDeliverable(claim.mission.objective,'').wordLimit;
   return missionInputLimit(claim)>48000&&(limit===null||limit>1200)?12000:6000;
  }
