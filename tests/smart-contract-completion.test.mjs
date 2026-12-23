@@ -241,6 +241,7 @@ test('the registered files of a game are part of every package of it, whatever f
   // A run names at most twelve files, and a lead that lists none has not decided yet: both are refused by name, never completed by half.
   assert.deepEqual(listed(files(10))[0], [...files(10), engine, player]);
   for (const paths of [files(11), files(12), [], undefined]) assert.deepEqual(listed(paths).slice(0, 2), [paths, ['app/game/']]);
+  assert.deepEqual(listed(['app/game/page.tsx'], [])[1], [], 'a scope that nobody named is not made up from the registered files');
   assert.deepEqual(listed(['app/game/page.tsx'], ['app/game/'], []), [['app/game/page.tsx'], ['app/game/'], [], []], 'other projects register no files');
 });
 

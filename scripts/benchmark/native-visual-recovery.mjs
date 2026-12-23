@@ -9,7 +9,9 @@ import {isDeepStrictEqual} from 'node:util';
 const sourceVisualModule=new URL('../project-visual-check.mjs',import.meta.url);
 const {readVisualEvidence,visualHash,VISUAL_PROFILES}=await import(existsSync(sourceVisualModule)?sourceVisualModule.href:new URL('../project-tools/project-visual-check.mjs',import.meta.url).href);
 
-const archiveLimit=8*1024*1024,manifestLimit=64*1024,imageLimit=250000;
+// The manifest holds the findings of six captures, as before, and up to 16 KiB more for the records of the review sheets,
+// whose labels carry the names of scenarios.
+const archiveLimit=8*1024*1024,manifestLimit=(64+16)*1024,imageLimit=250000;
 const sha=value=>typeof value==='string'&&/^[a-f0-9]{40}$/.test(value);
 const digest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const fail=reason=>{throw Error('NATIVE_VISUAL_RECOVERY_DENIED: '+reason);};

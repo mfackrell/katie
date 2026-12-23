@@ -34,16 +34,16 @@ function zip(entries){
 // What a review sheet of the capture `p` is made of, as the browser check hands it over. Bytes after the end of a JPEG do not
 // change the picture: `padding` makes every picture as large as the evidence allows.
 const jpeg=async(width,height,background,padding=0)=>{const image=await sharp({create:{width,height,channels:3,background}}).jpeg().toBuffer();return padding?Buffer.concat([image,randomBytes(padding-image.length)]):image;};
-async function sheet(p,padded){
- const {width,height}=p,turned={width:height,height:width},panels=[{label:'last screen of "Place a mark"',width,height},...(p.isMobile?[{label:'landscape, as opened',...turned},{label:'landscape, last screen of "Place a mark"',...turned}]:[])];
+async function sheet(p,padded,name){
+ const {width,height}=p,turned={width:height,height:width},panels=[{label:`last screen of "${name}"`,width,height},...(p.isMobile?[{label:'landscape, as opened',...turned},{label:`landscape, last screen of "${name}"`,...turned}]:[])];
  for(const [i,panel] of panels.entries())panel.image=await jpeg(panel.width,panel.height,['#664422','#226644','#442266'][i],padded&&SHEET.maxPanelBytes);
  const layout=sheetLayout(p,[{width,height},...panels]);return{image:await jpeg(layout.width,layout.height,'#ffffff',padded&&SHEET.maxBytes),panels};
 }
-async function fixture(t,{comparison=false,action='review',passed=true,sheets=false,padded=false}={}){
+async function fixture(t,{comparison=false,action='review',passed=true,sheets=false,padded=false,name='Place a mark',issues=[{code:'control-size',element:'#button',detail:'Small target'}]}={}){
  const root=mkdtempSync(join(tmpdir(),'native-visual-recovery-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const head='a'.repeat(40),prior='b'.repeat(40),projectId='11111111-1111-4111-8111-111111111111',contractHash='c'.repeat(64);
  const identity={headSha:head,projectId,contractHash};
- const captures=await Promise.all(VISUAL_PROFILES.map(async p=>({...p,passed,issues:passed?[]:[{code:'control-size',element:'#button',detail:'Small target'}],image:await jpeg(p.width,p.height,'#224466',padded&&250_000),...(sheets?{sheet:await sheet(p,padded)}:{})})));
+ const captures=await Promise.all(VISUAL_PROFILES.map(async p=>({...p,passed,issues:passed?[]:issues,image:await jpeg(p.width,p.height,'#224466',padded&&250_000),...(sheets?{sheet:await sheet(p,padded,name)}:{})})));
  const current=join(root,'source');saveVisualEvidence(current,visualManifest(identity,captures),captures);
  let evidence=readVisualEvidence(current,identity);
  if(comparison){const previous=join(root,'previous');saveVisualEvidence(previous,visualManifest({...identity,headSha:prior},captures),captures);evidence=await createVisualComparison(current,previous);}
@@ -291,4 +291,8 @@ test('the largest evidence a candidate can have fits one recovery archive, on a 
  // The sheets of a later review are composed anew: here from plain colours, so what they may take is added.
  const later=await fixture(t,{sheets:true,padded:true,comparison:true,action:'final-review'}),composed=later.evidence.images.reduce((sum,image)=>sum+image.bytes,0);
  assert.ok(zip(later.files).length-composed+4*SHEET.maxBytes+2*250_000<=limit,String(zip(later.files).length));
+ // The findings of its captures may be as many and as long as without sheets, and the name of a scenario as long as a label takes.
+ const issues=Array.from({length:32},(_,i)=>({code:'control-size',element:'button Square '+i,detail:'x'.repeat(200)}));
+ const full=await fixture(t,{sheets:true,passed:false,action:'repair',issues,name:'🏁'.repeat(120)}),size=full.files.find(file=>file.name.endsWith('/manifest.json')).bytes.length;
+ assert.ok(size>64*1024,String(size));assert.equal((await full.restore()).evidence.manifestHash,full.evidence.manifestHash);
 });

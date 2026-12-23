@@ -923,10 +923,11 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   six capture profiles and with the four phones turned sideways. `cells`
   (`[columns, rows]`) is the grid inside the element: each cell needs the
   smallest target size, 44 pixels on a phone and 24 on a desktop. This is
-  judged when the page has opened, after every passed assertion and at the end
-  of a scenario, never directly after a click or an input, when the page may be
-  on its way to the next state. Animations are measured at rest, and the page
-  keeps its state. The finding `first-screen` names the element, the edges or
+  judged when the page has opened and loads nothing more, after every passed
+  assertion and at the end of a scenario, never directly after a click or an
+  input, when the page may be on its way to the next state. Animations are
+  measured at rest, a paused one where the page paused it, and the page keeps
+  its state. The finding `first-screen` names the element, the edges or
   sizes that miss and the remedy. A contract without the key is checked as
   before.
 - What the reviewer sees: the picture of a phone profile is a sheet of labelled
@@ -960,25 +961,27 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   strict format of its answer (`projectPlanOutput`) would turn an optional key
   into a required one.
 - **The current format of a game.** A new draft needs acceptance `schemaVersion`
-  2 and a `firstscreen` in `finalContract`. This is checked where the mission
-  worker receives a draft or takes up a saved one that was refused
-  (`lib/projects/specification-admission.ts`). Everything that is wrong goes back
-  to the writer in one message, together with what the plan validator finds, and
-  counts as one of the three drafts of a specification assignment. Nothing that
-  was accepted before is checked again: not a stored plan, and not a composition
-  taken over from an earlier mission. The follow-up of a game in `schemaVersion`
-  1 may stay in that version, and so may the revision of a candidate in it within
-  its mission. The next mission of a covered project writes the complete plan, so
-  it writes the current format: what its first request says about the earlier
-  version names everything that version lacks. Three refused drafts end a
-  mission as three invalid ones do, and a covered project goes on from the last
-  of them.
+  2 and a `firstscreen` in `finalContract`, and it opens its positions at the
+  path of `finalContract`, the only page that is asked to know them. This is
+  checked where the mission worker receives a draft or takes up a saved one that
+  was refused (`lib/projects/specification-admission.ts`). Everything that is
+  wrong goes back to the writer in one message, together with what the plan
+  validator finds, and counts as one of the three drafts of a specification
+  assignment. Nothing that was accepted before is checked again: not a stored
+  plan, and not a composition taken over from an earlier mission. The follow-up
+  of a game in `schemaVersion` 1 may stay in that version, and so may the
+  revision of a candidate in it within its mission. The next mission of a
+  covered project writes the complete plan, so it writes the current format:
+  what its first request says about the earlier version names everything that
+  version lacks. Three refused drafts end a mission as three invalid ones do,
+  and a covered project goes on from the last of them.
 - **A grid that cannot fit** is refused before any code is written. The server
   compares its cells with the window that Katie's header and sidebar leave to the
   route in every profile (`firstScreenFeasibility`). Routes under
   `/project-pilots/` have neither. The refusal names such a route when the grid
   fits there, and otherwise asks for the container in which the grid scrolls,
-  without `cells`. A route that the brief names keeps leading to the page.
+  without `cells`, or for another grid when the brief names none. A route that
+  the brief names keeps leading to the page.
 - **The target must know the format.** Older tools would refuse such a plan in
   every coding run. Before a plan goes on to coding the project worker therefore
   reads the tools of the target's default branch, as it does for every game, and
@@ -988,10 +991,12 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   before.
 - **Limits.** Only listed elements are judged, so a list that is too short hides
   a defect. The profiles are bare windows; the bars of a phone's browser take
-  more room. A demand that no code can meet, such as a share of wins that the
-  rules do not allow or a list that no layout satisfies, does not return the
-  project to its specification by itself: the coding run ends for lack of
-  progress.
+  more room. The pictures in which contrast is measured end a running animation,
+  as they always did: a page that closes a round when an animation ends can be
+  changed by them, a page that uses a timer cannot. A demand that no code can
+  meet, such as a share of wins that the rules do not allow or a list that no
+  layout satisfies, does not return the project to its specification by itself:
+  the coding run ends for lack of progress.
 
 ## 6. Exceptions and waiting on the owner
 

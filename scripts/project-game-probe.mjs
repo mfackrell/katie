@@ -292,7 +292,7 @@ function workerProgram(ownTime) {
   for(const item of chosen.values()){if(cpu()>=from+limits.positionMs*.4){sample.cut=true;break;}const seen=examine(item);if(seen)states.push(seen);}
   sample.examined=states.length;
   // Where a sound level can fail comes first, so a cut takes away the least.
-  const rank=item=>item.outcomes.includes('win')?0:item.outcomes.includes('lets')&&item.outcomes.some(outcome=>outcome==='safe'||outcome==='over')?1:2;
+  const rank=item=>item.outcomes.includes('win')?0:item.outcomes.some(outcome=>outcome==='lets'||outcome==='lost')&&item.outcomes.some(outcome=>outcome==='safe'||outcome==='over')?1:2;
   const order=states.map((item,index)=>({...item,rank:rank(item),index})).sort((a,b)=>a.rank-b.rank||a.index-b.index);
   judging:for(const item of order){
    for(const [i,level] of plan.levels.entries()){
@@ -376,6 +376,9 @@ function driverProgram() {
   const now=Atomics.load(head,0),kind=Atomics.load(head,1),wall=performance.now();
   if(wall-began>=told+30000){told=wall-began;try{fs.writeSync(2,'probe: '+Math.round(told/1000)+' s, '+Math.round(cpu()/1000)+' s of processor time\n');}catch{/* nobody reads it now */}}
   if(!kind){since=null;return;}
+  // One step that asks for far more memory than the thread may have ends this whole process, and nothing can report it then.
+  // So the call that runs while much memory is in use is named beforehand.
+  if(process.memoryUsage.rss()>limits.memoryMb*2**19){const {state,action,...at}=running();try{fs.writeSync(2,'running '+JSON.stringify({...at,...(at.call==='chooseAction'?{action}:{})})+'\n');}catch{/* nobody reads it now */}}
   if(now!==number||!since){number=now;since={wall,cpu:cpu()};return;}
   const used=cpu()-since.cpu,limit=CALLS[kind]==='chooseAction'||CALLS[kind]==='open'?limits.opponentCallMs:limits.engineCallMs;
   if(used>=limit)end({stuck:{...running(),usedMs:Math.round(used)}});
@@ -399,7 +402,8 @@ const STEADY='--no-concurrent-recompilation';
 function observe(game,command,args,cwd,limits) {
  const run=spawnSync(command,[...args,STEADY,'-e',programText(driverProgram)+'()'],{input:JSON.stringify(probeInput(game,limits)),cwd,encoding:'utf8',timeout:limits.gameMs,killSignal:'SIGKILL',maxBuffer:256*1024*1024});
  let report=null;try{report=JSON.parse(run.stdout);}catch{/* it was stopped before it could write one */}
- const said=String(run.stderr??'').trim().slice(-300);
+ const text=String(run.stderr??'').trim(),fatal=/^FATAL ERROR: .*$/m.exec(text)?.[0],said=fatal??text.slice(-300);
+ if(!report&&fatal?.includes('heap limit'))return {facts:[],end:{memory:read([...text.matchAll(/^running (.*)$/gm)].at(-1)?.[1])??{}}};
  // Nothing below says anything about the candidate: the machine or the sandbox did not carry the checks to their end.
  if(!report)throw unfinished(run.error?.code==='ETIMEDOUT'?'The game checks did not end within '+Math.round(limits.gameMs/1000)+' s of wall time. '+said:'The game checks could not run: '+(run.error?.message??'exit '+(run.status??run.signal))+'. '+said);
  const {facts,end}=report,{starved}=end;
@@ -430,14 +434,14 @@ function ledger() {
  return {add,totals,failures};
 }
 const read=text=>{try{return JSON.parse(text);}catch{return undefined;}};
-const between=(expected,actual)=>{const a=read(expected),b=read(actual);return a===undefined||b===undefined?undefined:firstDifference(a,b)??undefined;};
+const between=(expected,actual)=>{const a=read(expected),b=read(actual);return a===undefined||b===undefined?undefined:firstDifference(a,b,'$',true)??undefined;};
 function judgeEngine(game,facts,add) {
  const load=facts.find(fact=>fact.engine)?.engine;
  if(!load)return; // the run ended while the file was loading, and the call that ended it says so
  const {missing,error,used,outside,exports}=load,lacks=['transition','legalActions','status'].filter(name=>!exports.includes(name));
  if(missing)add('engine-interface','The engine file '+game.enginePath+' does not exist.');
  else if(outside)add('engine-interface','The engine file imports '+outside+'; it must stand by itself.');
- else if(used)add('engine-uses-chance-or-clock','Loading the engine file used '+used+'. The engine has no chance and no clock: chance comes in the action or from a seed in the state.');
+ else if(used)add('engine-uses-chance-or-clock','Loading the engine file used '+used+'. The engine has no chance and no clock: chance comes only from a seed in the state.');
  else if(error)add('engine-threw','Loading the engine file failed: '+error);
  else if(lacks.length)add('engine-interface','The engine file must export the functions transition, legalActions and status; it lacks '+lacks.join(', ')+'.');
  for(const {broken:fact} of facts.filter(fact=>fact.broken)){
@@ -445,7 +449,7 @@ function judgeEngine(game,facts,add) {
   const words={
    'engine-interface':()=>'legalActions must return a list of actions as plain JSON, not '+fact.returned+'.',
    'engine-threw':()=>call+' threw: '+fact.error+(call==='transition'?'. For an action that is not legal it returns the state unchanged.':''),
-   'engine-uses-chance-or-clock':()=>call+' used '+fact.used+'. The engine has no chance and no clock: chance comes in the action or from a seed in the state.',
+   'engine-uses-chance-or-clock':()=>call+' used '+fact.used+'. The engine has no chance and no clock: chance comes only from a seed in the state.',
    'input-mutated':()=>call+' changed the '+fact.changed+' it was given; it must return a new value and leave its arguments alone.',
    'not-deterministic':()=>'The same call of '+call+' gave two different results.',
    'unserializable-state':()=>'transition returned a state that does not survive a JSON round trip: $'+fact.odd+'.',
@@ -477,15 +481,15 @@ function judgeOpponent(game,facts,add) {
  for(const {choice} of facts.filter(fact=>fact.choice)){
   const seen=states.get(choice.number),{actions,outcomes,replies}=seen,row=rows.get(choice.level),wins=outcomes.indexOf('win');
   move(choice,seen);row.judged++;
-  const lets=outcomes.includes('lets'),safe=index=>['win','over','safe'].includes(outcomes[index]);
-  if(wins>=0)row.winAvailable++;if(lets&&outcomes.some((_,index)=>safe(index)))row.lossToAvoid++;
+  const loses=outcome=>outcome==='lets'||outcome==='lost',safe=index=>['win','over','safe'].includes(outcomes[index]);
+  if(wins>=0)row.winAvailable++;else if(outcomes.some(loses)&&outcomes.some((_,index)=>safe(index)))row.lossToAvoid++;
   if(!row.sound||choice.index<0)continue;
   const at={element:'level '+choice.level,scenario:seen.scenario,step:seen.step,action:actions[choice.index],state:seen.state},result=outcomes[choice.index];
   if(wins>=0&&result!=='win')add('opponent-missed-win','The level passed over a win: '+actions[wins]+' ends the game at once with the mover as winner.',at);
   if(result==='unknown')row.undecided++;
-  if(result!=='lets')continue;
+  if(!loses(result))continue;
   const better=outcomes.findIndex((_,index)=>safe(index));
-  if(better>=0)add('opponent-allowed-loss','After this action another side wins at once with '+replies[choice.index]+'; '+actions[better]+' avoids that.',at);
+  if(better>=0)add('opponent-allowed-loss',(result==='lost'?'This action ends the game at once with another side as winner; ':'After this action another side wins at once with '+replies[choice.index]+'; ')+actions[better]+' avoids that.',at);
   // An action after which the mover moves again may be the better one, and only a deeper look could tell.
   else if(outcomes.some(outcome=>outcome==='again'||outcome==='unknown'))row.undecided++;
  }
@@ -508,7 +512,7 @@ function judge(game,{facts,end}) {
  const last=stuck??memory;
  if(last){
   const player=last.call==='chooseAction'||last.call==='open',seconds=(player?end.limits.opponentCallMs:end.limits.engineCallMs)/1000,level=last.call==='chooseAction'?read(last.action):undefined;
-  add(stuck?(player?'opponent':'engine')+'-call-did-not-return':(player?'opponent':'engine')+'-threw',CALLS[last.call]+(stuck?' did not return within the '+seconds+' s of processor time that one call may take.':' used more than the '+end.limits.memoryMb+' MB of memory that game code may take.'),
+  add(stuck?(player?'opponent':'engine')+'-call-did-not-return':(player?'opponent':'engine')+'-threw',(CALLS[last.call]??'The game code')+(stuck?' did not return within the '+seconds+' s of processor time that one call may take.':' used more than the '+end.limits.memoryMb+' MB of memory that game code may take.'),
    {...(level?{element:'level '+level}:{}),...(last.scenario==='loading'?{}:{scenario:last.scenario,step:last.step}),...(last.action&&!player?{action:last.action}:{}),state:last.state||undefined,evidence:stuck?'processor time of the call: '+last.usedMs+' ms':''});
  }
  return {failures:failures(),totals,levels};

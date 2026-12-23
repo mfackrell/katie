@@ -22,11 +22,21 @@ function infeasibleFirstScreens(contracts:unknown[]):string[]{
    :`an iPhone ${viewport.width>viewport.height?'in landscape':'held upright'} shows ${px(viewport)} px on any route.`);
   const remedy=frameFreeFits
    ?`Routes under /project-pilots/ are rendered without the header and sidebar (${px(viewport)}). Use such a route for the page; when the brief names another route, keep that route leading to the page and say so in the summary.`
-   :'List the container in which the grid scrolls, without cells, and state the conflict with the brief in the summary.';
+   :'List the container in which the grid scrolls, without cells, and state the conflict with the brief in the summary; or choose another grid, when the brief names none.';
   if(found.has(finding))continue;
   found.set(finding,told.has(remedy)?'':' '+remedy);told.add(remedy);
  }
  return [...found].map(([finding,remedy])=>finding+remedy);
+}
+
+// The coder is told that the page of finalContract starts in a position, and no other one. A route that only leads to it may
+// lose the query, and then no code in scope passes the scenario.
+function strayPositions(plan:Loose):string[]{
+ const address=(path:unknown)=>{try{return new URL(String(path),'http://page.invalid');}catch{return null;}},page=(url:URL|null)=>url?.pathname.replace(/(?<=.)\/+$/,'');
+ const home=page(address(record(plan.finalContract).path)),list=(value:unknown)=>(Array.isArray(value)?value:[]).map(record);
+ return list(record(record(plan.game).acceptance).scenarios).flatMap(({id,steps})=>{
+  const stray=list(steps).flatMap(({action,path})=>{const url=action==='goto'?address(path):null;return url?.searchParams.has('position')&&page(url)!==home?[page(url)]:[];});
+  return stray.length?[`scenario ${String(id)} opens a position at ${[...new Set(stray)].join(', ')}; only the page at finalContract.path, ${home}, starts in one: open it there`]:[];});
 }
 
 /**
@@ -43,6 +53,7 @@ export function draftFindings(draft:string,{game,follows}:{game:boolean;follows:
  if(game&&(version===2||!follows.some(plan=>acceptanceVersion(plan)===1))){
   if(version!==2)findings.push('game.acceptance must have schemaVersion 2, with opponent and positions as the registration format describes');
   if(!Array.isArray(listed)||!listed.length)findings.push('finalContract.firstscreen must list what has to be visible at once without scrolling, as the registration format describes');
+  findings.push(...strayPositions(raw as Loose));
  }
  return [...findings,...infeasibleFirstScreens([finalContract,...(Array.isArray(milestones)?milestones.map(m=>record(m).contract):[])])];
 }

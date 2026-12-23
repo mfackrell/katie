@@ -616,6 +616,21 @@ export function firstScreenFacts({selectors,found=[]}){
   for(const [a,{left,top}] of scrolled)if(a.scrollLeft!==left||a.scrollTop!==top)a.scrollTo({left,top,behavior:'instant'});
  }
 }
+// Playwright rests a page for a picture by ending its animations, for good, and the paused ones with them: the page would
+// then be judged in a place it never chose. It leaves an animation of rate 0 alone, so what is paused gets that rate for the
+// time of a picture.
+export async function keepPaused(page,shoot){
+ const held=await page.evaluateHandle(()=>{
+  const held=[],roots=[document];
+  for(const root of roots){
+   for(const element of root.querySelectorAll('*'))if(element.shadowRoot)roots.push(element.shadowRoot);
+   for(const animation of root.getAnimations())if(animation.playState==='paused'){held.push([animation,animation.playbackRate]);animation.playbackRate=0;}
+  }
+  return held;
+ }).catch(()=>null);
+ try{return await shoot();}
+ finally{await held?.evaluate(held=>{for(const [animation,rate] of held)animation.playbackRate=rate;}).catch(()=>{});await held?.dispose().catch(()=>{});}
+}
 // Selectors of a contract are Playwright selectors. What the page's own selector engine does not find (another selector
 // language, an element inside a shadow tree) is looked up by Playwright, and everything is measured again in one task.
 export async function measureFirstScreen(page,selectors){
