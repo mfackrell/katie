@@ -128,7 +128,8 @@ const newer = async (db, ids, {status = 'completed', paths = ['docs/other.md'], 
 const set = (db, ids, columns) => put(db, `update public.work_projects set ${columns} where id=$1`, [ids.project]);
 const texts = async (db, ids) => (await db.query('select text from public.fixture_published where project_id=$1 order by at', [ids.project])).rows.map(r => r.text);
 const mission = (db, id) => one(db, 'select * from public.agent_missions where id=$1', [id]);
-const job = (db, id) => one(db, 'select * from public.mission_assignments where id=$1', [id]);
+// What became of the jobs, by name, and which of them nobody holds.
+const jobStates = async (db, jobs) => (await db.query("select job_key||' '||status||case when lease is null then ' free' else '' end state from public.mission_assignments where id=any($1::uuid[]) order by array_position($1::uuid[],id)", [Object.values(jobs)])).rows.map(r => r.state);
 const task = (db, id) => one(db, 'select * from public.agent_tasks where id=$1', [id]);
 const runOf = (db, id) => one(db, 'select * from public.project_runs where mission_id=$1', [id]);
 const atWork = (db, ids) => scalar(db, 'select public.project_coding_run_at_work($1)', [ids.project]);
@@ -146,7 +147,7 @@ async function records(db) {
 
 test('the migrations add seven functions, change sixteen and three rules, touch no record, run twice and leave anything unexpected alone', async () => {
   const {db} = await planned({template: was}), old = {functions: await functions(db), rules: await rules(db), records: await records(db)};
-  await db.query('alter default privileges in schema public grant execute on functions to anon, authenticated, service_role');
+  await db.query('alter default privileges in schema public grant execute on functions to anon, authenticated');
   const check = async (migration, created, patched, changedRules) => {
     assert.match(migration, /^begin;/); assert.match(migration, /^commit;\s*$/m);
     const before = {functions: await functions(db), rules: await rules(db)};
@@ -198,7 +199,8 @@ test('the migrations add seven functions, change sixteen and three rules, touch 
 });
 
 test('a stop without a name goes on after a pause that doubles with every round since the last step forward', async () => {
-  const {db, ids} = await planned();
+  const {db, ids} = await planned(), neighbour = {project: await uuid(db)};
+  for (const [event, minutes] of [['standing_project_retry', 5], ['advance', 4]]) await happened(db, neighbour, event, {kind: 'stopped'}, minutes); // says nothing about this one
   const round = (minutes, rounds) => apart(db, async () => { await stopped(db, ids, UNNAMED, {minutes, rounds}); return resume(db, ids.project); });
   for (const [rounds, pause] of [5, 10, 20, 40, 60, 60].entries()) {
     const early = await round(pause - 1, rounds), late = await round(pause + 1, rounds);
@@ -278,9 +280,16 @@ test('as many rounds as the plan has coding cycles send it back to its writer, a
   }
   for (const [state, findings] of [['refused', null], ['completed', [PREVIEW]]]) assert.deepEqual(await after(STANDSTILL, 8, all(phase('assessment'),
     () => put(db, 'select public.fixture_lifecycle_mission($1,$2,true)', [ids, state]))), findings, state);
+  // A mission that he stopped stays so when its plan goes back.
+  await apart(db, async () => {
+    await put(db, "update public.agent_missions set status='stopped',updated_at=now()-interval '20 hours' where id=$1", [ids.developmentMission]);
+    await happened(db, ids, 'resume', {}, 1100); await stopped(db, ids, UNNAMED, {rounds: 8});
+    assert.deepEqual([(await resume(db, ids.project)).prepared, (await mission(db, ids.developmentMission)).status], ['plan', 'stopped']);
+  });
   // Why the last answer of a manager was refused, when it was asked under this plan.
   const asked = (missionDetail, minutes) => () => happened(db, ids, 'standing_management_retry', {missionDetail}, minutes), refusals = [asked('The command named no worker.', 900), asked('The contract names no file.', 800), asked('', 700)];
   assert.deepEqual(await after(UNNAMED, 8, all(...refusals, () => put(db, "update public.project_events set data=data||'{\"kind\":\"x\"}',event='standing_project_hold' where project_id=$1 and event='standing_project_retry' and (data->>'round')::integer>5", [ids.project]))), ['The contract names no file.']);
+  assert.deepEqual(await after(UNNAMED, 8, asked('Of an earlier plan.', 11 * 24 * 60)), [UNNAMED]);
 });
 
 test('a manager whose answers were refused is asked again after the same pause, and its last refusal goes to the writer of the plan', async () => {
@@ -303,23 +312,26 @@ test('a manager whose answers were refused is asked again after the same pause, 
 
 const back = (db, ids, reason, findings = []) => scalar(db, 'select public.project_org_return_plan($1,$2,$3)', [ids.project, reason, JSON.stringify(findings)]);
 test('a plan that goes back keeps everything that is finished and hands every finding about it to its writer', async () => {
-  const {db, ids} = await planned({run: OVER}), other = {assessment: await uuid(db), plan: await uuid(db), verified: await uuid(db), waiting: await uuid(db), refused: await uuid(db)};
+  const {db, ids} = await planned({run: OVER}), other = {assessment: await uuid(db), plan: await uuid(db), verified: await uuid(db), waiting: await uuid(db), refused: await uuid(db), next: await uuid(db), foreign: await uuid(db)}, foreign = {project: await uuid(db)};
   await stopped(db, ids, UNNAMED, {rounds: 1});
   await set(db, ids, "verified_sha=repeat('cd',20),cycles=3,milestone_index=1,failures=4,impediment='{\"kind\":\"blocked\"}',lease=gen_random_uuid(),lease_until=now(),progress_signature='x',progress_since=now()");
   // What the work under this plan has shown, and what belongs to an earlier plan or says nothing.
   const long = 'A long finding. '.repeat(200);
-  await put(db, "insert into public.project_work_packages select (jsonb_populate_record(w,jsonb_build_object('id',$2::uuid,'scope_hash','an earlier plan','findings',jsonb_build_array('Of an earlier package.')))).* from public.project_work_packages w where w.id=$1", [ids.package, other.refused]);
+  await put(db, "insert into public.project_work_packages select (jsonb_populate_record(w,o)).* from public.project_work_packages w,(values(jsonb_build_object('id',$2::uuid,'scope_hash','an earlier plan','findings',jsonb_build_array('Of an earlier package.'))),(jsonb_build_object('id',$3::uuid,'milestone_index',7,'findings','No list.'::text))) n(o) where w.id=$1", [ids.package, other.refused, other.next]);
   await put(db, "update public.project_work_packages set status='rejected',findings='[\"The board is clipped.\",\" \",\"Moves do not alternate.\"]' where id=$1", [ids.package]);
   for (const [event, data, minutes] of [['retry', {scopeHash: ids.scope, findings: ['The board is clipped.']}, 60], ['retry', {scopeHash: 'an earlier plan', findings: ['Of an earlier plan.']}, 50],
     ['retry', {scopeHash: ids.scope, findings: 'No list.'}, 45], ['package_repair_unavailable', {packageId: ids.package, findings: [long]}, 40], ['package_repair_unavailable', {packageId: other.refused, findings: ['Of a package of an earlier plan.']}, 30],
     ['child', {scopeHash: ids.scope, findings: ['Of no check.']}, 20]]) await happened(db, ids, event, data, minutes);
+  await happened(db, foreign, 'retry', {scopeHash: ids.scope, findings: ['Of another project.']});
+  await put(db, `update public.project_runs set outcome='{"detail":"No commit."}' where mission_id=$1`, [ids.developmentMission]);
   // An assessment whose review still waits, a run with a verified commit, and the run of an earlier plan.
   for (const [id, kind, status, ordinal, outcome] of [[other.assessment, 'assessment', 'blocked', 2, null], [other.verified, 'development', 'completed', 3, {head: 'cd'.repeat(20)}], [other.plan, 'specification', 'completed', -1, {superseded: true, reason: 'plan_refused'}]]) {
     await put(db, 'insert into public.agent_missions select (jsonb_populate_record(m,jsonb_build_object(\'id\',$2::uuid,\'project_kind\',$3::text,\'status\',$4::text))).* from public.agent_missions m where m.id=$1', [ids.plan, id, kind, status]);
     await put(db, "insert into public.project_runs(project_id,mission_id,kind,ordinal,milestone_index,binding,outcome) values($1,$2,$3,$4,0,'{}',$5)", [ids.project, id, kind, ordinal, outcome && JSON.stringify(outcome)]);
   }
+  await put(db, "insert into public.agent_missions select (jsonb_populate_record(m,jsonb_build_object('id',$2::uuid,'project_id',$3::uuid))).* from public.agent_missions m where m.id=$1", [ids.developmentMission, other.foreign, foreign.project]);
   const jobs = {};
-  for (const [name, of, status] of [['queued', other.assessment, 'queued'], ['awaiting', other.assessment, 'awaiting_approval'], ['failed', other.assessment, 'failed'], ['done', other.assessment, 'completed'], ['compose', ids.developmentMission, 'queued'], ['planning', ids.plan, 'queued']]) {
+  for (const [name, of, status] of [['earlier', other.verified, 'queued'], ['foreign', other.foreign, 'queued'], ['queued', other.assessment, 'queued'], ['awaiting', other.assessment, 'awaiting_approval'], ['failed', other.assessment, 'failed'], ['done', other.assessment, 'completed'], ['compose', ids.developmentMission, 'queued'], ['planning', ids.plan, 'queued']]) {
     jobs[name] = await uuid(db);
     await put(db, "insert into public.mission_assignments select (jsonb_populate_record(j,jsonb_build_object('id',$2::uuid,'mission_id',$3::uuid,'job_key',$4::text,'role','review','status',$5::text,'lease',gen_random_uuid(),'lease_until',now()))).* from public.mission_assignments j where j.id=$1", [ids.developmentJob, jobs[name], of, name, status]);
   }
@@ -334,13 +346,12 @@ test('a plan that goes back keeps everything that is finished and hands every fi
   assert.deepEqual({...outcome, planEndedAt: new Date(outcome.planEndedAt)}, {specification_reviewed: true, superseded: true, reason: 'plan_returned', stop: 'a_reason', planEndedAt: event.created_at, verifiedSha: 'cd'.repeat(20), findings});
   assert.deepEqual(event.data, {missionId: ids.plan, reason: 'plan_returned', stop: 'a_reason', phase: 'development', cycles: 3, scopeHash: ids.scope, verifiedSha: 'cd'.repeat(20), findings});
   assert.deepEqual((await texts(db, ids)).at(-1), REVISED);
-  for (const id of [ids.developmentMission, other.assessment]) assert.deepEqual((await runOf(db, id)).outcome, {superseded: true, reason: 'plan_returned'});
+  for (const [id, had] of [[ids.developmentMission, {detail: 'No commit.'}], [other.assessment]]) assert.deepEqual((await runOf(db, id)).outcome, {...had, superseded: true, reason: 'plan_returned'});
   assert.deepEqual((await runOf(db, other.verified)).outcome, {head: 'cd'.repeat(20)});
   assert.deepEqual(await runOf(db, other.plan), others);
   // Its mission is over, and nothing of the work under it waits any more. Finished and failed work stays as it is.
   assert.equal((await mission(db, ids.developmentMission)).status, 'stopped');
-  assert.deepEqual(await Promise.all(Object.values(jobs).map(async id => { const j = await job(db, id); return [j.job_key, j.status, j.lease === null]; })),
-    [['queued', 'stopped', true], ['awaiting', 'stopped', true], ['failed', 'failed', false], ['done', 'completed', false], ['compose', 'stopped', true], ['planning', 'queued', false]]);
+  assert.deepEqual(await jobStates(db, jobs), ['earlier stopped free', 'foreign queued', 'queued stopped free', 'awaiting stopped free', 'failed failed', 'done completed', 'compose stopped free', 'planning queued']);
   const after = await records(db), changed = Object.keys(kept).filter(name => JSON.stringify(kept[name].map(r => JSON.stringify(r)).sort()) !== JSON.stringify(after[name].map(r => JSON.stringify(r)).sort()));
   assert.deepEqual(changed, ['agent_missions', 'fixture_published', 'mission_assignments', 'project_events', 'project_runs', 'work_projects']);
   assert.equal(await back(db, ids, 'a_reason'), false, 'a plan goes back once');
@@ -362,12 +373,25 @@ test('at most twenty findings go back with a plan, the text of the stop stands f
   const whether = change => apart(db, async () => { await change(); const before = await records(db), answer = await back(db, ids, 'a_reason'); if (!answer) assert.deepEqual(await records(db), before); return answer; });
   for (const phase of ['development', 'delivery', 'browser_check', 'assessment']) for (const status of ['blocked', 'running']) assert.equal(await whether(() => set(db, ids, `phase='${phase}',status='${status}'`)), true, phase);
   for (const [name, change] of [...['research', 'specification', 'approval'].map(phase => [phase, `phase='${phase}'`]), ...['paused', 'stopped', 'completed', 'failed', 'awaiting_input', 'awaiting_approval'].map(status => [status, `status='${status}'`]),
-    ['its time is over', "deadline=now()-interval '1 minute'"], ['no approved plan', 'approved_hash=null'], ['another plan was approved', "approval_hash=repeat('f',64)"], ['not an organization', 'organization_version=0,max_missions=16']])
+    ['its time is over', "deadline=now()-interval '1 minute'"], ['no approved plan', 'approved_hash=null'], ['no plan', 'approved_hash=null,approval_hash=null'], ['another plan was approved', "approval_hash=repeat('f',64)"], ['not an organization', 'organization_version=0,max_missions=16']])
     assert.equal(await whether(() => set(db, ids, change)), false, name);
   assert.equal(await whether(() => approval(db, ids)), false, 'a coding run is at work');
   assert.equal(await whether(() => put(db, "delete from public.project_runs where kind='specification' and project_id=$1", [ids.project])), false, 'no run of a plan mission');
   assert.equal(await whether(() => put(db, 'delete from public.developer_standing_authorizations where project_id=$1', [ids.project])), false, 'not covered');
   assert.equal(await scalar(db, "select public.project_org_return_plan(gen_random_uuid(),'a_reason')"), false);
+  // Its mission ends with it, and one that is over already stays as it is.
+  for (const [status, then] of [['draft', 'stopped'], ['running', 'stopped'], ['awaiting_approval', 'stopped'], ['completed', 'completed'], ['blocked', 'blocked']]) await apart(db, async () => {
+    await put(db, 'update public.agent_missions set status=$2 where id=$1', [ids.developmentMission, status]);
+    assert.equal(await back(db, ids, 'a_reason'), true); assert.equal((await mission(db, ids.developmentMission)).status, then);
+  });
+  // It waits for a word of the owner that is under way, and his next one waits for it: both take the same locks first.
+  const locks = (...steps) => apart(db, async () => {
+    for (const step of steps) await step();
+    return (await db.query("select locktype,classid,objid,mode from pg_locks where pid=pg_backend_pid() and (locktype='advisory' or relation='public.work_projects'::regclass and mode='RowShareLock') order by 1")).rows;
+  });
+  const his = await locks(() => says(db, ids, 'status'));
+  assert.equal(his.length, 2);
+  assert.deepEqual(await locks(() => set(db, ids, 'approved_hash=null'), () => back(db, ids, 'a_reason')), his);
 });
 
 const REPAIR = 'Final package repair unavailable within its bounded authority: ', IDENTICAL = 'The same acceptance failure remains after targeted repair. No identical repair was started; saved work, findings and usage records are retained.';
@@ -385,6 +409,8 @@ test('a finding that the work under the plan cannot settle sends the plan back a
   await goesBack(REPAIR + 'the package attempt limit is reached', failed(['Moves do not alternate.'], ',max_attempts=1'), 'repair_unavailable', ['Moves do not alternate.']);
   await goesBack(REPAIR + 'no single accepted package carries the verified head', () => {}, 'repair_unavailable', [REPAIR + 'no single accepted package carries the verified head']);
   await goesBack(UNNAMED, failed(['Moves do not alternate.'], ',max_attempts=1'), 'repair_unavailable', ['Moves do not alternate.'], 'no repair is left');
+  await goesBack(STANDSTILL, all(failed(['Moves do not alternate.'], ',max_attempts=1'), () => set(db, ids, "phase='assessment',active_mission_id=null"), () => happened(db, ids, 'standing_management_retry', {missionDetail: 'The command named no worker.'}, 300), () => happened(db, ids, 'browser', {}, 290)),
+    'repair_unavailable', ['Moves do not alternate.'], 'nothing else is told besides');
   await stays(UNNAMED, failed(['Moves do not alternate.']), 'a repair is left');
   await stays(UNNAMED, failed(['Moves do not alternate.'], ",max_attempts=1,scope_hash='an earlier plan'"), 'a package of an earlier plan');
   await stays(UNNAMED, () => put(db, 'update public.project_work_packages set max_attempts=1 where id=$1', [ids.package]), 'a package that waits for no repair');
@@ -401,6 +427,7 @@ test('a finding that the work under the plan cannot settle sends the plan back a
   await stays(UNNAMED, asks({question, essential: false}), 'the question is not essential');
   await stays(UNNAMED, asks({question: ' ', essential: true}), 'nothing is asked');
   await stays(UNNAMED, all(asks({question, essential: true}), () => put(db, `update public.agent_missions set status='completed' where id=$1`, [ids.developmentMission])), 'the mission came to its result');
+  await stays(UNNAMED, all(asks({question, essential: true}), () => put(db, 'update public.mission_assignments set mission_id=$2 where id=$1', [ids.developmentJob, ids.plan])), 'the question of an earlier mission');
 
   // A start that does not fit is measured again once. When it is refused again under the same plan, the plan has to become smaller.
   const refusedStart = (minutes, kind = 'start_capacity') => () => happened(db, ids, 'standing_project_hold', {kind, reason: 'the start does not fit its limits'}, minutes);
@@ -421,17 +448,20 @@ test('research and an assessment without a result make room for new ones, a refu
   for (const [key, status] of [['compose', 'completed'], ['review', 'failed'], ['revise', 'queued'], ['waiting', 'awaiting_approval']]) await put(db, `insert into public.mission_assignments(id,mission_id,job_key,role,agent_id,instruction,status,attempts,lease,lease_until) values($1,$2,$3,'review',$4,'Look.',$5,1,gen_random_uuid(),now())`,
     [state[key], lifecycle, key, ids.agents.reviewer, status]);
   await set(db, ids, `active_mission_id='${lifecycle}'`);
-  const after = change => apart(db, async () => {
-    await stopped(db, ids); await change?.();
+  const after = (change, detail) => apart(db, async () => {
+    await stopped(db, ids, detail); await change?.();
     const result = await resume(db, ids.project), p = await project(db, ids.project);
     assert.equal((await events(db, ids.project, 'standing_project_retry')).at(-1).data.activeMissionId, p.active_mission_id);
     return {resumed: result.resumed, active: p.active_mission_id, outcome: (await runOf(db, lifecycle)).outcome, mission: (await mission(db, lifecycle)).status, phase: p.phase, scope: p.approved_hash,
-      jobs: await Promise.all(Object.values(state).map(async id => { const j = await job(db, id); return j.status + (j.lease ? '' : ' free'); }))};
+      jobs: await jobStates(db, state)};
   });
-  const replaced = {resumed: true, active: null, outcome: {superseded: true, reason: 'mission_replaced', detail: UNNAMED}, mission: 'blocked', jobs: ['completed', 'failed', 'stopped free', 'stopped free']};
-  const stays = {resumed: true, active: lifecycle, outcome: null, jobs: ['completed', 'failed', 'queued', 'awaiting_approval']};
+  const replaced = {resumed: true, active: null, outcome: {superseded: true, reason: 'mission_replaced', detail: UNNAMED}, mission: 'blocked', jobs: ['compose completed', 'review failed', 'revise stopped free', 'waiting stopped free']};
+  const stays = {resumed: true, active: lifecycle, outcome: null, jobs: ['compose completed', 'review failed', 'revise queued', 'waiting awaiting_approval']};
   const as = columns => () => put(db, `update public.agent_missions set ${columns} where id=$1`, [lifecycle]);
   assert.deepEqual(await after(), {...replaced, phase: 'assessment', scope: ids.scope});
+  assert.equal((await after(null, 'x'.repeat(3000))).outcome.detail, 'x'.repeat(2000));
+  // Also one that he stopped himself, once he has said "resume".
+  assert.deepEqual(await after(async () => { await as("status='stopped',updated_at=now()-interval '5 hours'")(); await happened(db, ids, 'resume', {}, 240); }), {...replaced, phase: 'assessment', scope: ids.scope});
   assert.deepEqual(await after(async () => { await as("project_kind='research'")(); await set(db, ids, "phase='research',approved_hash=null,approval_hash=null,spec=null,verified_sha=null"); }), {...replaced, phase: 'research', scope: null});
   for (const status of ['running', 'completed', 'awaiting_approval']) assert.deepEqual(await after(as(`status='${status}'`)), {...stays, mission: status, phase: 'assessment', scope: ids.scope}, status);
   for (const kind of ['management', 'organization_work', 'research', 'development']) assert.deepEqual(await after(as(`project_kind='${kind}'`)), {...stays, mission: 'blocked', phase: 'assessment', scope: ids.scope}, kind);
@@ -440,6 +470,7 @@ test('research and an assessment without a result make room for new ones, a refu
   // The review found the product wanting. Whatever stopped the project afterwards, its findings reach the manager of the work.
   for (const detail of [UNNAMED, 'Project coordination error: The connection was closed.']) {
     const {db} = await copy(), ids = await seed(db, {shape: 'direct'});
+    for (const status of ['running', 'blocked', 'paused', 'completed', 'failed']) assert.equal(await apart(db, async () => { await set(db, ids, `status='${status}'`); return await scalar(db, "select public.project_org_independent_failure($1,'assessment_review')", [ids.project]) !== null; }), ['running', 'blocked'].includes(status), status);
     await stopped(db, ids, detail);
     assert.equal((await resume(db, ids.project)).resumed, true);
     assert.equal((await project(db, ids.project)).active_mission_id, ids.assessment, detail);
@@ -451,8 +482,9 @@ test('research and an assessment without a result make room for new ones, a refu
 
 test('deployed checks without a result are carried out again, a finished one keeps its result', async () => {
   const {db, ids} = await planned({phase: 'browser_check'}), old = '2026-01-01T00:00:00.000Z';
-  const unit = (purpose, unit, status, result) => put(db, `insert into public.deployed_acceptance_units(project_id,purpose,head_sha,deployment_id,status_id,contract_hash,engine_version,unit,status,attempts,reason,result,first_attempt_at)
-    values($1,$2,repeat('ab',20),2002,1001,repeat('c',64),'1',$3,$4,1,$5,$6,$7)`, [ids.project, purpose, unit, status, status === 'complete' ? null : 'navigation', result && JSON.stringify(result), old]);
+  const unit = (purpose, unit, status, result, of = ids.project) => put(db, `insert into public.deployed_acceptance_units(project_id,purpose,head_sha,deployment_id,status_id,contract_hash,engine_version,unit,status,attempts,reason,result,first_attempt_at)
+    values($1,$2,repeat('ab',20),2002,1001,repeat('c',64),'1',$3,$4,1,$5,$6,$7)`, [of, purpose, unit, status, status === 'complete' ? null : 'navigation', result && JSON.stringify(result), old]);
+  await unit('browser_check', 'scenario-matrix:wide:0', 'inconclusive', null, await uuid(db));
   for (const purpose of ['browser_check', 'assessment_visual', 'release_preview']) {
     await unit(purpose, 'scenario-matrix:narrow:0', 'complete', {check: {passed: false}}); await unit(purpose, 'scenario-matrix:narrow:1', 'complete', {check: {passed: true}}); await unit(purpose, 'scenario-matrix:wide:0', 'inconclusive', null);
   }
@@ -461,9 +493,9 @@ test('deployed checks without a result are carried out again, a finished one kee
     return (await db.query("select purpose||' '||unit||' '||(result->'check'->>'passed')||case when first_attempt_at=$1 then ' old' else ' anew' end u from public.deployed_acceptance_units order by 1", [old])).rows.map(r => r.u);
   });
   const release = ['release_preview scenario-matrix:narrow:0 false old', 'release_preview scenario-matrix:narrow:1 true old'];
-  const again = ['assessment_visual scenario-matrix:narrow:0 false anew', 'assessment_visual scenario-matrix:narrow:1 true anew', 'browser_check scenario-matrix:narrow:0 false anew', 'browser_check scenario-matrix:narrow:1 true anew', null, ...release];
+  const again = ['assessment_visual scenario-matrix:narrow:0 false anew', 'assessment_visual scenario-matrix:narrow:1 true anew', 'browser_check scenario-matrix:narrow:0 false anew', 'browser_check scenario-matrix:narrow:1 true anew', null, null, ...release];
   for (const phase of ['browser_check', 'assessment']) assert.deepEqual((await left(phase)).sort(), [...again].sort(), phase);
-  assert.equal((await left('delivery')).length, 9);
+  assert.equal((await left('delivery')).length, 10);
 });
 
 test('a coding run is at work until twice its longest time has passed since its approval or its grant', async () => {
@@ -484,6 +516,8 @@ test('a coding run is at work until twice its longest time has passed since its 
   assert.equal(await works(approved("deadline=now()-interval '1 minute'")), false, 'its approval has ended');
   assert.equal(await works(approved('revoked_at=now()')), false);
   assert.equal(await works(async () => { await since(20)(); await approval(db, ids); }), true, 'a later approval');
+  // It is the time of the clock that counts, not that of a pass over many projects.
+  assert.equal(await works(async () => { await approved("created_at=now()-interval '8 hours'+interval '50 milliseconds'")(); await db.query('select pg_sleep(0.1)'); }), false, 'it ended during the pass');
   // An approval that states no time holds until its own end.
   const stateless = "developer_authority=developer_authority-'delivery',created_at=now()-interval '20 hours'";
   assert.equal(await works(approved(stateless)), true);
@@ -541,14 +575,16 @@ test('a coding task of a mission that is over is closed once its run cannot be a
   for (const status of ['ready', 'completed', 'failed', 'draft']) assert.equal(await after('blocked', status), status);
   assert.equal(await after('blocked', 'submitted', () => approval(db, ids)), 'submitted', 'its run is at work');
   assert.equal(await after('blocked', 'submitted', () => put(db, "update public.agent_tasks set kind='general' where id=$1", [ids.developmentJob])), 'submitted');
-  // The mission is not the active one any more.
-  assert.equal(await after('blocked', 'submitted', () => set(db, ids, 'active_mission_id=null')), 'blocked');
+  // The mission is not the active one any more, or not one of this project.
+  const past = () => set(db, ids, 'active_mission_id=null');
+  assert.equal(await after('blocked', 'submitted', past), 'blocked');
+  assert.equal(await after('blocked', 'submitted', async () => { await past(); await put(db, 'update public.agent_missions set project_id=gen_random_uuid() where id=$1', [ids.developmentMission]); }), 'submitted');
 });
 
 test('only a no of the owner or a newer finished version holds a covered project', async () => {
   const {db, ids} = await planned({run: OVER});
   const holds = (...steps) => apart(db, async () => { for (const step of steps) await step(); return held(db, ids.project); });
-  const event = (name, minutes, data = {}) => () => happened(db, ids, name, data, minutes);
+  const event = (name, minutes, data = {}, of = ids) => () => happened(db, of, name, data, minutes), neighbour = {...ids, project: await uuid(db), developmentJob: await uuid(db)};
   const missionStopped = minutes => () => put(db, "update public.agent_missions set status='stopped',updated_at=now()-$2*interval '1 minute' where id=$1", [ids.developmentMission, minutes]);
   assert.equal(await holds(), null);
   for (const status of ['draft', 'running', 'awaiting_approval', 'completed', 'blocked']) assert.equal(await holds(() => put(db, 'update public.agent_missions set status=$2 where id=$1', [ids.developmentMission, status])), null, status);
@@ -573,8 +609,8 @@ test('only a no of the owner or a newer finished version holds a covered project
   assert.equal(await holds(decided('rejected', 10), () => put(db, "update public.mission_assignments set role='work' where id=$1", [ids.developmentJob])), null, 'no coding job');
 
   // A release that a person ended, and his word about a finished product.
-  const failedRelease = (reason, minutes, state = 'failed') => () => put(db, `insert into public.project_releases(project_id,verified_sha,task_id,issue_number,repository,development_run_id,scope_prefixes,scope_hash,contract_hash,authorization_id,state,failure_reason,failed_from,failed_at,closed_at)
-    values($1,repeat('ab',20),$2,7,'example/demo-game',4242,'["app/demo/"]',$3,repeat('c',64),gen_random_uuid(),$4,$5,'qualifying',now()-$6*interval '1 minute',now())`, [ids.project, ids.developmentJob, ids.scope, state, reason, minutes]);
+  const failedRelease = (reason, minutes, state = 'failed', of = ids) => () => put(db, `insert into public.project_releases(project_id,verified_sha,task_id,issue_number,repository,development_run_id,scope_prefixes,scope_hash,contract_hash,authorization_id,state,failure_reason,failed_from,failed_at,closed_at)
+    values($1,repeat('ab',20),$2,7,'example/demo-game',4242,'["app/demo/"]',$3,repeat('c',64),gen_random_uuid(),$4,$5,'qualifying',now()-$6*interval '1 minute',now())`, [of.project, of.developmentJob, ids.scope, state, reason, minutes]);
   for (const [reason, answer] of [['cancelled_by_operator', 'held_by_owner'], ['pull_request_not_open', 'held_by_owner'], ['qualification_timeout', null], ['base_moved', null]]) {
     assert.equal(await holds(failedRelease(reason, 10)), answer, reason);
     assert.equal(await holds(failedRelease(reason, 10), event('resume', 5)), null, reason);
@@ -584,6 +620,10 @@ test('only a no of the owner or a newer finished version holds a covered project
   assert.equal(await holds(event('stop', 10, {previous_status: 'completed'}), event('resume', 5)), null);
   assert.equal(await holds(event('stop', 10, {previous_status: 'completed'}), event('resume', 15)), 'held_by_owner');
 
+  // A no or a "resume" about another project says nothing about this one.
+  for (const step of [decided('rejected', 10, 'd', neighbour.developmentJob), failedRelease('cancelled_by_operator', 10, 'failed', neighbour), event('stop', 10, {previous_status: 'completed'}, neighbour)]) assert.equal(await holds(step), null);
+  assert.equal(await holds(missionStopped(10), event('resume', 5, {}, neighbour)), 'held_by_owner');
+
   // A newer finished version: made from this one, or with a path that both products use when this one is finished too.
   const version = more => newer(db, ids, more), finished = () => set(db, ids, "status='completed'"), own = ids.project;
   assert.equal(await holds(() => version({from: own})), 'superseded');
@@ -592,11 +632,12 @@ test('only a no of the owner or a newer finished version holds a covered project
   assert.equal(await holds(() => version({from: own, status: 'running'})), null, 'it is not finished');
   assert.equal(await holds(() => version({from: own, status: 'running', merged: true})), 'superseded', 'its release is merged');
   assert.equal(await holds(() => version({from: own, status: 'running', merged: 'not yet'})), null);
+  assert.equal(await holds(() => version({from: own, status: 'running'}), () => version({merged: true})), null, 'another one is merged');
   assert.equal(await holds(() => version({from: own, minutes: 1})), null, 'it is older');
   assert.equal(await holds(async () => version({from: await uuid(db)})), null, 'made from another one');
   const shares = (paths, answer, own_ = ['app/demo/'], more = {}) => holds(() => version({paths, ...more}), () => set(db, ids, `status='completed',spec=spec||jsonb_build_object('allowedPaths','${JSON.stringify(own_)}'::jsonb)`)).then(found => assert.equal(found, answer, JSON.stringify([paths, own_, more])));
   for (const [paths, answer, own_] of [[['app/demo/'], 'superseded'], [['app/other/', 'app/demo/'], 'superseded'], [['app/demo/page.tsx'], 'superseded'], [['app/'], 'superseded'], [['app/demo'], null], [['app/demonstration/'], null], [['app/other/'], null], [[], null],
-    [['lib/a.ts'], 'superseded', ['lib/a.ts']], [['lib/a.ts'], null, ['lib/a.tsx']], [['lib/a.tsx'], null, ['lib/a.ts']]]) await shares(paths, answer, own_);
+    [['lib/a.ts'], 'superseded', ['lib/a.ts']], [['lib/a.ts'], null, ['lib/a.tsx']], [['lib/a.tsx'], null, ['lib/a.ts']], ['app/demo/', null], [['app/demo/'], null, 'app/demo/']]) await shares(paths, answer, own_);
   await shares(['app/demo/'], null, undefined, {repository: await uuid(db)});
   await shares(['app/demo/'], null, undefined, {status: 'running'});
   await shares(['app/demo/'], null, undefined, {minutes: 1});
@@ -615,7 +656,7 @@ const receipt = ({kind = 'no_progress', phase = 'repair', stages = ['build'], fa
   ({attempted: true, receipt: {run_id: run, stop, stopDetail: {kind, phase, verification: {failedStages: stages, failures, summary}}}});
 const began = (stages, {failures = 2, nextAction = 'repair', phase = 'coding'} = {}) => ({start: {phase, nextAction, verification: {failedStages: stages, failures}}});
 test('a coding run that ends where it or an earlier one began sends the plan back, every other end gets its next run', async () => {
-  const {db, ids} = await planned({run: {ago: 48, run: '1'}});
+  const {db, ids} = await planned({run: {ago: 48, run: '1'}}), another = await uuid(db);
   // Its runs, the oldest first: the state each one began with, and whether it began at all. The last one that began is number 7.
   const after = (receiptOf, runs, more = () => {}, ending = {}) => apart(db, async () => {
     await put(db, "update public.agent_tasks set status='blocked',external=$2 where id=$1", [ids.developmentJob, JSON.stringify(receipt(receiptOf, ending.stop))]);
@@ -638,6 +679,8 @@ test('a coding run that ends where it or an earlier one began sends the plan bac
   await goesOn('nothing was verified', {stages: null}, [first, began(['build'])]);
   await goesOn('the next run is approved and has not begun', {}, [first, {...began(['build']), run: null}]);
   await goesOn('a later run says nothing about this one', {run: '6'}, [first, began(['build'])]);
+  await goesOn('a run of another task began there', {}, [first], () => approval(db, ids, {...began(['build']), ago: 41, task: another}));
+  await goesOn('the run of the receipt belongs to another task', {run: '99'}, [first, began(['build'])], () => approval(db, ids, {ago: 9, run: '99', task: another}));
 
   await goesBack('the same checks and no fewer failures', 'build, tests', {stages: ['tests', 'build']}, [first, began(['build', 'tests'])]);
   await goesBack('more failures', 'build', {failures: 5}, [first, began(['build'])]);
@@ -672,12 +715,13 @@ test('a coding run that ends where it or an earlier one began sends the plan bac
 });
 
 test('a project that raises keeps no other one from going on, and the answer of the pass names it', async () => {
+  const broken = 'This one is broken' + '.'.repeat(400), reason = broken.slice(0, 300);
   const both = async template => {
     const {db, ids} = await planned({template, run: OVER}), other = await seed(db, {shape: 'direct', state: null});
     await stopped(db, ids); await stopped(db, {project: other.project}, 'Project coordination failed', {minutes: 90});
     return {db, first: ids, other};
   };
-  const breaks = (db, table, id) => db.query(`create function public.fixture_broken() returns trigger language plpgsql as $$ begin if new.id='${id}' then raise exception 'This one is broken.'; end if; return new; end $$; create trigger zz_broken before update on public.${table} for each row execute function public.fixture_broken()`);
+  const breaks = (db, table, id) => db.query(`create function public.fixture_broken() returns trigger language plpgsql as $$ begin if new.id='${id}' then raise exception '${broken}'; end if; return new; end $$; create trigger zz_broken before update on public.${table} for each row execute function public.fixture_broken()`);
   const pass = db => scalar(db, 'select public.project_standing_resume_due()');
   const statuses = async ({db, first, other}) => [(await project(db, first.project)).status, (await project(db, other.project)).status];
   const old = await both(was);
@@ -687,10 +731,12 @@ test('a project that raises keeps no other one from going on, and the answer of 
   assert.deepEqual(await statuses(old), ['blocked', 'blocked']);
 
   const now = await both();
-  await breaks(now.db, 'work_projects', now.first.project);
-  const answer = await pass(now.db);
-  assert.deepEqual([answer.resumed.map(r => r.projectId), answer.failed, answer.attest, answer.settled], [[now.other.project], [{projectId: now.first.project, reason: 'This one is broken.'}], [], []]);
-  assert.deepEqual(await statuses(now), ['blocked', 'running']);
+  for (const [raises, sound] of [[now.first, now.other], [now.other, now.first]]) await apart(now.db, async () => {
+    await breaks(now.db, 'work_projects', raises.project);
+    const answer = await pass(now.db);
+    assert.deepEqual([answer.resumed.map(r => r.projectId), answer.failed, answer.attest, answer.settled], [[sound.project], [{projectId: raises.project, reason}], [], []]);
+    assert.deepEqual(await statuses({db: now.db, first: raises, other: sound}), ['blocked', 'running']);
+  });
 
   // The calls whose outcome nobody knows are settled before; there one project may raise as well.
   const {db, first, other} = await both(), calls = {};
@@ -700,7 +746,7 @@ test('a project that raises keeps no other one from going on, and the answer of 
   }
   await breaks(db, 'mission_calls', calls[first.project]);
   const settled = await pass(db);
-  assert.deepEqual([settled.settled, settled.failed, settled.resumed.map(r => r.projectId)], [[calls[other.project]], [{projectId: first.project, reason: 'This one is broken.'}], [first.project, other.project]]);
+  assert.deepEqual([settled.settled, settled.failed, settled.resumed.map(r => r.projectId)], [[calls[other.project]], [{projectId: first.project, reason}], [first.project, other.project]]);
 });
 
 const acted = async (db, ids, action, data = {detail: 'The coding run is at work.'}) => {
@@ -885,6 +931,8 @@ test('the next version of a plan is built, accepted and closed with a package of
     const asked = async () => { const {schedule} = await tick(db); assert.equal(schedule?.nodeId, ids.root, JSON.stringify(schedule)); };
     const needed = () => scalar(db, 'select decision_needed from public.project_organization_nodes where id=$1', [ids.root]);
 
+    // Nobody is asked, and the package of this version is still missing: that is what the Director is asked for, whatever is left of the version before.
+    await apart(db, async () => { await put(db, 'update public.project_organization_nodes set decision_needed=false where project_id=$1', [ids.project]); await asked(); assert.equal((await events(db, ids.project, 'package_decision_requested')).length, 1); });
     await asked();
     await apart(db, async () => { await packageOf(db, ids, scope, 'queued'); await decide(db, [grant(ids)]); assert.equal(await needed(), false, 'the package of this version is there'); });
     await decide(db, [grant(ids)]);
@@ -977,15 +1025,21 @@ test('a package of an earlier version counts nowhere for the present one', async
   for (const status of STATES) await apart(db, async () => { await put(db, 'update public.project_work_packages set status=$2 where id=$1', [ids.package, status]); assert.equal(await rests(), !['review', 'rejected'].includes(status), status); });
 });
 
-// What a call answers, and every record that it adds, changes or removes. New ids and times differ from run to run.
+// What a call answers, and every record that it adds, changes or removes. New ids and times differ from run to run, and the
+// records have no order.
 const TOKEN = /\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d(?::\d\d)?)|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|[0-9a-f]{32}/g;
 async function effect(db, stored, known, work) {
-  const clock = Date.parse(await scalar(db, 'select to_jsonb(now())')), times = [];
-  const told = value => (JSON.stringify(value) ?? 'nothing').replace(TOKEN, t => { if (known.has(t)) return t; if (!/^\d{4}-\d\d-/.test(t)) return '<id>'; times.push([Date.parse(t), clock]); return '<time>'; });
+  const clock = Date.parse(await scalar(db, 'select to_jsonb(now())'));
+  const told = value => {
+    const times = [];
+    return {text: (JSON.stringify(value) ?? 'nothing').replace(TOKEN, t => { if (known.has(t)) return t; if (!/^\d{4}-\d\d-/.test(t)) return '<id>'; times.push(Date.parse(t)); return '<time>'; }), times};
+  };
   await db.query('savepoint call_');
   const answer = told(await work().catch(async error => { await db.query('rollback to savepoint call_'); return error.message; }));
   const now = Object.entries(await records(db)).flatMap(([table, rows]) => rows.map(row => JSON.stringify([table, row]))), left = new Set(now);
-  return {answer, added: now.filter(row => !stored.has(row)).map(row => told(JSON.parse(row))).sort(), removed: [...stored].filter(row => !left.has(row)).sort(), times};
+  const added = now.filter(row => !stored.has(row)).map(row => told(JSON.parse(row)))
+    .sort((a, b) => a.text < b.text ? -1 : a.text > b.text ? 1 : a.times.map((time, i) => time - b.times[i]).find(Boolean) ?? 0);
+  return {answer: answer.text, added: added.map(row => row.text), removed: [...stored].filter(row => !left.has(row)).sort(), times: [answer, ...added].flatMap(row => row.times).map(at => [at, clock])};
 }
 const NAMED = [UNNAMED, UNIT, STANDSTILL, 'GitHub is not reachable.', 'Project coordination failed', 'Worker window unavailable within its bounded authority: the reviewer', 'Final verified task binding is missing; the task has to be bound again.',
   'Project management made no change to the development work; the next decision waits for a change or the recovery interval.', 'Final package repair unavailable within its bounded authority: no bounded repair remains. Saved work, findings and usage records are retained.'];
