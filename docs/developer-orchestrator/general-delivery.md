@@ -159,7 +159,9 @@ workers. It reads the direct workers of the Project Director: their tools, what 
 dependencies, and whether the Director's own package names them; never a name, an area or a number of nodes. The opening rule,
 the teams of research, specification and assessment (`project_org_phase_team`), the first scope grant and the roles offered for
 the coding package follow it, and the direct package, its evidence and the closure ask only for this pair, whoever else reports
-to the Director. Independence follows from the tools: authority passes down only from a node's own tools, so nobody below a
+to the Director. A quality directorate beside the pair is therefore not asked before the closure, and no acceptance of it is
+awaited: what the product has to show is judged by the review of its package, by the checks of the deployed page and by the
+final assessment. Independence follows from the tools: authority passes down only from a node's own tools, so nobody below a
 report without `development` can write code. A start is measured with the workers it runs with (`project_start_measure`), and the
 one repair of a refused research runs with them too (`recover_project_research`); its default team need not be appointed at all.
 
@@ -183,7 +185,9 @@ worker is missing as the next version of a refused plan is due, it is appointed 
 The managers keep everything that needs judgment. The Director is asked after the research and may change its plan and its
 organization in any decision; its plan is part of the request of every phase that follows. What follows a specification needs no
 manager: an approved plan is saved, and a refused one is revised. The coding package, its evaluation and repairs, and the closure
-of an organization with Functional Directors are never decided by the application.
+of an organization with Functional Directors are never decided by the application. A manager decides about a package alone:
+beside `commission_package`, `evaluate_package` or `repair_package` only `ready` may stand. The database refuses every other
+decision with one of them, and the instruction of the managers says so in the same words.
 When a project waits for its package and nobody was asked, the Director is asked, once, and again after each recovery interval;
 so a Director that never orders it is asked at that pace, not in every pass.
 
@@ -431,7 +435,8 @@ Where usage is a record, a step of a project now states the effort, and has the 
   (4,000 for named corrections) on top of the room of the text, or what one call has left of its 120,000. With less than
   2,000 left the request names no effort.
 - **A cut answer.** When the thought has taken the room of the text, the answer ends at its limit. It is repeated once on
-  the same model, with the same room and low effort. An attempt that follows an answer which did not come in time thinks
+  the same model, with the same room and low effort. This repetition is told that the last answer broke off and has to be
+  clearly shorter, and so is the next attempt of the assignment when that one breaks off as well. An attempt that follows an answer which did not come in time thinks
   with low effort too: the same request would be lost a second time.
 - **A remark.** A model that thinks may send a remark before its answer and marks it as `commentary`. Only the answer is
   read (`boundedProvider` in `lib/orchestration/bounded-provider.ts`).
@@ -461,6 +466,29 @@ together, `organization_objective_reauthorized` records the prior and the new
 objective, the earlier receipt stays, and a replay changes nothing. An
 uncovered project that the progress watchdog blocked while it waited stays
 blocked after the confirmation until its owner resumes it.
+
+### What an owner says while his project is being built
+
+Whatever the owner of a covered project writes, the project goes on and no finished work is lost
+(`20261222120200_remaining_ways_back.sql`, `lib/developer/project-conversation.ts`).
+
+- **A command is a whole message.** "stop", "pause", "resume" and their like are fixed commands only when the message says
+  nothing else. "Stop the timer when the game ends" is read by its meaning, like every other message.
+- **A wish or a correction needs a new version of the plan** (`amend`). In every phase but one it is taken up at once, also
+  in the final assessment: every mission that was made for the old words ends, whatever its phase, and the verified commit
+  stays the base of the next version. Only a version whose coding has begun is finished first
+  (`project_version_under_way`), because only an accepted version can be such a base. The words are saved meanwhile
+  (`amend_saved`) and taken up by the first pass after that version was accepted or its plan went back (`amend_taken`,
+  `project_take_saved_words`). The reply says which of the two happens.
+- **An answer.** While the project waits for an answer, a message that answers the question in any words is the answer.
+- **"Stop" and "pause" hold until he says "resume".** Then the project goes on where it stood, also after a "stop", so a word
+  that was read wrongly never costs him the project.
+- **Room.** All later words together have 8,000 characters. A message that no longer fits changes nothing, and the reply asks
+  for its most important part in fewer words.
+
+The next version runs through research, plan and review like the first one. A coding account that exists by then does not
+keep a manager from commissioning the review of its research (`project_org_review_token_plan`). A project that is not covered
+keeps every answer it had.
 
 ### Platform maxima
 
@@ -1230,6 +1258,12 @@ it can use up the pass's time, and a project that raises is reported in `failed`
   | A deployed check could not be carried out | exactly the open units are carried out again; a failed check stays failed |
   | Anything else | nothing: the same step again |
 
+- **Who is asked in the next round** (`project_model_turn`, `lib/missions/model.ts`). The same request to the same model gives
+  the same answer, so a decision that did not bring the project further is made by the next verified model of the ranking after
+  every round. A text comes back to its writer with what was found and usually passes then, so the next model writes only after
+  as many rounds and versions as the plan has coding cycles. After the last model of the ranking the first one has its turn
+  again, and a step forward starts the count anew. A model that reviews the texts of the project writes none of them while
+  there is another one, and a review keeps its model.
 - **A plan that its own work refutes goes back** (`project_org_return_plan`). Its findings, the newest first, take the place
   of its approval, and "A plan that its review refuses is revised" below makes the next version: written with every finding,
   reviewed independently, approved in the ordinary way. The writer is told whether the finished part is in the repository
@@ -1262,13 +1296,22 @@ requirement is removed to make it fit.
 
 | Size | Limit | What it holds |
 |---|---|---|
-| `development.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome, the strategy of the Project Director and the package |
+| `development.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome with the later words of the owner and the strategy of the Project Director, or their citation, and the package |
 | `development.evidence` | 30,000 characters | the approved milestone and the findings of a repair; for a game also its contract, or its hash where a copy is too large |
 | `development.input` | 16,000 characters, or less when the coding agent accepts less | the objective and the instruction of the coding assignment |
 | `development.marker` | 32,000 bytes | the paths, the browser contract and the game contract that the coding workflow reads from its request, compressed where they are larger |
-| `assessment.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome, the strategy of the Project Director and all requirements |
+| `assessment.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome with the later words of the owner and the strategy of the Project Director, or their citation, and all requirements |
 | `assessment.evidence` | 24,000 characters for a plan, 29,000 for the finished work | the final browser contract and the receipts of the finished work; for a game also its rules |
 
+- **A long request sends no plan back.** The outcome has up to 8,000 characters
+  and the later words as many again, and no writer of a plan can shorten them.
+  Where a covered project has no room for them, its start says instead that the
+  text is saved with the project (`withRoom`), and the plan, the package and the
+  direction are measured with that start. A coding request opens with the
+  complete words in any case. Every other request of the mission gets them back
+  before it is sent (`completeObjective`); only a report that has no room for
+  them is written from the citation, and its review reads them whole. What fits
+  starts with the whole text.
 - **The size of a plan.** A plan without a game has at most 20,000 characters, a
   game plan 40,000 (`validateProjectPlan`). A milestone contract that equals the
   final contract counts once (`specificationView`), and the writer gets its
@@ -1766,6 +1809,8 @@ Every other project keeps every rule it has.
   recorded. When these words change the objective, the Project Director plans for it before the next version is written.
   The instructions of the review are unchanged, and each version is reviewed completely and independently. An answer of the
   reviewer that cannot be used is asked for once more with the reason before the mission ends.
+- **The writer changes** after as many versions without an approved plan as the plan has coding cycles, the reviewer never
+  ("Who is asked in the next round" above).
 - **An unchanged version is no version.** A text that a review has already refused is not reviewed again. Its writer is told
   that it is identical and has the findings once more. After the third such answer the mission ends, and the next one starts
   with that reason. A text that was refused before the owner added something may be right now, so it is reviewed again.
