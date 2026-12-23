@@ -61,6 +61,9 @@ test('worktree snapshots distinguish inaction, surviving writes, and discarded w
   assert.ok(!JSON.stringify(changed).includes('protected source contents'));
   git('restore','source.mjs');assert.deepEqual(worktreeEvidence(root),initial,'reset is distinguishable by comparing retained before/after snapshots');
   assert.deepEqual(worktreeEvidence(join(root,'missing')),{unavailable:true});
+  // Very many new files: the state stays known, because the work a run saved counts only with a known final state.
+  for(let i=0;i<1500;i++)writeFileSync(join(root,'x'.repeat(200)+i),'');
+  const many=worktreeEvidence(root);assert.equal(many.head,initial.head);assert.equal(many.status.length,100);
  }finally{rmSync(root,{recursive:true,force:true});}
 });
 

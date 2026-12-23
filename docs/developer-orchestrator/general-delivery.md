@@ -431,7 +431,13 @@ plan refuses it too.
   again (`project_org_revive_reviewed_package`), and the terms are offered for
   it (`developer_delivery_terms`). A package that a manager accepted, rejected
   or sent to repair, or that has a newer attempt, keeps that decision; a plan
-  for it is refused (`work_package_not_running`).
+  for it is refused (`work_package_not_running`). One exception in a covered
+  project: a package that was rejected although its latest attempt holds no
+  saved work, because no coding run of it was ever granted or every granted
+  one left no record (`developer_task_without_record`). Nothing of it was
+  judged, so a plan that can be made goes on with it. Otherwise a plan that
+  could not be made for a long time would leave the project standing still
+  with its attempts used up.
 - A run that stops because its workers made no progress (`no_progress`) is
   final for the release that produced it: the same release never retries it,
   and the owner is asked. When the qualified production release is a different
@@ -450,20 +456,22 @@ plan refuses it too.
 ### A task that never ran
 
 Work only happens under an execution grant. A development task for which nothing was ever granted has no checkpoint
-of its own: it is still at the commit its first run starts from, whatever dispatch attempts were made. Its delivery
-plans are made from that commit. `developer_first_run_baseline`
-(supabase/migrations/20261222100000_first_run_baseline.sql) returns it (the `baseSha` of the binding the task's first
-approval was issued for) only while no execution grant, no budget call and no model call of the task exists and every
-approval of the task is unused, unrevoked and was decided or continued from this same baseline. Two kinds of task are
-attested:
+of its own: it is still at the commit its first run starts from, whatever dispatch attempts were made. The same holds
+while every granted run of the task ended without a record (below). Its delivery plans are made from that commit.
+`developer_first_run_baseline` (supabase/migrations/20261222100000_first_run_baseline.sql and
+20261222110700_run_without_record.sql) returns it (the `baseSha` of the binding the task's first approval was issued
+for) only while every execution grant, every budget call and every model call of the task belongs to a run without a
+record, and every approval of the task is unrevoked, was decided or continued from this same baseline, and is unused
+or belongs to such a run. Two kinds of task are attested:
 
 - never attempted: no attempt marker, no receipt, issue or pull request, and no claimed dispatch;
-- attempted, never granted: a plan from this baseline was decided and its dispatch was claimed, but no run received
-  a grant. The task records no pull request, and no receipt other than a `BLOCKED` one.
+- attempted without a usable run: a plan from this baseline was decided and its dispatch was claimed, but no run
+  received a grant, or every run that received one left no record. The task records no pull request, and no receipt
+  other than a `BLOCKED` one.
 
-The server also requires that no work-in-progress tag of the task exists and that the commit exists in the repository
-(`firstRunEvidence` in lib/agents/development.ts). A task with a granted run is never attested; it keeps the
-checkpoint rules of every other task.
+The server also requires that no work-in-progress tag of the task exists, apart from the tags of runs without a
+record, and that the commit exists in the repository (`firstRunEvidence` in lib/agents/development.ts). A task with one
+granted run that left a record is never attested; it keeps the checkpoint rules of every other task.
 
 - The upkeep reads a task that was never attempted even while it is `dispatching`. While its first approval is live it
   proposes the plan: under a standing authorization the plan is decided at once and the decision cites the
@@ -476,9 +484,10 @@ checkpoint rules of every other task.
   standing authorization; without one, or when the authorization cannot be read, it stays as it is, and a revoked
   approval is never planned again.
 - The position and continuation rules accept exactly that baseline and nothing else
-  (supabase/migrations/20261222100100_first_run_delivery_plan.sql). A chain without a granted run has no other
-  checkpoint. A release that moves before the claim is rebound under the same decision from the same baseline, and a
-  claimed dispatch that never received a grant continues under the same decision from the same baseline (below).
+  (supabase/migrations/20261222100100_first_run_delivery_plan.sql). A chain in which no granted run left a record has
+  no other checkpoint. A release that moves before the claim is rebound under the same decision from the same
+  baseline, and a claimed dispatch that never received a grant continues under the same decision from the same
+  baseline (below).
 - A plan from the baseline is decided, and its dispatch is claimed, only while the organization is ready for native
   work of the task. `project_org_native_ready` reads the organization's own conditions (the project's deadline, status
   and approved scope; the organization's authority for the current objective; the task's worker node with its
@@ -505,6 +514,13 @@ checkpoint rules of every other task.
   very first request also saves the task's input and creates the task. While the task does not exist nothing was sent:
   a passing failure of that request is repeated like every other one, and an input that was not saved yet is no
   conflict.
+- When the first plan cannot be made, the upkeep records why (event `lifecycle_proposal_impediment`) and tries again
+  after the recorded delay. In a covered project the worker stops the task with that reason
+  (`firstPlanImpediment` in lib/agents/development.ts), and the upkeep plans the stopped task like before. Its manager
+  could only order another attempt, which starts from the same commit and gets the same answer. So as long as the task
+  holds no saved work, the manager is not asked at once, only after eight hours of failures or two silent ones
+  (section 6). Whatever the manager decides then, the upkeep goes on trying with the latest attempt and continues it as
+  soon as a plan can be made (above). In every other project the task waits as before and shows the recorded reason.
 - The first dispatch of a task opens the task's first issue, as for every first run; the run that issue starts is the
   one the reconciliation accepts. A later plan from the same baseline is dispatched on the issue the task already has
   (the saved one, or the one found by the task marker). That issue must be the owner's, begin with the task marker and
@@ -515,10 +531,10 @@ checkpoint rules of every other task.
   When that cannot be saved, nothing is sent. A task that has no issue gets its first one. An approval that already
   has a successor is history and is not inspected.
 - The coding host starts the run of a plan from the baseline fresh from that commit when the database attests the
-  baseline for the approval and no work-in-progress tag of the task exists, whatever earlier dispatch attempts left
-  behind; otherwise the run is denied before any grant. An interrupted phase of it is not started again inside the
-  run: every started phase takes one round of the plan, so the run stops with its position kept and the plan's next
-  dispatch continues it.
+  baseline for the approval and no work-in-progress tag of the task exists (tags of runs without a record are left
+  out), whatever earlier attempts left behind; otherwise the run is denied before any grant. An interrupted phase of it
+  is not started again inside the run: every started phase takes one round of the plan, so the run stops with its
+  position kept and the plan's next dispatch continues it.
 - A granted run that ends unfinished leaves a checkpoint of its own. A run that saved none, and whose workspace still
   stands at the commit it started from, records the position it started from as a boundary checkpoint (the unchanged
   source, or the unfinished work it restored when no phase came to continue that work). The server authenticates that
@@ -540,8 +556,8 @@ another commit than the claimed release, or the run stops before it receives its
   grant names it) and every run of the development workflow that was created while the handoff was valid is
   completed. A run that is still queued or in progress may be this dispatch; a completed run that received no grant
   did no work; after the handoff expired no run can receive the grant. Runs of every event count. A listing that
-  cannot be read completely decides nothing, and a granted dispatch is never lost: the database is read first, so a
-  granted run in flight costs no repository call, and it is read again after the listing.
+  cannot be read completely decides nothing, and a granted dispatch is never lost in this way: the database is read
+  first, and it is read again after the listing. A granted run has its own rule (next section).
 - A lost dispatch is recorded on exactly the task row that was inspected: the task becomes `blocked`, and
   `external.dispatchStop` names the approval, the time of the claim and the claimed release, with the kind
   `infrastructure`, marked continuable. The event `developer_native_dispatch_lost` records the same. The run receipt
@@ -551,8 +567,10 @@ another commit than the claimed release, or the run stops before it receives its
   that another event started. The grant stays with the run the task waits for.
 - Dispatches in a row that leave the task where it was are spaced: a dispatch that ended without a grant, and a
   granted run after which the next approval starts from the same source, phase and next step. What the latest run left
-  behind is known only with the next approval; until then it counts like the run before it, whatever kind of stop it
+  behind is recorded only with the next approval; until then it counts like the run before it, whatever kind of stop it
   reported: a repair without progress is spaced like a failure outside the work. The first one is followed at once.
+  Before a wait after a granted run begins, the upkeep authenticates once where that run left the task. A run that
+  saved other source or finished a step is followed without a wait; when its record cannot be read, the wait stands.
   Before each further attempt for the same release the upkeep waits, counted from the claim of the latest one:
   `upkeep.proposalRetrySeconds`, doubling up to `upkeep.proposalRetryMaxSeconds` (`fruitlessDispatchWait` in
   lib/projects/delivery-impediments.ts). The wait always ends, a run that brought the task forward starts the count
@@ -577,6 +595,78 @@ another commit than the claimed release, or the run stops before it receives its
   found for it, the task stays `dispatching` and the check above decides. Tasks that were not claimed by the native
   dispatcher keep their rule: after 30 minutes without a marked issue they are blocked until the accepted issue is
   identified.
+
+### A granted run that leaves no record
+
+A coding run normally ends with a completion receipt and with diagnostics that hold its checkpoint. Its runner can be
+lost, its job can be cancelled or reach its time limit, and its work can fail to be saved. The task then goes on from
+the last work that can be authenticated: the work the run itself saved, or else the checkpoint that run started from.
+
+- **The run is known.** The coding host names its workflow run when it takes the execution grant.
+  `developer_issue_run_grant` issues the grant and records the run in the same transaction (`developer_granted_runs`,
+  supabase/migrations/20261222110700_run_without_record.sql). One grant has one run. The row is never changed.
+- **What it left is recorded once.** The service reads GitHub after the run is completed and records the result in
+  `developer_checkpoint_evidence`. That nothing usable exists is noted only an hour after the run ended
+  (`checkpointEvidence.unavailableAfterSeconds`), and only from a complete listing. A download that differs from
+  GitHub's own digest is read again and is never recorded. A checkpoint is stored only when the next run can use it: its
+  lifecycle evidence is complete, and it has what its phase requires (`usableCompletedEvidence` in
+  scripts/benchmark/native-wip-recovery.mjs). A stored checkpoint stays the record of its run for ever. A run that was
+  started again by hand counts from the attempt that received the grant: what an earlier attempt left is no record of it,
+  and the service asks for the granted attempt (`developer_checkpoint_evidence_pending`).
+- **A killed host keeps the work it saved.** The host saves the work of a phase before every model request, and it
+  replaces its diagnostics file in one step. When the runner still uploads that file after the host was stopped, the
+  last saved work is the record of the run, although the diagnostics hold no final state. The same holds for a host that
+  ended because a later save or its push failed (`diagnostics.wipFailure`). What came after that save is done again.
+- **A run whose workflow failed after the coding work was completed** left its finished candidate as its record. For the
+  coding run of an ordinary task the report job states the stop `infrastructure` with the phase `completion`. The next
+  run verifies the candidate again before any model call.
+- **The fact is derived, never declared.** `developer_run_without_record` joins the two records. A run left no record
+  when evidence of it is recorded and none of it names a checkpoint. The reason of a note does not matter, because the
+  service never looks at that run again. A run about which nothing is recorded yet, and a grant that named no run, keep
+  the ordinary rules. A record that is stored later ends the fact.
+- **The wait before the note.** While nothing is recorded about a run whose result cannot be used, the task has the
+  impediment `run_evidence_pending`. The pass after the note goes on without a further delay.
+- **The position.** It is exactly the checkpoint in the approval of that run: the record of an earlier run, or the
+  first-run baseline. The position rule, the continuation rule, the server and the coding host accept that checkpoint
+  and no other. The record of the earlier run is authenticated again by the same rules, from its artifact or from its
+  stored copy. Several such runs in a row lead to the same checkpoint, because each of them started from it.
+- **Its tags prove nothing.** The server and the host leave out the work-in-progress tags of runs without a record.
+  They also leave out a later tag of the recorded run when its own diagnostics name a failed save
+  (`diagnostics.wipFailure`) or hold no final state, because a push can arrive although its confirmation was lost.
+  Every other tag counts.
+- **A run without a receipt.** When the granted run is over for an hour and its complete listing holds no receipt that
+  can be read, the server records the end it observed: `BLOCKED`, the stop `infrastructure` with the phase
+  `server-observed`, and no check, commit or pull request. The upkeep looks at granted dispatches nobody waits for any
+  more, in rotation and at most `upkeep.maxActionsPerPass` per pass.
+- **Its draft pull request.** A draft that an earlier run of the task opened never stops the coding run of an ordinary
+  task, because that run continues the saved work of the task under a grant of its own. The run that finishes the work
+  opens the new draft and then closes the earlier drafts of the same task. Their branches stay. Every other kind of run
+  (a benchmark, a trial of a provider, Task 4A, a run without a native handoff) is refused while such a draft is open.
+- **A failed look at a run is no failed attempt.** In a covered project the assignment of a coding run that was accepted
+  waits for that run again when a worker cannot read it (`lib/missions/worker.ts`) or dies while it reads it
+  (`claim_mission_work_release`). The same holds for a coding task whose worker could not save its result because the
+  project stood still while the mission ran on. The stall clock of the project still sees a run that brings nothing.
+- **A late look changes nothing.** The upkeep and the mission worker read the same task. In a covered project a worker
+  that read it before it was stopped or finished never sets it back to a task that waits
+  (`save_project_development_dispatch`). Every project that is not covered keeps its earlier rules for both looks.
+- **Its manager can decide.** Before a management session the server authenticates the checkpoint of a package whose
+  size may need a correction. In a covered project it looks for none when the latest granted run left none
+  (`authenticatedNativePackageCapacityCheckpoint` in lib/agents/development.ts).
+- **Two runs of one dispatch.** GitHub can deliver a trigger late, so a dispatch can have two runs. Only the run that
+  holds the grant brings the result. The server reads exactly that run, and when the database does not answer which one
+  it is, the look ends without a result. A dispatch that is recorded as lost receives no grant any more, and a dispatch
+  that received its grant is never recorded as lost.
+- **What is lost.** The work after the last authenticated save is gone. Its calls stay counted against the plan, and a
+  call that was never answered is settled at its full reservation ("A call whose outcome stayed unknown", section 6). A
+  continuable stop goes on under the same decision with the next ordinal. A stop without a type, or a plan without a
+  further run, needs a new decision, which the standing authorization gives like any other. After a run that leaves
+  nothing it takes an hour before the next one can start. The second such run in a row is spaced like every dispatch that
+  achieves nothing (previous section), and the number of runs of every plan is bounded.
+
+Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.test.mjs`,
+`tests/native-run-without-record.test.mjs`, `tests/run-without-record-workflow.test.mjs`,
+`tests/native-checkpoint-evidence.test.mjs`, `tests/delivery-upkeep-pass.test.mjs`,
+`tests/development-dispatch-recovery.test.mjs`, `tests/native-package-capacity-checkpoint.test.mjs`.
 
 ## 4. The coding run
 
@@ -701,9 +791,51 @@ another commit than the claimed release, or the run stops before it receives its
   (`plan_exhausted`), as does every run without a delivery plan.
   Tests: `tests/native-round-end.test.mjs` (with the real SDK in the gateway
   qualification).
-- Every stop is typed and written to the completion receipt. Checkpoint
-  evidence is stored durably (`developer_checkpoint_evidence`) so that a later
-  decision does not depend on a workflow artifact that expires.
+- A changed file outside the approved paths does not end a plan-governed run.
+  While a turn still writes, the checkpointer leaves such a file, and every
+  symbolic link, out of the saved work and never reads it. After every writing
+  turn, and before its work is saved, the trusted scope tool puts back exactly
+  the changes its own check refuses (`project-scope.mjs --discard-refused`):
+  new files are removed, committed files return to the last commit. The
+  diagnostics list what was put back (`discarded`), and the next repair turn
+  is told. The checkpoint and the commit still pass the unchanged scope check,
+  so nothing outside the scope is ever saved, committed or pushed.
+  A new folder outside that is a Git repository of its own becomes an ordinary
+  folder first and is removed like any other. The trusted host never looks into
+  such a repository while it exists, because its settings can name programs.
+  New files that the candidate's own tests leave in the workspace are removed
+  when the verification ends, inside and outside the approved paths.
+  A few changes still end the run, and the next one starts from its last save:
+  a hard link outside to a file inside, a name that is not UTF-8 or that Git
+  refuses, a new file nobody may read, a committed file replaced by a pipe,
+  attributes that ask for another encoding, a repository inside the approved
+  paths, and more files than the time limit of the scope tool allows.
+  Tests: `tests/project-scope.test.mjs`,
+  `tests/native-run-without-record.test.mjs`.
+- A save of a plan-governed run is accepted only when the next host can restore
+  it: the changes since the task's original commit hold at most 200 paths and
+  4 MB, and no path holds a control character or a backslash. A save that
+  exceeds this ends the run with its last good save as the record. Without this
+  rule the refused save would stay the position of the task.
+  Tests: `tests/native-wip-checkpoint.test.mjs`.
+- The gateway asks the database before every model call whether the grant is live, and reserves the call. A question
+  without an answer is asked again twice, after two and four seconds. When it stays unanswered, or when the reservation
+  is not answered, no call is made and the run stops as an interruption (`infrastructure`), so its plan goes on. Only an
+  answer ends the authority: the grant is not live, or the reservation is refused (`scope_or_authority`). A reservation
+  without an answer may exist. It stays counted, it is never asked for twice, and it is settled like every call whose
+  outcome stayed unknown (section 6).
+  Tests: `tests/benchmark-authenticated-native-gateway.test.mjs`.
+- A run that ends in order writes a typed stop to its completion receipt.
+  Checkpoint evidence is stored durably (`developer_checkpoint_evidence`) so
+  that a later decision does not depend on a workflow artifact that expires. A
+  run that could not end in order is covered in section 3, "A granted run that
+  leaves no record".
+- The screenshots of a saved candidate can be missing: a host that was killed
+  never uploaded them, and every artifact expires. A run of a delivery plan
+  then goes on without them and logs `NATIVE_SCREENSHOTS_NOT_RESTORED`. It
+  verifies the restored candidate again before any model call, and that
+  takes new pictures. Only the comparison with an earlier candidate is lost.
+  Every other kind of run still stops.
 - Two regimes, never mixed. A run of an ordinary development task is
   plan-gated: its approval must carry an enforceable delivery plan and the
   database must guarantee it before any grant. In every database that has
@@ -757,9 +889,12 @@ another commit than the claimed release, or the run stops before it receives its
   manager, who can do nothing about any of them. The wait ends, and the responsible manager decides, when one of these
   is true:
   - the upkeep recorded that only the manager can decide (`handOver` of the impediment; `managerDecides` in
-    lib/projects/delivery-impediments.ts names those answers: another attempt would give the same one);
+    lib/projects/delivery-impediments.ts names those answers: trying the same step again would give the same one). This
+    counts only for a task that holds saved work: without any, another attempt of the package is the same step again
+    (section 3);
   - the step failed for eight hours for another reason than a deployment that is not finished
-    (`release_unqualified`, `standing_release_unqualified`);
+    (`release_unqualified`, `standing_release_unqualified`). What was recorded before the newest approval was
+    dispatched is over: that dispatch was the step it was about, and the time counts from there;
   - two hours passed since the last sign of the upkeep: the stop itself, the time of its next announced attempt, or the
     end of a planned pause.
 
@@ -767,6 +902,8 @@ another commit than the claimed release, or the run stops before it receives its
   for a package that already left `running`. A plan that is decided after the manager was asked still revives the
   package (section 3). An offer that nobody decided is no reason to wait in a covered project: it stays behind whenever
   a run went on under its plan, and it is valid for a week.
+- A step that failed because another pass or the worker was faster is no impediment. When the task goes on (its dispatch
+  is on its way, or its newest approval can still be claimed), nothing is owed to it and nothing is recorded.
 - An impediment is tried again after the delay it records. One that ends with a deployment is tried again as soon as
   production runs the head of `main`. A standing authorization that cannot be read is neither "covered" nor "not
   covered": the pass leaves the task alone and records nothing against its state.

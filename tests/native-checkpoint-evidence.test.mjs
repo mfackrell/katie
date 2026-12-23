@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {loadRecoveryDiagnostics,captureRecoveryEvidence,loadRejectedRetainedCheckpointDiagnostics} from '../scripts/benchmark/native-wip-recovery.mjs';
 import {checkpointEvidenceDigest,checkpointEvidenceStore} from '../scripts/benchmark/native-checkpoint-evidence.mjs';
@@ -36,7 +37,7 @@ function memoryStore({write=true}={}){
 }
 function fixture({checkpointed=true}={}){
  const task={id:'22222222-2222-4222-8222-222222222222',repository_full_name:repository,external:{issueNumber:829,receipt:{issue_number:829,run_id:123,repository,outcome:'BLOCKED'}}};
- const record={version:2,kind:'native-unverified-wip',taskId:task.id,runId:'123',runAttempt:'1',checkpointSha:checkpoint,completedCheckpointSha:completed,phase:'repair'};
+ const record={version:2,kind:'native-unverified-wip',taskId:task.id,runId:'123',runAttempt:'1',checkpointSha:checkpoint,completedCheckpointSha:completed,phase:'implementation',lastCompleted:{checkpointSha:completed}};
  const diagnostics=checkpointed
   ?{version:'bounded-execution-v1',taskId:task.id,runId:'123',completed:false,wipCheckpoint:record,snapshots:[{label:'final',head:completed,status:[]}],note:'caf\u00e9 \u0000 \u2713'}
   :{version:'bounded-execution-v1',taskId:task.id,runId:'123',completed:false,phases:[],snapshots:[{label:'final',head:completed,status:['?? AGENT_REQUEST.md']}]};
@@ -162,16 +163,32 @@ test('upkeep stores evidence once and notes a permanently unavailable artifact o
  assert.equal(store.rows[0].content,f.state.text);
  const downloads=f.state.downloads;
  assert.deepEqual(await capture(),{status:'existing'});
- assert.equal(f.state.downloads,downloads,'an existing row needs no GitHub request');
+ assert.equal(f.state.downloads,downloads,'an existing row needs no download');
+ // A run that was started again has a record of its own: neither a note nor a record of an earlier attempt stands for it.
+ f.state.run.run_attempt=2;f.state.text=JSON.stringify({...f.diagnostics,wipCheckpoint:{...f.record,runAttempt:'2'}});
+ for(const earlier of [store.rows[0],{...store.rows[0],status:'unavailable',checkpointSha:null,digest:null,content:null,reason:'artifact_missing'}]){
+  const attempts=memoryStoreFrom([earlier]),look=()=>captureRecoveryEvidence({task:f.task,repository,github:f.github,evidence:attempts,now:later});
+  assert.equal((await look()).status,'stored');assert.deepEqual(await look(),{status:'existing'});
+  assert.deepEqual(attempts.rows.map(row=>[row.runAttempt,row.status]),[[1,earlier.status],[2,'stored']]);
+ }
 
  const cases=[
   [s=>{s.artifacts[0].expired=true;},'artifact_expired'],
   [s=>{s.artifacts=[];},'artifact_missing'],
   [s=>{s.artifacts.push({...s.artifacts[0],id:457});},'artifact_ambiguous'],
   [s=>{s.total=101;},'artifacts_ambiguous'],
-  [s=>{s.run.conclusion='success';},'run_untrusted'],
+  [s=>{s.run.head_branch='feature';},'run_untrusted'],
   [s=>{s.text=JSON.stringify({taskId:'someone-else',runId:'123',completed:false});},'diagnostics_rejected'],
-  [s=>{s.text=JSON.stringify({...JSON.parse(s.text),snapshots:[]});},'checkpoint_rejected']
+  [s=>{s.text=JSON.stringify({...JSON.parse(s.text),completed:'yes'});},'diagnostics_rejected'],
+  // A host that died while it wrote its diagnostics leaves half a text.
+  [s=>{s.text=s.text.slice(0,-40);},'diagnostics_rejected'],
+  // The final state must be the one the record names, and there is only one.
+  [s=>{s.text=JSON.stringify({...JSON.parse(s.text),snapshots:[{label:'final',head:checkpoint,status:[]}]});},'checkpoint_rejected'],
+  [s=>{const d=JSON.parse(s.text);s.text=JSON.stringify({...d,snapshots:[...d.snapshots,...d.snapshots]});},'checkpoint_rejected'],
+  // A record without the evidence that its phase requires would be refused by every later reader. It is not stored: a
+  // stored record would stay the position of the task for ever.
+  ...[r=>{r.phase='repair';},r=>{r.phase='review';},r=>{r.phase='final-review';},r=>{r.lastCompleted.checkpointSha=checkpoint;},r=>{delete r.lastCompleted;}]
+   .map(alter=>[s=>{const d=JSON.parse(s.text);alter(d.wipCheckpoint);s.text=JSON.stringify(d);},'checkpoint_rejected'])
  ];
  for(const [change,reason] of cases){
   const g=fixture(),notes=memoryStore();change(g.state);
@@ -189,6 +206,59 @@ test('upkeep stores evidence once and notes a permanently unavailable artifact o
  h.task.external.receipt.outcome='READY';
  assert.deepEqual(await captureRecoveryEvidence({task:h.task,repository,github:async()=>{throw Error('must not be called');},evidence:none,now:later}),{status:'skipped',reason:'receipt'});
  assert.equal(none.rows.length,0);
+});
+
+test('a host that was killed keeps the work it saved, and a run that completed its work keeps its candidate',async()=>{
+ for(const [label,change] of [
+  ['no final state',s=>{s.run.conclusion='cancelled';s.text=JSON.stringify({...JSON.parse(s.text),snapshots:[{label:'initial',head:'d'.repeat(40),status:[]}]});}],
+  ['completed, a later job failed',s=>{s.text=JSON.stringify({...JSON.parse(s.text),completed:true});}],
+  ['completed, only the report says BLOCKED',s=>{s.run.conclusion='success';s.text=JSON.stringify({...JSON.parse(s.text),completed:true});}]
+ ]){
+  const f=fixture(),store=memoryStore();change(f.state);
+  assert.equal((await captureRecoveryEvidence({task:f.task,repository,github:f.github,evidence:store,now:later})).status,'stored',label);
+  assert.equal(store.rows[0].checkpointSha,checkpoint,label);
+  const loaded=await f.load(store);assert.deepEqual(loaded.record,f.record,label);
+  f.state.artifacts=[];assert.deepEqual(await f.load(store),loaded,label+': the stored copy proves the same');
+ }
+ // The task itself must be unfinished: a READY receipt selects no run.
+ const ready=fixture();ready.task.external.receipt.outcome='READY';
+ await assert.rejects(ready.load(null),/failed same-task run receipt required/);
+ // A record that later readers refuse is never kept, even when the loader could read it.
+ for(const phase of ['repair','review']){
+  const f=fixture(),store=memoryStore();const d=JSON.parse(f.state.text);d.wipCheckpoint.phase=phase;f.state.text=JSON.stringify(d);
+  assert.equal((await f.load(store)).record.phase,phase);assert.equal(store.rows.length,0);
+ }
+});
+
+test('what a record must prove depends on the authority it names, for its storage as for its later use',async()=>{
+ // Under a delivery plan a candidate that failed its checks is repaired without a review of its own: that work is kept.
+ // A benchmark needs the review of its candidate, so the same record without that authority is not stored. A provider
+ // run has a judge of its own for its record, which is stored as it always was.
+ const detail='two stages failed';
+ for(const [authorityKind,status] of [['ordinary-developer','stored'],[undefined,'unavailable'],['provider-execution','stored']]){
+  const f=fixture(),store=memoryStore(),d=JSON.parse(f.state.text);
+  Object.assign(d.wipCheckpoint,{authorityKind,phase:'repair',reviewFindings:'',lastCompleted:{checkpointSha:completed,phase:'review',modelCall:{sequence:2},
+   verification:{head:completed,passed:false,detailDigest:createHash('sha256').update(JSON.stringify(detail)).digest('hex')},
+   adaptiveRepair:{version:2,nextAction:'repair',candidateHead:completed,iteration:1,stagnant:1,seen:[],pendingRepair:null}}});
+  d.lifecycleEvidence={verification:{head:completed,passed:false,detail}};f.state.text=JSON.stringify(d);
+  await f.load(store);assert.equal(store.rows.length,status==='stored'?1:0,String(authorityKind));
+  const upkeep=memoryStore();
+  assert.equal((await captureRecoveryEvidence({task:f.task,repository,github:f.github,evidence:upkeep,now:later})).status,status,String(authorityKind));
+  assert.deepEqual(upkeep.rows.map(row=>[row.status,row.reason,row.checkpointSha]),[status==='stored'?['stored',null,checkpoint]:['unavailable','checkpoint_rejected',null]]);
+ }
+});
+
+test('bytes that are not the archive GitHub names are read again and never recorded as what a run left',async()=>{
+ const f=fixture(),notes=memoryStore();
+ const digest='sha256:'+createHash('sha256').update(archive(f.state.text)).digest('hex');
+ const capture=()=>captureRecoveryEvidence({task:f.task,repository,github:f.github,evidence:notes,now:later});
+ // The listing names the digest of the complete archive; the download was cut off.
+ f.state.artifacts[0].digest=digest;const whole=f.state.text;f.state.text='{';
+ await assert.rejects(capture(),/^Error: recovery artifact download is incomplete$/);assert.equal(notes.rows.length,0);
+ await assert.rejects(f.load(null),/download is incomplete/);
+ f.state.text=whole;assert.equal((await capture()).status,'stored');
+ // A verified stored copy replaces a download that is incomplete, like one that fails.
+ f.state.text='{';assert.deepEqual((await f.load(notes)).record,f.record);
 });
 
 test('the database access object sends exactly the documented arguments and exposes writes only on request',async()=>{

@@ -9,7 +9,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {createNativeHttpBridge} from '../scripts/benchmark/native-http-bridge.mjs';
+import {createNativeHttpBridge,nativeRequestUnanswered} from '../scripts/benchmark/native-http-bridge.mjs';
 import {createNativePhaseBudget} from '../scripts/benchmark/native-run-policy.mjs';
 import {forwardAuthorizedModelRequest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
 import {createNativeReasoningProvenance} from '../scripts/benchmark/native-request-admission.mjs';
@@ -330,6 +330,17 @@ test('after a request that the provider did not answer the round goes on with a 
  const never=await run(Array(9).fill(status(500)));assert.deepEqual([never.status,never.asked.length,never.settled,never.failures],[403,4,[],['upstream-uncertain']]);
  const last=await run([status(500),done],{phaseBudget:rounds(1),roundEnd:()=>true});assert.deepEqual([last.status,last.said,last.asked.length,last.failures],[200,NATIVE_ROUND_END_NOTICE,1,[]]);
  const stopped=await run([status(500),done],{live:asked=>asked<1});assert.deepEqual([stopped.status,stopped.asked.length,stopped.failures],[403,1,['authorization']]);
+ // The database may be away for a moment as well. A reservation without an answer may exist, so it stays counted; a refused
+ // one ends the round, and so does a question about the grant that was answered with no.
+ const reserving=answers=>{let n=0;return {db:{rpc:async name=>name==='benchmark_gateway_execution_live'?{data:true}:answers[Math.min(n++,answers.length-1)]}};};
+ const away={data:null,error:{message:'TypeError: fetch failed'},status:0},here={data:'operation',error:null,status:200},no={data:null,error:{message:'denied'},status:400};
+ const waited=await run([done],reserving([away,{...away,status:503},here]));
+ assert.deepEqual([waited.status,waited.said,waited.asked.length,waited.settled,waited.failures,waited.round.calls],[200,'done',1,[5],[],3]);
+ const gone=await run([done],reserving([away]));assert.deepEqual([gone.status,gone.asked.length,gone.failures,gone.round.calls],[403,0,['authority-unreadable'],4]);
+ const refused=await run([done],reserving([no,here]));assert.deepEqual([refused.status,refused.asked.length,refused.failures],[403,0,['admission']]);
+ for(const [error,anew] of [[Error('GATEWAY_AUTHORITY_UNREADABLE'),true],[Error('GATEWAY_EXECUTION_STOPPED'),false],[Object.assign(Error('refused'),{code:'ECONNRESET'}),false],
+  [Object.assign(Error('GATEWAY_UPSTREAM_UNCERTAIN'),{cause:Error('GATEWAY_AUTHORITY_UNREADABLE')}),true],[Object.assign(Error('GATEWAY_UPSTREAM_UNCERTAIN'),{cause:Error('GATEWAY_EXECUTION_STOPPED')}),false]])
+  assert.equal(nativeRequestUnanswered(error),anew,error.message);
  // A reply that took too long, a request the provider does not want, and usage that could not be recorded are not asked anew,
  // and a run without a delivery plan keeps the rule it had.
  for(const [list,options] of [[[late,done],{}],[[status(400),done],{}],[[done,done],{recordReceipt:async()=>{throw Error('GATEWAY_LEDGER_RECEIPT_REJECTED');}}],[[status(503),done],{worker:null}]]){

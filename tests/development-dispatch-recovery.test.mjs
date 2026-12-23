@@ -119,6 +119,22 @@ test('existing project and mission workers automatically reconcile a stranded au
  assert.equal(f.task.external.receipt.outcome,'READY');assert.equal(f.writes,1);assert.equal(f.events.filter(n=>n==='atomic-recovery-existing-task').length,1);
  assert.equal(f.commits.at(-1).p_result.verification.testedHeadSha,'c'.repeat(40));
 }));
+test('in a covered project, a failed look at an accepted coding run is no failed attempt: the assignment waits for that run again',async()=>{
+ // The assignment has used both its attempts. Its coding run was accepted and goes on; only the look at it fails.
+ const look=async({status='submitted',error=Error('Unable to read the workflow run'),unread=false,covered=true,role='development'}={})=>{
+  const f=fixture();f.task.status=status;f.task.external={attempted:true,issueNumber:7,projectId:f.p.id};f.job.status='waiting_external';f.job.role=role;
+  let reads=0;const store=f.overrides['@/lib/missions/store'];
+  const load=modules({...f.overrides,'@/lib/agents/development':{...f.development,reconcileDevelopment:async()=>{throw error;}},
+   '@/lib/missions/store':{...store,rpc:async(name,args)=>{if(name==='mission_development_task'&&++reads>1&&unread)throw Error('Database unavailable');
+    if(name==='project_usage_metered'){if(covered instanceof Error)throw covered;return covered&&args.p_project===f.p.id;}return store.rpc(name,args);}}});
+  const result=await load('@/lib/missions/worker').runMissionBatch(async()=>{if(role!=='development')throw error;assert.fail('No model is called');});
+  const commit=f.commits.at(-1);if(role!=='development')assert.ok(!f.events.includes('mission_development_task'),'another role has no coding task');return {outcome:result.outcomes[0].value?.status??result.outcomes[0].status,status:commit.p_status,mission:commit.p_mission_status,detail:commit.p_result.detail,again:f.job.status};
+ };
+ assert.deepEqual(await look(),{outcome:'waiting',status:'waiting_external',mission:null,detail:'Unable to read the workflow run',again:'waiting_external'});
+ // A dispatch that was not accepted yet keeps its rule, and so does a task whose state cannot be read. So does every project
+ // that is not covered, a project whose cover cannot be read, and every other assignment.
+ for(const change of [{status:'dispatching'},{unread:true},{covered:false},{covered:Error('Database unavailable')},{role:'research'}])assert.deepEqual(await look(change),{outcome:'blocked',status:'failed',mission:'blocked',detail:'Unable to read the workflow run',again:'failed'},JSON.stringify(change));
+});
 
 test('provider-controlled dispatch never reads the legacy benchmark accounting tables',()=>withToken(async()=>{
  const env={

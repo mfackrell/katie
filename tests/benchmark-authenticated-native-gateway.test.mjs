@@ -1,5 +1,7 @@
-import test from 'node:test';
+import test,{mock} from 'node:test';
 import assert from 'node:assert/strict';
+import {nativeGatewayFailureClass} from '../scripts/benchmark/native-http-bridge.mjs';
+import {classifyNativeStop,createNativePhaseBudget} from '../scripts/benchmark/native-run-policy.mjs';
 import {forwardAuthorizedModelRequest,tokenDigest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
 const token='synthetic-only-token-'+('x'.repeat(50));
 const request={grantToken:token,trialId:'trial-1',executionEpoch:1,model:'mock',
@@ -45,6 +47,36 @@ test('stopped or expired execution cannot forward an upstream attempt',async()=>
  upstream:async()=>{calls++},recordReceipt:async()=>{}
  }),/EXECUTION_STOPPED/);
  assert.equal(calls,0);
+});
+
+test('a missing answer of the database refuses the call but is no stopped grant and no refusal',async()=>{
+ const none={data:null,error:{code:'57014',message:'canceling statement due to statement timeout'},status:500},lost={data:null,error:{message:'TypeError: fetch failed',code:''},status:0};
+ const no={data:null,error:{code:'P0001',message:'Ordinary native admission denied'},status:400},live={data:true,error:null,status:200};
+ mock.timers.enable({apis:['setTimeout']});
+ try{
+  // answers: what the database says to the live question, one after the other; reservation: what it says to the reservation.
+  const call=async({answers,reservation={data:'operation',error:null,status:200}})=>{
+   const asked=[],pauses=[],budget=createNativePhaseBudget();let provided=0,failure=null,waited=0;
+   budget.begin({phase:'implementation',budget:'implementation',caps:{maxCalls:2,maxTokens:20000}});
+   const request_=forwardAuthorizedModelRequest({...request,phaseBudget:budget,db:{rpc:async name=>{asked.push(name);if(name==='benchmark_gateway_execution_live')pauses.push(waited);return name==='benchmark_gateway_execution_live'?answers[Math.min(asked.length,answers.length)-1]:reservation;}},
+    upstream:Object.assign(async()=>{provided++;return {providerRequestId:'provider',actualTokens:24};},{nonbillableFixture:true}),recordReceipt:async()=>{}}).then(()=>{},error=>{failure=error;});
+   let over=false;request_.then(()=>{over=true;});
+   for(let step=0;step<20&&!over;step++){await new Promise(resolve=>setImmediate(resolve));mock.timers.tick(2000);waited+=2;}
+   await request_;assert.deepEqual(pauses,[0,2,6].slice(0,pauses.length),'the question waits two seconds, then four, before it is asked again');const kind=failure&&classifyNativeStop({error:Error('NATIVE_HOST_DENIED: native implementation failed; evidence retained'),gatewayFailure:nativeGatewayFailureClass(failure)});
+   return [asked.filter(name=>name==='benchmark_gateway_execution_live').length,provided,failure?.message??null,kind,budget.snapshot().calls];
+  };
+  assert.deepEqual(await call({answers:[live]}),[1,1,null,null,1]);
+  for(const missing of [none,lost]){
+   assert.deepEqual(await call({answers:[missing,live]}),[2,1,null,null,1],'the question is asked again');
+   assert.deepEqual(await call({answers:[missing,missing,live]}),[3,1,null,null,1]);
+   assert.deepEqual(await call({answers:[missing]}),[3,0,'GATEWAY_AUTHORITY_UNREADABLE','infrastructure',0],'no call without a proven grant');
+   assert.deepEqual(await call({answers:[missing,{data:false,error:null}]}),[2,0,'GATEWAY_EXECUTION_STOPPED','scope_or_authority',0],'a shown stop is a stop');
+   // A reservation that was not answered may exist: it is neither asked for again nor taken off the count.
+   for(const status of missing.status?[500,502,503,504]:[0])assert.deepEqual(await call({answers:[live],reservation:{...missing,status}}),[1,0,'GATEWAY_RESERVATION_UNANSWERED','infrastructure',1]);
+  }
+  for(const data of [false,null,'true',undefined])assert.deepEqual(await call({answers:[{data,error:null}]}),[1,0,'GATEWAY_EXECUTION_STOPPED','scope_or_authority',0],String(data));
+  for(const reservation of [no,{data:null,error:{message:'denied'}},{data:null,error:null,status:200},{data:null,error:null,status:204}])assert.deepEqual(await call({answers:[live],reservation}),[1,0,'GATEWAY_ADMISSION_DENIED','scope_or_authority',0],'a refusal is one');
+ }finally{mock.timers.reset();}
 });
 
 test('contained four-phase provider cycle meters implementation, review, repair and final review',async()=>{

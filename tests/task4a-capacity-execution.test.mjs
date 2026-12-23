@@ -77,7 +77,7 @@ test('actual native recovery selects latest paid checkpoint only after separate 
  assert.ok(start>0&&end>start);
  let ready=false,restores=0;
  const context={task:{external:{task4aCapacityConsentDigest:'consent',task4aReplacementClaimId:'old-consumed'}},approval:{id:'successor'},
-  process:{env:{GITHUB_SHA:'e'.repeat(40),GITHUB_REPOSITORY:'mfackrell/katie'}},priorRefs:[{}],wipContext:{},
+  process:{env:{GITHUB_SHA:'e'.repeat(40),GITHUB_REPOSITORY:'mfackrell/katie'}},priorRefs:[{}],wipContext:{},grantedRuns:null,
   denied:message=>{throw Error(message);},db:{rpc:async(name,args)=>{assert.equal(name,'task4a_capacity_execution_ready');assert.equal(args.p_approval,'successor');return {data:ready,error:null};}},
   githubRecoveryReader:()=> 'authenticated-reader',loadTask4aLinkedDiagnostics:()=>assert.fail('Old failed-host bridge must not be selected'),
   loadRecoveryDiagnostics:async({github})=>{assert.equal(github,'authenticated-reader');restores++;return {record:{checkpointSha:'2667a81d4f18452e9ca59498c8805670b04cfe47'},diagnostics:{}};}};

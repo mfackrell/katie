@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,symlinkSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -15,7 +15,7 @@ function fixture(t){
  const git=(...args)=>command(repo,...args);
  const file=(path,content)=>{mkdirSync(dirname(join(repo,path)),{recursive:true});writeFileSync(join(repo,path),content);};
  command(root,'init','--bare','-q',remote);git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@example.com');
- file('README.md','baseline');git('add','.');git('commit','-qm','baseline');const baseline=git('rev-parse','HEAD');
+ file('README.md','baseline');file('docs/guide/start.md','baseline');file('app/pilot/old.ts','baseline');git('add','.');git('commit','-qm','baseline');const baseline=git('rev-parse','HEAD');
  const contract={path:'/',scenarios:[{name:'state',steps:[{action:'expectText',selector:'#state',value:'Ready'}]}]};
  const context={version:1,projectId:'11111111-1111-4111-8111-111111111111',baseSha:baseline,baselineSha:baseline,allowedPaths:['app/pilot/'],contractHash:contractHash(contract),contract};
  const requestFile=join(root,'request');writeFileSync(requestFile,projectMarker(context));
@@ -145,4 +145,38 @@ test('v2 clean pre-implementation boundary survives runner destruction and resto
  rmSync(f.repo,{recursive:true,force:true});f.command(f.root,'clone','-q','--branch','baseline',f.remote,f.repo);
  const recovery=prepareRecovery({...f.options,record,refs:recoveryRefs(f.repo,f.options.identity.taskId)}).restore();
  assert.equal(recovery.phase,'implementation');assert.equal(f.git('rev-parse','HEAD'),baseline);assert.equal(f.git('status','--porcelain'),'');
+});
+
+// Under a plan the next run starts from the newest record by itself, so a record that no host restores would end its task.
+test('under a plan, a save accepts exactly what the next host restores, over everything that changed since the task began',async t=>{
+ const {prepareRecovery,recoveryRefs}=await import('../scripts/benchmark/native-wip-recovery.mjs');
+ const mb=1024*1024,many=(name,count)=>Object.fromEntries(Array.from({length:count},(_,i)=>[name+i+'.ts',name+i]));
+ // The candidate, the work that is saved after it, and changes of which each is one too many.
+ for(const [name,candidate,more,refused] of [
+  ['200 changed files',many('a',194),{...many('b',5),'a0.ts':'again','a1.ts':null,'old.ts':null,'c.ts':'c'},['d.ts']],
+  ['4 MB, one of them written twice',{'a.json':'a'.repeat(2*mb),'b.json':'b'.repeat(mb)},{'b.json':'c'.repeat(mb),'c.json':'c'.repeat(mb)},['d.ts']],
+  ['unusual names',{'a.ts':'a'},{' b "c" \'d\' \u00e4.ts':'x','-e.ts':'x','f*.ts':'x',':(glob)g.ts':'x'},['line\nbreak.ts','a\ttab.ts','back\\slash.ts','del\x7fete.ts']]]){
+  const f=fixture(t),options={...f.options,expectedHead:()=>f.git('rev-parse','HEAD')},wip=createNativeWipCheckpointer({...options,leaveOutRefused:true});
+  const write=files=>{for(const [path,text] of Object.entries(files)){if(text===null)rmSync(join(f.repo,'app/pilot',path));else f.file('app/pilot/'+path,text);}};
+  f.git('push','origin','HEAD:refs/heads/baseline');
+  write(candidate);f.git('add','.');f.git('commit','-qm','candidate');f.git('push','origin','HEAD:refs/heads/completed');
+  write(more);const record=wip.save({phase:'repair'});
+  for(const path of refused){
+   write({[path]:'x'});assert.throws(()=>wip.save({phase:'repair'}),/NATIVE_WIP_CHECKPOINT_DENIED/,name+': '+path);
+   // Every other kind of run keeps its rule: only the changes of this one save count.
+   if(path===refused[0]){const other=createNativeWipCheckpointer({...options,identity:{...options.identity,runId:'99'}}).save({phase:'repair'});f.git('push','origin',':'+other.ref);}
+   write({[path]:null});
+  }
+  // The runner is gone. The newest record of the task is the one the next host starts from, with every file in it.
+  rmSync(f.repo,{recursive:true,force:true});f.command(f.root,'clone','-q','--branch','baseline',f.remote,f.repo);
+  prepareRecovery({...f.options,record,refs:recoveryRefs(f.repo,options.identity.taskId)}).restore();
+  for(const [path,text] of Object.entries({...candidate,...more}))assert.ok((existsSync(join(f.repo,'app/pilot',path))?readFileSync(join(f.repo,'app/pilot',path),'utf8'):null)===text,name+': '+path);
+ }
+});
+
+test('under a plan, a committed folder outside that became a file is left out of a save like every other change outside',t=>{
+ const f=fixture(t);f.implementation();rmSync(join(f.repo,'docs/guide'),{recursive:true});f.file('docs/guide','a file now');f.file('app/pilot/a.mjs','work');
+ const saved=createNativeWipCheckpointer({...f.options,leaveOutRefused:true}).save({phase:'repair'});
+ assert.equal(f.git('diff','--name-only','HEAD',saved.checkpointSha),'app/pilot/a.mjs');
+ assert.throws(()=>createNativeWipCheckpointer({...f.options,identity:{...f.options.identity,runId:'124'}}).save({phase:'repair'}),/NATIVE_WIP_CHECKPOINT_DENIED/);
 });
