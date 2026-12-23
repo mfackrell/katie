@@ -5,24 +5,26 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {modules} from './helpers/load-project-modules.mjs';
 import {nativeCapacityFunctionAbsent} from '../scripts/benchmark/native-run-policy.mjs';
+import {recordedRefs,usableCompletedEvidence,unrecordedRunStart} from '../scripts/benchmark/native-wip-recovery.mjs';
 const source=readFileSync('lib/agents/development.ts','utf8');
 const impediments=modules()('@/lib/projects/delivery-impediments'),upkeep=modules()('@/lib/projects/delivery-upkeep');
 const compile=text=>ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 const line=source.match(/^const databaseFunctionAbsent=.*$/m)[0];
 const fn=head=>{const from=source.indexOf(head);assert.ok(from>0,head);return source.slice(from,source.indexOf('\n}\n',from)+3).replace('export async function','async function');};
-const code=compile(line+'\n'+fn('async function firstRunEvidence(')+fn('function awaitsLapsedClaim(')+fn('export async function authenticatedLifecycleCheckpoint('))+';authenticatedLifecycleCheckpoint';
+const code=compile(line+'\n'+fn('async function grantedRuns(')+fn('async function firstRunEvidence(')+fn('function awaitsLapsedClaim(')+fn('export async function authenticatedLifecycleCheckpoint('))+';authenticatedLifecycleCheckpoint';
 const hex=(c,n=64)=>c.repeat(n),scope=hex('a'),base=hex('b',40),clean=hex('c',40),plain=value=>JSON.parse(JSON.stringify(value));
 const baseline={kind:'first-run-baseline',taskId:'task',projectId:'project',scopeHash:scope,checkpointSha:base,runId:''};
-function read({status='dispatching',attested={data:baseline,error:null},project={},context={},refs=[],commit={sha:base},authorityKind='ordinary-developer',approvalId='root'}={},...args){
+function read({status='dispatching',attested={data:baseline,error:null},runs={data:null,error:null},project={},context={},refs=[],commit={sha:base},authorityKind='ordinary-developer',approvalId='root'}={},...args){
  const seen={asked:0,diagnostics:0,refs:[],commits:[]};
  const ctx={projectId:'project',scopeHash:scope,contractHash:hex('d'),baselineSha:clean,baseSha:base,allowedPaths:['a.ts'],...context};
  const snapshot={authorityKind,approvalId,accountId:'account',expiredUnusedRenewal:null,stable:null,snapshot:{approval:{trial_id:null}}};
  const db={from:table=>{assert.equal(table,'work_projects');const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:{id:'project',approved_hash:scope,approval_hash:scope,...project},error:null})};return q;},
   rpc:async(name,values)=>{assert.deepEqual(plain(values),{p_task:'task'});if(name==='benchmark_lifecycle_snapshot')return {data:snapshot,error:null};
+   if(name==='developer_run_position')return structuredClone(runs);
    assert.equal(name,'developer_first_run_baseline');seen.asked++;return structuredClone(attested);}};
  const client={git:{listMatchingRefs:async q=>{seen.refs.push(q.ref);return {data:refs};},getCommit:async q=>{seen.commits.push(q.commit_sha);if(commit instanceof Error)throw commit;return {data:commit};}}};
  const answer=vm.runInNewContext(code,{readTask:async()=>({id:'task',status,repository_full_name:'owner/repo',external:{}}),getDevelopmentProjectContext:async()=>ctx,getSupabaseAdminClient:()=>db,github:()=>client,
-  nativeCapacityFunctionAbsent,databaseCode:impediments.databaseCode,...upkeep,
+  nativeCapacityFunctionAbsent,databaseCode:impediments.databaseCode,LifecycleImpediment:impediments.LifecycleImpediment,RUN_EVIDENCE_PENDING:impediments.RUN_EVIDENCE_PENDING,recordedRefs,usableCompletedEvidence,unrecordedRunStart,...upkeep,
   loadRecoveryDiagnostics:async()=>{seen.diagnostics++;return {record:null};},loadTask4aLinkedDiagnostics:async()=>{seen.diagnostics++;return {record:null};},task4aVerifierReader:async r=>r,checkpointEvidenceStore:()=>null})('task',...args);
  return answer.then(value=>({value:plain(value),seen}),error=>({error:error.message,seen}));
 }

@@ -644,13 +644,18 @@ export async function runMissionBatch(model=missionModel){
     :/timeout|timed out|connection|fetch failed|429|rate limit|500|502|503|504/i.test(detail);
    const invalidSpecification=error instanceof MissionModelFailure&&!error.partial.repairContextOverflow&&typeof error.partial.specificationValidationFeedback==='string';
    const reconcileAcceptedDevelopment=claim.job.role==='development'&&claim.job.attempts<2;
+   // A coding run that was accepted goes on by itself. In a covered project a failed look at it is no failed attempt: the
+   // assignment waits for that run again, and the next poll looks once more. The project's stall clock still sees a run
+   // that brings nothing. Every other project keeps its earlier rule.
+   const acceptedRun=claim.job.role==='development'&&(await rpc<AgentTask|null>('mission_development_task',{p_job:claim.job.id,p_lease:claim.job.lease}).catch(()=>null))?.status==='submitted'
+    &&await rpc<boolean>('project_usage_metered',{p_project:claim.mission.project_id}).catch(()=>false)===true;
    const unresolvedProvider=error instanceof MissionModelFailure&&error.partial.providerOutcomeUnresolved===true;
    const partial=error instanceof MissionModelFailure?error.partial:{};
    // The reading of the repository is saved before the text is written, so the next attempt has the whole time for the text.
    const readingTookTheTime=/execution time window exhausted/i.test(detail)&&['compose','revise'].includes(claim.job.role)&&Boolean((claim.mission.project_evidence as {repositoryReading?:unknown}|null)?.repositoryReading);
    const retry=typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId!=='string'&&claim.mission.id!=='b7c2e557-83e1-41cb-b174-bdb0d77d12e5'&&!directorRecoveryRelease(claim)&&!checkpointFailed&&!unresolvedProvider&&(reconcileAcceptedDevelopment||(invalidSpecification&&claim.job.attempts<3)||(claim.job.attempts<(claim.job.result?.startCapacity?3:2)&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||transientTransport||readingTookTheTime)));
    // Nothing is decided while the size of a saved draft is unknown. The assignment waits without using an attempt.
-   const status=partial.startCapacityUnavailable===true?'waiting_external':retry?'queued':'failed';
+   const status=acceptedRun||partial.startCapacityUnavailable===true?'waiting_external':retry?'queued':'failed';
    // Findings and numbers belong to the draft they were made for. Another draft does not inherit them, and a draft that waits keeps all of its record.
    const sameDraft=partial.rejectedSpecification===undefined||partial.rejectedSpecification===claim.job.result?.rejectedSpecification;
    const saved:Record<string,unknown>={...(sameDraft&&claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?Object.fromEntries(Object.entries(claim.job.result??{}).filter(([key])=>status==='waiting_external'||['rejectedSpecification','specificationValidationFeedback','specificationCharacters','startCapacity'].includes(key))):{}),...(claim.job.role==='review'&&claim.job.result?.sourceChecks?{sourceChecks:claim.job.result.sourceChecks}:{}),...(claim.job.result?.savedCompositionReturned===true?{savedCompositionReturned:true}:{}),...partial,...(checkpointFailed?{checkpointFailed:true,specificationCheckpointError:specificationCheckpointError??'Provider response archival failed before settlement'}:{})};

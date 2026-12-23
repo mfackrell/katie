@@ -12,6 +12,7 @@ export {NATIVE_ROUND_END_NOTICE};
 export function nativeGatewayFailureClass(error){
  const code=error?.message;
  if(['GATEWAY_EXECUTION_STOPPED','GATEWAY_TOKEN_INVALID'].includes(code))return 'authorization';
+ if(['GATEWAY_AUTHORITY_UNREADABLE','GATEWAY_RESERVATION_UNANSWERED'].includes(code))return 'authority-unreadable';
  if(['GATEWAY_ADMISSION_DENIED','GATEWAY_REQUEST_EXCEEDS_GRANT','GATEWAY_OUTPUT_LIMIT_DENIED'].includes(code))return 'admission';
  if(code==='GATEWAY_PHASE_BUDGET_EXHAUSTED')return 'plan-exhausted';
  if(code==='GATEWAY_UNBOUNDED_INPUT_DENIED'||code==='BODY_TOO_LARGE'||error instanceof SyntaxError)return 'request-schema';
@@ -35,10 +36,11 @@ export function nativeNoticeReply(model,text,name,inputTokens=0){
  return {contentType:'text/event-stream',body:events.map(([event,data])=>'event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n').join('')+'data: [DONE]\n\n'};
 }
 // The provider answered with a server error, or its answer broke off. What such a request used is unknown, so it keeps its
-// reservation and is never sent again. A reply that took too long and a run that was stopped are not meant here.
+// reservation and is never sent again. The same holds when the database did not answer a reservation; when it did not say
+// whether the grant is live, nothing was asked yet. A reply that took too long and a run that was stopped are not meant here.
 export function nativeRequestUnanswered(error){
- const cause=error?.message==='GATEWAY_UPSTREAM_UNCERTAIN'?error.cause:null;
- return /^GATEWAY_(?:PROVIDER_HTTP_5\d\d|AUTHORITATIVE_RECEIPT_MISSING)$/.test(cause?.message)||typeof cause?.code==='string'&&/^E(?!RR_)[A-Z_]+$/.test(cause.code);
+ const asked=error?.message==='GATEWAY_UPSTREAM_UNCERTAIN',cause=asked?error.cause:error;
+ return /^GATEWAY_(?:PROVIDER_HTTP_5\d\d|AUTHORITATIVE_RECEIPT_MISSING|AUTHORITY_UNREADABLE|RESERVATION_UNANSWERED)$/.test(cause?.message)||asked&&typeof cause?.code==='string'&&/^E(?!RR_)[A-Z_]+$/.test(cause.code);
 }
 // A request without tools is the SDK's own: it asks for a summary of a long conversation, and whatever answers it is all
 // that the session knows afterwards. A notice would become that memory, and the phase would never see it. When there is
@@ -63,7 +65,7 @@ export function nativeChildInterruptionRetryable(outcome,gatewayFailure){
 // deliberately does not forward model requests unless all dependencies exist.
 // `worker` (NATIVE_WORKER, plan-governed runs only): how much one reply may hold. The session of such a run goes on after
 // a reply that was cut off and after a conversation that has no room left, so both reach it as a notice, not as a denial.
-// It also goes on after a request that the provider did not answer: after a pause the bridge asks with a new request, which
+// It also goes on after a request that the provider or the database did not answer: after a pause the bridge asks with a new request, which
 // has an admission, a reservation and a place in the round of its own.
 export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
  providerNamespace,upperTokens,upstream,recordReceipt,clientToken,fullMission=false,developerProjectId=null,task4a=false,successorEnvelope=null,onFailure=()=>{},phaseBudget=null,requireInputCount=false,beforeRequest=()=>{},providerExecutionForward,imageProvenance,roundEnd=()=>false,worker=null}){
@@ -111,7 +113,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    else for(let attempt=0;;attempt++)try{result=await ask();break;}catch(error){
     const pause=worker?.pauses?.[attempt];
     if(pause===undefined||!nativeRequestUnanswered(error))throw error;
-    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.error('NATIVE_GATEWAY_ASKED_ANEW',String(error.cause.message).slice(0,120));
+    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.error('NATIVE_GATEWAY_ASKED_ANEW',String((error.cause??error).message).slice(0,120));
     await new Promise(resolve=>setTimeout(resolve,pause*1000));
     if(res.destroyed)throw error;
    }

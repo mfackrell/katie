@@ -16,6 +16,8 @@ const sql = read(creating('project_org_revise_plan')), usage = read(creating('pr
 const orderRules = readdirSync(dir).filter(file => file.endsWith('.sql')).sort().map(read).filter(text => /create or replace function public\.(project_ordered_work_material|project_org_next_order)\(/.test(text));
 // What of a replaced plan still waited is stopped (a later migration of the same scheduler).
 const replaced = readdirSync(dir).filter(file => file.endsWith('.sql')).sort().map(read).filter(text => text.includes('that another one has replaced is over')).at(-1);
+// What the pause between two versions counts (a later migration of the function that makes it).
+const spacing = readdirSync(dir).filter(file => file.endsWith('_plan_pause_counts_repetitions.sql')).map(read).at(-1);
 const ledger = readFileSync(new URL('./fixtures/usage-never-stops-release.sql', import.meta.url), 'utf8');
 // The release's answer for every project that is no benchmark of its own; its fixture leaves the function out.
 const ASSESSMENT = "create or replace function public.benchmark_project_assessment_cap(p_project uuid) returns integer language sql stable set search_path to 'public' as 'select 120000'";
@@ -35,7 +37,7 @@ after(async () => { await release?.stop(); });
 // A synthetic project in its plan phase: the research is reviewed, no scope is approved.
 async function scenario({covered = true, shape = 'direct', changed = true, version = 1} = {}) {
   const db = await release.fresh();
-  for (const file of [ledger, usage, pauses, ASSESSMENT, ...orderRules, ...(changed ? [sql, replaced] : [])]) await db.query(file);
+  for (const file of [ledger, usage, pauses, ASSESSMENT, ...orderRules, ...(changed ? [sql, replaced, spacing] : [])]) await db.query(file);
   const ids = await seed(db, {shape, covered, state: null});
   for (const table of ['project_runs', 'project_work_packages', 'project_organization_decisions']) await stored(db, `delete from public.${table} where project_id=$1`, [ids.project]);
   await stored(db, `update public.work_projects set phase='specification',spec=null,approval_hash=null,approved_hash=null,baseline_sha=null,verified_sha=null,
@@ -156,6 +158,7 @@ test('ten refusals in a row: two versions follow at once, then the pause grows t
   assert.equal((await project(db, ids.project)).status, 'running');
 
   // What the owner says ends the pause and starts the count again.
+  await stored(db, "update public.mission_assignments set status='completed' where mission_id=(select active_mission_id from public.work_projects where id=$1)", [ids.project]);
   await stored(db, "update public.agent_missions set status='blocked' where id=(select active_mission_id from public.work_projects where id=$1)", [ids.project]);
   await tick(db);
   const last = await one(db, 'select * from public.project_runs where project_id=$1 order by ordinal desc limit 1', [ids.project]);
@@ -164,6 +167,26 @@ test('ten refusals in a row: two versions follow at once, then the pause grows t
   assert.equal((await tick(db)).action, 'lifecycle');
   const again = await ended(db, ids, {jobs: REFUSED(30)}); await tick(db);
   assert.equal((await run(db, again)).outcome.round, 1);
+});
+
+test('the pause spaces repetitions: a version that the review refused does not wait for the interruptions before it, nor the other way round', async () => {
+  const {db, ids} = await scenario(), interrupted = n => [written('compose', n, {})];
+  const course = [['plan_refused', null], ['plan_interrupted', null], ['plan_interrupted', null], ['plan_interrupted', 5], ['plan_interrupted', 10], ['plan_refused', null],
+    ['plan_interrupted', null], ['plan_interrupted', null], ['plan_refused', 5], ['plan_refused', 10], ['plan_interrupted', null]];
+  for (const [i, [reason, wait]] of course.entries()) {
+    const mission = await ended(db, ids, {jobs: reason === 'plan_refused' ? REFUSED(2 * i + 1) : interrupted(2 * i + 1)});
+    assert.equal((await tick(db)).action, 'handled');
+    const {outcome} = await run(db, mission);
+    assert.deepEqual([outcome.reason, outcome.round], [reason, i + 1], 'the recorded round counts every version');
+    assert.equal(wait === null ? outcome.nextPlanAt ?? null : await minutes(db, outcome.nextPlanAt), wait, 'version ' + (i + 1));
+    if (wait) await stored(db, `update public.project_runs set outcome=outcome||jsonb_build_object('nextPlanAt',now()-interval '1 second') where mission_id=$1`, [mission]);
+    assert.equal((await tick(db)).action, 'lifecycle', 'the project worker starts the next version');
+  }
+  // Applied once more it changes nothing, and a function it does not know stays as it is.
+  const text = () => scalar(db, "select pg_get_functiondef('public.project_org_revise_plan(uuid,uuid,text)'::regprocedure) d"), first = await text();
+  await db.query(spacing); assert.equal(await text(), first);
+  const changed = first.replace('if repeats>2 then', 'if repeats>3 then'); await db.query(changed);
+  await assert.rejects(db.query(spacing), /Unexpected definition of project_org_revise_plan/); await db.query('rollback'); assert.equal(await text(), changed);
 });
 
 test('a question that only the owner can answer reaches the owner, and nothing starts before the answer', async () => {
