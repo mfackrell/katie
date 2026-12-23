@@ -29,6 +29,15 @@ const WIN_LINES: ReadonlyArray<ReadonlyArray<number>> = [
   [2, 4, 6],
 ];
 
+export function legalMoves(board: Cell[]): number[] {
+  return board.reduce<number[]>((moves, cell, index) => {
+    if (cell === '') {
+      moves.push(index);
+    }
+    return moves;
+  }, []);
+}
+
 export function createInitialState(): GameState {
   return {
     mode: 'two_player',
