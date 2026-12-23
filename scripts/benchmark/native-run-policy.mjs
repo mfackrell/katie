@@ -15,9 +15,12 @@ export const NATIVE_RUN_POLICY=Object.freeze({
  shutdownGraceSeconds:900,
  // One deterministic verification is killed after verificationTimeoutSeconds and
  // is never started with less than that plus the margin before the deadline.
- // The value stays above the sum of the verifier's own stage limits (typecheck,
- // repository gate, fallback build) plus its browser stages, so that a slow
- // stage is reported by the verifier as inconclusive instead of being killed here.
+ // The value stays above the sum of the verifier's own stage limits (game model,
+ // typecheck, repository gate, fallback build), so that a slow stage is reported
+ // by the verifier as inconclusive instead of being killed here. The budget of
+ // its browser stages grows with the contract and is not in that sum: when every
+ // stage uses all of its time, a verification of a large contract can go past this
+ // value. It is killed then, which is an infrastructure stop and is continued.
  verificationTimeoutSeconds:4500,
  verificationStartMarginSeconds:300,
  // A paid phase is not started with less remaining time than its floor. When the

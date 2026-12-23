@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {runScenarioMatrix,runScenarioMatrixReport,acceptanceBudget} from '../scripts/project-browser-engine.mjs';
+import {chmodSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {runScenarios,runScenarioMatrix,runScenarioMatrixReport,runAcceptanceUnits,launchLocalChromium,acceptanceBudget} from '../scripts/project-browser-engine.mjs';
+import {capturesCutOff} from '../scripts/project-browser-check.mjs';
 import {VISUAL_PROFILES,MATRIX_PROFILES} from '../scripts/project-visual-check.mjs';
 import {describeProfiles,profileSetLabel,groupFindings,foldFindings,boundedJoin,remedyFor} from '../scripts/project-perception.mjs';
 
@@ -207,4 +211,121 @@ test('running out of time is an explicit budget-exceeded failure in every affect
   assert.ok(partial.failures.every(failure=>failure.message.startsWith('budget-exceeded: ')),JSON.stringify(partial.failures));
   assert.ok(unfinished.has('mobile-430-dark-landscape')&&unfinished.size<10&&unfinished.size>0,[...unfinished].join());
  });
+});
+
+// ---- a limit that the end of the budget cut ----
+// A page load, a step or a launch gets its own limit or what is left of the budget, whichever is less. The timer of a cut
+// limit can fire a few milliseconds before the clock reaches the deadline. Every stand-in below times out at once, with
+// the clock far from the deadline: only the limit it was given tells the two cases apart.
+const timeout=(operation,ms)=>Object.assign(Error(`${operation}: Timeout ${Math.round(ms)}ms exceeded.`),{name:'TimeoutError'});
+const LOCAL='http://127.0.0.1:9',CUT=5_000,ENOUGH=60_000,EXPIRED='budget-exceeded: the time allowed for rendered acceptance ran out ';
+const press={path:'/',scenarios:[{name:'Press',steps:[{action:'click',selector:'#go'},{action:'expectText',selector:'#state',value:'Done'}]}]};
+const standIn=({goto=async()=>null,click=async()=>{},innerText=async()=>'Done',request}={})=>({isConnected:()=>true,close:async()=>{},newContext:async()=>{
+ let handler;
+ return{routeWebSocket:async()=>{},close:async()=>{},route:async(_,handle)=>{handler=handle;},newPage:async()=>({
+  on:()=>{},url:()=>LOCAL+'/',screenshot:async()=>Buffer.from([255,216,1]),
+  goto:async(url,options)=>{for(const one of [request??[]].flat())await handler(one);return goto(options.timeout);},
+  locator:()=>({waitFor:async()=>{},click:options=>click(options.timeout),innerText:options=>innerText(options.timeout)})})};
+}});
+const outcome=async(parts,limit,contract=press)=>{const signals=[],[check]=await runScenarios(contract,LOCAL,{browser:standIn(parts),timeout:limit,signals});return{detail:check.detail,passed:check.passed,expired:signals[0].expired};};
+
+test('a page load or a step cut off by the end of the budget is an expired budget, whatever the clock says',async()=>{
+ assert.deepEqual(await outcome({},CUT),{detail:'1 rendered application assertion(s) passed',passed:true,expired:false});
+ for(const [operation,name] of [['goto','page.goto'],['click','locator.click'],['innerText','locator.innerText']]){
+  const parts={[operation]:async limit=>{throw timeout(name,limit);}};
+  // The budget left less than the operation may take.
+  const cut=await outcome(parts,CUT);
+  assert.match(cut.detail,new RegExp('^'+EXPIRED+'during this scenario; no result was assumed \\('+name.replace('.','\\.')+': Timeout (?:5000|49\\d\\d)ms exceeded\\.\\)$'));
+  assert.deepEqual([cut.passed,cut.expired],[false,true]);
+  // The operation had all the time it may take: the page did not answer.
+  assert.deepEqual(await outcome(parts,ENOUGH),{detail:name+': Timeout 10000ms exceeded.',passed:false,expired:false});
+  // Only a timeout is a matter of time.
+  assert.deepEqual(await outcome({[operation]:async()=>{throw Error(name+': net::ERR_ABORTED');}},CUT),{detail:name+': net::ERR_ABORTED',passed:false,expired:false});
+ }
+});
+
+test('a text that does not come in what the budget left is an expired budget, and in the full time of a step the page is wrong',async t=>{
+ // The clock stops one millisecond before the deadline, where the waiting ends.
+ const wait=async limit=>{
+  let now=Date.now(),first,stopped=null;
+  const clock=t.mock.method(Date,'now',()=>stopped??(first??=now,now++));
+  try{return await outcome({innerText:async()=>{stopped=first+Math.min(limit,10_050)-1;return'Loading';}},limit);}finally{clock.mock.restore();}
+ };
+ const cut=await wait(CUT);
+ assert.equal(cut.detail,EXPIRED+'during this scenario; no result was assumed (Rendered text does not equal approved expected value)');assert.equal(cut.expired,true);
+ assert.deepEqual(await wait(ENOUGH),{detail:'Rendered text does not equal approved expected value',passed:false,expired:false});
+});
+
+test('a page that is closed when the budget ends is an expired budget, and so is any error once the clock has passed the end',async t=>{
+ const start=Date.now();let now=start;t.mock.method(Date,'now',()=>now);
+ const closed='locator.click: Target page, context or browser has been closed',told=EXPIRED+'during this scenario; no result was assumed ('+closed+')';
+ // The timer closes the page while the clock still stands before the end.
+ let end;const browser=standIn({click:()=>new Promise((_,fail)=>{end=()=>fail(Error(closed));})}),open=browser.newContext,signals=[];
+ browser.newContext=async()=>({...await open(),close:async()=>end?.()});
+ const [check]=await runScenarios(press,LOCAL,{browser,timeout:50,signals});
+ assert.deepEqual([check.detail,signals[0].expired],[told,true]);
+ const late=await outcome({click:async()=>{now=start+ENOUGH;throw Error(closed);}},ENOUGH);assert.deepEqual([late.detail,late.expired],[told,true]);
+ now=start;assert.deepEqual(await outcome({click:async()=>{throw Error(closed);}},ENOUGH),{detail:closed,passed:false,expired:false});
+});
+
+test('a request that the budget cut off is an expired budget, and a request that fails is the failure of the page',async()=>{
+ const request=(fetch,url=LOCAL+'/data')=>({request:()=>({url:()=>url,method:()=>'GET',headers:()=>({}),isNavigationRequest:()=>false,resourceType:()=>'fetch'}),abort:async()=>{},fetch:async options=>fetch(options.timeout)});
+ const slow=request(async limit=>{throw timeout('route.fetch',limit);}),broken=request(async()=>{throw Error('connect ECONNREFUSED');});
+ const cut=await outcome({request:slow},CUT);
+ assert.deepEqual([cut.detail,cut.expired],[EXPIRED+'while the page was loading; no result was assumed',true]);
+ for(const [parts,limit] of [[{request:slow},ENOUGH],[{request:broken},CUT],[{request:broken},ENOUGH]])assert.deepEqual(await outcome(parts,limit),{detail:'Local request failed',passed:false,expired:false});
+ // A request the page must not make is its failure, whatever else the budget cut off.
+ const forbidden=request(null,'https://outside.invalid/data');
+ assert.deepEqual(await outcome({request:[slow,forbidden]},CUT),{detail:'External or unsupported request blocked',passed:false,expired:false});
+});
+
+test('the matrix and a unit read a cut limit the same way',async()=>{
+ const browser=standIn({goto:async limit=>{throw timeout('page.goto',limit);}}),profiles=pick('desktop-dark');
+ const matrix=async limit=>(await runScenarioMatrixReport(press,LOCAL,{browser,profiles,perception:false,timeout:limit})).failures.map(failure=>failure.message);
+ const [message]=await matrix(CUT);assert.ok(message.startsWith(EXPIRED+'during this scenario; no result was assumed (page.goto: Timeout '),message);
+ assert.deepEqual(await matrix(ENOUGH),['page.goto: Timeout 10000ms exceeded.']);
+ const unit=async limit=>{const [result]=await runAcceptanceUnits(press,LOCAL,[{id:'x',kind:'scenario-matrix',profile:'desktop-dark',scenario:0}],{deadline:Date.now()+limit,minStartMs:0,launchBrowser:async()=>browser,controls:{'desktop-dark':{id:'desktop-dark',available:true,issues:[]}},perception:false});return[result.status,result.reason];};
+ assert.deepEqual(await unit(CUT),['inconclusive','deadline']);assert.deepEqual(await unit(ENOUGH),['inconclusive','network']);
+});
+
+test('a browser that does not start in what the budget left is an expired budget, in the matrix and in a unit',{timeout:60_000},async t=>{
+ const start=limit=>launchLocalChromium(async allowed=>{throw timeout('browserType.launch',allowed);},Date.now()+limit).catch(error=>[error.message.replace(/\d+/,'N'),error.expired]);
+ assert.deepEqual(await start(CUT),['browserType.launch: Timeout Nms exceeded.',true]);
+ assert.deepEqual(await start(ENOUGH),['browserType.launch: Timeout Nms exceeded.',undefined]);
+ assert.equal(await launchLocalChromium(async()=>{throw Error('spawn ENOENT');},Date.now()+CUT).catch(error=>error.expired),undefined);
+ const units=[{id:'x',kind:'control',profile:'desktop-dark'}],unit=async limit=>(await runAcceptanceUnits(press,LOCAL,units,{deadline:Date.now()+limit,minStartMs:0,launchBrowser:(_,deadline)=>launchLocalChromium(async allowed=>{throw timeout('browserType.launch',allowed);},deadline)}))[0].reason;
+ assert.deepEqual([await unit(CUT),await unit(ENOUGH)],['deadline','browser']);
+ // A real launch of a program that never answers and runs as long as its file exists, on a clock that never reaches the deadline.
+ const directory=mkdtempSync(join(tmpdir(),'never-starts-')),executablePath=join(directory,'browser');
+ try{
+  writeFileSync(executablePath,'#!/bin/sh\nwhile [ -e "$0" ]; do sleep .2; done\n');chmodSync(executablePath,0o700);
+  const now=Date.now();t.mock.method(Date,'now',()=>now);
+  const report=await runScenarioMatrixReport(press,LOCAL,{executablePath,profiles:pick('desktop-dark'),timeout:1_000});
+  assert.equal(report.failures.length,1);assert.match(report.failures[0].message,new RegExp('^'+EXPIRED+'in this profile; no result was assumed \\(browserType\\.launch: Timeout 1000ms exceeded'));
+  // The deployed check starts a browser for every scenario, in a way of its own.
+  const preview='https://fixture.vercel.app',deployed=await runScenarioMatrixReport(press,preview,{deployed:true,cookies:[{url:preview+'/'}],executablePath,profiles:pick('desktop-dark'),timeout:1_000});
+  assert.equal(deployed.failures[0].message.slice(0,EXPIRED.length+16),report.failures[0].message.slice(0,EXPIRED.length+16));
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('a browser closed by the end of the budget before it gave a page is an expired budget, in the matrix and in a unit',async t=>{
+ const now=Date.now();t.mock.method(Date,'now',()=>now);
+ const closed='browser.newContext: Target page, context or browser has been closed',browser={isConnected:()=>true,close:async()=>{},newContext:()=>new Promise((_,fail)=>setTimeout(()=>fail(Error(closed)),120))};
+ const matrix=async limit=>(await runScenarioMatrixReport(press,LOCAL,{browser,profiles:pick('desktop-dark'),perception:false,timeout:limit})).failures[0].message;
+ assert.deepEqual([await matrix(30),await matrix(ENOUGH)],[EXPIRED+'in this profile; no result was assumed ('+closed+')',closed]);
+ const unit=async limit=>(await runAcceptanceUnits(press,LOCAL,[{id:'x',kind:'scenario-matrix',profile:'desktop-dark',scenario:0}],{deadline:now+limit,minStartMs:0,launchBrowser:async()=>browser,controls:{'desktop-dark':{id:'desktop-dark',available:true,issues:[]}},perception:false}))[0].reason;
+ assert.deepEqual([await unit(30),await unit(ENOUGH)],['deadline','browser']);
+});
+
+test('captures cut off by the time limit are no verdict, unless something else speaks against the page',()=>{
+ const clean={issues:[],failures:[]},spent={issues:[],failures:[{message:EXPIRED+'before this profile started; no result was assumed'}]};
+ const good={passed:true},bad={passed:false},kept={expired:false},cut={expired:true};
+ assert.equal(capturesCutOff(clean,[good,bad],[kept,cut]),true);
+ assert.equal(capturesCutOff(spent,[bad,bad],[cut,cut]),true);
+ // Nothing was cut off.
+ assert.equal(capturesCutOff(clean,[good,good],[kept,kept]),false);assert.equal(capturesCutOff(clean,[good,bad],[kept,kept]),false);
+ // A defect of the page stays a failure.
+ assert.equal(capturesCutOff(clean,[bad,bad],[kept,cut]),false);
+ assert.equal(capturesCutOff({...clean,issues:[{code:'control-size'}]},[good,bad],[kept,cut]),false);
+ assert.equal(capturesCutOff({...clean,failures:[{message:'Rendered text does not equal approved expected value'}]},[good,bad],[kept,cut]),false);
 });

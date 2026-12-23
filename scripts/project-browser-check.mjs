@@ -4,7 +4,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join,dirname,resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:net';
-import {runScenarioMatrixReport,runVisualChecks,runControlAudit,prepareTrustedChromium,acceptanceBudget} from './project-browser-engine.mjs';
+import {runScenarioMatrixReport,runVisualChecks,runControlAudit,composeReviewSheets,prepareTrustedChromium,acceptanceBudget} from './project-browser-engine.mjs';
 import {groupFindings,PLATFORM_FINDINGS_LIMIT} from './project-perception.mjs';
 import {MATRIX_PROFILES} from './project-visual-check.mjs';
 export {localRequestAllowed,runScenarios} from './project-browser-engine.mjs';
@@ -19,6 +19,15 @@ async function assertPortFree(port) {
   await new Promise((done, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', done); });
   await new Promise(done => server.close(done));
 }
+// The stage ends this long before the time that kills it: the evidence and the report are still to be written.
+const SHEET_RESERVE_MS = 20_000;
+// Whether the time limit cut a capture off and nothing else speaks against the page. A capture that was cut off shows nothing
+// about it, so the stage has no result then; a defect that the matrix or another capture found stays a failure.
+// `signals` holds how each capture ended, in the order of `captures`.
+export const capturesCutOff = (matrix, captures, signals) => signals.some(signal => signal.expired) && !matrix.issues.length &&
+  matrix.failures.every(failure => failure.message.startsWith('budget-exceeded')) && captures.every((capture, i) => capture.passed || signals[i]?.expired);
+// One note per reason, with the profiles whose picture for the reviewer is the capture alone because of it.
+export const skippedSheetNotes = skipped => [...new Set(skipped.map(entry => entry.reason))].map(reason => 'review-sheets-skipped: ' + reason + ' (' + [...new Set(skipped.filter(entry => entry.reason === reason).map(entry => entry.profile))].join(', ') + ')');
 // Written next to the acceptance receipt by every isolated browser check.
 export const acceptanceDetailsPath = output => join(dirname(output), 'project-acceptance-details.json');
 export async function runIsolatedProjectCheck({ request, port, output, dependencies, browserExecutablePath }) {
@@ -81,11 +90,17 @@ export async function runIsolatedProjectCheck({ request, port, output, dependenc
     if (control.omitted) details.notes.push('platform-reference-truncated: ' + control.omitted + ' further control findings were not listed and are not excused.');
     const excused = control.findings;
     mark = Date.now();
-    const matrix = await runScenarioMatrixReport(metadata.contract, origin, { executablePath: browserExecutablePath, excused, timeout: budget.controlMs + budget.matrixMs - (Date.now() - started) - 5000 });
+    const matrix = await runScenarioMatrixReport(metadata.contract, origin, { executablePath: browserExecutablePath, excused, frames: true, timeout: budget.controlMs + budget.matrixMs - (Date.now() - started) - 5000 });
     report.checks = matrix.checks;
     details.matrix = { seconds: seconds(mark), budgetMs: matrix.budgetMs, profiles: matrix.profiles, failures: matrix.failures.slice(0, 40), issues: matrix.issues.slice(0, 40) };
     mark = Date.now();
-    const profiles=await runVisualChecks(metadata.contract,origin,{executablePath:browserExecutablePath,excused,timeout:Math.min(budget.captureMs,budget.totalMs-(Date.now()-started)-5000)});
+    const signals=[],profiles=await runVisualChecks(metadata.contract,origin,{executablePath:browserExecutablePath,excused,signals,timeout:Math.min(budget.captureMs,budget.totalMs-(Date.now()-started)-5000)});
+    if (capturesCutOff(matrix, profiles, signals)) throw Object.assign(Error('budget-exceeded: the time allowed for rendered acceptance ran out during the captures; no result was assumed'), { expired: true });
+    // What the reviewer sees beside each capture. A sheet that cannot be made costs the candidate nothing: the capture
+    // alone is reviewed and a note says why.
+    const composed = await composeReviewSheets(browserExecutablePath, matrix.frames, profiles, { deadline: started + budget.totalMs - SHEET_RESERVE_MS });
+    for (const [i, sheet] of composed.sheets.entries()) if (sheet) profiles[i].sheet = sheet;
+    details.notes.push(...skippedSheetNotes(composed.skipped));
     details.visual = { seconds: seconds(mark) };
     const platform = [...matrix.platformFindings.flatMap(f => f.profiles.map(profile => ({ profile, issue: f }))), ...profiles.flatMap(p => (p.platformIssues ?? []).map(issue => ({ profile: p.id, issue })))];
     details.platformFindings = groupFindings(platform, MATRIX_PROFILES.map(p => p.id)).slice(0, PLATFORM_FINDINGS_LIMIT).map(({ code, element, detail, profiles: list }) => ({ code, element, detail, profiles: list }));
@@ -94,7 +109,7 @@ export async function runIsolatedProjectCheck({ request, port, output, dependenc
     if(!visual.passed&&report.checks.length){const failures=visual.profiles.flatMap(p=>p.issues.map(i=>p.id+' '+i.element+': '+i.detail));report.checks[0]={...report.checks[0],passed:false,detail:('Rendered visual acceptance failed: '+failures.slice(0,8).join('; ')).slice(0,1900)};}
     const finalHead = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 }).trim();
     report.passed = !expired && finalHead === headSha && server.exitCode === null && report.checks.length === metadata.contract.scenarios.length && report.checks.every(c => c.passed);
-  } catch (error) { report.checks.push({ name: 'browser runner', passed: false, detail: String(error.message).slice(0, 600) }); }
+  } catch (error) { expired ||= error?.expired === true; report.checks.push({ name: 'browser runner', passed: false, detail: String(error.message).slice(0, 600) }); }
   finally {
     clearTimeout(timer);
     if (server?.pid) { try { server.kill('SIGKILL'); } catch {} await new Promise(done => { if (server.exitCode !== null || server.signalCode) done(); else server.once('exit', done); }); }

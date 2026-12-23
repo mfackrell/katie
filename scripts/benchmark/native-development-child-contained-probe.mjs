@@ -9,7 +9,7 @@ import {spawn,execFileSync} from 'node:child_process';
 import {createNativeHttpBridge} from './native-http-bridge.mjs';
 import {assertProjectScope} from '../project-scope.mjs';
 import {sharedNativeContainerArgs} from './shared-native-container.mjs';
-import {VISUAL_PROFILES,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview} from '../project-visual-check.mjs';
+import {VISUAL_PROFILES,MATRIX_PROFILES,SHEET,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview} from '../project-visual-check.mjs';
 import {assertTrustedBoundary,protectedNativeMounts} from './native-trust-boundary.mjs';
 const reviewMarker='KATIE_REVIEW_PROBE_'+randomUUID().replaceAll('-','');
 const sdkRoot=realpathSync(resolve('node_modules'));
@@ -46,17 +46,28 @@ const expectedTokens=capacityRenewal?192913:172823;
 const phaseLimits={implementation:capacityRenewal?4:3,review:2,repair:3,'final-review':2};
 const firstCounts={implementation:7139,review:7221,repair:7150,'final-review':7208};
 let currentInput=0,used=0,held=0,nativeCalls=0,dollars=capacityRenewal?5657365:5486348;
-// Real SDK image transport qualification: real JPEG bytes and production
-// profile/comparison dimensions, synthetic pixels/responses, no paid inference.
+// Real SDK image transport qualification: real JPEG bytes and the largest
+// review sheets production composes, on a first review and on a later one,
+// synthetic pixels/responses, no paid inference.
 const visualProbe=process.env.KATIE_NATIVE_PROBE_VISUAL==='1',visualEvidence=new Map(),acceptedVisual=new Map();
 if(visualProbe){
  assert.equal(realistic,false);assert.equal(sourceWrite,false);assert.equal(expectedLogprobsDenial,false);
- const {default:sharp}=await import('sharp');
- const captures=await Promise.all(VISUAL_PROFILES.map(async p=>({...p,passed:true,issues:[],controlsInspected:1,image:await sharp({create:{width:p.width,height:p.height,channels:3,background:p.colorScheme==='dark'?'#151515':'#ffffff'}}).composite([{input:Buffer.from(`<svg width="${p.width}" height="${p.height}"><rect x="24" y="80" width="208" height="208" fill="#477899"/><text x="24" y="40" fill="${p.colorScheme==='dark'?'white':'black'}" font-size="20">${p.id} synthetic transport</text></svg>`)}]).jpeg({quality:75}).toBuffer()})));
+ const {default:sharp}=await import('sharp'),{default:chromium}=await import('@sparticuz/chromium'),{composeReviewSheets}=await import('../project-browser-engine.mjs');
+ const picture=(p,state)=>sharp({create:{width:p.width,height:p.height,channels:3,background:p.colorScheme==='dark'?'#151515':'#ffffff'}}).composite([{input:Buffer.from(`<svg width="${p.width}" height="${p.height}"><rect x="24" y="80" width="208" height="208" fill="#477899"/><text x="24" y="40" fill="${p.colorScheme==='dark'?'white':'black'}" font-size="20">${p.id} synthetic transport ${state}</text></svg>`)}]).jpeg({quality:75}).toBuffer();
+ const captures=await Promise.all(VISUAL_PROFILES.map(async p=>({...p,passed:true,issues:[],controlsInspected:1,image:await picture(p,'as opened')})));
+ // Every sheet at its largest: a phone with all of its panels, a desktop with the end of a scenario.
+ const frames=await Promise.all(MATRIX_PROFILES.map(async p=>({profile:p.id,scenarios:[0],opening:await picture(p,'as opened'),ends:[{scenario:0,name:'Synthetic scenario',image:await picture(p,'at the end')}]})));
+ const composed=await composeReviewSheets(await chromium.executablePath(),frames,captures);
+ assert.deepEqual(composed.skipped,[]);captures.forEach((capture,i)=>{capture.sheet=composed.sheets[i];});
  const identity={projectId:'12345678-1234-4234-8234-123456789abc',headSha:baseline,contractHash:'b'.repeat(64)},plain=join(root,'visual-review'),prior=join(root,'visual-prior'),comparison=join(root,'visual-final-review');
  saveVisualEvidence(plain,visualManifest(identity,captures),captures);saveVisualEvidence(comparison,visualManifest(identity,captures),captures);saveVisualEvidence(prior,visualManifest({...identity,headSha:baseline==='a'.repeat(40)?'c'.repeat(40):'a'.repeat(40)},captures),captures);
  visualEvidence.set('review',{directory:plain,...readVisualEvidence(plain,identity)});visualEvidence.set('final-review',{directory:comparison,...await createVisualComparison(comparison,prior)});
- for(const evidence of visualEvidence.values())for(const image of evidence.images){const m=await sharp(image.path).metadata();assert.ok(m.width<=2048&&m.height<=2048&&Math.ceil(m.width/32)*Math.ceil(m.height/32)<=2500);}
+ for(const [review,evidence]of visualEvidence){
+  const sizes=[];
+  for(const image of evidence.images){const m=await sharp(image.path).metadata();sizes.push(m.width+'x'+m.height);assert.ok(m.width<=2048&&m.height<=2048&&Math.ceil(m.width/32)*Math.ceil(m.height/32)<=2500);assert.ok(image.bytes<=SHEET.maxBytes);}
+  const [narrow,wide]=review==='review'?['844x1708','932x1876']:['1170x1708','1290x1876'];
+  assert.deepEqual(sizes,[narrow,narrow,wide,wide,'1280x1856','1280x1856']);
+ }
 }
 const imageProvenance=image=>Boolean(visualProbe&&visualEvidence.get(phase)?.images.some(allowed=>image.mimeType==='image/jpeg'&&allowed.sha256===image.sha256&&allowed.bytes===image.bytes));
 imageProvenance.accepted=images=>{assert.ok(visualProbe);const hashes=acceptedVisual.get(phase)??new Set();for(const image of images){assert.equal(imageProvenance(image),true);hashes.add(image.sha256);}acceptedVisual.set(phase,hashes);};
