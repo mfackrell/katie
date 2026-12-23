@@ -110,8 +110,8 @@ jobs:
 
   test:
     needs: build
-    runs-on: ubuntu-latest
-    # The same verification as in the job `test` of autonomous-development.yml.
+    runs-on: ubuntu-24.04
+    # The same verification, on the same system, as in the job `test` of autonomous-development.yml.
     timeout-minutes: 210
     outputs:
       passed: ${{ steps.check.outputs.passed }}
@@ -134,8 +134,12 @@ jobs:
         with:
           name: trusted-project-tools
           path: ${{ runner.temp }}/project-tools
-      - name: Verify required Linux namespaces exist
+      - name: Verify PostgreSQL and the required Linux namespaces exist
         run: |
+          if [ ! -x /usr/lib/postgresql/16/bin/initdb ]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
           command -v bwrap >/dev/null || (sudo apt-get update && sudo apt-get install -y bubblewrap)
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
       - name: Re-test the exact existing increment in a sandbox
