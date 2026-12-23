@@ -1,6 +1,8 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';
+import test from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';import {readFileSync} from 'node:fs';
 import {modules} from './helpers/load-project-modules.mjs';
 import {measuring} from './helpers/start-measure.mjs';
+import {gameFixture} from './fixtures/game-project.mjs';
+import {currentGamePlan} from './fixtures/current-game-project.mjs';
 const id=randomUUID(),sourceId=randomUUID(),actor=randomUUID(),chat=randomUUID(),repo=randomUUID();
 const head='a'.repeat(40),base='b'.repeat(40),main='c'.repeat(40);
 const contract={path:'/inventory',scenarios:[{name:'Saved stock remains',steps:[{action:'expectText',selector:'#stock',value:'10'}]}]};
@@ -9,11 +11,14 @@ const project=()=>({id,actor_id:actor,chat_id:chat,profile:'software',repository
 const source=()=>({sourceProjectId:sourceId,requestedChange:'Add export support',verifiedSource:true,acceptedOriginal:true,source:{status:'completed',profile:'software',objective:'Build inventory controls.',clarifications:'Preserve stored records.',repositoryId:repo,repositoryFullName:'owner/inventory',baselineSha:base,verifiedSha:head,preview:{url:'https://preview.example/inventory',headSha:head},approvedScopeHash:'d'.repeat(64),approvalHash:'d'.repeat(64),spec}});
 process.env.PROJECT_PREVIEW_REPOSITORIES='owner/inventory';
 const receiptTools=modules()('@/lib/agents/development');
+// The files a target is asked for. The older tools know a version 1 game; the current ones are those of this repository.
+const WORKFLOW='.github/workflows/autonomous-development.yml';
+const olderTools={[WORKFLOW]:'project-browser-check.mjs projectAcceptance project-game-check.mjs project-game-rules.mjs','scripts/project-context.mjs':'export const GAME_PROJECT_CONTEXT_VERSION = 1;','scripts/project-ci.mjs':'checkGameModel(context,root,dependencies)','scripts/project-game-check.mjs':'runGameModelAcceptance','scripts/project-game-rules.mjs':'export function validateGameAcceptance export function runGameModelAcceptance'};
 function fixture(p=project(),checkpoint=source(),options={}){
- const calls=[],github=[];
- const db={from(table){const result={data:[],error:null};return {select(){return this;},eq(){return this;},not(){return this;},in(){return this;},order(){return this;},limit(){return this;},returns(){return this;},then(yes,no){return Promise.resolve(result).then(yes,no);},async maybeSingle(){return {data:table==='repo_sync_runs'?{repository_full_name:'owner/inventory'}:table==='project_runs'?options.history?.run??null:table==='agent_missions'?options.history?.mission??null:table==='mission_assignments'?options.history?.job??null:null,error:null};}};}};
+ const calls=[],github=[],read=[];
+ const db={from(table){const result={data:[],error:null};return {select(){return this;},update(){return this;},eq(){return this;},not(){return this;},in(){return this;},order(){return this;},limit(){return this;},returns(){return this;},then(yes,no){return Promise.resolve(result).then(yes,no);},async maybeSingle(){return {data:table==='repo_sync_runs'?{repository_full_name:'owner/inventory'}:table==='project_runs'?options.history?.run??null:table==='agent_missions'?options.mission??options.history?.mission??null:table==='mission_assignments'?options.history?.job??null:null,error:null};}};}};
  const rpc=async(name,args)=>{calls.push({name,args});if(name==='project_followup_source')return checkpoint;if(name==='project_development_review_settlement')return options.history?.settlement??null;if(name==='claim_work_project')return p;if(name==='project_dispatch_recovery_candidates')return [];if(name==='finish_work_project')return true;return null;};
- class Octokit{repos={get:async()=>({data:{default_branch:'main',owner:{type:'User'}}}),getContent:async({path})=>({data:{content:Buffer.from(path==='.github/workflows/autonomous-development.yml'?'project-browser-check.mjs projectAcceptance project-game-check.mjs project-game-rules.mjs':path.endsWith('project-context.mjs')?'export const GAME_PROJECT_CONTEXT_VERSION = 1;':path.endsWith('project-ci.mjs')?'checkGameModel(context,root,dependencies)':path.endsWith('project-game-check.mjs')?'runGameModelAcceptance':'export function validateGameAcceptance export function runGameModelAcceptance').toString('base64')}}),getBranch:async()=>{github.push({main:true});return {data:{commit:{sha:main}}};},getCommit:async args=>{github.push(args);if(options.commitMissing)throw Error('Not found');return {data:{sha:options.commitSha??args.ref}};}};users={getAuthenticated:async()=>({data:{type:'User',login:'owner'}})};}
+ class Octokit{repos={get:async()=>({data:{default_branch:'main',owner:{type:'User'}}}),getContent:async({path})=>{read.push(path);const text=(options.tools??olderTools)[path];if(text===undefined)throw Error('Not Found');return {data:{content:Buffer.from(text).toString('base64')}};},getBranch:async()=>{github.push({main:true});return {data:{commit:{sha:main}}};},getCommit:async args=>{github.push(args);if(options.commitMissing)throw Error('Not found');return {data:{sha:options.commitSha??args.ref}};}};users={getAuthenticated:async()=>({data:{type:'User',login:'owner'}})};}
  const runs=p.phase==='specification'?[{kind:'research',mission_id:randomUUID(),milestone_index:0,ordinal:1,outcome:{reviewedMissionId:'reviewed-research'}}]:[];
  const load=modules({'@octokit/rest':{Octokit},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>measuring(db,p)},
   '@/lib/projects/store':{projectRpc:rpc,getDevelopmentProjectContext:async()=>options.history?.context??null,projectRuns:async()=>runs,milestoneEvidence:async()=>runs.map(r=>({phase:r.kind,index:0,missionStatus:'completed',result:options.research??'Reviewed new export API constraints.',evidence:r.outcome}))},
@@ -22,7 +27,7 @@ function fixture(p=project(),checkpoint=source(),options={}){
   '@/lib/agents/store':{readTask:async()=>options.history?.task},
   '@/lib/agents/development':{parseCompletionReceipt:receiptTools.parseCompletionReceipt,projectAcceptanceSchema:receiptTools.projectAcceptanceSchema,dispatchOwnerRenewedNativeDevelopment:async()=>false,recoverUnusedNativeStartup:async()=>false},
  });
- return {worker:load('@/lib/projects/worker'),followup:load('@/lib/projects/followup'),calls,github,p};
+ return {worker:load('@/lib/projects/worker'),followup:load('@/lib/projects/followup'),calls,github,read,p};
 }
 test('follow-up baseline pins exact retained commit after repository checks rather than newer main',async()=>{
  const f=fixture(),before=structuredClone(f.p);assert.equal(await f.worker.baseline(f.p),head);assert.equal(f.github.length,1);assert.equal(f.github[0].ref,head);assert.deepEqual(f.p,before);
@@ -160,4 +165,36 @@ test('prior review rejects changed candidate, task, mission, scope, contract and
 test('injected or absent review history cannot manufacture a technical pass or transfer prior scope',async()=>{
  const cp={...source(),technicalHistory:{headSha:head,acceptsChangedCode:true,review:{verdict:'pass'}}},f=fixture(project(),cp);assert.equal((await f.followup.loadProjectFollowupSource(f.p)).technicalHistory,null);
  const history=technicalHistory(),amended=source();amended.source.approvedScopeHash='0'.repeat(64);const prior=fixture(project(),amended,{history});const read=await prior.followup.loadProjectFollowupSource(prior.p);assert.equal(read.technicalHistory.currentSourceScopeMatchesReview,false);assert.equal(read.technicalHistory.reviewedScopeHash,'d'.repeat(64));assert.equal(read.technicalHistory.authorizesChild,false);
+});
+test('a plan in the current format is coded only against tools that know it, and a version 1 plan against the tools there are',async()=>{
+ const currentTools=Object.fromEntries(Object.keys(olderTools).map(path=>[path,readFileSync(path,'utf8')])),game=gameFixture(),options={};
+ const earlier=()=>({...structuredClone(spec),allowedPaths:game.allowedPaths,milestones:[{title:'Game',instruction:'Build the game',contract:game.contract}],finalContract:game.contract,game:game.game});
+ const listed=plan=>{const next=structuredClone(plan),{selector}=next.finalContract.scenarios[0].steps.find(step=>step.action.startsWith('expect'));for(const c of [next.finalContract,next.milestones.at(-1).contract])c.firstscreen=[{selector}];return next;};
+ const staged=structuredClone(spec);staged.milestones.unshift({title:'Shelf',instruction:'Build the shelf',contract:listed(spec).finalContract});
+ const f=fixture(project(),null,options),REFUSED='Target verification tools are older than this plan and cannot judge its first screen, game positions or computer player; upgrade the connected target before coding starts';
+ // Both ways to the coding of a plan: the reviewed plan of a specification, and a saved plan that waits for its start.
+ const ways={specification:plan=>{options.mission={id:randomUUID(),project_id:id,project_kind:'specification',status:'completed',result:JSON.stringify(plan)};Object.assign(f.p,{phase:'specification',spec:null,active_mission_id:options.mission.id});},
+  approval:plan=>Object.assign(f.p,{phase:'approval',spec:plan,active_mission_id:null})};
+ const outcome=async(way,profile,plan,tools)=>{
+  f.p.profile=profile;ways[way](plan);options.tools=tools;f.calls.length=0;f.read.length=0;const quiet=console.error;console.error=()=>{};
+  try{await f.worker.runProjectBatch();}finally{console.error=quiet;}
+  const [{p_action,p_data},...others]=f.calls.filter(c=>c.name==='finish_work_project').map(c=>c.args);assert.deepEqual(others,[]);
+  return p_action==='spec'?(assert.equal(p_data.baseline,main),assert.deepEqual(JSON.parse(JSON.stringify(p_data.spec)),plan),'ready'):p_action+': '+p_data.detail;
+ };
+ const refusal='error: Project coordination error: Error; '+REFUSED,all=Object.keys(olderTools);
+ for(const way of Object.keys(ways)){
+  for(const plan of [currentGamePlan(),listed(earlier())]){
+   assert.equal(await outcome(way,'game',plan,olderTools),refusal);assert.equal(await outcome(way,'game',plan,currentTools),'ready');assert.deepEqual([...f.read].sort(),[...all].sort(),'No file is read twice');
+   // Each part names itself, and none of them stands for another.
+   for(const [path,marker] of [['scripts/project-context.mjs','FIRST_SCREEN_VERSION'],['scripts/project-game-rules.mjs','GAME_ACCEPTANCE_VERSIONS'],[WORKFLOW,'project-game-probe.mjs']]){
+    assert.ok(currentTools[path].includes(marker),marker);assert.equal(await outcome(way,'game',plan,{...currentTools,[path]:currentTools[path].replaceAll(marker,'renamed')}),refusal,marker);
+   }
+   assert.equal(await outcome(way,'game',plan,{...currentTools,'scripts/project-game-rules.mjs':olderTools['scripts/project-game-rules.mjs']+'\nexport const GAME_ACCEPTANCE_VERSIONS=Object.freeze([1]);'}),refusal,'Tools of an earlier version say so');
+  }
+  // The version of the acceptance alone asks for them: such a plan may have come from a composition saved before.
+  const bare=currentGamePlan();for(const c of [bare.finalContract,...bare.milestones.map(m=>m.contract)])delete c.firstscreen;
+  assert.equal(await outcome(way,'game',bare,olderTools),refusal);assert.equal(await outcome(way,'game',bare,currentTools),'ready');
+  for(const tools of [olderTools,currentTools]){assert.equal(await outcome(way,'game',earlier(),tools),'ready');assert.deepEqual([...f.read].sort(),[...all].sort());assert.equal(await outcome(way,'software',structuredClone(spec),tools),'ready');assert.deepEqual(f.read,[WORKFLOW],'A plan without the new parts asks for nothing more');}
+  for(const plan of [listed(spec),staged]){assert.equal(await outcome(way,'software',plan,olderTools),refusal);assert.equal(await outcome(way,'software',plan,currentTools),'ready');assert.deepEqual(f.read,[WORKFLOW,'scripts/project-context.mjs']);}
+ }
 });

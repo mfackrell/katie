@@ -32,6 +32,13 @@ test('all run tunables live in one frozen policy object',()=>{
  assert.ok(verification+NATIVE_RUN_POLICY.verificationStartMarginSeconds<=timeoutSeconds,'a planned run holds at least one verification');
 });
 
+// The host kills a verification that goes past its timeout, and then no stage says that it was slow. The browser stages have a
+// budget that grows with the contract and is outside this sum: with a large contract the whole can still go past the timeout.
+test('the time limits of the stages with a command or a game fit into one verification together',()=>{
+ const {typecheckMs,gateMs,buildMs,gameMs,...others}=VERIFIER_LIMITS;assert.deepEqual(others,{},'a new limit belongs into this sum');
+ assert.ok(typecheckMs+gateMs+buildMs+gameMs<=NATIVE_RUN_POLICY.verificationTimeoutSeconds*1000);
+});
+
 test('the approved plan is read from the authority in either stored form; a legacy authority has none',()=>{
  assert.equal(readNativeDeliveryPlan({version:'ordinary-developer-v1'}),null);
  assert.equal(readNativeDeliveryPlan({delivery:null}),null);

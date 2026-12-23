@@ -5,7 +5,9 @@ import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,readdirSync,existsSync,
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {runVisualChecks} from '../scripts/project-browser-engine.mjs';
+import sharp from 'sharp';
+import chromium from '@sparticuz/chromium';
+import {runVisualChecks,composeReviewSheets} from '../scripts/project-browser-engine.mjs';
 import {VISUAL_PROFILES,visualManifest,saveVisualEvidence,readVisualEvidence,visualHash} from '../scripts/project-visual-check.mjs';
 import {compactNativeEvidence} from '../scripts/benchmark/native-development-lifecycle.mjs';
 import {stageNativeVisualRecovery,restoreNativeVisualEvidence} from '../scripts/benchmark/native-visual-recovery.mjs';
@@ -21,6 +23,10 @@ test('resource-shortage recovery restores actual failed screenshot bytes after t
  let captures;try{captures=await runVisualChecks({path:'/',scenarios:[{name:'Visible candidate',steps:[{action:'expectVisible',selector:'h1'}]}]},'http://127.0.0.1:'+server.address().port,{timeout:60000});}finally{await new Promise(resolve=>server.close(resolve));}
  assert.deepEqual(captures.map(p=>p.id),VISUAL_PROFILES.map(p=>p.id));
  for(const p of captures){assert.equal(p.passed,false);assert.ok(p.issues.some(i=>i.code==='control-size'));assert.ok(Buffer.isBuffer(p.image)&&p.image.length>1000);assert.equal(p.image.readUInt16BE(0),0xffd8);}
+ // As the verifier writes it: with the sheet that the reviewer gets of each profile, and the pictures the sheet is made of.
+ const turned=await Promise.all(captures.slice(0,4).map(async p=>({profile:p.id+'-landscape',opening:await sharp(p.image).rotate(90).jpeg().toBuffer(),ends:[]})));
+ const {sheets}=await composeReviewSheets(await chromium.executablePath(),[...captures.map(p=>({profile:p.id,opening:null,ends:[{scenario:0,name:'Visible candidate',image:p.image}]})),...turned],captures);
+ assert.deepEqual(sheets.map(sheet=>sheet?.panels.length),[2,2,2,2,1,1]);captures.forEach((p,i)=>{p.sheet=sheets[i];});
  const head='a'.repeat(40),projectId='11111111-1111-4111-8111-111111111111',contractHash='c'.repeat(64),identity={headSha:head,projectId,contractHash};
  const directory=join(runtime,'native-visual-'+head+'-ABC123');saveVisualEvidence(directory,visualManifest(identity,captures),captures);
  const evidence=readVisualEvidence(directory,identity),expected=Object.fromEntries(readdirSync(directory).map(name=>[name,visualHash(readFileSync(join(directory,name)))]));
@@ -28,6 +34,7 @@ test('resource-shortage recovery restores actual failed screenshot bytes after t
  const run={id:131,run_attempt:1,status:'completed',conclusion:'failure',event:'issues',path:'.github/workflows/autonomous-development.yml',head_branch:'main',head_sha:'d'.repeat(40),repository:{full_name:'mfackrell/katie'},head_repository:{full_name:'mfackrell/katie'}};
  const record={runId:'131',runAttempt:'1',completedCheckpointSha:head,projectId,approvedScope:{contractHash},phase:'repair',lastCompleted:{verification:compactNativeEvidence(verification,'detail'),adaptiveRepair:{version:2,candidateHead:head,nextAction:'repair',iteration:0}}};
  stageNativeVisualRecovery({record,verification,temporaryRoot:runtime});
+ const extra=join(runtime,'native-recovery-visual-evidence','native-visual-'+head+'-ABC123','other.jpg');writeFileSync(extra,'x');await assert.rejects(()=>archiveNativeVisualEvidence(runtime,root,run),/exact checkpoint image set/);rmSync(extra);
  const visualArtifact=await archiveNativeVisualEvidence(runtime,root,run),diagnostics=Buffer.from('Separate retained diagnostic transport fixture');
  const diagnosticArtifact={id:1,name:'native-execution-diagnostics',expired:false,size_in_bytes:diagnostics.length,workflow_run:{id:run.id,head_sha:run.head_sha}};
  assert.notEqual(visualArtifact.id,diagnosticArtifact.id);assert.equal(visualArtifact.name,'native-recovery-visual-evidence');

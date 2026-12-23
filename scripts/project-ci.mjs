@@ -5,6 +5,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {parseProjectContext} from './project-context.mjs';
 import {sandboxArgs,collectTestArtifacts} from './project-sandbox.mjs';
 import {checkGameModel} from './project-game-check.mjs';
+import {remedyFor} from './project-perception.mjs';
 import {prepareLegacyPostgresFixture} from './project-postgres-fixture.mjs';
 // This entry point and its sibling tools come from the preserved main artifact,
 // never from the writable candidate. Candidate commands run only in bwrap.
@@ -82,11 +83,7 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
  try{
   result=await runVerificationStages({context,headSha,output,limits:verifierLimits(),
    preflight:()=>runSandboxed([...sandboxArgs(root,{dependencies}),process.execPath,'-e','0'],60_000),
-   gameModel:()=>{
-    const model=checkGameModel(context,root,dependencies);
-    if(model)writeFileSync(resolve(dirname(output),'project-game-model.json'),JSON.stringify({version:1,projectId:context.projectId,headSha,checkedAt:new Date().toISOString(),...model},null,2));
-    return model;
-   },
+   gameModel:()=>checkedGameModel({context,root,dependencies,headSha,output}),
    npm:(task,limit)=>runSandboxed(npmTask(task),limit),
    unchanged:()=>execFileSync('git',['-c','core.fsmonitor=false','diff','--no-ext-diff','--exit-code','HEAD','--'],{cwd:root,timeout:10000}),
    built:()=>existsSync(resolve(root,'.next','BUILD_ID')),
@@ -103,6 +100,12 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
  if(result.outcome!=='passed')throw Object.assign(Error(result.message),{exitCode:result.exitCode});
  return result.browser;
 }
+// The registered game, checked and its receipt written next to the other results. A failed check can have a receipt too: it
+// says how much was looked at and how often each thing failed.
+export function checkedGameModel({context,root,dependencies,headSha,output}){
+ const keep=model=>{if(model)writeFileSync(resolve(dirname(output),'project-game-model.json'),JSON.stringify({version:1,projectId:context.projectId,headSha,checkedAt:new Date().toISOString(),...model},null,2));return model;};
+ try{return keep(checkGameModel(context,root,dependencies));}catch(error){keep(error.receipt);throw error;}
+}
 // Named policy values. Each limit is far above what its stage needs, so a stage
 // that does not end within it is stopped and has failed: what runs there is the
 // candidate's own program, and a page that never ends its first rendering keeps
@@ -112,12 +115,16 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
 // suite of the start commit on one runner, one file after the other: 87 min for
 // the 666 files of 2026-12-23. The suite keeps growing: a test in
 // tests/project-verification-stages.test.mjs says when this limit, or the suite,
-// has to change); a fallback production build 10 min. The callers' outer limits
-// (the workflow's test job and the native host's verification timeout) are kept
-// above the sum of these limits plus the browser stages, so the stage that ran out
-// of time is what is reported; raise those together with these.
-export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:9_000_000,buildMs:600_000});
-const LIMIT_VARIABLES=Object.freeze({typecheckMs:'KATIE_VERIFIER_TYPECHECK_MS',gateMs:'KATIE_VERIFIER_GATE_MS',buildMs:'KATIE_VERIFIER_BUILD_MS'});
+// has to change); a fallback production build 10 min; the checks of a game by its
+// own interface 7 min, which leaves room above the processor time they may use
+// (PROBE_LIMITS). The callers' outer limits (the workflow's test job and the
+// native host's verification timeout) are kept above the sum of these limits, so
+// the stage that ran out of time is what is reported; raise those together with
+// these. The browser stages have a budget of their own that grows with the
+// contract and comes on top: when every stage uses all of its time, a large
+// contract can still reach the outer limit.
+export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:9_000_000,buildMs:600_000,gameMs:420_000});
+const LIMIT_VARIABLES=Object.freeze({typecheckMs:'KATIE_VERIFIER_TYPECHECK_MS',gateMs:'KATIE_VERIFIER_GATE_MS',buildMs:'KATIE_VERIFIER_BUILD_MS',gameMs:'KATIE_VERIFIER_GAME_MS'});
 export function verifierLimits(env=process.env){
  const limits={...VERIFIER_LIMITS};
  for(const [key,name] of Object.entries(LIMIT_VARIABLES)){
@@ -144,6 +151,30 @@ export function runSandboxed(args,limit){
 }
 const DETAIL_LIMIT=1200,STAGE_IDS=Object.freeze(['game-model','typecheck','gate','browser','visual']);
 const bounded=(value,limit=DETAIL_LIMIT)=>{const text=String(value??'').replace(/\u001b\[[0-9;]*m/g,'').trim();return text.length>limit?'…'+text.slice(-(limit-1)):text;};
+// One failure of a stage as its readers know it (scripts/benchmark/native-verification-summary.mjs): the named fields only,
+// every text bounded, and the beginning kept because it names what failed.
+const FAILURE_TEXTS=['scenario','action','selector','code','element','message','detail','evidence'],FAILURE_TEXT_LIMIT=600;
+const clipped=value=>{const text=typeof value==='string'?value:JSON.stringify(value)??'';return text.length>FAILURE_TEXT_LIMIT?text.slice(0,FAILURE_TEXT_LIMIT-1)+'…':text;};
+function failureRecord(failure){
+ const kept={};
+ for(const field of FAILURE_TEXTS)if(failure[field]!==undefined&&failure[field]!==null&&failure[field]!=='')kept[field]=clipped(failure[field]);
+ if(Number.isSafeInteger(failure.step))kept.step=failure.step;
+ if(Array.isArray(failure.profiles))kept.profiles=failure.profiles;
+ if(failure.difference)kept.difference={path:clipped(failure.difference.path),expected:clipped(failure.difference.expected),actual:clipped(failure.difference.actual)};
+ return kept;
+}
+// What the repair is told of a failed browser stage, one entry for each failed step and each finding. A step that only
+// ran out of time says nothing about the page.
+const browserFailures=({failures=[],issues=[]})=>[...failures.filter(failure=>!/^budget-exceeded/.test(failure.message)).map(({scenario,profiles,step,action,selector,message})=>({scenario,step,action,selector,message,profiles})),
+ ...issues.map(({code,element,detail,profiles,selector,scenarios})=>({scenario:scenarios?.join(', '),selector,code,element,detail:[detail,remedyFor(code)].filter(Boolean).join(' '),profiles}))];
+// The result file lists the first failures of a stage and counts all of them, and it stays far below the size its readers
+// accept: a file above that is not read at all, and the repair would be told nothing.
+const STAGE_FAILURES_LIMIT=40,RESULT_FILE_BYTES=200_000;
+function verificationText(verification){
+ const stages=verification.stages.map(stage=>stage?.failures?{...stage,failures:[...stage.failures]}:stage),text=()=>JSON.stringify({...verification,stages},null,2)+'\n';
+ while(Buffer.byteLength(text())>RESULT_FILE_BYTES){const longest=stages.reduce((a,b)=>(b?.failures?.length??0)>(a?.failures?.length??0)?b:a);if(!longest?.failures?.length)break;longest.failures.pop();}
+ return text();
+}
 // Runs every stage that does not depend on a failed one and classifies each:
 // passed | failed (the candidate, also when it does not end in its time) |
 // inconclusive (sandbox, toolchain, or no report of the browser) | skipped
@@ -153,7 +184,10 @@ const bounded=(value,limit=DETAIL_LIMIT)=>{const text=String(value??'').replace(
 // project-verification.json next to the acceptance output and prints one
 // PROJECT_VERIFICATION_RESULT line.
 export async function runVerificationStages({context,headSha,output,limits=VERIFIER_LIMITS,preflight,gameModel,npm,unchanged,built,browser}){
- const stages=[],record=(id,status,seconds,detail)=>{stages.push({id,status,seconds:Math.round(seconds*10)/10,detail:bounded(detail)});};
+ const stages=[],record=(id,status,seconds,detail,failures=[])=>{
+  stages.push({id,status,seconds:Math.round(seconds*10)/10,detail:bounded(detail)});
+  if(failures.length)Object.assign(stages.at(-1),{failureCount:failures.length,failures:failures.slice(0,STAGE_FAILURES_LIMIT).map(failureRecord)});
+ };
  const timed=async run=>{const started=Date.now();try{return{value:await run(),seconds:(Date.now()-started)/1000};}catch(error){return{error,seconds:(Date.now()-started)/1000};}};
  const commandStage=async(id,task,limit,{after}={})=>{
   const {value:run,error,seconds}=await timed(()=>npm(task,limit));
@@ -172,7 +206,11 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  else{
   const {error,seconds}=await timed(gameModel);
   if(!error)record('game-model','passed',seconds,'Registered game model conformance passed.');
-  else record('game-model',/spawnSync bwrap (?!ETIMEDOUT)|ENOENT/.test(error.message)?'inconclusive':'failed',seconds,error.message);
+  else{
+   // An error that carries findings is about the candidate, whatever words those findings contain.
+   const undecided=error.inconclusive===true||!error.failures&&/spawnSync bwrap (?!ETIMEDOUT)|ENOENT/.test(error.message);
+   record('game-model',undecided?'inconclusive':'failed',seconds,error.message,undecided?[]:error.failures);
+  }
  }
  // typecheck, then the repository gate (which repeats it, so it is skipped
  // when typecheck failed: it would fail identically).
@@ -208,7 +246,7 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
    const matrixSeconds=details.matrix?.seconds??seconds,first=value.report.checks.find(check=>!check.passed);
    if(runner)record('browser',details.expired?'inconclusive':'failed',matrixSeconds,runner.detail);
    else if(own||slow)record('browser','failed',matrixSeconds,(value.report.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail)).join(' | ')+
-    (slow?' | No step failed by itself, but the approved scenarios did not end in the time they have'+(details.matrix.budgetMs?' ('+Math.round(details.matrix.budgetMs/1000)+' s for all profiles together)':'')+'. The page has to answer faster.':''));
+    (slow?' | No step failed by itself, but the approved scenarios did not end in the time they have'+(details.matrix.budgetMs?' ('+Math.round(details.matrix.budgetMs/1000)+' s for all profiles together)':'')+'. The page has to answer faster.':''),browserFailures(details.matrix));
    else if(expired)record('browser','inconclusive',matrixSeconds,'The verifier\'s time limit for rendered acceptance expired: '+(failures[0]?.message??''));
    else if(details.matrix)record('browser','passed',matrixSeconds,'All approved scenarios passed in every matrix profile.');
    else record('browser',value.report.passed?'passed':'failed',seconds,first?first.detail:'Browser acceptance passed.');
@@ -224,9 +262,10 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
   failed.every(id=>id==='browser'||id==='visual')?'Approved integrated browser acceptance failed':failed[0]==='game-model'&&failed.length===1?stages.find(stage=>stage.id==='game-model').detail:'Isolated project CI failed: '+failed.join(', ');
  const verification={version:1,kind:'project-verification',projectId:context.projectId,baseSha:context.baseSha,headSha,outcome,passed:outcome==='passed',exitCode:{passed:0,failed:1,inconclusive:3}[outcome],limits,
   stages:STAGE_IDS.map(id=>stages.find(stage=>stage.id===id)),platformFindings,notes};
- writeFileSync(resolve(dirname(output),'project-verification.json'),JSON.stringify(verification,null,2)+'\n');
- // One line, at most about 6.5 KB: five bounded stage details.
- console.log('PROJECT_VERIFICATION_RESULT '+JSON.stringify({outcome,exitCode:verification.exitCode,stages:verification.stages,platformFindings:platformFindings.length,notes}));
+ writeFileSync(resolve(dirname(output),'project-verification.json'),verificationText(verification));
+ // One line, at most about 6.5 KB: five bounded stage details. The host keeps only the end of this output as its raw
+ // detail, so the failures themselves stay in the file and only their number is printed.
+ console.log('PROJECT_VERIFICATION_RESULT '+JSON.stringify({outcome,exitCode:verification.exitCode,stages:verification.stages.map(({failures,...stage})=>stage),platformFindings:platformFindings.length,notes}));
  return{...verification,message,browser:browserResult};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){try{const a=process.argv.slice(2);if(a.length!==4||a[0]!=='--request'||a[2]!=='--output')throw Error('Usage: project-ci.mjs --request ORIGINAL --output REPORT');await verifyProject({request:a[1],output:a[3]});}catch(e){console.error(String(e.message).slice(0,1000));process.exitCode=e.exitCode??1;}}

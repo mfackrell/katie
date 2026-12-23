@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
-import {gameFixture} from './fixtures/game-project.mjs';
+import {currentGameFixture} from './fixtures/current-game-project.mjs';
 import {measuring} from './helpers/start-measure.mjs';
 
 // The size of a plan is measured by the shared module. These tests give the measurement and follow what the mission
@@ -26,9 +26,9 @@ const large=(chars=43370)=>({version:1,fits:false,checks:[{name:'development.obj
 const small={version:1,fits:true,checks:[{name:'development.objective',chars:8100,limit:12000,milestone:1},{name:'development.evidence',chars:21000,limit:30000,milestone:1}]};
 const unavailable=()=>{throw new StartCapacityUnavailable('the measuring function is not installed');};
 
-const fixture=gameFixture();
+const fixture=currentGameFixture();
 const game=summary=>({name:'Counter',summary,requirements:['Increment and reject invalid actions'],allowedPaths:fixture.allowedPaths,milestones:[{title:'Complete game',instruction:'Build every approved rule',contract:fixture.contract}],finalContract:fixture.contract,game:fixture.game});
-const compact=summary=>({specificationFormat:'registered-game-v1',name:'Counter',summary,requirements:['Increment and reject invalid actions'],allowedPaths:fixture.allowedPaths,milestones:[{title:'Complete game',instruction:'Build every approved rule'}],finalContract:{path:fixture.contract.path},game:fixture.game});
+const compact=summary=>({specificationFormat:'registered-game-v1',name:'Counter',summary,requirements:['Increment and reject invalid actions'],allowedPaths:fixture.allowedPaths,milestones:[{title:'Complete game',instruction:'Build every approved rule'}],finalContract:{path:fixture.contract.path,firstscreen:fixture.contract.firstscreen},game:fixture.game});
 const notes={path:'/notes',scenarios:[{name:'add',steps:[{action:'click',selector:'#add'},{action:'expectText',selector:'#count',value:'1'}]}]};
 const software=summary=>({name:'Notes',summary,requirements:['Add a note'],allowedPaths:['app/notes/'],milestones:[{title:'Notes',instruction:'Build the notes page',contract:notes}],finalContract:notes});
 const profiles={
@@ -395,7 +395,7 @@ test('a correction that was started from a saved draft carries the numbers measu
 test('a game plan without its game is returned for that, new or saved, and is not measured',async()=>{
  const text=JSON.stringify(software('No game contract'));
  const run=start(),back=await run.pass(()=>text);
- assert.equal(back.p_status,'queued');assert.match(back.p_result.detail,/^Invalid game specification: Game specification requires source-grounded rules/);assert.equal(run.measured.length,0);
+ assert.equal(back.p_status,'queued');assert.match(back.p_result.detail,/^Invalid game specification: .+; Game specification requires source-grounded rules, a pure engine and registered acceptance$/);assert.equal(run.measured.length,0);
  const done=await run.pass(writes('a game','A complete plan'));
  assert.equal(run.requests.length,2,'The saved text is not committed as a game plan');assert.equal(done.p_status,'completed');assert.equal(run.measured.length,1);
 });

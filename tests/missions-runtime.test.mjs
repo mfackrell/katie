@@ -399,6 +399,10 @@ test('HTTP status retries retained management transport once without interpretin
   ...[400,401,402,403,404,422,501].map(status=>({error:{name:'HttpError',status,message:'502 rate limit'},retry:false})),
   {error:{name:'HttpError',status:'502',message:'Server Error'},retry:false},
   {error:Error('fetch failed'),retry:true},
+  // A refusal raised in PostgreSQL is an answer, whatever words it quotes; the way to the database can still fail.
+  {error:Error('Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Opening incomplete, decision not saved: no direct report holds connection_timeout."}'),retry:false},
+  {error:Error('Mission state operation failed: {"code":"57014","details":null,"hint":null,"message":"canceling statement due to statement timeout"}'),retry:true},
+  {error:Error('Mission state operation failed: TypeError: fetch failed'),retry:true},
   {error:{name:'HttpError',status:502,message:'Server Error'},attempts:2,retry:false},
  ];
  for(const item of cases){
@@ -448,7 +452,7 @@ test('uncertain trial provider outcome never enters the transient retry path',as
  assert.equal(committed.p_result.providerOutcomeUnresolved,true);
 });
 test('oversized game specification is rejected before review and repairs once against validation feedback',async()=>{
- const {gameFixture}=await import('./fixtures/game-project.mjs');const f=gameFixture(),valid={name:'Counter',summary:'A controlled counter',requirements:['Increment and reject invalid actions'],allowedPaths:f.allowedPaths,milestones:[{title:'Complete game',instruction:'Build every approved rule',contract:f.contract}],finalContract:f.contract,game:f.game};
+ const {currentGameFixture}=await import('./fixtures/current-game-project.mjs');const f=currentGameFixture(),valid={name:'Counter',summary:'A controlled counter',requirements:['Increment and reject invalid actions'],allowedPaths:f.allowedPaths,milestones:[{title:'Complete game',instruction:'Build every approved rule',contract:f.contract}],finalContract:f.contract,game:f.game};
  const m=mission();m.project_kind='specification';m.project_evidence={projectProfile:'game'};const j=job(m,'compose','compose');let claimed=false,committed,seen;
  const load=modules({'@/lib/missions/store':{readMission:async()=>({mission:m,jobs:[j]}),rpc:async(n,a)=>{if(n==='claim_mission_work'){if(claimed)return null;claimed=true;return{mission:m,job:j};}committed=a;return true;}}});const worker=load('@/lib/missions/worker');
  const oversized={...valid,requirements:Array(30).fill('x'.repeat(500)),summary:'x'.repeat(1800),milestones:Array.from({length:6},(_,i)=>({...valid.milestones[0],title:'Work package '+i,instruction:'x'.repeat(3500),contract:i===5?f.contract:{path:f.contract.path,scenarios:[{name:'alternate'+i,steps:[{action:'expectText',selector:'#'+('x'.repeat(490)),value:'x'.repeat(2000)}]}]}}))};for(const invalid of [oversized,{...valid,game:undefined}]){claimed=false;await worker.runMissionBatch(async()=>({text:JSON.stringify(invalid),sources:[],calculations:[],model:'fixture'}));assert.equal(committed.p_status,'queued');assert.equal(committed.p_mission_status,null);assert.match(committed.p_result.specificationValidationFeedback,/approval\/evidence package|Game specification requires/);assert.equal(committed.p_final,null);}
@@ -520,7 +524,7 @@ test('unfittable original repair context blocks honestly and preserves the rejec
 
 
 test('a saved specification made valid by a platform fix is reused without inference and still needs review',async()=>{
- const {gameFixture}=await import('./fixtures/game-project.mjs');const f=gameFixture(),draft={name:'Counter',summary:'Saved full draft',requirements:['All original requirements'],allowedPaths:f.allowedPaths,milestones:[{title:'Complete',instruction:'Build all rules',contract:f.contract}],finalContract:f.contract,game:f.game};
+ const {currentGameFixture}=await import('./fixtures/current-game-project.mjs');const f=currentGameFixture(),draft={name:'Counter',summary:'Saved full draft',requirements:['All original requirements'],allowedPaths:f.allowedPaths,milestones:[{title:'Complete',instruction:'Build all rules',contract:f.contract}],finalContract:f.contract,game:f.game};
  const m={...mission(),project_kind:'specification',project_evidence:{projectProfile:'game'}},j={...job(m,'compose','compose'),result:{specificationValidationFeedback:'Old capacity estimate',rejectedSpecification:JSON.stringify(draft)}};let committed;
  const worker=modules({'@/lib/missions/store':{readMission:async()=>({mission:m,jobs:[j]}),rpc:async(_,a)=>{committed=a;return true;}}})('@/lib/missions/worker');
  await worker.executeClaim({mission:m,job:j},()=>assert.fail('Do not regenerate a valid saved draft'));

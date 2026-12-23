@@ -13,8 +13,9 @@ const sha256=text=>createHash('sha256').update(text).digest('hex');
 const isObject=value=>Boolean(value)&&typeof value==='object'&&!Array.isArray(value);
 const stageId=value=>typeof value==='string'&&/^[a-z][a-z0-9-]{0,39}$/.test(value);
 const STATUSES=['passed','failed','inconclusive','skipped','diagnostic'];
-// Fields of one verifier failure that are kept, in the order they are printed.
-const FAILURE_FIELDS=['scenario','step','action','selector','file','line','column','code','task','element','profiles','attribution','message','detail'];
+// Fields of one verifier failure that are kept, in the order they are printed. `evidence` holds what was measured in this
+// run, such as times: it is shown, and it never decides whether two failures are the same one.
+const FAILURE_FIELDS=['scenario','step','action','selector','file','line','column','code','task','element','profiles','attribution','message','detail','evidence'];
 
 const accepts=(value,headSha)=>isObject(value)&&value.version===1&&value.kind==='project-verification'&&
  typeof value.passed==='boolean'&&Array.isArray(value.stages)&&(!headSha||value.headSha===headSha);
@@ -146,7 +147,7 @@ export function verificationFailureIdentity(verification){
  if(!verification||verification.passed)return null;
  const structured=structuredOf(verification);
  if(!structured)return verification.detail;
- return sha256(canonical(failedStagesOf(structured).map(stage=>({id:stage.id,reason:stage.reason??null,failureCount:stage.failureCount??null,failures:stage.failures??[]}))));
+ return sha256(canonical(failedStagesOf(structured).map(stage=>({id:stage.id,reason:stage.reason??null,failureCount:stage.failureCount??null,failures:(stage.failures??[]).map(({evidence,...failure})=>failure)}))));
 }
 
 const clip=(text,limit)=>text.length>limit?text.slice(0,Math.max(0,limit-40)).trimEnd()+'\n[truncated to the size bound]':text;
@@ -167,14 +168,15 @@ function failureLine(stage,failure){
  if(failure.message)parts.push(failure.message);
  if(failure.detail)parts.push(failure.detail);
  if(failure.profiles?.length)parts.push('(profiles: '+failure.profiles.join(', ')+')');
+ if(failure.evidence)parts.push('evidence: '+failure.evidence);
  return ' - '+(parts.join(' — ')||'failure in stage '+stage.id);
 }
 // The same visual issue on several capture profiles is one finding.
 function grouped(failures){
  const groups=new Map();
  for(const failure of failures){
-  const {profiles,...rest}=failure,key=canonical(rest);
-  const group=groups.get(key)??{...rest,profiles:[]};
+  const {profiles,evidence,...rest}=failure,key=canonical(rest);
+  const group=groups.get(key)??{...rest,...(evidence===undefined?{}:{evidence}),profiles:[]};
   for(const profile of profiles??[])if(!group.profiles.includes(profile))group.profiles.push(profile);
   groups.set(key,group);
  }

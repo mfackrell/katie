@@ -151,6 +151,52 @@ Before 20261222080000 only a Functional Director counted, although the Director 
 and the refusal named nothing: a Director that had staffed its areas with workers was refused in every session, and the
 work it had assigned never started.
 
+### The workers that carry the phases, and what the application decides itself
+
+Which team a project needs is no matter of judgment: one worker writes the code and the reports, another one that may not
+write code reviews them, and one of the two or a third one researches. `project_org_staff` is the one definition of these
+workers. It reads the direct workers of the Project Director: their tools, what their agents may do, their deadlines and
+dependencies, and whether the Director's own package names them; never a name, an area or a number of nodes. The opening rule,
+the teams of research, specification and assessment (`project_org_phase_team`), the first scope grant and the roles offered for
+the coding package follow it, and the direct package, its evidence and the closure ask only for this pair, whoever else reports
+to the Director. Independence follows from the tools: authority passes down only from a node's own tools, so nobody below a
+report without `development` can write code. A start is measured with the workers it runs with (`project_start_measure`), and the
+one repair of a refused research runs with them too (`recover_project_research`); its default team need not be appointed at all.
+
+For a covered project (`project_usage_metered`) the application makes three administrative decisions itself
+(`20261222111000_covered_projects_open_themselves.sql`). It makes them in the scheduler's own transaction, in an ordinary
+management session and through `project_org_decide`, so every check, contract and record is the one of a manager's own answer.
+No model is called, the session says `decidedBy: application`, and the project event is `application_decision`.
+
+| Decision | When | What it contains |
+|---|---|---|
+| The opening | while `project_org_plan_gap` names something, from the first scheduling of the project on, and again when the request changed or a needed worker is gone | the saved plan, or a plain one when there is none; an appointment for each role that nobody can carry, first from the project's own team; `ready`. Every appointed worker stays |
+| The contract of saved work | when a research, specification or assessment assignment can run and has no contract, and once more when it came back to its manager | the saved instruction, worker, capability and time |
+| The word to go on | before the coding package is ordered, once the manager was heard about the present step: it had the result of its own organization work before it and ordered more, or its last answer about research or specification was refused. Work it ordered is done first, and what came up since is put to it first | `ready`; an open question put to the manager goes one level up first |
+
+Work that a lead ordered goes on as its lead ordered it. The application gives no order and replaces none, and between the
+orders of one decision it decides nothing, as nobody is asked there (`project_org_orders_continue`). An order that waits for a
+worker whose time ended, or whose agent was archived, ends like one that was replaced, and its lead is flagged; it used to fail
+every pass, before anyone could be appointed. The same order again is refused, so its lead is not asked in every pass. When a
+worker is missing as the next version of a refused plan is due, it is appointed first (`project_org_plan_step`).
+
+The managers keep everything that needs judgment. The Director is asked after the research and may change its plan and its
+organization in any decision; its plan is part of the request of every phase that follows. What follows a specification needs no
+manager: an approved plan is saved, and a refused one is revised. The coding package, its evaluation and repairs, and the closure
+of an organization with Functional Directors are never decided by the application.
+When a project waits for its package and nobody was asked, the Director is asked, once, and again after each recovery interval;
+so a Director that never orders it is asked at that pace, not in every pass.
+
+Nobody above the Director of a covered project decides for it. Rule R7 of `project_org_supersede_exceptions` answers an exception
+that waits for the owner, one the Director raised for itself, and a routine one whose manager was asked about it. The answer
+grants nothing and weakens no security, privacy or review control; the Director reads it in its next session
+(`answeredExceptions`).
+
+A refused application decision changes nothing, leaves the session to its manager and is recorded as
+`application_decision_refused`. The application does not try the same decision again until the project was resumed, its owner said
+something or its work went on, so the manager's sessions keep their ordinary limits meanwhile. A project that is not covered
+keeps its manager's decisions and today's rule for the opening.
+
 ### Usage of a covered project is a record
 
 A lead sizes the work it hands out before anyone has done it. Those figures (the tokens of a contract, a worker, a package,
@@ -917,8 +963,81 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   by rendering a path that does not exist on the same origin: only findings
   reproduced one for one there are listed as platform findings instead of
   candidate failures. Findings on contract targets are never excused.
+- The first screen: a browser contract can name in `firstscreen` one to eight
+  elements that a person must see at once (`{selector, cells?}`). Each of them
+  must lie completely inside the visible window with nothing scrolled, in the
+  six capture profiles and with the four phones turned sideways. `cells`
+  (`[columns, rows]`) is the grid inside the element: each cell needs the
+  smallest target size, 44 pixels on a phone and 24 on a desktop. This is
+  judged when the page has opened, after every passed assertion and at the end
+  of a scenario, never directly after a click or an input, when the page may be
+  on its way to the next state. Animations are measured at rest, and the page
+  keeps its state. The finding `first-screen` names the element, the edges or
+  sizes that miss and the remedy. A contract without the key is checked as
+  before.
+- What the reviewer sees: the picture of a phone profile is a sheet of labelled
+  panels with the page as opened and the last screen of a scenario, both upright
+  and turned sideways. On a desktop it shows the page as opened above the last
+  screen of a scenario. Scenarios that open a registered position of a game come
+  first, so that a late or finished game is among the pictures. In a later review
+  the sheet of a phone also shows the prior candidate as opened, and a desktop
+  picture compares the two candidates as opened, as before. A sheet that would be
+  too large loses panels, and the plain picture is used when that is not enough.
+  There are still six pictures.
+- A game is played: in acceptance `schemaVersion` 2 the verifier plays the game
+  through the interface of its engine file and judges the computer player by
+  what the plan declares for it (`scripts/project-game-probe.mjs`). The formats,
+  the checks and what they do not see are in
+  `lib/game-development/GAME_CONTRACT.md`.
+- The failures of the game stage and of the browser stage reach the repair as
+  records (code, element, scenario, step, first difference, remedy) and not only
+  as one shortened sentence. Measured times stand in `evidence`, which does not
+  belong to the identity of a failure, so a failure that comes back with another
+  time is recognised.
 - The deployed build is checked with the same engine, incrementally (see
   section 7).
+
+### What a plan declares for these checks
+
+- **The first screen.** Every listed selector is also the selector of an
+  `expectVisible` or `expectText` step of the same contract, and the contract of
+  the last milestone carries the list of `finalContract` (`validateProjectPlan`).
+  A plan without a game may have the list, but its writer is not offered it: the
+  strict format of its answer (`projectPlanOutput`) would turn an optional key
+  into a required one.
+- **The current format of a game.** A new draft needs acceptance `schemaVersion`
+  2 and a `firstscreen` in `finalContract`. This is checked where the mission
+  worker receives a draft or takes up a saved one that was refused
+  (`lib/projects/specification-admission.ts`). Everything that is wrong goes back
+  to the writer in one message, together with what the plan validator finds, and
+  counts as one of the three drafts of a specification assignment. Nothing that
+  was accepted before is checked again: not a stored plan, and not a composition
+  taken over from an earlier mission. The follow-up of a game in `schemaVersion`
+  1 may stay in that version, and so may the revision of a candidate in it within
+  its mission. The next mission of a covered project writes the complete plan, so
+  it writes the current format: what its first request says about the earlier
+  version names everything that version lacks. Three refused drafts end a
+  mission as three invalid ones do, and a covered project goes on from the last
+  of them.
+- **A grid that cannot fit** is refused before any code is written. The server
+  compares its cells with the window that Katie's header and sidebar leave to the
+  route in every profile (`firstScreenFeasibility`). Routes under
+  `/project-pilots/` have neither. The refusal names such a route when the grid
+  fits there, and otherwise asks for the container in which the grid scrolls,
+  without `cells`. A route that the brief names keeps leading to the page.
+- **The target must know the format.** Older tools would refuse such a plan in
+  every coding run. Before a plan goes on to coding the project worker therefore
+  reads the tools of the target's default branch, as it does for every game, and
+  looks for `FIRST_SCREEN_VERSION`, for version 2 in `GAME_ACCEPTANCE_VERSIONS`
+  and for the game check in the workflow (`baseline` in
+  `lib/projects/worker.ts`). A plan without these parts asks for nothing more than
+  before.
+- **Limits.** Only listed elements are judged, so a list that is too short hides
+  a defect. The profiles are bare windows; the bars of a phone's browser take
+  more room. A demand that no code can meet, such as a share of wins that the
+  rules do not allow or a list that no layout satisfies, does not return the
+  project to its specification by itself: the coding run ends for lack of
+  progress.
 
 ## 6. Exceptions and waiting on the owner
 
@@ -1104,6 +1223,13 @@ requirement is removed to make it fit.
   decision are too large, or name files that no coding run accepts, one refusal
   names each with the number of its command.
   Every start is measured once more directly before it is made.
+- **One increment.** One package carries the whole approved contract of a
+  project with a management organization, so its plan has one coding milestone.
+  The writer is told so. A valid plan in several cumulative milestones is saved
+  as that one increment (`singleIncrement`): their instructions in their order,
+  and the final contract, which the last milestone carries anyway. A plan is
+  measured in the form in which it is saved (`planToSave`). A provider trial and
+  a project without a management organization keep their milestones.
 - **Room for what comes later.** A plan is measured with room for what its
   starts gain after the approval: the package with its instruction and paths,
   the findings of a repair and the receipts of the finished work
@@ -1612,9 +1738,10 @@ Every other project keeps every rule it has.
   detail that names the reason; the policy bound (attempts per unit, total
   time) ends in a typed infrastructure stop that requests no repair.
 - Pixel measurement and the separation of platform findings are on. The
-  scenario matrix runs in the capture profiles; the larger profile set
-  (including phone landscape) is checked by the build-time verifier on the
-  same commit.
+  scenario matrix runs in the capture profiles, and the first screen of a
+  contract is judged in them as well; the larger profile set (including phone
+  landscape) is checked by the build-time verifier on the same commit. The
+  pictures of the deployed page are plain, without panels.
 - Purposes: the project browser check, the assessment visual gate, the release
   phase's integration Preview and its live production verification.
 

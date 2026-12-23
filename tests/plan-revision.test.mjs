@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
+import {currentGamePlan} from './fixtures/current-game-project.mjs';
 import {planRoom} from './helpers/plan-room.mjs';
 
 // The plan of a covered project is revised until its independent review approves it. The project worker hands the newest
@@ -27,7 +28,9 @@ const tooLong=version=>JSON.stringify(plan(version,{requirements:Array.from({len
 const TOO_LONG=/Specification needs [\d,]+ characters, maximum 20,000/;
 // A saved plan as its writer sees it.
 const seen=saved=>JSON.parse(JSON.stringify(specificationView(projectPlanSchema.parse(JSON.parse(saved)))));
-const gameText=version=>{const f=gameFixture();return JSON.stringify(validateProjectPlan({name:'Counter',summary:`A complete original counter game. Version ${version}.`,requirements:['Counter starts at zero and increments by one'],
+const gameText=version=>JSON.stringify(validateProjectPlan({...currentGamePlan(),summary:`A complete original count race. Version ${version}.`}));
+// The plan of a game from before the current format: acceptance version 1 and no first screen.
+const earlierGame=version=>{const f=gameFixture();return JSON.stringify(validateProjectPlan({name:'Counter',summary:`A complete original counter game. Version ${version}.`,requirements:['Counter starts at zero and increments by one'],
  allowedPaths:f.allowedPaths,milestones:[{title:'Counter',instruction:'Implement the pure engine and the board.',contract:f.contract}],finalContract:f.contract,game:f.game}));};
 const OBJECTIVE='ORIGINAL USER OUTCOME (must remain authoritative):\nCreate a token board with a reset.';
 
@@ -209,7 +212,7 @@ test('a refused draft that no review has seen returns to its writer with the wor
  await h.run('compose','compose',gameText(2),{result:first.saved});
  const {shown}=h.inputs[1];
  assert.equal(shown.projectEvidence.ownerClarifications,'The counter is blue.');assert.match(shown.projectEvidence.reviewedResearch.text,/no server/);
- assert.equal(shown.rejectedDraft.specification.name,'Counter');assert.ok(shown.rejectedDraft.currentValidation);
+ assert.equal(shown.rejectedDraft.specification.name,'Count race');assert.ok(shown.rejectedDraft.currentValidation);
 });
 
 test('an answer of the reviewer that cannot be used is asked for once more with the reason, and then the mission ends',async()=>{
@@ -271,6 +274,50 @@ test('a plan that breaks the form returns to its writer with the reason, in the 
  assert.match((await mission({covered:false}).run('compose','compose',long)).error,TOO_LONG,'the form is checked in every project');
 });
 
+// What a plan needs beyond a valid form (lib/projects/specification-admission.ts) refuses a version like a wrong form does.
+const EARLIER=/^game\.acceptance must have schemaVersion 2, .*; finalContract\.firstscreen must list what has to be visible at once/;
+test('a game plan from before the current format goes back to its writer with all it lacks, from one mission to the next, until a version is admitted',async()=>{
+ let history=written([[{text:earlierGame(1)},refusal(1)],[{text:earlierGame(2)},refusal(2)]]),n=2;
+ for(const round of [1,2]){
+  const h=mission({history,profile:'game'});let saved=null;
+  for(const attempt of [1,2,3]){
+   const before=n,done=await h.run('compose','compose',earlierGame(++n),{result:saved}),{shown,instructions}=h.inputs.at(-1);
+   // It is not taken for a valid version that only its review refused: the writer reads at once what no review said.
+   assert.equal('previousPlan' in shown,false,`${round}.${attempt}`);assert.match(shown.rejectedDraft.currentValidation,EARLIER);assert.match(shown.specificationValidationFeedback,EARLIER);
+   assert.match(shown.rejectedDraft.specification.summary,new RegExp(`Version ${before}\\.`));assert.equal(shown.priorReviewFindings.length,2);
+   assert.match(instructions,/Every other plan has version 2, also when the earlier version or the rejected draft it starts from has version 1\./);
+   assert.match(done.error,/^Invalid game specification: game\.acceptance must have schemaVersion 2/);assert.equal(done.saved.rejectedSpecification,earlierGame(n));saved=done.saved;
+  }
+  assert.equal(h.commits.length,0);
+  history=[...history,...written([[{rejected:earlierGame(n)},null]])];
+  const next=selectPlanRevision(history).checkpoint;assert.deepEqual([next.status,next.text],['revise',earlierGame(n)],'the next mission starts from the last draft');
+ }
+ const h=mission({history,profile:'game'});
+ assert.equal((await h.run('compose','compose',shown=>{assert.match(shown.rejectedDraft.currentValidation,EARLIER);return gameText(9);})).commit.p_result.text,gameText(9));
+ await h.run('review','review',review('revise','Open point 9.'),{dependencies:['compose']});
+ // Its revision is held to the format that the plan has now.
+ assert.match((await h.run('revise','revision',earlierGame(10),{dependencies:['review']})).error,/schemaVersion 2/);
+ assert.ok((await h.run('revise','revision',gameText(10),{dependencies:['review']})).commit);
+ await h.run('review','review_again',review('approve'),{dependencies:['revision']});assert.equal(h.commits.at(-1).p_mission_status,'completed');
+});
+
+test('a plan mission that runs when the current format arrives ends in the format it was started with',async()=>{
+ const h=mission({profile:'game'});h.jobs.push(...written([[{text:earlierGame(1)},refusal(1)]],h.m.id));
+ assert.equal((await h.run('revise','revision',earlierGame(2),{dependencies:['review']})).commit.p_result.text,earlierGame(2));
+ await h.run('review','review_again',review('approve'),{dependencies:['revision']});assert.equal(h.commits.at(-1).p_mission_status,'completed');
+ // A text that no review has judged goes to the review as it is.
+ const unjudged=mission({profile:'game',history:written([[{text:earlierGame(3)},null]])});
+ assert.equal((await unjudged.run('compose','compose',()=>assert.fail('No request'))).commit.p_result.text,earlierGame(3));
+});
+
+test('an ordinary plan whose first screen no layout can show goes back with the numbers at the start of the next mission',async()=>{
+ const screen={...contract,firstscreen:[{selector:'#state',cells:[10,10]}]},wide=version=>text(version,{finalContract:screen,milestones:[{title:'Board',instruction:'Build the board and its moves.',contract:screen}]});
+ const h=mission({history:written([[{text:wide(1)},refusal(1)],[{text:wide(2)},refusal(2)]])});
+ assert.ok((await h.run('compose','compose',text(3))).commit);
+ const [{shown}]=h.inputs;assert.equal('previousPlan' in shown,false);assert.match(shown.rejectedDraft.specification.summary,/Version 2/);
+ for(const said of [shown.rejectedDraft.currentValidation,shown.specificationValidationFeedback])assert.match(said,/^firstscreen: #state with cells \[10,10\] needs 440x440 px/);
+});
+
 test('a writer that starts from a valid version without room gets its measured numbers, and its next version is measured again',async()=>{
  const large=new Set([digest(plan(2)),digest(plan(3))]),h=mission({history:written([[{text:text(1)},refusal(1)],[{text:text(2)},passed]]),large});
  const first=await h.run('compose','compose',text(3));
@@ -307,7 +354,8 @@ test('a refusal that names long names with emoji is saved whole, wherever it is 
   const refused=JSON.parse(gameText(2));refused.game.rules.rules[0].category='x'.repeat(shift)+'\u{1F3B2}'.repeat(1500);
   const h=mission({profile:'game',history:written([[{text:gameText(1)},refusal(1)],[{text:JSON.stringify(refused)},refusal(2)]])});
   const told=(await pass(h,async()=>{throw Error('Provider unavailable');})).specificationValidationFeedback;
-  assert.ok(told.length>=1999&&told.includes('\u{1F3B2}'),String(told.length));
+  // The game's own check says at most 1,500 characters and counts what does not fit.
+  assert.ok(told.length>=1480&&told.length<=1500&&told.includes('\u{1F3B2}'),String(told.length));
  }
 });
 

@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {measuredStart} from './helpers/start-measure.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
+import {currentGamePlan} from './fixtures/current-game-project.mjs';
 
 // A management command whose text makes a later start too large is refused in the session that can still shorten it,
 // with the numbers and the text that causes them. A size that is not known refuses nothing. Synthetic identifiers only.
@@ -164,7 +165,7 @@ test('a package whose files no coding run accepts is refused with the rule and t
       const s = session(p), error = await s.refused(manager, [{action: 'ready'}, of(paths)]);
       assert.deepEqual([error.evidence.code, error.evidence.position, error.evidence.action, error.evidence.proposalHash, error.evidence.reason, error.evidence.smartFields, error.evidence.capacityFields], ['smart_contract_scope', 2, 'commission_package', 'proposal', error.message, ['tasks.development.paths'], undefined], name);
       assert.match(error.message, /^No coding run can start with the files of this package: .+\. tasks\.development\.paths names 1 to 12 exact files, written only with letters, digits and \. _ \/ \[ \] -/, name);
-      assert.equal(error.message.includes(`the registered engine file ${engine} is one of them`), p === gameProject);
+      assert.equal(error.message.endsWith(`, and the registered files of the game are among them: ${engine}.`), p === gameProject);
       assert.deepEqual(s.warnings, []);
     }
   }
@@ -177,7 +178,11 @@ test('a package whose files no coding run accepts is refused with the rule and t
   assert.deepEqual([message.startsWith(wrong + ' Start capacity exceeded: '), both[0], both[1], both[2], both[3].map(f => f.field)], [true, 'smart_contract_scope', 2, paths, ['development.objective']]);
   // The instruction states the rule that is enforced.
   const line = MANAGEMENT_INSTRUCTION.split('\n').find(text => text.startsWith('commission_package: '));
-  assert.ok(line.includes('tasks.development.paths names every file the coding run may write: 1 to 12 exact files, written only with letters, digits and . _ / [ ] -, for a game with its registered engine file (game.enginePath of the approved specification) among them.'));
+  assert.ok(line.includes('tasks.development.paths names every file the coding run may write: 1 to 12 exact files, written only with letters, digits and . _ / [ ] -, for a game with its registered files among them (game.enginePath and, with a computer player, game.acceptance.opponent.path of the approved specification); the application adds one you leave out.'));
+  // A computer player is a file of its own, and the refusal names both.
+  const current = currentGamePlan(), player = current.game.acceptance.opponent.path, against = project({profile: 'game', spec: current}), page = current.allowedPaths.find(path => path.endsWith('/')) + 'part.tsx';
+  await session(against).check(manager, [of([page, current.game.enginePath, player])]);
+  assert.ok((await session(against).refused(manager, [of([page, current.game.enginePath])])).message.endsWith(`among them: ${current.game.enginePath}, ${player}.`));
 });
 test('files are not blamed for a plan that no coding run accepts, and are not judged without a measurement', async () => {
   const unreadable = plan(); unreadable.milestones[0].contract = {...contract, scenarios: [{...contract.scenarios[0], name: 'Move\nit'}]};
