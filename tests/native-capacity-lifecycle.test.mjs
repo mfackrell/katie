@@ -23,6 +23,8 @@ async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=f
  // that recorded the restored checkpoint and the approval the run executes under.
  Object.assign(context,{planGated:Boolean(authority),priorVisualRecovery:authority?{record:{approvalId:authority.recorded}}:null});
  if(authority)context.proof.approvalId=authority.current;
+ // Names read where a run under a plan removes what the verification left behind: this verifier leaves nothing.
+ Object.assign(context,{protectedGitConfig:[],execFileSync:()=>''});
  // Implementation/repair return no review decision.
  context.safelyRunPhase=async(p,findings,binding)=>{if(p==='repair')for(const s of ['repair','verification','final_review'])context.capacityCompletedStages.delete(s);await context.forecastCapacity(p);phases.push(p);if(p==='repair')assert.match(findings,/Trusted deterministic/);if(p==='review'||p==='final-review')return {reviewedHeadSha:binding?.candidateHead,verdict:verdicts[decisions++]??'pass',findings:'independent findings',...(visual===false?{}:{visualEvidence:{...syntheticVisualReview({...context.proof,headSha:binding?.candidateHead}),...visual}})};};
  let error;try{await vm.runInNewContext('(async()=>{'+text+'})()',context);}catch(e){error=e.message;}

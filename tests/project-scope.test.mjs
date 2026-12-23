@@ -76,7 +76,7 @@ test('changes outside the scope are put back exactly, the work inside stays, and
 test('a turn that changed only refused files leaves nothing, and the check still refuses what the discard leaves alone',t=>{
  const w=workspace(t);
  w.file('lib/new.ts','refused');assert.deepEqual(w.discard(),['lib/new.ts']);assert.equal(w.git('status','--porcelain'),'');
- assert.throws(()=>assertProjectScope(w.request,w.repo),/no cumulative change/);
+ assert.throws(()=>assertProjectScope(w.request,w.repo),/No file was changed/);
  // A nested repository inside the scope is not taken apart: the run ends as before and its missing record is handled as such.
  w.file('app/pilot/nested/page.tsx','work');for(const args of [['init','-q'],['add','.'],['-c','user.name=x','-c','user.email=x@example.test','commit','-qm','x']])execFileSync('git',args,{cwd:join(w.repo,'app/pilot/nested'),stdio:'pipe'});
  assert.deepEqual(w.discard(),[]);w.git('add','-A');assert.throws(()=>assertProjectScope(w.request,w.repo),/symlinks and submodules/);
