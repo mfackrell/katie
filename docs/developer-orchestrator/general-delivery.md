@@ -198,6 +198,7 @@ lead writes, before the checks:
 | `inventory[].contextChars` | saved lifecycle work, packages, and direct orders (`assign`) where usage is a record | lowered in proportion to the room of one request; the request itself is bounded again when it runs. A package for a later milestone has the room of its workers' own input until that milestone is current |
 | the package's `tokens`, `maxAttempts`, `deadline` | `commission_package`, whichever lead and milestone | what its own contracts need, within what the project permits; the deadline is the earliest of the three workers it names, its lead and the project. Where usage is a limit, a lower `maxAttempts` of the lead stays |
 | the package's `ceilingMicrousd` | `commission_package` that names none, where usage is a record | the ceiling recorded for the project |
+| the package's `writerId` | `commission_package` of a Project Director, where usage is a record | the worker that codes: a Director's own package has one worker for the code and the report, and PostgreSQL accepts no other writer there |
 | the saved contract | a correction (`expectedContractHash`) | the exact saved contract with its resources raised |
 
 What a lead decides is never written or changed: the objective, deliverable, instruction, acceptance criteria, reasons and
@@ -208,6 +209,11 @@ do its work is refused for that worker, because its facts come from the three wo
 numbers for each command that was over, with the number of the command when there are several. A correction that the
 application computed itself keeps the answer of PostgreSQL as its record: the owner's resume of a project without a standing
 authorization recognises it. The checks of PostgreSQL are unchanged and see the completed contract.
+
+A Project Director without an organization below it commissions the one package of the approved scope itself: its developer
+codes and writes the report, and a direct worker without `development` reviews both. How many others report to the Director
+makes no difference (`20261222110500_direct_package_staff.sql`). PostgreSQL used to count the nodes of the project as well, so a
+project with one worker more could plan its work completely and never start it.
 
 A refused package names everything that has to change:
 

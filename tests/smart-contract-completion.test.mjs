@@ -185,6 +185,19 @@ test('a package holds its own contracts, within what one request and the project
   assert.deepEqual(['tokens' in trial, 'ceilingMicrousd' in trial], [false, false], 'a provider trial states no package tokens and no ceiling');
 });
 
+test('the worker that codes a Project Director\'s own package also writes its report', () => {
+  const researcher = {...writer, id: 'researcher', agent_id: 'researcher-agent', deadline: at(10), tools: ['analysis', 'research']};
+  const given = packaged({writerId: 'researcher'}), workers = [writer, researcher, reviewer];
+  const named = (lead, metered) => complete([given], {principal: {...principal, kind: lead}, workers, packages: packages({metered})})[0];
+  const done = named('project_director', true);
+  assert.deepEqual([done.writerId, done.workerId, done.reviewerId], ['writer', 'writer', 'reviewer']);
+  assert.deepEqual([done.deadline, done.tasks.compose.deadline], [reviewer.deadline, reviewer.deadline], 'the window of the three workers that do the work');
+  assert.deepEqual(plain(smartContractFields(done.tasks.compose, LEAD, PROJECT, 'compose', writer)), []);
+  assert.deepEqual(own(done.tasks.compose), own(given.tasks.compose));
+  // A manager's package may have a writer of its own, and where usage is a limit the lead's whole answer is judged as it is.
+  for (const [lead, metered] of [['manager', true], ['manager', false], ['project_director', false]]) assert.equal(named(lead, metered).writerId, 'researcher');
+});
+
 test('a package is completed from the workers it names, whichever lead commissions whichever milestone', () => {
   // The shortest answer a lead may give: no number of assignments, no paths of the roles that write nothing, no totals.
   const short = ({maxAssignments, paths, deadline, parentObjective, ...task}) => task;
