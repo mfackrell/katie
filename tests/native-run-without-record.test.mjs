@@ -239,7 +239,10 @@ async function begin(f,{runs=f.runs,receipt=202,checkpoint=f.start,artifacts={20
 
 test('a verifier that ended outside its stages says nothing about the candidate, and needs no file to say so',async t=>{
  const f=fixture(t),h=hostState(f,'201',{spawn:(_node,...rest)=>spawn(process.execPath,...rest)}),ends=code=>writeFileSync(join(f.root,'project-tools','project-ci.mjs'),"console.error('error: unable to write file: No space left on device');process.exitCode="+code+';\n');
+ // The result of an earlier check of the same candidate is not that of this one.
+ const earlier=join(f.root,'project-verification.json');writeFileSync(earlier,'{}');
  ends(3);await assert.rejects(h.verify(f.start),/^Error: NATIVE_HOST_DENIED: deterministic verification infrastructure failed before candidate tests: preparation$/);
+ assert.equal(existsSync(earlier),false);
  // A conclusion without a list of stages is still one about the candidate.
  ends(1);assert.equal((await h.verify(f.start)).passed,false);
 });

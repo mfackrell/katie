@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {REGRESSION,failuresOf,gateSteps,laneCount,prepareRegression,regressionTasks,runCaptured,runRegression} from '../scripts/project-regression.mjs';
@@ -75,6 +75,8 @@ test('a failing file names its test, the error and the place, and reads the same
  assert.deepEqual(failuresOf(together,{status:1,output}).map(({file,message})=>[file,message.split('\n      at ')[0]]),[['tests/b.test.ts','test "first": AssertionError [ERR_ASSERTION]: 1 !== 2'],['tests/c.test.ts','test "second": AssertionError [ERR_ASSERTION]: 1 !== 2'],
   ['tests/hangs.test.ts','The file did not end within its time and was stopped.'],['tests/skips.test.ts','Incomplete or failed test execution: {"skipped":1,"completed":2}'],
   ['tests/v.test.ts','test "v a": AssertionError: expected 1 to be 2\n    at tests/v.test.ts:2:29'],['tests/v.test.ts','test "v b": Error: no'],['tests/w.test.ts','No test suite found in file tests/w.test.ts']]);
+ assert.deepEqual(failuresOf(together,{status:1,output:'[2/2] tests/fine.test.ts\n{"tests":1,"failed":0}\nError: Vitest did not execute every selected file and test successfully\n    at runVitest\nError: Test execution failed in 1 files/suites\n    at run\n'}),[{file:'compiled and vitest files',message:'Vitest did not execute every selected file and test successfully. A skipped test, or one that is still to do, does not count as passed.'}]);
+ assert.deepEqual(failuresOf(together,{status:1,output:'Vitest failure summary: {"total":2,"failed":0,"errors":[]}\nError: Vitest failed: status=1\n'}),[{file:'compiled and vitest files',message:'Vitest failure summary: {"total":2,"failed":0,"errors":[]}\nError: Vitest failed: status=1'}]);
  assert.deepEqual(failuresOf(together,{status:1,output:'Vitest failure summary: {"total":2,"errors":[{"file":"tests/v.te\n'}),[{file:'compiled and vitest files',message:'Vitest failure summary: {"total":2,"errors":[{"file":"tests/v.te'}]);
 });
 
@@ -217,6 +219,11 @@ test('the suite is that of the commit, every run has a clean copy of its own, an
  const [directory]=readdirSync(temp);assert.deepEqual(readdirSync(join(temp,directory)),[],'nothing is kept of a run');
  regression.dispose();assert.deepEqual(readdirSync(temp),[]);
  assert.equal(git('status','--porcelain'),'?? tests/not-in-the-commit.test.mjs','the checkout itself and its index are never touched');
+ // A link among the tests is not followed here: it goes to the runner in its sandbox, with the files that are prepared together.
+ git('switch','-qc','linked');symlinkSync('/nowhere',join(tree,'tests/link.test.mjs'));git('add','tests/link.test.mjs');git('commit','-qm','candidate');
+ answer=[...files,'tests/link.test.mjs'];seen.length=0;change=()=>{};
+ const linked=await prepare();assert.equal((await linked.suite(hour)).detail,'All 4 test files passed, 2 at a time.');assert.deepEqual(seen.filter(name=>files.includes(name)).sort(),files);linked.dispose();
+ git('switch','-q','-');
  // The runner of the tree must know the same files; otherwise the caller runs the gate of that tree as one command.
  answer=files.slice(1);assert.equal(await prepare(),null);assert.deepEqual(readdirSync(temp),[]);
  // What the machine cannot do says nothing about the candidate, and it is no reason for the one command either.

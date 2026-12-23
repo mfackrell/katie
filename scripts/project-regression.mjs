@@ -1,5 +1,5 @@
 import {spawn,execFileSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {lstatSync,mkdirSync,mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {availableParallelism,tmpdir,totalmem} from 'node:os';
 import {join,resolve} from 'node:path';
 import {sandboxFault} from './project-sandbox.mjs';
@@ -80,7 +80,8 @@ export function failuresOf(task,result,perFileLimit=REGRESSION.failuresPerFile){
  };
  // The runner cuts the summary of vitest at 16,000 characters; then its beginning is all there is.
  const vitest=part=>{
-  let errors;try{({errors}=JSON.parse(part.split('\n')[0].replace('Vitest failure summary: ','')));}catch{return [{file:task.name,message:clip(part)}];}
+  let errors;try{({errors}=JSON.parse(part.split('\n')[0].replace('Vitest failure summary: ','')));}catch{/* cut */}
+  if(!errors?.length)return [{file:task.name,message:clip(part)}];
   return errors.flatMap(({file,errors:said,failures})=>failures?.length?failures.map(({title,message})=>({file,message:clip('test "'+title+'": '+String(message?.[0]??'').split(/\n\s+at [^\n]*\/node_modules\//)[0].replaceAll('/app/',''))})):[{file,message:clip(String(said).replaceAll('/app/',''))}]);
  };
  const failures=[];let file=task.name;
@@ -92,6 +93,8 @@ export function failuresOf(task,result,perFileLimit=REGRESSION.failuresPerFile){
   else if(part.startsWith('Vitest failure summary:'))failures.push(...vitest(part));
   // A file that was stopped, or whose tests did not all run, names none that failed.
   const ended=task.shared&&part.match(/^Error: ((?:Test process failed|Incomplete or failed test execution): .*)|^Missing emitted test: .*/m);
+  const skipped=task.shared&&part.match(/^Error: (Vitest did not execute every selected file and test successfully)$/m);
+  if(skipped)failures.push({file:task.name,message:skipped[1]+'. A skipped test, or one that is still to do, does not count as passed.'});
   if(ended&&!failures.some(failure=>failure.file===file))failures.push({file,message:clip(/ETIMEDOUT/.test(part)?'The file did not end within its time and was stopped.':ended[1]??ended[0])});
  }
  // A file that was killed, or that ended before its report, names no test: its last words are all there is.
@@ -214,14 +217,15 @@ export async function prepareRegression({root,base,sandbox,collect=()=>{},temp=p
    return await use(tree,artifacts);
   }finally{for(const path of [tree,artifacts,tree+'.index'])remove(path);}
  };
- // The test files of a commit and their text; null when the runner of its tree does not know the same ones. It is asked inside the sandbox.
+ // The test files of a commit and their text; null when the runner of its tree does not know the same ones. It is asked inside the
+ // sandbox. A link among them is not followed here: it has no text, and the runner in its sandbox says what it is.
  const inventory=commit=>over(commit,async(tree,artifacts)=>{
   const files=git(tree,'ls-files','-z','--','tests','packages').split('\0').filter(file=>/\.test\.(ts|mjs)$/.test(file)).sort();
   const probe=await run([...sandbox(tree,artifacts),...script(PROBE)],60_000,4*1024*1024);
   if(probe.toolchain||probe.timedOut)throw Error(probe.toolchain??'the runner of the tests did not answer within a minute');
   let known=null;try{known=JSON.parse(probe.output.trim().split('\n').at(-1));}catch{/* another runner */}
   return probe.status===0&&files.length&&Array.isArray(known)&&JSON.stringify([...known].sort())===JSON.stringify(files)?
-   new Map(files.map(file=>[file,readFileSync(join(tree,file),'utf8')])):null;
+   new Map(files.map(file=>[file,lstatSync(join(tree,file)).isFile()?readFileSync(join(tree,file),'utf8'):''])):null;
  });
  const perform=(commit,task,files,{patience,limitMs})=>over(commit,async(tree,artifacts)=>{
   const result=await run([...sandbox(tree,artifacts),...(task.shared?script(SHARED,...files):script(ONE,task.name,String(patience)))],limitMs);

@@ -786,7 +786,8 @@ try{
   activeWipPhase={phase:'review',reviewFindings:lastCompleted.review?.findings??'',boundary:true};
   const output=join(root,'project-acceptance.json');
   const failure=join(root,'project-verification-failure.json');
-  rmSync(output,{force:true});rmSync(failure,{force:true});
+  // A verifier that ends before it has a result must not be read as the one before it.
+  for(const old of [output,failure,join(root,'project-verification.json')])rmSync(old,{force:true});
   const previousVisualEvidence=retainedVisualEvidence;
   retainedVisualEvidence=null;
   // The verifier runs the candidate's own tests in this workspace. Under a plan, a new file that they leave behind is no part
