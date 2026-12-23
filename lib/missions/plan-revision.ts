@@ -1,0 +1,88 @@
+import {canonical,digest,gameSpecificationView,validateProjectPlan} from '@/lib/projects/contract';
+import {savedPlanText,specificationFindings} from '@/lib/projects/specification-recovery';
+import {readMission} from './store';
+import {parseJSON,type Assignment,type Mission} from './types';
+
+// The plan of a covered project is revised until its independent review approves it. The project worker hands the ids of the
+// saved plan and its reviews to the next mission (selectPlanRevision); this module reads them, shows them to the writer and
+// keeps every request inside its limit.
+type Row=Record<string,unknown>;
+type Handover={savedSpecificationCheckpoint?:{status?:string;sourceMissionId?:string;sourceJobId?:string};
+ specificationRecovery?:{priorReviews?:Row[];diagnostics?:Array<{detail?:string}>}}|null;
+const contentHash=(text:unknown)=>{try{return digest(parseJSON(String(text)));}catch{return null;}};
+
+/** The reviews of the earlier versions, the text the next version starts from, and every text that a review refused. */
+export async function planLineage(mission:Mission,current:Assignment[]){
+ const handed=mission.project_evidence as Handover,checkpoint=handed?.savedSpecificationCheckpoint,references=handed?.specificationRecovery?.priorReviews??[];
+ const ids=[...new Set([...references.map(r=>r.sourceMissionId),checkpoint?.sourceMissionId].filter((id):id is string=>typeof id==='string'))];
+ const sources=await Promise.all(ids.map(id=>readMission(id)));
+ if(sources.some(s=>s.mission.project_id!==mission.project_id||s.mission.project_kind!=='specification'))throw Error('A saved plan does not belong to this project');
+ const jobs=sources.flatMap(s=>s.jobs),source=checkpoint?.status==='revise'?jobs.find(j=>j.id===checkpoint.sourceJobId):undefined;
+ const refused=new Set<string>();
+ for(const review of [...jobs,...current].filter(j=>j.role==='review'&&j.status==='completed'&&j.result?.verdict!=='pass'))
+  for(const writer of [...jobs,...current].filter(j=>j.mission_id===review.mission_id&&review.dependencies.includes(j.job_key)&&typeof j.result?.text==='string')){
+   const hash=contentHash(writer.result!.text);if(hash)refused.add(hash);
+  }
+ return {refused,previous:source?savedPlanText(source):null,lastAttempt:handed?.specificationRecovery?.diagnostics?.[0]?.detail,
+  reviews:references.flatMap(r=>{
+   const findings=specificationFindings(jobs.find(j=>j.id===r.sourceJobId&&j.role==='review'&&j.status==='completed')?.result??null);
+   return findings?[{sourceJobId:r.sourceJobId,...findings} as Row]:[];
+  })};
+}
+export type PlanLineage=Awaited<ReturnType<typeof planLineage>>;
+
+export const IDENTICAL_PLAN='This version is identical to one that the independent review refused, so it was not sent to a review again. Change the specification until every finding in priorReviewFindings is resolved. Where a finding seems to be answered already, state the answer clearly in the requirement, instruction or scenario it is about.';
+/** What the validation says about a saved text; null when it is a complete plan. */
+export function planValidation(text:string,game:boolean){
+ try{
+  const plan=validateProjectPlan(parseJSON(text));
+  if(game&&!plan.game)throw Error('Game specification requires source-grounded rules, a pure engine and registered acceptance');
+  return null;
+ }catch(error){return error instanceof Error?error.message.slice(0,2000):'Invalid JSON';}
+}
+/** A version of the plan, valid or not. An apology or a cut-off answer is none. */
+export const isPlanVersion=(text:unknown)=>{try{return Array.isArray((parseJSON(String(text)) as Row|null)?.milestones);}catch{return false;}};
+
+const size=(plan:ReturnType<typeof validateProjectPlan>)=>({characters:canonical(gameSpecificationView(plan)).length,characterLimit:plan.game?40000:20000});
+/** The valid version the writer starts from. */
+export function previousVersion(text:string,lastAttempt?:string){
+ const plan=validateProjectPlan(parseJSON(text));
+ return {status:'EARLIER VERSION, not approved evidence',...size(plan),...(lastAttempt?{lastAttempt}:{}),specification:gameSpecificationView(plan) as unknown,
+  instruction:'Write the next complete version of this specification. Its reviews are in priorReviewFindings, the newest first. Resolve every finding, meet the complete current objective including every later clarification, and keep what neither of them concerns. Return the complete specification JSON within the character limit.'+
+   (plan.game?' contractRef and stepsRef stand for the identical finalContract content; return fully expanded JSON, never references.':'')};
+}
+/** A version that does not validate, as its writer gets it back. (The worker's repair() shows a game's once it has the form of a plan.) */
+export function rejectedVersion(text:string,game:boolean){
+ let specification:unknown=text,characters=text.length;
+ try{specification=parseJSON(text);characters=canonical(specification).length;}catch{/* It is shown as it is. */}
+ return {currentValidation:planValidation(text,game)??'',status:'REJECTED, not approved evidence',...(game?{}:{characters,characterLimit:20000}),specification,
+  instruction:'Correct this saved draft with the validation feedback and every finding in priorReviewFindings, and preserve the original requirements. '+
+   (game?'':'The complete JSON counts at most 20,000 characters, including the final contract that the last milestone repeats. ')+'Return the complete corrected specification JSON.'};
+}
+
+const RESEARCH_KEPT=4000;
+/** The request with as much of its evidence as its limit holds. The reviews of the oldest versions are left out first, then the
+ * end of the research text, and for a writer the text he starts from. The newest review is about the current plan: it stays
+ * complete, unless it alone is longer than the room that the requirements and the plan leave. */
+export function fittedPlanRequest<T extends object>(request:T,fits:(request:T)=>boolean):T{
+ const data=request as Row,key=data.priorFindings!==undefined?'priorFindings':'priorReviewFindings',reviews=(data[key]??[]) as Row[];
+ const evidence=data.projectEvidence as Row|undefined,research=evidence?.reviewedResearch as Row|undefined,text=typeof research?.text==='string'?research.text:'';
+ const draftKey=data.previousPlan!==undefined?'previousPlan':data.rejectedDraft!==undefined?'rejectedDraft':null;
+ const build=(kept:number,characters:number,draft:boolean,finding=Infinity)=>({...data,
+  ...(kept<reviews.length||finding<Infinity?{[key]:reviews.slice(0,kept).map(r=>shortened(r,finding)),olderReviewsLeftOut:reviews.length-kept}:{}),
+  ...(characters<text.length?{projectEvidence:{...evidence,reviewedResearch:{...research,text:text.slice(0,characters),leftOutCharacters:text.length-characters}}}:{}),
+  ...(draftKey&&!draft?{[draftKey]:{...data[draftKey] as Row,specification:undefined,leftOut:'The saved text is too long for this request. Write the complete specification anew.'}}:{})}) as T;
+ const parts:Array<[number,number,boolean,number?]>=[],newest=Math.min(1,reviews.length);
+ for(const draft of draftKey?[true,false]:[true]){
+  for(let kept=reviews.length;kept>=newest;kept--)parts.push([kept,text.length,draft]);
+  for(let characters=text.length-2000;characters>RESEARCH_KEPT-2000;characters-=2000)parts.push([newest,Math.max(RESEARCH_KEPT,characters),draft]);
+ }
+ for(const finding of [4000,2000,1000,500])parts.push([newest,Math.min(text.length,RESEARCH_KEPT),true,finding]);
+ for(const part of parts){const fitted=build(...part);if(fits(fitted))return fitted;}
+ return request;
+}
+function shortened(review:Row,limit:number):Row{
+ const cut=(value:unknown):unknown=>typeof value==='string'&&value.length>limit?`${value.slice(0,limit)} (${value.length-limit} more characters are saved)`
+  :Array.isArray(value)?value.map(cut):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([k,v])=>[k,cut(v)])):value;
+ return cut(review) as Row;
+}
