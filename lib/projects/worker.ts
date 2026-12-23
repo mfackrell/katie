@@ -19,7 +19,7 @@ import {runSpecialistResourceBatch} from './specialist-dispatch';
 import {announceBlockedRecoveryResources} from './recovery-budget';
 import {recoverSpecificationRoute} from './specification-route-recovery';
 import { projectRpc, projectRuns, milestoneEvidence, acceptanceBinding, getDevelopmentProjectContext, type Project, type Run } from './store';
-import {FINDINGS_ROOM,StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,planCapacityOfProject,planToSave,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
+import {FINDINGS_ROOM,StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,planCapacityOfProject,planToSave,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,withRoom,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
 import { projectClosure, projectImpediment, assertProjectAssessmentBinding } from './completion';
 import {runProjectRelease} from './release';
 import {resumeStandingProjects,type StandingDb,type StandingStart} from './standing-authorization';
@@ -121,11 +121,13 @@ async function pendingFindings(p: Project, runs: Run[]): Promise<string[] | null
 // The coding start the project waits for, complete and measured. Its findings
 // are packed into the room that the same start leaves for them.
 async function pendingDevelopmentStart(p: Project, runs: Run[], source: string, continuation: Continuation | null) {
-    const compose=(findings:string|null)=>{const start=developmentStart(p,source,findings);return {objective:start.objective,evidence:{...start.evidence,...continuationEvidence(continuation)}};};
-    const measure=(start:ReturnType<typeof compose>)=>measureStart(startDb(),p,'development',start.objective,start.evidence);
     const findings=await pendingFindings(p,runs);
-    const start=compose(findings?packFindings(findings,await measure(compose('x'.repeat(FINDINGS_ROOM)))):null);
-    return {...start,capacity:await measure(start)};
+    return withRoom(startDb(),p,source,async text=>{
+        const compose=(findings:string|null)=>{const start=developmentStart(p,text,findings);return {objective:start.objective,evidence:{...start.evidence,...continuationEvidence(continuation)}};};
+        const measure=(start:ReturnType<typeof compose>)=>measureStart(startDb(),p,'development',start.objective,start.evidence);
+        const start=compose(findings?packFindings(findings,await measure(compose('x'.repeat(FINDINGS_ROOM)))):null);
+        return {...start,capacity:await measure(start)};
+    },start=>start.capacity.fits);
 }
 
 async function advance(p: Project) {
@@ -612,6 +614,8 @@ async function advance(p: Project) {
         const stated=objective+startCapacityStatement(p.profile??'software'),size=await measure(stated);
         if(size.fits){objective=stated;capacity=size;}
     }
+    if(p.phase==='assessment')
+        ({objective,capacity}=await withRoom(startDb(),p,source,async text=>{const objective=assessmentObjective(p,text);return {objective,capacity:await measure(objective)};},start=>start.capacity.fits));
     capacity??=await measure(objective);
     // The next research learns why the last one ended, when its start still has room for the reason.
     const ended=covered&&p.phase==='research'?[...runs].reverse().find(r=>r.kind==='research'&&r.outcome?.reason==='mission_replaced')?.outcome:undefined;

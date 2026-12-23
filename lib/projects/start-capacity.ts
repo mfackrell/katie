@@ -43,10 +43,18 @@ const PROVIDER_TRIAL='\nTrial boundary: one coding milestone at /milestone-3-tic
 /** The plan command of a Project Director. Every later start repeats it. */
 export type ProjectStrategy={purpose:unknown;direction:unknown;outcomes:unknown;milestones:unknown;organizations:unknown};
 
+const outcome=(p:Project)=>`ORIGINAL USER OUTCOME (must remain authoritative):\n${p.objective}\n${p.clarifications}`;
+// What a start says instead when it has no room for the project text. The coder reads the words of the owner at the beginning
+// of its request (getDevelopmentProjectContext), and every other request of the mission gets them back.
+const CITED_OUTCOME='ORIGINAL USER OUTCOME (must remain authoritative): its complete text is saved with this project and opens the coding request.';
+/** The objective of a mission with the words of the owner that its start cites. */
+export async function completeObjective(mission:{project_id?:string|null;objective:string}):Promise<string>{
+ return mission.project_id&&mission.objective.startsWith(CITED_OUTCOME)?outcome(await savedProject(mission.project_id))+mission.objective.slice(CITED_OUTCOME.length):mission.objective;
+}
 /** The text every start of a project repeats: the original outcome and, in an organization project, its strategy and accepted components. */
 export async function projectSource(p:Project,providerControlled=false,strategy?:ProjectStrategy):Promise<string>{
  // Loaded on use: the organization module measures its own commands with this module.
- return `ORIGINAL USER OUTCOME (must remain authoritative):\n${p.objective}\n${p.clarifications}`
+ return outcome(p)
   +(p.organization_version===1?`\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE (data, within original scope):\n${JSON.stringify(await (await import('./organization')).organizationProjectEvidence(p.id,strategy))}`:'')
   +(providerControlled?PROVIDER_TRIAL:'');
 }
@@ -161,6 +169,12 @@ async function sourceOf(db:StartDb,p:Project,strategy?:ProjectStrategy):Promise<
  try{return await projectSource(p,trial,strategy);}catch(error){throw new StartCapacityUnavailable(error);}
 }
 
+/** What `start` makes of the project text. A covered project cites the text where the result has no room for it, so the size of its request never sends a plan back. */
+export async function withRoom<T>(db:StartDb,p:Project,source:string,start:(source:string)=>Promise<T>,fits:(started:T)=>boolean):Promise<T>{
+ const whole=await start(source);
+ return fits(whole)||!oneIncrement(p,source)||await answer(db,'project_usage_metered',{p_project:p.id})!==true?whole:start(CITED_OUTCOME);
+}
+
 export type PlanMeasure={
  /** The source text, when the caller has composed it already. */
  source?:string;
@@ -171,10 +185,12 @@ export type PlanMeasure={
 };
 /** Measures every start of a plan, before it is approved and with room for what each start gains later. */
 export async function planCapacity(db:StartDb,p:Project,spec:ProjectPlan,given:PlanMeasure={}):Promise<StartCapacity>{
+ return withRoom(db,p,given.source??await sourceOf(db,p),source=>startsCapacity(db,p,spec,source,given),size=>size.fits);
+}
+async function startsCapacity(db:StartDb,p:Project,spec:ProjectPlan,source:string,given:PlanMeasure):Promise<StartCapacity>{
  // The project as it will be once approved, so the numbers are the same before and after the approval.
  const approved:Project={...p,spec,approval_hash:APPROVED_SCOPE,approved_hash:APPROVED_SCOPE,baseline_sha:VERIFIED_HEAD,verified_sha:VERIFIED_HEAD};
  const packaged=p.organization_version===1,growth=packaged?given.projectText??START_RESERVE.projectText:0;
- const source=given.source??await sourceOf(db,p);
  // A reserve cannot be added to a compressed size, so the one for package paths stands in the marker; two quotes and a comma are part of it.
  const markerPaths=packaged?[...spec.allowedPaths,filler('package paths',START_RESERVE.packagePaths-3)]:null;
  const starts=await Promise.all(spec.milestones.map((_stage,index)=>index).slice(given.from??0).map(async index=>{
@@ -225,8 +241,11 @@ function packageFilesReason(p:Project,files:string[]|null):string|null{
 }
 /** The coding start a proposed package would make, the same start without the package, and why no run could start with its files. */
 export async function packageStartCapacity(db:StartDb,p:Project,command:Record<string,unknown>,strategy?:ProjectStrategy):Promise<{proposed:StartCapacity;without:StartCapacity;files:string|null}>{
+ return withRoom(db,p,await sourceOf(db,p,strategy),source=>packageStart(db,p,command,source),size=>size.proposed.fits);
+}
+async function packageStart(db:StartDb,p:Project,command:Record<string,unknown>,source:string){
  const at={...p,milestone_index:Number(command.milestoneIndex)};
- const start=developmentStart(at,await sourceOf(db,p,strategy),'x'.repeat(START_RESERVE.findings));
+ const start=developmentStart(at,source,'x'.repeat(START_RESERVE.findings));
  const row=await measured(db,p,'development',start.objective,start.evidence,{command});
  if(row.input.chars===null)throw new StartCapacityUnavailable('the coding instruction of the package was not measured');
  const evidence:StartCheck={name:'development.evidence',chars:row.evidence.chars,limit:row.evidence.limit},composed=row.objective.composedChars;
@@ -249,7 +268,7 @@ async function strategyCapacity(db:StartDb,p:Project,strategy:ProjectStrategy):P
  // A saved plan was reviewed with the room for growth that this command may use. One that is still to be written keeps it.
  const plan=await planCapacity(db,p,p.spec??smallest,{source,...(p.spec?{projectText:0}:{})});
  // The wording of a follow-up project is the longer one.
- const row=await measured(db,p,'specification',specificationObjective(p,source,true),{});
+ const row=await withRoom(db,p,source,text=>measured(db,p,'specification',specificationObjective(p,text,true),{}),({objective})=>objective.chars<=objective.limit);
  return capacity([{name:'specification.objective',chars:row.objective.chars,limit:row.objective.limit},...plan.checks]);
 }
 

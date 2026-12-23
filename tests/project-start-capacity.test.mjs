@@ -176,6 +176,23 @@ test('a start that does not fit is a named stop with its numbers and starts noth
 // The writer of a plan
 // ---------------------------------------------------------------------------
 const STATEMENT = '\n\nSIZE OF THE PLAN: ';
+test('a covered project starts its coding and its assessment however long the words of its owner are', async () => {
+  const words = {objective: 'o'.repeat(8000), clarifications: 'c'.repeat(8000)}, heading = 'ORIGINAL USER OUTCOME (must remain authoritative):';
+  for (const phase of ['development', 'assessment']) for (const profile of ['software', 'game']) for (const [organization_version, project_usage_metered, project_provider_mode, started] of [[1, true, false, true], [1, false, false, false], [1, true, true, false], [0, true, false, false]]) {
+    const [p, given] = starts[phase](), f = coordinator(Object.assign(p, words, {profile, organization_version, ...(profile === 'game' ? {spec: gamePlan()} : {})}), {...given, answers: {project_usage_metered, project_provider_mode}});
+    const label = `${phase} ${profile} ${organization_version} ${project_usage_metered} ${project_provider_mode}`, [short] = starts[phase](), plain = coordinator(Object.assign(short, {profile, organization_version, spec: p.spec, preview: p.preview}), {...given, answers: {project_provider_mode}, strategy: null});
+    assert.deepEqual([await f.tick(), f.finishes().map(a => a.p_action)], [processed, [started ? 'child' : 'block']], label);
+    if (!started) { assert.match(block(f).detail, new RegExp(`^Start capacity exceeded: ${phase}\\.objective \\d\\d,\\d{3} of 12,000 characters`), label); continue; }
+    const {objective, evidence} = f.finishes()[0].p_data, last = f.measured().at(-1);
+    assert.deepEqual([last.p_objective, last.p_evidence], [objective, evidence], 'what starts is what was measured');
+    assert.ok(objective.startsWith(heading + ' ') && !/ooo|ccc/.test(objective), objective.slice(0, 200));
+    // Everything after the words of the owner is what every other start says.
+    await plain.tick();
+    const text = plain.finishes()[0].p_data.objective, own = text.slice(text.indexOf(phase === 'development' ? '\n\nAPPROVED DEVELOPMENT MILESTONE' : '\n\nFINAL WHOLE-PROJECT DELIVERY'));
+    assert.ok(own.length > 500 && objective.endsWith(own), label);
+    assert.deepEqual(evidence, plain.finishes()[0].p_data.evidence, label);
+  }
+});
 test('the writer of a plan reads its size limits, and the start keeps its room for them', async () => {
   for (const profile of ['software', 'game']) {
     const [p, given] = starts.specification();

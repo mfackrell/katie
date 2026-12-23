@@ -14,7 +14,7 @@ import {GAME_SPECIFICATION_FORMAT} from '@/lib/projects/game-specification-forma
 import {draftFindings} from '@/lib/projects/specification-admission';
 import {gameCoverageRepair} from '@/lib/projects/game-coverage-repair.mjs';
 import {validateProjectPlan,projectPlanSchema,specificationView,canonical,digest,type ProjectPlan} from '@/lib/projects/contract';
-import {StartCapacityUnavailable,planCapacityOfProject,startCapacityDetail,startCapacityFeedback,START_CAPACITY_PREFIX,type StartCapacity} from '@/lib/projects/start-capacity';
+import {StartCapacityUnavailable,completeObjective,planCapacityOfProject,startCapacityDetail,startCapacityFeedback,START_CAPACITY_PREFIX,type StartCapacity} from '@/lib/projects/start-capacity';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {approvedPlan,getDevelopmentProjectContext,acceptanceBinding,projectRpc,projectRuns} from '@/lib/projects/store';
 import {projectId} from '@/lib/projects/contract';
@@ -103,6 +103,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const sourceGroups=sourceReports?executiveSourceGroups(sourceReports):[];
  if(sourceReports)mission.project_evidence={...((mission.project_evidence??{}) as Record<string,unknown>),executiveSources:executiveSourceManifest(sourceReports)};
  // A coding assignment sends no request of its own, so it needs no cited record.
+ const stored=mission.objective;
+ if(job.role!=='development')mission.objective=await completeObjective(mission);
  const requestEvidence=mission.project_kind==='assessment'
   ?await assessmentRequestEvidence(mission.project_evidence,mission.project_id,projectRuns)
   :mission.project_kind==='development'&&job.role!=='development'
@@ -220,7 +222,9 @@ export async function executeClaim(claim:Claim,model=missionModel){
    if(compactText.length+suffix.length>missionInputLimit(claim))throw new MissionModelFailure('Specification repair context exceeds the phase-specific bounded envelope even without the rejected draft; original requirements and saved draft retained for scope clarification.',{repairContextOverflow:true,specificationValidationFeedback:job.result?.specificationValidationFeedback,rejectedSpecification:job.result?.rejectedSpecification});
    return compactText;
   }
-  return encoded(data);
+  // A report that has no room for the words of the owner is written from the start as it is stored. Its review reads them whole.
+  const whole=encoded(data);
+  return whole.length>missionInputLimit(claim)?encoded({...data,objective:stored}):whole;
  };
  const finalWork=job.role==='compose'||job.role==='revise';
  const targetedPatch=job.role==='revise'&&typeof job.payload.revisionPatchBaseHash==='string';
