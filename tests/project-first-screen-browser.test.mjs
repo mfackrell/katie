@@ -44,7 +44,8 @@ const PAGES={
  'a click settles at once':{html:transient('settle();'),steps:AFTER,correct:true},
  'a click settles after 60 ms':{html:settling(60),steps:AFTER,correct:true},
  'a click settles after 400 ms':{html:settling(400),steps:AFTER,correct:true},
- 'an assertion passes while a control is pushed out':{html:settling(2000),steps:DURING,phone:[outside('#new-game',66,'844x390')]},
+ // Its time begins when the page is looked at (`window.look`, see below), however long the click and the assertion took.
+ 'an assertion passes while a control is pushed out':{html:transient('window.look=()=>{window.look=null;setTimeout(settle,2000);};'),steps:DURING,phone:[outside('#new-game',66,'844x390')]},
  'the last click pushes a control out for a while':{html:settling(2000),steps:AFTER.slice(0,2),correct:true},
  'a control is added 300 ms after loading':{html:doc(beside(STATUS),{script:`setTimeout(()=>{document.getElementById('side').insertAdjacentHTML('beforeend','${NEW}');},300);`}),correct:true},
  'a control is never displayed':{html:doc(beside(STATUS+NEW.replace('class','hidden class').replace('<button','<button style="display:none"'))),phone:[MISSING],desktop:[MISSING]},
@@ -327,7 +328,7 @@ test('a stretched element counts with its whole box when anything draws that box
   for(const part of ['content:"Label"','content:"";background:#ddd'])assert.deepEqual(await judge('','#box::after{'+part+'}'),whole,part);
   for(const part of ['content:"";display:table','content:"Label";display:none'])assert.deepEqual(await judge('','#box::before{'+part+'}'),[],part);
   // Contents that stick out of the box, such as an open menu, are not the element.
-  await page.evaluate(()=>{document.querySelector('#box p').style.cssText='position:relative;top:100px;height:900px';});assert.deepEqual((await judge('height:200px')),[]);
+  await page.evaluate(()=>{document.querySelector('#box p').style.cssText='position:relative;top:100px;height:900px;background:#ddd';});assert.deepEqual(await judge('height:200px'),[]);assert.deepEqual(await judge(''),whole);
   // Without any contents there is only the box.
   await page.evaluate(()=>{document.getElementById('box').replaceChildren();});assert.deepEqual(await judge(''),whole);
  });

@@ -212,7 +212,7 @@ test('a refused draft that no review has seen returns to its writer with the wor
  await h.run('compose','compose',gameText(2),{result:first.saved});
  const {shown}=h.inputs[1];
  assert.equal(shown.projectEvidence.ownerClarifications,'The counter is blue.');assert.match(shown.projectEvidence.reviewedResearch.text,/no server/);
- assert.equal(shown.rejectedDraft.specification.name,'Counter');assert.ok(shown.rejectedDraft.currentValidation);
+ assert.equal(shown.rejectedDraft.specification.name,draft.name);assert.ok(shown.rejectedDraft.currentValidation);
 });
 
 test('an answer of the reviewer that cannot be used is asked for once more with the reason, and then the mission ends',async()=>{

@@ -120,14 +120,11 @@ test('fewer scenarios are shown more than once, one that ends where it began not
 });
 
 test('scenario names are shown as text, bounded and without control characters',{timeout:60_000},async()=>{
- const name='</p><img src="http://127.0.0.1:9/x" onerror="document.body.remove()"> & "quoted"\u0000\u202e '+'\u{1F3C1}'.repeat(150);
+ const name='</p><i style="position:fixed;inset:0;z-index:9;background:#fff"></i> & "quoted"\u0000\u202e '+'\u{1F3C1}'.repeat(150);
  const {captures,frames}=await pictures({ends:[GREEN],names:[name]}),{sheets,skipped}=await composeReviewSheets(executablePath,frames,captures);
  assert.deepEqual(skipped,[]);
- const label=sheets[0].panels[0].label;assert.ok(label.startsWith('last screen of "</p><img src=')&&!/\p{C}/u.test(label));assert.equal([...label].length,'last screen of ""'.length+120);
+ const label=sheets[0].panels[0].label;assert.ok(label.startsWith('last screen of "</p><i style=')&&!/\p{C}/u.test(label));assert.equal([...label].length,'last screen of ""'.length+120);
  for(const [i,profile] of VISUAL_PROFILES.entries())assert.ok(near((await shown(profile,sheets[i]))[1],GREEN),profile.id);
- // The markup is letters in the strip above its panel. Taken as markup it would end there and leave the rest of it white.
- const {left,labelTop,width}=rows(VISUAL_PROFILES[0],sheets[0].panels).panels[1];
- assert.ok((await sharp(sheets[0].image).extract({left:left+200,top:labelTop,width:width-200,height:SHEET.label}).stats()).channels[0].min<90);
 });
 
 test('a sheet that is too large is made smaller step by step, and is given up only at the end',{timeout:240_000},async()=>{

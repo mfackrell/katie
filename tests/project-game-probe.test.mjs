@@ -303,7 +303,9 @@ check('code that uses too much memory is reported as such',()=>{
 check('a call that needs its processor time passes while other processes keep every processor busy',()=>{
  const others=Array.from({length:4*Math.max(1,Math.ceil(availableParallelism()/4))},()=>spawn(process.execPath,['-e','for(;;);'],{stdio:'ignore'}));
  try{
-  const made=changed(rowGame(),ENGINE,NEXT,NEXT+`if(state.cells.filter(Boolean).length===8)${busy(400)}`);
+  // A move looks at two such calls. Where two processors are two threads of one core, the same work takes up to twice the
+  // processor time while both are busy, and the time declared for a move leaves room for that.
+  const made=changed(playedBy({movems:3000}),ENGINE,NEXT,NEXT+`if(state.cells.filter(Boolean).length===8)${busy(400)}`);
   const {failures,receipt}=play(made,{initialPlayouts:1,positionPlayouts:1,positions:1,engineCallMs:2000});
   assert.deepEqual(failures.filter(({code})=>code!=='opponent-beats-not-met'),[]);assert.ok(receipt.processorMs>400);
  }finally{for(const child of others)child.kill('SIGKILL');}
