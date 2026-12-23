@@ -13,6 +13,10 @@ begin;
 --    times. Now a release that finds a failure of the product in two tries in a row returns the plan of its project, like a
 --    deployed check that is refused twice. The next version starts from the commit that failed, the newest main with the
 --    finished product in it, so its coding runs meet the same failure in their own checks.
+-- 3. A plan that names too few paths learns it. What a coding run changes outside of the approved paths is put back. Where
+--    nothing else was changed, the run ended as a question of its authority, and the next run of the same plan began at the
+--    same place, for ever. Two such runs return the plan now, and a plan that a coding run returns names the paths that the
+--    worker wanted to change.
 --
 -- No check, acceptance or record of usage changes. Projects that are not covered (project_usage_metered) keep every answer.
 
@@ -96,6 +100,27 @@ $new$  begin
   exception when others then failed:=failed||jsonb_build_array(jsonb_build_object('releaseId',r.id,'reason',left(sqlerrm,300))); end;
   begin
    perform public.project_release_retry(r.id,'standing way back');
+$new$);
+
+-- 3. The host ends such a run in its implementation, without a check. An earlier run of the task that began with the implementation had left nothing either.
+select pg_temp.patch('public.project_coding_plan_ended(uuid)',
+$old$   where a.task_id=p_task and a.created_at<=ran and began.c->>'nextAction'='repair'
+    and began.c#>'{verification,failedStages}'@>(shown->'failedStages') and shown->'failedStages'@>(began.c#>'{verification,failedStages}')
+    and coalesce((began.c#>>'{verification,failures}')::integer,0)<=coalesce((shown->>'failures')::integer,0)) then return false; end if;
+$old$,
+$new$   where a.task_id=p_task and (stop->>'phase'='implementation' and a.created_at<ran and began.c->>'nextAction'='implementation'
+    or a.created_at<=ran and began.c->>'nextAction'='repair'
+    and began.c#>'{verification,failedStages}'@>(shown->'failedStages') and shown->'failedStages'@>(began.c#>'{verification,failedStages}')
+    and coalesce((began.c#>>'{verification,failures}')::integer,0)<=coalesce((shown->>'failures')::integer,0))) then return false; end if;
+$new$);
+select pg_temp.patch('public.project_coding_plan_ended(uuid)',
+$old$ return public.project_org_return_plan(project,'coding_run_without_progress',jsonb_build_array(left('A coding run ended with what an earlier run for the same plan had started with ('
+  ||coalesce((select string_agg(x,', ' order by x) from jsonb_array_elements_text(shown->'failedStages') x),'every check passes, the review refuses')||'): '||coalesce(shown->>'summary',''),2000)));
+$old$,
+$new$ return public.project_org_return_plan(project,'coding_run_without_progress',jsonb_build_array(left(case when stop->>'phase'='implementation' then 'A coding run changed no file that the plan allows.'
+  else 'A coding run ended with what an earlier run for the same plan had started with ('
+  ||coalesce((select string_agg(x,', ' order by x) from jsonb_array_elements_text(shown->'failedStages') x),'every check passes, the review refuses')||'): '||coalesce(shown->>'summary','') end
+  ||coalesce(' '||substring(stop->>'detail' from 'Changes outside of the approved paths were put back: .*'),''),2000)));
 $new$);
 
 revoke all on function public.project_result_unsettled(uuid),public.project_release_return(uuid) from public,anon,authenticated;

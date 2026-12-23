@@ -1240,7 +1240,9 @@ it can use up the pass's time, and a project that raises is reported in `failed`
 - **A coding run that ends where an earlier one had begun** (`project_coding_plan_ended`). Before the upkeep decides the next
   plan of a run it asks whether the ended run left the same failed checks and no fewer failures than one of the task had
   started with, or whether every check passes and only the review refuses again. Then the plan of the project goes back.
-  Every other end gets its next run (section 3).
+  It also goes back when two runs changed nothing but files outside of the approved paths, which are always put back: such a
+  plan names too few paths. The host ends such a run as one without progress in its implementation. The end of every run
+  names what was put back, and the returned plan carries these paths. Every other end gets its next run (section 3).
 - **A coding run at work is no standstill** (`project_coding_run_at_work`). The project waits for its end, however long its
   verification is, at most for twice the longest time of a run that its own approval states.
 - **A result waits for its last call** (`project_result_unsettled`,

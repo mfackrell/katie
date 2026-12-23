@@ -493,6 +493,8 @@ const discardRefused=phase=>{
   console.log('NATIVE_CHANGES_PUT_BACK='+JSON.stringify({phase,count:paths.length}));
  }catch(error){diagnostics.discardFailure=sanitizeEvidence(error.stderr?.toString()||error.message,diagnosticSecrets,240);}
 };
+// The plan of the project may name too few paths. Whoever reads the end of the run learns which ones the worker wanted.
+const putBack=()=>discarded.length?'. Changes outside of the approved paths were put back: '+discarded.join(', '):'';
 const discardNote=()=>discarded.length?'The host put back these changes because the paths are outside the approved scope or protected. They are not part of the candidate. Do not make them again; keep everything the work needs inside the approved paths: '+JSON.stringify(discarded)+'\n\n':'';
 // A granted run that ends unfinished always leaves a checkpoint of its own. A run that saved none, and whose
 // workspace still stands at the commit it started from, records the position it started from as a boundary: the
@@ -520,7 +522,12 @@ const commitCandidate=(label)=>{
   if(!toolsRoot)denied('trusted scope tools unavailable');
   snapshot('before-scope');
   try{execFileSync('node',[join(toolsRoot,'project-tools','project-scope.mjs'),requestFile],{cwd:boundary.root,timeout:20000,stdio:'pipe'});diagnostics.scope.push({passed:true});}
-  catch(error){const detail=sanitizeEvidence(error.stderr?.toString()||error.message,diagnosticSecrets);diagnostics.scope.push({passed:false,detail});saveDiagnostics();throw Error('NATIVE_PROJECT_SCOPE_FAILED: '+detail);}
+  catch(error){
+   const detail=sanitizeEvidence(error.stderr?.toString()||error.message,diagnosticSecrets);diagnostics.scope.push({passed:false,detail});saveDiagnostics();
+   // The worker changed files, and none of them is one that the plan allows: another run of the same plan ends in the same way.
+   if(detail.startsWith('No file was changed')&&discarded.length)throw nativeStopError('no_progress','implementation','no file that the approved plan allows was changed');
+   throw Error('NATIVE_PROJECT_SCOPE_FAILED: '+detail);
+  }
   execFileSync('node',[join(toolsRoot,'project-tools','recovery-scope.mjs'),requestFile],{cwd:boundary.root,timeout:20000,stdio:'inherit'});
   if(!git('diff','--cached','--name-only'))return trustedCheckpointSha;
   git('-c','user.name=katie-native-checkpoint','-c','user.email=katie-native-checkpoint@users.noreply.github.com','commit','-m',label);
@@ -855,7 +862,7 @@ try{
  diagnostics.failure=sanitizeEvidence(error.message,diagnosticSecrets);
  // Every blocked end carries one typed stop: kind, phase, whether the system may continue it, and the verifier summary.
  try{
-  diagnostics.stop=nativeStop({kind:classifyNativeStop({error,gatewayFailure}),phase:error?.nativeStop?.phase??stopPhase,detail:diagnostics.failure,
+  diagnostics.stop=nativeStop({kind:classifyNativeStop({error,gatewayFailure}),phase:error?.nativeStop?.phase??stopPhase,detail:diagnostics.failure+putBack(),
    verification:verificationStopSummary(diagnostics.lifecycleEvidence?.verification,NATIVE_RUN_POLICY,diagnostics.lifecycleEvidence?.review)});
   saveDiagnostics();
   console.log('NATIVE_RUN_STOP='+JSON.stringify({kind:diagnostics.stop.kind,phase:diagnostics.stop.phase,continuable:diagnostics.stop.continuable}));

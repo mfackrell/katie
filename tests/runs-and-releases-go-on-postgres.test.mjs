@@ -31,7 +31,7 @@ definition(record, 'developer_run_without_record'), definition(record, 'develope
 ...['_worker_serves_every_project.sql', '_plan_pause_counts_repetitions.sql', '_covered_projects_open_themselves.sql', '_a_step_has_time_to_think.sql',
   '_every_stop_way_back.sql', '_release_way_back.sql'].map(file)];
 const CREATED = {project_release_return: 'uuid', project_result_unsettled: 'uuid'};
-const PATCHED = ['project_org_schedule', 'project_release_way_back', 'project_settle_unknown_calls'];
+const PATCHED = ['project_coding_plan_ended', 'project_org_schedule', 'project_release_way_back', 'project_settle_unknown_calls'];
 const LOST = 'The answer to one request of this work was lost on its way. The finished result is decided as soon as that is cleared up.';
 
 let release, was, now_, copies = 0;
@@ -161,12 +161,15 @@ test('a call that was answered without its usage is settled like one that was no
   assert.equal(await scalar(db, 'select status from public.mission_calls where id=$1', [said]), 'uncertain');
 });
 
+// The mission that wrote the approved plan.
+const specified = (db, ids) => put(db, `insert into public.project_runs(project_id,mission_id,kind,ordinal,milestone_index,binding,outcome,created_at) values($1,gen_random_uuid(),'specification',0,0,'{}','{"specification_reviewed":true}',now()-interval '10 days')`, [ids.project]);
+
 // A finished project whose release has failed in its second try. `now` and `before` are what the two tries leave as evidence.
 const BASE = 'ba'.repeat(20), INTEGRATION = 'ce'.repeat(20), REFUSED = {failures: ['opens: Expected element is not visible']};
 async function refusedRelease({now = REFUSED, before = REFUSED, reason = 'preview_acceptance_failed', covered = true, template = now_, integrated = true} = {}) {
   const {db} = await copy(template), ids = await seed(db, {shape: 'direct', covered, state: 'completed'}), release_ = await uuid(db);
   await put(db, "update public.work_projects set status='completed',result='Delivered.',deadline=now()+interval '30 days',approval_hash=approved_hash where id=$1", [ids.project]);
-  await put(db, `insert into public.project_runs(project_id,mission_id,kind,ordinal,milestone_index,binding,outcome,created_at) values($1,gen_random_uuid(),'specification',0,0,'{}','{"specification_reviewed":true}',now()-interval '10 days')`, [ids.project]);
+  await specified(db, ids);
   await put(db, `insert into public.project_releases(id,project_id,verified_sha,task_id,issue_number,repository,development_run_id,scope_prefixes,scope_hash,contract_hash,authorization_id,state,attempt,retries,failure_reason,failure_evidence,failed_at,base_sha,integration_sha)
     select $2,id,verified_sha,$3,7,'example/project',8,'["lib/widgets/"]',approved_hash,repeat('c',64),gen_random_uuid(),'failed',2,1,$4,$5,now()-interval '1 day',$6,$7 from public.work_projects where id=$1`,
   [ids.project, release_, ids.developmentJob, reason, JSON.stringify(now), integrated ? BASE : null, integrated ? INTEGRATION : null]);
@@ -205,4 +208,39 @@ test('any other failed release is only tried again', async () => {
   assert.equal(await again({covered: false}), false);
   const elsewhere = await refusedRelease(); await later('running', false)(elsewhere);
   assert.deepEqual((await elsewhere.back()).returned, [elsewhere.release], 'a newer project of another conversation changes nothing');
+});
+
+// A coding task whose last run has ended with this stop. `starts` is the work that each of its runs began with, the oldest first.
+const NOTHING = 'NATIVE_REPAIR_NO_PROGRESS: no file that the approved plan allows was changed', NAMED = ' Changes outside of the approved paths were put back: components/board.tsx, lib/shared.ts';
+async function endedRun({starts = ['implementation', 'implementation'], kind = 'no_progress', phase = 'implementation', detail = NOTHING + '.' + NAMED, verification, template = now_} = {}) {
+  const {db, ids} = await reviewed({template}), account = await uuid(db); await specified(db, ids);
+  await put(db, `insert into public.benchmark_budget_accounts(id,arm,owner_actor_id,cap_tokens,developer_project_id,developer_task_id) values($1,'developer',$2,1000000,$3,$4)`, [account, ids.actor, ids.project, ids.developmentJob]);
+  let previous = null;
+  for (const [i, nextAction] of starts.entries()) {
+    const approval = await uuid(db), checkpoint = {nextAction, verification: nextAction === 'repair' ? {passed: false, failedStages: ['build'], failures: 1} : {passed: false, failedStages: [], failures: 0}};
+    await put(db, `insert into public.benchmark_native_spending_approvals(id,owner_id,actor_id,chat_id,account_id,repository,model,protocol_digest,max_tokens,deadline,project_id,mission_assignment_id,task_id,developer_authority,previous_developer_approval_id,created_at)
+      select $1,gen_random_uuid(),$2,p.chat_id,$3,'example/project','fixture-model',repeat('a',64),1000,now()+interval '1 day',p.id,$5,$5,$6,$8,now()-$7*interval '1 hour' from public.work_projects p where p.id=$4`,
+    [approval, ids.actor, account, ids.project, ids.developmentJob, JSON.stringify({version: 'ordinary-developer-v1', delivery: {basis: {checkpoint}}}), 20 - i, previous]);
+    previous = approval;
+    await put(db, 'insert into public.developer_granted_runs(approval_id,grant_id,task_id,run_id,run_attempt) values($1,gen_random_uuid(),$2,$3,1)', [approval, ids.developmentJob, String(i + 1)]);
+  }
+  await put(db, "update public.agent_missions set status='blocked' where id=$1", [ids.developmentMission]);
+  await put(db, "update public.agent_tasks set status='blocked',external=$2 where id=$1", [ids.developmentJob, JSON.stringify({receipt: {run_id: String(starts.length), stop: kind, stopDetail: {kind, phase, detail, ...(verification ? {verification} : {})}}})]);
+  const over = await scalar(db, 'select public.project_coding_plan_ended($1)', [ids.developmentJob]), [revision] = await events(db, ids.project, 'plan_revision');
+  return over ? revision.data.findings : null;
+}
+
+test('a plan that allows too few paths goes back with the paths that its coding runs wanted to change', async () => {
+  assert.deepEqual(await endedRun(), ['A coding run changed no file that the plan allows.' + NAMED]);
+  assert.deepEqual(await endedRun({starts: ['implementation', 'repair', 'implementation']}), ['A coding run changed no file that the plan allows.' + NAMED]);
+  assert.equal(await endedRun({starts: ['implementation']}), null, 'one run can be wrong');
+  assert.equal(await endedRun({starts: ['repair', 'implementation']}), null, 'the run before had something to repair');
+  assert.equal(await endedRun({kind: 'scope_or_authority', detail: 'NATIVE_PROJECT_SCOPE_FAILED: No file was changed'}), null, 'a run that changed nothing says nothing about the plan');
+  assert.equal(await endedRun({template: was}), null, 'before, the same plan got one run after the other');
+  // A repair that brings nothing goes back as before, and says too what was put back.
+  const failed = {passed: false, failedStages: ['build'], failures: 1, summary: 'The page has no board.'}, repair = {starts: ['implementation', 'repair'], phase: 'repair', verification: failed};
+  const finding = 'A coding run ended with what an earlier run for the same plan had started with (build): The page has no board.';
+  assert.deepEqual(await endedRun({...repair, detail: 'NATIVE_REPAIR_NO_PROGRESS: repair left source unchanged'}), [finding]);
+  assert.deepEqual(await endedRun({...repair, detail: 'NATIVE_REPAIR_NO_PROGRESS: repair left source unchanged.' + NAMED}), [finding + NAMED]);
+  assert.deepEqual(await endedRun({...repair, kind: 'plan_exhausted', detail: 'NATIVE_PLAN_EXHAUSTED: no round left.'}), [finding]);
 });
