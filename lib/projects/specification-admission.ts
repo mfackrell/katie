@@ -9,7 +9,6 @@ type Loose=Record<string,unknown>;
 const record=(value:unknown):Loose=>value!==null&&typeof value==='object'?value as Loose:{};
 const read=(plan:unknown):unknown=>{if(typeof plan!=='string')return plan;try{return parseJSON(plan);}catch{return null;}};
 const acceptanceVersion=(plan:unknown)=>record(record(record(read(plan)).game).acceptance).schemaVersion;
-const screenContract=browserContract.pick({path:true,firstscreen:true}).strip();
 const px=({width,height}:{width:number;height:number})=>`${width}x${height}`;
 const list=(value:unknown)=>(Array.isArray(value)?value:[]).map(record);
 const address=(path:unknown)=>{try{return new URL(String(path),'http://page.invalid');}catch{return null;}};
@@ -18,6 +17,7 @@ const page=(url:URL|null)=>url?.pathname.replace(/(?<=.)\/+$/,'');
 // The listed grids that no layout can fit, each with its numbers; the way out is told once. Refused here, because coding
 // would end at a check that no page can pass.
 function infeasibleFirstScreens(contracts:unknown[]):string[]{
+ const screenContract=browserContract.pick({path:true,firstscreen:true}).strip();
  const misfits=contracts.flatMap(contract=>{const parsed=screenContract.safeParse(contract);return parsed.success?firstScreenFeasibility(parsed.data):[];});
  const found=new Map<string,string>(),told=new Set<string>();
  for(const {selector,cells,viewport,needed,available,frameFreeFits} of misfits){
