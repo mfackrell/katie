@@ -414,6 +414,32 @@ is a record, a review chooses twice and shows up to eight files with 24,000 char
 question and its six files keep the size such work was planned with. Where usage is a record, the files are chosen for the
 order together with the texts it names. The excerpts take the room that the request leaves.
 
+### A step thinks before it answers
+
+OpenAI's reasoning models answer without any thought when a request names no effort, and no request named one. In six
+days all decisions of the leads, all ordered analyses and all versions of a plan that such a model wrote came that way.
+
+Where usage is a record, a step of a project now states the effort, and has the room and the time that it takes
+(`thinkingCapacity` and `thinkingRoom` in `lib/missions/request-budget.ts`, `executeMissionModel` in
+`lib/missions/model.ts`):
+
+- **Which steps.** Decisions, ordered work, plans, reviews and reports, also those of a coded package and of the final
+  assessment, think with medium effort, and the few named corrections of a saved text with low effort. The choice of
+  source files is a short list, and a request with tools goes on in the same conversation: both stay as they were. So does
+  every model of another provider, which decides about its thought itself, and every project whose usage is limited.
+- **Room.** A reasoning model spends the thought and the text out of one limit. The thought has 12,000 tokens of its own
+  (4,000 for named corrections) on top of the room of the text, or what one call has left of its 120,000. With less than
+  2,000 left the request names no effort.
+- **A cut answer.** When the thought has taken the room of the text, the answer ends at its limit. It is repeated once on
+  the same model, with the same room and low effort.
+- **Time.** An answer of 20,000 tokens or more may take 290 seconds, because the runtime gives up on a silent request
+  after 300. The lease of such a step is twelve minutes instead of six (`20261222111100_a_step_has_time_to_think.sql`), a
+  call that it reserves does not make it shorter, and `missionExecutionDeadline` ends the step two minutes before it. The
+  scheduled route lives as long as that lease (`maxDuration` in `app/api/internal/missions/run/route.ts`).
+
+The result of a step names the effort it was asked for (`requestedExecutionEffort`), and the receipt of its call the
+tokens of the thought (`output_tokens_details.reasoning_tokens`).
+
 ### A changed objective
 
 A clarification (amend, answer, context) changes the objective the financial
