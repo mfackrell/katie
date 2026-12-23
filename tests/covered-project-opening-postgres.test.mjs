@@ -17,7 +17,8 @@ const earlier = [fixture('usage-never-stops-release'), ...['_project_research_re
 const CREATED = ['project_org_application_commands', 'project_org_application_decision', 'project_org_commissioning_commands',
   'project_org_opening_commands', 'project_org_phase_team', 'project_org_staff'];
 const CHANGED = ['finish_work_project_lifecycle', 'project_org_decide_hierarchy', 'project_org_direct_package_evidence', 'project_org_initial_development_scope',
-  'project_org_plan_gap', 'project_org_plan_step', 'project_org_schedule', 'project_org_schedule_hierarchy', 'project_org_supersede_exceptions', 'project_package_command',
+  'project_org_package_repair_availability', 'project_org_package_repair_capacity', 'project_org_plan_gap', 'project_org_plan_step', 'project_org_schedule',
+  'project_org_schedule_hierarchy', 'project_org_supersede_exceptions', 'project_package_command', 'project_smart_admit', 'project_smart_contract',
   'project_start_measure', 'recover_project_research'];
 const lacking = roles => 'the direct workers lack ' + roles + '. Send it whole again: plan, a kind worker appointment for each missing role, then ready.';
 const DEVELOPER = 'a developer (tools development and analysis)', REVIEWER = 'an independent reviewer (analysis, not development)', RESEARCHER = 'a researcher (research)';
@@ -394,6 +395,89 @@ test('the Director orders its coding package whoever else reports to it, and is 
   assert.deepEqual((await tick(second.db)).schedule, {waiting: true}, 'the refused session is settled');
   assert.equal((await tick(second.db)).schedule?.nodeId, second.ids.root);
   assert.equal((await events(second.db, second.ids.project, 'application_decision')).length, 0);
+});
+
+// lib/missions/worker.ts commits a review of a report: the review, the jobs it adds, and the end of a mission it refused twice.
+const commit = async (db, claim, result, children = [], ended = null) => {
+  for (const c of children) await db.query(`insert into public.mission_assignments(mission_id,job_key,role,agent_id,instruction,dependencies,payload)
+    values($1,$2,$3,$4,$5,$6,'{}')`, [claim.mission.id, c.key, c.role, c.agent, c.instruction, [c.after]]);
+  await db.query("update public.mission_assignments set status='completed',result=$2,lease=null,lease_until=null,updated_at=now() where id=$1 and lease=$3",
+    [claim.job.id, JSON.stringify(result), claim.job.lease]);
+  if (ended) await db.query('update public.agent_missions set status=$2,updated_at=now() where id=$1', [claim.mission.id, ended]);
+};
+const returned = finding => ({verdict: 'changes_requested', findings: [finding], checks: []});
+// The Director orders the package. Together its contracts stay within the package, as a project that is not covered needs it.
+async function ordered(options) {
+  const {db, ids} = await approved(options), {tasks, ...rest} = order(ids);
+  await stored(db, 'update public.project_organization_nodes set decision_needed=true where id=$1', [ids.root]);
+  await tick(db);
+  await decide(db, [{...rest, tasks: Object.fromEntries(Object.entries(tasks).map(([role, task]) => [role, {...task, tokens: 200000}]))}, READY]);
+  await tick(db);
+  return {db, ids};
+}
+// The next attempt of the package, coded, and its report returned by the independent review.
+async function returnedReport(db, ids, finding = 'The report names no check') {
+  const mission = await child(db, ids, 'development', 'Build the approved milestone.');
+  await stored(db, `update public.mission_assignments set status='completed',result='{"text":"Coded"}' where mission_id=$1 and job_key='implement'`, [mission.id]);
+  const next = async key => { const claim = await claimAssignment(db); assert.equal(claim?.job.job_key, key); return claim; };
+  await commit(db, await next('compose'), {text: 'The report'});
+  const review = await next('review');
+  await commit(db, review, returned(finding), [
+    {key: 'revision', role: 'revise', agent: ids.agents.developer, instruction: 'Resolve these substantive independent findings: ' + finding, after: 'review'},
+    {key: 'review_again', role: 'review', agent: ids.agents.reviewer, instruction: review.job.instruction, after: 'revision'}]);
+  assert.equal(await claimAssignment(db), null, 'the correction has no contract yet');
+  return {mission, next};
+}
+const contracts = async (db, ids) => (await db.query(`select c.role,c.max_assignments::int,count(a.assignment_id)::int admitted from public.project_worker_contracts c
+  left join public.project_worker_admissions a on a.contract_id=c.id where c.project_id=$1 and c.package_id is not null group by c.id,c.role,c.max_assignments order by c.role`, [ids.project])).rows
+  .map(c => [c.role, c.max_assignments, c.admitted]);
+const packageOf = (db, ids) => one(db, 'select id,status from public.project_work_packages where project_id=$1', [ids.project]);
+
+test('a returned coding report is corrected and reviewed again, in every attempt of its package', async () => {
+  // Before, the correction waited for its manager, and only the separate approval of a trial let the manager commission it.
+  const old = await ordered({changed: false});
+  await returnedReport(old.db, old.ids);
+  assert.equal((await tick(old.db)).schedule?.nodeId, old.ids.root);
+
+  const {db, ids} = await ordered();
+  const long = 'x'.repeat(4951);
+  for (const attempt of [1, 2]) {
+    const {mission, next} = await returnedReport(db, ids, attempt === 1 ? 'The report names no check' : long);
+    assert.deepEqual(await tick(db), {claimed: true, schedule: null, action: 'lifecycle'}, 'the correction is commissioned and nobody is asked');
+    const [decision] = (await events(db, ids.project, 'application_decision')).slice(-1);
+    assert.deepEqual([decision.data.actions, decision.data.paidInference], [['authorize_assignment'], 0]);
+    const revision = await next('revision');
+    const {contract, ...bound} = await one(db, `select c.contract,c.role,c.target_assignment,c.package_id,n.agent_id from public.project_worker_contracts c
+      join public.project_organization_nodes n on n.id=c.worker_id where c.target_assignment=$1`, [revision.job.id]);
+    assert.deepEqual(bound, {role: 'revise', target_assignment: revision.job.id, package_id: null, agent_id: ids.agents.developer});
+    assert.equal(contract.instruction, revision.job.instruction, 'the findings of the review, word for word');
+    await commit(db, revision, {text: 'The corrected report'});
+    // The second review belongs to the same attempt: the contract of the package counts attempts.
+    assert.deepEqual(await contracts(db, ids), [['compose', attempt, attempt], ['development', 1, 0], ['review', attempt, attempt * 2 - 1]]);
+    await commit(db, await next('review_again'), returned('Still no check'), [], 'blocked');
+    assert.equal((await tick(db)).schedule?.nodeId, ids.root, 'its manager decides about the attempt');
+    const {id, status} = await packageOf(db, ids);
+    assert.equal(status, 'review');
+    const coded = await scalar(db, "select id from public.mission_assignments where mission_id=$1 and job_key='implement'", [mission.id]);
+    await decide(db, [{action: 'evaluate_package', packageId: id, assignmentId: coded, accepted: false, findings: ['Name the checks of attempt ' + attempt],
+      checks: [{criterion: 'Moves alternate', passed: false, assignmentId: coded, evaluation: 'The report names no check.'}]}, READY]);
+    const room = await scalar(db, 'select public.project_org_package_repair_availability($1)', [id]);
+    assert.deepEqual([room.attempts, room.contracts.find(c => c.role === 'review').admissions, room.limit], [attempt, attempt, attempt === 1 ? null : 'the package attempt limit is reached']);
+    if (attempt === 1) { await tick(db); await decide(db, [{action: 'repair_package', packageId: id}, READY]); await tick(db); }
+  }
+});
+
+test('only a covered project counts the attempts of a package instead of its assignments', async () => {
+  for (const covered of [true, false]) {
+    const {db, ids} = await ordered({covered});
+    const {mission} = await returnedReport(db, ids);
+    await stored(db, "update public.mission_assignments set status='completed',result='{\"text\":\"Corrected\"}' where mission_id=$1 and job_key='revision'", [mission.id]);
+    assert.equal((await claimAssignment(db))?.job.job_key ?? null, covered ? 'review_again' : null);
+    const again = await scalar(db, "select id from public.mission_assignments where mission_id=$1 and job_key='review_again'", [mission.id]);
+    if (!covered) await assert.rejects(db.query('select public.project_smart_admit($1)', [again]), /SMART assignment capacity exhausted/);
+    const room = await scalar(db, 'select public.project_org_package_repair_availability($1)', [(await packageOf(db, ids)).id]);
+    assert.equal(room.contracts.find(c => c.role === 'review').admissions, 1);
+  }
 });
 
 test('a further worker, a Functional Director or an answered exception keeps no finished project open', async () => {

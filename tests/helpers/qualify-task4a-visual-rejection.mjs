@@ -19,7 +19,7 @@ export function qualifyTask4aVisualRejection({context,report,evidence,exitCode,h
  const failures=[];
  for(const [index,profile]of manifest.profiles.entries()){
   const required=VISUAL_PROFILES[index];for(const [key,value]of Object.entries(required))assert.equal(profile[key],value);
-  assert.equal(profile.controlsInspected,1);assert.equal(evidence.images[index].sha256,profile.screenshot.sha256);
+  assert.equal(profile.controlsInspected,1);assert.equal(evidence.images[index].sha256,(profile.reviewScreenshot??profile.screenshot).sha256); // a phone that was also turned shows its reviewer a sheet
   if(required.isMobile){assert.equal(profile.passed,false);assert.equal(profile.issues.length,1);const issue=profile.issues[0];assert.equal(issue.code,'control-size');assert.equal(issue.element,'#task4a-change');const size=issue.detail.match(/^Control is (\d+)×24px; 44px minimum for this viewport\.$/);assert.ok(size&&Number(size[1])>=44,'Only the known 24px mobile target defect is expected');failures.push({profile:profile.id,...issue});}
   else{assert.equal(profile.passed,true);assert.deepEqual(profile.issues,[]);}
  }

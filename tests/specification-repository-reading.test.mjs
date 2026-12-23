@@ -233,7 +233,9 @@ test('a revision gets the advice of its reviewer beside the checks that failed',
  assert.ok(JSON.parse((await long.run('revision')).call.input).priorReviewFindings[0].findings.includes(advice));
  for(const failure of [FAILURE,'y'.repeat(6000)]){
   const limited=world({covered:false,failure});await limited.run('compose');
-  assert.equal((await limited.run('review')).commit.p_children[0].instruction,instruction+'requirement:assigned-outcome: '+failure,'a limited project keeps its requests');
+  const {commit:kept}=await limited.run('review');
+  assert.equal(kept.p_children[0].instruction,(instruction+'requirement:assigned-outcome: '+failure).slice(0,5000),'a limited project keeps its requests; a longer instruction cannot be saved');
+  assert.ok(kept.p_result.findings.join('\n').includes(failure));
  }
 });
 test('a choice of files leaves the worker most of its time',async()=>{
