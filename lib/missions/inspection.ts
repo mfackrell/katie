@@ -29,13 +29,15 @@ export async function repositoryInspection(mission:Mission,instruction:string,ch
  const sha=head.data.sha;
  const tree=await gh.git.getTree({owner,repo,tree_sha:head.data.commit.tree.sha,recursive:'true'});
  const all=tree.data.tree.filter(x=>x.type==='blob'&&x.path&&x.sha&&x.size!==undefined&&x.size<=200000&&inspectablePath(x.path));
- // Bound path metadata before any inference; no source text or credentials here.
+ // Bound path metadata before any inference; no source text or credentials here. The list of a large repository ends early,
+ // so the files that the assignment names come first.
  const paths:string[]=[];let chars=0;
- for(const item of all){if(chars+item.path!.length+4>18000)break;paths.push(item.path!);chars+=item.path!.length+4;}
+ for(const item of new Set([...all.filter(x=>instruction.includes(x.path!)),...all])){if(chars+item.path!.length+4>18000)break;paths.push(item.path!);chars+=item.path!.length+4;}
  const decision=parseJSON(await choose(JSON.stringify({assignment:instruction,repository:binding.repository_full_name,sha,paths,
   manifestIncomplete:tree.data.truncated||paths.length<all.length,instruction:'Select at most 6 files from these exact paths for the assigned inspection. Return JSON only: {"paths":["path"]}. No invented paths or commands.'}))) as {paths?:unknown};
- if(!Array.isArray(decision.paths)||decision.paths.length<1||decision.paths.length>6||decision.paths.some(p=>typeof p!=='string'||!paths.includes(p)))throw Error('Read-only inspection selected a path outside the pinned source manifest');
- const selected=[...new Set(decision.paths as string[])];
+ // A readable file of this commit may be chosen although the list left it out. Any other path is not read and is reported.
+ const chosen=[...new Set(Array.isArray(decision.paths)?decision.paths:[])],selected=chosen.filter((p):p is string=>all.some(x=>x.path===p)).slice(0,6),refused=chosen.filter(p=>!all.some(x=>x.path===p));
+ if(!selected.length)throw Error('Read-only inspection selected a path outside the pinned source manifest');
  const quota=Math.min(24000,Math.max(4000,allowance)),perFile=Math.floor(quota/selected.length);
  const files=await Promise.all(selected.map(async path=>{
   const entry=all.find(x=>x.path===path)!;
@@ -55,6 +57,7 @@ export async function repositoryInspection(mission:Mission,instruction:string,ch
   limitations:['Only the saved connected repository was read. No commands, writes, issues, PRs, deployments or production changes were performed.',
    'Secret-bearing spans may be redacted. Redacted text is not raw source and cannot establish a syntax or type error at the redaction boundary without independent evidence.',
    'Files and excerpts are a bounded selection, not proof that the entire source or running application was inspected. Cite exact inspected lines and identify missing coverage.',
+   ...(refused.length?[`These chosen paths are no readable files of this commit: ${refused.slice(0,6).map(p=>String(p).slice(0,200)).join(', ')}.`]:[]),
    ...(tree.data.truncated||paths.length<all.length?['The source manifest was truncated; omitted paths were not inspected.']:[]),
    ...(checks===null?['CI history unavailable.']:['CI statuses are existing same-commit GitHub records, not tests executed by this worker.'])]};
 }

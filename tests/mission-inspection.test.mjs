@@ -25,11 +25,11 @@ function modules(overrides={}){
  return load;
 }
 
-function repositoryFixture({mode='100644',choosePath='lib/core.ts'}={}){
+function repositoryFixture({mode='100644',choosePath='lib/core.ts',paths=['lib/core.ts']}={}){
  const reads=[];let ref;
  class GitHub {
   repos={get:async()=>({data:{default_branch:'main'}}),getCommit:async args=>{ref=args.ref;return{data:{sha:'a'.repeat(40),commit:{tree:{sha:'tree'}}}};}};
-  git={getTree:async args=>{reads.push(args);return{data:{truncated:false,tree:[{path:'lib/core.ts',sha:'blob',type:'blob',mode,size:40},{path:'.env.production',sha:'secret',type:'blob',mode:'100644',size:20}]}};},getBlob:async args=>{reads.push(args);return{data:{encoding:'base64',content:Buffer.from('const API_KEY="sk-proj-abcdefghijklmnop";\nexport const value = 42;').toString('base64')}};}};
+  git={getTree:async args=>{reads.push(args);return{data:{truncated:false,tree:[...paths.map(path=>({path,sha:'blob',type:'blob',mode,size:40})),{path:'.env.production',sha:'secret',type:'blob',mode:'100644',size:20}]}};},getBlob:async args=>{reads.push(args);return{data:{encoding:'base64',content:Buffer.from('const API_KEY="sk-proj-abcdefghijklmnop";\nexport const value = 42;').toString('base64')}};}};
   actions={listWorkflowRunsForRepo:async args=>{reads.push(args);return{data:{workflow_runs:[{id:1,head_sha:'a'.repeat(40),status:'completed',conclusion:'success'}]}};}};
  }
  const db={from:table=>({select:()=>({eq:(key,value)=>({maybeSingle:async()=>({data:{repository_full_name:'owner/repo'}})})})})};
@@ -49,6 +49,23 @@ test('inspection rejects secret paths, traversal, invented paths and symlinks be
   const f=repositoryFixture({choosePath:'.env.production'});await assert.rejects(f.run(),/outside the pinned/);assert.equal(f.reads.some(x=>x.file_sha),false);
   const link=repositoryFixture({mode:'120000'});await assert.rejects(link.run(),/regular/);assert.equal(link.reads.some(x=>x.file_sha),false);
   for(const path of ['../file.ts','.env','config/credentials.json','config/private_key.ts','id.pem'])assert.equal(f.api.inspectablePath(path),false);
+ }finally{if(old===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=old;}
+});
+test('a file that the assignment names is offered first, and a file that the list leaves out can still be chosen',async()=>{
+ const old=process.env.GITHUB_TOKEN;process.env.GITHUB_TOKEN='fixture-only';try{
+  // Real orders named a file that the list of a large repository did not reach, and failed as a whole.
+  const many=Array.from({length:900},(_,i)=>`app/generated/section-${String(i).padStart(4,'0')}/page.tsx`),named='lib/developer/project-conversation.ts',other='lib/zeta/last.ts';
+  const f=repositoryFixture({paths:[...many,named,other]}),offered=[];
+  const inspect=(paths,instruction='Follow the path that starts at '+named+' to the end.')=>f.api.repositoryInspection({repository_id:'bound-repo'},instruction,async input=>{const {paths:list,manifestIncomplete}=JSON.parse(input);offered.push([list[0],list.length,list.includes(other),manifestIncomplete]);return JSON.stringify({paths});});
+  const r=await inspect([named,other,'lib/developer/invented.ts','.env.production']);
+  assert.equal(offered[0][0],named);assert.ok(offered[0][1]<many.length);assert.deepEqual(offered[0].slice(2),[false,true]);
+  assert.deepEqual(Array.from(r.files,x=>x.path),[named,other]);
+  assert.match(r.limitations.join(' '),/no readable files of this commit: lib\/developer\/invented\.ts, \.env\.production\./);
+  assert.doesNotMatch((await inspect([named])).limitations.join(' '),/no readable files/);
+  assert.equal((await inspect([...many.slice(0,8),named])).files.length,6,'never more than six files');
+  const read=f.reads.filter(x=>x.file_sha).length;
+  for(const wrong of [['lib/developer/invented.ts'],[],null,[7]])await assert.rejects(inspect(wrong),/outside the pinned/);
+  assert.equal(f.reads.filter(x=>x.file_sha).length,read,'nothing else is read');
  }finally{if(old===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=old;}
 });
 test('operational evidence is constrained to the bound Executive actor and conversation',async()=>{
