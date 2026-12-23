@@ -1518,9 +1518,12 @@ Every other project keeps every rule it has.
   under review and its newest review are complete; only a review longer than the whole remaining room is shortened, finding
   by finding. The evidence of the managers is a different case: as the last resort, after all history, the finished texts of
   the plan's mission are named by reference, because no manager decides about them.
-- **The pause.** The first two ended missions are followed by the next version at once. From the third in a row on it waits 5
-  minutes, doubling to one hour (`nextPlanAt` of the run). An answer, an amendment, more context or a note of the owner ends
-  the pause and starts the count again. "Continue" does not: the project is running, so there is nothing to continue.
+- **The pause.** It spaces repetitions, so only the like of it counts
+  (`20261222110900_plan_pause_counts_repetitions.sql`): a version that the review refused counts the refusals before it, and
+  one that ended in any other way counts from the last refused version on. The first two are followed by the next version at
+  once. From the third on it waits 5 minutes, doubling to one hour (`nextPlanAt` of the run). An answer, an amendment, more
+  context or a note of the owner ends the pause and starts the count again. "Continue" does not: the project is running, so
+  there is nothing to continue.
 - **The owner's resume.** A project whose plan mission the owner stopped, or whose time passed while the project was paused,
   goes on with the next version of the plan when the owner resumes it. It never does so by itself: a stop of the owner holds.
   Between two versions a resume, like everything else the owner says, ends the pause.
