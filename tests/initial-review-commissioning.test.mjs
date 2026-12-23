@@ -75,6 +75,15 @@ test('initial specification review uses fixed phase acceptance and the existing 
   assert.equal(JSON.stringify(f.rows),before,'No completed candidate, call, authority or history is rewritten');
 });
 
+test('the first specification review is sized with the reading of the repository that its reviewer gets',async()=>{
+ const reading={kind:'read_only_repository_inspection',repository:'owner/repo',sha:'a'.repeat(40),observedAt:'2026-01-01T00:00:00Z',limitations:[],
+  files:[{path:'app/counter/page.tsx',totalLines:1,shownLines:1,truncated:false,excerpt:'1: export default function Counter() {}\n'}]};
+ const f=fixture({specification:true,available:600000});f.rows.mission_repository_readings=[{mission_id:f.mission.id,reading}];await f.run();
+ const [{smart}]=f.calls.find(c=>c.name==='project_org_decide').args.p_commands,mission={...f.mission,project_evidence:{...f.mission.project_evidence,repositoryReading:reading}};
+ const {input}=f.load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewRequest({mission,job:f.review},[f.compose,f.review]);
+ assert.match(input,/app\/counter\/page\.tsx/);assert.equal(smart.inventory[0].contextChars,Array.from(input).length);
+});
+
 test('V2 specification reviews retain their existing commissioning and byte-identical worker request',async()=>{
  const f=fixture({specification:true,version:2}),claim={mission:f.mission,job:f.review};
  const helper=f.load('@/lib/missions/initial-specification-review-request');

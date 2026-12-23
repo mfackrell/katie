@@ -394,9 +394,12 @@ export async function executeClaim(claim:Claim,model=missionModel){
   const review={...(assessmentVisual?{visualAcceptance:assessmentVisual.manifest,visualReview,visualReviewReceipt:checked.visualReviewReceipt}:{}),...(sourceGroups.length?{sourceChecks:job.result?.sourceChecks}:{}),verdict:evaluated.clarification?.essential?'blocked':tooLong||sourceFailures.length||visualReview?.passed===false?'changes_requested':evaluated.verdict==='approve'?'pass':'changes_requested',findings:[...materialFindings,...sourceFailures,...(visualReview?.passed===false?visualReview.profiles.filter(profile=>!profile.passed).map(profile=>profile.id+': '+profile.findings):[]),...(lengthFinding?[lengthFinding]:[])],summary:[...materialFindings,...sourceFailures,...(visualReview?.passed===false?visualReview.profiles.filter(profile=>!profile.passed).map(profile=>profile.id+': '+profile.findings):[]),lengthFinding].filter(Boolean).join('\n'),checks:evaluated.checks,optionalSuggestions:evaluated.optionalSuggestions??null,clarification:evaluated.clarification??null,wordCount,wordLimit};
   if(review.verdict==='pass'){const final=String(target.result.text??target.result.output??'');await commit({...review,blindCriteria:blind.text,model:checked.model,detail:'Independent review approved the completed deliverable.'},[],'completed','completed',final);return;}
   if(review.verdict==='blocked'||job.job_key==='review_again'||typeof (mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'){await commit({...review,blindCriteria:blind.text,detail:review.clarification?.essential?review.clarification.question:'Independent review did not approve the result. Inspect findings and partial work.'},[],'completed','blocked');return;}
-  const composer=saved.jobs.find(x=>x.job_key==='compose')!,resolve='Resolve these substantive independent findings: '+review.findings.join('\n');
+  const composer=saved.jobs.find(x=>x.job_key==='compose')!;
+  const revision={key:'revision',role:'revise',agent_id:composer.agent_id,instruction:'Resolve these substantive independent findings: '+review.findings.join('\n'),dependencies:['review']};
+  // A saved instruction holds 5,000 characters. The request of the revision carries the complete findings in any case.
+  if(reading)revision.instruction=piece(revision.instruction,0,5000);
   await commit({...review,blindCriteria:blind.text},[
-   {key:'revision',role:'revise',agent_id:composer.agent_id,instruction:reading?piece(resolve,0,5000):resolve,dependencies:['review']},
+   revision,
    {key:'review_again',role:'review',agent_id:job.agent_id,instruction:job.instruction,dependencies:['revision']},
   ]);return;
  }

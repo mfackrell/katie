@@ -79,9 +79,9 @@ export async function readRepositorySource(request:SourceRequest){
   const known={assignment:request.assignment,repository:binding.repository_full_name,sha,...(round>1?{alreadyRead:files.map(({path,totalLines,shownLines,excerpt})=>({path,totalLines,shownLines,excerpt}))}:{})};
   // Bound path metadata before any inference; no source text or credentials here.
   const manifest=sourceManifest(paths,request.assignment,Math.min(request.names??36000,request.questionLimit-JSON.stringify(known).length-2000));
-  leftOut=tree.data.truncated||manifest.omittedFiles>0;
+  leftOut=manifest.omittedFiles>0;
   const most=(round<request.rounds?Math.ceil(request.maxFiles*2/3):request.maxFiles)-files.length;
-  let chosen:string[]=[],words:string[]=[],answered=false,wrong:unknown;
+  const chosen:string[]=[];let words:string[]=[],answered=false,wrong:unknown;
   try{
    const answer=await request.choose(JSON.stringify({...known,files:manifest.files,
     instruction:`files lists ${manifest.omittedDirectories?`the directories of this commit that are closest to the assignment, without ${manifest.omittedDirectories} others`:'the directories of this commit'}, each with the names of its files${leftOut?'; "(+N more)" counts names that are left out here and can still be chosen':''}. ${round===1?'Choose the source that decides the assignment':'alreadyRead is what the first choice showed. Choose what is still missing to decide the assignment: further files, or further words to find in the files already read'}. Return JSON only: {"paths":["path"],"find":["word"]}, with at most ${most} complete paths, the most important first, and at most 12 words or phrases exactly as the source spells them, such as a function, a route, a selector or a visible text. A long file is shown around these words and its declarations, so fewer files show more of each.${round===1?'':' Return empty lists when nothing is missing.'} No invented paths or commands.`}));

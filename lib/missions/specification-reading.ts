@@ -33,8 +33,8 @@ async function readingAssignment(claim:Claim,jobs:Assignment[],project:{objectiv
   ...(Array.isArray(row(evidence.priorVerifiedImplementation).changedFiles)?row(evidence.priorVerifiedImplementation).changedFiles as unknown[]:[]).flatMap(file=>strings(row(file).path))];
  const recovered=row(evidence.specificationRecovery).priorReviews;
  const reviews=[...jobs.filter(j=>j.role==='review'&&j.status==='completed').map(j=>row(j.result)),
-  ...await Promise.all((Array.isArray(recovered)?recovered.map(row):[]).map(async review=>'findings' in review||'summary' in review?review:await saved(review)))];
- const findings=[...new Set(reviews.flatMap(review=>{const found=strings(review.findings);return found.length?found:strings(review.summary);}))].map(finding=>piece(finding,0,700));
+  ...await Promise.all((Array.isArray(recovered)?recovered.map(row):[]).map(async review=>'findings' in review?review:await saved(review)))];
+ const findings=[...new Set(reviews.flatMap(review=>strings(review.findings)))].map(finding=>piece(finding,0,700));
  return ['OUTCOME:\n'+piece([project.objective,project.clarifications].filter(Boolean).join('\n'),0,8000),
   earlier.length?'FILES OF THE EARLIER WORK:\n'+piece([...new Set(earlier)].join('\n'),0,2000):'',
   strings(plan.allowedPaths).length?'PLAN TO BE CHECKED OR REVISED:\n'+piece([...strings(plan.allowedPaths),...(Array.isArray(plan.milestones)?plan.milestones:[]).flatMap(m=>strings(row(m).instruction))].join('\n'),0,4000):'',
