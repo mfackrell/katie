@@ -2,7 +2,8 @@ import {existsSync,lstatSync,readdirSync,realpathSync,openSync,closeSync,constan
 import {resolve} from 'node:path';
 // Minimal mount/PID/user namespace. No host home, runner temp, Docker socket,
 // parent /proc or trusted contracts are visible to generated application code.
-export function sandboxArgs(workspace,{dependencies,network=false,writable=false,artifacts}={}){
+// `repository`: the Git directory of a workspace that is a copy of the candidate's tree. It is read-only in every case.
+export function sandboxArgs(workspace,{dependencies,network=false,writable=false,artifacts,repository=resolve(workspace,'.git')}={}){
  const root=resolve(workspace),args=['--die-with-parent','--new-session','--unshare-user','--unshare-pid','--unshare-ipc','--cap-drop','ALL','--clearenv'];
  // bubblewrap calls loopback_setup() for --unshare-net, including IFF_UP.
  // See containers/bubblewrap bubblewrap.c; the boundary integration test
@@ -10,7 +11,7 @@ export function sandboxArgs(workspace,{dependencies,network=false,writable=false
  if(!network)args.push('--unshare-net');
  for(const p of ['/usr','/bin','/sbin','/lib','/lib64','/opt','/etc'])if(existsSync(p))args.push('--ro-bind',p,p);
  args.push('--proc','/proc','--dev','/dev','--tmpfs','/tmp',writable?'--bind':'--ro-bind',root,'/app');
- if(existsSync(resolve(root,'.git')))args.push('--ro-bind',resolve(root,'.git'),'/app/.git');
+ if(existsSync(repository))args.push('--ro-bind',repository,'/app/.git');
  if(dependencies){
   // Keep ALL baseline modules read-only, but give Vite/Vitest an ephemeral
   // per-run cache. The cache cannot mutate the dependency tree, and is lost
