@@ -1,5 +1,26 @@
 # Working in this repository
 
+## Finish line first
+
+Given by the owner on 2026-12-23. These rules govern how Claude works on this repository. Where they conflict with
+"Monetary limits never stop" or "Nothing stops a covered project for good" below, these win. They do not change the
+release rules.
+
+**Current finish line:** Katie builds checkers, and the owner can play a full game of it on their iPhone.
+
+1. **One finish line at a time.** Only the owner changes it. When it is met, ask the owner for the next one.
+2. **Nothing else is worked on until it is live.** Finishing a release that is already half live counts only where the
+   finish line needs it.
+3. **Fix only what blocks the finish line, with the smallest fix that works.** Before starting a change, name the step
+   it unblocks. No general mechanism, cleanup or extra hardening unless the finish line cannot be reached without it.
+   Put every other idea in one "later" list and leave it there.
+4. **Two failures at the same step means stop.** A second failed attempt, a repair that needs another repair, or a
+   follow-up release for the same step counts. Do not start a third. Tell the owner in plain words what is stuck and
+   the simplest way around it, including building the thing directly without the Developer Orchestrator, and wait for
+   their answer.
+5. **Finished means the owner can use it.** Merged, deployed or passing tests is not finished. Begin every update with
+   "Can you use it yet? Yes" or "Can you use it yet? No", then what is left.
+
 ## Standing directives from the owner
 
 These were given by the owner on 2026-12-20 and stay in force until the owner changes them.
@@ -19,9 +40,11 @@ These were given by the owner on 2026-12-20 and stay in force until the owner ch
   created today).
 - **Monetary limits never stop a Developer Orchestrator project.** Usage is metered and recorded; a limit that would
   stop a covered project is a defect to fix in the general mechanism, not something to ask the owner about.
+  "Finish line first" decides when that fix is made.
 - **Nothing stops a covered project for good.** A project blocked by a failed management session returns to running
   by itself (`project_standing_resume`, see "A management session that fails" in the same document). A new kind of
   stop gets the same treatment: a general, recorded way back, not a hand-written recovery for one project.
+  "Finish line first" decides when that is built, and when to stop and tell the owner instead.
 
 ## Releasing
 
