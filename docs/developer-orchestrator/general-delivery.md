@@ -1251,6 +1251,11 @@ it can use up the pass's time, and a project that raises is reported in `failed`
   the decision: the project waits and says "The answer to one request of this work was lost on its way. The finished result
   is decided as soon as that is cleared up." After an hour the call is settled at its reservation; the same holds for an
   answer that came without its usage.
+- **What a person does on GitHub.** The issue of a coding task is found and used whether it is open or closed. The draft
+  pull request of a finished result asks for nothing: in a covered project its tested commit is accepted, delivered and
+  released all the same when somebody closes the draft or deletes its branch meanwhile, and a commit that is accepted
+  already also when he merges the draft or adds to it (`developmentEvidence`, `developmentPreview`). His no is "stop" in
+  the conversation, or the closing of the pull request of the release, which holds until he says "resume" (section 8).
 - **What the owner reads.** At a stop: "The last step came to no usable result. The work goes on by itself after a short
   pause. Everything that is finished is kept."; the recorded reason stays in the impediment of the project, and nothing is
   asked of him. Then "The work on this project continues. Everything that is finished is kept.", and after a returned plan:
