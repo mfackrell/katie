@@ -158,7 +158,8 @@ export function completeSmartCommands(batch:Row[],facts:SmartFacts,now=Date.now(
   if(target.endedOrder){
    // An order that has ended cannot be authorized once more. The lead wants this work done again: a new order for its worker,
    // with the saved contract and what the lead changed in it.
-   const smart={...target.contract,...(object(command.smart)?command.smart:{})};
+   const given=object(command.smart)?command.smart:{},saved=object(target.contract)?target.contract:{};
+   const smart:Row={...saved,...given,...(object(saved.estimate)&&object(given.estimate)?{estimate:{...saved.estimate,...given.estimate}}:{})};
    const capability=READ_ONLY_CAPABILITIES.includes(String(smart.capability))?smart.capability:target.capability;
    return completeSmartCommands([{action:'assign',nodeId:target.worker.id,capability,smart:{...smart,capability}}],facts,now)[0];
   }
