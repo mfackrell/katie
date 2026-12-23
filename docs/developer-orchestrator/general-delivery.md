@@ -213,7 +213,8 @@ authorization recognises it. The checks of PostgreSQL are unchanged and see the 
 A Project Director without an organization below it commissions the one package of the approved scope itself: its developer
 codes and writes the report, and a direct worker without `development` reviews both. How many others report to the Director
 makes no difference (`20261222110500_direct_package_staff.sql`). PostgreSQL used to count the nodes of the project as well, so a
-project with one worker more could plan its work completely and never start it.
+project with one worker more could plan its work completely and never start it. The same pair makes the final assessment,
+because the closure of the project accepts no other one; before, a project with further workers gave it to its default team.
 
 A refused package names everything that has to change:
 
