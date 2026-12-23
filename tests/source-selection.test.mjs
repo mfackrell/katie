@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {modules} from './helpers/load-project-modules.mjs';
 
-const {closestPaths,piece,sourceManifest,sourceExcerpt,sourceLayout,shares,size,requestWithReading}=modules()('@/lib/missions/source-selection');
+const load=modules(),{closestPaths,sourceManifest,sourceExcerpt,sourceLayout,requestWithReading}=load('@/lib/missions/source-selection'),{piece,shares,size}=load('@/lib/missions/text-room');
 const plain=value=>JSON.parse(JSON.stringify(value));
 
 // The shape that hid a whole product from its reviewers: hundreds of tests and migrations before and after the code.

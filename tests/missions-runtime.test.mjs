@@ -174,10 +174,10 @@ test('a second unsuccessful review blocks instead of creating an endless repair 
  await executeClaim({mission:m,job:review},async(_,instruction)=>({text:instruction.includes('KATIE_REQUIRED_DRAFT_REVIEW')?JSON.stringify(verdict('revise')):JSON.stringify(assessment),sources:[],calculations:[],model:'fixture'}));
  assert.equal(committed.p_mission_status,'blocked');assert.equal(committed.p_children.length,0);assert.equal(committed.p_final,null);
 });
-function modelFixture(responses,reserve=true,inputCount=12,capacity=null){let dispatches=0;const ledger=[],counts=[],reservations=[];
+function modelFixture(responses,reserve=true,inputCount=12,capacity=null){let dispatches=0;const ledger=[],counts=[],reservations=[],rpcs=[];
  class Client{post=async(path,options)=>{counts.push({path,...options});if(inputCount instanceof Error)throw inputCount;return{input_tokens:inputCount};};responses={create:async request=>{dispatches++;ledger.push(request);return responses.shift();}};}
- const load=modules({'@/lib/orchestration/routing':{orchestrationChoices:async input=>[{provider:{name:'openai'},modelId:input.planning||input.research||input.review||/Analyze/.test(input.instruction)?'gpt-5.4':'gpt-5-mini',reasoning:'Injected transport fixture'}],orchestrationFailure:async()=>{}},'openai':{__esModule:true,default:Client},'@/lib/missions/store':{rpc:async(name,args)=>{if(name==='specification_call_capacity'&&capacity)return capacity;if(name==='reserve_mission_call'){reservations.push(args);return reserve;}return true;}}});
- return{call:load('@/lib/missions/model').missionModel,ledger,counts,reservations,count:()=>dispatches};
+ const load=modules({'@/lib/orchestration/routing':{orchestrationChoices:async input=>[{provider:{name:'openai'},modelId:input.planning||input.research||input.review||/Analyze/.test(input.instruction)?'gpt-5.4':'gpt-5-mini',reasoning:'Injected transport fixture'}],orchestrationFailure:async()=>{}},'openai':{__esModule:true,default:Client},'@/lib/missions/store':{rpc:async(name,args)=>{rpcs.push(name);if(name==='specification_call_capacity'&&capacity)return capacity;if(name==='reserve_mission_call'){reservations.push(args);return reserve;}return true;}}});
+ return{call:load('@/lib/missions/model').missionModel,ledger,counts,reservations,rpcs,count:()=>dispatches};
 }
 const response=(text,extra={})=>({status:'completed',output_text:text,output:[],usage:{total_tokens:12},...extra});
 test('a choice of source files is a short structured answer in any step, never a draft of the specification',async()=>{
@@ -187,7 +187,7 @@ test('a choice of source files is a short structured answer in any step, never a
    const m={...mission(),project_kind:kind,project_evidence:{projectProfile:'game',specificationBudget:{version},repositoryReading:{}}},j=job(m,role,role);
    const answer=JSON.stringify({paths:['lib/a.ts'],find:['needle']}),f=modelFixture([response(answer)],true,12,{authorized:true,metered:true,remainingTokens:120000,sharedRemainingTokens:120000,stageRemainingTokens:120000,callsRemaining:8,routingCallsRemaining:8});
    assert.equal((await f.call({mission:m,job:j},'Choose files','{"files":{}}','none','source_selection')).text,answer);
-   const request=f.ledger[0];assert.equal(f.count(),1);
+   const request=f.ledger[0];assert.equal(f.count(),1);assert.equal(f.rpcs.includes('checkpoint_mission_specification_draft'),false,'it is not saved as a draft');
    assert.equal(request.text.format.name,'mission_review_source_selection');assert.equal(request.text.format.strict,true);
    assert.deepEqual(request.text.format.schema.required,['paths','find']);
    assert.ok(request.max_output_tokens<=6000);assert.doesNotMatch(request.instructions,/COMPACT SERIALIZATION|GAME SPECIFICATION/i,kind+' '+role);
@@ -227,6 +227,11 @@ test('a repository review chooses its files with a short answer and reads as muc
   assert.equal(inspection.rounds,material?2:1);
   assert.equal(inspection.allowance,missionInputLimit(claim)-JSON.stringify(material?{...request,inspection:null}:request).length-12000);
  }
+});
+test('an order that reads no repository keeps its request',async()=>{
+ const m={...mission(),project_id:'p',project_kind:'organization_work',repository_id:'repo',project_evidence:{approvedScopeHash:'h'}},j={...job(m),payload:{capability:'analysis'}},seen=[];
+ await modules({'@/lib/missions/store':{rpc:async()=>null}})('@/lib/missions/worker').executeClaim({mission:m,job:j},async(_,text,input)=>{seen.push(input);return{text:'ok',model:'fixture'};});
+ assert.deepEqual(seen,[JSON.stringify({objective:m.objective,instruction:j.instruction,evidence:m.project_evidence,inspection:null})]);
 });
 test('an ordered review with the longest record and a full request still fits, and only its excerpts give way',async()=>{
  const before=process.env.GITHUB_TOKEN;process.env.GITHUB_TOKEN='fixture-only';try{

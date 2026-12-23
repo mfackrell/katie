@@ -156,6 +156,8 @@ test('an inspection with one choice stays as large as such work was planned with
  f.questions.length=0;const twice=await f.run(30000,2);
  assert.equal(twice.files.length,8);assert.ok(shown(twice)>22000&&shown(twice)<=24000);assert.equal(twice.layout['app/'].split(' ')[0],'part-0000.ts');assert.match(twice.limitations.join(' '),/layout names/);
  assert.ok(JSON.stringify(f.questions[0].files).length>30000);
+ assert.equal(f.questions.length,2);for(const question of f.questions)assert.ok(JSON.stringify(question).length<48000,'the list gives way to the first excerpts');
+ f.questions.length=0;const least=shown(await f.run(-9000));assert.ok(least>3000&&least<=4000,'a full request still gets a view of the source, and its builder shortens it');
 }));
 test('excerpts of several files stay within their common room, and a small file leaves its share to a long one',withToken(async()=>{
  const long=Array.from({length:3000},(_,i)=>`const line${i} = "${'q'.repeat(20)}";`).join('\n');
@@ -174,6 +176,12 @@ test('a second choice follows with the first excerpts at hand and adds files and
  const failed=repositoryFixture({files,answers:[{paths:['lib/a.ts']},Error('provider down')]}),kept=await failed.run(18000,2);
  assert.deepEqual(Array.from(kept.files,file=>file.path),['lib/a.ts'],'the first choice stands when no second one comes');
  const late=repositoryFixture({files,answers:[{paths:['lib/a.ts']}]});await late.read({until:Date.now()-1});assert.equal(late.questions.length,1,'no second round starts after its time');
+}));
+test('the words of both choices are looked for, at most twelve of each',withToken(async()=>{
+ const long=Array.from({length:3000},(_,i)=>`  const line${i} = "${'q'.repeat(20)}";`).join('\n'),words=Array.from({length:20},(_,i)=>`line${1000+i*50} `);
+ const f=repositoryFixture({files:{'lib/long.ts':long},answers:[{paths:['lib/long.ts'],find:words},{paths:[],find:['line2500 ']}]}),[{excerpt}]=(await f.read({allowance:3000})).files;
+ for(const line of [1001,1551,2501])assert.match(excerpt,new RegExp(`^${line}: `,'m'));
+ assert.doesNotMatch(excerpt,/^1601: /m);
 }));
 test('the first round leaves room for files that only the second one finds',withToken(async()=>{
  const files=Object.fromEntries(Array.from({length:12},(_,i)=>[`lib/f${i}.ts`,`export const f${i} = ${i};`])),names=Object.keys(files);

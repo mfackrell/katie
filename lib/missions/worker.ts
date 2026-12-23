@@ -35,7 +35,8 @@ import { validateAssessment,validateAnswerReview,acceptanceIds } from '@/lib/col
 import { researchRecoveryEvidence,movedPlanningEvidence,WORKFLOW_EVIDENCE } from './research-evidence';
 import {retainedSpecificationRepairRequest,specificationPhaseRule,FINAL_DELIVERABLE_INSTRUCTION} from './specification-repair-request';
 import {withRepositoryReading} from './specification-reading';
-import {piece,requestWithReading,type RepositoryReading} from './source-selection';
+import {requestWithReading,type RepositoryReading} from './source-selection';
+import {piece} from './text-room';
 import {initialResearchReviewRequest,staticResearchReviewEvidence,WORKER_BASE,RESEARCH_PHASE_RULE,REVIEW_TIMING} from './initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat,GAME_REVIEW_REPRESENTATION} from './initial-specification-review-request';
 import {specificationFollowupStage} from './specification-followup-request';
@@ -73,10 +74,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const agent=mission.team.find(a=>a.id===job.agent_id);
  if(!agent)throw Error('Saved worker definition missing');
  if(!['running','awaiting_approval'].includes(saved.mission.status))return;
- // A covered project's plan is revised until its review approves it: its missions know every earlier version and review.
- const lineage=isPlanRevision(mission)?await planLineage(mission,saved.jobs):null;
  // A specification is written and reviewed against the source of its repository, not against what research supposed.
- const source=mission.project_kind==='specification'?await withRepositoryReading(claim,saved.jobs,model,lineage):null;
+ const source=mission.project_kind==='specification'?await withRepositoryReading(claim,saved.jobs,model):null;
  if(source)mission.project_evidence=source.mission.project_evidence;
  const reading=(mission.project_evidence as {repositoryReading?:RepositoryReading}|null)?.repositoryReading;
  const readingRoom=reading?JSON.stringify({repositoryReading:reading}).length:0;
@@ -107,6 +106,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
    (mission.project_kind==='assessment'&&Boolean((requestEvidence as {gameRules?:unknown}|null)?.gameRules)));
  const completed=saved.jobs.filter(j=>j.status==='completed');
  const gamePlan=mission.project_kind==='specification'&&(mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game';
+ // A covered project's plan is revised until its review approves it: its missions know every earlier version and review.
+ const lineage=isPlanRevision(mission)?await planLineage(mission,saved.jobs):null;
  const specificationV2=mission.project_kind==='specification'&&(mission.project_evidence as {specificationBudget?:{version?:number};projectProfile?:string}|null)?.specificationBudget?.version===2&&(mission.project_evidence as {projectProfile?:string})?.projectProfile==='game';
  // Every draft of a plan, new or saved, is read, measured and committed in one way.
  const validatedDraft=(draft:string)=>{

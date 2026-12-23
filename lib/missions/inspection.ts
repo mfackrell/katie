@@ -4,7 +4,8 @@ import {z} from 'zod';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {parseJSON,type Mission} from './types';
 import {DEFAULT_MISSION_INPUT_LIMIT} from './request-budget';
-import {closestPaths,piece,shares,size,sourceExcerpt,sourceLayout,sourceManifest} from './source-selection';
+import {closestPaths,sourceExcerpt,sourceLayout,sourceManifest} from './source-selection';
+import {piece,shares,size} from './text-room';
 
 // A read binding is separate from permission to dispatch a coding workflow.
 export {readOnlyRepositoryObjective} from './types';
@@ -79,7 +80,7 @@ export async function readRepositorySource(request:SourceRequest){
   const known={assignment:request.assignment,repository:binding.repository_full_name,sha,...(round>1?{alreadyRead:files.map(({path,totalLines,shownLines,excerpt})=>({path,totalLines,shownLines,excerpt}))}:{})};
   // Bound path metadata before any inference; no source text or credentials here.
   const manifest=sourceManifest(paths,request.assignment,Math.min(request.names??36000,request.questionLimit-JSON.stringify(known).length-2000));
-  leftOut=tree.data.truncated||manifest.omittedFiles>0;
+  leftOut=manifest.omittedFiles>0;
   const most=(round<request.rounds?Math.ceil(request.maxFiles*2/3):request.maxFiles)-files.length;
   const chosen:string[]=[];let words:string[]=[],answered=false,wrong:unknown;
   try{

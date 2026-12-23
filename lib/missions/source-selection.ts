@@ -1,6 +1,5 @@
 // What a bounded request can hold of a repository: the names of its files, and the lines of a file that matter.
 import {piece,shares,size} from './text-room';
-export {piece,shares,size};
 
 // Words that say nothing about a file, although a few file names contain them.
 const COMMON=new Set('a an all and any are as at be by can do each every for from has have if in into is it its may must new no not of on one only or so than that the their then there this to use was when where which will with'.split(' '));
@@ -118,7 +117,6 @@ export function sourceLayout(paths:string[],files:string[],limit:number):Record<
  const counted=(directory:string):[string,number]=>[directory,paths.filter(path=>parent(path).startsWith(directory)).length];
  return Object.fromEntries(entries.flatMap(entry=>fits(entry)?[entry]:near.has(entry[0])?[counted(entry[0])].filter(fits):[]).sort((a,b)=>a[0]<b[0]?-1:1));
 }
-
 /** The source a specification is written and reviewed against: one reading of the project's repository for each mission. */
 export type RepositoryReading={repository:string;sha:string;observedAt:string;layout?:Record<string,string|number>;limitations:string[];
  files:Array<{path:string;totalLines:number;shownLines:number;truncated:boolean;excerpt?:string}>};

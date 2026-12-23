@@ -6,7 +6,6 @@ import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {DEFAULT_MISSION_INPUT_LIMIT,missionInputLimit} from '@/lib/missions/request-budget';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
-import {withSavedReading} from '@/lib/missions/specification-reading';
 import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {initialDevelopmentScopeCommand} from './initial-development-scope';
 import {commissioningSmartCapacity,type CommissioningSmartCapacity} from './smart-diagnostics';
@@ -324,7 +323,7 @@ async function preflightInitialSpecificationReview(p:Project,managementEvidence:
         .sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)))[0];
     if(!execution||!calls.some(c=>authenticated(c,'routing')&&c.lease===execution.lease&&String(c.created_at)<=String(execution.created_at)))
         throw Error('Initial specification review authenticated candidate receipts unavailable');
-    initialSpecificationReviewRequest({mission:await withSavedReading(mission),job:review},jobs);
+    initialSpecificationReviewRequest({mission,job:review},jobs);
     return true;
 }
 
@@ -338,7 +337,7 @@ async function preflightSpecificationFollowup(p:Project,managementEvidence:unkno
     const {data:savedMission,error}=await db.from('agent_missions').select('*')
         .eq('id',previous).eq('project_id',p.id).maybeSingle<Mission>();
     if(error||!savedMission)throw Error('Specification follow-up checkpoint unavailable');
-    let mission=await withSavedReading(savedMission);
+    let mission=savedMission;
     const jobs=await completeManagementRows<Assignment>(()=>db.from('mission_assignments').select('*').eq('mission_id',mission.id),'id');
     // Only this established correction chain can project an internal clock.
     // Other workflows keep their existing management preparation path.

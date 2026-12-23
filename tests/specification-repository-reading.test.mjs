@@ -14,13 +14,16 @@ const board=['export const LINES = [];','export function chooseOpponentMove(boar
 const files={'app/board/page.tsx':board,'lib/sign-in.ts':"export async function requireOwner(request) {\n  return request.headers.get('x-owner');\n}\n",
  'tests/board/board.test.ts':"test('a taken square is refused', () => {});\n",...Object.fromEntries(Array.from({length:60},(_,i)=>[`lib/other/part-${i}.ts`,'export {};\n']))};
 
+/** A source that fills a reading. */
+const long=Array.from({length:3000},(_,i)=>`export const value${i} = "${'v'.repeat(30)}";`).join('\n');
+
 // The modules are compiled once. desk is the world whose step runs.
 let desk;
 const shared=modules({'@octokit/rest':{Octokit:class{constructor(){return new desk.GitHub();}}},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>desk.db},
  '@/lib/missions/store':{readMission:id=>desk.readMission(id),rpc:(name,args)=>desk.rpc(name,args)},
  '@/lib/projects/start-capacity':planRoom(modules())['@/lib/projects/start-capacity']});
-const ADVICE='The restart control #restart does not exist in the repository.',FAILED='requirement:assigned-outcome: #restart is not in app/board/page.tsx.';
-function world({profile='software',covered=true,repository=true,answers,evidence={},objective='Upgrade the live board so that its opponent plans ahead.',sources=files,down=false,savedNull=false,readFails='',oldSchema=false,earlier=[],result=null,advice=ADVICE}={}){
+const ADVICE='The restart control #restart does not exist in the repository.',FAILURE='#restart is not in app/board/page.tsx.',FAILED='requirement:assigned-outcome: '+FAILURE;
+function world({profile='software',covered=true,repository=true,answers,evidence={},objective='Upgrade the live board so that its opponent plans ahead.',sources=files,down=false,savedNull=false,readFails='',oldSchema=false,earlier=[],result=null,advice=ADVICE,failure=FAILURE}={}){
  const id=randomUUID,writer=id(),reviewer=id(),game=gameFixture(),faults={down,readFails};
  const mission={id:id(),project_id:id(),project_kind:'specification',objective,status:'running',deadline:new Date(Date.now()+3600000).toISOString(),max_calls:12,calls:0,token_allowance:120000,reserved_tokens:0,actual_tokens:0,repository_id:null,
   project_evidence:{...(profile==='game'?{projectProfile:'game'}:{}),specificationBudget:{version:1},reviewedResearch:{reviewedMissionId:id(),text:'Research about boards.'},...evidence},
@@ -50,7 +53,7 @@ function world({profile='software',covered=true,repository=true,answers,evidence
  const load=name=>{desk={GitHub,db,rpc,readMission};return shared(name);};
  const ids=load('@/lib/projects/completion').PROJECT_ACCEPTANCE_IDS;
  const verdict=approve=>JSON.stringify({verdict:approve?'approve':'revise',findings:approve?'Complete.':advice,optionalSuggestions:null,
-  checks:Array.from(ids,(check,index)=>({id:check,passed:approve||index!==0,evidence:approve||index!==0?'Checked against the reading of the source.':'#restart is not in app/board/page.tsx.'}))});
+  checks:Array.from(ids,(check,index)=>({id:check,passed:approve||index!==0,evidence:approve||index!==0?'Checked against the reading of the source.':failure}))});
  let approve=false;
  const model=async(claim,instruction,input,tools,format)=>{
   if(format==='source_selection'){questions.push({instruction,input:JSON.parse(input),length:input.length,claim});const answer=(answers??[{paths:['app/board/page.tsx','lib/sign-in.ts','lib/invented.ts'],find:['chooseOpponentMove']},{paths:['tests/board/board.test.ts'],find:[]}])[(questions.length-1)%2];if(answer instanceof Error)throw answer;return{text:JSON.stringify(answer)};}
@@ -73,6 +76,17 @@ function world({profile='software',covered=true,repository=true,answers,evidence
  };
  return{mission,jobs,plan,load,run,pass,model,faults,calls,questions,refs,rpcs,rows,missionsRead,setApprove:value=>{approve=value;},reading:()=>reading};
 }
+/** The draft of a game that lacks its scenarios; a large one is about as long as a draft gets. */
+function rejectedGame(large){
+ const {plan}=world({profile:'game'});plan.game.acceptance.scenarios=[];
+ if(large){
+  plan.requirements=Array.from({length:30},(_,i)=>`Requirement ${i} `+'q'.repeat(480));
+  plan.milestones=Array.from({length:6},(_,i)=>({...plan.milestones[0],title:'Part '+i,instruction:`Part ${i} `+'m'.repeat(3400)}));
+ }
+ return plan;
+}
+/** A project whose reading and objective leave a large draft no room to spare. */
+const LARGE={objective:'Upgrade the counter. '+'o'.repeat(20000),sources:{...files,'lib/long.ts':long},answers:[{paths:['lib/long.ts'],find:[]},{paths:[],find:[]}]};
 const candidate=input=>JSON.parse(input.slice(input.indexOf('{',input.indexOf('Evidence and candidate:'))));
 const before=process.env.GITHUB_TOKEN;process.env.GITHUB_TOKEN='fixture-only';
 test.after(()=>{if(before===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=before;});
@@ -126,13 +140,16 @@ test('a choice that fails leaves no chance files behind: the next step that writ
  up=true;await w.run('review',model);const {call}=await w.run('revision',model);
  assert.deepEqual(w.reading().files.map(f=>f.path),['app/board/page.tsx','lib/sign-in.ts','tests/board/board.test.ts']);
  assert.deepEqual(JSON.parse(call.input).projectEvidence.repositoryReading,w.reading());
+ for(const answer of ['no list of files',{paths:['lib/invented.ts']}]){
+  const odd=world({answers:[answer,answer]});assert.match((await odd.run('compose')).commit.p_result.repositoryReadingUnavailable,/./);assert.equal(odd.reading(),null);
+ }
 });
 test('the finding that a revision has to answer comes before those of earlier missions',async()=>{
- const old=Array.from({length:9},(_,i)=>({sourceJobId:randomUUID(),sourceMissionId:randomUUID(),verdict:'changes_requested',findings:[`Earlier finding ${i}: ${'e'.repeat(700)}`]}));
+ const old=Array.from({length:9},(_,i)=>({sourceJobId:randomUUID(),sourceMissionId:randomUUID(),verdict:'changes_requested',findings:[`Earlier finding ${i}: ${'e'.repeat(i?700:9000)}`]}));
  const w=world({down:true,evidence:{specificationRecovery:{priorReviews:old}}});await w.run('compose');await w.run('review');
  w.faults.down=false;await w.run('revision');
  const {assignment}=w.questions[0].input;assert.match(assignment,/WHAT ITS REVIEWS FOUND:\n.*#restart is not in app\/board\/page\.tsx\.\nEarlier finding 0/);
- assert.ok(assignment.split('WHAT ITS REVIEWS FOUND:\n')[1].length<=6000);
+ assert.ok(assignment.split('WHAT ITS REVIEWS FOUND:\n')[1].length<=6000);assert.match(assignment,/\nEarlier finding 7: /,'a long finding leaves room for the others');
 });
 test('an earlier plan and its reviews that are handed over by their ids are read where they were saved',async()=>{
  // A plan that is revised until it is approved has more findings than the evidence of a mission holds.
@@ -214,50 +231,71 @@ test('a revision gets the advice of its reviewer beside the checks that failed',
  const advice='x'.repeat(4951)+'😀 and more',long=world({advice});await long.run('compose');
  const {commit:saved}=await long.run('review');assert.equal(saved.p_children[0].instruction,instruction+'x'.repeat(4951));assert.deepEqual(Array.from(saved.p_result.findings),[advice,FAILED]);
  assert.ok(JSON.parse((await long.run('revision')).call.input).priorReviewFindings[0].findings.includes(advice));
- const limited=world({covered:false});await limited.run('compose');
- assert.equal((await limited.run('review')).commit.p_children[0].instruction,instruction+FAILED,'a limited project keeps its requests');
+ for(const failure of [FAILURE,'y'.repeat(6000)]){
+  const limited=world({covered:false,failure});await limited.run('compose');
+  assert.equal((await limited.run('review')).commit.p_children[0].instruction,instruction+'requirement:assigned-outcome: '+failure,'a limited project keeps its requests');
+ }
 });
 test('a choice of files leaves the worker most of its time',async()=>{
  const w=world();await w.run('compose');
  for(const {claim} of w.questions){const left=Date.parse(claim.job.lease_until)-120000-Date.now();assert.ok(left<=45000&&left>30000,String(left));}
+ const slow=world(),now=Date.now;
+ try{await slow.run('compose',async(...call)=>{const answer=await slow.model(...call);if(call[4]==='source_selection')Date.now=()=>now()+80000;return answer;});}finally{Date.now=now;}
+ assert.equal(slow.questions.length,1,'no second choice starts after a slow first one');assert.equal(slow.calls.length,1);
 });
 test('a large plan with many findings keeps every finding, and only the reading is shortened',async()=>{
- const long=Array.from({length:3000},(_,i)=>`export const value${i} = "${'v'.repeat(30)}";`).join('\n');
  const findings=Array.from({length:12},(_,i)=>({sourceJobId:randomUUID(),verdict:'changes_requested',findings:`Finding ${i}: ${'f'.repeat(3500)}`,checks:[]}));
- const w=world({sources:{...files,'lib/long.ts':long},answers:[{paths:['lib/long.ts','app/board/page.tsx'],find:[]},{paths:[],find:[]}],evidence:{reviewedResearch:{text:'r'.repeat(18000)},specificationRecovery:{priorReviews:findings}}});
- await w.run('compose');const full=JSON.stringify(w.reading()).length;assert.ok(full>40000&&full<56000,String(full));
+ const w=world({sources:{...files,'lib/long.ts':long},answers:[{paths:['lib/long.ts',...Object.keys(files)],find:[]},{paths:Object.keys(files),find:[]}],evidence:{reviewedResearch:{text:'r'.repeat(18000)},specificationRecovery:{priorReviews:findings}}});
+ await w.run('compose');const full=JSON.stringify(w.reading()).length;assert.ok(full>40000&&full<56000,String(full));assert.equal(w.reading().files.length,12);
+ assert.deepEqual(w.questions[1].input.files,w.questions[0].input.files,'the second choice sees all names beside the first excerpts');assert.ok(w.questions[1].length>48000);
  const {call}=await w.run('review'),seen=candidate(call.input);
  assert.ok(call.input.length<=96000,String(call.input.length));
  assert.ok(call.input.length>70000,'the case is as large as it means to be');
  assert.equal(JSON.stringify(seen).match(/Finding \d+: f{3500}/g).length>=12,true);
  assert.equal(seen.projectEvidence.repositoryReading.files.find(f=>f.path==='app/board/page.tsx').truncated,false);
 });
+test('a request whose other evidence leaves no room for the reading is sent without it and never cut',async()=>{
+ const write=async length=>{const w=world({evidence:{reviewedResearch:{text:'r'.repeat(length)}}}),{call}=await w.run('compose'),request=JSON.parse(call.input);assert.ok(w.reading());return{input:call.input,request};};
+ const {request}=await write(1000);assert.ok(request.projectEvidence.repositoryReading);delete request.projectEvidence.repositoryReading;
+ const full=await write(1000+95950-JSON.stringify(request).length);
+ assert.equal(full.input.length,95950);assert.equal('repositoryReading' in full.request.projectEvidence,false);
+});
 test('a game is commissioned with exactly the requests its reviewers and its reviser are given',async()=>{
- const w=world({profile:'game'});await w.run('compose');
- const saved=await w.load('@/lib/missions/specification-reading').withSavedReading(structuredClone(w.mission));
- assert.deepEqual(saved.project_evidence.repositoryReading,w.reading());
- for(const key of ['review','revision','review_again']){
-  const job=w.jobs.find(j=>j.job_key===key),jobs=structuredClone(w.jobs);
-  const prepared=key==='review'?w.load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewRequest({mission:saved,job:structuredClone(job)},jobs)
-   :w.load('@/lib/missions/specification-followup-request').specificationFollowupStage(saved,jobs)?.request;
-  assert.ok(prepared,key+' has a prepared request');
-  if(key==='review_again')w.setApprove(true);
-  const {call}=await w.run(key);
-  assert.equal(call.instruction,prepared.instruction,key);assert.equal(call.input,prepared.input,key);
-  assert.ok(call.input.includes('chooseOpponentMove'),key);assert.match(call.instruction,/REPOSITORY READING/,key);
+ for(const options of [{},{sources:{...files,'lib/long.ts':long},answers:[{paths:['lib/long.ts','app/board/page.tsx'],find:[]},{paths:[],find:[]}],evidence:{reviewedResearch:{reviewedMissionId:randomUUID(),text:'r'.repeat(60000)}}}]){
+  const w=world({profile:'game',...options});await w.run('compose');
+  const saved=await w.load('@/lib/missions/specification-reading').withSavedReading(structuredClone(w.mission));
+  assert.deepEqual(saved.project_evidence.repositoryReading,w.reading());
+  for(const key of ['review','revision','review_again']){
+   const job=w.jobs.find(j=>j.job_key===key),jobs=structuredClone(w.jobs);
+   const prepared=key==='review'?w.load('@/lib/missions/initial-specification-review-request').initialSpecificationReviewRequest({mission:saved,job:structuredClone(job)},jobs)
+    :w.load('@/lib/missions/specification-followup-request').specificationFollowupStage(saved,jobs)?.request;
+   assert.ok(prepared,key+' has a prepared request');
+   if(key==='review_again')w.setApprove(true);
+   const {call}=await w.run(key);
+   assert.equal(call.instruction,prepared.instruction,key);assert.equal(call.input,prepared.input,key);
+   assert.ok(call.input.includes('chooseOpponentMove'),key);assert.match(call.instruction,/REPOSITORY READING/,key);
+   assert.ok(call.input.length<=96000&&(!options.sources||call.input.length>90000),key+' '+call.input.length);
+  }
  }
 });
 test('the retained correction of a game is written with the reading that its reviewers judge by',async()=>{
- const draft=world({profile:'game'}).plan;draft.game.acceptance.scenarios=[];
- const raw=JSON.stringify(draft),sourceHash=createHash('sha256').update(raw).digest('hex'),sourceJobId=randomUUID();
- for(const covered of [true,false]){
-  const w=world({profile:'game',covered,evidence:{rejectedSpecificationCheckpoint:{sourceJobId,sourceMissionId:randomUUID(),sourceHash}},result:{rejectedSpecification:raw,sourceCandidateId:sourceJobId,sourceCandidateHash:sourceHash,specificationValidationFeedback:'Cover every rule.'}});
+ for(const [covered,large] of [[true,false],[false,false],[true,true]]){
+  const sourceJobId=randomUUID(),raw=JSON.stringify(rejectedGame(large)),sourceHash=createHash('sha256').update(raw).digest('hex');
+  const w=world({profile:'game',covered,evidence:{rejectedSpecificationCheckpoint:{sourceJobId,sourceMissionId:randomUUID(),sourceHash}},result:{rejectedSpecification:raw,sourceCandidateId:sourceJobId,sourceCandidateHash:sourceHash,specificationValidationFeedback:'Cover every rule.'},...(large?LARGE:{})});
   const {retainedSpecificationRepairRequest}=w.load('@/lib/missions/specification-repair-request'),commissioned=retainedSpecificationRepairRequest({mission:w.mission,job:w.jobs[0]},w.jobs);
   const {call}=await w.run('compose'),{projectEvidence,...rest}=JSON.parse(call.input);
-  assert.deepEqual(rest,JSON.parse(commissioned.input),'the commissioned correction itself is unchanged');
-  assert.deepEqual(projectEvidence,covered?{repositoryReading:w.reading()}:undefined);assert.equal(/REPOSITORY READING/.test(call.instruction),covered);
+  assert.deepEqual(rest,JSON.parse(commissioned.input),'the commissioned correction itself is unchanged');assert.equal(/REPOSITORY READING/.test(call.instruction),covered);
+  if(large)assert.ok(call.input.length<=96000&&call.input.length>90000&&projectEvidence.repositoryReading.files[0].shownLines>100,String(call.input.length));
+  else assert.deepEqual(projectEvidence,covered?{repositoryReading:w.reading()}:undefined);
   if(!covered)assert.equal(call.instruction,commissioned.instruction);
  }
+});
+test('a rejected draft of a game is corrected with the reading, and the excerpts give way before the draft does',async()=>{
+ const plan=rejectedGame(true),w=world({profile:'game',...LARGE,result:{rejectedSpecification:JSON.stringify(plan),specificationValidationFeedback:'Cover every rule.'}});
+ const {call}=await w.run('compose'),{rejectedDraft,projectEvidence:{repositoryReading}}=JSON.parse(call.input);
+ assert.ok(call.input.length<=96000&&call.input.length>90000,String(call.input.length));assert.match(call.instruction,/REPOSITORY READING/);
+ assert.deepEqual(rejectedDraft.specification.requirements,plan.requirements);assert.deepEqual(rejectedDraft.specification.milestones.map(m=>m.instruction),plan.milestones.map(m=>m.instruction));
+ assert.ok(repositoryReading.files[0].shownLines>100&&repositoryReading.files[0].shownLines<w.reading().files[0].shownLines);
 });
 test('a mission that is not a specification is loaded as it is, without a question to the database',async()=>{
  const {withSavedReading}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>{throw Error('no query expected');}}})('@/lib/missions/specification-reading');
