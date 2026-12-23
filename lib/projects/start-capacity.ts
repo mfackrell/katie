@@ -1,5 +1,5 @@
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
-import {digest,type ProjectPlan} from './contract';
+import {digest,registeredGameFiles,type ProjectPlan} from './contract';
 import {databaseMessage} from './delivery-impediments';
 import {gameAssessmentCapacity,storedGameEvidence} from './game-evidence';
 import type {Project} from './store';
@@ -212,8 +212,8 @@ function markerError(p:Project,packagePaths:string[]|null):string|null{
 }
 /** Why no coding run could start with the files of a package. Only the files are the manager's to correct, so a marker that is refused without them as well is no reason. */
 function packageFilesReason(p:Project,files:string[]|null):string|null{
- const error=markerError(p,files),engine=p.spec?.game?.enginePath;
- return error&&!markerError(p,null)?`No coding run can start with the files of this package: ${error}. tasks.development.paths names 1 to 12 exact files, written only with letters, digits and . _ / [ ] -${engine?`, and the registered engine file ${engine} is one of them`:''}.`:null;
+ const error=markerError(p,files),registered=registeredGameFiles(p.spec);
+ return error&&!markerError(p,null)?`No coding run can start with the files of this package: ${error}. tasks.development.paths names 1 to 12 exact files, written only with letters, digits and . _ / [ ] -${registered.length?`, and the registered files of the game are among them: ${registered.join(', ')}`:''}.`:null;
 }
 /** The coding start a proposed package would make, the same start without the package, and why no run could start with its files. */
 export async function packageStartCapacity(db:StartDb,p:Project,command:Record<string,unknown>,strategy?:ProjectStrategy):Promise<{proposed:StartCapacity;without:StartCapacity;files:string|null}>{

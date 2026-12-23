@@ -23,6 +23,11 @@ export function canonical(value: unknown): string { if (Array.isArray(value))
     return '[' + value.map(canonical).join(',') + ']'; if (value && typeof value === 'object')
     return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonical((value as Record<string, unknown>)[k])).join(',') + '}'; return JSON.stringify(value); }
 export const digest = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
+/** The files in which an approved game plan places its rules and its computer player. Every coding run of the game names them. */
+export function registeredGameFiles(plan:unknown):string[]{
+ const game=(plan as {game?:{enginePath?:unknown;acceptance?:{opponent?:{path?:unknown}|null}|null}|null}|null|undefined)?.game;
+ return [game?.enginePath,game?.acceptance?.opponent?.path].filter((path):path is string=>typeof path==='string'&&path!=='');
+}
 // Lossless view of a validated plan. Only canonically identical contracts are
 // referenced; the complete expanded specification remains stored and hashed.
 export function specificationView(p:ProjectPlan){

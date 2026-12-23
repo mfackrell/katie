@@ -79,10 +79,11 @@ const refused = message => 'Mission state operation failed: ' + JSON.stringify({
 const TOO_LARGE = 'SMART estimated workload exceeds single-worker context, resources or execution window; decompose before dispatch';
 const hash = value => createHash('sha256').update(canonical(value)).digest('hex');
 
+// A package that got only facts wrong.
+const packageCommand = () => ({action: 'commission_package', milestoneIndex: 1, workerId: developer, writerId: developer, reviewerId: reviewer, objective: 'Build the second part', deliverables: ['The second part'], interfaces: [], acceptance: ['It works'], paths: ['app/game/'], dependencies: [],
+  tokens: 5, tasks: {development: contract({capability: 'development', paths: ['app/game/page.tsx'], tokens: 300000, inventory: [{item: 'Rules', contextChars: 40000}]}), compose: contract({paths: ['x']}), review: contract()}});
 test('a package that got only facts wrong is stored with the facts, whichever milestone it is for', async () => {
-  const roles = {workerId: developer, writerId: developer, reviewerId: reviewer};
-  const given = {action: 'commission_package', milestoneIndex: 1, ...roles, objective: 'Build the second part', deliverables: ['The second part'], interfaces: [], acceptance: ['It works'], paths: ['app/game/'], dependencies: [],
-    tokens: 5, tasks: {development: contract({capability: 'development', paths: ['app/game/page.tsx'], tokens: 300000, inventory: [{item: 'Rules', contextChars: 40000}]}), compose: contract({paths: ['x']}), review: contract()}};
+  const given = packageCommand();
   const s = session({phase: 'development', milestone: 1});
   const [stored, ready] = await s.decide([given, {action: 'ready'}]);
   assert.deepEqual(ready, {action: 'ready'});
@@ -98,6 +99,14 @@ test('a package that got only facts wrong is stored with the facts, whichever mi
   }
   assert.deepEqual([stored.tasks.development.paths, stored.tasks.compose.paths, stored.tasks.review.paths], [['app/game/page.tsx'], [], []]);
   assert.match(s.instruction(), /USAGE OF THIS PROJECT IS RECORDED, NOT LIMITED/);
+});
+
+test('a package of a game is stored with the files in which its approved plan places the rules and the computer player', async () => {
+  const s = session({phase: 'development'}), registered = ['lib/game/engine.mjs', 'lib/game/player.mjs'], given = packageCommand();
+  s.rows.work_projects[0].spec.game = {enginePath: registered[0], rules: {}, acceptance: {opponent: {path: registered[1]}}};
+  const [stored] = await s.decide([given]);
+  assert.deepEqual([stored.tasks.development.paths, stored.paths], [[...given.tasks.development.paths, ...registered], [...given.paths, ...registered]]);
+  assert.deepEqual([stored.tasks.compose.paths, stored.tasks.review.paths], [[], []]);
 });
 
 test('a package without a ceiling of its own is refused by name where the ceiling is a limit or cannot be read', async () => {
