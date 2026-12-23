@@ -5,8 +5,9 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {parseProjectContext} from './project-context.mjs';
 import {sandboxArgs,collectTestArtifacts} from './project-sandbox.mjs';
 import {checkGameModel} from './project-game-check.mjs';
-import {remedyFor} from './project-perception.mjs';
 import {prepareLegacyPostgresFixture} from './project-postgres-fixture.mjs';
+import {remedyFor} from './project-perception.mjs';
+import {prepareRegression} from './project-regression.mjs';
 // This entry point and its sibling tools come from the preserved main artifact,
 // never from the writable candidate. Candidate commands run only in bwrap.
 export async function verifyProject({request,output,workspace=process.cwd()}){
@@ -79,13 +80,17 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
  }
  const headSha=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
  const npmTask=task=>[...checkArgs,process.execPath,'-e',`const r=require('node:child_process').spawnSync('npm',['run',${JSON.stringify(task)}],{stdio:'inherit'});process.exit(r.status??1);`];
- let result;
+ let result,regression=null;
  try{
-  result=await runVerificationStages({context,headSha,output,limits:verifierLimits(),
+  // The suite runs in several sandboxes beside each other, each over its own copy of the candidate's committed tree.
+  regression=await prepareRegression({root,sandbox:tree=>[...sandboxArgs(tree,{dependencies,writable:true,artifacts,repository:resolve(root,'.git')}),...environment]});
+  if(!regression)console.log('The regression suite of this tree runs as one command');
+  result=await runVerificationStages({context,headSha,output,limits:verifierLimits(),regression,
    preflight:()=>runSandboxed([...sandboxArgs(root,{dependencies}),process.execPath,'-e','0'],60_000),
    gameModel:()=>checkedGameModel({context,root,dependencies,headSha,output}),
    npm:(task,limit)=>runSandboxed(npmTask(task),limit),
    unchanged:()=>execFileSync('git',['-c','core.fsmonitor=false','diff','--no-ext-diff','--exit-code','HEAD','--'],{cwd:root,timeout:10000}),
+   unbuild:()=>rmSync(resolve(root,'.next'),{recursive:true,force:true}),
    built:()=>existsSync(resolve(root,'.next','BUILD_ID')),
    browser:async()=>{
     // Tools resolve only immutable baseline dependencies, inaccessible to tests.
@@ -95,7 +100,7 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
     const read=file=>{try{return JSON.parse(readFileSync(file,'utf8'));}catch{return null;}};
     return{report,details:read(acceptanceDetailsPath(resolve(output))),visual:read(resolve(dirname(output),'project-visual-'+headSha,'manifest.json'))};
    }});
- }finally{legacyFixture?.cleanup();collectTestArtifacts(artifacts,resolve(diagnostics,'standalone-rail'));}
+ }finally{regression?.dispose();legacyFixture?.cleanup();collectTestArtifacts(artifacts,resolve(diagnostics,'standalone-rail'));}
  if(result.outcome==='inconclusive')writeFileSync(resolve(dirname(output),'project-verification-failure.json'),JSON.stringify({version:1,kind:'infrastructure',stage:result.stages.find(stage=>stage.status==='inconclusive').id,projectId:context.projectId,baseSha:context.baseSha}));
  if(result.outcome!=='passed')throw Object.assign(Error(result.message),{exitCode:result.exitCode});
  return result.browser;
@@ -111,20 +116,22 @@ export function checkedGameModel({context,root,dependencies,headSha,output}){
 // candidate's own program, and a page that never ends its first rendering keeps
 // the production build busy for ever. Called a fault of the platform, it would be
 // repeated on every run and the coder would never learn of it. Defaults:
-// typecheck 10 min; the repository gate 150 min (it runs the whole regression
-// suite of the start commit on one runner, one file after the other: 87 min for
-// the 666 files of 2026-12-23. The suite keeps growing: a test in
-// tests/project-verification-stages.test.mjs says when this limit, or the suite,
-// has to change); a fallback production build 10 min; the checks of a game by its
-// own interface 7 min, which leaves room above the processor time they may use
-// (PROBE_LIMITS). The callers' outer limits (the workflow's test job and the
+// typecheck 10 min; the repository gate 150 min for a tree whose suite runs as one
+// command, one file after the other; the suite in several sandboxes
+// (project-regression.mjs) 60 min, where every file has a time limit of
+// its own, so that the end of this one says nothing about the candidate; a
+// production build with what belongs to it 10 min; the checks of a game by its own
+// interface 7 min, which leaves room above the processor time they may use
+// (PROBE_LIMITS). The suite keeps growing: a test in
+// tests/project-verification-stages.test.mjs says when these limits, or the suite,
+// have to change. The callers' outer limits (the workflow's test job and the
 // native host's verification timeout) are kept above the sum of these limits, so
 // the stage that ran out of time is what is reported; raise those together with
 // these. The browser stages have a budget of their own that grows with the
 // contract and comes on top: when every stage uses all of its time, a large
 // contract can still reach the outer limit.
-export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:9_000_000,buildMs:600_000,gameMs:420_000});
-const LIMIT_VARIABLES=Object.freeze({typecheckMs:'KATIE_VERIFIER_TYPECHECK_MS',gateMs:'KATIE_VERIFIER_GATE_MS',buildMs:'KATIE_VERIFIER_BUILD_MS',gameMs:'KATIE_VERIFIER_GAME_MS'});
+export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:9_000_000,suiteMs:3_600_000,buildMs:600_000,gameMs:420_000});
+const LIMIT_VARIABLES=Object.freeze({typecheckMs:'KATIE_VERIFIER_TYPECHECK_MS',gateMs:'KATIE_VERIFIER_GATE_MS',suiteMs:'KATIE_VERIFIER_SUITE_MS',buildMs:'KATIE_VERIFIER_BUILD_MS',gameMs:'KATIE_VERIFIER_GAME_MS'});
 export function verifierLimits(env=process.env){
  const limits={...VERIFIER_LIMITS};
  for(const [key,name] of Object.entries(LIMIT_VARIABLES)){
@@ -141,7 +148,7 @@ export function runSandboxed(args,limit){
  return new Promise(done=>{
   const started=Date.now();let tail='',timedOut=false;
   const child=spawn('bwrap',args,{stdio:['ignore','pipe','pipe']});
-  const keep=chunk=>{tail=(tail+chunk.toString()).slice(-4000);};
+  const keep=chunk=>{tail=(tail+chunk.toString()).slice(-40_000);};
   child.stdout.on('data',chunk=>{process.stdout.write(chunk);keep(chunk);});
   child.stderr.on('data',chunk=>{process.stderr.write(chunk);keep(chunk);});
   const timer=setTimeout(()=>{timedOut=true;child.kill('SIGKILL');},limit);
@@ -153,16 +160,18 @@ const DETAIL_LIMIT=1200,STAGE_IDS=Object.freeze(['game-model','typecheck','gate'
 const bounded=(value,limit=DETAIL_LIMIT)=>{const text=String(value??'').replace(/\u001b\[[0-9;]*m/g,'').trim();return text.length>limit?'…'+text.slice(-(limit-1)):text;};
 // One failure of a stage as its readers know it (scripts/benchmark/native-verification-summary.mjs): the named fields only,
 // every text bounded, and the beginning kept because it names what failed.
-const FAILURE_TEXTS=['scenario','action','selector','code','element','message','detail','evidence'],FAILURE_TEXT_LIMIT=600;
+const FAILURE_TEXTS=['file','scenario','action','selector','code','element','message','detail','evidence'],FAILURE_TEXT_LIMIT=600;
 const clipped=value=>{const text=typeof value==='string'?value:JSON.stringify(value)??'';return text.length>FAILURE_TEXT_LIMIT?text.slice(0,FAILURE_TEXT_LIMIT-1)+'…':text;};
 function failureRecord(failure){
  const kept={};
  for(const field of FAILURE_TEXTS)if(failure[field]!==undefined&&failure[field]!==null&&failure[field]!=='')kept[field]=clipped(failure[field]);
- if(Number.isSafeInteger(failure.step))kept.step=failure.step;
+ for(const field of ['step','line','column'])if(Number.isSafeInteger(failure[field]))kept[field]=failure[field];
  if(Array.isArray(failure.profiles))kept.profiles=failure.profiles;
  if(failure.difference)kept.difference={path:clipped(failure.difference.path),expected:clipped(failure.difference.expected),actual:clipped(failure.difference.actual)};
  return kept;
 }
+// Every type error the check has named, not only those its last lines have room for.
+const typeErrors=output=>[...output.matchAll(/^([^\s(][^\n(]*)\((\d+),(\d+)\): error (TS\d+): ([^\n]+)/gm)].map(([,file,line,column,code,message])=>({file,line:Number(line),column:Number(column),code,message}));
 // What the repair is told of a failed browser stage, one entry for each failed step and each finding. A step that only
 // ran out of time says nothing about the page.
 const browserFailures=({failures=[],issues=[]})=>[...failures.filter(failure=>!/^budget-exceeded/.test(failure.message)).map(({scenario,profiles,step,action,selector,message})=>({scenario,step,action,selector,message,profiles})),
@@ -183,20 +192,41 @@ function verificationText(verification){
 // nothing failed but something could not be decided). Writes
 // project-verification.json next to the acceptance output and prints one
 // PROJECT_VERIFICATION_RESULT line.
-export async function runVerificationStages({context,headSha,output,limits=VERIFIER_LIMITS,preflight,gameModel,npm,unchanged,built,browser}){
+// `regression` (project-regression.mjs) runs the repository's suite in several
+// sandboxes and names the files that fail; without it the gate is one command.
+export async function runVerificationStages({context,headSha,output,limits=VERIFIER_LIMITS,regression=null,preflight,gameModel,npm,unchanged,unbuild=()=>{},built,browser}){
  const stages=[],record=(id,status,seconds,detail,failures=[])=>{
   stages.push({id,status,seconds:Math.round(seconds*10)/10,detail:bounded(detail)});
   if(failures.length)Object.assign(stages.at(-1),{failureCount:failures.length,failures:failures.slice(0,STAGE_FAILURES_LIMIT).map(failureRecord)});
  };
  const timed=async run=>{const started=Date.now();try{return{value:await run(),seconds:(Date.now()-started)/1000};}catch(error){return{error,seconds:(Date.now()-started)/1000};}};
- const commandStage=async(id,task,limit,{after}={})=>{
-  const {value:run,error,seconds}=await timed(()=>npm(task,limit));
-  if(error||run.toolchain)return record(id,'inconclusive',seconds,'Sandbox or toolchain failure: '+(error?.message??run.toolchain)),'inconclusive';
-  if(run.timedOut)return record(id,'failed',seconds,`npm run ${task} did not end within ${Math.round(limit/60000)} min and was stopped. Last output: ${run.tail}`),'failed';
-  if(run.status!==0)return record(id,'failed',seconds,`npm run ${task} exited with ${run.status??run.signal}. Last output: ${run.tail}`),'failed';
-  if(after){try{after();}catch{return record(id,'failed',seconds,'The candidate\'s checks modified tracked files.'),'failed';}}
-  return record(id,'passed',seconds,`npm run ${task} passed.`),'passed';
+ const command=async(task,limit)=>{
+  const {value:run,error}=await timed(()=>npm(task,limit));
+  if(error||run.toolchain)return{status:'inconclusive',detail:'Sandbox or toolchain failure: '+(error?.message??run.toolchain)};
+  if(run.timedOut)return{status:'failed',detail:`npm run ${task} did not end within ${Math.round(limit/60000)} min and was stopped. Last output: ${run.tail}`};
+  if(run.status!==0)return{status:'failed',detail:`npm run ${task} exited with ${run.status??run.signal}. Last output: ${run.tail}`,failures:task==='typecheck'?typeErrors(String(run.tail)):[]};
+  return{status:'passed',detail:`npm run ${task} passed.`};
  };
+ // The steps of the gate, one after another. The stage before this one has just checked the types of the same tree.
+ let unbuildable='';
+ const gateSteps=async()=>{
+  const said=[];
+  for(const step of regression.steps.filter(step=>step!=='typecheck')){
+   const result=step==='test'?await regression.suite(limits.suiteMs):await command(step,limits.buildMs);
+   if(step==='build'&&result.status!=='passed')unbuildable=result.detail;
+   if(result.status!=='passed')return result;
+   said.push(result.detail);
+  }
+  return{status:'passed',detail:said.join(' ')};
+ };
+ const stage=async(id,run,{after}={})=>{
+  const {value,error,seconds}=await timed(run);
+  let {status,detail,failures}=error?{status:'inconclusive',detail:'Sandbox or toolchain failure: '+error.message}:value;
+  if(status==='passed'&&after)try{after();}catch{status='failed';detail='The candidate\'s checks modified tracked files.';}
+  return record(id,status,seconds,detail,failures),status;
+ };
+ // One run verifies several candidates in the same checkout: a build of an earlier one says nothing about this one.
+ unbuild();
  const sandbox=await timed(preflight);
  const sandboxReady=!sandbox.error&&sandbox.value.status===0;
  const sandboxProblem='The isolation sandbox could not start: '+bounded(sandbox.error?.message??sandbox.value?.toolchain??sandbox.value?.tail??'',400);
@@ -217,19 +247,19 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  let typecheck='inconclusive',gate='inconclusive';
  if(!sandboxReady){record('typecheck','inconclusive',0,sandboxProblem);record('gate','inconclusive',0,sandboxProblem);}
  else{
-  typecheck=await commandStage('typecheck','typecheck',limits.typecheckMs);
+  typecheck=await stage('typecheck',()=>command('typecheck',limits.typecheckMs));
   if(typecheck==='failed'){gate='skipped';record('gate','skipped',0,'Skipped: the gate starts with the typecheck that failed.');}
-  else gate=await commandStage('gate','ci:gate',limits.gateMs,{after:unchanged});
+  else gate=await stage('gate',()=>regression?gateSteps():command('ci:gate',limits.gateMs),{after:unchanged});
  }
  // Browser acceptance needs the production build the gate makes. When the
  // gate failed, a production build is attempted on its own so that browser
  // findings are still reported (they can never produce a pass).
- let ready=gate==='passed',reason='';
- if(!ready&&sandboxReady&&typecheck==='passed'&&!built()){
+ let ready=gate==='passed',reason=unbuildable&&'Skipped: no production build could be made ('+unbuildable.split('. Last output: ')[0]+').';
+ if(!ready&&!reason&&sandboxReady&&typecheck==='passed'&&!built()){
   const run=await timed(()=>npm('build',limits.buildMs));
   ready=!run.error&&run.value.status===0&&!run.value.timedOut;
   if(!ready)reason='Skipped: no production build could be made ('+(run.error?.message??(run.value.timedOut?'time limit expired':'npm run build exited with '+run.value.status))+').';
- }else if(!ready)ready=sandboxReady&&typecheck==='passed'&&built();
+ }else if(!ready&&!reason)ready=sandboxReady&&typecheck==='passed'&&built();
  if(!ready&&!reason)reason=sandboxReady?(typecheck==='passed'?'Skipped: no production build.':'Skipped: a production build requires a passing typecheck.'):sandboxProblem;
  let browserResult=null,platformFindings=[],notes=[];
  if(!ready){const status=sandboxReady?'skipped':'inconclusive';record('browser',status,0,reason);record('visual',status,0,reason);}

@@ -82,6 +82,39 @@ printf diagnostics > /app/test-artifacts/standalone-rail/fixture.png
  assert.throws(()=>wip.save({phase:'review',boundary:true}),/NATIVE_WIP_CHECKPOINT_DENIED/);
 });
 
+if(process.env.KATIE_VERIFY_NATIVE_ENV==='1')test('the suite of a commit runs in several sandboxes: each has its own ports, and a failure counts only when the file fails alone', {timeout:180000},async t=>{
+ const {prepareRegression}=await import('../scripts/project-regression.mjs');
+ const root=mkdtempSync(join(tmpdir(),'verifier-suite-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const repo=join(root,'candidate'),temp=join(root,'temp');for(const folder of ['tests','scripts','packages/one'])mkdirSync(join(repo,folder),{recursive:true});mkdirSync(temp);
+ for(const file of ['scripts/run-tests.mjs','scripts/test-reporter.mjs'])writeFileSync(join(repo,file),readFileSync(resolve(file)));
+ const head="import test from 'node:test';\nimport assert from 'node:assert/strict';\n";
+ // Beside each other on one machine these three would take the port from each other.
+ for(const n of [1,2,3])writeFileSync(join(repo,'tests/port-'+n+'.test.mjs'),head+`import {createServer} from 'node:http';\ntest('a fixed port is free',async()=>{const server=createServer(()=>{});await new Promise((ok,no)=>{server.once('error',no);server.listen(43210,'127.0.0.1',ok);});await new Promise(ok=>setTimeout(ok,1500));server.close();});\n`);
+ writeFileSync(join(repo,'tests/history.test.mjs'),head+`import {execFileSync} from 'node:child_process';\ntest('reads the commit it belongs to',()=>{assert.equal(execFileSync('git',['log','-1','--format=%s'],{encoding:'utf8'}).trim(),'candidate');assert.equal(execFileSync('git',['status','--porcelain'],{encoding:'utf8'}),'');});\n`);
+ writeFileSync(join(repo,'packages/one/package.json'),'{}');writeFileSync(join(repo,'.gitignore'),'seen\n');
+ const {scripts}=JSON.parse(readFileSync('package.json','utf8'));writeFileSync(join(repo,'package.json'),JSON.stringify({private:true,type:'module',scripts}));
+ const git=(...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.com',...args],{cwd:repo,encoding:'utf8',stdio:'pipe'}).trim();
+ git('init','-q');git('add','-A');git('commit','-qm','candidate');
+ const suite=async lanes=>{
+  const lines=[],regression=await prepareRegression({root:repo,temp,lanes,log:line=>lines.push(line.trim()),sandbox:tree=>sandboxArgs(tree,{writable:true,repository:resolve(repo,'.git')})});
+  assert.ok(regression,'the runner of this repository answers inside the sandbox');
+  try{return {...await regression.suite(120000),lines};}finally{regression.dispose();}
+ };
+ const passed=await suite(4);
+ assert.deepEqual([passed.status,passed.detail],['passed','All 4 test files passed, 4 at a time.'],passed.lines.join('\n'));
+ // The first attempt of `crowded` fails, as if something else had been in its way; `wrong` fails every time.
+ git('rm','-q','tests/port-1.test.mjs','tests/port-2.test.mjs','tests/port-3.test.mjs');
+ writeFileSync(join(repo,'tests/crowded.test.mjs'),head+`import {existsSync,writeFileSync} from 'node:fs';\ntest('has the machine to itself',()=>{const again=existsSync('seen');writeFileSync('seen','');assert.ok(again,'something else is running');});\n`);
+ writeFileSync(join(repo,'tests/wrong.test.mjs'),head+"test('two and two are four',()=>{assert.equal(2+2,5);});\ntest('one is one',()=>{assert.equal(1,1);});\n");
+ git('add','-A');git('commit','-qm','candidate');
+ const failed=await suite(1);
+ assert.deepEqual([failed.status,failed.detail],['failed','1 of 3 test files failed, each of them also when it ran alone: tests/wrong.test.mjs.']);
+ assert.equal(failed.lines.filter(line=>/tests\/(crowded|wrong)\.test\.mjs failed beside others/.test(line)).length,2);
+ assert.ok(failed.lines.some(line=>line.startsWith('[alone] tests/crowded.test.mjs passed')));
+ assert.deepEqual(failed.failures,[{file:'tests/wrong.test.mjs',message:'test "two and two are four": AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  4 !== 5\n      at TestContext.<anonymous> (tests/wrong.test.mjs:3:41)'}]);
+ assert.equal(git('status','--porcelain'),'');
+});
+
 test('host diagnostic collection rejects symlinks and hardlinks; preserves normal output',async t=>{
  const {collectTestArtifacts}=await import('../scripts/project-sandbox.mjs');
  const {linkSync}=await import('node:fs');

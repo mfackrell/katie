@@ -14,13 +14,17 @@ export const NATIVE_RUN_POLICY=Object.freeze({
  jobSetupAllowanceSeconds:900,
  shutdownGraceSeconds:900,
  // One deterministic verification is killed after verificationTimeoutSeconds and
- // is never started with less than that plus the margin before the deadline.
+ // never outlives the run deadline. It is started when verificationFloorSeconds
+ // plus the margin are left: that is above what one takes whose suite runs in
+ // several sandboxes. One that needs longer ends with the run, and the next run
+ // starts with it and has all of its time.
  // The value stays above the sum of the verifier's own stage limits (game model,
  // typecheck, repository gate, fallback build), so that a stage that does not end
  // is named by the verifier instead of being killed here. The budget of
  // its browser stages grows with the contract and is not in that sum: when every
  // stage uses all of its time, a verification of a large contract can go past this
  // value. It is killed then, which is an infrastructure stop and is continued.
+ verificationFloorSeconds:3600,
  verificationTimeoutSeconds:11400,
  verificationStartMarginSeconds:300,
  // A paid phase is not started with less remaining time than its floor. When the
@@ -201,7 +205,7 @@ export function createNativeRunDeadline({startedAt,timeoutSeconds,authorityEndsA
  if(Number.isFinite(authorityEndsAt))deadlineAt=Math.min(deadlineAt,authorityEndsAt-policy.shutdownGraceSeconds*1000);
  const remainingSeconds=()=>Math.floor((deadlineAt-now())/1000);
  const requiredSeconds=(kind,observations=[])=>{
-  if(kind==='verification')return policy.verificationTimeoutSeconds+policy.verificationStartMarginSeconds;
+  if(kind==='verification')return Math.min(policy.verificationFloorSeconds,policy.verificationTimeoutSeconds)+policy.verificationStartMarginSeconds;
   const floor=policy.phaseStartFloorSeconds[kind];
   if(!integer(floor,1))throw Error('NATIVE_PHASE_UNKNOWN');
   const stage=({review:'initial_review','final-review':'final_review'})[kind]??kind;

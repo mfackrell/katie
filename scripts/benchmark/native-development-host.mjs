@@ -10,7 +10,7 @@ import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity,classifyTask4a
 import {readNativeLifecycleCapacity} from './native-capacity-forecast.mjs';
 import {executeNativeDevelopmentLifecycle,compactNativeLifecycle} from './native-development-lifecycle.mjs';
 import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
-import {readVerificationResult,boundVerificationResult,verificationStopSummary,verificationLogTail} from './native-verification-summary.mjs';
+import {readVerificationResult,boundVerificationResult,verificationInconclusive,verificationStopSummary,verificationLogTail} from './native-verification-summary.mjs';
 import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,recordedRefs,unrecordedRunStart,loadRecoveryDiagnostics,loadRetainedOrdinaryRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,githubRecoveryReader} from './native-wip-recovery.mjs';
 import {checkpointEvidenceStore} from './native-checkpoint-evidence.mjs';
 import {restoreNativeVisualEvidence,stageNativeVisualRecovery} from './native-visual-recovery.mjs';
@@ -802,8 +802,8 @@ try{
   for(let look=0;look<3;look++)for(const path of untracked())if(!before.has(path))rmSync(join(boundary.root,path),{recursive:true,force:true});
   const result={passed:code===0,detail:sanitizeEvidence(log,diagnosticSecrets,12000)};
   // Structured verifier result (stages, failures, platform findings) when the verifier wrote one.
-  const structured=boundVerificationResult(readVerificationResult({files:[join(root,'project-verification.json')],output:log,headSha:candidateHead}),{sanitize:text=>sanitizeEvidence(text,diagnosticSecrets,600)});
-  if(structured){result.structured=structured;if(structured.stages.some(stage=>stage.status==='inconclusive'))result.inconclusive=true;}
+  const structured=boundVerificationResult(readVerificationResult({files:[join(root,'project-verification.json')],output:log,headSha:candidateHead}),{sanitize:text=>sanitizeEvidence(text,diagnosticSecrets,NATIVE_RUN_POLICY.structuredSummaryLimit)});
+  if(structured){result.structured=structured;if(verificationInconclusive(result))result.inconclusive=true;}
   const sourceVisual=join(root,'project-visual-'+candidateHead);
   if(existsSync(join(sourceVisual,'manifest.json'))){
    const directory=mkdtempSync(join(process.env.RUNNER_TEMP,'native-visual-'+candidateHead+'-'));
@@ -816,7 +816,11 @@ try{
   if(result.passed)capacityCompletedStages.add('verification');else capacityCompletedStages.delete('verification');
   diagnostics.verification??=[];diagnostics.verification.push({head:candidateHead,...result});saveDiagnostics();
   if(gatewayFailure||code===null)denied('deterministic verification interrupted');
-  try{if(JSON.parse(readFileSync(failure,'utf8')).kind==='infrastructure')denied('deterministic verification infrastructure failed before candidate tests');}catch(error){if(error.message?.startsWith('NATIVE_HOST_DENIED'))throw error;}
+  // Without a result of its stages the verifier ended in its own preparation. Stages that stayed open are named by the lifecycle.
+  if(!structured){
+   let marker=null;try{marker=JSON.parse(readFileSync(failure,'utf8'));}catch{/* the verifier wrote none */}
+   if(marker?.kind==='infrastructure')denied('deterministic verification infrastructure failed before candidate tests: '+String(marker.stage).slice(0,60));
+  }
   return result;
  };
  // Ordinary projects use verified lifecycle checkpoints from their first execution.
