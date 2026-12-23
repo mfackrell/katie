@@ -4,6 +4,7 @@ import {rpc,readMission} from '@/lib/missions/store';
 import {initialResearchReviewRequest,initialReviewCapacity,initialReviewCountRequest,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
+import {withSavedReading} from '@/lib/missions/specification-reading';
 import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {initialDevelopmentScopeCommand} from './initial-development-scope';
 import {countInitialReviewInput,countBoundedMissionInput} from './initial-review-commissioning';
@@ -835,7 +836,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   &&statuses.some(j=>j.id===pendingStage[0].assignmentId&&['review','revision','review_again'].includes(String(j.job_key)))
   &&!(Array.isArray(retainedReviews)&&retainedReviews.length)
   &&typeof pendingReviewMission.objective==='string'&&staticResearchReviewEvidence(pendingReviewMission.objective)
-  ?await readMission(String(pendingReviewMission.id)):null;
+  ?await readMission(String(pendingReviewMission.id)).then(async saved=>({...saved,mission:await withSavedReading(saved.mission)})):null;
  const followup=specificationReviewSaved?specificationFollowupStage(specificationReviewSaved.mission,specificationReviewSaved.jobs):null;
  const firstSpecification=specificationReviewSaved!=null&&initialSpecificationReviewFormat(specificationReviewSaved.mission,
   specificationReviewSaved.jobs.find(j=>j.job_key==='compose'&&j.status==='completed'))

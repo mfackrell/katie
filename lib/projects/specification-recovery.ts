@@ -1,5 +1,5 @@
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
-import {canonical,digest,gameSpecificationView,validateProjectPlan} from './contract';
+import {canonical,digest,gameSpecificationView,projectPlanSchema,validateProjectPlan} from './contract';
 import {parseJSON} from '@/lib/missions/types';
 
 // Hard stage ceilings, not permission to spend or predicted actual usage.
@@ -59,14 +59,49 @@ export function selectSpecificationRecovery(jobs:SpecificationJob[],originalRequ
    instruction:'Reuse this exact saved artifact. Preserve original requirements and address saved independent findings. Fresh independent review is mandatory; no research or full regeneration is authorized.'},
   priorReviews,diagnostics,hasPriorDraft:true,fingerprint};
 }
-export async function loadSpecificationRecovery(projectId:string,runs:Array<{kind:string;mission_id:string}>,originalRequirements:string){
- const ids=runs.filter(r=>r.kind==='specification').map(r=>r.mission_id);
- if(!ids.length)return selectSpecificationRecovery([],originalRequirements);
+const REVIEWS_HANDED_OVER=12,MISSIONS_READ=50;
+/** The text the next version of a covered project's plan starts from. Such a project revises its plan until the independent
+ * review approves it, so nothing here ends the work. A valid text that no review has judged goes to the review as it is, which
+ * judges it against everything the owner has said by then. Every other text goes back to its writer with the findings of its
+ * reviews: one that was refused, and one that does not validate. The findings of many rounds are larger than the evidence of a mission, so only
+ * the ids of the newest reviews are handed over; the mission worker reads them (lib/missions/plan-revision.ts). */
+export function selectPlanRevision(jobs:SpecificationJob[]){
+ const ordered=[...jobs].sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at)||Date.parse(b.created_at)-Date.parse(a.created_at)||b.id.localeCompare(a.id));
+ const writers=ordered.filter(j=>['compose','revise'].includes(j.role)&&j.result);
+ // An answer without the form of a plan never replaces an earlier text that has it.
+ const source=writers.find(j=>hasPlanForm(savedPlanText(j)))??writers.find(j=>savedPlanText(j)!==null);
+ // What came after that text without a usable one, for example an answer that was cut off.
+ const failure=writers.find(j=>j.status==='failed');
+ const diagnostics=failure&&(!source||writers.indexOf(failure)<=writers.indexOf(source))?[{sourceJobId:failure.id,
+  detail:(String(failure.result!.detail??'The last answer brought no usable specification.')+(typeof failure.result!.incompleteReason==='string'?` (${failure.result!.incompleteReason})`:'')).slice(0,600)}]:[];
+ const priorReviews=ordered.filter(j=>j.role==='review'&&j.status==='completed'&&j.result).slice(0,REVIEWS_HANDED_OVER)
+  .map(j=>({sourceJobId:j.id,sourceMissionId:j.mission_id,verdict:j.result!.verdict}));
+ if(!source)return {checkpoint:null,priorReviews,diagnostics,hasPriorDraft:false,fingerprint:null};
+ const text=savedPlanText(source)!,saved={sourceJobId:source.id,sourceMissionId:source.mission_id,text};
+ const reviewed=jobs.some(j=>j.mission_id===source.mission_id&&j.role==='review'&&j.status==='completed'&&j.dependencies?.includes(source.job_key));
+ let hash:string|null=null;
+ // PostgreSQL reads the saved text itself, so only a text that both read alike is reused.
+ if(source.status==='completed'&&!reviewed)try{const plan=validateProjectPlan(JSON.parse(text));if(digest(JSON.parse(text))===digest(plan))hash=digest(plan);}catch{/* It goes back to its writer. */}
+ return {checkpoint:hash?{...saved,fullSpecificationHash:hash,status:'unreviewed' as const,instruction:'Reuse this exact saved artifact. A fresh independent review is mandatory.'}
+   :{...saved,status:'revise' as const,instruction:'Write the next complete version of this saved artifact with the findings of its reviews. A fresh independent review is mandatory.'},
+  priorReviews,diagnostics,hasPriorDraft:true,fingerprint:null};
+}
+const hasPlanForm=(text:string|null)=>{try{return text!==null&&projectPlanSchema.safeParse(parseJSON(text)).success;}catch{return false;}};
+/** The plan a writer returned: its accepted text, or the last one that did not validate. */
+export function savedPlanText(job:{status:string;result:Record<string,unknown>|null}){
+ return job.status==='completed'&&typeof job.result?.text==='string'?job.result.text
+  :typeof job.result?.rejectedSpecification==='string'?job.result.rejectedSpecification:null;
+}
+export async function loadSpecificationRecovery(projectId:string,runs:Array<{kind:string;mission_id:string}>,originalRequirements:string,covered=false){
+ const select=(jobs:SpecificationJob[])=>covered?selectPlanRevision(jobs):selectSpecificationRecovery(jobs,originalRequirements);
+ // Many versions may precede the next one of a covered project. The newest are enough for it.
+ const ids=runs.filter(r=>r.kind==='specification').map(r=>r.mission_id).slice(covered?-MISSIONS_READ:0);
+ if(!ids.length)return select([]);
  const {data,error}=await getSupabaseAdminClient().from('mission_assignments')
   .select('id,mission_id,job_key,role,status,dependencies,created_at,updated_at,result')
   .in('mission_id',ids).in('role',['compose','revise','review']).returns<SpecificationJob>();
  if(error)throw Error('Saved specification lineage could not be read; no regeneration authorized');
- return selectSpecificationRecovery(data??[],originalRequirements);
+ return select(data??[]);
 }
 /** One candidate per repair request. Duplicate contracts use the canonical
  * lossless view; the complete expanded artifact stays stored and hashed. */

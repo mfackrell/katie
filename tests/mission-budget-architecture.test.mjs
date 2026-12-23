@@ -156,7 +156,7 @@ test('review and execution use the same separate request envelopes without dropp
  const model=readFileSync('lib/missions/model.ts','utf8');
  assert.match(worker,/fitsMissionEnvelope\(reviewFrame,reviewInput,missionInputLimit\(claim\)\)/);
  assert.match(model,/fitsMissionEnvelope\(instruction,input,missionInputLimit\(claim\)\)/);
- assert.match(worker,/const decision=parseJSON\(checked.text\);\s*const evaluated=validateAnswerReview\(decision,assessment,projectReview\?PROJECT_ACCEPTANCE_IDS:undefined\)/);
+ assert.match(worker,/decision=parseJSON\(checked\.text\);\s*evaluated=validateAnswerReview\(decision,assessment,projectReview\?PROJECT_ACCEPTANCE_IDS:undefined\)/);
 });
 
 test('read-only repository final stages retain complete 53K review evidence within a counted 96K envelope',()=>{

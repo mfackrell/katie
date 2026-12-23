@@ -65,10 +65,11 @@ function session({phase = 'research', job = null, saved = null, metered = true, 
 const decided = s => s.calls.filter(c => c.name === 'project_org_decide').length;
 const hash = value => createHash('sha256').update(canonical(value)).digest('hex');
 
+// A package that got only facts wrong.
+const packageCommand = () => ({action: 'commission_package', milestoneIndex: 1, workerId: developer, writerId: developer, reviewerId: reviewer, objective: 'Build the second part', deliverables: ['The second part'], interfaces: [], acceptance: ['It works'], paths: ['app/game/'], dependencies: [],
+  tokens: 5, tasks: {development: contract({capability: 'development', paths: ['app/game/page.tsx'], tokens: 300000, inventory: [{item: 'Rules', contextChars: 40000}]}), compose: contract({paths: ['x']}), review: contract()}});
 test('a package that got only facts wrong is stored with the facts, whichever milestone it is for', async () => {
-  const roles = {workerId: developer, writerId: developer, reviewerId: reviewer};
-  const given = {action: 'commission_package', milestoneIndex: 1, ...roles, objective: 'Build the second part', deliverables: ['The second part'], interfaces: [], acceptance: ['It works'], paths: ['app/game/'], dependencies: [],
-    tokens: 5, tasks: {development: contract({capability: 'development', paths: ['app/game/page.tsx'], tokens: 300000, inventory: [{item: 'Rules', contextChars: 40000}]}), compose: contract({paths: ['x']}), review: contract()}};
+  const given = packageCommand();
   const s = session({phase: 'development', milestone: 1});
   const [stored, ready] = await s.decide([given, {action: 'ready'}]);
   assert.deepEqual(ready, {action: 'ready'});
@@ -161,8 +162,8 @@ test('an order is not refused for a size its lead could only guess, and its lead
 });
 
 // One order of the reviewer that ended, with the open exception that PostgreSQL wrote about it.
-function afterOrder({status = 'blocked', capability = 'analysis', metered = true} = {}) {
-  const s = session({metered}), saved = contract({instruction: 'Compare the plan with every rule.', deadline: at(10), estimate: {basis: 'declared_inventory', rationale: 'One comparison.', uncertainty: 'Low.', tokens: 20000, seconds: 900}, tokens: 20000, maxAssignments: 1, paths: [], capability});
+function afterOrder({status = 'blocked', capability = 'analysis', metered = true, ...phase} = {}) {
+  const s = session({metered, ...phase}), saved = contract({instruction: 'Compare the plan with every rule.', deadline: at(10), estimate: {basis: 'declared_inventory', rationale: 'One comparison.', uncertainty: 'Low.', tokens: 20000, seconds: 900}, tokens: 20000, maxAssignments: 1, paths: [], capability});
   const [work, mission, job, exception] = [40, 41, 42, 43].map(id), done = status === 'completed';
   s.rows.project_organization_work = [{id: work, project_id: project, node_id: reviewer, decision_id: id(44), capability, instruction: saved.instruction, mission_id: mission, status, created_at: at(-2)}];
   s.rows.agent_missions.push({id: mission, project_id: project, project_kind: 'organization_work', status: done ? 'completed' : 'blocked', objective: saved.instruction, project_evidence: {}, deadline: at(9), team: [], repository_id: null});
@@ -203,6 +204,11 @@ test('an exception that a lead resolves too early stays open, and the work it or
   const again = {action: 'assign', nodeId: reviewer, capability: 'analysis', smart: contract()};
   const s = afterOrder(), early = {action: 'resolve', exceptionId: s.exception, assignmentId: s.job, evidence: 'The work is ordered again.'};
   assert.deepEqual((await s.decide([early, again, {action: 'ready'}])).map(c => c.action), ['assign', 'ready']);
+  // The work that goes on may also be waiting work of the phase, or a package.
+  const waiting = afterOrder({job: {dependencies: ['earlier']}});
+  assert.deepEqual((await waiting.decide([{...early, exceptionId: waiting.exception, assignmentId: waiting.job}, {action: 'authorize_assignment', assignmentId: assignment, smart: contract()}])).map(c => c.action), ['authorize_assignment']);
+  const building = afterOrder({phase: 'development', milestone: 1});
+  assert.deepEqual((await building.decide([{...early, exceptionId: building.exception, assignmentId: building.job}, packageCommand()])).map(c => c.action), ['commission_package']);
   // Completed work resolves it, together with new orders or alone.
   for (const commands of [[again], []]) {
     const done = afterOrder({status: 'completed'}), resolve = {...early, assignmentId: done.job};

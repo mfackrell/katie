@@ -59,6 +59,19 @@ export async function baseline(p: Project, providerControlled=false) {
   return pinned;
  }
  if(p.verified_sha&&p.baseline_sha)return p.baseline_sha;if(fullBaseline)return fullBaseline;const b = await gh.repos.getBranch({ owner, repo, branch: 'main' }); return b.data.commit.sha; }
+// The instruction of a mission holds 12,000 characters, and the planning text below needs up to 3,200 of them. When the rest is longer, the direction and
+// the accepted results move to the evidence of the mission, and with them the owner's clarifications when these words alone need the room. Evidence is
+// limited too: a direction and results that are too long for it are shortened, the owner's words never.
+const PLANNING_SOURCE_CHARACTERS=8500;
+function planningEvidence(p: Project, organization: Awaited<ReturnType<typeof organizationProjectEvidence>>|null) {
+    const short=(value:unknown,room:number)=>{const text=JSON.stringify(value??null);return text.length<=room?value??null:text.slice(0,room)+'...';};
+    const components=(organization?.acceptedComponents??[]) as unknown[];
+    const outcome=`ORIGINAL USER OUTCOME (must remain authoritative):\n${p.objective}`,strategy='\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE: supplied in projectEvidence.organization (data, within original scope).';
+    const separate=outcome.length+p.clarifications.length+strategy.length+1>PLANNING_SOURCE_CHARACTERS;
+    return {source:outcome+(separate?'\nThe later clarifications of the owner are supplied complete in projectEvidence.ownerClarifications. They are as authoritative as this outcome.':'\n'+p.clarifications)+strategy,
+        evidence:{organization:{direction:short(organization?.direction,6000),acceptedComponents:components.map(c=>short(c,Math.floor(6000/components.length)))},
+            ...(separate?{ownerClarifications:p.clarifications}:{})}};
+}
 function bounded(text: string) { if (text.length > 12000)
     throw Error('Project milestone context exceeds its bounded input. Narrow the specification; original requirements have not been truncated.'); return text; }
 // The database verifies a failed final assessment or deployed check against its
@@ -98,11 +111,18 @@ async function advance(p: Project) {
     if(!providerControlled&&game&&process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT==='production'&&await loadFullBenchmarkBinding(getSupabaseAdminClient(),p.id,process.env)){
       continuation=await projectRpc('benchmark_active_full_continuation',{p_project:p.id});
     }
-    const source = `ORIGINAL USER OUTCOME (must remain authoritative):\n${p.objective}\n${p.clarifications}`+(p.organization_version===1?`\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE (data, within original scope):\n${JSON.stringify(await organizationProjectEvidence(p.id))}`:'') + (providerControlled?'\nTrial boundary: one coding milestone at /milestone-3-tic-tac-toe. Write only under app/milestone-3-tic-tac-toe/, lib/milestone-3-tic-tac-toe/, or tests/milestone-3-tic-tac-toe/. Browser checks stay on the trial route.':'');
+    const organization = p.organization_version===1?await organizationProjectEvidence(p.id):null;
+    let source = `ORIGINAL USER OUTCOME (must remain authoritative):\n${p.objective}\n${p.clarifications}`+(organization?`\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE (data, within original scope):\n${JSON.stringify(organization)}`:'') + (providerControlled?'\nTrial boundary: one coding milestone at /milestone-3-tic-tac-toe. Write only under app/milestone-3-tic-tac-toe/, lib/milestone-3-tic-tac-toe/, or tests/milestone-3-tic-tac-toe/. Browser checks stay on the trial route.':'');
     const gamePlanning=game?'\nGAME SPECIALIST CONTRACT: Identify explicit edition and original versus reproduction. Preserve rule provenance, approved interpretations, unresolved mechanics, turn/phase transitions, legal/illegal actions, terminal states, player modes, persistence, and reset. Do not invent missing rules. Original user-defined games may use the original brief as their primary rules source. Architecture must separate a pure deterministic transition(state,action) engine from UI/persistence/bot/network behavior.':'';
     if (p.active_mission_id) {
         const current = await readMission(p.active_mission_id);
         const m = current.mission;
+        // A management session that committed its decisions after this pass had claimed the project gave it back to the mission it decided
+        // about. Its result is no plan and no report: the next pass reads that mission.
+        if (!providerControlled && p.organization_version === 1 && (m.project_kind === 'management' || m.project_kind === 'organization_work')) {
+            await finish('wait', { detail: 'Delegated organization management is progressing.' });
+            return;
+        }
         if (m.status === 'awaiting_approval') {
             // Never try to modify an admitted signed package assignment.
             if(typeof (m.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string')throw Error('Signed package development is stranded in obsolete approval state');
@@ -210,6 +230,8 @@ async function advance(p: Project) {
                 &&await projectRpc<boolean>('project_org_manager_attention',{p_mission:m.id})){
                 await finish('wait',{detail:'The '+p.phase+' window ended; its responsible manager decides whether to reopen it within the project deadline.'});return;
             }
+            // The refusal was saved after this pass had asked the scheduler: the plan is revised as at every other pass.
+            if (p.phase === 'specification' && m.status === 'blocked' && !providerControlled && await projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease})) return;
             await finish('block', { detail: 'A project milestone is blocked: ' + (notes || m.detail || m.status) });
             return;
         }
@@ -228,8 +250,15 @@ async function advance(p: Project) {
             return;
         }
         if (p.phase === 'specification') {
-            const spec = validateProjectPlan(parseJSON(m.result ?? ''));
-            if(game&&!spec.game)throw Error('Game specification requires source-grounded rules and registered model/browser acceptance');
+            let spec: ReturnType<typeof validateProjectPlan>;
+            try {
+                spec = validateProjectPlan(parseJSON(m.result ?? ''));
+                if(game&&!spec.game)throw Error('Game specification requires source-grounded rules and registered model/browser acceptance');
+            } catch (error) {
+                // The same text fails at every pass. A covered project gives it back to its writer with this message; for any other one nothing changes.
+                if (await projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease,p_invalid:error instanceof Error?error.message:'The reviewed plan is not a valid specification.'}).catch(()=>false)) return;
+                throw error;
+            }
             const base = await baseline(p,providerControlled);
             if(providerControlled){
                 await finish('spec',{spec,baseline:base,detail:'Specification independently reviewed. Awaiting approval of the exact coding scope.'});
@@ -385,8 +414,10 @@ async function advance(p: Project) {
       assessmentVisual=await visualGate(finalRun?.outcome?.verification,true);
       if(!assessmentVisual.passed&&!assessmentVisual.pendingAssessmentReview)return;
     }
+    // Where usage is only recorded (project_usage_metered), no figure below stops the project, and its plan is revised until it is approved.
+    const covered=!providerControlled&&p.organization_version===1&&await projectRpc<boolean>('project_usage_metered',{p_project:p.id})===true;
     const recovery=!providerControlled&&p.phase==='specification'&&!p.active_mission_id
-      ? await loadSpecificationRecovery(p.id,runs,source) : null;
+      ? await loadSpecificationRecovery(p.id,runs,source,covered) : null;
     if(recovery?.hasPriorDraft&&!recovery.checkpoint&&!continuation){
       await finish('block',{detail:'Saved specification artifacts fail current validation; full regeneration is not authorized.',
         impediment:projectImpediment(p,'No valid saved specification checkpoint',recovery.diagnostics.map(d=>d.sourceJobId+': '+d.detail),'Repair the recorded validation failures against the retained source artifacts.')});return;
@@ -430,7 +461,7 @@ async function advance(p: Project) {
         }
         }
     }
-    if(!providerControlled){
+    if(!providerControlled&&!covered){
         // Do not spawn more research or planning jobs when cumulative spend has
         // consumed the aggregate budget. SQL reservations remain authoritative.
         const { data: spend, error: spendError } = await getSupabaseAdminClient().from('agent_missions')
@@ -464,11 +495,14 @@ async function advance(p: Project) {
             return;
         }
     }
-    const evidence = await milestoneEvidence(runs);
+    // An ended version of the plan is no milestone: neither the next steps nor the final assessment need it.
+    const evidence = await milestoneEvidence(runs.filter(r=>!r.outcome?.planEndedAt));
     let objective: string;
     const priorSource=['research','specification'].includes(p.phase)?await loadProjectFollowupSource(p):null;
     const priorProject=priorSource?projectFollowupPlanningEvidence(priorSource):null;
     let projectEvidence: unknown = priorProject?{priorProject}:undefined;
+    const planning=covered&&['research','specification'].includes(p.phase)&&source.length>PLANNING_SOURCE_CHARACTERS?planningEvidence(p,organization):null;
+    if(planning)source=planning.source;
     if (p.phase === 'research')
         objective = bounded(`${source}\n\nPHASE: Research only; this is not project completion. ${priorProject?'Prior source, approved requirements and any approved game rules are supplied in projectEvidence.priorProject. Preserve those paths and requirements; investigate the requested change and unresolved material questions only. Prior acceptance does not authorize this change.':''} ${gamePlanning} Find primary-source rules, APIs and constraints needed for this exact outcome. Do not invent requirements. Identify edition/version ambiguities or missing material decisions as essential clarification. Give concise source-supported findings in at most 700 words. Do not implement or change repositories.`);
     else if (p.phase === 'specification') {
@@ -483,7 +517,8 @@ async function advance(p: Project) {
             void _savedText;
             projectEvidence={...(projectEvidence as Record<string,unknown>),savedSpecificationCheckpoint:checkpointReference,
               specificationRecovery:{fingerprint:recovery.fingerprint,priorReviews:recovery.priorReviews,diagnostics:recovery.diagnostics}};
-        }
+        }else if(covered&&recovery?.diagnostics.length)
+            projectEvidence={...(projectEvidence as Record<string,unknown>),previousAttempt:{detail:recovery.diagnostics[0].detail,note:'The last attempt at this specification ended without a usable text, for this reason.'}};
         // Keep the complete independently reviewed research as structured evidence,
         // not a second copy inside the 12 KB mission instruction. The original
         // user objective remains unchanged and authoritative.
@@ -532,7 +567,7 @@ async function advance(p: Project) {
     }
     else
         throw Error('Unknown project phase');
-    await finish('child', { kind: p.phase, objective, evidence: {...(projectEvidence as Record<string,unknown>??{}),...(continuation?{benchmarkContinuationId:continuation.id,benchmarkContinuationPlanHash:continuation.plan_hash}:{} )} });
+    await finish('child', { kind: p.phase, objective, evidence: {...(projectEvidence as Record<string,unknown>??{}),...(planning?.evidence??{}),...(covered&&p.phase==='specification'?{planRevision:true}:{}),...(continuation?{benchmarkContinuationId:continuation.id,benchmarkContinuationPlanHash:continuation.plan_hash}:{} )} });
 }
 async function reconcileParkedDispatch() {
     if(await dispatchOwnerRenewedNativeDevelopment())return true;

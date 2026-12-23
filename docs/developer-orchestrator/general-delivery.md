@@ -171,9 +171,10 @@ submission of a manager below it, an exception that neither the failed work nor 
 package waits for its decision. A phase that this lead could have closed waits with it: it was asked after each failure
 and assigned the work again. The interval stays below the time after which a project without progress is stopped. A
 decision that changes something or work that is completed ends it, and so do a decision of the superior about the
-manager itself and a word of the owner. While one lead rests, another one whose last answer changed nothing does not
-stop the project. The root keeps the interval of the standing resume ("A management session that fails" below), and so
-does a project whose refused job lets it continue: when that job is not offered again, each further resume waits longer.
+manager itself and a word of the owner that the lead has not heard: one that came after its last session began, also while
+the failing work still ran. While one lead rests, another one whose last answer changed nothing does not stop the project.
+The root keeps the interval of the standing resume ("A management session that fails" below), and so does a project whose
+refused job lets it continue: when that job is not offered again, each further resume waits longer.
 
 Leases, deadlines, statuses, scope, the reviewer's independence, verified models, the attempts of an assignment and a package
 and the repair cycles are no usage and apply as before. A coding run still follows its delivery plan ("The delivery plan"
@@ -233,11 +234,9 @@ ordered analyses ended this way. For a project whose usage is a record, `project
   (`20261222100250_ordered_work_corrections.sql`). An identifier of another project is only such a name.
 
 `lib/missions/ordered-work.ts` lays this out in the room of one request: the order is always whole, short texts are too, and
-long ones share what is left and say that they are shortened. A repository review keeps the room of its source files. It is
-offered the files that its order names first, because the list of a large repository ends early; a readable file that the list
-leaves out can be chosen as well, and a chosen path that does not exist is reported instead of failing the order. The
-instruction of the leads says what a worker receives, so that an order names the assignments it needs by their full
-identifiers and writes every other fact into its text.
+long ones share what is left and say that they are shortened. A repository review keeps the room of its source files; how
+they are chosen stands in the next section. The instruction of the leads says what a worker receives, so that an order names
+the assignments it needs by their full identifiers and writes every other fact into its text.
 
 An answer that is cut at its limit is repeated once, on the same model. Where usage is a record the repetition has the whole
 room of an answer (12,000 tokens) at once; elsewhere it has twice the first limit, at most the same. An order for a complete
@@ -257,8 +256,8 @@ of a lead holds (`20261222100255_orders_follow_the_lead.sql`):
   several leads the one whose next order has waited longest has its turn.
 - The orders of one decision run one after the other, and the lead is asked when all have ended or one has failed
   (`project_org_orders_continue`). What the owner says in between comes first: the lead hears it before the next order runs.
-  What is left of a failed decision waits for the lead, also while the lead rests. Where usage is a limit it is asked after
-  each order, as before.
+  What is left of the decision with the failed order, or of an earlier one, waits for the lead, also while the lead rests
+  (`20261222100265_failures_and_owner_words_first.sql`). Where usage is a limit it is asked after each order, as before.
 - An order whose mission the owner's words have stopped has ended, and its worker can take the next one.
 - A lead that names an ended order in `authorize_assignment`, or one that has not started, wants its work done. The
   application makes a new order of it, with the saved contract and what the lead changed. Of the orders that failed or were
@@ -273,6 +272,60 @@ project with such an order could not be completed. What a failed order left open
 A lead can only guess how long the named texts are, and most decisions that these projects had refused were refused for a
 guess slightly above the room of one request. The size of a direct order therefore refuses nothing where usage is a record.
 Where usage is a limit, an order keeps the request it was sized for, and a list that is too long goes back to be split.
+
+### A plan is written against the repository
+
+The specification names files, routes, selectors, visible texts, helpers and tests. Its writer and its reviewers had only
+the research, which reads the web, so a plan for existing software was written against a repository nobody had looked at.
+Its review then refused it for exactly that: baseline claims without evidence, test hooks and directories that do not exist.
+A Project Director that ordered a repository review first got no further: the file list its worker chose from ended after 430
+of 2,136 files, at the letter "l" of the alphabet, so four reviews in a row reported that the source was not included.
+
+For a project whose usage is a record and that has a repository, the first step of a specification mission that writes now
+reads the repository before it writes (`lib/missions/specification-reading.ts`):
+
+- It reads the commit the work starts from: the verified head or the starting commit of the earlier work, otherwise the head
+  of the default branch.
+- A model chooses up to twelve files from the names of the readable files, by directory. It gets the outcome and, where they
+  exist, the earlier work's files, the plan and what its reviews found, the current review first. A second choice follows with
+  the first excerpts at hand. In a very large repository the list shows the directories and names closest to the assignment
+  and counts the others, which can still be chosen.
+- The excerpts share 45,000 characters. A file that fits is shown completely; a longer one is shown around the wanted words,
+  its declarations, routes and hooks, with the line numbers of the file. `layout` names what lies beside the files and counts
+  the rest.
+- A chosen path that does not exist in the commit is reported as absent, so nobody has to guess whether it does. A path that
+  exists but was not read (a directory, a secret, a lock file, a file of another kind or of more than a megabyte, a file the
+  host did not deliver) is reported as not read, so nobody takes it for missing.
+- The reading is saved once for the mission (`mission_repository_readings`, `checkpoint_mission_repository_reading`,
+  supabase/migrations/20261222100270_specification_reads_repository.sql), because the context of an admitted mission can no
+  longer change. The writer, both reviews and the revision see this one reading, and a review a lead commissions is prepared
+  with it, so nobody judges a plan by another commit than the one it was written against. A mission that continues a refused
+  plan makes its own reading, for that plan and its findings.
+- The phase rule says what follows from it (`specificationPhaseRule`): every existing name in the plan comes from the reading,
+  the earlier work or the request; every other name is new, and the plan says that this work creates it. It also says how the
+  browser contract is executed: on the built application without network, sign-in or stored data, and on the deployment in a
+  signed-out browser. The contract covers what the application itself shows there. What needs a session, an AI model, saved
+  data or another person stays a requirement, names its own proof and is judged after deployment.
+- A specification with a reading has 96,000 characters for a request and room for a complete plan in every step. When a
+  request would be longer, only the excerpts are shortened (`requestWithReading`), never the plan, the findings or the
+  requirements; the lines that declare or address something stay longest.
+- The writer of a revision gets the reviewer's own advice beside the checks that failed.
+
+A repository that cannot be read does not stop the work, and neither does a choice of files that fails: chance files are not
+saved as the mission's view of the repository. The step continues as before, its saved result says why
+(`repositoryReadingUnavailable`), and the next step that writes tries again. A choice of files takes at most 45 seconds, each
+call to GitHub 15, and no second choice starts after 70 seconds, so that the plan keeps most of the worker's time; a text that
+still runs out of time is written once more with the saved reading. A project whose usage is limited keeps the calls and
+requests it was planned with. When a project stops being covered while its plan is written, the requests with the reading may
+need more than its mission is allowed; it then waits at the review and goes on once it is covered again.
+
+Ordered repository reviews (`repository_review`) and read-only audits use the same selection. The files that the order names
+come first, a file that the list leaves out can be chosen, and a path that does not exist or was not read is reported instead
+of failing the work. When the answer names no file that can be read, or has a wrong form, the files whose names are closest
+to the order are read and the record says so; a provider that does not answer is asked again by the next attempt. Where usage
+is a record, a review chooses twice and shows up to eight files with 24,000 characters; otherwise it chooses once, and its
+question and its six files keep the size such work was planned with. Where usage is a record, the files are chosen for the
+order together with the texts it names. The excerpts take the room that the request leaves.
 
 ### A changed objective
 
@@ -663,6 +716,7 @@ resolve exceptions, commission the next step). When one ends without a decision:
   | `management_evidence` | the manager's evidence did not fit its input limit | asks the server for a measurement first (below) |
   | `coordination_error` | the project worker recorded a coordination error | returns the project to running |
   | `no_progress` | the progress watchdog | returns the project to running; the watchdog starts again |
+  | `plan_refused` | whatever stopped a project whose plan mission ended without an approval, or that waits for the next version of its plan | returns the project to running; the next version follows ("A plan that its review refuses" below) |
   | `usage_over_reservation` | a call used more than it had reserved while the project was running | returns the project to running while its recorded exposure is inside its recorded ceiling; above it the stop stays |
 
 - **A usage stop records what it replaced.** The settlement of a call stops
@@ -686,6 +740,8 @@ resolve exceptions, commission the next step). When one ends without a decision:
   scope replaced is carried as a short reference, and as a last resort long
   results of finished assignments of finished missions are carried as
   references (source, hash, size and opening); nothing current is shortened.
+  Only a plan that is still being revised follows them, before the project
+  would stop ("A plan that its review refuses" below).
 - **The window of a waiting mission.** A lifecycle mission has a fixed window.
   A project stop suspends it: at the resume the mission that was active, or the
   one a management session was deciding about, gets back the time the stop
@@ -719,7 +775,8 @@ resolve exceptions, commission the next step). When one ends without a decision:
   the contract text needs (`contractTextReserveChars`, `inventoryCeilingChars`).
 - **The mission count.** A project's approved mission count stays recorded and
   counted. For a project covered by a standing authorization it does not stop
-  the next management decision.
+  the next management decision, and where usage is a record only
+  (`project_usage_metered`) it does not stop the next milestone either.
 
 ### An assignment that is refused does not stop the queue
 
@@ -994,6 +1051,60 @@ named here and below bound only a project whose usage is not merely recorded:
   a running mission or one the database would reopen; in any other lifecycle
   mission each read-only target states its worker's saved input limit
   (`applicableContextLimits`).
+
+### A plan that its review refuses is revised
+
+A specification mission writes the plan, has it reviewed, revises it once with the findings and has the revision reviewed.
+When this second review refused the plan too, the mission ended, and nobody could go on: no decision of a manager changes the
+result of an ended mission, and a second start from the same saved plan was refused. The plan of a covered project of an
+organization (`project_usage_metered`) is now revised until its independent review approves it
+(`20261222100260_refused_plan_revised.sql`, `lib/projects/specification-recovery.ts`, `lib/missions/plan-revision.ts`).
+Every other project keeps every rule it has.
+
+- **The plan's next step comes before a manager.** `project_org_plan_step` runs first in the scheduler. When a specification
+  mission ended without an approved plan, it ends the run of that mission (`project_org_revise_plan`: the run is marked
+  `superseded` with its reason, its round and its last review, and `plan_revision` is recorded), and the next pass of the
+  project worker starts the next version. The managers' open decisions are kept and follow after it. The ended mission with
+  its texts, reviews and usage stays as it is; it is no milestone for the later steps.
+- **Ordered work goes first.** What a manager had already ordered runs before the next version starts, and before an
+  approved plan is saved: an order belongs to the scope under which it was given and could not start after the approval. An
+  order that may not start any more, because its scope, its manager, its worker or its time has changed, ends with that
+  reason and its manager decides anew (`project_org_return_assignment`); it is not offered again for ever. After a failed
+  order the older ones and the rest of its decision wait for the next decision of their lead; the plan goes on without them.
+- **Every such end counts.** The review refused the plan, in the first or in the second review (`plan_refused`); a worker
+  failed, no provider answered or the window passed (`plan_interrupted`); or the approved text does not have the form of a
+  plan, which the project worker finds when it saves it (`plan_invalid`). Only a question that the owner alone can answer
+  (an essential clarification) ends no run: it goes to the owner, nothing starts before the answer, and after it the plan is
+  written from its last version with the answer.
+- **Where the next version starts** (`selectPlanRevision`). From the newest saved text that has the form of a plan. A valid
+  text that no review has judged goes to the review as it is. Every other one goes back to its writer together with the
+  reviews of the earlier versions, the newest first, and with the reason why the last answer brought no usable text. The
+  writer and the reviewer have the objective with every answer, amendment and context of the owner; a project note is only
+  recorded. When these words change the objective, the Project Director plans for it before the next version is written.
+  The instructions of the review are unchanged, and each version is reviewed completely and independently. An answer of the
+  reviewer that cannot be used is asked for once more with the reason before the mission ends.
+- **An unchanged version is no version.** A text that a review has already refused is not reviewed again. Its writer is told
+  that it is identical and has the findings once more. After the third such answer the mission ends, and the next one starts
+  with that reason. A text that was refused before the owner added something may be right now, so it is reviewed again.
+- **A word limit of the product is none of the plan.** "An answer of at most 40 words" in the outcome is a requirement the
+  plan has to contain; the plan itself is measured by its characters (`measureResult`).
+- **What a request leaves out.** The twelve newest reviews are handed over. When a request would pass its limit, the reviews
+  of the oldest versions are left out first, then the end of the research text (4,000 characters always stay) and then, for a
+  writer, the text it starts from; the request says so (`fittedPlanRequest`). The objective, the owner's words, the plan
+  under review and its newest review are complete; only a review longer than the whole remaining room is shortened, finding
+  by finding. The evidence of the managers is a different case: as the last resort, after all history, the finished texts of
+  the plan's mission are named by reference, because no manager decides about them.
+- **The pause.** The first two ended missions are followed by the next version at once. From the third in a row on it waits 5
+  minutes, doubling to one hour (`nextPlanAt` of the run). An answer, an amendment, more context or a note of the owner ends
+  the pause and starts the count again. "Continue" does not: the project is running, so there is nothing to continue.
+- **The owner's resume.** A project whose plan mission the owner stopped, or whose time passed while the project was paused,
+  goes on with the next version of the plan when the owner resumes it. It never does so by itself: a stop of the owner holds.
+  Between two versions a resume, like everything else the owner says, ends the pause.
+- **A changed objective ends the plan that was made for the old one.** An amendment ends every open research and plan mission
+  of the project, also when a manager's session is the active mission at that moment.
+- **What the owner reads.** The project stays running, and the page and the conversation say what happens: "The independent
+  review found open points in the plan. The plan is revised with them now. All finished work is kept.", and while the next
+  version is written: "The next version of the plan is being written with everything its reviews found."
 
 ## 7. Deployed acceptance
 

@@ -13,7 +13,7 @@ function fixture(){
  const ids=modules()('@/lib/projects/completion').PROJECT_ACCEPTANCE_IDS;
  const review={...make('review','review',reviewer,['compose']),status:'completed',attempts:1,result:{verdict:'changes_requested',findings:['Explicitly preserve the invalid-action requirement.'],checks:Array.from(ids,id=>({id,passed:id!=='criterion:1',evidence:'Checked the original increment and invalid-action requirements.'}))}};
  const revision=make('revise','revision',writer,['review']),again=make('review','review_again',reviewer,['revision']),jobs=[compose,review,revision,again];
- const load=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async()=>({mission,jobs}),rpc:async name=>{throw Error('Unexpected mutation '+name);}}});
+ const load=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},'@/lib/missions/store':{readMission:async()=>({mission,jobs}),rpc:async name=>{throw Error('Unexpected mutation '+name);}}});
  return {mission,jobs,compose,review,revision,again,load};
 }
 for(const stageName of ['revision','review_again'])test('saved specification '+stageName+' uses the exact counted worker request and retains independent findings',async()=>{
