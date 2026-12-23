@@ -248,6 +248,7 @@ test('a package that names an unusable worker is refused for that worker, not fo
   // A manager of its own is a direct report, but no worker; the other worker's window is over.
   const s = session({phase: 'development', milestone: 1, reviewerDeadline: at(-1)}), manager = id(8);
   s.rows.project_organization_nodes.push({...s.rows.project_organization_nodes[1], id: manager, agent_id: id(15), kind: 'manager', management_level: 'functional_director', tools: ['manage', 'analysis']});
+  s.rows.project_organization_nodes[0].kind = 'manager'; // The writer of a Project Director's own package is its developer, whatever it names.
   await assert.rejects(s.decide([packaged({writerId: manager}, {deliverable: ''})]), error => {
     assert.deepEqual(plain(error.evidence.smartFields), ['writerId', 'reviewerId', 'tasks.compose.deliverable', 'tasks.review.deliverable']);
     assert.match(error.message, /^Correct SMART fields against the contract schema: writerId, reviewerId, tasks\.compose\.deliverable, tasks\.review\.deliverable\. writerId \(analysis\), reviewerId \(analysis\): name active direct workers of yours that have the tool in brackets and whose deadline has not passed$/);
@@ -266,6 +267,7 @@ test('an unusable worker is named with the tool of its role, whatever else its p
   };
   for (const [field, cases] of Object.entries(changes)) for (const [name, change] of cases) for (const [kind, over] of [['complete', complete], ['bare', bare]]) {
     const s = session({phase: 'development', milestone: 1}), writer = id(8), roles = {writerId: writer};
+    s.rows.project_organization_nodes[0].kind = 'manager'; // Only a manager's package may have a writer of its own.
     // Three workers of their own, so that one change is one role.
     s.rows.project_organization_nodes.push({...s.rows.project_organization_nodes[1], id: writer, agent_id: id(15)});
     change(s.rows.project_organization_nodes.find(n => n.id === {workerId: developer, writerId: writer, reviewerId: reviewer}[field]));

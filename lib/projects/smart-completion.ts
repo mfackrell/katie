@@ -113,8 +113,11 @@ function completedCorrection(command:Row,saved:Row,latest:string|null):Row{
  return {...command,smart:{...saved,estimate:{...estimate,tokens:estimated},
   tokens:Math.max(savedTokens,needed,Number.isFinite(wanted)&&wanted<=MAX_CONTRACT_TOKENS?wanted:0),deadline}};
 }
-function completedPackage(command:Row,facts:SmartFacts,now:number):Row{
- const {maxAttempts,providerControlled,contextChars,ceilingMicrousd,metered}=facts.packages,allowed=positive(maxAttempts),named=positive(command.maxAttempts);
+function completedPackage(given:Row,facts:SmartFacts,now:number):Row{
+ const {maxAttempts,providerControlled,contextChars,ceilingMicrousd,metered}=facts.packages;
+ // The worker that codes a Project Director's own package also writes its report: PostgreSQL accepts no other writer there.
+ const command=metered&&facts.principal?.kind==='project_director'?{...given,writerId:given.workerId}:given;
+ const allowed=positive(maxAttempts),named=positive(command.maxAttempts);
  // Where usage is a limit, fewer attempts than the project permits are the lead's own bound on this package.
  const attempts=!metered&&named<allowed?named:allowed;
  const workers=PACKAGE_WORKERS.map(([,field])=>facts.workers.find(w=>w.id===command[field]));
