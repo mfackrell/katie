@@ -140,7 +140,7 @@ test('workers are told how to edit; reviewers are not; the host switches the fol
  for(const phase of ['review','final-review'])assert.doesNotMatch(prompt(phase),/EDITING FILES/);
  // The child examines the work tree only when the host asked for it, and never for a review.
  assert.match(child,/const unchanged=!reviewing&&process\.env\.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1'\?\(\)=>worktreeMatchesHead\(root\):null;/);
- assert.match(child,/prompt:anchored,reviewImages,unchanged,/);
+ assert.match(child,/prompt:anchored\+nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\)\),reviewImages,unchanged,/);
  const host=read('scripts/benchmark/native-development-host.mjs');
  // Only where a delivery plan caps the phase: never under the earlier forecast rules, never for a review.
  assert.match(host,/\.\.\.\(planGated&&!forecastRules&&!reviewing\?\['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1'\]:\[\]\)/);

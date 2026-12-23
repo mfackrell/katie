@@ -18,6 +18,14 @@ export function nativeSdkEnvironment({home,state,bearer,path=''}){
  const scratch=posix.normalize(home).replace(/\/+$/,'')+'-scratch';
  return {PATH:path,HOME:home,CODEX_HOME:state,CODEX_SQLITE_HOME:state,CODEX_API_KEY:bearer,TMPDIR:scratch};
 }
+// The pinned SDK hands its model only the first and the last 5,000 bytes of a longer command output, whatever limit the
+// command asks for, so the prompt carries the request itself. A request that still holds its marker is mostly encoded data,
+// and a longer one than this would take too much of every model request: the worker reads those from the file.
+export const NATIVE_PROMPT_REQUEST_MAX=100000;
+export function nativePromptRequest(request){
+ return request.length>NATIVE_PROMPT_REQUEST_MAX||request.includes('<!-- katie-project:')?''
+  :'\n\nTHE IMMUTABLE OWNER REQUEST. Everything after this line is the complete content of /trusted/AGENT_REQUEST.md, so do not read that file.\n\n'+request;
+}
 // What a worker is told when its turn ended and the work tree holds nothing to commit.
 export const NATIVE_UNCHANGED_FOLLOW_UP='Your turn ended without changing any file, so the assigned work is still open. Make the required changes to the files in your write scope now, then run your local checks again. Any way of editing that works in this sandbox is acceptable: when an editing tool or command is missing or fails, write the file with another shell command, for example a here-document redirected to the file. Nobody can answer questions, enable tools or widen your scope during this run, so do not stop to ask. If you are certain that no file needs to change, state the concrete reason in your final message.';
 // `unchanged` (optional, writing phases only): resolves true when the turn left nothing to

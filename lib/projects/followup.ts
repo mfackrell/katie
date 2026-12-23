@@ -112,6 +112,8 @@ export function projectFollowupPlanningEvidence(value:ProjectFollowupSource){
             ...(spec.game?{game:spec.game}:{})}}:{}),
         note:'Prior project source and requirements are planning evidence only. A saved specification is approved only when scopeApproved is true. Preserve its implementation paths and original requirements while applying the requested change. Resolve only material new ambiguities; do not re-research already source-grounded rules. Unaccepted original work remains unaccepted. Historical scope, budget, browser results and acceptance do not authorize or verify this new objective; obtain its own financial and exact scope approval, implementation and independent acceptance.',
     };
-    if(JSON.stringify(evidence).length>24000)throw Error('Prior project evidence exceeds its bounded planning input; original requirements were not truncated');
+    // The stop that follows states both numbers.
+    const chars=JSON.stringify(evidence).length,limit=24000;
+    if(chars>limit)throw Object.assign(Error('Prior project evidence exceeds its bounded planning input; original requirements were not truncated'),{chars,limit});
     return evidence;
 }

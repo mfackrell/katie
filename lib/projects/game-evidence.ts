@@ -18,6 +18,9 @@ export function jsonbTextSize(value:unknown):number{
  return count(normalized);
 }
 const size=jsonbTextSize;
+// The receipts a plan is admitted with, and the whole evidence of the finished work. Its receipts may need more than the
+// plan could foresee, one for each check and one for each run; the room is taken from the source excerpts then.
+const ASSESSMENT_BASE_LIMIT=24000,ASSESSMENT_LIMIT=29000;
 type ReviewRef={projectId:string;taskId:string;head:string;scopeHash:string;reviewSha256:string};
 
 // Only the independent review is already saved verbatim on this development
@@ -43,6 +46,30 @@ export async function assessmentRequestEvidence(input:unknown,projectId:string|n
  delete (restored as Record<string,unknown>).visualReviewRef;
  return restored;
 }
+// The start of a development repeats the approved game while that copy fits, as it always did. A larger game is cited from
+// the approved specification of its project, like the browser contract of its milestone. The database takes 30,000
+// characters; the difference is for the keys that the project worker and the database add to a composed start.
+export const GAME_COPY_LIMIT=29000;
+export const citedGame=(game:unknown)=>({source:'server-owned work_projects.spec.game',sha256:digest(game)});
+export function storedGameEvidence<T extends {gameContract?:unknown}>(evidence:T){
+ return !evidence.gameContract||size(evidence)<=GAME_COPY_LIMIT?evidence:{...evidence,gameContract:citedGame(evidence.gameContract)};
+}
+// Every request is built from the approved plan itself. A copy of a game has all parts of a registered game and passes
+// unchanged. Whatever else is stored has to be the citation of the approved game, or it stops the request. A project
+// without a game gets the browser contract its milestone cites in the same way; a game repeats those steps in its scenarios.
+export async function developmentRequestEvidence(input:unknown,projectId:string|null|undefined,read:(id:string)=>Promise<ProjectPlan|null>){
+ const evidence=input as {gameContract?:unknown;approvedMilestone?:{index?:unknown;browserContractHash?:unknown}}|null,stored=evidence?.gameContract,milestone=evidence?.approvedMilestone;
+ if(!stored){
+  if(typeof milestone?.browserContractHash!=='string')return input;
+  const contract=(projectId?await read(projectId):null)?.milestones[Number(milestone.index)]?.contract;
+  if(!contract||digest(contract)!==milestone.browserContractHash)throw Error('The browser contract cited by this development is not its approved one');
+  return {...evidence,approvedMilestone:{...milestone,browserContract:contract}};
+ }
+ if(['acceptance','enginePath','rules'].every(part=>Object.hasOwn(stored,part)))return input;
+ const game=(projectId?await read(projectId):null)?.game;
+ if(!game||digest(stored)!==digest(citedGame(game)))throw Error('The game contract cited by this development is not its approved one');
+ return {...evidence,gameContract:game};
+}
 export function gameAssessmentCapacity(plan:ProjectPlan){
  if(!plan.game)return null;
  const checks=plan.finalContract.scenarios.map(s=>({name:s.name,passed:true,detail:'x'.repeat(100)}));
@@ -53,7 +80,7 @@ export function gameAssessmentCapacity(plan:ProjectPlan){
  // history, identifiers and verification. Source patches are separately bounded
  // by projectAssessmentEvidence and are not needed for the SQL 24 KB base envelope.
  const fixed={gameRules:plan.game.rules,approvedFinalContract:plan.finalContract,preview:{checks},approvedScopeHash:'x'.repeat(64)};
- return {requiredCharacters:size(fixed)+5000,maximumCharacters:24000};
+ return {requiredCharacters:size(fixed)+5000,maximumCharacters:ASSESSMENT_BASE_LIMIT};
 }
 export function validateGameAssessmentCapacity(plan:ProjectPlan){
  const capacity=gameAssessmentCapacity(plan);
@@ -75,21 +102,28 @@ export function projectAssessmentEvidence(p:Project,history:Array<{phase:string;
  }:null;
  const result={milestones:history,approvedFinalContract:p.spec.finalContract,approvedScopeHash:p.approved_hash,finalIntegratedEvidence:proof,preview:p.preview,...(visualAcceptance?{visualAcceptance}:{}),...(p.spec.game?{gameRules:p.spec.game.rules}:{})};
  const review=v?.visualReview as Record<string,unknown>|undefined;
- if(size(result)>24000&&p.spec.game&&p.approved_hash&&p.verified_sha&&proof&&typeof proof.taskId==='string'&&
+ if(size(result)>ASSESSMENT_BASE_LIMIT&&p.spec.game&&p.approved_hash&&p.verified_sha&&proof&&typeof proof.taskId==='string'&&
     proof.head===p.verified_sha&&review?.projectId===p.id&&review.headSha===proof.head&&review.contractHash===digest(p.spec.finalContract)&&
     review.passed===true&&Array.isArray(review.profiles)&&review.profiles.length===6){
   const visualReviewRef:ReviewRef={projectId:p.id,scopeHash:p.approved_hash,taskId:proof.taskId,head:p.verified_sha,reviewSha256:digest(review)};
   delete proof.verification.visualReview;
   Object.assign(result,{visualReviewRef});
  }
- if(size(result)>24000)throw Error('Saved project receipts exceed the pre-approved assessment envelope; preserve them for diagnosis rather than truncate rules or browser evidence');
+ // After many runs, the newest one of each phase and milestone stands for the earlier ones. They stay saved.
+ if(size(result)>ASSESSMENT_BASE_LIMIT){
+  const newest=history.filter((run,index)=>!history.slice(index+1).some(later=>later.phase===run.phase&&later.index===run.index));
+  if(newest.length<history.length)Object.assign(result,{milestones:newest,earlierRunsNotShown:history.length-newest.length});
+ }
+ // The stop that follows states both numbers.
+ const chars=size(result);
+ if(chars>ASSESSMENT_LIMIT)throw Object.assign(Error('Saved project receipts exceed the pre-approved assessment envelope; preserve them for diagnosis rather than truncate rules or browser evidence'),{chars,limit:ASSESSMENT_LIMIT});
  if(proof)for(const file of files){
   const compact={path:file.path,status:file.status,additions:file.additions,deletions:file.deletions,...(typeof file.patch==='string'?{patch:file.patch}:{patchUnavailable:true})};
   proof.verification.changedFiles.push(compact);
-  if(size(result)>29000){
+  if(size(result)>ASSESSMENT_LIMIT){
    proof.verification.changedFiles.pop();
    proof.verification.changedFiles.push({path:file.path,status:file.status,patchUnavailable:true});
-   if(size(result)>29000){proof.verification.changedFiles.pop();proof.verification.omittedFileCount++;}
+   if(size(result)>ASSESSMENT_LIMIT){proof.verification.changedFiles.pop();proof.verification.omittedFileCount++;}
   }
  }
  return result;

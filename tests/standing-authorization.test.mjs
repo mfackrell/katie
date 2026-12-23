@@ -208,6 +208,58 @@ test('the evidence stop is lifted only on a measurement that fits, passed back t
   assert.equal(two.calls[1][1].p_project, other);
 });
 
+test('a start that did not fit is measured by this server, and only the database lifts the stop', async () => {
+  const build = 'c'.repeat(40), manager = '30000000-0000-4000-8000-000000000005', assignment = '30000000-0000-4000-8000-000000000006', other = '30000000-0000-4000-8000-000000000007';
+  // The request names no manager and no assignment: a start belongs to the project.
+  const asked = {attest: true, kind: 'start_capacity', projectId: project, phase: 'development', milestoneIndex: 0, activeMissionId: null, round: 1};
+  const evidence = {attest: true, kind: 'management_evidence', projectId: other, managerId: manager, assignmentId: assignment, round: 1};
+  const started = {resumed: true, projectId: project, kind: 'start_capacity', managerId: null, round: 1, standingAuthorizationId: standing};
+  const run = async ({attest = [asked], start, measure, answer = () => ({data: started, error: null}), commit = build} = {}) => {
+    const calls = [], measured = [], reports = [];
+    const db = {rpc: async (name, args) => { calls.push([name, args]); return name === 'project_standing_resume_due' ? {data: {resumed: [], attest}, error: null} : answer(args); }};
+    const rounds = await resumeStandingProjects(db, measure, (message, detail) => reports.push([message, detail]), start && (async request => { measured.push(request); return start(request); }), commit);
+    return {rounds, sent: calls.slice(1), measured, reports};
+  };
+  const composed = {server: {version: 1, fits: true, checks: []}, objective: 'The start', evidence: {a: 1}};
+  const fits = await run({start: async () => composed});
+  assert.deepEqual(fits.measured, [{projectId: project, phase: 'development'}]);
+  assert.deepEqual(fits.sent, [['project_standing_resume', {p_project: project, p_evidence: {...composed, phase: 'development', build}}]]);
+  assert.deepEqual([fits.rounds, fits.reports], [[started], []]);
+  // The database records every measurement that does not fit, so it is sent as well.
+  const large = {server: {version: 1, fits: false, checks: []}};
+  const held = await run({start: async () => large, answer: () => ({data: {held: true, kind: 'start_capacity', reason: 'the start does not fit its limits', key: 'k'}, error: null})});
+  assert.deepEqual(held.sent, [['project_standing_resume', {p_project: project, p_evidence: {...large, phase: 'development', build}}]]);
+  assert.deepEqual(held.rounds, []);
+  assert.deepEqual(held.reports, [['Standing start retry held', {project, phase: 'development', reason: 'the start does not fit its limits'}]]);
+  // With nothing to measure the build stands for the attempt, and the measurement cannot name another phase or build.
+  assert.deepEqual((await run({start: async () => ({})})).sent, [['project_standing_resume', {p_project: project, p_evidence: {phase: 'development', build}}]]);
+  assert.deepEqual((await run({start: async () => ({phase: 'research', build: 'other'})})).sent[0][1].p_evidence, {phase: 'development', build});
+
+  const failed = await run({start: async () => { throw Error('Start capacity could not be measured: timeout'); }});
+  assert.deepEqual([failed.sent, failed.rounds], [[], []], 'a size that is not known is not sent');
+  assert.deepEqual(failed.reports, [['Standing start measurement unavailable', {project, phase: 'development', reason: 'Start capacity could not be measured: timeout'}]]);
+  for (const commit of [null, '', 'main', build.slice(1), build.toUpperCase(), build + 'c']) {
+    const unknown = await run({start: async () => composed, commit});
+    assert.deepEqual([unknown.sent, unknown.measured, unknown.reports.map(r => r[0])], [[], [], ['Standing start retry needs the commit of this build']], String(commit));
+  }
+  const refused = await run({start: async () => composed, answer: () => ({data: null, error: {message: '{"message":"permission denied"}'}})});
+  assert.deepEqual([refused.rounds, refused.reports], [[], [['Standing start retry refused', {project, reason: 'permission denied'}]]]);
+  for (const answer of [null, {}, {resumed: 'yes'}, {waiting: true}]) assert.deepEqual((await run({start: async () => composed, answer: () => ({data: answer, error: null})})).rounds, [], JSON.stringify(answer));
+  for (const request of [{...asked, projectId: 'not-an-id'}, {...asked, projectId: undefined}, null]) assert.deepEqual((await run({attest: [request], start: async () => composed})).sent, []);
+  // A server without a measurement of its own sends nothing, and has nothing to report.
+  const without = await run({attest: [asked, evidence]});
+  assert.deepEqual([without.sent, without.rounds, without.reports], [[], [], []]);
+  const long = await run({start: async () => { throw Error('r'.repeat(500)); }});
+  assert.deepEqual(long.reports[0][1].reason, 'r'.repeat(200));
+  assert.deepEqual((await run({attest: [{...asked, managerId: manager, assignmentId: assignment}], measure: async () => ({chars: 1, inputLimit: 2})})).sent, [], 'a start is no evidence of a manager');
+  assert.deepEqual((await run({attest: [{...asked, kind: undefined}], start: async () => composed, measure: async () => ({chars: 1, inputLimit: 2})})).sent, [], 'a request that does not name this stop is not one');
+
+  // Each kind of stop has its own measurement, in any order, and one failure holds back no other project.
+  const both = await run({attest: [{...asked, projectId: standing}, evidence, asked], start: async request => { if (request.projectId === standing) throw Error('timeout'); return composed; }, measure: async request => { assert.equal(request.projectId, other); return {chars: 5, inputLimit: 9}; }});
+  assert.deepEqual(both.sent.map(([, args]) => [args.p_project, Object.keys(args.p_evidence)]), [[other, ['assignmentId', 'chars', 'inputLimit']], [project, ['server', 'objective', 'evidence', 'phase', 'build']]]);
+  assert.deepEqual((await run({attest: [evidence, asked], start: async () => composed})).sent.map(([, args]) => args.p_project), [project]);
+});
+
 test('every scheduler pass offers the standing resume, after the delivery upkeep, and a failure never stops the batch', () => {
   const worker = readFileSync(new URL('../lib/projects/worker.ts', import.meta.url), 'utf8');
   const batch = worker.slice(worker.indexOf('export async function runProjectBatch()'));

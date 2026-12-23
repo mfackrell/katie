@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
 import {modules} from './load-project-modules.mjs';
+import {installHistoricalStartMeasure} from './start-measure.mjs';
 import {VISUAL_PROFILES} from '../../scripts/project-visual-check.mjs';
 
 // Called on the actual retained-source schema after its source/browser
@@ -125,7 +126,7 @@ export async function assertAssessmentCoordinationResume(db,{project}){
  const rpc=async(name,args={})=>{
   if(name==='project_dispatch_recovery_candidates')return [];
   if(name==='project_org_accepted_assessment_visual_context')return null; // This legacy branch has no renewed owner assessment window.
-  assert.ok(['claim_work_project','finish_work_project','project_provider_mode','project_org_schedule'].includes(name),'Unexpected coordinator RPC '+name);
+  assert.ok(['claim_work_project','finish_work_project','project_provider_mode','project_org_schedule','project_start_measure'].includes(name),'Unexpected coordinator RPC '+name);
   const entries=Object.entries(args);return (await one('select '+ident(name)+'('+entries.map(([key],i)=>ident(key)+'=>$'+(i+1)).join(',')+') value',entries.map(([,v])=>v))).value;
  };
  const admin={from:query,rpc:async(name,args)=>({data:await rpc(name,args),error:null})};
@@ -135,6 +136,8 @@ export async function assertAssessmentCoordinationResume(db,{project}){
   '@/lib/agents/development':{dispatchOwnerRenewedNativeDevelopment:async()=>false,recoverUnusedNativeStartup:async()=>false},
   '@/lib/projects/visual-acceptance':{projectVisualAcceptance:visualBoundary},
  });
+ // The coordinator measures the assessment before it starts it.
+ await installHistoricalStartMeasure(db);
  const {runProjectBatch}=load('@/lib/projects/worker');
  await db.query('savepoint visual_rejection_before_assessment');
  try{

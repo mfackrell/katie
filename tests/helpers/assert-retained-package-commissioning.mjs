@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {modules} from './load-project-modules.mjs';
+import {installHistoricalStartMeasure} from './start-measure.mjs';
 
 export async function retainedPackageFixture(db,c){
  const nativeResources=process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1';
@@ -68,7 +69,13 @@ export async function assertRetainedPackageCommissioning(db,c){
  assert.equal((await one('select count(*)::int n from mission_calls where job_id=$1',[claim.job.id])).n,0);
  const projectLease=await leaseProject(),p=(await one('select to_jsonb(p) p from work_projects p where id=$1',[project])).p;
  let childData;
- const empty={from(){const q={select(){return q;},eq(){return q;},not(){return q;},in(){return q;},order(){return q;},limit(){return q;},returns(){return q;},then(ok,bad){return Promise.resolve({data:[],error:null}).then(ok,bad);}};return q;}};
+ // The worker measures the start before it makes it.
+ await db.query('reset role');await installHistoricalStartMeasure(db);await db.query('set role service_role');
+ const rpcMeasure=async(name,args)=>{
+  assert.equal(name,'project_start_measure');
+  return {data:(await one('select project_start_measure($1,$2,$3,$4) m',[args.p_project,args.p_kind,args.p_objective,args.p_evidence])).m,error:null};
+ };
+ const empty={rpc:rpcMeasure,from(){const q={select(){return q;},eq(){return q;},not(){return q;},in(){return q;},order(){return q;},limit(){return q;},returns(){return q;},then(ok,bad){return Promise.resolve({data:[],error:null}).then(ok,bad);}};return q;}};
  const projectRpc=async(name,args)=>{
   if(name==='claim_work_project')return p;
   if(name==='project_provider_mode')return false;
