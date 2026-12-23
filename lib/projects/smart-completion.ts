@@ -21,7 +21,9 @@ const PACKAGE_WORKERS=[['development','workerId'],['compose','writerId'],['revie
 const READ_ONLY_CAPABILITIES=['analysis','research','writing','repository_review'];
 
 /** One saved assignment a lead may commission, as the project's records describe it. */
-export type SmartTarget={role:unknown;capability:unknown;worker:Row|undefined;contextChars:number;contract:Row|undefined};
+export type SmartTarget={role:unknown;capability:unknown;worker:Row|undefined;contextChars:number;contract:Row|undefined;
+ /** Whether it is work that a lead ordered directly (assign) and that has ended. */
+ endedOrder?:boolean};
 export type SmartFacts={
  principal:Row|undefined;
  projectDeadline:unknown;
@@ -153,6 +155,13 @@ export function completeSmartCommands(batch:Row[],facts:SmartFacts,now=Date.now(
   if(command.action!=='authorize_assignment')return command;
   const target=facts.target(command.assignmentId);
   if(!target?.worker)return command;
+  if(target.endedOrder){
+   // An order that has ended cannot be authorized once more. The lead wants this work done again: a new order for its worker,
+   // with the saved contract and what the lead changed in it.
+   const smart={...target.contract,...(object(command.smart)?command.smart:{})};
+   const capability=READ_ONLY_CAPABILITIES.includes(String(smart.capability))?smart.capability:target.capability;
+   return completeSmartCommands([{action:'assign',nodeId:target.worker.id,capability,smart:{...smart,capability}}],facts,now)[0];
+  }
   const latest=latestDeadline([target.worker.deadline,own,facts.projectDeadline],now);
   if(command.expectedContractHash!==undefined){
    const saved=target.contract;
