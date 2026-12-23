@@ -55,7 +55,7 @@ const refused = (promise, message) => assert.rejects(promise, error => { assert.
 // ---------------------------------------------------------------------------
 // pg_get_functiondef of the functions the migration changes, as production defines them before it.
 const PREDECESSORS = {
-  finish_work_project: '8138ad0f3ce2a1037d9cc1d065591b40', finish_work_project_lifecycle: 'a3a5a71f72ac048645086c0a227bc8e1',
+  finish_work_project: '55e49988c0dc5240a6346a68ce2bca57', finish_work_project_lifecycle: 'ddae0ad972378cf18b98089cbe336920',
   prepare_mission_development: '08737931fdfe45ab705638c68ec39231',
   project_org_named_stop_kind: '2ee7326868b17cd97c86573cbbb465b0', project_org_retained_package_proposal: '2f1625dcda5ae5898a4c4830782ce716',
   project_package_command: '5facd96a060abf6951f39795d90948b5', project_standing_resume: '35b71bc71fb6ea9980bc75d136e89383'};

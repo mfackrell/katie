@@ -149,15 +149,18 @@ test('specification review request is byte-identical to actual worker and preser
  assert.deepEqual(payload.priorFindings,[]);assert.equal(payload.candidate.result.fullSpecificationHash,f.load('@/lib/projects/contract').digest(f.load('@/lib/projects/contract').validateProjectPlan(JSON.parse(f.compose.result.text))));
 });
 
-test('same-timestamp server plan cannot hide the completed specification dependency from deterministic commissioning',async()=>{
- const f=fixture({specification:true}),writerBinding=f.rows.project_organization_assignments.find(b=>b.assignment_id===f.compose.id);
- const plan={...f.compose,id:'ffffffff-ffff-4fff-8fff-ffffffffffff',job_key:'plan',role:'plan',result:{output:'Server-owned plan; no inference'}};
- writerBinding.created_at='2026-01-01T00:00:00Z';
- f.rows.mission_assignments.push(plan);f.rows.project_organization_assignments.push({assignment_id:plan.id,node_id:writerBinding.node_id,created_at:writerBinding.created_at});
- const selected=f.load('@/lib/projects/management-context').selectManagementEvidenceIds(f.rows.project_organization_assignments,f.rows.mission_assignments,f.rows.project_organization_nodes.map(n=>n.id));
- assert.equal(selected.includes(plan.id),true);assert.equal(selected.includes(f.compose.id),false,'Regression reproduces real timestamp tie and arbitrary UUID selection');
- await f.run();assert.deepEqual(f.stats(),{modelCalls:0,countCalls:1});assert.equal(f.managementInputs(),0);
- const command=f.calls.find(c=>c.name==='project_org_decide').args.p_commands[0];assert.equal(command.assignmentId,f.review.id);assert.equal(command.smart.tokens,24000);
+test('a finished step with the same timestamp cannot hide the completed specification dependency from deterministic commissioning',async()=>{
+ for(const key of ['plan','analysis']){
+  const f=fixture({specification:true}),writerBinding=f.rows.project_organization_assignments.find(b=>b.assignment_id===f.compose.id);
+  const step={...f.compose,id:'ffffffff-ffff-4fff-8fff-ffffffffffff',job_key:key,role:key==='plan'?'plan':'work',result:{output:'Server-owned step; no inference'}};
+  writerBinding.created_at='2026-01-01T00:00:00Z';
+  f.rows.mission_assignments.push(step);f.rows.project_organization_assignments.push({assignment_id:step.id,node_id:writerBinding.node_id,created_at:writerBinding.created_at});
+  const selected=f.load('@/lib/projects/management-context').selectManagementEvidenceIds(f.rows.project_organization_assignments,f.rows.mission_assignments,f.rows.project_organization_nodes.map(n=>n.id));
+  // A plan is never taken for the result of its worker. Between other steps of one moment the UUID decides.
+  assert.equal(selected.includes(step.id),key!=='plan');assert.equal(selected.includes(f.compose.id),key==='plan');
+  await f.run();assert.deepEqual(f.stats(),{modelCalls:0,countCalls:1});assert.equal(f.managementInputs(),0);
+  const command=f.calls.find(c=>c.name==='project_org_decide').args.p_commands[0];assert.equal(command.assignmentId,f.review.id);assert.equal(command.smart.tokens,24000);
+ }
 });
 
 test('changed specification candidate, receipt, phase, prior findings or insufficient stage capacity fail before management inference and grant',async()=>{

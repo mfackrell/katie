@@ -237,7 +237,7 @@ begin
    -- lifecycle without paying another model to invent a task plan or research.
    update mission_assignments set status='completed',result=jsonb_build_object('output','Server-owned specification phase; no planning inference claimed.') where mission_id=spec_mid and job_key='plan';
    insert into mission_assignments(mission_id,job_key,role,agent_id,instruction,dependencies,payload) values
-    (spec_mid,'compose','compose',spec_agents[1],case when spec_checkpoint_data->>'status'='revise' then 'Write the next complete version of the specification. Start from the previous version, resolve every finding of its reviews and preserve the original requirements.'
+    (spec_mid,'compose','compose',spec_agents[1],case when spec_checkpoint_data->>'status'='revise' and public.project_usage_metered(p.id) then 'Write the next complete version of the specification. Start from the previous version, resolve every finding of its reviews and preserve the original requirements.'
      else 'Produce the assigned specification. Reuse the saved checkpoint verbatim when present; preserve the original requirements.' end,'{}','{}'),
     (spec_mid,'review','review',spec_agents[2],'Independently verify the complete specification against the original requirements, reviewed research and saved findings.',array['compose'],'{}');
 
@@ -406,7 +406,8 @@ AS $function$ declare p work_projects;mid uuid;kind text;seq integer;contract js
      from project_worker_contracts c join project_package_checkpoint_continuations r on r.package_id=c.package_id where r.project_id=p.id and c.role in('compose','review');
    end if;
    insert into project_runs(project_id,mission_id,kind,ordinal,milestone_index,binding) values(p.id,mid,kind,seq,p.milestone_index,binding);
-   update work_projects set active_mission_id=mid,detail='Working on '||kind||' milestone.',updated_at=now() where id=p.id;
+   update work_projects set active_mission_id=mid,detail=case when kind='specification' and p_data#>>'{evidence,savedSpecificationCheckpoint,status}'='revise'
+    then 'The next version of the plan is being written with everything its reviews found. All finished work is kept.' else 'Working on '||kind||' milestone.' end,updated_at=now() where id=p.id;
   end if;
  elsif p_action='spec' then
   if p.verified_sha is not null and p_data->>'baseline' is distinct from p.baseline_sha then raise exception 'Verified cumulative project baseline cannot be replaced by current main';end if;
