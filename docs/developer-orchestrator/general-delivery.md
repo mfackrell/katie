@@ -171,9 +171,10 @@ submission of a manager below it, an exception that neither the failed work nor 
 package waits for its decision. A phase that this lead could have closed waits with it: it was asked after each failure
 and assigned the work again. The interval stays below the time after which a project without progress is stopped. A
 decision that changes something or work that is completed ends it, and so do a decision of the superior about the
-manager itself and a word of the owner. While one lead rests, another one whose last answer changed nothing does not
-stop the project. The root keeps the interval of the standing resume ("A management session that fails" below), and so
-does a project whose refused job lets it continue: when that job is not offered again, each further resume waits longer.
+manager itself and a word of the owner that the lead has not heard: one that came after its last session began, also while
+the failing work still ran. While one lead rests, another one whose last answer changed nothing does not stop the project.
+The root keeps the interval of the standing resume ("A management session that fails" below), and so does a project whose
+refused job lets it continue: when that job is not offered again, each further resume waits longer.
 
 Leases, deadlines, statuses, scope, the reviewer's independence, verified models, the attempts of an assignment and a package
 and the repair cycles are no usage and apply as before. A coding run still follows its delivery plan ("The delivery plan"
@@ -255,8 +256,8 @@ of a lead holds (`20261222100255_orders_follow_the_lead.sql`):
   several leads the one whose next order has waited longest has its turn.
 - The orders of one decision run one after the other, and the lead is asked when all have ended or one has failed
   (`project_org_orders_continue`). What the owner says in between comes first: the lead hears it before the next order runs.
-  What is left of a failed decision waits for the lead, also while the lead rests. Where usage is a limit it is asked after
-  each order, as before.
+  What is left of the decision with the failed order, or of an earlier one, waits for the lead, also while the lead rests
+  (`20261222100265_failures_and_owner_words_first.sql`). Where usage is a limit it is asked after each order, as before.
 - An order whose mission the owner's words have stopped has ended, and its worker can take the next one.
 - A lead that names an ended order in `authorize_assignment`, or one that has not started, wants its work done. The
   application makes a new order of it, with the saved contract and what the lead changed. Of the orders that failed or were
