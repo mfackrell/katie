@@ -134,6 +134,36 @@ export function githubRecoveryReader(repository){
  };
 }
 
+// GitHub states the digest of every archive it stores in this form. Other bytes are an incomplete download.
+export const artifactDigest=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
+
+// ---- Runs without a record --------------------------------------------------
+// `runs` is the database's own answer (developer_run_position): the latest granted run of the task with the
+// checkpoint it started from, and every granted run that is recorded to have left no usable record.
+// Such a run may have pushed tags. Nothing authenticates them, so they are never evidence; every other tag stays.
+// `saved` is the authenticated record the task continues from, with the diagnostics that hold it. A host pushes the tag
+// before it writes the record. When its diagnostics name a failed save, or show that the host never reached its end,
+// a tag after the recorded one may exist. It has no record either and is left out.
+export function recordedRefs(refs,taskId,runs,saved=null){
+ const gone=(runs?.withoutRecord??[]).map(run=>`refs/tags/katie-wip/${taskId}/${run.runId}-${run.runAttempt}/`);
+ const cut=runs&&saved?.record&&(saved.diagnostics?.wipFailure||!finalSnapshots(saved.diagnostics).length);
+ const own=cut?/^(refs\/tags\/katie-wip\/.+\/)([1-9][0-9]*)$/.exec(saved.record.ref??''):null;
+ const unsaved=ref=>own&&ref.startsWith(own[1])&&/^[1-9][0-9]*$/.test(ref.slice(own[1].length))&&BigInt(ref.slice(own[1].length))>BigInt(own[2]);
+ return gone.length||own?refs.filter(({ref})=>!gone.some(prefix=>ref.startsWith(prefix))&&!unsaved(ref)):refs;
+}
+// When the latest granted run left no usable record, the position of the task is the checkpoint that run started
+// from. That checkpoint names the run whose record is authenticated in its place, so the task is read as if its
+// receipt named that run. Null when the latest run is no such run: then nothing changes.
+export function unrecordedRunStart(task,runs){
+ const latest=runs?.latest;
+ if(latest?.withoutRecord!==true)return null;
+ if(String(task.external?.receipt?.run_id??'')!==latest.runId)fail('the receipt does not name the latest granted run');
+ const start=latest.startCheckpoint;
+ if(!start||typeof start!=='object'||!sha(start.checkpointSha)||!/^[1-9][0-9]*$/.test(String(start.runId??'')))
+  fail('the run that left no record started from no recorded checkpoint');
+ return {start,task:{...task,external:{...task.external,receipt:{...task.external.receipt,run_id:Number(start.runId)}}}};
+}
+
 // The saved service-owned receipt selects a completed, trusted workflow run.
 // Unsigned Git tags alone are never an authenticity anchor.
 function receiptRunId({task,repository}){
@@ -142,7 +172,9 @@ function receiptRunId({task,repository}){
     !Number.isSafeInteger(receipt.issue_number)||receipt.issue_number!==Number(task.external.issueNumber))fail('failed same-task run receipt required');
  return runId;
 }
-const trustedRecoveryRun=(run,runId,repository)=>String(run?.id)===runId&&run.status==='completed'&&['failure','cancelled','timed_out'].includes(run.conclusion)&&
+// The receipt is BLOCKED (receiptRunId). The workflow itself can still end with success, when its report job only states a failed
+// check of a later job.
+const trustedRecoveryRun=(run,runId,repository)=>String(run?.id)===runId&&run.status==='completed'&&['success','failure','cancelled','timed_out'].includes(run.conclusion)&&
  ['workflow_dispatch','issues'].includes(run.event)&&run.path==='.github/workflows/autonomous-development.yml'&&run.head_branch==='main'&&
  run.repository?.full_name===repository&&run.head_repository?.full_name===repository&&sha(run.head_sha)&&Number.isSafeInteger(run.run_attempt)&&run.run_attempt>=1;
 async function recoveryInventory({task,repository,github}){
@@ -169,7 +201,7 @@ async function storedRecoveryDiagnostic({task,run,runId,matches,store}){
     matches.length===1&&row.artifact?.id!==matches[0].id)fail('stored checkpoint evidence does not match the trusted run');
  let diagnostics;
  try{diagnostics=JSON.parse(row.content);}catch{fail('stored checkpoint evidence does not match the trusted run');}
- if(!diagnostics||diagnostics.taskId!==task.id||String(diagnostics.runId)!==runId||diagnostics.completed!==false)fail('diagnostics do not identify unfinished same-task WIP');
+ if(!diagnostics||diagnostics.taskId!==task.id||String(diagnostics.runId)!==runId||typeof diagnostics.completed!=='boolean')fail('diagnostics do not identify unfinished same-task WIP');
  if((diagnostics.wipCheckpoint?.checkpointSha??null)!==(row.checkpointSha??null))fail('stored checkpoint evidence does not match the trusted run');
  return {run,runId,diagnostics,artifactId:Number.isSafeInteger(row.artifact?.id)?row.artifact.id:null,
   artifactSha256:typeof row.artifact?.sha256==='string'?row.artifact.sha256:null,content:row.content,source:'stored'};
@@ -196,8 +228,10 @@ async function loadTrustedRecoveryDiagnostic(input,inventory){
     a.workflow_run?.head_sha!==run.head_sha||retained&&a.id!==retained.id))fail('missing, expired or ambiguous trusted diagnostics');
  const artifactId=archived?retained.id:matches[0].id;
  let archive;
- try{archive=archived?Buffer.from(retained.bytes,'base64'):await github(`/repos/${repository}/actions/artifacts/${artifactId}/zip`,true);}
- catch(error){
+ try{
+  archive=archived?Buffer.from(retained.bytes,'base64'):await github(`/repos/${repository}/actions/artifacts/${artifactId}/zip`,true);
+  if(!archived&&typeof matches[0].digest==='string'&&matches[0].digest!==artifactDigest(archive))throw Error('recovery artifact download is incomplete');
+ }catch(error){
   // The artifact is listed but cannot be read right now; a verified stored copy is the same evidence.
   if(!store)throw error;
   let stored;
@@ -206,9 +240,14 @@ async function loadTrustedRecoveryDiagnostic(input,inventory){
  }
  const artifactSha256=createHash('sha256').update(archive).digest('hex');
  if(retained&&(!Number.isSafeInteger(artifactId)||retained.sha256!==artifactSha256))fail('retained archive digest mismatch');
- const content=recoveryArtifactText(archive),diagnostics=JSON.parse(content);
+ const content=recoveryArtifactText(archive);
+ let diagnostics;
+ // A host that died while it wrote its diagnostics leaves a truncated text. It proves nothing and never will.
+ try{diagnostics=JSON.parse(content);}catch{fail('diagnostics are not a complete record');}
  if(!diagnostics)fail('diagnostics unavailable; retain checkpoint and recover trusted run evidence');
- if(diagnostics.taskId!==task.id||String(diagnostics.runId)!==runId||diagnostics.completed!==false)fail('diagnostics do not identify unfinished same-task WIP');
+ // A run that completed its native work and was stopped by a later step of its workflow left its finished candidate. The
+ // task is unfinished all the same, because its receipt is BLOCKED.
+ if(diagnostics.taskId!==task.id||String(diagnostics.runId)!==runId||typeof diagnostics.completed!=='boolean')fail('diagnostics do not identify unfinished same-task WIP');
  return {run,runId,diagnostics,artifactId,artifactSha256,content,artifactBytes:archive.length,source:archived?'retained':'artifact'};
 }
 const evidenceRow=(task,loaded,source)=>({taskId:task.id,runId:loaded.runId,runAttempt:loaded.run.run_attempt,status:'stored',
@@ -223,7 +262,8 @@ export async function loadRecoveryDiagnostics({task,repository,github,emptyBasel
  const loaded=await loadTrustedRecoveryDiagnostic({task,repository,github,evidence});
  const validated=validateDiagnostic(loaded,emptyBaselineSha);
  if(loaded.source==='artifact'&&evidence?.store){
-  try{await evidence.store(evidenceRow(task,loaded,'workflow-artifact'));}catch{/* best effort: the artifact itself authenticated */}
+  // A record that recovery refuses is never stored: a stored record stays the record of its run for ever.
+  try{if(validated.record)usableCompletedEvidence(validated.record,validated.diagnostics);await evidence.store(evidenceRow(task,loaded,'workflow-artifact'));}catch{/* best effort: the artifact itself authenticated */}
  }
  return validated;
 }
@@ -237,10 +277,11 @@ export async function loadRecoveryDiagnostics({task,repository,github,emptyBasel
 export async function captureRecoveryEvidence({task,repository,github,evidence,now=Date.now(),policy=NATIVE_RUN_POLICY}){
  let runId;
  try{runId=receiptRunId({task,repository});}catch{return {status:'skipped',reason:'receipt'};}
- if(await evidence.read({taskId:task.id,runId}))return {status:'existing'};
  const run=await github(`/repos/${repository}/actions/runs/${runId}`);
  if(String(run?.id)!==runId||run.status!=='completed')return {status:'skipped',reason:'run_not_completed'};
  if(!sha(run.head_sha)||!Number.isSafeInteger(run.run_attempt)||run.run_attempt<1)return {status:'skipped',reason:'run_unidentified'};
+ // A run that was started again has a record of its own: what an earlier attempt left says nothing about it.
+ if(await evidence.read({taskId:task.id,runId,runAttempt:run.run_attempt}))return {status:'existing'};
  const settledAt=Date.parse(run.updated_at);
  const settled=Number.isFinite(settledAt)&&now-settledAt>=policy.checkpointEvidence.unavailableAfterSeconds*1000;
  const unavailable=async reason=>{
@@ -263,18 +304,20 @@ export async function captureRecoveryEvidence({task,repository,github,evidence,n
   return unavailable('diagnostics_rejected');
  }
  if(loaded.diagnostics.wipCheckpoint){
-  try{validateDiagnostic(loaded,null);}catch{return unavailable('checkpoint_rejected');}
+  try{const {record,diagnostics}=validateDiagnostic(loaded,null);usableCompletedEvidence(record,diagnostics);}catch{return unavailable('checkpoint_rejected');}
  }
  const row=evidenceRow(task,loaded,'workflow-artifact');
  const result=await evidence.store(row);
  return {status:'stored',digest:row.digest,existing:result?.existing===true};
 }
+// The state of the workspace that a host writes when it ends. A host that was stopped from outside never wrote it.
+const finalSnapshots=diagnostics=>diagnostics?.snapshots?.filter(snapshot=>snapshot.label==='final')??[];
 function validateDiagnostic({run,runId,diagnostics},emptyBaselineSha){
+ const final=finalSnapshots(diagnostics);
  if(!diagnostics.wipCheckpoint){
   // A failed attempt can legitimately have produced no work. Only authenticated
   // evidence of a clean original baseline establishes that; missing refs alone
   // never authorize restarting implementation. The caller must also see no refs.
-  const final=diagnostics.snapshots?.filter(snapshot=>snapshot.label==='final')??[];
   if(sha(emptyBaselineSha)&&!diagnostics.wipFailure&&Array.isArray(diagnostics.phases)&&final.length===1&&
      final[0].head===emptyBaselineSha&&!final[0].unavailable&&Array.isArray(final[0].status)&&
      final[0].status.every(path=>path==='?? AGENT_REQUEST.md')&&
@@ -284,8 +327,10 @@ function validateDiagnostic({run,runId,diagnostics},emptyBaselineSha){
  }
  const record=diagnostics.wipCheckpoint;
  if(record.runId!==runId||record.runAttempt!==String(run.run_attempt))fail('checkpoint run attempt mismatch');
- const final=diagnostics.snapshots?.filter(snapshot=>snapshot.label==='final')??[];
- if(final.length!==1||!sha(final[0].head)||final[0].unavailable||final[0].head!==record.completedCheckpointSha)
+ // A host that was stopped from outside keeps the work it saved: its last record counts without a final state. When it had
+ // just committed a candidate, that candidate is not known here and the same work is finished again.
+ // The same holds for a host whose later save failed: the last record is the newest work that is proven.
+ if(final.length>1||final.length===1&&!diagnostics.wipFailure&&(!sha(final[0].head)||final[0].unavailable||final[0].head!==record.completedCheckpointSha))
   fail('unfinished WIP is unproven or superseded by a completed checkpoint; do not repeat completed engineering');
  return {record,diagnostics,run};
 }
@@ -618,8 +663,7 @@ export async function validateRecoveryRecords({record,task,context,project,trial
  if(authorityKind==='ordinary-developer'){
   if(record.authorityKind!==authorityKind||trialId!==null||approval.developer_authority?.version!=='ordinary-developer-v1'||grant.developer_approval_id!==approval.id)fail('ordinary recovery authority mismatch');
  }else if(record.authorityKind||approval.developer_authority||grant.developer_approval_id)fail('benchmark recovery authority mismatch');
- const last=completedEvidence;
- if(!last||last.checkpointSha!==record.completedCheckpointSha)fail('completed checkpoint evidence missing');
+ const last=requirePhaseEvidence(record,completedEvidence,authorityKind);
  if(last.modelCall){
   const call=await readOne('benchmark_budget_calls','id',last.modelCall.operationId);
   const missionCall=await readOne('mission_calls','id',last.modelCall.requestKey);
@@ -636,7 +680,13 @@ export async function validateRecoveryRecords({record,task,context,project,trial
    const callApproval=callGrant.id===grant.id?approval:await readOne('benchmark_native_spending_approvals','id',callGrant.developer_approval_id);
    if(!callGrant.developer_approval_id||callApproval.developer_authority?.version!=='ordinary-developer-v1'||callApproval.account_id!==accountId||callApproval.task_id!==task.id||callApproval.project_id!==project.id||callApproval.owner_id!==approval.owner_id)fail('ordinary historical call authority mismatch');
   }
- }else if(record.phase==='repair')fail('repair call evidence missing');
+ }
+ return record;
+}
+// What the phase of a record requires of its completed work. This reads nothing but the record and its evidence.
+function requirePhaseEvidence(record,last,authorityKind){
+ if(!last||last.checkpointSha!==record.completedCheckpointSha)fail('completed checkpoint evidence missing');
+ if(!last.modelCall&&record.phase==='repair')fail('repair call evidence missing');
  const adaptive=last.adaptiveRepair;
  // Under a delivery plan deterministic verification decides first: a candidate that failed it is
  // repaired without a review of its own. The completed evidence of such a repair is the finished,
@@ -683,8 +733,13 @@ export async function validateRecoveryRecords({record,task,context,project,trial
      !last.verification||last.verification.head!==record.completedCheckpointSha||typeof last.verification.passed!=='boolean'||
      (last.review.verdict==='pass'&&last.verification.passed))fail('completed review and verification evidence required for repair');
  }
- return record;
+ return last;
 }
+// The completed work of a record that the next run can continue. A stored record stays the position of its run for ever,
+// so the evidence store takes no other one. A provider run has no metered calls and a judge of its own for its record
+// (provider-execution-recovery.mjs), so nothing is said about it here.
+export const usableCompletedEvidence=(record,diagnostics)=>record.authorityKind==='provider-execution'?undefined:
+ requirePhaseEvidence(record,recoveryCompletedEvidence(record,diagnostics),record.authorityKind);
 
 export function recoveryRefs(workspace,taskId){
  if(!/^[a-f0-9-]{36}$/.test(taskId))fail('invalid task identity');

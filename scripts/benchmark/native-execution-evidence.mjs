@@ -41,8 +41,10 @@ export function worktreeMatchesHead(root){
    {cwd:root,timeout:60000,maxBuffer:64*1024*1024,stdio:['ignore','pipe','ignore']}).length===0;
  }catch{return false;}
 }
+// The trusted host asks this as well. A repository inside the workspace is named and never looked into, because its own
+// settings can name programs. However many files the workspace holds, the answer stays an answer; its first entries are kept.
 export function worktreeEvidence(root,secrets=[]){
- const git=(...args)=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:root,encoding:'utf8',timeout:10000,maxBuffer:256*1024});
- try{return {head:git('rev-parse','HEAD').trim(),status:git('status','--porcelain=v1','-z','--untracked-files=all').split('\0').filter(Boolean).slice(0,100).map(x=>sanitizeEvidence(x,secrets).slice(0,200))};}
+ const git=(...args)=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:root,encoding:'utf8',timeout:10000,maxBuffer:64*1024*1024});
+ try{return {head:git('rev-parse','HEAD').trim(),status:git('status','--porcelain=v1','-z','--untracked-files=all','--ignore-submodules=dirty').split('\0').filter(Boolean).slice(0,100).map(x=>sanitizeEvidence(x,secrets).slice(0,200))};}
  catch{return {unavailable:true};}
 }

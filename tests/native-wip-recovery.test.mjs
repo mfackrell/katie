@@ -257,10 +257,15 @@ test('untrusted, missing, expired and ambiguous run artifacts cannot authenticat
   if(kind==='expired')f.artifact.expired=true;
   if(kind==='head')f.artifact.workflow_run.head_sha='b'.repeat(40);
   if(kind==='task')f.diagnostics.taskId='other';
-  if(kind==='completed')f.diagnostics.completed=true;
+  if(kind==='completed')delete f.diagnostics.completed;
   if(kind==='missing')delete f.diagnostics.wipCheckpoint;
   await assert.rejects(loadRecoveryDiagnostics({task:f.task,repository:'mfackrell/katie',github:f.github}),/NATIVE_WIP_RECOVERY_DENIED/);
  }
+ // A run that completed its coding work and was stopped by a later step of its workflow left a record like any other,
+ // also when the workflow itself ended with success. A task whose receipt is READY has nothing to recover.
+ const f=fixture(t);f.diagnostics.completed=true;f.workflow.conclusion='success';
+ const load=()=>loadRecoveryDiagnostics({task:f.task,repository:'mfackrell/katie',github:f.github});
+ assert.deepEqual((await load()).record,f.record);f.task.external.receipt.outcome='READY';await assert.rejects(load,/failed same-task run receipt required/);
  assert.throws(()=>readRecoveryArtifact(Buffer.alloc(8*1024*1024+1)),/bounds/);
  assert.throws(()=>readRecoveryArtifact(Buffer.from('not a ZIP')),/unavailable/);
 });
@@ -276,7 +281,7 @@ test('the original owner-issue dispatch and manual successor dispatch share the 
  }
 });
 
-test('a later completed repair commit or missing final evidence cannot restart older WIP',async t=>{
+test('a later completed repair commit cannot restart older WIP; a host that was stopped from outside keeps its last saved work',async t=>{
  const f=fixture(t);
  f.git('add','app/pilot');f.git('commit','-qm','completed repair before final-review interruption');
  const repaired=f.git('rev-parse','HEAD');f.git('push','origin','HEAD:refs/heads/completed');
@@ -284,9 +289,15 @@ test('a later completed repair commit or missing final evidence cannot restart o
  await assert.rejects(loadRecoveryDiagnostics({task:f.task,repository:'mfackrell/katie',github:f.github}),/superseded by a completed checkpoint/);
  assert.equal(f.git('rev-parse','HEAD'),repaired);
  assert.equal(f.git('ls-remote','--refs','origin',f.record.ref).split(/\s/)[0],f.record.checkpointSha);
- for(const snapshots of [[],[{label:'final',unavailable:true}],[{label:'final',head:f.completed},{label:'final',head:f.completed}]]){
+ for(const snapshots of [[{label:'final',unavailable:true}],[{label:'final',head:f.completed},{label:'final',head:f.completed}]]){
   f.diagnostics.snapshots=snapshots;
   await assert.rejects(loadRecoveryDiagnostics({task:f.task,repository:'mfackrell/katie',github:f.github}),/unfinished WIP is unproven/);
+ }
+ // Only a host that reached its end writes a final state. One that was stopped from outside proves nothing beyond its
+ // last save, and that save is the record. Its work after the save is done again.
+ for(const snapshots of [[],[{label:'initial',head:f.completed},{label:'after-repair',head:repaired}],undefined]){
+  f.diagnostics.snapshots=snapshots;
+  assert.deepEqual((await loadRecoveryDiagnostics({task:f.task,repository:'mfackrell/katie',github:f.github})).record,f.record);
  }
 });
 

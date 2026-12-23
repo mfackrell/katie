@@ -13,7 +13,8 @@ test('ordinary continuation waits for dispatch and cannot consume the predecesso
  const task={id:'original',status:'dispatching',external:{developerApprovalId:'child',lifecycleProposalId:'proposal',receipt:{run_id:101}}};
  await reconcile(task,{});assert.match(persisted.detail,/Waiting for the authenticated ordinary resource dispatch/);
  const guard=source.split('\n').find(line=>line.includes('run.created_at')&&line.includes('developerDispatchSince'));
- const filter=new Function('task','runs',stripTypeScriptTypes('function filter(){const accepted=[];for(const run of runs){'+guard+';accepted.push(run.id);}return accepted;}')+'return filter();');
+ // The rule for a dispatch whose granted run the database does not name; a named run is read by its number.
+ const filter=new Function('task','runs',stripTypeScriptTypes('const granted=null;function filter(){const accepted=[];for(const run of runs){'+guard+';accepted.push(run.id);}return accepted;}')+'return filter();');
  Object.assign(task.external,{developerDispatchSince:'2026-11-01T12:00:00Z',developerReleaseSha:'new'});
  const old={id:101,created_at:'2026-11-01T11:00:00Z',head_sha:'old',event:'workflow_dispatch',status:'completed'};
  assert.deepEqual(filter(task,[old]),[],'a pending successor cannot reuse the only completed predecessor');

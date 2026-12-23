@@ -203,6 +203,39 @@ test('eligibility inspection still propagates authentication, unknown, malformed
  await assert.rejects(authenticate(malformed.input,true),/WIP diagnostic identity differs/);
 });
 
+test('the manager of a covered project decides without a checkpoint when the latest granted run is recorded to have left none',async()=>{
+ const saved=['KATIE_NATIVE_HANDOFF_HMAC_KEY','GITHUB_TOKEN'].map(name=>[name,process.env[name]]);
+ // The runner of the latest run was lost, so its workflow run lists no diagnostics that can be read.
+ const look=async(runs,{covered=true,strict=false,lost=true}={})=>{
+  const f=fixture(),i=f.input,table={mission_calls:i.missionCalls,project_events:i.dispatchEvents};f.state.artifact.expired=lost;
+  Object.assign(process.env,{KATIE_NATIVE_HANDOFF_HMAC_KEY:i.handoffKey,GITHUB_TOKEN:'fixture-only'});
+  const db={rpc:async(name,args)=>{
+   if(name==='developer_run_position'){assert.deepEqual(clone(args),{p_task:i.task.id});return runs==='absent'?{data:null,error:{code:'PGRST202',message:'Could not find the function'}}:{data:runs,error:null};}
+   if(name==='project_usage_metered'){assert.deepEqual(clone(args),{p_project:i.context.projectId});return covered===null?{data:null,error:{message:'unavailable'}}:{data:covered,error:null};}
+   assert.equal(name,'benchmark_lifecycle_snapshot');return {data:i.snapshot,error:null};
+  },from(name){const q={select:()=>q,eq:()=>q,order:()=>q,limit:()=>q,returns:async()=>({data:table[name],error:null})};return q;}};
+  class GitHub{
+   request=async command=>({data:await i.github(command.slice(4),command.endsWith('/zip')||command.endsWith('/logs'))});
+   git={listMatchingRefs:async()=>({data:await i.listWipRefs()}),getCommit:async({commit_sha})=>({data:await i.readCommit(commit_sha)})};
+   issues={get:async n=>({data:await i.readIssue(n.issue_number)})};
+  }
+  const service=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
+   '@/lib/agents/store':{readTask:async()=>i.task},'@/lib/projects/store':{getDevelopmentProjectContext:async()=>i.context}})('@/lib/agents/development');
+  const result=await (strict?service.authenticatedNativePackageCapacityCheckpoint(i.task.id):service.authenticatedNativePackageCapacityCheckpoint(i.task.id,undefined,true)).catch(error=>error.message);
+  return {result:typeof result==='string'?result:result&&result.kind,requests:f.state.requests.length};
+ };
+ const gone={runId:'47229985534',recorded:true,withoutRecord:true},unread=/missing, expired or ambiguous trusted diagnostics/;
+ try{
+  assert.deepEqual(await look({latest:gone,withoutRecord:[gone]}),{result:null,requests:0});
+  // A run nothing is recorded about yet, the strict reader of an approved correction, every project that is not covered, a
+  // cover that cannot be read and a database from before that knowledge keep their earlier answer.
+  for(const [runs,options] of [[{latest:{...gone,recorded:false,withoutRecord:false},withoutRecord:[]}],[{latest:gone,withoutRecord:[gone]},{strict:true}],[{latest:gone,withoutRecord:[gone]},{covered:false}],[{latest:gone,withoutRecord:[gone]},{covered:null}],['absent']])
+   assert.match((await look(runs,options)).result,unread);
+  // So does a run that left its diagnostics, whatever an earlier run of the task left.
+  assert.equal((await look({latest:{...gone,withoutRecord:false},withoutRecord:[{...gone,runId:'1'}]},{lost:false})).result,'authenticated-clean-baseline');
+ }finally{for(const [name,value] of saved)if(value===undefined)delete process.env[name];else process.env[name]=value;}
+});
+
 test('dispatcher authenticates the current WIP rather than inherited clean-baseline recovery history',async()=>{
  const source=readFileSync('lib/agents/development.ts','utf8');
  const start=source.indexOf("}else if(a.developer_authority.packageResourceAmendment?.version==='ordinary-package-native-capacity-v1'");

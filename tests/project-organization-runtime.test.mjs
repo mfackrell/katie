@@ -26,10 +26,12 @@ test('technical work uses a separate subordinate completion receipt, never proje
  assert.equal(calls.length,1);assert.equal(calls[0].name,'project_org_finish_work');assert.equal(calls[0].args.p_result.text,'Interface contract artifact');
  await assert.rejects(load('@/lib/missions/worker').executeClaim({...claim,job:{...claim.job,payload:{capability:'development'}}}),/Unapproved/);
 });
+// A database without any row for the reads of one query.
+const empty=()=>{const q={maybeSingle:async()=>({data:null,error:null}),returns:async()=>({data:[],error:null})};for(const step of ['select','eq','is','gt','order','limit'])q[step]=()=>q;return q;};
 test('managed coding derives native authority from its project envelope without another owner action',async()=>{
  const task={id:randomUUID(),status:'dispatching',external:{},input:'Approved component',snapshot:{instructions:'Implement approved component'},repository_full_name:'mfackrell/katie'},lease=randomUUID();
  const calls=[];let allowed=true;
- const db={from(){const q={select(){return q;},eq(){return q;},maybeSingle:async()=>({data:null,error:null})};return q;},rpc:async(name,args)=>{calls.push({name,args});return{data:allowed,error:null};}};
+ const db={from:empty,rpc:async(name,args)=>{calls.push({name,args});return{data:allowed,error:null};}};
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/agents/store':{agentRpc:async(name,args)=>{assert.equal(name,'save_project_development_dispatch');return{...task,status:args.p_status,details:args.p_detail};}}});
  const dispatch=load('@/lib/agents/development').dispatchDevelopment;
  const result=await dispatch(task,{projectId:randomUUID(),organizationVersion:1},lease);
@@ -43,7 +45,7 @@ test('a preparation that fails is made again while the task is young; afterwards
  const task=age=>({id:randomUUID(),status:'dispatching',external:{},input:'Approved component',snapshot:{instructions:'Implement approved component'},repository_full_name:'mfackrell/katie',
   ...(age===undefined?{}:{created_at:new Date(Date.now()-age*1000).toISOString()})}),lease=randomUUID();
  let answer;const prepared=[];
- const db={from(){const q={select(){return q;},eq(){return q;},maybeSingle:async()=>({data:null,error:null})};return q;},rpc:async(name,args)=>{prepared.push({name,args});return answer;}};
+ const db={from:empty,rpc:async(name,args)=>{prepared.push({name,args});return answer;}};
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/agents/store':{agentRpc:async(name,args)=>{assert.equal(name,'save_project_development_dispatch');assert.equal(args.p_lease,lease);
   return{...args,status:args.p_status,details:args.p_detail,external:args.p_external};}}});
  const dispatch=current=>load('@/lib/agents/development').dispatchDevelopment(current,{projectId:randomUUID(),organizationVersion:1},lease);
@@ -63,6 +65,41 @@ test('a preparation that fails is made again while the task is young; afterwards
  answer={data:false,error:null};assert.match((await dispatch(task(0))).details,/responsible manager must resolve/);
  answer={data:true,error:null};assert.match((await dispatch(task(0))).details,/original owner envelope/);
  assert.ok(prepared.every(call=>call.name==='project_org_prepare_native'&&call.args.p_lease===lease));
+});
+test('a first plan that cannot be made stops its task with the recorded reason in a covered project',async()=>{
+ const {impedimentText}=modules()('@/lib/projects/delivery-impediments');
+ const projectId=randomUUID(),owner=randomUUID(),lease=randomUUID(),id=randomUUID(),at=seconds=>new Date(Date.now()-seconds*1000).toISOString();
+ const first=at(1200),root={owner_id:owner,created_at:first,previous_developer_approval_id:null},failed=(seconds,data={})=>({id:randomUUID(),created_at:at(seconds),data:{taskId:id,reason:'checkpoint_authentication_failed',detail:{message:'Not Found'},...data}});
+ // approval: the newest one of the task. note: the newest recorded impediment. covered: the standing authorization. null means unreadable.
+ const dispatch=async({approval=root,note,covered=true,external={}})=>{
+  const asked=[],unread={data:null,error:{message:'unavailable'}};
+  const db={from(table){const calls=[],q={maybeSingle:async()=>{asked.push([table,calls]);return table!=='benchmark_native_spending_approvals'?{data:null,error:null}:approval===null?unread:{data:approval||null,error:null};},
+    returns:async()=>{asked.push([table,calls]);return note===null?unread:{data:note?[note]:[],error:null};}};
+    for(const step of ['select','eq','is','gt','order','limit'])q[step]=(...args)=>{calls.push([step,...args]);return q;};return q;},
+   rpc:async(name,args)=>{if(name==='project_org_prepare_native')return {data:true,error:null};assert.equal(name,'developer_standing_authorization');assert.deepEqual(args,{p_owner:owner,p_project:projectId});
+    return covered===null?unread:{data:covered?randomUUID():null,error:null};}};
+  const task={id,status:'dispatching',details:'what the last look said',external,input:'Approved component',snapshot:{instructions:'Implement approved component'},repository_full_name:'mfackrell/katie',created_at:first};
+  const saved=await modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/agents/store':{agentRpc:async(name,args)=>({...args,status:args.p_status,details:args.p_detail,external:args.p_external})}})('@/lib/agents/development')
+   .dispatchDevelopment(task,{projectId,organizationVersion:1},lease);
+  assert.deepEqual(saved.external,external,'the saved state is not changed');
+  return {result:[saved.status,saved.details],asked};
+ };
+ const reason=impedimentText('checkpoint_authentication_failed',{message:'Not Found'}),waits=['dispatching','Native task authority derived from the original owner envelope and management delegation. Awaiting trusted dispatch.'];
+ const quiet=await dispatch({});
+ assert.deepEqual(quiet.result,waits,'nothing is recorded');
+ assert.deepEqual(quiet.asked.slice(-2),[['benchmark_native_spending_approvals',[['select','owner_id,created_at,previous_developer_approval_id'],['eq','task_id',id],['is','trial_id',null],['order','created_at',{ascending:false}],['limit',1]]],
+  ['project_events',[['select','id,data,created_at'],['eq','project_id',projectId],['eq','event','lifecycle_proposal_impediment'],['eq','data->>taskId',id],['order','created_at',{ascending:false}],['limit',1]]]]);
+ // Like after a coding run: the upkeep goes on trying a stopped task, and the database says when its manager decides.
+ assert.deepEqual((await dispatch({note:failed(60)})).result,['blocked',reason]);
+ for(const other of [{reason:'release_unqualified',detail:null},{reason:'plan_price_above_platform_maximum',detail:{role:'native'},handOver:true}])
+  assert.deepEqual((await dispatch({note:failed(60,other)})).result,['blocked',impedimentText(other.reason,other.detail)]);
+ // Without the standing authorization the owner decides: the task waits and says why.
+ assert.deepEqual((await dispatch({note:failed(60),covered:false})).result,['dispatching',reason]);
+ // Without an answer nothing changes, not even the text.
+ for(const unread of [{note:failed(60),covered:null},{note:null},{note:failed(60),approval:null}])assert.deepEqual((await dispatch(unread)).result,['dispatching','what the last look said'],JSON.stringify(unread));
+ // What was recorded before the approval, a decided plan, a run and a task without an approval are no such case.
+ for(const other of [{note:failed(1300)},{approval:{...root,previous_developer_approval_id:randomUUID()}},{approval:false}])assert.deepEqual((await dispatch({note:failed(60),...other})).result,waits,JSON.stringify(other));
+ for(const external of [{developerApprovalId:randomUUID()},{receipt:{run_id:5}}]){const {result,asked}=await dispatch({note:failed(60),external});assert.deepEqual(result,waits);assert.ok(!asked.some(([table])=>table==='project_events'));}
 });
 test('a failed repetition of the preparation never takes a decided plan from its task',async()=>{
  const {preparationRetrySeconds}=JSON.parse(readFileSync('config/delivery-policy.json','utf8')).upkeep;

@@ -21,10 +21,15 @@ export async function forwardAuthorizedModelRequest({
   throw Error('GATEWAY_CONFIGURATION_INVALID');
  // Every actual attempt has its own operation identity. No SDK turn-level
  // accounting and no "attested=true" substitute for DB reservation.
- const live=await db.rpc(task4a?'task4a_native_live':developerProjectId?'developer_gateway_execution_live':'benchmark_gateway_execution_live',{
+ // The question whether the grant is live changes nothing, so it is asked again when it was not answered. Without an
+ // answer the call is refused like without a grant, but only the answer false is a stopped grant.
+ const question=()=>db.rpc(task4a?'task4a_native_live':developerProjectId?'developer_gateway_execution_live':'benchmark_gateway_execution_live',{
   p_digest:tokenDigest(grantToken),...(developerProjectId?{p_project:developerProjectId}:{p_trial:trialId}),p_epoch:executionEpoch
  });
- if(live.error||live.data!==true)throw Error('GATEWAY_EXECUTION_STOPPED');
+ let live=await question();
+ for(let attempt=1;live.error&&attempt<3;attempt++){await new Promise(resolve=>setTimeout(resolve,attempt*2000));live=await question();}
+ if(live.error)throw Error('GATEWAY_AUTHORITY_UNREADABLE');
+ if(live.data!==true)throw Error('GATEWAY_EXECUTION_STOPPED');
  // Admission must cover the actual request, not an unrelated fixed allowance.
  // Conservatively bound text input by its UTF-8 byte count (a token cannot
  // span fewer than one byte), plus output and a protocol safety margin.
@@ -73,10 +78,12 @@ export async function forwardAuthorizedModelRequest({
  const key=randomUUID();
  // Per-phase plan caps (calls, tokens): a request over the cap is denied before any reservation exists.
  phaseBudget?.admit(key,admissionTokens);
- const {data:id,error}=await db.rpc(task4a?'task4a_native_reserve':developerProjectId?'developer_native_reserve':fullMission?'benchmark_full_native_reserve':'benchmark_grant_reserve',{
+ const {data:id,error,status}=await db.rpc(task4a?'task4a_native_reserve':developerProjectId?'developer_native_reserve':fullMission?'benchmark_full_native_reserve':'benchmark_grant_reserve',{
   p_digest:tokenDigest(grantToken),...(developerProjectId?{p_project:developerProjectId}:{p_trial:trialId}),p_epoch:executionEpoch,
   p_request_key:key,p_model:model,p_tokens:admissionTokens
  });
+ // Without an answer the reservation may exist: it stays counted, it is not asked for twice, and no call is made.
+ if(error&&(status===0||status>=500))throw Error('GATEWAY_RESERVATION_UNANSWERED');
  if(error||typeof id!=='string'||!id){phaseBudget?.release(key);throw Error('GATEWAY_ADMISSION_DENIED');}
  try {
   const response=await upstream(boundedBody);
