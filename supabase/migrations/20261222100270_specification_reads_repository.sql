@@ -1,4 +1,7 @@
 begin;
+-- Workers lock an assignment before its mission, the references of the new table the other way round. The lock that every
+-- change of a mission takes first keeps the two from waiting for each other.
+select pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
 
 -- The specification of a project was written and reviewed without the source of its repository. Writer and reviewers had
 -- the research only, which reads the web, so a plan named files, selectors, texts and test helpers that do not exist and
@@ -34,7 +37,7 @@ begin
  select reading into saved from public.mission_repository_readings where mission_id=m.id;
  if found then return saved;end if;
  if p_reading->>'kind' is distinct from 'read_only_repository_inspection' or coalesce(p_reading->>'sha','') !~ '^[0-9a-f]{40}$'
-  or jsonb_typeof(p_reading->'files') is distinct from 'array' or length(p_reading::text)>60000 then
+  or jsonb_typeof(p_reading->'files') is distinct from 'array' or length(p_reading::text)>100000 then
   raise exception 'Repository reading is incomplete or too large';
  end if;
  insert into public.mission_repository_readings(mission_id,assignment_id,reading) values(m.id,j.id,p_reading);

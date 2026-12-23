@@ -74,11 +74,12 @@ test('only the steps that write a project specification may save one', async () 
 });
 test('an incomplete or oversized reading is refused', async () => {
   const m = await mission();
-  for (const value of [{}, reading('x', {kind: 'other'}), reading('x', {sha: 'main'}), reading('x', {sha: null}), reading('x', {files: {}}), reading('x'.repeat(60000)), null, []]) {
+  for (const value of [{}, reading('x', {kind: 'other'}), reading('x', {sha: 'main'}), reading('x', {sha: null}), reading('x', {files: {}}), reading('x'.repeat(100000)), null, []]) {
     await assert.rejects(m.save(value), /Repository reading is incomplete or too large/, JSON.stringify(value)?.slice(0, 80));
   }
   assert.equal(await m.count(), 0);
-  await m.save(reading('x'.repeat(50000)));
+  // The largest one the worker makes: 45,000 characters of excerpts beside its layout, its paths and what it says about itself.
+  await m.save(reading('x'.repeat(75000)));
   assert.equal(await m.count(), 1);
 });
 test('only the server reads and saves, and it saves only through the function', async () => {
@@ -101,4 +102,21 @@ test('the migration can be applied again without losing what is saved', async ()
   await m.db.query(sql);
   assert.equal(await m.count(), 1);
   assert.deepEqual(await m.save(reading('1: later')), reading());
+});
+test('the migration waits for a running change of a mission instead of locking against it', {timeout: 60000}, async () => {
+  const m = await mission(), {host, port, user, database} = m.db, worker = new m.db.constructor({host, port, user, database});
+  await m.db.query('drop table public.mission_repository_readings');
+  await worker.connect();
+  try {
+    await worker.query('begin; set local session_replication_role=replica');
+    await worker.query("select pg_advisory_xact_lock(hashtextextended('katie.mission.state',0))");
+    await worker.query('update public.mission_assignments set updated_at=now() where id=$1', [m.job]);
+    const migrated = m.db.query(sql).then(() => 'applied', error => error.message);
+    while (!await scalar(worker, 'select exists(select from pg_locks where not granted) waits')) await new Promise(done => setTimeout(done, 20));
+    await worker.query('update public.agent_missions set updated_at=now() where id=$1', [m.id]);
+    await worker.query('commit');
+    assert.equal(await migrated, 'applied');
+  } finally { await worker.end(); }
+  await m.save();
+  assert.equal(await m.count(), 1);
 });

@@ -35,7 +35,7 @@ import { validateAssessment,validateAnswerReview,acceptanceIds } from '@/lib/col
 import { researchRecoveryEvidence,movedPlanningEvidence,WORKFLOW_EVIDENCE } from './research-evidence';
 import {retainedSpecificationRepairRequest,specificationPhaseRule,FINAL_DELIVERABLE_INSTRUCTION} from './specification-repair-request';
 import {withRepositoryReading} from './specification-reading';
-import {requestWithReading,type RepositoryReading} from './source-selection';
+import {piece,requestWithReading,type RepositoryReading} from './source-selection';
 import {initialResearchReviewRequest,staticResearchReviewEvidence,WORKER_BASE,RESEARCH_PHASE_RULE,REVIEW_TIMING} from './initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat,GAME_REVIEW_REPRESENTATION} from './initial-specification-review-request';
 import {specificationFollowupStage} from './specification-followup-request';
@@ -63,7 +63,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
    // choice of files follows where usage is only recorded.
    const inspection=capability==='repository_review'?await repositoryInspection(mission,material?JSON.stringify(request):job.instruction,async input=>(await model(claim,BASE+' Select paths for read-only repository inspection.',input,'none','source_selection')).text,
     limit-JSON.stringify(request).length-INSPECTION_RECORD_CHARS,material?2:1):null;
-   const response=await model(claim,BASE+'\nComplete only this manager-assigned work package. Do not delegate or change your authority.'+(material?ORDER_RULE:''),JSON.stringify({...request,inspection}),capability==='research'?'research':'none');
+   const input=requestWithReading(inspection??undefined,limit,part=>JSON.stringify({...request,inspection:part??null}));
+   const response=await model(claim,BASE+'\nComplete only this manager-assigned work package. Do not delegate or change your authority.'+(material?ORDER_RULE:''),input,capability==='research'?'research':'none');
    await rpc('project_org_finish_work',{p_job:job.id,p_lease:job.lease,p_result:response});
    return;
  }
@@ -466,12 +467,13 @@ export async function executeClaim(claim:Claim,model=missionModel){
   const sourceChecks=(job.result?.sourceChecks as {checks?:Array<{verdict?:string;findings?:string[];summary?:string}>}|undefined)?.checks??[];
   const sourceFailures=sourceGroups.length?sourceChecks.filter(c=>c.verdict!=='pass').flatMap(c=>c.findings?.length?c.findings:[c.summary??'Independent full-source verification did not pass']):[];
   const lengthFinding=tooLong?`The entire deliverable contains ${wordCount} whitespace-separated words; the original objective permits at most ${wordLimit}. Return only a complete deliverable within that limit, including tables and source links.`:null;
-  const materialFindings=projectReview&&evaluated.checks.some(c=>!c.passed)?evaluated.checks.filter(c=>!c.passed).map(c=>c.id+': '+c.evidence):[evaluated.findings];
+  // A plan that is written from a reading is revised with the reviewer's own advice, not only with the checks that failed.
+  const materialFindings=projectReview&&evaluated.checks.some(c=>!c.passed)?[...(reading?[evaluated.findings]:[]),...evaluated.checks.filter(c=>!c.passed).map(c=>c.id+': '+c.evidence)]:[evaluated.findings];
   const review={...(assessmentVisual?{visualAcceptance:assessmentVisual.manifest,visualReview,visualReviewReceipt:checked.visualReviewReceipt}:{}),...(sourceGroups.length?{sourceChecks:job.result?.sourceChecks}:{}),verdict:evaluated.clarification?.essential?'blocked':tooLong||sourceFailures.length||visualReview?.passed===false?'changes_requested':evaluated.verdict==='approve'?'pass':'changes_requested',findings:[...materialFindings,...sourceFailures,...(visualReview?.passed===false?visualReview.profiles.filter(profile=>!profile.passed).map(profile=>profile.id+': '+profile.findings):[]),...(lengthFinding?[lengthFinding]:[])],summary:[...materialFindings,...sourceFailures,...(visualReview?.passed===false?visualReview.profiles.filter(profile=>!profile.passed).map(profile=>profile.id+': '+profile.findings):[]),lengthFinding].filter(Boolean).join('\n'),checks:evaluated.checks,optionalSuggestions:evaluated.optionalSuggestions??null,clarification:evaluated.clarification??null,wordCount,wordLimit};
   if(review.verdict==='pass'){const final=String(target.result.text??target.result.output??'');await commit({...review,blindCriteria:blind.text,model:checked.model,detail:'Independent review approved the completed deliverable.'},[],'completed','completed',final);return;}
   if(review.verdict==='blocked'||job.job_key==='review_again'||typeof (mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'){await commit({...review,blindCriteria:blind.text,detail:review.clarification?.essential?review.clarification.question:'Independent review did not approve the result. Inspect findings and partial work.'},[],'completed','blocked');return;}
-  const composer=saved.jobs.find(x=>x.job_key==='compose')!;
-  const revision={key:'revision',role:'revise',agent_id:composer.agent_id,instruction:'Resolve these substantive independent findings: '+review.findings.join('\n'),dependencies:['review']};
+  const composer=saved.jobs.find(x=>x.job_key==='compose')!,resolve='Resolve these substantive independent findings: '+review.findings.join('\n');
+  const revision={key:'revision',role:'revise',agent_id:composer.agent_id,instruction:reading&&!lineage?piece(resolve,0,5000):resolve,dependencies:['review']};
   // A saved instruction holds 5,000 characters. The request of a revision carries the complete findings in any case.
   if(lineage&&revision.instruction.length>5000)revision.instruction='Resolve every substantive finding of the independent review. They are listed complete in priorReviewFindings.';
   await commit({...review,blindCriteria:blind.text},[
@@ -634,14 +636,16 @@ export async function runMissionBatch(model=missionModel){
    const reconcileAcceptedDevelopment=claim.job.role==='development'&&claim.job.attempts<2;
    const unresolvedProvider=error instanceof MissionModelFailure&&error.partial.providerOutcomeUnresolved===true;
    const partial=error instanceof MissionModelFailure?error.partial:{};
-   const retry=typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId!=='string'&&claim.mission.id!=='b7c2e557-83e1-41cb-b174-bdb0d77d12e5'&&!directorRecoveryRelease(claim)&&!checkpointFailed&&!unresolvedProvider&&(reconcileAcceptedDevelopment||(invalidSpecification&&claim.job.attempts<3)||(claim.job.attempts<(claim.job.result?.startCapacity?3:2)&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||transientTransport)));
+   // The reading of the repository is saved before the text is written, so the next attempt has the whole time for the text.
+   const readingTookTheTime=/execution time window exhausted/i.test(detail)&&['compose','revise'].includes(claim.job.role)&&Boolean((claim.mission.project_evidence as {repositoryReading?:unknown}|null)?.repositoryReading);
+   const retry=typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId!=='string'&&claim.mission.id!=='b7c2e557-83e1-41cb-b174-bdb0d77d12e5'&&!directorRecoveryRelease(claim)&&!checkpointFailed&&!unresolvedProvider&&(reconcileAcceptedDevelopment||(invalidSpecification&&claim.job.attempts<3)||(claim.job.attempts<(claim.job.result?.startCapacity?3:2)&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||transientTransport||readingTookTheTime)));
    // Nothing is decided while the size of a saved draft is unknown. The assignment waits without using an attempt.
    const status=partial.startCapacityUnavailable===true?'waiting_external':retry?'queued':'failed';
    // Findings and numbers belong to the draft they were made for. Another draft does not inherit them, and a draft that waits keeps all of its record.
    const sameDraft=partial.rejectedSpecification===undefined||partial.rejectedSpecification===claim.job.result?.rejectedSpecification;
    const saved:Record<string,unknown>={...(sameDraft&&claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?Object.fromEntries(Object.entries(claim.job.result??{}).filter(([key])=>status==='waiting_external'||['rejectedSpecification','specificationValidationFeedback','specificationCharacters','startCapacity'].includes(key))):{}),...(claim.job.role==='review'&&claim.job.result?.sourceChecks?{sourceChecks:claim.job.result.sourceChecks}:{}),...(claim.job.result?.savedCompositionReturned===true?{savedCompositionReturned:true}:{}),...partial,...(checkpointFailed?{checkpointFailed:true,specificationCheckpointError:specificationCheckpointError??'Provider response archival failed before settlement'}:{})};
-   // The last saved draft lacks only room. The stop names that first, with its numbers, and another cause after them. Its
-   // writer goes on with that draft later, whichever of the two ended this attempt (project_standing_resume).
+   // The last saved draft lacks only room. The stop names that first, with its numbers, and another cause after them. The
+   // next version of a covered project's plan starts from that draft, whichever of the two ended this attempt.
    const capacity=status==='failed'?saved.startCapacity as StartCapacity|undefined:undefined,stopped=capacity!==undefined&&!capacity.fits;
    const stopDetail=stopped?(startCapacityDetail(capacity)+(partial.startCapacity===undefined?' Last attempt: '+detail:'')).slice(0,600):detail;
    await rpc('commit_mission_work',{p_id:claim.job.id,p_lease:claim.job.lease,p_result:{...saved,detail:stopDetail,diagnostic},p_children:[],p_status:status,p_mission_status:status==='failed'?'blocked':null,p_final:null});

@@ -228,6 +228,22 @@ test('a repository review chooses its files with a short answer and reads as muc
   assert.equal(inspection.allowance,missionInputLimit(claim)-JSON.stringify(material?{...request,inspection:null}:request).length-12000);
  }
 });
+test('an ordered review with the longest record and a full request still fits, and only its excerpts give way',async()=>{
+ const before=process.env.GITHUB_TOKEN;process.env.GITHUB_TOKEN='fixture-only';try{
+  const long=(directory,end)=>Array.from({length:12},(_,i)=>`${directory}/${String(i).padStart(2,'0')}-${'n'.repeat(185)}.${end}`),chosen=long('lib','ts').slice(0,8),absent=long('gone','ts'),unread=long('view','vue');
+  class GitHub{repos={get:async()=>({data:{default_branch:'main'}}),getCommit:async()=>({data:{sha:'a'.repeat(40),commit:{tree:{sha:'tree'}}}})};
+   git={getTree:async()=>({data:{truncated:false,tree:[...chosen,...unread].map(path=>({path,type:'blob',mode:'100644',sha:path,size:100}))}}),getBlob:async()=>({data:{encoding:'base64',content:Buffer.from('export const value = 1;\n'.repeat(400)).toString('base64')}})};
+   actions={listWorkflowRunsForRepo:async()=>({data:{workflow_runs:Array.from({length:8},(_,id)=>({id,name:'c'.repeat(100),status:'completed',conclusion:'success',head_sha:'a'.repeat(40),html_url:'https://github.com/owner/repo/actions/runs/'+id}))}})};}
+  const db={from:()=>({select:()=>({eq:()=>({maybeSingle:async()=>({data:{repository_full_name:'owner/repo'},error:null})})})})};
+  const m={...mission(),project_id:'p',project_kind:'organization_work',repository_id:'repo',project_evidence:{results:'e'.repeat(20000)}},inputs=[];
+  const {executeClaim}=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async()=>true}})('@/lib/missions/worker');
+  await executeClaim({mission:m,job:{...job(m),payload:{capability:'repository_review'}}},async(_,text,input,tools,format)=>{if(format!=='source_selection')inputs.push(input);return{text:JSON.stringify({paths:[...chosen,...absent,...unread]}),model:'fixture'};});
+  const [input]=inputs,{inspection,evidence}=JSON.parse(input);
+  assert.ok(input.length<=48000,String(input.length));assert.deepEqual(evidence,m.project_evidence);
+  assert.deepEqual(inspection.files.map(file=>file.path),chosen);assert.ok(inspection.files.every(file=>file.truncated&&file.shownLines>0));
+  for(const path of [...absent,...unread])assert.ok(inspection.limitations.some(text=>text.includes(path)),path);
+ }finally{if(before===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=before;}
+});
 test('budget uses counted input with output headroom and conservatively falls back when unavailable',async()=>{
  const prior=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='fixture-only';try{const m=mission(),j=job(m),input='Long evidence '.repeat(2000),f=modelFixture([response('Analysis')],true,4000);await f.call({mission:m,job:j},'Analyze',input);assert.equal(f.reservations[0].p_tokens,4000+256+3000);assert.equal(f.counts[0].path,'/responses/input_tokens');assert.equal(f.counts[0].body.input[0].content,input);assert.equal(f.counts[0].body.max_output_tokens,undefined);assert.equal(f.counts[0].timeout,15000);const fallback=modelFixture([response('Analysis')],true,Error('Counting unavailable'));await fallback.call({mission:m,job:j},'Analyze',input);assert.ok(fallback.reservations[0].p_tokens>Buffer.byteLength(input)+3000);}finally{if(prior===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=prior;}
 });
