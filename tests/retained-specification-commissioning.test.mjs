@@ -63,6 +63,17 @@ test('where usage is only recorded the correction gets the tokens it needs, what
  assert.equal(assignmentId,f.compose.id);assert.equal(smart.estimate.tokens,11609+256+6000+5174);assert.equal(smart.tokens,smart.estimate.tokens);
  await assert.rejects(small(fixture()).run(),/Retained specification correction needs 23039 tokens .* existing allocation 20000/);
 });
+test('a correction whose request fills its room is commissioned with the size its own contract text leaves',async()=>{
+ const f=fixture(),repair=f.load('@/lib/missions/specification-repair-request'),chars=f.load('@/lib/projects/smart-diagnostics').smartJsonbChars;
+ const request=repair.retainedSpecificationRepairRequest({mission:f.mission,job:f.compose},[f.plan,f.compose,f.review]),size=Array.from(request.input).length;
+ const counted={inputTokens:11609,provider:'openai',model:'gpt-5.3-codex',requestHash:hash(JSON.stringify(repair.retainedSpecificationCountRequest(request,'gpt-5.3-codex'))),checkedAt:new Date().toISOString()};
+ const smart=contextLimit=>repair.retainedSpecificationSmart({request,sourceContract:f.sourceContract,job:f.compose,principal:f.nodes[0],worker:{...f.nodes[1],agentVersion:1},
+  missionDeadline:f.mission.deadline,projectDeadline:f.mission.deadline,counted,routingTokens:5174,contextLimit});
+ assert.equal(smart(96000).inventory[0].contextChars,size,'a request with room keeps its real size');
+ const tight=smart(size+100);
+ assert.ok(tight.inventory[0].contextChars<size&&chars(tight)+tight.inventory[0].contextChars<=size+100);
+ assert.throws(()=>smart(1000),/Retained specification context requires \d+ characters/,'the contract text alone does not fit');
+});
 test('recognized retained correction remains deterministic without the explicit resume marker',async()=>{
  const f=fixture();delete f.claim.job.payload.deterministicSpecificationCommissioning;await f.run();
  assert.deepEqual(f.stats,{modelCalls:0,countCalls:1,managementInputs:0});

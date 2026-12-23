@@ -13,6 +13,7 @@ import {archiveNativeVisualEvidence} from './native-recovery-artifacts.mjs';
 import {integratedOwnerBrowser} from './lifecycle-owner-integrated-browser.mjs';
 import {postgresClient,githubTransport} from './lifecycle-qualification-adapters.mjs';
 import {createLifecycleCheckpoint,qualifyLifecycleContinuation,archive} from './qualify-lifecycle-continuation.mjs';
+import {installHistoricalStartMeasure} from './start-measure.mjs';
 import {projectMarker} from '../../scripts/project-context.mjs';
 import {MATRIX_PROFILES,VISUAL_PROFILES,readVisualEvidence} from '../../scripts/project-visual-check.mjs';
 import {encodeNativeHandoff} from '../../scripts/benchmark/native-dispatch-contract.mjs';
@@ -44,7 +45,9 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
  const standing=readFileSync('supabase/migrations/20261220020000_standing_delivery_authorization.sql','utf8');
  const from=standing.indexOf('create table if not exists public.developer_standing_authorizations('),last='grant execute on function public.developer_standing_authorization(uuid,uuid) to service_role;',to=standing.indexOf(last);
  assert.ok(from>=0&&to>from,'The standing authorization records and their reader are installed from the migration');
- await db.query('reset role');await db.query(standing.slice(from,to+last.length));await db.query('set role service_role');
+ await db.query('reset role');await db.query(standing.slice(from,to+last.length));
+ // It also predates the functions that measure a start before it is made.
+ await installHistoricalStartMeasure(db);await db.query('set role service_role');
  const fixture=rejected?retained.fixture:await createLifecycleCheckpoint(db,ids,{initial:true});
  const {root,remote,context,baseline,one}=fixture,trace=[],report={version:1,mode:rejected?'rejected-retained':adequate?'adequate':'shortage',syntheticOnly:true,paidInference:0,ids,baseline,contract:context.contract,contractHash:context.contractHash,scenarios:[],trace};
  const ledger=async()=>(await db.query(`select jsonb_build_object('calls',(select jsonb_agg(to_jsonb(c) order by id) from benchmark_budget_calls c where account_id=$1),'exposures',(select jsonb_agg(to_jsonb(e) order by call_id) from benchmark_dollar_exposures e where account_id=$1),'account',(select to_jsonb(a) from benchmark_budget_accounts a where id=$1)) value`,[ids.account])).rows[0].value;

@@ -195,21 +195,45 @@ lead writes, before the checks:
 | `maxAssignments`, `paths` | an assignment; read-only package work | one assignment and no files; a package contract at most the package's attempts, and one where it names no number |
 | `capability` | an assignment whose contract names none; saved lifecycle work | the capability of its command; what the saved work needs (its role, or the capability it was planned with) |
 | `tokens`, `estimate.tokens` | every contract | raised where they do not cover the estimate, or a research call's reservation; at most the largest figure a contract can state (999,999,999) |
-| `inventory[].contextChars` | saved lifecycle work, packages, and direct orders (`assign`) where usage is a record | lowered in proportion to the room of one request; the request itself is bounded again when it runs |
-| the package's `tokens`, `maxAttempts`, `deadline` | `commission_package`, whichever lead and milestone | what its own contracts need, within what the project permits; the deadline is the earliest of the three workers it names, its lead and the project |
+| `inventory[].contextChars` | saved lifecycle work, packages, and direct orders (`assign`) where usage is a record | lowered in proportion to the room of one request; the request itself is bounded again when it runs. A package for a later milestone has the room of its workers' own input until that milestone is current |
+| the package's `tokens`, `maxAttempts`, `deadline` | `commission_package`, whichever lead and milestone | what its own contracts need, within what the project permits; the deadline is the earliest of the three workers it names, its lead and the project. Where usage is a limit, a lower `maxAttempts` of the lead stays |
 | the package's `ceilingMicrousd` | `commission_package` that names none, where usage is a record | the ceiling recorded for the project |
+| the package's `writerId` | `commission_package` of a Project Director, where usage is a record | the worker that codes: a Director's own package has one worker for the code and the report, and PostgreSQL accepts no other writer there |
 | the saved contract | a correction (`expectedContractHash`) | the exact saved contract with its resources raised |
 
 What a lead decides is never written or changed: the objective, deliverable, instruction, acceptance criteria, reasons and
 estimated time of a contract and the exact files of a coding contract. A missing or oversized one is refused by name, as
-before; where usage is a limit, work that a lead assigns directly with more inventory than one request holds goes back to be
-split; and assigned work whose command and contract name two different capabilities goes back to be decided. A refused package names the numbers of
-each of its contracts. The checks of PostgreSQL are unchanged and see the completed contract.
+before; where usage is a limit, work that a lead assigns directly with more inventory than one request holds goes back to be split, and assigned work
+whose command and contract name two different capabilities goes back to be decided. A package that names a worker who may not
+do its work is refused for that worker, because its facts come from the three workers. A refused size or share names its
+numbers for each command that was over, with the number of the command when there are several. A correction that the
+application computed itself keeps the answer of PostgreSQL as its record: the owner's resume of a project without a standing
+authorization recognises it. The checks of PostgreSQL are unchanged and see the completed contract.
 
-The size that saved lifecycle work may declare is the size of the request it runs in: `project_lifecycle_context_limit` in
+A Project Director without an organization below it commissions the one package of the approved scope itself: its developer
+codes and writes the report, and a direct worker without `development` reviews both. How many others report to the Director
+makes no difference (`20261222110500_direct_package_staff.sql`). PostgreSQL used to count the nodes of the project as well, so a
+project with one worker more could plan its work completely and never start it.
+
+A refused package names everything that has to change:
+
+- A worker who cannot do its part is named by its field (`workerId`, `writerId`, `reviewerId`) with the tool that part
+  needs: it has no such tool, is neither active nor accepted, is no direct worker of the lead, or its deadline has passed.
+  The facts that the application takes from the three workers are not listed beside it, because another worker supplies them.
+- The share and the deadline of the lead are read from its complete saved record. Where usage is a limit, the packages of one
+  decision take their tokens from that share in the order of their commands. A package that is over takes nothing from the
+  next one.
+- Where usage is a limit, a contract that exceeds what its worker's share has left is named with both numbers
+  (`smart.tokens`, in a package `tasks.<role>.tokens`). So is its estimate where that exceeds the share: the application
+  raises the tokens to the estimate, and a manager who lowers only the tokens would get the same refusal again.
+- A package whose coding start would not fit is refused before it is commissioned ("A plan or a start that is too large"
+  below). Every package of the decision is measured first, so that one answer holds all numbers.
+
+The size that saved lifecycle work may declare never exceeds the request it runs in: `project_lifecycle_context_limit` in
 PostgreSQL and `lifecycleContextLimit` in the server are the same rule, and a test compares them. A game's specification and
-the independent review of its assessment hold 96,000 characters, everything else 48,000; the contract check had refused
-anything above 48,000 for both.
+the independent review of its assessment may declare 96,000 characters, everything else 48,000. The request itself
+(`missionInputLimit`) also holds 96,000 characters for the independent review of a specification, a coding milestone and an
+assessment and for every revision of one that the review returned, in every project.
 
 The first limits of a coding package (`project_org_initial_native_package_limits`) keep room for its composition and review.
 Once a delivery plan had raised both of those contracts to the package's whole room for completion, the sum counted that room
@@ -234,9 +258,11 @@ ordered analyses ended this way. For a project whose usage is a record, `project
   (`20261222100250_ordered_work_corrections.sql`). An identifier of another project is only such a name.
 
 `lib/missions/ordered-work.ts` lays this out in the room of one request: the order is always whole, short texts are too, and
-long ones share what is left and say that they are shortened. A repository review keeps the room of its source files; how
-they are chosen stands in the next section. The instruction of the leads says what a worker receives, so that an order names
-the assignments it needs by their full identifiers and writes every other fact into its text.
+long ones share what is left and say that they are shortened. A repository review keeps the room of its source files. It is
+offered the files that its order names first, because the list of a large repository ends early; a readable file that the list
+leaves out can be chosen as well, and a chosen path that does not exist is reported instead of failing the order. The
+instruction of the leads says what a worker receives, so that an order names the assignments it needs by their full
+identifiers and writes every other fact into its text.
 
 An answer that is cut at its limit is repeated once, on the same model. Where usage is a record the repetition has the whole
 room of an answer (12,000 tokens) at once; elsewhere it has twice the first limit, at most the same. An order for a complete
@@ -307,8 +333,9 @@ reads the repository before it writes (`lib/missions/specification-reading.ts`):
   signed-out browser. The contract covers what the application itself shows there. What needs a session, an AI model, saved
   data or another person stays a requirement, names its own proof and is judged after deployment.
 - A specification with a reading has 96,000 characters for a request and room for a complete plan in every step. When a
-  request would be longer, only the excerpts are shortened (`requestWithReading`), never the plan, the findings or the
-  requirements; the lines that declare or address something stay longest.
+  request would be longer, the reviews of older versions and the end of the research give way first (`fittedPlanRequest`),
+  then the excerpts (`requestWithReading`), never the plan, its newest review or the requirements; the lines that declare or
+  address something stay longest.
 - The writer of a revision gets the reviewer's own advice beside the checks that failed.
 
 A repository that cannot be read does not stop the work, and neither does a choice of files that fails: chance files are not
@@ -714,6 +741,7 @@ resolve exceptions, commission the next step). When one ends without a decision:
   |---|---|---|
   | `management_retry_bound` | a management session failed inside its retry bound | returns the project to running; the scheduler retries inside the same bound |
   | `management_evidence` | the manager's evidence did not fit its input limit | asks the server for a measurement first (below) |
+  | `start_capacity` | the text of a start, or of the plan it comes from, was longer than a fixed limit | asks the server for a measurement first ("A plan or a start that is too large" below) |
   | `coordination_error` | the project worker recorded a coordination error | returns the project to running |
   | `no_progress` | the progress watchdog | returns the project to running; the watchdog starts again |
   | `plan_refused` | whatever stopped a project whose plan mission ended without an approval, or that waits for the next version of its plan | returns the project to running; the next version follows ("A plan that its review refuses" below) |
@@ -777,6 +805,168 @@ resolve exceptions, commission the next step). When one ends without a decision:
   counted. For a project covered by a standing authorization it does not stop
   the next management decision, and where usage is a record only
   (`project_usage_metered`) it does not stop the next milestone either.
+
+### A plan or a start that is too large
+
+The texts that a phase start carries have fixed limits. Their sizes are measured
+while the plan can still change (`20261222110000_start_capacity.sql`,
+`lib/projects/start-capacity.ts`). No limit is raised for a plan, and no
+requirement is removed to make it fit.
+
+| Size | Limit | What it holds |
+|---|---|---|
+| `development.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome, the strategy of the Project Director and the package |
+| `development.evidence` | 30,000 characters | the approved milestone and the findings of a repair; for a game also its contract, or its hash where a copy is too large |
+| `development.input` | 16,000 characters, or less when the coding agent accepts less | the objective and the instruction of the coding assignment |
+| `development.marker` | 32,000 bytes | the paths, the browser contract and the game contract that the coding workflow reads from its request, compressed where they are larger |
+| `assessment.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome, the strategy of the Project Director and all requirements |
+| `assessment.evidence` | 24,000 characters for a plan, 29,000 for the finished work | the final browser contract and the receipts of the finished work; for a game also its rules |
+
+- **The size of a plan.** A plan without a game has at most 20,000 characters, a
+  game plan 40,000 (`validateProjectPlan`). A milestone contract that equals the
+  final contract counts once (`specificationView`), and the writer gets its
+  saved draft back in the same short form. The refusal of a plan without a game
+  states the measured number. A plan with a null character or half of a
+  surrogate pair is refused with the reason, because PostgreSQL stores neither.
+  Where usage is only recorded, the writer of a plan without a game has room for
+  12,000 output tokens, or for what its stage has left, but never less than
+  6,000. Where usage is a limit it asks for 6,000, as before.
+- **When a size is measured.** The mission worker measures every draft of a
+  plan before its review is paid for: a new draft, a saved draft and a
+  composition that was taken over from an earlier mission. The project worker
+  measures the reviewed plan before it is offered for approval, and the
+  database stores no plan without a measurement that fits. A management session
+  that sends a `plan` or a `commission_package` command which makes a later
+  start too large is refused with the numbers. When several packages of one
+  decision are too large, or name files that no coding run accepts, one refusal
+  names each with the number of its command.
+  Every start is measured once more directly before it is made.
+- **Room for what comes later.** A plan is measured with room for what its
+  starts gain after the approval: the package with its instruction and paths,
+  the findings of a repair and the receipts of the finished work
+  (`START_RESERVE`). A draft also leaves 1,000 characters for a project text that
+  grows. The reviewed plan, its approval and a resume are measured with the
+  project text as it is.
+- **What the writer gets.** The objective of a specification assignment states
+  the limits beforehand, when its own start has room for that text. A valid
+  draft that does not fit goes back to its writer with the measured sizes: each
+  name, its size, its limit, the excess and the milestone. It counts as one of
+  the three drafts of a specification assignment, and every further draft needs
+  its own admission. A call that fails for a passing reason after such a draft
+  is tried again within the same three attempts. The saved draft is measured
+  again before each request. A draft that fits by then goes to its review
+  without a model call; otherwise the request states current numbers. When the
+  request has no room for the saved draft, it still carries the numbers.
+- **When no draft is left.** The assignment fails with a text that starts with
+  `Start capacity exceeded: ` and the sizes. When its last attempt ended for
+  another cause, that cause follows the sizes (`Last attempt: `). In a covered
+  project the next version of the plan follows, and its writer gets the last
+  draft with its sizes ("A plan that its review refuses is revised" below). In
+  every other project its manager can give it one rerun, as for every failed
+  lifecycle job.
+- **The stop.** A start that does not fit is one named stop, `start_capacity`,
+  and so is a reviewed plan that no longer fits when it is stored. A project
+  without a standing authorization stays blocked for its owner. A covered
+  project goes on by itself: such a plan gets its next version, and a start
+  goes on as the next point says.
+- **A start is measured first.** The database asks for a measurement,
+  at most once an hour while the project is held. The server composes the plan
+  or the start again and measures it, and the database measures its own part.
+  The project returns to running when everything fits. Otherwise it stays held,
+  and every hold is recorded with its numbers. A measurement that was already
+  tried is not tried again. The build of the server is part of it, so a new
+  build that leaves more room for the text lifts the stop by itself.
+- **A start that is composed only when it is made.** The server cannot measure a
+  research, a specification or an assessment start beforehand. Its stop is
+  lifted once for each build of the server and held otherwise. Two parts of
+  such a start have a limit of their own: the predecessor of a follow-up project
+  24,000 characters, and the evidence of the finished work 29,000. A part above
+  it is the same stop with its size. No text in it is ever cut.
+- **The predecessor of a follow-up project.** The start of a research and of a
+  specification takes the longest form of the delivered project that it has room
+  for (`projectFollowupPlanningEvidence`). The complete record comes first. A
+  shorter form leaves out what stands elsewhere, and says so in `shorterForm`:
+  the texts that the new project states itself, the checks and screens that
+  passed and the prose of the finished review; then the steps of the engine
+  scenarios of a game; at last the steps of the browser scenarios. Every
+  requirement, rule, allowed path and scenario name stands in every form.
+- **A size that cannot be measured.** This happens when the database does not
+  answer or does not have the measuring function yet. It decides nothing. The
+  assignment waits with its complete draft (`waiting_external`), uses no
+  attempt and measures again after a minute. The writer is told nothing,
+  because nothing is known against the draft. The window of the mission and the
+  progress watchdog limit the wait. No plan is offered for approval and nothing
+  is started on an unknown size.
+- **What a coding start holds.** Every coding start cites its plan, with a game
+  or without one, so its size does not grow with the plan. Its objective names
+  the saved records and repeats nothing of them; the package names its milestone
+  by index and by the hash of its browser contract.
+  `projectEvidence.approvedMilestone` holds the title and the instruction of the
+  milestone, all requirements, the allowed paths, the hash of the browser
+  contract with the names of its scenarios, the verified commit the run starts
+  from and the findings of a repair. For a project without a game it also holds
+  the summary of the plan; a game stands beside it (`gameContract`). The exact
+  browser contract is bound at `project_runs.binding.contract`.
+- **Who reads the plan.** Every request that is built from a coding start reads
+  the approved plan itself and compares the hash (`developmentRequestEvidence`):
+  the cited game, and the browser contract of a milestone without a game. A
+  difference, or any other form of the contract, fails the assignment. The coding
+  run reads the original outcome, the milestone and the findings of a repair from
+  the same records (`getDevelopmentProjectContext`). A start that holds its
+  complete milestone in the objective is read as it is.
+- **The findings of a repair.** They stand in the evidence of the coding start,
+  whole and in their order, in at most 6,000 characters (`packFindings`). The
+  text counts the findings that it does not show and says how each of them
+  begins, so the coder knows every check that failed. When no whole finding has
+  room beside all beginnings, it only counts them. When none fits whole at all,
+  it shows the beginning of the shortest one. A repair never stops for the
+  length of a finding.
+- **A game that is too large to copy.** The evidence of a coding start holds a
+  copy of the approved game contract while the whole evidence has at most 29,000
+  characters. A larger one names the source of the contract and its hash
+  (`storedGameEvidence`).
+- **The report and its review.** The request of the reviewer holds 96,000
+  characters and always the complete contract. The request of the writer holds
+  48,000. Where the complete contract does not fit there, it states the number
+  of the steps instead of the steps. A game leaves out the steps of the engine
+  scenarios first, then those of the browser scenarios as well, and where that
+  does not fit either, everything but the hash; it says so in
+  `gameContractNote`. A project without a game leaves out the steps of the
+  browser contract and says so in `browserContractNote`. A receipt that the
+  evidence holds twice is replaced by a reference
+  (`lib/missions/development-package-evidence.ts`). A report that its reviewer
+  returned carries the findings as well. Its next version is requested in the
+  same way, and only where no shorter form fits 48,000 characters with the
+  complete contract, in the room of the review (`missionInputLimit`).
+- **The final assessment.** A plan is admitted when its final browser contract,
+  the rules of its game and an allowance for the receipts take at most 24,000
+  characters. The evidence of the finished work may take 29,000
+  (`projectAssessmentEvidence`); the excerpts of the source give way to the
+  receipts. Above 24,000 the evidence cites the saved visual review of the
+  finished work instead of repeating it (`visualReviewRef`), and the newest run
+  of each phase and milestone stands for the earlier ones
+  (`earlierRunsNotShown` counts them). Every request of the assessment reads the
+  cited review again. The request for the report leaves out the excerpts of the
+  source where it has no room for them, then the steps of the browser contract
+  and at last what the review says about each screen (`receiptsNote`). The
+  independent review shows everything.
+- **One marker.** Both dispatches write the project marker of the coding
+  request with `projectMarkerContext`, and the plan is measured with the same
+  function, so the measured size is the size of the marker. The dispatch of an
+  organization's package compresses a marker whose JSON has more than 32,000
+  bytes (`scripts/project-context.mjs`); a smaller one stays as it was. A project
+  without an organization and a provider trial keep the plain form, because
+  their coding agent reads the request itself, and are measured with it.
+- **What a coding run accepts is accepted.** A coding run reads the marker with
+  rules of its own. The plan is checked with the same rules for its browser
+  contracts (`validateProjectPlan`), and the files of a package with the same
+  rules for its paths (`packageStartCapacity`), so a text or a file list that no
+  run could start with goes back to its writer or its manager at once.
+- **The coding agent gets its complete request.** The coding tool shows its model
+  only the first and the last 5,000 bytes of a longer command output. The prompt
+  of every worker and reviewer therefore ends with the request itself
+  (`nativePromptRequest`). A request that still holds its encoded marker is read
+  from its file.
 
 ### An assignment that is refused does not stop the queue
 
@@ -1102,6 +1292,9 @@ Every other project keeps every rule it has.
   Between two versions a resume, like everything else the owner says, ends the pause.
 - **A changed objective ends the plan that was made for the old one.** An amendment ends every open research and plan mission
   of the project, also when a manager's session is the active mission at that moment.
+- **A replaced plan leaves nothing open.** Once another mission has replaced a research or plan mission, the scheduler stops
+  the jobs of the old one that still waited (`20261222100280_replaced_plans_are_over.sql`). The final assessment shows the
+  managers every open job, and one of an earlier phase could not be placed there.
 - **What the owner reads.** The project stays running, and the page and the conversation say what happens: "The independent
   review found open points in the plan. The plan is revised with them now. All finished work is kept.", and while the next
   version is written: "The next version of the plan is being written with everything its reviews found."

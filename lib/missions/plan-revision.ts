@@ -1,4 +1,4 @@
-import {canonical,digest,gameSpecificationView,validateProjectPlan} from '@/lib/projects/contract';
+import {canonical,digest,specificationView,projectPlanSchema,validateProjectPlan,GAME_SPECIFICATION_LIMIT,SPECIFICATION_LIMIT} from '@/lib/projects/contract';
 import {savedPlanText,specificationFindings} from '@/lib/projects/specification-recovery';
 import {readMission} from './store';
 import {parseJSON,type Assignment,type Mission} from './types';
@@ -47,21 +47,26 @@ export function planValidation(text:string,game:boolean){
 /** A version of the plan, valid or not. An apology or a cut-off answer is none. */
 export const isPlanVersion=(text:unknown)=>{try{return Array.isArray((parseJSON(String(text)) as Row|null)?.milestones);}catch{return false;}};
 
-const size=(plan:ReturnType<typeof validateProjectPlan>)=>({characters:canonical(gameSpecificationView(plan)).length,characterLimit:plan.game?40000:20000});
+const size=(plan:ReturnType<typeof validateProjectPlan>)=>({characters:canonical(specificationView(plan)).length,characterLimit:plan.game?GAME_SPECIFICATION_LIMIT:SPECIFICATION_LIMIT});
 /** The valid version the writer starts from. */
 export function previousVersion(text:string,lastAttempt?:string){
  const plan=validateProjectPlan(parseJSON(text));
- return {status:'EARLIER VERSION, not approved evidence',...size(plan),...(lastAttempt?{lastAttempt}:{}),specification:gameSpecificationView(plan) as unknown,
+ return {status:'EARLIER VERSION, not approved evidence',...size(plan),...(lastAttempt?{lastAttempt}:{}),specification:specificationView(plan) as unknown,
   instruction:'Write the next complete version of this specification. Its reviews are in priorReviewFindings, the newest first. Resolve every finding, meet the complete current objective including every later clarification, and keep what neither of them concerns. Return the complete specification JSON within the character limit.'+
-   (plan.game?' contractRef and stepsRef stand for the identical finalContract content; return fully expanded JSON, never references.':'')};
+   ` ${plan.game?'contractRef and stepsRef stand':'contractRef stands'} for the identical finalContract content; return fully expanded JSON, never references.`};
 }
 /** A version that does not validate, as its writer gets it back. (The worker's repair() shows a game's once it has the form of a plan.) */
 export function rejectedVersion(text:string,game:boolean){
  let specification:unknown=text,characters=text.length;
- try{specification=parseJSON(text);characters=canonical(specification).length;}catch{/* It is shown as it is. */}
- return {currentValidation:planValidation(text,game)??'',status:'REJECTED, not approved evidence',...(game?{}:{characters,characterLimit:20000}),specification,
+ try{
+  specification=parseJSON(text);
+  const plan=projectPlanSchema.safeParse(specification);
+  if(plan.success)specification=specificationView(plan.data);
+  characters=canonical(specification).length;
+ }catch{/* It is shown as it is. */}
+ return {currentValidation:planValidation(text,game)??'',status:'REJECTED, not approved evidence',...(game?{}:{characters,characterLimit:SPECIFICATION_LIMIT}),specification,
   instruction:'Correct this saved draft with the validation feedback and every finding in priorReviewFindings, and preserve the original requirements. '+
-   (game?'':'The complete JSON counts at most 20,000 characters, including the final contract that the last milestone repeats. ')+'Return the complete corrected specification JSON.'};
+   (game?'':'The complete JSON counts at most 20,000 characters, where a milestone contract that equals finalContract counts once. ')+'Return the complete corrected specification JSON. A contractRef in this draft stands for the identical finalContract; write every contract out.'};
 }
 
 const RESEARCH_KEPT=4000;
@@ -82,8 +87,10 @@ export function fittedPlanRequest<T extends object>(request:T,fits:(request:T,re
   for(let characters=text.length-2000;characters>RESEARCH_KEPT-2000;characters-=2000)parts.push([newest,Math.max(RESEARCH_KEPT,characters),draft]);
  }
  for(const finding of [4000,2000,1000,500])parts.push([newest,Math.min(text.length,RESEARCH_KEPT),true,finding]);
- // The source of the repository takes the room of the older reviews and of the end of the research, never that of the plan.
- for(const room of reading?[reading,0]:[0])for(const part of room?parts.filter(([,,draft,finding])=>draft&&finding===undefined):parts){const fitted=build(...part);if(fits(fitted,room))return fitted;}
+ // The source of the repository takes the room of the older reviews and of the end of the research, never that of the plan. When
+ // it does not fit as a whole, it gets everything that these two can give.
+ const beside=reading?parts.filter(([,,draft,finding])=>draft&&finding===undefined):[];
+ for(const [list,room] of [[beside,reading],[beside.slice(-1),0],[parts,0]] as const)for(const part of list){const fitted=build(...part);if(fits(fitted,room))return fitted;}
  return request;
 }
 function shortened(review:Row,limit:number):Row{

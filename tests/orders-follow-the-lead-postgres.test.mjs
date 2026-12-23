@@ -179,6 +179,9 @@ test('the orders of one decision run one after the other, and their lead is aske
     assert.equal((await next(db, ids)).asked, true);
     // One worker gets two orders; the other one's stands between them.
     await decide(db, [order(ids, 'developer', texts[0]), order(ids, 'reviewer', texts[1]), order(ids, 'developer', texts[2])]);
+    // An order of another lead that failed later is not its matter.
+    await stored(db, `insert into public.project_organization_work(project_id,node_id,decision_id,mission_id,capability,instruction,status)
+      values($1,$2,gen_random_uuid(),gen_random_uuid(),'analysis','Work for the Director.','blocked')`, [ids.project, ids.manager]);
     for (const [i, text] of texts.entries()) {
       const {claim, text: runs} = await next(db, ids);
       assert.equal(runs, text);

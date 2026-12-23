@@ -1,5 +1,4 @@
 import {projectVisualAcceptance,boundAssessmentVisualReview,type AcceptedAssessmentVisualContext} from './visual-acceptance';
-import {organizationProjectEvidence} from './organization';
 import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
 import {advanceDeployedPreview,verifyDeployedPreview,PreviewAccessUnavailable} from '@/lib/projects/preview';
 import {databaseAcceptanceStore} from './deployed-acceptance';
@@ -19,11 +18,13 @@ import {provisionalSpecialistPlan} from './specialist-resource-plan.mjs';
 import {runSpecialistResourceBatch} from './specialist-dispatch';
 import {announceBlockedRecoveryResources} from './recovery-budget';
 import {recoverSpecificationRoute} from './specification-route-recovery';
-import { projectRpc, projectRuns, milestoneEvidence, acceptanceBinding, getDevelopmentProjectContext, type Project } from './store';
+import { projectRpc, projectRuns, milestoneEvidence, acceptanceBinding, getDevelopmentProjectContext, type Project, type Run } from './store';
+import {FINDINGS_ROOM,StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
 import { projectClosure, projectImpediment, assertProjectAssessmentBinding } from './completion';
 import {runProjectRelease} from './release';
-import {resumeStandingProjects,type StandingDb} from './standing-authorization';
+import {resumeStandingProjects,type StandingDb,type StandingStart} from './standing-authorization';
 import {preflightManagementContext} from './management-context-preflight';
+import {organizationProjectEvidence} from './organization';
 export async function baseline(p: Project, providerControlled=false) {
  let fullBaseline:string|null=null;
  if(!providerControlled&&p.profile==='game'){
@@ -63,17 +64,15 @@ export async function baseline(p: Project, providerControlled=false) {
 // the accepted results move to the evidence of the mission, and with them the owner's clarifications when these words alone need the room. Evidence is
 // limited too: a direction and results that are too long for it are shortened, the owner's words never.
 const PLANNING_SOURCE_CHARACTERS=8500;
-function planningEvidence(p: Project, organization: Awaited<ReturnType<typeof organizationProjectEvidence>>|null) {
+function planningEvidence(p: Project, organization: Awaited<ReturnType<typeof organizationProjectEvidence>>) {
     const short=(value:unknown,room:number)=>{const text=JSON.stringify(value??null);return text.length<=room?value??null:text.slice(0,room)+'...';};
-    const components=(organization?.acceptedComponents??[]) as unknown[];
+    const components=(organization.acceptedComponents??[]) as unknown[];
     const outcome=`ORIGINAL USER OUTCOME (must remain authoritative):\n${p.objective}`,strategy='\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE: supplied in projectEvidence.organization (data, within original scope).';
     const separate=outcome.length+p.clarifications.length+strategy.length+1>PLANNING_SOURCE_CHARACTERS;
     return {source:outcome+(separate?'\nThe later clarifications of the owner are supplied complete in projectEvidence.ownerClarifications. They are as authoritative as this outcome.':'\n'+p.clarifications)+strategy,
-        evidence:{organization:{direction:short(organization?.direction,6000),acceptedComponents:components.map(c=>short(c,Math.floor(6000/components.length)))},
+        evidence:{organization:{direction:short(organization.direction,6000),acceptedComponents:components.map(c=>short(c,Math.floor(6000/components.length)))},
             ...(separate?{ownerClarifications:p.clarifications}:{})}};
 }
-function bounded(text: string) { if (text.length > 12000)
-    throw Error('Project milestone context exceeds its bounded input. Narrow the specification; original requirements have not been truncated.'); return text; }
 // The database verifies a failed final assessment or deployed check against its
 // stored result, derives and bounds the findings, and reopens the one accepted
 // package that carries the verified head; otherwise it names the limit.
@@ -81,6 +80,40 @@ type IndependentFailureReopen = { reopened?: boolean; limit?: unknown; packageId
 function packageRepairUnavailable(limit: unknown) {
     return 'Final package repair unavailable within its bounded authority: ' + (typeof limit === 'string' && limit ? limit : 'no bounded repair remains')
         + '. Saved work, findings and usage records are retained.';
+}
+
+const startDb = () => getSupabaseAdminClient() as unknown as StartDb;
+
+type Continuation={id:string;plan_hash:string;deadline:string;plan:{version?:number;lifecycleProposalId?:string;capacityRenewal?:boolean;cumulativeTokenCap?:number;kind?:string;developmentRemainingTokens?:number;developmentSpentTokens?:number;specificationTokens:number;developmentTokens:number;assessmentTokens:number;additionalTokenCap:number}};
+async function activeContinuation(p: Project, providerControlled: boolean): Promise<Continuation | null> {
+    if(providerControlled||p.profile!=='game'||process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT!=='production'||!await loadFullBenchmarkBinding(getSupabaseAdminClient(),p.id,process.env))return null;
+    return projectRpc<Continuation|null>('benchmark_active_full_continuation',{p_project:p.id});
+}
+const continuationEvidence = (continuation: Continuation | null) => continuation?{benchmarkContinuationId:continuation.id,benchmarkContinuationPlanHash:continuation.plan_hash}:{};
+
+// The findings of a repair that is due and has not started: the newest start or
+// repair event of the project is a repair of this scope and milestone. The text
+// of the project detail is no source for them, because a stop replaces it.
+async function pendingFindings(p: Project, runs: Run[]): Promise<string[] | null> {
+    // Only an attempt at this milestone can have been repaired.
+    if (!runs.some(r => r.kind === 'development' && r.milestone_index === p.milestone_index)) return null;
+    const {data,error}=await getSupabaseAdminClient().from('project_events').select('event,data').eq('project_id',p.id)
+        .in('event',['retry','child']).order('created_at',{ascending:false}).limit(1);
+    if(error)throw new StartCapacityUnavailable('the findings of the pending repair could not be read');
+    const latest=(data as Array<{event:string;data:{scopeHash?:unknown;milestoneIndex?:unknown;findings?:unknown;detail?:unknown}|null}>|null)?.[0];
+    if(latest?.event!=='retry'||latest.data?.scopeHash!==p.approved_hash||latest.data.milestoneIndex!==p.milestone_index)return null;
+    const text=(value:unknown)=>(typeof value==='string'?value:JSON.stringify(value)??'').trim();
+    const findings=(Array.isArray(latest.data.findings)?latest.data.findings:[latest.data.findings??latest.data.detail]).map(text).filter(Boolean);
+    return findings.length?findings:null;
+}
+// The coding start the project waits for, complete and measured. Its findings
+// are packed into the room that the same start leaves for them.
+async function pendingDevelopmentStart(p: Project, runs: Run[], source: string, continuation: Continuation | null) {
+    const compose=(findings:string|null)=>{const start=developmentStart(p,source,findings);return {objective:start.objective,evidence:{...start.evidence,...continuationEvidence(continuation)}};};
+    const measure=(start:ReturnType<typeof compose>)=>measureStart(startDb(),p,'development',start.objective,start.evidence);
+    const findings=await pendingFindings(p,runs);
+    const start=compose(findings?packFindings(findings,await measure(compose('x'.repeat(FINDINGS_ROOM)))):null);
+    return {...start,capacity:await measure(start)};
 }
 
 async function advance(p: Project) {
@@ -95,6 +128,19 @@ async function advance(p: Project) {
       }
     }
     const finish = (action: string, data: Record<string, unknown> = {}) => projectRpc<boolean>('finish_work_project', { p_id: p.id, p_lease: p.lease, p_action: action, p_data: ['block','input'].includes(action) ? {...data, impediment: data.impediment ?? projectImpediment(p,String(data.detail??'Required evidence unavailable'))} : data });
+    // A start or a plan that does not fit is a named stop with its numbers. It
+    // is measured again before it is lifted.
+    const tooLarge = (capacity: StartCapacity) => {
+        const detail=startCapacityDetail(capacity);
+        return finish('block',{detail,capacity,impediment:projectImpediment(p,detail,['Measured the complete start against the limits that the database enforces.'],'Shorten the text that the start carries, or add capacity for it. No requirement is removed to make it fit.')});
+    };
+    // Two parts of a start are refused by their own builders when they alone are too large: the predecessor of a
+    // follow-up project and the receipts of the finished work. That is the same stop. They are never cut to fit.
+    const refusedForSize = (error: unknown, name: StartCheck['name']) => {
+        const {chars,limit}=error as {chars?:unknown;limit?:unknown};
+        if(typeof chars!=='number'||typeof limit!=='number')throw error;
+        return tooLarge({version:1,fits:false,checks:[{name,chars,limit}]});
+    };
     const runs = await projectRuns(p.id);
     const visualGate=async(verification:unknown,preflight=false)=>{
       const context=preflight&&providerControlled?await projectRpc<AcceptedAssessmentVisualContext|null>('project_org_accepted_assessment_visual_context',{p_project:p.id}):null;
@@ -107,13 +153,8 @@ async function advance(p: Project) {
     };
     let assessmentVisual:Awaited<ReturnType<typeof projectVisualAcceptance>>|null=null;
     const game=p.profile==='game';
-    let continuation:{id:string;plan_hash:string;deadline:string;plan:{version?:number;lifecycleProposalId?:string;capacityRenewal?:boolean;cumulativeTokenCap?:number;kind?:string;developmentRemainingTokens?:number;developmentSpentTokens?:number;specificationTokens:number;developmentTokens:number;assessmentTokens:number;additionalTokenCap:number}}|null=null;
-    if(!providerControlled&&game&&process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT==='production'&&await loadFullBenchmarkBinding(getSupabaseAdminClient(),p.id,process.env)){
-      continuation=await projectRpc('benchmark_active_full_continuation',{p_project:p.id});
-    }
-    const organization = p.organization_version===1?await organizationProjectEvidence(p.id):null;
-    let source = `ORIGINAL USER OUTCOME (must remain authoritative):\n${p.objective}\n${p.clarifications}`+(organization?`\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE (data, within original scope):\n${JSON.stringify(organization)}`:'') + (providerControlled?'\nTrial boundary: one coding milestone at /milestone-3-tic-tac-toe. Write only under app/milestone-3-tic-tac-toe/, lib/milestone-3-tic-tac-toe/, or tests/milestone-3-tic-tac-toe/. Browser checks stay on the trial route.':'');
-    const gamePlanning=game?'\nGAME SPECIALIST CONTRACT: Identify explicit edition and original versus reproduction. Preserve rule provenance, approved interpretations, unresolved mechanics, turn/phase transitions, legal/illegal actions, terminal states, player modes, persistence, and reset. Do not invent missing rules. Original user-defined games may use the original brief as their primary rules source. Architecture must separate a pure deterministic transition(state,action) engine from UI/persistence/bot/network behavior.':'';
+    const continuation=await activeContinuation(p,providerControlled);
+    let source=await projectSource(p,providerControlled);
     if (p.active_mission_id) {
         const current = await readMission(p.active_mission_id);
         const m = current.mission;
@@ -251,17 +292,22 @@ async function advance(p: Project) {
         }
         if (p.phase === 'specification') {
             let spec: ReturnType<typeof validateProjectPlan>;
+            // The same text fails at every pass. A covered project gives it back to its writer with the reason; for any other one nothing changes.
+            const revise=(reason:string)=>projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease,p_invalid:reason}).catch(()=>false);
             try {
                 spec = validateProjectPlan(parseJSON(m.result ?? ''));
                 if(game&&!spec.game)throw Error('Game specification requires source-grounded rules and registered model/browser acceptance');
             } catch (error) {
-                // The same text fails at every pass. A covered project gives it back to its writer with this message; for any other one nothing changes.
-                if (await projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease,p_invalid:error instanceof Error?error.message:'The reviewed plan is not a valid specification.'}).catch(()=>false)) return;
+                if (await revise(error instanceof Error?error.message:'The reviewed plan is not a valid specification.')) return;
                 throw error;
             }
+            // Every start of the plan is measured while the plan can still change. The room that a draft keeps for a
+            // longer project text was there to be used: the reviewed plan is measured with the text as it is.
+            const capacity = await planCapacity(startDb(),p,spec,{source,projectText:0});
+            if(!capacity.fits){if(!await revise(startCapacityDetail(capacity)))await tooLarge(capacity);return;}
             const base = await baseline(p,providerControlled);
             if(providerControlled){
-                await finish('spec',{spec,baseline:base,detail:'Specification independently reviewed. Awaiting approval of the exact coding scope.'});
+                await finish('spec',{spec,baseline:base,capacity,detail:'Specification independently reviewed. Awaiting approval of the exact coding scope.'});
                 return;
             }
             const scopeForecast=estimateProjectResources(spec,p.objective+' '+p.clarifications);
@@ -290,7 +336,7 @@ async function advance(p: Project) {
                 estimate_updated_at:new Date().toISOString()
             });
             if(forecastError)throw Error('Project resource forecast could not be saved');
-            await finish('spec', { spec, baseline: base, detail: 'Specification reviewed. Scope-based resource forecast saved; spending authorization unchanged. ' + (p.repository_id ? 'Preparing your exact coding-scope approval.' : 'Name a connected target repository before coding can begin.') });
+            await finish('spec', { spec, baseline: base, capacity, detail: 'Specification reviewed. Scope-based resource forecast saved; spending authorization unchanged. ' + (p.repository_id ? 'Preparing your exact coding-scope approval.' : 'Name a connected target repository before coding can begin.') });
             return;
         }
         if (p.phase === 'development') {
@@ -364,7 +410,9 @@ async function advance(p: Project) {
         }
     }
     if (p.phase === 'approval' && p.spec) {
-        await finish('spec', { spec: p.spec, baseline: await baseline(p), detail: 'Specification and repository are ready for scope approval.' });
+        const capacity = await planCapacity(startDb(),p,p.spec,{source,projectText:0});
+        if(!capacity.fits){await tooLarge(capacity);return;}
+        await finish('spec', { spec: p.spec, baseline: await baseline(p), capacity, detail: 'Specification and repository are ready for scope approval.' });
         return;
     }
     if (p.phase === 'delivery') {
@@ -497,21 +545,23 @@ async function advance(p: Project) {
     }
     // An ended version of the plan is no milestone: neither the next steps nor the final assessment need it.
     const evidence = await milestoneEvidence(runs.filter(r=>!r.outcome?.planEndedAt));
-    let objective: string;
+    let objective: string, capacity: StartCapacity | undefined;
     const priorSource=['research','specification'].includes(p.phase)?await loadProjectFollowupSource(p):null;
-    const priorProject=priorSource?projectFollowupPlanningEvidence(priorSource):null;
-    let projectEvidence: unknown = priorProject?{priorProject}:undefined;
-    const planning=covered&&['research','specification'].includes(p.phase)&&source.length>PLANNING_SOURCE_CHARACTERS?planningEvidence(p,organization):null;
+    let priorForms:ReturnType<typeof projectFollowupPlanningEvidence>=[];
+    try{if(priorSource)priorForms=projectFollowupPlanningEvidence(priorSource,p.objective);}
+    catch(error){await refusedForSize(error,p.phase==='research'?'research.evidence':'specification.evidence');return;}
+    let projectEvidence: unknown;
+    const planning=covered&&['research','specification'].includes(p.phase)&&source.length>PLANNING_SOURCE_CHARACTERS?planningEvidence(p,await organizationProjectEvidence(p.id)):null;
     if(planning)source=planning.source;
     if (p.phase === 'research')
-        objective = bounded(`${source}\n\nPHASE: Research only; this is not project completion. ${priorProject?'Prior source, approved requirements and any approved game rules are supplied in projectEvidence.priorProject. Preserve those paths and requirements; investigate the requested change and unresolved material questions only. Prior acceptance does not authorize this change.':''} ${gamePlanning} Find primary-source rules, APIs and constraints needed for this exact outcome. Do not invent requirements. Identify edition/version ambiguities or missing material decisions as essential clarification. Give concise source-supported findings in at most 700 words. Do not implement or change repositories.`);
+        objective = researchObjective(p,source,Boolean(priorSource));
     else if (p.phase === 'specification') {
         const research=[...evidence].reverse().find(e=>e.phase==='research'&&e.missionStatus==='completed'&&!e.evidence?.superseded);
         if(!research?.result)throw Error('Latest reviewed research is unavailable for specification');
         const previous=[...evidence].reverse().find(e=>e.phase==='development'&&e.evidence?.head===p.verified_sha);
         const v=previous?.evidence?.verification as {changedFiles?:Array<{path:string;status?:string;patch?:string}>}|undefined;let bytes=0;
         projectEvidence=p.verified_sha?{priorVerifiedImplementation:{head:p.verified_sha,baseline:p.baseline_sha,changedFiles:(v?.changedFiles??[]).slice(0,20).map(f=>{const include=typeof f.patch==='string'&&bytes+f.patch.length<=4000;if(include)bytes+=f.patch!.length;return{path:f.path,status:f.status,...(include?{patch:f.patch}:{patchOmitted:true})};}),omittedFileCount:Math.max(0,(v?.changedFiles?.length??0)-20),note:'Bounded planning evidence only; original requirements remain authoritative and native coding reads the complete inherited commit.'}}:undefined;
-        projectEvidence={...(projectEvidence as Record<string,unknown>??{}),...(priorProject?{priorProject}:{}),...(game?{projectProfile:'game'}:{}),reviewedResearch:{text:research.result,reviewedMissionId:research.evidence?.reviewedMissionId??null,phase:'research'}};
+        projectEvidence={...(projectEvidence as Record<string,unknown>??{}),...(game?{projectProfile:'game'}:{}),reviewedResearch:{text:research.result,reviewedMissionId:research.evidence?.reviewedMissionId??null,phase:'research'}};
         if(recovery?.checkpoint){
             const {text:_savedText,...checkpointReference}=recovery.checkpoint;
             void _savedText;
@@ -522,52 +572,58 @@ async function advance(p: Project) {
         // Keep the complete independently reviewed research as structured evidence,
         // not a second copy inside the 12 KB mission instruction. The original
         // user objective remains unchanged and authoritative.
-        objective = bounded(`${source}\n\nPRIOR PROJECT: ${priorProject?'projectEvidence.priorProject retains exact source, all prior requirements and any approved game rules. Preserve them unless this current request explicitly changes them. This new scope requires its own approval.':'No source-bound predecessor.'}\n\nREVIEWED RESEARCH: The complete independently reviewed research is supplied in projectEvidence.reviewedResearch; use it without repeating it in the instruction.\n\n${gamePlanning} Produce ONLY the requested project specification JSON, not code. Preserve every original requirement. Use the fewest necessary cumulative coding milestones (one to six); prefer one complete increment when sufficient. Optional enhancements are not acceptance requirements. Each milestone needs a phase-specific real browser contract for that increment; the final milestone contract MUST equal finalContract and cover the entire integrated original goal, including all required AI, human play, persistence and backend behavior. Earlier contracts may test partial milestones; they never replace the final requirements. Use isolated app/source/test paths, no dependencies/secrets/production resources. Include concrete DOM selectors and expected exact rendered states, interaction sequences, invalid-action boundaries and reload behavior as appropriate. Each scenario must assert actual application state. Each scenario starts in a fresh browser context with empty application storage; navigation within the same scenario preserves localStorage, so test persistence with multiple steps in that one scenario. Output {name,summary,requirements,allowedPaths,milestones:[{title,instruction,contract:{path,scenarios:[{name,steps:[{action,selector?,value?,path?}]}]}}],finalContract}. Actions: goto(path), click(selector), fill(selector,value), expectVisible(selector), expectText(selector,value). At most 100 steps per contract, 20 scenarios, each scenario at least one assertion. All navigation local paths only. allowedPaths must be narrow filenames or isolated directory prefixes ending in /. Do not scope the entire Katie application. ${game?'Include game:{enginePath,rules,acceptance} validated by the server. Implement a pure transition(state,action) engine in a self-contained .ts or .mjs file without imports or side effects. Register full rules, sources, unknowns, invariants, state model and model/browser acceptance; every approved rule needs scenario coverage. Browser acceptance scenarios must exactly match finalContract.scenarios with full steps. Do not guess blocking mechanics, omit required assertions, or use unresolved questions as substitutes for requirements.':''} Return a complete specification satisfying the original user outcome; ambiguities require clarification rather than guessed gameplay.`);
+        objective = specificationObjective(p,source,Boolean(priorSource));
     }
-    else if (p.phase === 'development') {
-        if (!p.spec || !p.approved_hash || p.approved_hash !== p.approval_hash)
-            throw Error('Project scope not approved');
-        const stage = p.spec.milestones[p.milestone_index];
-        if (!stage)
-            throw Error('Approved milestone missing');
-        if(game){
-            // The approved game and browser contract already have durable,
-            // server-validated homes. Never repeat the entire browser step
-            // matrix inside the 12 KB mission objective: large but valid game
-            // contracts previously blocked the transition into development.
-            // Native coding loads the exact saved approved browser contract
-            // from project_runs.binding, independently of model-authored text.
-            projectEvidence={
-                gameContract:p.spec.game,
-                approvedMilestone:{
-                    index:p.milestone_index,
-                    total:p.spec.milestones.length,
-                    title:stage.title,
-                    instruction:stage.instruction,
-                    requirements:p.spec.requirements,
-                    allowedPaths:p.spec.allowedPaths,
-                    browserContractHash:digest(stage.contract),
-                    browserScenarioNames:stage.contract.scenarios.map(s=>s.name),
-                    browserContractSource:'server-owned project_runs.binding.contract',
-                    previousVerifiedHead:p.verified_sha??p.baseline_sha,
-                    unresolvedFindings:p.detail??null
-                },
-                approvedScopeHash:p.approved_hash
-            };
-            objective=bounded(`${source}\n\nAPPROVED DEVELOPMENT MILESTONE ${p.milestone_index+1}/${p.spec.milestones.length}. The complete approved requirements, implementation instructions, narrow paths, verified base SHA, original game rules, and scenario names are saved in projectEvidence.approvedMilestone and projectEvidence.gameContract. The EXACT approved phase-specific browser contract, including every expected assertion and step, is bound by the trusted controller at project_runs.binding.contract for this development job. Follow these authoritative saved records; do not invent rules, skip scenarios, or take a previous mission as proof of this milestone.\nDo not merge, publish production, change dependencies/secrets/services, or touch files outside approved paths. Deliver a tested, independently reviewed draft PR with immutable commit and bound browser/model verification. Do not claim later stages are complete.`);
-        }else{
-            objective = bounded(`${source}\n\nAPPROVED SPECIFICATION:\n${JSON.stringify({ summary: p.spec.summary, requirements: p.spec.requirements, allowedPaths: p.spec.allowedPaths })}\n\nCURRENT CODING MILESTONE ${p.milestone_index + 1}/${p.spec.milestones.length}:\n${stage.title}\n${stage.instruction}\n\nAPPROVED BROWSER CONTRACT:\n${JSON.stringify(stage.contract)}\n\nPREVIOUS VERIFIED HEAD: ${p.verified_sha ?? p.baseline_sha}. The server supplies the exact immutable starting commit. Preserve previous increments and implement this stage completely.\n\nUnresolved findings: ${p.detail ?? 'None.'}\nDo not merge, publish production, change dependencies/secrets/services, or touch files outside the approved paths. Deliver a draft PR through the existing independent test/review/browser pipeline. This is milestone completion, not a claim that later stages are done.`);
-        }
-    }
+    else if (p.phase === 'development')
+        ({objective,evidence:projectEvidence,capacity}=await pendingDevelopmentStart(p,runs,source,continuation));
     else if (p.phase === 'assessment') {
         const final = [...evidence].reverse().find(e => e.phase === 'development');
         const visual=assessmentVisual?.visualAcceptance&&!(p.preview?.browserAcceptance as Record<string,unknown>|undefined)?.visualAcceptance?assessmentVisual.visualAcceptance:undefined;
-        projectEvidence={...projectAssessmentEvidence(p,evidence.map(e=>({phase:e.phase,index:e.index,status:e.missionStatus,head:e.evidence?.head})),final?.evidence??null,visual),...(assessmentVisual?.pendingAssessmentReview?{visualReviewPending:true}:{} )};
-        objective = bounded(`${source}\n\nFINAL WHOLE-PROJECT DELIVERY: Independently check the ENTIRE original user outcome against all approved requirements and actual integrated evidence. A partial phase report, architecture document or loading page is not sufficient. Missing material evidence must remain blocked; do not invent test outcomes. Do not add features or checks beyond this contract unless actual evidence establishes a material failure of an existing requirement. If the complete outcome is supported, state completion, usable preview and actual verification briefly. Optional improvements belong only in optionalSuggestions, never prerequisites, unsolicited next steps or offers to continue.\nAPPROVED REQUIREMENTS:${JSON.stringify(p.spec!.requirements)}\nVERIFIED PREVIEW:${game?'See the full source-bound Preview receipt in projectEvidence.':JSON.stringify(p.preview)}\nActual head-bound milestone and final browser evidence are provided in projectEvidence.`);
+        let receipts: ReturnType<typeof projectAssessmentEvidence>;
+        try{receipts=projectAssessmentEvidence(p,evidence.map(e=>({phase:e.phase,index:e.index,status:e.missionStatus,head:e.evidence?.head})),final?.evidence??null,visual);}
+        catch(error){await refusedForSize(error,'assessment.evidence');return;}
+        projectEvidence={...receipts,...(assessmentVisual?.pendingAssessmentReview?{visualReviewPending:true}:{} )};
+        objective = assessmentObjective(p,source);
     }
     else
         throw Error('Unknown project phase');
-    await finish('child', { kind: p.phase, objective, evidence: {...(projectEvidence as Record<string,unknown>??{}),...(planning?.evidence??{}),...(covered&&p.phase==='specification'?{planRevision:true}:{}),...(continuation?{benchmarkContinuationId:continuation.id,benchmarkContinuationPlanHash:continuation.plan_hash}:{} )} });
+    const ownEvidence={...(projectEvidence as Record<string,unknown>??{}),...(planning?.evidence??{}),...(covered&&p.phase==='specification'?{planRevision:true}:{}),...continuationEvidence(continuation)};
+    let startEvidence:Record<string,unknown>=ownEvidence;
+    const measure=(text:string)=>measureStart(startDb(),p,p.phase as StartKind,text,startEvidence);
+    // A start takes the longest form of its predecessor that it has room for.
+    for(const priorProject of priorForms){
+        startEvidence={...ownEvidence,priorProject};capacity=await measure(objective);
+        if(capacity.checks.every(c=>c.name!==`${p.phase}.evidence`||c.chars<=c.limit))break;
+    }
+    if(p.phase==='specification'){
+        // The writer learns the size of a plan from its own objective, when that start still has room for the text.
+        const stated=objective+startCapacityStatement(p.profile??'software'),size=await measure(stated);
+        if(size.fits){objective=stated;capacity=size;}
+    }
+    capacity??=await measure(objective);
+    if(!capacity.fits){await tooLarge(capacity);return;}
+    await finish('child', { kind: p.phase, objective, evidence: startEvidence });
+}
+// What this server can measure of a start that stopped for its size: the coding
+// start that is due, the reviewed plan, or the plan that waits for its approval.
+// Every other start, and a plan that is not valid, is left to the pass that would
+// start it. A complete plan needs no room for a longer project text any more: it
+// is measured with the text it has.
+async function measureStoppedStart(request: {projectId:string;phase:string}): Promise<StandingStart> {
+    const p=await savedProject(request.projectId);
+    if(p.phase!==request.phase)throw Error('The project left the phase of this stop');
+    if(p.phase==='approval'&&p.spec)return {server:await planCapacity(startDb(),p,p.spec,{projectText:0})};
+    if(p.phase==='development'&&!p.active_mission_id){
+        const providerControlled=p.organization_version===1&&await projectRpc<boolean>('project_provider_mode',{p_project:p.id});
+        const {capacity,...start}=await pendingDevelopmentStart(p,await projectRuns(p.id),await projectSource(p,providerControlled),await activeContinuation(p,providerControlled));
+        return {server:capacity,...start};
+    }
+    if(p.phase!=='specification'||!p.active_mission_id)return {};
+    const {mission}=await readMission(p.active_mission_id);
+    if(mission.status!=='completed')return {};
+    let spec: ReturnType<typeof validateProjectPlan>;
+    try{spec=validateProjectPlan(parseJSON(mission.result??''));}catch{return {};}
+    return {server:await planCapacity(startDb(),p,spec,{projectText:0})};
 }
 async function reconcileParkedDispatch() {
     if(await dispatchOwnerRenewedNativeDevelopment())return true;
@@ -716,11 +772,11 @@ export async function runProjectBatch() {
     // Every blocked native development task is continued under its owner decision or has one live owner
     // proposal. Deferred through then(): a failure, or a build without this upkeep, never stops the batch.
     await Promise.resolve().then(maintainDeliveryAuthorizations).catch(error=>{console.error('[Projects] Delivery authorization upkeep failed',error instanceof Error?error.message:'Unknown failure');});
-    // A covered project that a named stop blocked returns to running after its retry delay. The evidence stop is
-    // lifted only on this server's own measurement that the manager's evidence fits now (no model call).
+    // A covered project that a named stop blocked returns to running after its retry delay. Two stops are lifted only
+    // on this server's own measurement, without a model call: a manager's evidence and a start that did not fit.
     await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,
         request=>preflightManagementContext(request.projectId,request.managerId,false,false,undefined,request.assignmentId),
-        (message,detail)=>console.warn('[Projects] '+message,detail)))
+        (message,detail)=>console.warn('[Projects] '+message,detail),measureStoppedStart))
       .then(rounds=>{for(const round of rounds)console.info('[Projects] Standing retry started',{project:round.projectId,kind:round.kind,manager:round.managerId,round:round.round});})
       .catch(error=>{console.error('[Projects] Standing management retry failed',error instanceof Error?error.message:'Unknown failure');});
  })();try { const p = await projectRpc<Project | null>('claim_work_project'); if (!p)
@@ -729,6 +785,13 @@ export async function runProjectBatch() {
     return { claimed: 1, status: 'processed' };
 }
 catch (error) {
+    if (error instanceof StartCapacityUnavailable) {
+        // Not measured is no result and no fault of the project. It waits, and the next pass measures again.
+        const detail = error.message+'. The project waits, and the start is measured again before it starts.';
+        console.warn('[Projects] Start not measured',{project:p.id,detail});
+        await projectRpc('finish_work_project', { p_id: p.id, p_lease: p.lease, p_action: 'wait', p_data: { detail } });
+        return { claimed: 1, status: 'waiting_for_measurement' };
+    }
     const detail = error instanceof Error ? ('Project coordination error: '+error.name+'; '+error.message.slice(-1550)).slice(0,1800) : 'Project coordination failed';
     console.error('[Projects]', { project: p.id, detail });
     await projectRpc('finish_work_project', { p_id: p.id, p_lease: p.lease, p_action: 'error', p_data: { detail, impediment:projectImpediment(p,detail) } });

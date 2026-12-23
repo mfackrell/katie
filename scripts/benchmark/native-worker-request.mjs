@@ -1,4 +1,8 @@
 import {createHash} from 'node:crypto';
+import {existsSync} from 'node:fs';
+// The trusted workflow relocates benchmark modules to native-host and verifier modules to its sibling project-tools.
+const sourceContext=new URL('../project-context.mjs',import.meta.url);
+const {decodeProjectMarker}=await import(existsSync(sourceContext)?sourceContext.href:new URL('../project-tools/project-context.mjs',import.meta.url).href);
 
 const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+']'
  :value&&typeof value==='object'?'{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}':JSON.stringify(value);
@@ -11,8 +15,8 @@ export function nativeWorkerRequestView(request,context){
  if(typeof request!=='string'||!context?.contract||!Array.isArray(context.contract.scenarios))throw Error('NATIVE_WORKER_REQUEST_CONTEXT_REQUIRED');
  const markers=[...request.matchAll(/<!-- katie-project: ([A-Za-z0-9_-]+) -->/g)];
  if(markers.length!==1)throw Error('NATIVE_WORKER_REQUEST_PROJECT_MARKER');
- const bytes=Buffer.from(markers[0][1],'base64url');
- if(bytes.toString('base64url')!==markers[0][1]||canonical(JSON.parse(bytes.toString('utf8')))!==canonical(context))throw Error('NATIVE_WORKER_REQUEST_CONTEXT_CHANGED');
+ let marked=null;try{marked=decodeProjectMarker(markers[0][1]);}catch{/* a marker that cannot be read is not the validated context */}
+ if(canonical(marked)!==canonical(context))throw Error('NATIVE_WORKER_REQUEST_CONTEXT_CHANGED');
  const native=[...request.matchAll(/<!-- katie-native-developer:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ -->/g)];
  if(native.length!==1||/<!--\s*katie-native-(?:provider|task4a|benchmark)[:\s]/.test(request))throw Error('NATIVE_WORKER_REQUEST_ORDINARY_ONLY');
  const inputBody=request.replace(native[0][0],'').replace(markers[0][0],'');
@@ -21,7 +25,11 @@ export function nativeWorkerRequestView(request,context){
   typeof value.stepsRef==='string'&&/^projectContext\.contract\.scenarios\[\d+\]\.steps$/.test(value.stepsRef)||
   Object.values(value).some(reserved));
  const parsedLines=inputBody.split('\n').flatMap(line=>{try{return [JSON.parse(line)];}catch{return [];}});
- if(reserved(context)||parsedLines.some(reserved))return {text:request,metrics:{version:'ordinary-worker-request-view-v1',sourceSha256:sha(request),viewSha256:sha(request),sourceCharacters:request.length,viewCharacters:request.length,sourceBytes:Buffer.byteLength(request),viewBytes:Buffer.byteLength(request),contractReferences:0,browserStepReferences:0,fallback:'reserved_reference_collision'}};
+ if(reserved(context)||parsedLines.some(reserved)){
+  // The request as it is, with the marker's JSON written out: that is the same text unless the marker is compressed.
+  const text=request.replace(markers[0][0],'<!-- katie-project: '+Buffer.from(JSON.stringify(marked)).toString('base64url')+' -->');
+  return {text,metrics:{version:'ordinary-worker-request-view-v1',sourceSha256:sha(request),viewSha256:sha(text),sourceCharacters:request.length,viewCharacters:text.length,sourceBytes:Buffer.byteLength(request),viewBytes:Buffer.byteLength(text),contractReferences:0,browserStepReferences:0,fallback:'reserved_reference_collision'}};
+ }
  const contract=canonical(context.contract);
  let contractReferences=0,browserStepReferences=0;
  const project=value=>{

@@ -8,7 +8,7 @@ import {modules} from './helpers/load-project-modules.mjs';
 // projects in the shapes of the refused decisions; no real identifiers.
 const load = modules();
 const {completeSmartCommands, latestDeadline} = load('@/lib/projects/smart-completion');
-const {smartContractFields, smartAssignmentCapacityFields, smartPackageCapacityFields, commissioningSmartCapacity, packageContextChars, packageRepairCapacityFields, smartJsonbChars, MAX_CONTRACT_TOKENS} =
+const {smartContractFields, smartAssignmentCapacityFields, smartPackageCapacityFields, commissioningSmartCapacity, commissioningSmartCapacityInstruction, packageContextChars, packageRepairCapacityFields, smartJsonbChars, MAX_CONTRACT_TOKENS} =
   load('@/lib/projects/smart-diagnostics');
 const {canonical} = load('@/lib/projects/contract');
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -185,6 +185,19 @@ test('a package holds its own contracts, within what one request and the project
   assert.deepEqual(['tokens' in trial, 'ceilingMicrousd' in trial], [false, false], 'a provider trial states no package tokens and no ceiling');
 });
 
+test('the worker that codes a Project Director\'s own package also writes its report', () => {
+  const researcher = {...writer, id: 'researcher', agent_id: 'researcher-agent', deadline: at(10), tools: ['analysis', 'research']};
+  const given = packaged({writerId: 'researcher'}), workers = [writer, researcher, reviewer];
+  const named = (lead, metered) => complete([given], {principal: {...principal, kind: lead}, workers, packages: packages({metered})})[0];
+  const done = named('project_director', true);
+  assert.deepEqual([done.writerId, done.workerId, done.reviewerId], ['writer', 'writer', 'reviewer']);
+  assert.deepEqual([done.deadline, done.tasks.compose.deadline], [reviewer.deadline, reviewer.deadline], 'the window of the three workers that do the work');
+  assert.deepEqual(plain(smartContractFields(done.tasks.compose, LEAD, PROJECT, 'compose', writer)), []);
+  assert.deepEqual(own(done.tasks.compose), own(given.tasks.compose));
+  // A manager's package may have a writer of its own, and where usage is a limit the lead's whole answer is judged as it is.
+  for (const [lead, metered] of [['manager', true], ['manager', false], ['project_director', false]]) assert.equal(named(lead, metered).writerId, 'researcher');
+});
+
 test('a package is completed from the workers it names, whichever lead commissions whichever milestone', () => {
   // The shortest answer a lead may give: no number of assignments, no paths of the roles that write nothing, no totals.
   const short = ({maxAssignments, paths, deadline, parentObjective, ...task}) => task;
@@ -209,6 +222,15 @@ test('a package is completed from the workers it names, whichever lead commissio
   // Without one of its workers on record nothing about the package is known.
   const unknown = packaged({reviewerId: 'nobody'});
   assert.equal(completeSmartCommands([unknown], facts(), NOW)[0], unknown);
+});
+
+test('the note of a commission says what the application does with the attempts its lead names', () => {
+  for (const [metered, stored] of [[true, [8, 8, 8, 8]], [false, [8, 8, 8, 1]]]) {
+    const note = commissioningSmartCapacityInstruction(capacity({metered}), NOW), shown = JSON.parse(note.slice(note.indexOf('{'), note.indexOf('. The numbers above')));
+    assert.ok(note.includes('the application writes parentObjective and the deadlines itself, sets maxAttempts to at most the maxAttempts above, raises tokens to estimate.tokens * maxAssignments,'), note);
+    assert.equal(shown.maxAttempts, 8);
+    assert.deepEqual([undefined, 20, 8, 1].map(maxAttempts => complete([packaged({maxAttempts})], {packages: packages({metered})})[0].maxAttempts), stored);
+  }
 });
 
 test('a figure above what a contract can state is written as the largest one that can be stated', () => {

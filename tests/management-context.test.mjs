@@ -116,6 +116,25 @@ test('selected evidence retains active assignments and only the latest terminal 
  assert.throws(()=>selectManagementEvidenceIds(bs,states.slice(1),['root','child']),/unreadable assignment status/);
 });
 
+// One mission creates its assignments at one moment. Whatever their random ids are, the lead gets what it decides by.
+for(const [name,jobs,expected] of [
+ ['the coding assignment of a finished coding run',['plan','implement','compose'],'implement'],
+ ['the coding assignment also after a corrected report',['plan','implement','compose',['revision','2026-03-02']],'implement'],
+ ['the written plan and not its planning step',['plan','compose'],'compose'],
+ ['the latest version of a returned plan',['plan','compose',['revision','2026-03-02']],'revision'],
+ ['the second review',['review',['review_again','2026-03-02']],'review_again'],
+ ['a planning step that is all there is',['plan'],'plan'],
+])test('a lead sees '+name,()=>{
+ for(const reversed of [false,true]){
+  const now=jobs.map(j=>Array.isArray(j)?j:[j,'2026-03-01']),id=(m,i)=>m+'-'+(reversed?9-i:i);
+  // An older mission with a coding assignment must not come back.
+  const old=['plan','implement','compose'].map((job_key,i)=>({id:id('old',i),job_key,mission_id:'old',status:'completed',at:'2026-02-01'}));
+  const current=now.map(([job_key,at],i)=>({id:id('new',i),job_key,mission_id:'new',status:'completed',at}));
+  const rows=[...old,...current],bindings=rows.map(r=>({assignment_id:r.id,node_id:'child',created_at:r.at}));
+  assert.deepEqual([...selectManagementEvidenceIds(bindings,rows,['root','child'])],[current.find(r=>r.job_key===expected).id],reversed?'reversed ids':'ids');
+ }
+});
+
 test('paginated management evidence loads every historical row and fails closed on a broken page',async()=>{
  const {completeManagementRows}=modules()('@/lib/projects/organization');
  const source=Array.from({length:421},(_,i)=>({id:String(i).padStart(4,'0'),value:'verified'}));

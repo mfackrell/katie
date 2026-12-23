@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
+import {measuring} from './helpers/start-measure.mjs';
 const plain=value=>JSON.parse(JSON.stringify(value));
 function fixture(){
  const id=randomUUID,projectId=id(),principal=id(),managerId=id(),managerAgent=id(),coderId=id(),reviewerId=id(),coderAgent=id(),reviewerAgent=id(),appointmentId=id();
@@ -24,7 +25,7 @@ function fixture(){
  let proof={commands:[command],sourceAssignmentId:job.payload.deterministicPackageCommissioning.sourceAssignmentId,responseHash:'b'.repeat(64),developmentInputChars:12119,sourceStateHash:'c'.repeat(64)};
  const rows={work_projects:[project],project_organization_nodes:nodes,managed_agents:team,project_organization_decisions:decisions,project_organization_scope_grants:grants,
   project_organization_assignments:[{assignment_id:appointment.id,node_id:principal},{assignment_id:job.id,node_id:principal}],mission_assignments:[appointment,job]};
- const db={from(table){let selected=rows[table]??[],single=false;const q={select(){return q;},eq(k,v){selected=selected.filter(r=>r[k]===v);return q;},in(k,ids){selected=selected.filter(r=>ids.includes(r[k]));return q;},order(){return q;},range(a,b){selected=selected.slice(a,b+1);return q;},single(){single=true;return q;},then(ok){return Promise.resolve({data:single?selected[0]??null:selected,error:null}).then(ok);}};return q;}};
+ const db={from(table){let selected=rows[table]??[],single=false;const q={select(){return q;},eq(k,v){selected=selected.filter(r=>r[k]===v);return q;},in(k,ids){selected=selected.filter(r=>ids.includes(r[k]));return q;},order(){return q;},range(a,b){selected=selected.slice(a,b+1);return q;},single(){single=true;return q;},maybeSingle(){single=true;return q;},then(ok){return Promise.resolve({data:single?selected[0]??null:selected,error:null}).then(ok);}};return q;}};
  const calls=[],stats={model:0,context:0};
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{
   calls.push({name,args:plain(args)});if(name==='project_provider_mode')return false;if(name==='project_usage_metered')return false;if(name==='project_org_retained_package_commands')return proof;if(name==='project_org_initial_development_scope')return null;if(name==='project_org_decide')return true;throw Error('Unexpected RPC '+name);
@@ -104,4 +105,18 @@ test('ordinary future management receives exact accepted role binding and per-ro
   assert.ok(instruction.includes('preserve package tokens and ceilingMicrousd'));return {text:JSON.stringify([f.command])};
  });
  assert.equal(f.calls.some(c=>c.name==='project_org_retained_package_commands'),false);
+});
+
+test('a package whose coding start does not fit is refused before the decision is saved, and an unknown size refuses nothing',async()=>{
+ const sizes=[['a start that fits',{},null],['a start over its limit',{agentLimit:1500},/^Start capacity exceeded: development\.objective [\d,]+ of 1,500 characters /],['an unknown size',null,null]];
+ for(const [name,limits,refusal] of sizes){
+  const f=fixture(),calls=[],client=f.load('@/lib/data/supabase/admin').getSupabaseAdminClient(),warn=console.warn;f.project.organization_version=1;
+  if(limits)client.rpc=measuring({},f.project,{...limits,calls}).rpc;
+  let error=null;console.warn=()=>{};try{await f.run();}catch(caught){error=caught;}finally{console.warn=warn;}
+  const saved=f.calls.filter(c=>c.name==='project_org_decide');
+  assert.deepEqual(calls.map(c=>[c.p_project,c.p_kind,c.p_command]),limits?[[f.project.id,'development',f.command]]:[],name);
+  if(!refusal){assert.equal(error,null,name);assert.deepEqual(saved.map(c=>c.args.p_commands),[[f.command]],name);continue;}
+  assert.match(error.message,refusal);assert.deepEqual([error.name,error.evidence.code,error.evidence.position],['ManagementCommandRejection','smart_contract_capacity',1]);
+  assert.match(error.evidence.proposalHash,/^[a-f0-9]{64}$/);assert.deepEqual(saved,[],'a refused decision saves none of its commands');
+ }
 });

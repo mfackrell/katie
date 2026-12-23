@@ -24,7 +24,14 @@ export function lifecycleContextLimit(role:unknown,mission:{project_kind?:unknow
  const gameAssessment=role==='review'&&mission?.project_kind==='assessment'&&(present(evidence?.gameContract)||present(evidence?.gameRules));
  return gameSpecification||gameAssessment?96000:DEFAULT_MISSION_INPUT_LIMIT;
 }
+/** What a request may hold. A report that its reviewer returned travels with that review: its request is composed for the
+ * size of its first version and takes that of the review only where it cannot be shortened to it. */
 export function missionInputLimit(claim:Claim):number {
+ const returned=claim.job.role==='revise'&&Boolean(claim.mission.project_id)&&['development','assessment'].includes(claim.mission.project_kind??'');
+ return returned?developmentPackageInputLimit('review',true):composedInputLimit(claim);
+}
+/** The size a request is composed for. */
+export function composedInputLimit(claim:Claim):number {
  const evidence=claim.mission.project_evidence as {projectProfile?:string;gameContract?:unknown;gameRules?:unknown;savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown;repositoryReading?:unknown;organizationNodeId?:unknown;providerContinuationWindow?:unknown}|null;
  // Management evidence includes source history, current SMART contracts and
  // worker results. Reuse the existing evidence envelope only for a project-
@@ -43,17 +50,18 @@ export function missionInputLimit(claim:Claim):number {
  // native counting and the existing fenced reservation still admit each call.
  const repositoryAudit=Boolean(claim.mission.repository_id)&&readOnlyRepositoryObjective(claim.mission.objective);
  const operationalAudit=/\baudit\b/i.test(claim.mission.objective)&&/\b(?:workflow|operational|assignment histor|execution record)/i.test(claim.mission.objective);
- const recoveredSpecificationStage=isPlanRevision(claim.mission)||['review','revise'].includes(claim.job.role)&&claim.mission.project_kind==='specification'&&Boolean(evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery);
+ // The review and the revision of a plan read its complete text beside the research and all earlier findings.
+ const reviewedSpecificationStage=isPlanRevision(claim.mission)||['review','revise'].includes(claim.job.role)&&claim.mission.project_kind==='specification'&&Boolean(claim.mission.project_id||evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery);
  // A specification is written and reviewed against the source of its repository; both fit one request with the plan.
  const readSpecification=claim.mission.project_kind==='specification'&&Boolean(evidence?.repositoryReading);
- // A complete generated game completion report must fit its independent review.
- // Keep compose output bounds unchanged; native token/$ admission is authoritative.
- const gameCompletionReview=claim.job.role==='review'&&Boolean(evidence?.gameContract||evidence?.gameRules)&&['development','assessment'].includes(claim.mission.project_kind??'');
+ // The independent review of a finished milestone or project reads the complete approved plan beside the report and the
+ // receipts of the work. Keep compose output bounds unchanged; native token/$ admission is authoritative.
+ const completionReview=claim.job.role==='review'&&Boolean(claim.mission.project_id||evidence?.gameContract||evidence?.gameRules)&&['development','assessment'].includes(claim.mission.project_kind??'');
  // Signed package evaluation must retain the complete current contract and evidence.
  // Use the existing large-input envelope only for this delegated management work.
  const packageManagement=Boolean(claim.mission.project_id)&&claim.mission.project_kind==='management'&&claim.job.role==='work'&&typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string';
- if(gameCompletionReview)return developmentPackageInputLimit('review',true);
- return packageManagement||finalStage&&((evidence?.projectProfile==='game'&&claim.mission.project_kind==='specification')||recoveredSpecificationStage||readSpecification||repositoryAudit||operationalAudit)?96000:DEFAULT_MISSION_INPUT_LIMIT;
+ if(completionReview)return developmentPackageInputLimit('review',true);
+ return packageManagement||finalStage&&((evidence?.projectProfile==='game'&&claim.mission.project_kind==='specification')||reviewedSpecificationStage||readSpecification||repositoryAudit||operationalAudit)?96000:DEFAULT_MISSION_INPUT_LIMIT;
 }
 /** Size the first audited deliverable for its full evidence-backed scope. A
  * known short word cap stays small; an unbounded audit must not buy a predictably
@@ -62,11 +70,11 @@ export function missionOutputLimit(claim:Claim,input:string):number {
  if(typeof claim.job.payload?.specificationPatchBaseHash==='string'||claim.job.role==='revise'&&typeof claim.job.payload?.revisionPatchBaseHash==='string')return 3000;
  if(['compose','revise'].includes(claim.job.role)){
   if(claim.mission.project_kind==='specification'&&(claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game')return (claim.mission.project_evidence as {specificationBudget?:{version?:number}})?.specificationBudget?.version===2?10000:16000;
-  // Recovery needs room for retained input findings, not a larger deliverable.
-  const evidence=claim.mission.project_evidence as {savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown;repositoryReading?:unknown}|null;
-  if(claim.mission.project_kind==='specification'&&evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery&&!isPlanRevision(claim.mission)&&!evidence?.repositoryReading)return 6000;
-  const limit=claim.mission.project_kind==='specification'?null:measureDeliverable(claim.mission.objective,'').wordLimit;
-  return missionInputLimit(claim)>48000&&(limit===null||limit>1200)?12000:6000;
+  // The text of a plan repeats its final browser contract in the last milestone, so it is longer than the size that is
+  // counted for it. specificationRetryOutputLimit offers this only where usage is no limit.
+  if(claim.mission.project_kind==='specification')return 12000;
+  const limit=measureDeliverable(claim.mission.objective,'').wordLimit;
+  return composedInputLimit(claim)>48000&&(limit===null||limit>1200)?12000:6000;
  }
  if(claim.job.role==='review'){
   // The existing fixed project phase contract has six required checks. Keep
@@ -99,7 +107,13 @@ export function researchToolCalls(remaining:number,inputTokens:number,outputToke
 // A schema retry may reserve less output, never more authority. Keep a useful
 // minimum and protect every later stage exactly as on the first attempt.
 export function specificationRoutingOutputFloor(claim:Claim,input:string){
- return typeof claim.job.payload?.specificationPatchBaseHash==='string'?3000:schemaRetry(claim)?6000:missionOutputLimit(claim,input);
+ return typeof claim.job.payload?.specificationPatchBaseHash==='string'?3000:schemaRetry(claim)||softwarePlan(claim)?SOFTWARE_PLAN_OUTPUT:missionOutputLimit(claim,input);
+}
+// The least output a plan without a game is written with, whatever its allowance.
+const SOFTWARE_PLAN_OUTPUT=6000;
+function softwarePlan(claim:Claim){
+ return claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)&&
+  (claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile!=='game';
 }
 function schemaRetry(claim:Claim){
  return claim.mission.project_kind==='specification'&&claim.job.role==='compose'&&
@@ -107,15 +121,19 @@ function schemaRetry(claim:Claim){
   (claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game'&&
   typeof claim.job.result?.rejectedSpecification==='string';
 }
-export async function specificationRetryOutputLimit(claim:Claim,inputTokens:number,desired:number){
- const modern=(claim.mission.project_evidence as {specificationBudget?:{version?:number}}|null)?.specificationBudget?.version===2;
- if(!schemaRetry(claim)&&!(modern&&['compose','revise'].includes(claim.job.role)))return desired;
+/** cutOff: the request repeats one whose answer was cut off, with the output that answer needs. */
+export async function specificationRetryOutputLimit(claim:Claim,inputTokens:number,desired:number,cutOff=false){
+ const modern=(claim.mission.project_evidence as {specificationBudget?:{version?:number}}|null)?.specificationBudget?.version===2,software=!cutOff&&softwarePlan(claim)&&desired>SOFTWARE_PLAN_OUTPUT;
+ if(!schemaRetry(claim)&&!software&&!(modern&&['compose','revise'].includes(claim.job.role)))return desired;
  const stages=specificationStages(claim),minimum=typeof claim.job.payload?.specificationPatchBaseHash==='string'?3000:6000;
  const future=claim.job.role==='revise'?stages.review_again:stages.review+stages.revision+stages.review_again;
  const capacity=await rpc<(MissionCapacity&{stageRemainingTokens:number})|null>('specification_call_capacity',{p_id:claim.job.id,p_lease:claim.job.lease});
  // Where usage is only recorded, later stages have their own room and need none kept from this call.
  const protectedTokens=capacity?.metered===true?0:future;
  const available=capacity?.authorized?Math.min(capacity.stageRemainingTokens,capacity.remainingTokens-protectedTokens)-inputTokens:0;
+ // More output for a plan without a game is an offer where usage is only recorded. A limit on usage can count what a
+ // request asks for in ways that are not visible here, so such a project asks for what it always did.
+ if(software)return capacity?.metered===true&&Number.isSafeInteger(available)?Math.max(SOFTWARE_PLAN_OUTPUT,Math.min(desired,available)):SOFTWARE_PLAN_OUTPUT;
  if(!Number.isSafeInteger(available)||available<minimum)throw new MissionAdmissionError(inputTokens+minimum+protectedTokens,capacity?{...capacity,reason:`Specification retry cannot fit: counted input ${inputTokens}, minimum output ${minimum}, stage remaining ${capacity.stageRemainingTokens}, mission remaining ${capacity.remainingTokens}, protected future stages ${protectedTokens}. No provider call was authorized.`}:capacity);
  return Math.min(desired,available);
 }

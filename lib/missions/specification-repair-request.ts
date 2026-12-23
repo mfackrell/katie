@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {WORKER_BASE} from './initial-review-request';
 import {GAME_SPECIFICATION_FORMAT,GAME_SPECIFICATION_EXECUTION_RULES} from '@/lib/projects/game-specification-format';
 import {getObjectiveFirstInstruction} from '@/lib/chat/deliverable-standard';
-import {projectPlanSchema,validateProjectPlan,gameSpecificationView,canonical} from '@/lib/projects/contract';
+import {projectPlanSchema,validateProjectPlan,specificationView,canonical} from '@/lib/projects/contract';
 import {gameAssessmentCapacity} from '@/lib/projects/game-evidence';
 import {gameCoverageRepair} from '@/lib/projects/game-coverage-repair.mjs';
 import {GAME_RULE_CATEGORIES} from '../../scripts/project-game-rules.mjs';
@@ -38,8 +38,8 @@ export function retainedSpecificationRepairRequest(claim:Claim,jobs:Assignment[]
  const covered=new Set(plan.game?.acceptance?.scenarios?.flatMap((s:Row)=>Array.isArray(s.ruleIds)?s.ruleIds:[])??[]);
  const missingRuleCoverage=plan.game?.rules?.rules?.filter((r:Row)=>r.status!=='unresolved'&&!covered.has(r.id)).map((r:Row)=>r.id)??[];
  const rejectedDraft={currentValidation,assessmentCapacity:gameAssessmentCapacity(plan),allowedRuleCategories:GAME_RULE_CATEGORIES,missingRuleCoverage,
-  uniqueCharacters:canonical(gameSpecificationView(plan)).length,uniqueCharacterLimit:40000,status:'REJECTED, not approved evidence',
-  specification:gameSpecificationView(plan),instruction:'Repair this saved draft against validation feedback and the original requirements. Server-generated contractRef/stepsRef resolve to the identical finalContract content. Return fully expanded JSON, never references. Prefer one complete milestone when the original brief permits it. Keep at most 100 total browser steps per contract; consolidate repeated setup while retaining all requirements. Also keep unique specification content below 40,000 characters.'};
+  uniqueCharacters:canonical(specificationView(plan)).length,uniqueCharacterLimit:40000,status:'REJECTED, not approved evidence',
+  specification:specificationView(plan),instruction:'Repair this saved draft against validation feedback and the original requirements. Server-generated contractRef/stepsRef resolve to the identical finalContract content. Return fully expanded JSON, never references. Prefer one complete milestone when the original brief permits it. Keep at most 100 total browser steps per contract; consolidate repeated setup while retaining all requirements. Also keep unique specification content below 40,000 characters.'};
  const input=requestWithReading(evidence?.repositoryReading as RepositoryReading|undefined,missionInputLimit(claim),repositoryReading=>JSON.stringify({
   objective:mission.objective,projectPhase:mission.project_kind,...(repositoryReading?{projectEvidence:{repositoryReading}}:{}),rejectedDraft,coverageRepair:gameCoverageRepair(plan),
   assignment:job.instruction,specificationValidationFeedback:job.result?.specificationValidationFeedback,evidence:[]}));

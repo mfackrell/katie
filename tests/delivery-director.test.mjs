@@ -39,9 +39,9 @@ const stage=data=>deliveryDirectorStage(data,96000);
 test('simultaneous compose and implementation preserve original evidence only on the active attempt',()=>{
  const data=fixture();
  const selected=selectManagementEvidenceIds(data.bindings,data.jobs,['root','coder','qa']);
- assert.deepEqual(selected,['q','z']);
+ assert.deepEqual(selected,['a','q'],'the lead judges the coded work, whichever of the two stands first');
  const ids=deliveryEvidenceIds(selected,[...data.jobs,{...data.jobs[0],id:'old',mission_id:'prior'}],'mission');
- assert.deepEqual(ids,['q','z','a']);
+ assert.deepEqual(ids,['a','q','z']);
  assert.deepEqual(deliveryEvidenceIds(selected,data.jobs,null),selected);
  const context=stage(data).input;
  assert.match(context,/Independent check/);

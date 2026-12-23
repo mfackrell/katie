@@ -1,10 +1,12 @@
 import {z} from 'zod';
-import {projectPlanSchema,browserContract,digest} from './contract';
+import {projectPlanSchema,browserContract,digest,specificationView,type ProjectPlan} from './contract';
 import {projectRpc,type Project} from './store';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {readTask} from '@/lib/agents/store';
 import {parseCompletionReceipt,projectAcceptanceSchema} from '@/lib/agents/development';
 import {loadRetainedReviewSettlement} from '@/lib/agents/retained-review';
+import {priorTechnicalEvidence} from '@/lib/missions/research-evidence';
+import {stepsNotShown} from '@/lib/missions/development-package-evidence';
 
 const sha=z.string().regex(/^[a-f0-9]{40}$/);
 const sourceSchema=z.object({
@@ -97,7 +99,28 @@ export function projectFollowupBaseline(value:ProjectFollowupSource):string {
     return head;
 }
 
-export function projectFollowupPlanningEvidence(value:ProjectFollowupSource){
+type Row=Record<string,unknown>;
+const row=(value:unknown):Row|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Row:null;
+/** The same record without the checks and screens that passed. */
+const unpassed=(value:unknown):unknown=>Array.isArray(value)?value.filter(item=>row(item)?.passed!==true).map(unpassed)
+    :row(value)?Object.fromEntries(Object.entries(value as Row).map(([key,item])=>[key,unpassed(item)])):value;
+/** Shorter forms of the complete evidence, the longest first: without what this mission or the plan itself states as
+ * well, then without the steps of the engine scenarios, at last without those of the browser scenarios. */
+function shorterEvidence(complete:Row,plan:ProjectPlan|null,ownObjective:string):Row[]{
+    const stated=['objective','clarifications','requestedChange'].filter(key=>complete[key]&&ownObjective.includes(String(complete[key])));
+    const short:Row={...Object.fromEntries(Object.entries(complete).filter(([key])=>!stated.includes(key))),
+        preview:unpassed(complete.preview),technicalHistory:unpassed(row(priorTechnicalEvidence({priorProject:complete}).priorProject)?.technicalHistory),
+        shorterForm:'This start has no room for the complete record of the prior project, which stays saved there. This form leaves out what this mission states itself and every check and screen that passed, and says how many steps a scenario has where it does not show them. Every requirement, rule, path and scenario name is complete.'};
+    if(!plan)return [short];
+    const view=specificationView(plan),without=(kinds:string[]):Row=>{
+        const bare=<T>(kind:string,scenario:T):T=>kinds.includes(kind)&&Array.isArray(row(scenario)?.steps)?stepsNotShown(scenario as T&{steps:unknown[]}) as T:scenario;
+        return {...short,savedSpecification:{...row(complete.savedSpecification),finalContract:{...plan.finalContract,scenarios:plan.finalContract.scenarios.map(scenario=>bare('browser',scenario))},
+            ...(view.game?{game:{...view.game,acceptance:{...view.game.acceptance,scenarios:view.game.acceptance.scenarios.map((scenario:Row)=>bare(String(scenario.kind),scenario))}}}:{})}};
+    };
+    return [without([]),...(plan.game?[without(['model'])]:[]),without(['model','browser'])];
+}
+/** The evidence of the predecessor in every form that a start may take from it, the longest first. */
+export function projectFollowupPlanningEvidence(value:ProjectFollowupSource,ownObjective:string){
     const s=value.source, spec=s.spec;
     const evidence={
         sourceProjectId:value.sourceProjectId,requestedChange:value.requestedChange,
@@ -112,6 +135,8 @@ export function projectFollowupPlanningEvidence(value:ProjectFollowupSource){
             ...(spec.game?{game:spec.game}:{})}}:{}),
         note:'Prior project source and requirements are planning evidence only. A saved specification is approved only when scopeApproved is true. Preserve its implementation paths and original requirements while applying the requested change. Resolve only material new ambiguities; do not re-research already source-grounded rules. Unaccepted original work remains unaccepted. Historical scope, budget, browser results and acceptance do not authorize or verify this new objective; obtain its own financial and exact scope approval, implementation and independent acceptance.',
     };
-    if(JSON.stringify(evidence).length>24000)throw Error('Prior project evidence exceeds its bounded planning input; original requirements were not truncated');
-    return evidence;
+    const limit=24000,size=(form:Row)=>JSON.stringify(form).length,forms=[evidence,...shorterEvidence(evidence,spec,ownObjective)],fitting=forms.filter(form=>size(form)<=limit);
+    // The stop that follows states both numbers.
+    if(!fitting.length)throw Object.assign(Error('Prior project evidence exceeds its bounded planning input; original requirements were not truncated'),{chars:Math.min(...forms.map(size)),limit});
+    return fitting;
 }

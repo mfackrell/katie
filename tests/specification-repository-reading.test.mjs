@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
+import {planRoom} from './helpers/plan-room.mjs';
 
 // A specification names files, selectors, texts and tests. Its writer and reviewers used to have the research only, which
 // reads the web, so plans were written against a repository nobody had looked at, and refused for that. These tests run
@@ -19,7 +20,8 @@ const long=Array.from({length:3000},(_,i)=>`export const value${i} = "${'v'.repe
 // The modules are compiled once. desk is the world whose step runs.
 let desk;
 const shared=modules({'@octokit/rest':{Octokit:class{constructor(){return new desk.GitHub();}}},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>desk.db},
- '@/lib/missions/store':{readMission:id=>desk.readMission(id),rpc:(name,args)=>desk.rpc(name,args)}});
+ '@/lib/missions/store':{readMission:id=>desk.readMission(id),rpc:(name,args)=>desk.rpc(name,args)},
+ '@/lib/projects/start-capacity':planRoom(modules())['@/lib/projects/start-capacity']});
 const ADVICE='The restart control #restart does not exist in the repository.',FAILURE='#restart is not in app/board/page.tsx.',FAILED='requirement:assigned-outcome: '+FAILURE;
 function world({profile='software',covered=true,repository=true,answers,evidence={},objective='Upgrade the live board so that its opponent plans ahead.',sources=files,down=false,savedNull=false,readFails='',oldSchema=false,earlier=[],result=null,advice=ADVICE,failure=FAILURE}={}){
  const id=randomUUID,writer=id(),reviewer=id(),game=gameFixture(),faults={down,readFails};
@@ -231,7 +233,9 @@ test('a revision gets the advice of its reviewer beside the checks that failed',
  assert.ok(JSON.parse((await long.run('revision')).call.input).priorReviewFindings[0].findings.includes(advice));
  for(const failure of [FAILURE,'y'.repeat(6000)]){
   const limited=world({covered:false,failure});await limited.run('compose');
-  assert.equal((await limited.run('review')).commit.p_children[0].instruction,instruction+'requirement:assigned-outcome: '+failure,'a limited project keeps its requests');
+  const {commit:kept}=await limited.run('review');
+  assert.equal(kept.p_children[0].instruction,(instruction+'requirement:assigned-outcome: '+failure).slice(0,5000),'a limited project keeps its requests; a longer instruction cannot be saved');
+  assert.ok(kept.p_result.findings.join('\n').includes(failure));
  }
 });
 test('a choice of files leaves the worker most of its time',async()=>{
@@ -251,6 +255,22 @@ test('a large plan with many findings keeps every finding, and only the reading 
  assert.ok(call.input.length>70000,'the case is as large as it means to be');
  assert.equal(JSON.stringify(seen).match(/Finding \d+: f{3500}/g).length>=12,true);
  assert.equal(seen.projectEvidence.repositoryReading.files.find(f=>f.path==='app/board/page.tsx').truncated,false);
+});
+test('the next version of a large plan keeps the source, the plan and the newest review, however many reviews came before',async()=>{
+ const earlier=world(),large=(plan,mark)=>{plan.requirements=Array.from({length:30},(_,i)=>`Requirement ${i} ${mark} `+'q'.repeat(470));plan.milestones[0].instruction='Change chooseOpponentMove '+'m'.repeat(3400);};
+ large(earlier.plan,'refused');await earlier.run('compose');
+ const reviews=Array.from({length:12},(_,i)=>({...earlier.jobs[1],id:randomUUID(),status:'completed',result:{verdict:'changes_requested',findings:[`Finding ${i} `+'f'.repeat(7000)],checks:[]}}));earlier.jobs.push(...reviews);
+ const ids=job=>({sourceJobId:job.id,sourceMissionId:earlier.mission.id});
+ const w=world({...LARGE,earlier:[earlier],evidence:{planRevision:true,reviewedResearch:{reviewedMissionId:randomUUID(),text:'r'.repeat(30000)},savedSpecificationCheckpoint:{...ids(earlier.jobs[0]),status:'revise'},specificationRecovery:{priorReviews:reviews.map(ids),diagnostics:[]}}});
+ w.mission.project_id=earlier.mission.project_id;
+ for(const [key,list,answer,shown] of [['compose','priorReviewFindings','second','refused'],['review','priorFindings','second','second'],['revision','priorReviewFindings','third','second'],['review_again','priorFindings','third','third']]){
+  large(w.plan,answer);const {call}=await w.run(key),request=list==='priorFindings'?candidate(call.input):JSON.parse(call.input);
+  assert.ok(call.input.length<=96000,key);assert.equal(request.objective,w.mission.objective);
+  const [newest]=request[list];assert.ok(newest.findings.join('').length>=(key==='compose'||key==='review'?7000:ADVICE.length),key+' has the complete newest review');
+  assert.ok(call.input.includes('Requirement 29 '+shown),key+' has the complete plan');
+  assert.ok(request.projectEvidence.repositoryReading.files.map(f=>f.excerpt).join('').length>20000,key+' has the source');
+  assert.ok(request.olderReviewsLeftOut>=11);
+ }
 });
 test('a request whose other evidence leaves no room for the reading is sent without it and never cut',async()=>{
  const write=async length=>{const w=world({evidence:{reviewedResearch:{text:'r'.repeat(length)}}}),{call}=await w.run('compose'),request=JSON.parse(call.input);assert.ok(w.reading());return{input:call.input,request};};
