@@ -45,6 +45,13 @@
   min-height: 1.5em;
 }
 
+.ttt-ai-notice {
+  margin: 0;
+  min-height: 1.3em;
+  color: #b42318;
+  text-align: center;
+}
+
 #board {
   width: min(80vmin, 320px);
   aspect-ratio: 1;
