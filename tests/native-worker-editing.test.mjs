@@ -3,7 +3,7 @@
 // delivery plan gets beyond that is in native-worker-room.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,existsSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,existsSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,relative} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -21,7 +21,7 @@ const scripted=(turns=[])=>{
  class Codex{
   constructor(options){seen.options=options;}
   startThread(){seen.threads++;return {id:'thread-1',runStreamed:async input=>{
-   const script=turns[seen.inputs.length]??{};seen.inputs.push(input);
+   const script=turns[seen.inputs.length]??{};seen.inputs.push(input);script.act?.();
    return {events:(async function*(){
     yield {type:'item.completed',item:{type:'agent_message',text:script.message??'turn '+seen.inputs.length}};
     if(script.fail)yield {type:'turn.failed',error:{message:'synthetic failure'}};
@@ -97,7 +97,7 @@ test('a failed or incomplete follow-up fails the phase like any other turn; revi
 });
 
 test('the follow-up is general: no project, tool vendor or amount is named',()=>{
- assert.match(NATIVE_UNCHANGED_FOLLOW_UP,/without changing any file/);
+ assert.match(NATIVE_UNCHANGED_FOLLOW_UP,/without changing any file in your write scope/);
  assert.match(NATIVE_UNCHANGED_FOLLOW_UP,/write the file with another shell command/);
  assert.match(NATIVE_UNCHANGED_FOLLOW_UP,/Nobody can answer questions, enable tools or widen your scope/);
  assert.doesNotMatch(NATIVE_UNCHANGED_FOLLOW_UP,/tic|milestone|issue|\d/i);
@@ -142,6 +142,20 @@ test('in a tree that holds restored work, only a further change counts as a chan
 });
 
 const read=file=>readFileSync(file,'utf8');
+test('a turn that changed only files outside the approved paths is followed up, because the host puts those back',async()=>{
+ const child=read('scripts/benchmark/native-development-child.mjs'),start=child.indexOf('const followUp='),measure=child.slice(start,child.indexOf('const {reviewMessage}=',start));
+ for(const [name,unfinished,told] of [['a clean checkout',false,true],['a tree with restored work',true,true],['outside and inside',false,false]]){
+  const root=mkdtempSync(join(scratchRoot,'scope-')),write=(file,text)=>{mkdirSync(join(root,file,'..'),{recursive:true});writeFileSync(join(root,file),text);};
+  const git=(...args)=>execFileSync('git',['-C',root,'-c','user.name=Synthetic','-c','user.email=synthetic@example.invalid',...args],{stdio:['ignore','pipe','pipe']});
+  git('init','-q');write('app/[id]/page.tsx','one\n');write('next-env.d.ts','one\n');git('add','-A');git('commit','-qm','baseline');
+  if(unfinished)write('app/[id]/half.ts','half');
+  // The child's own lines, with the paths that the host hands over. A path may hold characters that Git reads as a pattern.
+  const unchanged=vm.runInNewContext(measure+'unchanged',{reviewing:false,root,worktreeMatchesHead,worktreeState,process:{env:{KATIE_NATIVE_UNCHANGED_FOLLOW_UP:'1',KATIE_NATIVE_WRITE_SCOPE:JSON.stringify(['app/[id]/','lib/new/engine.ts'])}}});
+  const {Codex,seen}=scripted([{act:()=>{write('next-env.d.ts','rewritten by a build\n');write('test-results/run.txt','x');if(!told)write('lib/new/engine.ts','export {};');},message:'I checked everything. Next I would write the engine.'},{act:()=>write('app/[id]/page.tsx','two\n')}]);
+  const args=base(),result=await executeSharedNativePhase({...args,Codex,unchanged});
+  assert.deepEqual([seen.inputs,result.followedUp],[told?[args.prompt,NATIVE_UNCHANGED_FOLLOW_UP]:[args.prompt],told],name);
+ }
+});
 test('workers are told how to edit; reviewers are not; the host switches the follow-up on for writing phases under a plan',()=>{
  const child=read('scripts/benchmark/native-development-child.mjs');
  const start=child.indexOf('const prompts='),end=child.indexOf('const {reviewMessage}=',start);
@@ -156,12 +170,13 @@ test('workers are told how to edit; reviewers are not; the host switches the fol
  for(const phase of ['review','final-review'])assert.doesNotMatch(prompt(phase),/EDITING FILES/);
  // The child examines the work tree only when the host asked for it, and never for a review.
  assert.match(child,/const followUp=!reviewing&&process\.env\.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1';/);
- assert.match(child,/const restored=followUp&&!worktreeMatchesHead\(root\)\?worktreeState\(root\):null;/);
- assert.match(child,/const unchanged=followUp\?\(\)=>restored\?worktreeState\(root\)===restored:worktreeMatchesHead\(root\):null;/);
+ assert.match(child,/const restored=followUp&&!worktreeMatchesHead\(root,writeScope\)\?worktreeState\(root,writeScope\):null;/);
+ assert.match(child,/const unchanged=followUp\?\(\)=>restored\?worktreeState\(root,writeScope\)===restored:worktreeMatchesHead\(root,writeScope\):null;/);
  assert.match(child,/prompt:anchored\+nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\),worker\),reviewImages,unchanged,worker:/);
  const host=read('scripts/benchmark/native-development-host.mjs');
- // Only where a delivery plan caps the phase: never under the earlier forecast rules, never for a review.
- assert.match(host,/\.\.\.\(planGated&&!forecastRules&&!reviewing\?\['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1'\]:\[\]\)/);
+ // Only where a delivery plan caps the phase: never under the earlier forecast rules, never for a review. With it go the
+ // approved paths, the only ones whose changes the host keeps.
+ assert.match(host,/\.\.\.\(planGated&&!forecastRules&&!reviewing\?\['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1','--setenv','KATIE_NATIVE_WRITE_SCOPE',JSON\.stringify\(wipContext\.allowedPaths\)\]:\[\]\)/);
  // The real SDK qualification writes one authorized file with the SDK's own patch command inside the real container.
  const probe=read('scripts/benchmark/native-development-child-contained-probe.mjs');
  assert.match(probe,/apply_patch <<'PATCH'/);

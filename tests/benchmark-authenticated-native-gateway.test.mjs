@@ -1,5 +1,8 @@
 import test,{mock} from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
+import {NATIVE_WORKER} from '../scripts/benchmark/shared-native-policy.mjs';
 import {nativeGatewayFailureClass} from '../scripts/benchmark/native-http-bridge.mjs';
 import {classifyNativeStop,createNativePhaseBudget} from '../scripts/benchmark/native-run-policy.mjs';
 import {forwardAuthorizedModelRequest,tokenDigest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
@@ -77,6 +80,24 @@ test('a missing answer of the database refuses the call but is no stopped grant 
   for(const data of [false,null,'true',undefined])assert.deepEqual(await call({answers:[{data,error:null}]}),[1,0,'GATEWAY_EXECUTION_STOPPED','scope_or_authority',0],String(data));
   for(const reservation of [no,{data:null,error:{message:'denied'}},{data:null,error:null,status:200},{data:null,error:null,status:204}])assert.deepEqual(await call({answers:[live],reservation}),[1,0,'GATEWAY_ADMISSION_DENIED','scope_or_authority',0],'a refusal is one');
  }finally{mock.timers.reset();}
+});
+
+test('a settlement that the database did not answer is asked again, so a paid reply is not lost with its run',async()=>{
+ const host=readFileSync('scripts/benchmark/native-development-host.mjs','utf8'),start=host.indexOf('recordReceipt:async(')+'recordReceipt:'.length,end=host.indexOf('\n }\n});',start)+3;
+ const settling=async(answers,worker=NATIVE_WORKER)=>{
+  const asked=[],waited=[],context={db:{rpc:async(name,args)=>{asked.push(JSON.stringify([name,args]));return answers[Math.min(asked.length,answers.length)-1];}},
+   task4a:false,worker,lastCompleted:{},capacityPhase:null,capacityReceipts:[],setTimeout:(done,ms)=>{waited.push(ms/1000);done();}};
+  const outcome=await vm.runInNewContext('('+host.slice(start,end)+')',context)({requestKey:'call',operationId:'operation',providerRequestId:'provider',actualTokens:5,usage:{total_tokens:5}}).then(()=>context.lastCompleted.modelCall.settlement,error=>error.message);
+  assert.equal(new Set(asked).size,1,'it is always the same settlement');return [outcome,asked.length,waited];
+ };
+ const away={data:null,error:{message:'TypeError: fetch failed'},status:0},busy={data:null,error:{message:'canceling statement due to statement timeout'},status:500};
+ const done={data:'settled',error:null,status:200},refused={data:null,error:{message:'immutable provider usage conflict'},status:400},[first,second,third]=NATIVE_WORKER.pauses;
+ assert.deepEqual(await settling([done]),['settled',1,[]]);
+ assert.deepEqual(await settling([away,done]),['settled',2,[first]]);
+ assert.deepEqual(await settling([busy,{...away,status:503},{...done,data:'overrun'}]),['overrun',3,[first,second]]);
+ assert.deepEqual(await settling([away]),['NATIVE_LINKED_RECEIPT_NOT_RECONCILED',4,[first,second,third]]);
+ for(const answer of [refused,{...done,data:'reserved'},{...done,data:null}])assert.deepEqual(await settling([answer,done]),['NATIVE_LINKED_RECEIPT_NOT_RECONCILED',1,[]],'an answer is one');
+ assert.deepEqual(await settling([away,done],null),['NATIVE_LINKED_RECEIPT_NOT_RECONCILED',1,[]],'a run without a delivery plan keeps the rule it had');
 });
 
 test('contained four-phase provider cycle meters implementation, review, repair and final review',async()=>{

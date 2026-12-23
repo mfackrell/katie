@@ -4,6 +4,7 @@ import {lstatSync,readFileSync,readlinkSync} from 'node:fs';
 import {join} from 'node:path';
 export const NATIVE_EXECUTION_EVIDENCE_VERSION='bounded-execution-v1';
 const hash=value=>createHash('sha256').update(String(value??'')).digest('hex');
+const under=paths=>paths?.length?['--',...paths]:[];
 export function sanitizeEvidence(value,secrets=[],limit=1600){
  let text=String(value??'');
  for(const secret of secrets.filter(Boolean))text=text.split(secret).join('[REDACTED]');
@@ -37,16 +38,17 @@ export function summarizeNativeEvent(event,secrets=[]){
 // True only when git positively reports that the work tree holds nothing to commit: no tracked
 // change against the committed head and no untracked file. A work tree that already carries
 // restored work in progress is therefore never "unchanged". Reads only; false when it cannot be told.
-export function worktreeMatchesHead(root){
+// `paths` (optional, also below): only what lies there counts, because the host puts back every other change.
+export function worktreeMatchesHead(root,paths=null){
  try{
-  return execFileSync('git',['-c','core.hooksPath=/dev/null','status','--porcelain=v1','-z','--untracked-files=all'],
+  return execFileSync('git',['--literal-pathspecs','-c','core.hooksPath=/dev/null','status','--porcelain=v1','-z','--untracked-files=all',...under(paths)],
    {cwd:root,timeout:60000,maxBuffer:64*1024*1024,stdio:['ignore','pipe','ignore']}).length===0;
  }catch{return false;}
 }
 // What the work tree holds beyond its commit, as one value: two equal values mean that nothing was written in between, also in a
 // tree that a run restored with unfinished work. Null when it cannot be told.
-export function worktreeState(root){
- const git=(...args)=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:root,timeout:60000,maxBuffer:64*1024*1024,stdio:['ignore','pipe','ignore']});
+export function worktreeState(root,paths=null){
+ const git=(...args)=>execFileSync('git',['--literal-pathspecs','-c','core.hooksPath=/dev/null',...args,...under(paths)],{cwd:root,timeout:60000,maxBuffer:64*1024*1024,stdio:['ignore','pipe','ignore']});
  try{
   const state=createHash('sha256').update(git('diff','--no-ext-diff','--no-textconv','--binary','HEAD'));
   for(const path of git('ls-files','-z','--others','--exclude-standard').toString().split('\0').filter(Boolean)){
