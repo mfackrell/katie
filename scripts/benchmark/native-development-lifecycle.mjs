@@ -96,7 +96,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
    if(!gate.allowed){publish();throw nativeStopError('run_time_exhausted','verification','verification needs '+gate.required+'s but '+Math.max(0,gate.remaining)+'s remain before the run deadline');}
   }
   const result=await verifyCandidate(head);
-  if(verificationInconclusive(result))throw nativeStopError('infrastructure','verification','deterministic verification was inconclusive; nothing is concluded about the candidate. '+verificationOpenStages(result));
+  if(verificationInconclusive(result,{anyOpenStage:!verifyFirst}))throw nativeStopError('infrastructure','verification','deterministic verification was inconclusive; nothing is concluded about the candidate. '+verificationOpenStages(result));
   return result;
  };
  const review=async phase=>{

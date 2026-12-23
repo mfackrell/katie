@@ -94,6 +94,10 @@ test('a stage that failed is repaired although another one stayed open',async()=
  const l=lifecycle({options:{verifyCandidate:async h=>checks++?{head:h,passed:true,detail:'ok'}:{head:h,passed:false,detail:'x',structured}}});
  await l.run();
  assert.deepEqual(l.phases(),['implementation','repair','final-review']);
+ // A run outside a delivery plan (a provider trial, a benchmark arm, Task 4A) stops there as it always did, before any paid review.
+ checks=0;const earlier=lifecycle({options:{verifyFirst:false,verifyCandidate:async h=>checks++?{head:h,passed:true,detail:'ok'}:{head:h,passed:false,detail:'x',structured}}});
+ await assert.rejects(earlier.run(),error=>error.nativeStop?.kind==='infrastructure'&&/nothing is concluded about the candidate\. gate: The verifier's 45 min limit/.test(error.message));
+ assert.deepEqual(earlier.phases(),['implementation']);
  const findings=l.events.find(event=>event.phase==='repair').findings;
  assert.match(findings,/\[text-contrast\] — element #hint — 2\.9:1 is below 4\.5:1\./);
  assert.match(findings,/Stages without a result, for reasons that are not in this candidate: gate \(The verifier's 45 min limit for this stage expired\.\)\. They are checked again after the repair\./);

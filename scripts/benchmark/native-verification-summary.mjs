@@ -126,11 +126,12 @@ const openStagesOf=structured=>structured.stages.filter(stage=>stage.status==='i
 // True when the verifier could not reach a conclusion about the candidate
 // (its own infrastructure failed): a typed stop, never repair input. A stage that
 // failed is a conclusion, also beside one that stayed open: it is repaired now, and
-// the next verification looks at every stage again.
-export function verificationInconclusive(verification){
+// the next verification looks at every stage again. The runs outside a delivery plan
+// (`anyOpenStage`) keep the rule they had: one open stage, and nothing is concluded.
+export function verificationInconclusive(verification,{anyOpenStage=false}={}){
  if(!verification||typeof verification!=='object')return false;
  const structured=structuredOf(verification);
- return structured?openStagesOf(structured).length>0&&!failedStagesOf(structured).length:verification.inconclusive===true;
+ return structured?openStagesOf(structured).length>0&&(anyOpenStage||!failedStagesOf(structured).length):verification.inconclusive===true;
 }
 // Which stages stayed open and why, for the text of that stop.
 export function verificationOpenStages(verification){
