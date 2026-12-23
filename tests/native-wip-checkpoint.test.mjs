@@ -180,3 +180,30 @@ test('under a plan, a committed folder outside that became a file is left out of
  assert.equal(f.git('diff','--name-only','HEAD',saved.checkpointSha),'app/pilot/a.mjs');
  assert.throws(()=>createNativeWipCheckpointer({...f.options,identity:{...f.options.identity,runId:'124'}}).save({phase:'repair'}),/NATIVE_WIP_CHECKPOINT_DENIED/);
 });
+
+test('under a plan, a request that changed nothing leaves no further tag, and a long history of saved work stays readable',async t=>{
+ const {recoveryRefs,MAX_CHECKPOINT_REFS}=await import('../scripts/benchmark/native-wip-recovery.mjs');
+ const call=n=>({modelCall:{requestKey:'call-'+n,operationId:'operation-'+n,actualTokens:1000+n,settlement:'settled'}});
+ const tags=f=>recoveryRefs(f.repo,f.options.identity.taskId).length;
+ const f=fixture(t),head=f.implementation(),wip=createNativeWipCheckpointer({...f.options,leaveOutRefused:true}),at={phase:'repair',checkpointSha:head,nativeRounds:{key:'plan',repairs:1}};
+ const save=(lastCompleted,change={})=>wip.save({phase:'repair',lastCompleted:{...at,...lastCompleted},...change});
+ f.file('app/pilot/a.mjs','first part');const unpaid=save({});
+ // The next host needs a settled call to authenticate a repair: the first record that names one is always kept.
+ const first=save(call(1));assert.notEqual(first.ref,unpaid.ref);assert.equal(first.lastCompleted.modelCall.requestKey,'call-1');
+ for(const n of [2,3,4])assert.equal(save(call(n)),first,'only a later settled request');
+ assert.equal(tags(f),2);
+ f.file('app/pilot/a.mjs','second part');const second=save(call(5));
+ assert.equal(second.lastCompleted.modelCall.requestKey,'call-5');assert.equal(tags(f),3,'a changed source');
+ save({...call(6),nativeRounds:{key:'plan',repairs:2}});assert.equal(tags(f),4,'a changed position');
+ save({...call(7),nativeRounds:{key:'plan',repairs:2}},{reviewFindings:'Fix b as well'});assert.equal(tags(f),5,'other findings');
+ save(call(8),{boundary:true});assert.equal(tags(f),6,'the end of a run');
+ // The benchmark arms keep one record per request.
+ const arm=fixture(t);arm.implementation();const plain=createNativeWipCheckpointer(arm.options);arm.file('app/pilot/a.mjs','first part');
+ for(const n of [1,2,3])plain.save({phase:'repair',lastCompleted:{...at,...call(n)}});
+ assert.equal(tags(arm),3);
+ // The tags of a task are never removed. Those of many long runs do not keep the next host from starting.
+ const add=(from,to)=>execFileSync('git',['--git-dir='+f.remote,'update-ref','--stdin'],{stdio:['pipe','pipe','pipe'],
+  input:Array.from({length:to-from},(_,index)=>`create refs/tags/katie-wip/${f.options.identity.taskId}/99-1/${from+index} ${head}\n`).join('')});
+ add(6,1500);assert.equal(tags(f),1500);
+ add(1500,MAX_CHECKPOINT_REFS);assert.throws(()=>tags(f),/checkpoint selection exceeds bounds/);
+});

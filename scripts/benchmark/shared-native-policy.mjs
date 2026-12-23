@@ -21,7 +21,7 @@ export const NATIVE_WORKER=Object.freeze({
  // What reaches the model of one command output (about four bytes a token), and the size of the conversation at which
  // the SDK replaces its older part by a summary. One gateway request holds at most 120,000 tokens, the reply included.
  // The summary is all that the session keeps: it never has less room than `handoffTokens`, its reasoning included. Two
- // whole outputs of one more reply still fit beside it; before a longer conversation, its oldest part is left out.
+ // whole outputs of one more reply still fit beside it; of a longer conversation, the oldest outputs are left out.
  commandOutputTokens:10000,compactTokens:80000,handoffTokens:12000,
  // Of all that a worker was told, the SDK's summary keeps 80,000 bytes and cuts the middle out of the rest. An owner request
  // that does not fit there with the platform's own instructions is read from its file instead of standing in the prompt.
@@ -33,14 +33,14 @@ export const NATIVE_COMMAND_OUTPUT_BYTES=NATIVE_WORKER.commandOutputTokens*4;
 // What a worker is asked for when its conversation is full. The SDK's own text wants the summary concise. In the first real
 // round that wrote code, four such summaries kept a page or less of what had been read, once a single sentence, and the
 // worker read the same sources again after each of them.
-export const NATIVE_HANDOFF_REQUEST=`Your conversation is full. Everything in it is removed now, except the instructions, the request and your answer to this message. Do not run a command. Write the handoff with which you finish the work without reading the same files again.
+export const NATIVE_HANDOFF_REQUEST=`Your conversation is full. Everything in it is removed now, an earlier handoff too, except the instructions, the request and your answer to this message. Do not run a command: this answer does not end your turn. Write the handoff with which you finish the work without reading the same files again, and take over what still holds of an earlier one.
 
 Write down, with exact names:
 
 STATE: for each file of the work whether it is finished, begun (and what it still lacks) or not started.
 FACTS: for every source file that matters for the rest of the work its path, the exported names you will use with their complete signatures and types, how other code calls them, the short passages that your code has to match, and the line numbers at which longer passages stand.
 RULES: the conventions of this repository that apply, your decisions with their reasons, and what you tried without success.
-CHECKS: the commands that work here and what each of them reported last.
+CHECKS: the commands that work here, what each of them reported last, and the session ID of one that still runs.
 NEXT: the remaining steps in their order. The first one writes a file or runs a check.
 
 Be complete rather than short: whatever is missing here has to be read again.`;
@@ -49,6 +49,9 @@ Be complete rather than short: whatever is missing here has to be read again.`;
 export const NATIVE_ROUND_END_NOTICE='Platform notice: this round has used all of its model requests, so no further command can run in it. The files changed so far are kept and are verified next.';
 export const NATIVE_REPLY_CUT_NOTICE='Platform notice: the last reply was longer than one reply can be. It was cut off and nothing of it was carried out.';
 export const NATIVE_CONVERSATION_FULL_NOTICE='Platform notice: this conversation has no room for another request. The files changed so far are kept.';
+// A conversation that is too long to be summarized is shortened by the outputs of its oldest commands first. The SDK would
+// begin with the request, the rules of the platform and the previous handoff. This sentence takes the place of each output.
+export const NATIVE_OUTPUT_LEFT_OUT_NOTICE='Platform notice: this output is left out here, because the whole conversation does not fit into one request. What the work still needs of it has to be read again.';
 // The SDK hands a picture that its own tool opened to the model. Only the screenshots of a review may reach it, and they are
 // attached to the request, so this sentence takes the place of any other picture.
 export const NATIVE_PICTURE_NOTICE='Platform notice: pictures cannot be opened here. The screenshots that belong to a review are attached to its request.';

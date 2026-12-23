@@ -16,7 +16,7 @@ import {forwardAuthorizedModelRequest} from '../scripts/benchmark/authenticated-
 import {createNativeReasoningProvenance} from '../scripts/benchmark/native-request-admission.mjs';
 import {createResponsesProvider,patientFetch} from '../scripts/benchmark/native-provider-receipts.mjs';
 import {executeSharedNativePhase,NATIVE_UNCHANGED_FOLLOW_UP,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW} from '../scripts/benchmark/shared-native-phase.mjs';
-import {nativeCodexConfig,NATIVE_WORKER,NATIVE_COMMAND_OUTPUT_BYTES,NATIVE_HANDOFF_REQUEST,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE} from '../scripts/benchmark/shared-native-policy.mjs';
+import {nativeCodexConfig,NATIVE_WORKER,NATIVE_COMMAND_OUTPUT_BYTES,NATIVE_HANDOFF_REQUEST,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE,NATIVE_OUTPUT_LEFT_OUT_NOTICE} from '../scripts/benchmark/shared-native-policy.mjs';
 
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const scratchRoot=mkdtempSync(join(tmpdir(),'native-worker-room-'));
@@ -56,7 +56,7 @@ test('every session of a worker reasons; a run without a delivery plan keeps its
  assert.match(config,new RegExp('^tool_output_token_limit = '+NATIVE_WORKER.commandOutputTokens+'$','m'));
  assert.match(config,new RegExp('^model_auto_compact_token_limit = '+NATIVE_WORKER.compactTokens+'$','m'));
  assert.ok(config.indexOf('tool_output_token_limit')<config.indexOf('[model_providers'),'settings of the SDK itself stand before the first table');
- assert.doesNotMatch(nativeCodexConfig(),/token_limit|features/);
+ assert.doesNotMatch(nativeCodexConfig(),/token_limit|features|compact/,'a run without a delivery plan is summarized as the SDK does it');
  // A summary would take the screenshots and the differences from a review: it keeps its conversation or starts anew.
  for(const phase of ['implementation','repair'])assert.equal(nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER,phase),config);
  for(const phase of ['review','final-review'])assert.equal(nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER,phase),config.replace(/^model_auto_compact_token_limit.*\n^compact_prompt.*\n/m,''));
@@ -66,6 +66,7 @@ test('every session of a worker reasons; a run without a delivery plan keeps its
  // reply, and the summary with its reasoning. Up to that point every reply keeps its whole room.
  assert.ok(NATIVE_WORKER.compactTokens+2*NATIVE_WORKER.commandOutputTokens+NATIVE_WORKER.handoffTokens+1024<=120000);
  assert.ok(NATIVE_WORKER.compactTokens+NATIVE_WORKER.replyTokens+1024<=120000);
+ assert.ok(NATIVE_WORKER.handoffTokens>4096,'the handoff has more room than the smallest reply of any other request');
 });
 
 test('a round that changed nothing is contradicted once, then starts again in a new session',async()=>{
@@ -113,7 +114,7 @@ test('the further turns are bounded, a used-up round gets none, and a review nev
 });
 
 test('the texts for the worker are general and hold no amount',()=>{
- for(const text of [NATIVE_HANDOFF_REQUEST,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE])
+ for(const text of [NATIVE_HANDOFF_REQUEST,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE,NATIVE_OUTPUT_LEFT_OUT_NOTICE])
   assert.doesNotMatch(text,/\d|tic-tac|\btoe\b|checkers|chess|milestone|mission|playwright/i,text);
  for(const notice of [NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE])assert.match(notice,/^Platform notice: /);
  assert.equal(new Set([NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE]).size,3);
@@ -263,6 +264,42 @@ test('no notice becomes the memory of a session: the summary of a conversation i
   assert.equal(finalResponse((await run.post(summary)).text).output[0].content[0].text,NATIVE_CONVERSATION_FULL_NEW_SESSION.trim());
   assert.deepEqual([run.log.settled,run.log.failures],[[115000],[]]);
  }finally{await run.close();}
+ // The SDK would take the last thing that the model had said before for a summary that holds no message.
+ const refusal={...message(''),content:[{type:'refusal',refusal:'synthetic'}]},call={type:'function_call',call_id:'c',name:'exec_command',arguments:'{}'},thought={id:'rs_1',type:'reasoning',summary:[],encrypted_content:'opaque'};
+ for(const output of [[],[thought],[message(' ')],[refusal],[thought,call]]){
+  const usage=usageOf(90000,20),silent=await gateway({answer:()=>({body:stream(output,usage),usage})});
+  try{
+   assert.equal(finalResponse((await silent.post(summary)).text).output[0].content[0].text,NATIVE_CONVERSATION_FULL_NEW_SESSION.trim(),JSON.stringify(output));
+   // A request that goes on may well hold no message: it reaches the SDK as it is.
+   assert.deepEqual(finalResponse((await silent.post(request)).text).output,output);
+   assert.deepEqual([silent.log.settled,silent.log.failures],[[90020,90020],[]]);
+  }finally{await silent.close();}
+ }
+ const said=await gateway();try{assert.equal(finalResponse((await said.post(summary)).text).output[0].content[0].text,'synthetic reply');}finally{await said.close();}
+});
+
+test('a conversation that is too long to be summarized loses the outputs of its oldest commands, never the request or the previous handoff',async()=>{
+ const said=text=>({role:'user',content:[{type:'input_text',text}]}),ran=n=>[{type:'function_call',call_id:'c'+n,name:'exec_command',arguments:'{}'},{type:'function_call_output',call_id:'c'+n,output:('OUTPUT-'+n+' ').padEnd(40000,'x')}];
+ const long=(calls,rest={})=>({...summary,...rest,input:[said('THE REQUEST'),said('THE PREVIOUS HANDOFF'),...Array.from({length:calls},(_,n)=>ran(n+1)).flat(),said('THE REQUEST FOR THE HANDOFF')]});
+ const count=(n,body)=>Math.ceil(JSON.stringify(body.input).length/4),run=await gateway({count});
+ try{
+  // Ten outputs of about 10,000 tokens fit beside the room of the handoff; of twelve, the two oldest go.
+  for(const [calls,gone] of [[10,0],[12,2]]){
+   const body=long(calls);assert.match((await run.post(body)).text,/synthetic reply/);
+   const sent=run.log.asked.at(-1).input;assert.equal(sent.length,body.input.length);
+   assert.deepEqual(sent.map((item,i)=>item.output===body.input[i].output?null:item.output).filter(Boolean),Array(gone).fill(NATIVE_OUTPUT_LEFT_OUT_NOTICE));
+   assert.deepEqual(sent.map(({output,...item})=>item),body.input.map(({output,...item})=>item),'everything else stays');
+   if(gone)assert.deepEqual(sent.filter(item=>item.output===NATIVE_OUTPUT_LEFT_OUT_NOTICE).map(item=>item.call_id),['c1','c2'],'the oldest ones');
+   assert.ok(run.log.asked.at(-1).max_output_tokens>=NATIVE_WORKER.handoffTokens);
+  }
+  // Only what was asked of the provider is reserved, once. A request that goes on is never shortened, and where no output is
+  // left to leave out, the SDK gets the provider's own error.
+  assert.equal(run.log.reserved.length,2);assert.deepEqual(run.log.failures,[]);
+  assert.match((await run.post(long(12,{tools:request.tools}))).text,/no room for another request/);
+  assert.match((await run.post({...summary,input:[said('x'.repeat(500000)),...ran(1)]})).text,/context_length_exceeded/);
+  assert.equal(run.log.asked.length,2);assert.deepEqual(run.log.failures,[]);
+ }finally{await run.close();}
+ const plain=await gateway({worker:null,count});try{assert.equal((await plain.post(long(12))).status,403);assert.equal(plain.log.counted.length,1);}finally{await plain.close();}
 });
 
 test('a picture that the worker opened with the tool of the SDK ends no round: a sentence takes its place',async()=>{
@@ -390,17 +427,26 @@ test('a worker knows that its conversation keeps only its handoff, and works par
  assert.ok(start>=0&&end>start);
  const prompt=(phase,worker=NATIVE_WORKER)=>vm.runInNewContext(child.slice(start,end)+'anchored',{phase,worker,NATIVE_COMMAND_OUTPUT_BYTES,baseline:'a'.repeat(40),process:{env:{KATIE_NATIVE_VISUAL_REVIEW:'0'}}});
  for(const phase of ['implementation','repair']){
-  assert.match(prompt(phase),/ READING: what you read fills your conversation, and when it is full, only your own handoff of it remains\. Never read a long file from beginning to end: find the names you need with `grep -n`, then read the lines around them\. WORK PART BY PART: read what the next one or two files need, write them, check them, and only then read for the files after them\. What is written is kept\. YOUR TURN: /,phase);
+  assert.match(prompt(phase),/ READING: what you read fills your conversation, and when it is full, only your own handoff of it remains\. Read the request and the findings completely, but never another long file from beginning to end: find the names you need with `grep -n`, then read the lines around them\. WORK PART BY PART: read what the next one or two files need, write them, check them, and only then read for the files after them\. What is written is kept\. YOUR TURN: /,phase);
  }
  for(const phase of ['review','final-review']){
-  assert.match(prompt(phase),/ READING: what you read fills your conversation, and when it is full, this review starts again from the beginning\. Read the complete difference, but of any other long file only the places that matter: find the names/,phase);
+  assert.match(prompt(phase),/ READING: what you read fills your conversation, and when it is full, this review starts again from the beginning\. Read the request, the findings and the difference completely, but of any other long file only the places that matter: find the names/,phase);
   assert.doesNotMatch(prompt(phase),/PART BY PART|handoff/,phase);
  }
  for(const phase of ['implementation','repair','review','final-review'])assert.doesNotMatch(prompt(phase,null),/ READING: |PART BY PART/,phase+' of a run without a delivery plan');
  // The request for the handoff names what the next part of the session cannot find out without reading again.
  for(const part of ['STATE: ','FACTS: ','RULES: ','CHECKS: ','NEXT: '])assert.equal(NATIVE_HANDOFF_REQUEST.split('\n').filter(line=>line.startsWith(part)).length,1,part);
  assert.match(NATIVE_HANDOFF_REQUEST,/exported names you will use with their complete signatures and types/);
+ assert.match(NATIVE_HANDOFF_REQUEST,/STATE: .*finished, begun.*not started\.\n[^]*RULES: .*conventions.*decisions.*without success\.\n[^]*CHECKS: the commands that work here.*reported last.*\n[^]*NEXT: .*The first one writes a file or runs a check\.\n/);
+ // It says why it has to be complete: nothing else stays. And it is an answer, not the next command.
+ assert.match(NATIVE_HANDOFF_REQUEST,/^Your conversation is full\. Everything in it is removed now/);
+ assert.match(NATIVE_HANDOFF_REQUEST,/ Do not run a command/);
+ assert.match(NATIVE_HANDOFF_REQUEST,/\nBe complete rather than short: whatever is missing here has to be read again\.$/);
  assert.doesNotMatch(NATIVE_HANDOFF_REQUEST,/concise/);
+ // The SDK keeps only the newest summary: what an earlier one says is gone unless it is taken over.
+ assert.match(NATIVE_HANDOFF_REQUEST,/removed now, an earlier handoff too, except the instructions, the request and your answer/);
+ assert.match(NATIVE_HANDOFF_REQUEST,/take over what still holds of an earlier one/);
+ assert.match(NATIVE_HANDOFF_REQUEST,/the session ID of one that still runs/);
 });
 
 test('the host makes a worker of every phase under a delivery plan and of no other run',()=>{
@@ -473,7 +519,7 @@ const options=(run,at,phase='implementation')=>{
  return {Codex:sdk,arm:'full',phase,gateway:run.url,bearer:token,model:'gpt-5.3-codex',...at,prompt:'Synthetic qualification only.',worker:NATIVE_WORKER,
   ...(phase==='implementation'?{sandboxMode:'danger-full-access',unchanged:async()=>false}:{})};
 };
-if(sdk)test('with the real SDK, a conversation that is too long to be summarized at once is summarized without its oldest part, and no notice becomes a summary',async()=>{
+if(sdk)test('with the real SDK, a conversation that is too long to be summarized at once is summarized without its oldest outputs, and no notice becomes a summary',async()=>{
  // Twelve whole outputs in one reply: more than one request can hold, whether it goes on or asks for the summary.
  const output=n=>command(n,`node -e "process.stdout.write('OUTPUT-${n}-'+'x'.repeat(39000))"`),size=body=>Math.ceil(Buffer.byteLength(JSON.stringify(body))/4);
  for(const cut of [false,true]){
@@ -484,7 +530,8 @@ if(sdk)test('with the real SDK, a conversation that is too long to be summarized
    assert.equal(result.reviewMessage,'Finished.');assert.deepEqual(run.log.failures,[]);
    assert.equal(run.log.asked.length,3,'one reply, one summary, one reply: what is too long is asked of nobody');assert.ok(run.log.counted.length>3);
    const [,summarized,next]=run.log.asked;
-   assert.ok(!summarized.tools?.length&&!text(summarized).includes('OUTPUT-1-')&&text(summarized).includes('OUTPUT-12-'),'the oldest part is left out');
+   assert.ok(!summarized.tools?.length&&!text(summarized).includes('OUTPUT-1-x')&&text(summarized).includes('OUTPUT-12-x'),'the oldest outputs are left out');
+   assert.ok(text(summarized).includes('Synthetic qualification only.'),'the request stays in view of the one who writes the handoff');
    assert.ok(text(next).includes('Synthetic qualification only.')&&!text(next).includes('Platform notice'));
    assert.ok(text(next).includes(cut?NATIVE_CONVERSATION_FULL_NEW_SESSION.trim():'SUMMARY OF THE WORK SO FAR'));
   }finally{await run.close();}

@@ -272,9 +272,10 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
  const client=boundedProvider(choice);
  // A decision, a plan, a review or a report is thought through before it is written. A few named corrections need little
  // thought, and so does the repetition of an answer that was cut off: it needs the room for its text. The choice of source
- // files is a short list, and a request with tools goes on in the same conversation; both stay as they are.
- const namedCorrections=targetedPatch||specificationPatch;
- const effort=namedCorrections||expandedOutputTokens!==undefined?'low' as const:'medium' as const;
+ // files is a short list, and a request with tools goes on in the same conversation; both stay as they are. An attempt that
+ // follows one whose answer did not come in time thinks less too: the same request would be lost a second time.
+ const namedCorrections=targetedPatch||specificationPatch,lost=/timed out/i.test(String(claim.job.result?.detail??''));
+ const effort=namedCorrections||lost||expandedOutputTokens!==undefined?'low' as const:'medium' as const;
  const thinking=tools==='none'&&reviewFormat!=='source_selection'&&!providerControlled&&(!fullBenchmark||ordinary)&&!fenced
   ?await thinkingCapacity(claim,choice.provider.name,selectedModel):null;
  const sources:ModelResult['sources']=[],calculations:unknown[]=[];

@@ -2,7 +2,7 @@ import {createNativeReasoningProvenance,nativeAdmissionDiagnostic} from './nativ
 import {createServer} from 'node:http';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {forwardAuthorizedModelRequest} from './authenticated-native-gateway.mjs';
-import {assertNativeRequestTools,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE} from './shared-native-policy.mjs';
+import {assertNativeRequestTools,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE,NATIVE_OUTPUT_LEFT_OUT_NOTICE} from './shared-native-policy.mjs';
 import {NATIVE_CONVERSATION_FULL_NEW_SESSION} from './shared-native-phase.mjs';
 export {NATIVE_ROUND_END_NOTICE};
 
@@ -44,8 +44,21 @@ export function nativeRequestUnanswered(error){
 }
 // A request without tools is the SDK's own: it asks for a summary of a long conversation, and whatever answers it is all
 // that the session knows afterwards. A notice would become that memory, and the phase would never see it. When there is
-// too much to summarize, the SDK gets the provider's own error for it: it leaves out the oldest part and asks again.
+// too much to summarize, the outputs of the oldest commands are left out. Where that is not enough, the SDK gets the
+// provider's own error for it: it leaves out the beginning of the conversation and asks again.
 const asksForSummary=body=>!body?.tools?.length;
+const tooLong=error=>error?.message==='GATEWAY_REQUEST_EXCEEDS_GRANT'||error?.requestTooLarge===true;
+const isOutput=item=>['function_call_output','custom_tool_call_output'].includes(item?.type);
+const withoutOldestOutput=body=>{
+ const oldest=Array.isArray(body?.input)?body.input.findIndex(item=>isOutput(item)&&JSON.stringify(item.output).length>JSON.stringify(NATIVE_OUTPUT_LEFT_OUT_NOTICE).length):-1;
+ return oldest<0?null:{...body,input:body.input.map((item,index)=>index===oldest?{...item,output:NATIVE_OUTPUT_LEFT_OUT_NOTICE}:item)};
+};
+// The SDK keeps the last message of the answer as its summary. Without one (reasoning only, a refusal, a call), it takes the
+// last thing that the model had said before, and with it every fact would be gone without a word about where the work is.
+const holdsMessage=body=>body.split('\n').some(line=>{
+ let event;try{event=line.startsWith('data: {')?JSON.parse(line.slice(6)):null;}catch{return false;}
+ return event?.type==='response.output_item.done'&&event.item?.type==='message'&&Array.isArray(event.item.content)&&event.item.content.some(part=>part?.type==='output_text'&&part.text?.trim());
+});
 function nativeTooLongReply(model){
  const response={id:'katie-too-long',object:'response',created_at:Math.floor(Date.now()/1000),model:typeof model==='string'?model.slice(0,120):'',status:'failed',output:[],
   error:{code:'context_length_exceeded',message:'The conversation is longer than one request may be.'}};
@@ -111,6 +124,8 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    let result=null;
    if(providerExecutionForward)result=await providerExecutionForward(body,reasoningProvenance);
    else for(let attempt=0;;attempt++)try{result=await ask();break;}catch(error){
+    const shorter=worker&&asksForSummary(body)&&tooLong(error)?withoutOldestOutput(body):null;
+    if(shorter){body=shorter;attempt--;continue;}
     const pause=worker?.pauses?.[attempt];
     if(pause===undefined||!nativeRequestUnanswered(error))throw error;
     if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.error('NATIVE_GATEWAY_ASKED_ANEW',String((error.cause??error).message).slice(0,120));
@@ -119,7 +134,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    }
    if(!result||typeof result.body!=='string')throw Error('UPSTREAM_RESPONSE_INVALID');
    // The provider was called and its usage is settled; only the reply is unusable.
-   if(worker&&result.cut===true&&body.stream===true)return notice(nativeNoticeReply(body.model,asksForSummary(body)?NATIVE_CONVERSATION_FULL_NEW_SESSION.trim():NATIVE_REPLY_CUT_NOTICE,'reply_cut',result.usage?.input_tokens),'NATIVE_GATEWAY_REPLY_CUT');
+   if(worker&&body.stream===true&&(result.cut===true||asksForSummary(body)&&!holdsMessage(result.body)))return notice(nativeNoticeReply(body.model,asksForSummary(body)?NATIVE_CONVERSATION_FULL_NEW_SESSION.trim():NATIVE_REPLY_CUT_NOTICE,'reply_cut',result.usage?.input_tokens),'NATIVE_GATEWAY_REPLY_CUT');
    res.writeHead(200,{'content-type':result.contentType||'application/json',
     'cache-control':'no-store'});
    res.end(result.body);
@@ -128,7 +143,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    // round may end this way (a writing phase of a plan-governed run).
    if(error?.message==='GATEWAY_PHASE_BUDGET_EXHAUSTED'&&body?.stream===true&&roundEnd()===true)return notice(nativeRoundEndReply(body.model),'NATIVE_GATEWAY_ROUND_END');
    // Refused before anything was reserved: the conversation is larger than one request may be.
-   if(worker&&body?.stream===true&&(error?.message==='GATEWAY_REQUEST_EXCEEDS_GRANT'||error?.requestTooLarge===true))return notice(asksForSummary(body)?nativeTooLongReply(body.model):nativeNoticeReply(body.model,NATIVE_CONVERSATION_FULL_NOTICE,'conversation_full'),'NATIVE_GATEWAY_CONVERSATION_FULL');
+   if(worker&&body?.stream===true&&tooLong(error))return notice(asksForSummary(body)?nativeTooLongReply(body.model):nativeNoticeReply(body.model,NATIVE_CONVERSATION_FULL_NOTICE,'conversation_full'),'NATIVE_GATEWAY_CONVERSATION_FULL');
    onFailure(nativeGatewayFailureClass(error));
    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled'){
     const code=String(error?.message||'UNKNOWN');
