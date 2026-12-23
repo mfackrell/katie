@@ -25,13 +25,13 @@ function fixture(){
   agent_missions:[{id:sourceMission,project_id:projectId,project_kind:'development',status:'blocked'}],project_organization_assignments:[{assignment_id:taskId,node_id:coder},{assignment_id:job.id,node_id:principal}],
   project_work_packages:[{id:packageId,project_id:projectId,manager_id:principal,status:'review',milestone_index:0}],project_work_package_attempts:[{package_id:packageId,attempt:1,mission_id:sourceMission}],project_worker_contracts:[]};
  const db={from(table){let selected=rows[table]??[],single=false;const q={select(){return q;},eq(k,v){selected=selected.filter(r=>r[k]===v);return q;},in(k,ids){selected=selected.filter(r=>ids.includes(r[k]));return q;},order(){return q;},range(a,b){selected=selected.slice(a,b+1);return q;},single(){single=true;return q;},then(ok){return Promise.resolve({data:single?selected[0]??null:selected,error:null}).then(ok);}};return q;}};
- const calls=[],stats={model:0,proof:0};let alterProof=false,retained=null,ineligible=false,authenticationError=false;
+ const calls=[],told=[],stats={model:0,proof:0};let covered=false,alterProof=false,retained=null,ineligible=false,authenticationError=false;
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{
-  calls.push({name,args:plain(args)});if(name==='project_provider_mode')return false;if(name==='project_usage_metered')return false;if(name==='project_org_initial_development_scope')return null;if(name==='project_org_package_native_capacity')return capacity;
+  calls.push({name,args:plain(args)});if(name==='project_provider_mode')return false;if(name==='project_usage_metered')return covered;if(name==='project_org_initial_development_scope')return null;if(name==='project_org_package_native_capacity')return capacity;
   if(name==='project_org_retained_package_commands')return retained;
   if(name==='benchmark_lifecycle_offer')return {id:'4'.repeat(64),proposal:args.p_proposal,checkpoint:args.p_checkpoint};if(name==='project_org_decide')return true;throw Error('Unexpected RPC '+name);
  }},'@/lib/agents/development':{authenticatedNativePackageCapacityCheckpoint:async(_task,_continuation,inspectEligibility)=>{stats.proof++;if(authenticationError)throw Error('Authentication failed');if(ineligible){assert.equal(inspectEligibility,true);return null;}return {snapshot,checkpoint:alterProof&&stats.proof>1?{...checkpoint,releaseSha:'5'.repeat(40)}:checkpoint};}}});
- const run=async(response=[command])=>load('@/lib/projects/organization').executeManagementClaim(claim,async(_claim,instruction)=>{stats.model++;if(job.payload.deterministicPackageCommissioning)throw Error('Retained decision must not call the model');if(ineligible)assert.doesNotMatch(instruction,/NATIVE PACKAGE RESOURCE DECISION/);else{assert.match(instruction,/NATIVE PACKAGE RESOURCE DECISION/);assert.ok(instruction.includes('"reservationTokens":24533'));assert.ok(instruction.includes('"smartTokens":69310'));}return {text:JSON.stringify(response)};});
+ const run=async(response=[command])=>load('@/lib/projects/organization').executeManagementClaim(claim,async(_claim,instruction)=>{stats.model++;told.push(instruction);if(job.payload.deterministicPackageCommissioning)throw Error('Retained decision must not call the model');if(ineligible)assert.doesNotMatch(instruction,/NATIVE PACKAGE RESOURCE DECISION/);else{assert.match(instruction,/NATIVE PACKAGE RESOURCE DECISION/);assert.ok(instruction.includes('"reservationTokens":24533'));assert.ok(instruction.includes('"smartTokens":69310'));}return {text:JSON.stringify(response)};});
  const retain=()=>{
   Object.assign(resources,{developmentTokens:145000,developmentCalls:6,packageTokens:235000});
   const sourceAssignmentId=id();job.payload.deterministicPackageCommissioning={receiptId:id(),sourceAssignmentId};
@@ -39,7 +39,7 @@ function fixture(){
    developmentMissionId:sourceMission,packageId,taskId,scopeHash:scope,capacitySourceStateHash:sourceHash};
   return retained;
  };
- return {capacity,checkpoint,snapshot,resources,command,rows,calls,stats,load,run,retain,alterProof:()=>{alterProof=true;},ineligible:()=>{ineligible=true;},authenticationError:()=>{authenticationError=true;}};
+ return {capacity,checkpoint,snapshot,resources,command,rows,calls,told,stats,load,run,retain,cover:()=>{covered=true;},alterProof:()=>{alterProof=true;},ineligible:()=>{ineligible=true;},authenticationError:()=>{authenticationError=true;}};
 }
 
 test('explicit manager resources preserve exact prior hashes and account history in a bounded lifecycle proposal',()=>{
@@ -61,6 +61,14 @@ test('actual management execution requires the explicit decision then stores one
  const f=fixture(),before=JSON.stringify(f.rows);await f.run();assert.deepEqual(f.stats,{model:1,proof:2});assert.equal(JSON.stringify(f.rows),before);
  const offer=f.calls.find(c=>c.name==='benchmark_lifecycle_offer');assert.equal(offer.args.p_task,f.capacity.taskId);assert.equal(offer.args.p_checkpoint.capacitySourceStateHash,f.capacity.sourceStateHash);
  assert.deepEqual(f.calls.find(c=>c.name==='project_org_decide').args.p_commands,[{...f.command,resources:{...f.resources,proposalId:'4'.repeat(64)}}]);
+});
+
+test('the decision about the resources of a coding run stands alone; without it the lead of a covered project is told that its package waits',async()=>{
+ for(const stage of [true,false]){
+  const f=fixture();f.rows.mission_assignments[0].job_key='implement';f.cover();if(!stage)f.ineligible();
+  await f.run([{action:'ready'}]).catch(()=>{});
+  assert.deepEqual([f.told[0].includes('NATIVE PACKAGE RESOURCE DECISION'),f.told[0].includes('PACKAGE THAT WAITS FOR YOU')],[stage,!stage]);
+ }
 });
 
 test('actual management execution rejects a retained plain repair or changed failed-run proof before authorizing resources',async()=>{

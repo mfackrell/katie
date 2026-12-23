@@ -73,6 +73,20 @@ test('nested management depth preserves exact ancestors and only the immediate s
  assert.ok(JSON.stringify(ctx).length<48000);
  assert.ok(!ctx.organization.some(n=>n.id==='a'||n.id==='root'));
 });
+test('a manager reads the latest answers given in the place of the owner, and no other resolved exception',()=>{
+ const x=fixture(),answer=i=>({id:'answered-'+i,origin_id:i===4?'qa':'root',owner_id:i===4?'qa':'root',status:'resolved',reason:'resources',detail:'D'.repeat(900),
+  resolution:'answered:R7 standing authorization: Go on.',created_at:'2026-11-1'+i+'T00:00:00Z'});
+ assert.equal('answeredExceptions' in JSON.parse(buildManagementDecisionContext(x,48000)),false,'absent without an answer');
+ x.exceptions.push(...[0,1,2,3,4].map(answer),{id:'superseded',origin_id:'root',owner_id:'root',status:'resolved',detail:'Old',resolution:'superseded:R1 duplicate',created_at:'2026-11-19T00:00:00Z'});
+ const read=JSON.parse(buildManagementDecisionContext(x,48000)).answeredExceptions;
+ assert.deepEqual(read.map(e=>e.id),['answered-3','answered-2','answered-1'],'its own three latest');
+ assert.equal(read[0].detail.length,400);assert.match(read[0].answer,/^answered:R7 /);
+});
+test('a manager reads the answers to what it raised itself and to what others raised to it',()=>{
+ const x=fixture(),answer=(id,origin_id,owner_id,status='resolved')=>({id,origin_id,owner_id,status,reason:'resources',detail:'D',resolution:'answered:R7 standing authorization: Go on.',created_at:'2026-11-12T00:00:00Z'});
+ x.exceptions=[answer('raised','root','above'),answer('received','qa','root'),answer('of-others','qa','game'),answer('still-open','root','above','open')];
+ assert.deepEqual(JSON.parse(buildManagementDecisionContext(x,48000)).answeredExceptions.map(e=>e.id).sort(),['raised','received']);
+});
 test('unresolved owned exceptions, external dependency statuses and current activity cannot silently disappear',()=>{
  const x=fixture();
  x.exceptions.push({id:'unrelated',origin_id:'qa-deep',owner_id:'someone-else',status:'open',detail:'Not this reporting chain'});

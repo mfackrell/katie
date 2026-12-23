@@ -164,6 +164,14 @@ const packaged = (over = {}) => ({action: 'commission_package', milestoneIndex: 
     development: contract({capability: 'development', paths: ['app/game/page.tsx'], tokens: 200000, maxAssignments: 9, estimate: {...contract().estimate, tokens: 25000}, inventory: [{item: 'Rules', contextChars: 30000}]}),
     compose: contract({parentObjective: PROJECT, deadline: at(900), paths: ['x']}), review: contract({tokens: 30000, maxAssignments: 2})}, ...over});
 
+test('a file and a directory that a package of a covered project names twice are one', () => {
+  const given = packaged({paths: ['app/game/', 'lib/game/', 'app/game/']});
+  given.tasks.development.paths = ['app/game/page.tsx', 'lib/game/rules.ts', 'app/game/page.tsx'];
+  const read = metered => { const done = complete([given], {packages: packages({metered})})[0]; return [done.paths, done.tasks.development.paths]; };
+  assert.deepEqual(read(true), [['app/game/', 'lib/game/'], ['app/game/page.tsx', 'lib/game/rules.ts']]);
+  assert.deepEqual(read(false), [given.paths, given.tasks.development.paths], 'another project reads its refusal as before');
+});
+
 test('a package holds its own contracts, within what one request and the project permit', () => {
   for (const metered of [true, false]) {
     const allowed = capacity({metered}), given = packaged(), [done] = complete([given]);
