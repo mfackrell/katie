@@ -159,8 +159,10 @@ workers. It reads the direct workers of the Project Director: their tools, what 
 dependencies, and whether the Director's own package names them; never a name, an area or a number of nodes. In a covered project
 (`project_usage_metered`) the opening rule, the teams of research, specification and assessment (`project_org_phase_team`), the
 first scope grant, the coding package and the roles offered for it follow it, and the evidence of that package and the closure ask
-only for this pair, whoever else reports to the Director. Independence follows from the tools: authority passes down only from a
-node's own tools, so nobody below a report without `development` can write code. A start is measured with the workers it runs with
+only for this pair, whoever else reports to the Director. A quality directorate beside the pair is therefore not asked before the
+closure, and no acceptance of it is awaited: what the product has to show is judged by the review of its package, by the checks of
+the deployed page and by the final assessment. Independence follows from the tools: authority passes down only from a node's own
+tools, so nobody below a report without `development` can write code. A start is measured with the workers it runs with
 (`project_start_measure`), and the one repair of a refused research runs with them too (`recover_project_research`); its default
 team need not be appointed at all.
 
@@ -186,7 +188,9 @@ organization in any decision; its plan is part of the request of every phase tha
 manager: an approved plan is saved, and a refused one is revised. The coding package, its evaluation and repairs, and the closure
 of an organization with Functional Directors are never decided by the application. When the application appoints a worker or gives
 a contract while the manager is also to be asked, because of the result of its own analysis or of a question that came up since its
-last session, the manager is asked afterwards.
+last session, the manager is asked afterwards. A manager decides about a package
+alone: beside `commission_package`, `evaluate_package` or `repair_package` only `ready` may stand. The database refuses every other
+decision with one of them, and the instruction of the managers says so in the same words.
 When a project waits for its package and nobody was asked, the Director is asked, once, and again after each recovery interval;
 so a Director that never orders it is asked at that pace, not in every pass.
 
@@ -456,7 +460,8 @@ Where usage is a record, a step of a project now states the effort, and has the 
   (4,000 for named corrections) on top of the room of the text, or what one call has left of its 120,000. With less than
   2,000 left the request names no effort.
 - **A cut answer.** When the thought has taken the room of the text, the answer ends at its limit. It is repeated once on
-  the same model, with the same room and low effort. An attempt that follows an answer which did not come in time thinks
+  the same model, with the same room and low effort. This repetition is told that the last answer broke off and has to be
+  clearly shorter, and so is the next attempt of the assignment when that one breaks off as well. An attempt that follows an answer which did not come in time thinks
   with low effort too: the same request would be lost a second time.
 - **A remark.** A model that thinks may send a remark before its answer and marks it as `commentary`. Only the answer is
   read (`boundedProvider` in `lib/orchestration/bounded-provider.ts`).
@@ -486,6 +491,29 @@ together, `organization_objective_reauthorized` records the prior and the new
 objective, the earlier receipt stays, and a replay changes nothing. An
 uncovered project that the progress watchdog blocked while it waited stays
 blocked after the confirmation until its owner resumes it.
+
+### What an owner says while his project is being built
+
+Whatever the owner of a covered project writes, the project goes on and no finished work is lost
+(`20261222120200_remaining_ways_back.sql`, `lib/developer/project-conversation.ts`).
+
+- **A command is a whole message.** "stop", "pause", "resume" and their like are fixed commands only when the message says
+  nothing else. "Stop the timer when the game ends" is read by its meaning, like every other message.
+- **A wish or a correction needs a new version of the plan** (`amend`). In every phase but one it is taken up at once, also
+  in the final assessment: every mission that was made for the old words ends, whatever its phase, and the verified commit
+  stays the base of the next version. Only a version whose coding has begun is finished first
+  (`project_version_under_way`), because only an accepted version can be such a base. The words are saved meanwhile
+  (`amend_saved`) and taken up by the first pass after that version was accepted or its plan went back (`amend_taken`,
+  `project_take_saved_words`). The reply says which of the two happens.
+- **An answer.** While the project waits for an answer, a message that answers the question in any words is the answer.
+- **"Stop" and "pause" hold until he says "resume".** Then the project goes on where it stood, also after a "stop", so a word
+  that was read wrongly never costs him the project.
+- **Room.** All later words together have 8,000 characters. A message that no longer fits changes nothing, and the reply asks
+  for its most important part in fewer words.
+
+The next version runs through research, plan and review like the first one. A coding account that exists by then does not
+keep a manager from commissioning the review of its research (`project_org_review_token_plan`). A project that is not covered
+keeps every answer it had.
 
 ### Platform maxima
 
@@ -1179,18 +1207,20 @@ resolve exceptions, commission the next step). When one ends without a decision:
   manager's latest completed session (`project_management_failures_since`).
   Failures a manager has long recovered from no longer use up the retry.
 - **The way back.** A project covered by a standing authorization returns to
-  running by itself after the stops named below, and after no other. Once per
-  scheduler pass `project_standing_resume_due` offers every blocked covered
-  project to `project_standing_resume`, which names the stop from what stopped
-  the project, waits five minutes for the first round and twice as long for each
-  further round, up to an hour, and records the round with its name
-  (`standing_management_retry` for the two management stops,
+  running by itself after every stop ("Every stop of a covered project has a way
+  back" below). Once per scheduler pass `project_standing_resume_due` offers
+  every blocked covered project to `project_standing_resume`, which names the
+  stop from what stopped the project, waits five minutes for the first round and
+  twice as long for each further round, up to an hour, and records the round
+  with its name (`standing_management_retry` for the two management stops,
   `standing_project_retry` for the others). A project without a standing
-  authorization stays blocked for its owner, as before. The named stops of a
-  negative outcome (below) are resumed differently: `management_unchanged` at
-  once when its recorded project state changes and otherwise by the same
-  rounds; every other one only when its recorded project state changes, never
-  by the rounds alone.
+  authorization stays blocked for its owner, as before. The table lists the
+  stops that need something of their own; every other one is `stopped` and
+  returns to running. `management_unchanged` ends at once when its recorded
+  project state changes. Where the standing authorization exists but usage is no
+  mere record (`project_usage_metered`), the named stops of a negative outcome
+  (below) end only when their recorded project state changes, never by the
+  rounds alone, and a stop without a name stays.
 
   | Stop | What stopped the project | What the resume does |
   |---|---|---|
@@ -1261,6 +1291,72 @@ resolve exceptions, commission the next step). When one ends without a decision:
   the next management decision, and where usage is a record only
   (`project_usage_metered`) it does not stop the next milestone either.
 
+### Every stop of a covered project has a way back
+
+No stop ends a project whose usage is a record only (`project_usage_metered`). A stop does not have to be known
+beforehand: whatever blocked the project, the minute pass takes it up again
+(`20261222120000_every_stop_way_back.sql`). It is the first step of the pass (`runProjectBatch`), because everything after
+it can use up the pass's time, and a project that raises is reported in `failed` and stops nobody else.
+
+- **What holds a project** (`project_held`). `held_by_owner`: his newest no (a stopped mission, a refused coding run, a
+  cancelled release, its closed pull request, "stop" to a finished product) is newer than his newest "resume", or a coding
+  run that he stopped has not ended yet. `superseded`: a newer finished version was made from this project; for a finished
+  project also one of the same repository that shares an approved path, because its release would put these paths back to
+  its own content. "resume" sets a blocked or paused project running at once.
+- **The pause.** 5, 10, 20, 40 and 60 minutes, then hourly. Every round since the last step forward counts, whatever its
+  stop was called. Steps forward are the events `spec`, `approve`, `advance`, `preview`, `browser`, `retry`, `complete`, the
+  owner's `resume` and a plan that went back.
+- **What is different in the next round** (`project_standing_prepare`):
+
+  | What the stop shows | What happens before the project runs again |
+  |---|---|
+  | A question about the requirements, the same finding after its repair, a repair that is used up, a start that does not fit a second time, or as many rounds as the plan has coding cycles (`max_cycles`) without a step forward in development, without a Preview or with a refused package waiting | the approved plan goes back to its writer |
+  | A research or an assessment ended without a result | a new mission, which gets the reason of the last one |
+  | A deployed check could not be carried out | exactly the open units are carried out again; a failed check stays failed |
+  | Anything else | nothing: the same step again |
+
+- **Who is asked in the next round** (`project_model_turn`, `lib/missions/model.ts`). The same request to the same model gives
+  the same answer, so a decision that did not bring the project further is made by the next verified model of the ranking after
+  every round. A text comes back to its writer with what was found and usually passes then, so the next model writes only after
+  as many rounds and versions as the plan has coding cycles. After the last model of the ranking the first one has its turn
+  again, and a step forward starts the count anew. A model that reviews the texts of the project writes none of them while
+  there is another one, and a review keeps its model.
+- **A plan that its own work refutes goes back** (`project_org_return_plan`). Its findings, the newest first, take the place
+  of its approval, and "A plan that its review refuses is revised" below makes the next version: written with every finding,
+  reviewed independently, approved in the ordinary way. The writer is told whether the finished part is in the repository
+  (`verifiedSha`) or nothing of the plan is. Nothing is accepted or deleted.
+- **A package belongs to the plan it was commissioned for.** Its key is the project, the hash of the plan and the milestone.
+  A new version starts with its own package, its own attempts and its own count of coding cycles; the managers see only the
+  packages of the plan in force, the earlier ones stay as history.
+- **A coding run that ends where an earlier one had begun** (`project_coding_plan_ended`). Before the upkeep decides the next
+  plan of a run it asks whether the ended run left the same failed checks and no fewer failures than one of the task had
+  started with, or whether every check passes and only the review refuses again. Then the plan of the project goes back.
+  It also goes back when two runs changed nothing but files outside of the approved paths, which are always put back: such a
+  plan names too few paths. The host ends such a run as one without progress in its implementation. The end of every run
+  names what was put back, and the returned plan carries these paths. Every other end gets its next run (section 3).
+- **A coding run at work is no standstill** (`project_coding_run_at_work`). The project waits for its end, however long its
+  verification is, at most for twice the longest time of a run that its own approval states.
+- **A result waits for its last call** (`project_result_unsettled`,
+  `20261222120300_runs_and_releases_go_on.sql`). A finished coding result, and the whole project before its end, is accepted
+  only when every call of the work has a known outcome. As long as an answer is on its way or was lost, nobody is asked for
+  the decision: the project waits and says "The answer to one request of this work was lost on its way. The finished result
+  is decided as soon as that is cleared up." After an hour the call is settled at its reservation; the same holds for an
+  answer that came without its usage.
+- **What a person does on GitHub.** The issue of a coding task is found and used whether it is open or closed. The draft
+  pull request of a finished result asks for nothing: in a covered project its tested commit is accepted, delivered and
+  released all the same when somebody closes the draft or deletes its branch meanwhile, and a commit that is accepted
+  already also when he merges the draft or adds to it (`developmentEvidence`, `developmentPreview`). His no is "stop" in
+  the conversation, or the closing of the pull request of the release, which holds until he says "resume" (section 8).
+- **What the owner reads.** At a stop: "The last step came to no usable result. The work goes on by itself after a short
+  pause. Everything that is finished is kept."; the recorded reason stays in the impediment of the project, and nothing is
+  asked of him. Then "The work on this project continues. Everything that is finished is kept.", and after a returned plan:
+  "Building and checking the product has shown points that the plan does not settle yet. The plan is revised with them, and
+  then the work goes on. Everything that is finished is kept." While his own word holds the project: "The work on this
+  project is stopped. Everything that is finished is kept. Say "resume" to go on."
+- **What only repeats.** A key that is missing, a provider that stays away and a check that cannot be met although the plan
+  is right are tried again hourly for ever; the project says that it goes on. A coding run that ends where it began for
+  another reason than a repair without progress repeats at the pauses of section 3 until a release removes its cause.
+
 ### A plan or a start that is too large
 
 The texts that a phase start carries have fixed limits. Their sizes are measured
@@ -1270,13 +1366,22 @@ requirement is removed to make it fit.
 
 | Size | Limit | What it holds |
 |---|---|---|
-| `development.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome, the strategy of the Project Director and the package |
+| `development.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome with the later words of the owner and the strategy of the Project Director, or their citation, and the package |
 | `development.evidence` | 30,000 characters | the approved milestone and the findings of a repair; for a game also its contract, or its hash where a copy is too large |
 | `development.input` | 16,000 characters, or less when the coding agent accepts less | the objective and the instruction of the coding assignment |
 | `development.marker` | 32,000 bytes | the paths, the browser contract and the game contract that the coding workflow reads from its request, compressed where they are larger |
-| `assessment.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome, the strategy of the Project Director and all requirements |
+| `assessment.objective` | 12,000 characters, or less when an agent of the mission accepts less | the original outcome with the later words of the owner and the strategy of the Project Director, or their citation, and all requirements |
 | `assessment.evidence` | 24,000 characters for a plan, 29,000 for the finished work | the final browser contract and the receipts of the finished work; for a game also its rules |
 
+- **A long request sends no plan back.** The outcome has up to 8,000 characters
+  and the later words as many again, and no writer of a plan can shorten them.
+  Where a covered project has no room for them, its start says instead that the
+  text is saved with the project (`withRoom`), and the plan, the package and the
+  direction are measured with that start. A coding request opens with the
+  complete words in any case. Every other request of the mission gets them back
+  before it is sent (`completeObjective`); only a report that has no room for
+  them is written from the citation, and its review reads them whole. What fits
+  starts with the whole text.
 - **The size of a plan.** A plan without a game has at most 20,000 characters, a
   game plan 40,000 (`validateProjectPlan`). A milestone contract that equals the
   final contract counts once (`specificationView`), and the writer gets its
@@ -1295,6 +1400,10 @@ requirement is removed to make it fit.
   first draft it hears both rules, whether or not the repository could be read
   (`specificationPhaseRule`). Recovery does not take the names for a reason: a
   scenario about a wrong password is no missing permission.
+  A path is named once, a directory with its closing slash, and never one that a
+  release refuses (`releasePathDenied`): no package fits a path that is named
+  twice, a name without the slash allows one file, and a change of a protected
+  file is put back. Each of them stopped the project after its approval.
 - **When a size is measured.** The mission worker measures every draft of a
   plan before its review is paid for: a new draft, a saved draft and a
   composition that was taken over from an earlier mission. The project worker
@@ -1508,7 +1617,9 @@ token checks, the repair cycle limit, the identical-findings rule, the lease
 fences and the two-failure management bound stay as they are, and usage stays
 reserved, metered, settled and recorded. (Since 20261222085000 the token checks
 named here and below bound only a project whose usage is not merely recorded:
-"Usage of a covered project is a record" above.)
+"Usage of a covered project is a record" above. And since 20261222120000 no named
+stop of the table is the end for such a project, whether its recorded state changes
+or not: "Every stop of a covered project has a way back" above.)
 
 | Event | Who decides | Bounded options | When nothing bounded remains | Way back |
 |---|---|---|---|---|
@@ -1778,6 +1889,8 @@ Every other project keeps every rule it has.
   recorded. When these words change the objective, the Project Director plans for it before the next version is written.
   The instructions of the review are unchanged, and each version is reviewed completely and independently. An answer of the
   reviewer that cannot be used is asked for once more with the reason before the mission ends.
+- **The writer changes** after as many versions without an approved plan as the plan has coding cycles, the reviewer never
+  ("Who is asked in the next round" above).
 - **An unchanged version is no version.** A text that a review has already refused is not reviewed again. Its writer is told
   that it is identical and has the findings once more. After the third such answer the mission ends, and the next one starts
   with that reason. A text that was refused before the owner added something may be right now, so it is reviewed again.
@@ -2001,6 +2114,22 @@ Every other project keeps every rule it has.
   is the head. At the limit the same is stated at once as
   `production_request_limit`.
 - Only the server's own repository can be released this way.
+- A failed release of a covered project is tried again by itself (`project_release_way_back`,
+  `20261222120100_release_way_back.sql`): the same finished commit on the newest state of the default branch, after 15
+  minutes, twice as long after every further failure up to six hours (`RELEASE_POLICY.wayBack`, from the upkeep's pauses in
+  the delivery policy), up to 99 times. Checks of the deployed product that could not be carried out are carried out
+  again. The reason and the evidence of each failure stay in its event.
+- A product that is refused in two tries in a row is not tried a third time (`project_release_return`,
+  `20261222120300_runs_and_releases_go_on.sql`): the plan of its project goes back with the finding, like a deployed check
+  that is refused twice (`project_org_return_plan`), and the next version starts from the refused commit, the newest default
+  branch with the finished product in it. A finding is a failed check of the deployed product (`failures`) or complete checks
+  that fail with the product while the default branch passes them without it (`findings` of `qualification_failed`). Where the
+  default branch fails too, a check could not be carried out or a newer project exists in the same conversation, the release
+  is only tried again.
+- What a person decides holds. A cancelled release and a release pull request that was closed without a merge are a no, and
+  so is "stop" or "pause" in the chat of a finished product that is not live yet (`project_release_word`); "resume" lets the
+  release go on. Once it is being merged it cannot be stopped any more, and the answer says so. An older finished version is
+  never released over a newer one with the same files (`PROJECT_RELEASE_SUPERSEDED`).
 
 ## Operator notes
 

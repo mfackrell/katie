@@ -57,7 +57,7 @@ test('release handoff: authenticated before it is read, strict, short-lived and 
   assert.throws(() => encodeReleaseHandoff(payload({expiresAt: now}), KEY, now), /PROJECT_RELEASE_HANDOFF_INVALID/);
   assert.throws(() => readReleaseHandoff(token, KEY, now - RELEASE_HANDOFF_MAX_VALIDITY_MS), /PROJECT_RELEASE_HANDOFF_INVALID/);
 
-  for (const bad of [{extra: true}, {attempt: 0}, {attempt: 11}, {nonce: 'x'}, {phase: 'deploy'}, {issueNumber: 0}, {developmentRunId: '9'},
+  for (const bad of [{extra: true}, {attempt: 0}, {attempt: 100}, {nonce: 'x'}, {phase: 'deploy'}, {issueNumber: 0}, {developmentRunId: '9'},
     {repository: 'acme'}, {verifiedSha: 'abc'}, {scopePrefixes: []}, {scopePrefixes: ['scripts/x/']}, {scopePrefixes: ['app/a/', 'app/a/']},
     {scopePrefixes: ['.github/workflows/']}, {title: 'Fixes #12'}, {title: ''}, {projectId: 'p'}, {expectedHead: hex(20)}])
     assert.throws(() => encodeReleaseHandoff(payload(bad), KEY, now), /PROJECT_RELEASE_HANDOFF_INVALID/, JSON.stringify(bad));

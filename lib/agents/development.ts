@@ -325,6 +325,17 @@ async function recoverEndedRun(task:AgentTask){
  return context!==null&&!['dispatching','submitted'].includes((await reconcileDevelopment(task,acceptanceBinding(context),undefined,seen)).status);
 }
 
+// Every call of a coding task and every dispatch claim of its project, read page by page: one answer of the database is
+// cut at the database's own maximum of rows and does not say so.
+async function codingHistory(taskId:string,projectId:string){
+ const db=getSupabaseAdminClient(),{completeManagementRows}=await import('@/lib/projects/organization');
+ const [missionCalls,dispatchEvents]=await Promise.all([
+  completeManagementRows<Record<string,unknown>>(()=>db.from('mission_calls').select('*').eq('job_id',taskId),'id'),
+  completeManagementRows<Record<string,unknown>>(()=>db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',projectId).eq('event','developer_native_dispatch_claimed'),'id')
+ ]);
+ return {missionCalls,dispatchEvents};
+}
+
 // A capacity-denied package can have paid, settled work but no changed source.
 // Authenticate that distinct state through the existing trusted diagnostics
 // loader; it must never be represented as a fabricated WIP commit.
@@ -349,14 +360,10 @@ export async function authenticatedNativePackageCapacityCheckpoint(taskId:string
   const previous=await db.from('benchmark_native_spending_approvals').select('*').eq('id',latest.previous_developer_approval_id).maybeSingle<Record<string,unknown>>();
   if(previous.error||!previous.data)throw Error('Original native package approval unavailable');priorApproval=previous.data;
  }
- const [calls,events]=await Promise.all([
-  db.from('mission_calls').select('*').eq('job_id',taskId).order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
-  db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',context.projectId).eq('event','developer_native_dispatch_claimed').order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>()
- ]);
- if(calls.error||events.error||!calls.data||!events.data||calls.data.length>=2000||events.data.length>=2000)throw Error('Complete native package source receipts unavailable');
+ const history=await codingHistory(taskId,context.projectId);
  const [owner,repo]=task.repository_full_name.split('/'),repository=task.repository_full_name;
  const evidence=await authenticateNativePackageCleanBaseline({intent:'ordinary-package-capacity-correction',task,context,
-  snapshot:snap.data,priorApproval,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,
+  snapshot:snap.data,priorApproval,...history,handoffKey:key,
   github:async(path,binary=false)=>{
    if(!path.startsWith('/repos/'+repository+'/actions/'))throw Error('Native package recovery endpoint rejected');
    const result=await client.request('GET '+path);
@@ -387,14 +394,12 @@ async function readRetainedNativePackageInspection(ownerId:string,taskId:string,
   position.capacity.approvalId!==position.lifecycle.approvalId||
   (rejected?position.source.inspectionKind!=='rejected-checkpoint-inspection':position.source.inspectionKind!==undefined))throw Error('Authoritative retained capacity inspection unavailable');
  const readHistory=async()=>{
- const [calls,events,approvals]=await Promise.all([
-  db.from('mission_calls').select('*').eq('job_id',taskId).order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
-  db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',context.projectId).eq('event','developer_native_dispatch_claimed').order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
+ const [history,approvals]=await Promise.all([
+  codingHistory(taskId,context.projectId),
   db.from('benchmark_native_spending_approvals').select('*').eq('task_id',taskId).eq('project_id',context.projectId).order('id',{ascending:true}).limit(101).returns<Record<string,unknown>>()
  ]);
- if(calls.error||events.error||approvals.error||!calls.data||!events.data||!approvals.data||
-  calls.data.length>=2000||events.data.length>=2000||approvals.data.length>100)throw Error('Complete retained native history unavailable');
- return {historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data};
+ if(approvals.error||!approvals.data||approvals.data.length>100)throw Error('Complete retained native history unavailable');
+ return {historicalApprovals:approvals.data,...history};
  };
  const [owner,repo]=task.repository_full_name.split('/'),repository=task.repository_full_name;
  const input={task,context,snapshot:position.lifecycle,handoffKey:key,
@@ -480,16 +485,14 @@ async function authenticatedRetainedDispatch(taskId:string,approvalId:string,rel
  if(initial.error||!snapshot||snapshot.authorityKind!=='ordinary-developer'||snapshot.approvalId!==approvalId)throw Error('Retained successor snapshot unavailable');
  const offerId=task.external.lifecycleProposalId;
  if(typeof offerId!=='string'||!offerId)throw Error('Retained owner proposal unavailable');
- const [calls,events,approvals,offer,decision,window]=await Promise.all([
-  db.from('mission_calls').select('*').eq('job_id',taskId).order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
-  db.from('project_events').select('id,project_id,event,data,created_at').eq('project_id',context.projectId).eq('event','developer_native_dispatch_claimed').order('id',{ascending:true}).limit(2000).returns<Record<string,unknown>>(),
+ const [history,approvals,offer,decision,window]=await Promise.all([
+  codingHistory(taskId,context.projectId),
   db.from('benchmark_native_spending_approvals').select('*').eq('task_id',taskId).eq('project_id',context.projectId).order('id',{ascending:true}).limit(101).returns<Record<string,unknown>>(),
   db.from('benchmark_lifecycle_proposals').select('*').eq('id',offerId).maybeSingle<Record<string,unknown>>(),
   db.from('benchmark_lifecycle_decisions').select('*').eq('proposal_id',offerId).maybeSingle<Record<string,unknown>>(),
   db.from('project_execution_windows').select('*').eq('id',approvalId).maybeSingle<Record<string,unknown>>()
  ]);
- if(calls.error||events.error||approvals.error||offer.error||decision.error||window.error||!calls.data||!events.data||!approvals.data||
-  !offer.data||!decision.data||calls.data.length>=2000||events.data.length>=2000||approvals.data.length>100)
+ if(approvals.error||offer.error||decision.error||window.error||!approvals.data||!offer.data||!decision.data||approvals.data.length>100)
   throw Error('Complete retained owner decision and history unavailable');
  const repository=task.repository_full_name,[owner,repo]=repository.split('/');
  let ownerHistory:{historicalOffers:Record<string,unknown>[];historicalDecisions:Record<string,unknown>[]}|undefined;
@@ -504,7 +507,7 @@ async function authenticatedRetainedDispatch(taskId:string,approvalId:string,rel
   ownerHistory={historicalOffers:offers.data,historicalDecisions:decisions.data};
  }
  const evidence=await authenticateRetainedCapacityDispatch({intent:'ordinary-retained-wip-capacity-correction',task,context,
-  snapshot,historicalApprovals:approvals.data,missionCalls:calls.data,dispatchEvents:events.data,handoffKey:key,executionWindow:window.data??undefined,...ownerHistory,
+  snapshot,historicalApprovals:approvals.data,...history,handoffKey:key,executionWindow:window.data??undefined,...ownerHistory,
   github:async(path,binary=false)=>{
    if(!path.startsWith('/repos/'+repository+'/actions/'))throw Error('Retained native recovery endpoint rejected');
    const result=await client.request('GET '+path);
@@ -1051,6 +1054,10 @@ export async function maintainDeliveryAuthorizations(){
    }
    // The same impediment on an unchanged state waits for its retry delay; any change of state is retried at once.
    if(await backsOff(authority,task.id,snapshotHash))continue;
+   // A run that ended with what an earlier one had started with gets no further run under the same plan of the project: the plan settles it first.
+   const settled=await db.rpc<boolean>('project_coding_plan_ended',{p_task:task.id});
+   if(settled.error)console.error('[Developer] An ended coding run could not be compared with the one before it',databaseMessage(settled.error).slice(0,300));
+   if(settled.data===true)continue;
    if(typeof action==='object')throw new LifecycleImpediment(action.impediment);
    summary.acted++;
    if(action==='continue'){
@@ -2384,6 +2391,14 @@ export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcc
     : 'No verified completion receipt among the latest 20 workflow runs. The existing mission worker will reconcile completion automatically.');
 }
 
+// The receipt, the deployment and the release of a covered project all name its tested commit. What a person does to the
+// draft of that commit, such as closing or merging it or deleting its branch, changes none of them and asks for no stop:
+// his "stop" and the closing of the release's own pull request do. What cannot be read counts as no.
+async function commitCounts(project?:ProjectAcceptanceBinding){
+  if(!project)return false;
+  try{return (await getSupabaseAdminClient().rpc<boolean>('project_usage_metered',{p_project:project.projectId})).data===true;}catch{return false;}
+}
+
 // Supply the coordinator with observed repository evidence after its trusted
 // completion receipt passes. This is bounded, read-only verification; the
 // workflow remains responsible for implementation, testing and code review.
@@ -2395,7 +2410,7 @@ export async function developmentEvidence(task: AgentTask, project?: ProjectAcce
   if(receipt.outcome!=="READY"||receipt.pr_url!==task.external.prUrl)throw new Error("Draft receipt association invalid");
   const number=Number(receipt.pr_url!.split('/').pop());
   const {data:pr}=await client.pulls.get({owner:binding.owner,repo:binding.repo,pull_number:number});
-  if(!pr.draft||pr.state!=="open"||pr.merged||pr.head.repo?.full_name!==binding.fullName||pr.base.repo.full_name!==binding.fullName||pr.changed_files>(project?100:30))throw new Error("Draft evidence unavailable or exceeds the configured changed-file verification limit");
+  if(!pr.draft||pr.state!=="open"&&!await commitCounts(project)||pr.merged||pr.head.repo?.full_name!==binding.fullName||pr.base.repo.full_name!==binding.fullName||pr.changed_files>(project?100:30))throw new Error("Draft evidence unavailable or exceeds the configured changed-file verification limit");
   const jobs=await client.actions.listJobsForWorkflowRun({owner:binding.owner,repo:binding.repo,run_id:receipt.run_id,per_page:20});
   const build=jobs.data.jobs.find(j=>j.name==="build"&&j.conclusion==="success");
   if(!build)throw new Error("Verified build job evidence unavailable");
@@ -2432,7 +2447,7 @@ export async function developmentEvidence(task: AgentTask, project?: ProjectAcce
     packageDelta={baseSha:project.packageScope.baseSha,headSha:testedHead,changedFiles:paths.map(path=>({path}))};
   }
   const {data:after}=await client.pulls.get({owner:binding.owner,repo:binding.repo,pull_number:number});
-  if(!after.draft||after.state!=='open'||after.merged||after.head.sha!==testedHead||after.base.sha!==pr.base.sha||after.head.repo?.full_name!==binding.fullName||after.base.repo.full_name!==binding.fullName)throw new Error('Draft changed while collecting immutable verification evidence');
+  if(!after.draft||after.state!=='open'&&!await commitCounts(project)||after.merged||after.head.sha!==testedHead||after.base.sha!==pr.base.sha||after.head.repo?.full_name!==binding.fullName||after.base.repo.full_name!==binding.fullName)throw new Error('Draft changed while collecting immutable verification evidence');
   return{pullRequest:pr.html_url,draft:pr.draft,branch:pr.head.ref,observedHeadSha:pr.head.sha,testedHeadSha:testedHead,reviewedHeadSha:reviewedHead,baseSha:pr.base.sha,changedFiles,...(packageDelta?{packageDelta}:{}),...(project?{projectAcceptance:receipt.projectAcceptance}:{}),...(receipt.visualReview?{visualReview:receipt.visualReview}:{}),
     validation:{buildJob:build.html_url,conclusion:build.conclusion,excerpts,note:"Selected build-log excerpts, not the full log. Patches exceeding the 12 KB evidence allowance are explicitly omitted; the complete changed-file list is retained."}};
 }
@@ -2501,10 +2516,14 @@ export async function developmentPreview(task: AgentTask, project: ProjectAccept
   }
   const receipt = parseCompletionReceipt(task.external.receipt, task.repository_full_name ?? '', Number(task.external.issueNumber), Number((task.external.receipt as Record<string, unknown>)?.run_id), 'success', project);
   if (task.status !== 'ready' || receipt.outcome !== 'READY' || !receipt.tested_head_sha) throw Error('Head-bound project acceptance required before preview delivery');
-  const client = github(), binding = await repository(task);
+  const client = github(), binding = await repository(task), pull_number = Number(receipt.pr_url!.split('/').pop());
   // Recheck live PR identity/head; an old READY receipt cannot bless a changed PR.
-  const { data: pr } = await client.pulls.get({ owner: binding.owner, repo: binding.repo, pull_number: Number(receipt.pr_url!.split('/').pop()) });
-  if (pr.state !== 'open' || !pr.draft || pr.merged || pr.head.sha !== receipt.tested_head_sha || pr.head.repo?.full_name !== binding.fullName || pr.base.repo.full_name !== binding.fullName) throw Error('Preview draft no longer matches verified project head');
+  const changed = async () => {
+    const { data: pr } = await client.pulls.get({ owner: binding.owner, repo: binding.repo, pull_number });
+    return pr.head.repo?.full_name !== binding.fullName || pr.base.repo.full_name !== binding.fullName
+      || (pr.state !== 'open' || !pr.draft || pr.merged || pr.head.sha !== receipt.tested_head_sha) && !await commitCounts(project);
+  };
+  if (await changed()) throw Error('Preview draft no longer matches verified project head');
   const deployments = await client.repos.listDeployments({ owner: binding.owner, repo: binding.repo, sha: receipt.tested_head_sha, per_page: 20 });
   const previewDeadline=Date.now()+45000;
   for (const deployment of deployments.data) {
@@ -2514,8 +2533,7 @@ export async function developmentPreview(task: AgentTask, project: ProjectAccept
     const status = statuses.data[0];
     const url = status?.state === 'success' && status.creator?.login?.toLowerCase()==='vercel[bot]' ? immutablePreviewUrl(status.environment_url, approvedOrigins) : null;
     if (url && (!status.environment || status.environment === deployment.environment)) {
-      const { data: after } = await client.pulls.get({ owner: binding.owner, repo: binding.repo, pull_number: pr.number ?? Number(receipt.pr_url!.split('/').pop()) });
-      if (after.state !== 'open' || !after.draft || after.merged || after.head.sha !== receipt.tested_head_sha || after.head.repo?.full_name !== binding.fullName || after.base.repo.full_name !== binding.fullName) throw Error('Preview draft changed during delivery verification');
+      if (await changed()) throw Error('Preview draft changed during delivery verification');
       return { url, headSha: deployment.sha, deploymentId: deployment.id, statusId: status.id, provider:'vercel',immutable:true };
     }
   }

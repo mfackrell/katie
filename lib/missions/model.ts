@@ -196,6 +196,12 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
   planning:claim.job.role==='plan'||(claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)),
   synthesis:['compose','revise'].includes(claim.job.role)});
  if(claim.mission.project_kind==='management')choices=await executiveChoices(choices);
+ // What did not bring a project further is asked of the next model of the ranking, and after the last one of the first again. Who reviews a text does not write it.
+ const next=claim.mission.project_id&&!metered&&!continuation?await rpc<{turn:number;reviewers:string[]}|null>('project_model_turn',{p_job:claim.job.id}).catch(()=>null):null;
+ if(next?.turn){
+  const reviews=(c:OrchestrationChoice)=>next.reviewers.includes(c.provider.name+':'+c.modelId),others=choices.filter(c=>!reviews(c)),first=next.turn%(others.length||1);
+  choices=[...others.slice(first),...others.slice(0,first),...choices.filter(reviews)];
+ }
  const acceptanceInjection=Boolean(process.env.KATIE_ACCEPTANCE_MISSION_ID&&process.env.KATIE_ACCEPTANCE_MISSION_ID===claim.mission.id&&claim.job.role==='work'&&claim.mission.objective.startsWith('[SYNTHETIC PROVIDER FAILOVER ACCEPTANCE]')&&(claim.mission.project_evidence as {syntheticFaultAcceptance?:boolean}|null)?.syntheticFaultAcceptance===true);
  const attemptedModels:string[]=[];
  const failedProviders=new Set<string>();
@@ -278,6 +284,9 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
  const effort=namedCorrections||lost||expandedOutputTokens!==undefined?'low' as const:'medium' as const;
  const thinking=tools==='none'&&reviewFormat!=='source_selection'&&!providerControlled&&(!fullBenchmark||ordinary)&&!fenced
   ?await thinkingCapacity(claim,choice.provider.name,selectedModel):null;
+ // An answer that broke off is lost, and the same request would break off again. Its repetition is told so, here and in the next attempt.
+ if(thinking&&!namedCorrections&&(expandedOutputTokens!==undefined||claim.job.result?.incompleteReason==='max_output_tokens'))
+  instruction+='\nThe last answer to this assignment was too long: it broke off before its end and could not be used. Write the complete answer again and clearly shorter: keep what the assignment requires and leave out the rest.';
  const sources:ModelResult['sources']=[],calculations:unknown[]=[];
  if(!fitsMissionEnvelope(instruction,input,missionInputLimit(claim)))throw Error('Mission evidence exceeds bounded context. Narrow the objective or deliverable.');
  let context:unknown[]=[{role:'user',content:visual?[{type:'input_text',text:input},...visual.content]:input}];

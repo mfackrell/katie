@@ -104,7 +104,7 @@ function validate(p) {
   const expected = [...common, ...(p.phase === 'merge' ? mergeOnly : [])].sort().join();
   if (Object.keys(p).sort().join() !== expected) invalid();
   if (![p.releaseId, p.projectId, p.taskId].every(value => typeof value === 'string' && uuid.test(value))) invalid();
-  if (!Number.isInteger(p.attempt) || p.attempt < 1 || p.attempt > 10) invalid();
+  if (!Number.isInteger(p.attempt) || p.attempt < 1 || p.attempt > 99) invalid();
   if (typeof p.nonce !== 'string' || !nonce.test(p.nonce)) invalid();
   if (!positive(p.issueNumber) || !positive(p.developmentRunId)) invalid();
   if (typeof p.repository !== 'string' || !repository.test(p.repository) || p.repository.length > 200) invalid();

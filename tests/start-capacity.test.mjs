@@ -495,6 +495,56 @@ test('the findings of a repair change neither the objective of its start nor the
 });
 
 // ---------------------------------------------------------------------------
+// A request of the owner that leaves no room for anything else
+// ---------------------------------------------------------------------------
+const coverage = answer => { const asked = []; return {asked, rpc: async name => { asked.push(name); return name === 'project_usage_metered' ? answer : {data: false, error: null}; }}; };
+const covered = {data: true, error: null}, uncovered = {data: false, error: null}, wordy = (over = {}) => project({organization_version: 1, objective: 'o'.repeat(8000), clarifications: 'c'.repeat(8000), ...over});
+
+test('the longest request of a covered project leaves room for its plan, its package and the command of its Director', async () => {
+  const ordinary = {...organization.strategy, direction: 'd'.repeat(2000)};
+  for (const profile of ['software', 'game']) for (const [answer, fits] of [[covered, true], [uncovered, false]]) {
+    const p = wordy({profile, spec: planOf(profile)}), db = measuring(coverage(answer), p), plan = await capacity.planCapacity(db, p, p.spec), {proposed, without} = await capacity.packageStartCapacity(db, p, command(p));
+    assert.deepEqual([plan.fits, proposed.fits, without.fits, plan.checks.map(c => c.name)], [fits, fits, fits, NAMES], profile);
+    if (!fits) assert.deepEqual(plan.checks.filter(c => c.chars > c.limit).map(c => c.name), ['development.objective', 'development.input', 'assessment.objective'], profile);
+    for (const over of [{}, {phase: 'research', spec: null, approval_hash: null, approved_hash: null, baseline_sha: null}]) {
+      // Of this request only a very short direction would leave room for the starts that repeat it.
+      const at = {...p, objective: 'o'.repeat(7500), clarifications: '', ...over}, excess = await capacity.strategyExcess(measuring(coverage(answer), at), at, ordinary);
+      assert.equal(excess === null, fits, `${profile} ${over.phase}`);
+    }
+  }
+});
+test('a start cites the words of the owner only where it has no room for them, and says where the coder reads them', async () => {
+  const heading = 'ORIGINAL USER OUTCOME (must remain authoritative):', asks = async (p, source, answer = covered) => { const db = coverage(answer); return [await capacity.withRoom(db, p, source, async text => capacity.developmentStart(p, text, null).objective, text => text.length <= 12000), db.asked]; };
+  for (const p of every()) {
+    const long = {...p, objective: 'o'.repeat(8000), clarifications: 'c'.repeat(8000)}, trial = await capacity.projectSource(long, true), source = await capacity.projectSource(long), own = text => capacity.developmentStart(long, text, null).objective;
+    assert.deepEqual(await asks(p, await capacity.projectSource(p)), [capacity.developmentStart(p, await capacity.projectSource(p), null).objective, []], 'a start with room asks nothing');
+    if (p.organization_version === 0) { assert.deepEqual(await asks(long, source), [own(source), []]); continue; }
+    const [cited, asked] = await asks(long, source);
+    assert.ok(cited.startsWith(heading + ' ') && cited.endsWith(own('')) && !/ooo|ccc/.test(cited), cited.slice(0, 300));
+    assert.match(cited.slice(0, cited.length - own('').length), /^[^\n]*complete text is saved with this project and opens the coding request\.$/);
+    assert.deepEqual(asked, ['project_usage_metered']);
+    assert.deepEqual(await asks(long, source, uncovered), [own(source), ['project_usage_metered']]);
+    assert.deepEqual(await asks(long, trial), [own(trial), []], 'a provider trial');
+    await assert.rejects(asks(long, source, {data: null, error: {message: 'connection timeout'}}), error => error.name === 'StartCapacityUnavailable' && /connection timeout/.test(error.message));
+  }
+});
+test('a plan that is too long by itself is returned with what it has to lose, whatever the length of the request', async () => {
+  const size = async words => { const p = wordy({objective: 'o'.repeat(words)}); p.spec.requirements = ['r'.repeat(11000)]; return capacity.planCapacity(measuring(coverage(covered), p), p, p.spec); };
+  const [first, second] = [await size(8000), await size(100)], {chars, limit} = first.checks.find(c => c.name === 'assessment.objective');
+  assert.deepEqual([first.fits, first], [false, second]);
+  assert.ok(chars - limit > 0 && chars - limit < 2000, String(chars - limit));
+  assert.deepEqual(first.checks.filter(c => c.chars > c.limit).map(c => c.name), ['assessment.objective']);
+});
+test('a mission whose start cites the words of the owner gets them back, and every other objective stays as it is', async () => {
+  const p = wordy(), read = [], known = load({from: table => ({select: columns => ({eq: (...of) => ({maybeSingle: async () => { read.push([table, columns, ...of]); return {data: p, error: null}; }})})})});
+  const objective = await known.withRoom(coverage(covered), p, 'long', async text => text + '\n\nTHE REST', text => !text.startsWith('long')), words = `ORIGINAL USER OUTCOME (must remain authoritative):\n${p.objective}\n${p.clarifications}`;
+  assert.equal(await known.completeObjective({project_id: p.id, objective}), words + '\n\nTHE REST');
+  assert.deepEqual(read, [['work_projects', '*', 'id', p.id]]);
+  for (const other of [{project_id: p.id, objective: words + '\n\nTHE REST'}, {project_id: p.id, objective: 'Quoted. ' + objective}, {project_id: null, objective}, {objective}]) assert.equal(await known.completeObjective(other), other.objective);
+  assert.equal(read.length, 1);
+});
+
+// ---------------------------------------------------------------------------
 // The causes a management command is told
 // ---------------------------------------------------------------------------
 test('a proposed package is measured with its own section, instruction and paths, and compared with the start without it', async () => {

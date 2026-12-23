@@ -99,7 +99,7 @@ test('retained native package proposal executes through existing command admissi
 });
 
 test('changed retained proof, role independence, contract capacity, scope or accepted worker authority fails without inference',async()=>{
- for(const mutate of [f=>f.setProof(null),f=>{f.claim.job.payload.deterministicPackageCommissioning=null;f.setProof(null);},f=>{f.claim.job.payload.deterministicPackageCommissioning=false;f.setProof(null);},f=>{f.proof.sourceStateHash='bad';},f=>{f.proof.commands=[];},f=>{f.command.writerId=f.command.reviewerId;},f=>{f.command.tasks.development.maxAssignments=2;},f=>{f.command.tasks.compose.inventory[0].contextChars=48000;},f=>{f.command.paths=['app/elsewhere/'];},f=>{f.nodes[1].objective='Changed authority';},f=>{f.rows.project_work_packages=[{id:randomUUID(),project_id:f.project.id,manager_id:f.nodes[0].id,milestone_index:0}];}]){
+ for(const mutate of [f=>f.setProof(null),f=>{f.claim.job.payload.deterministicPackageCommissioning=null;f.setProof(null);},f=>{f.claim.job.payload.deterministicPackageCommissioning=false;f.setProof(null);},f=>{f.proof.sourceStateHash='bad';},f=>{f.proof.commands=[];},f=>{f.command.writerId=f.command.reviewerId;},f=>{f.command.tasks.development.maxAssignments=2;},f=>{f.command.tasks.compose.inventory[0].contextChars=48000;},f=>{f.command.paths=['app/elsewhere/'];},f=>{f.nodes[1].objective='Changed authority';},f=>{f.rows.project_work_packages=[{id:randomUUID(),project_id:f.project.id,manager_id:f.nodes[0].id,milestone_index:0,scope_hash:f.project.approved_hash}];}]){
   const f=fixture();mutate(f);await assert.rejects(f.run());assert.deepEqual(f.stats,{model:0,context:0});assert.equal(f.calls.some(c=>c.name==='project_org_decide'),false);
  }
 });

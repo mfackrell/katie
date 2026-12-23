@@ -59,6 +59,16 @@ test('what was measured is shown and never makes the same failure another one',(
  assert.ok(lines[0].endsWith('The move takes more processor time than the declared movems of 1000. — (profiles: a, b) — evidence: processor time of three runs: 1204, 1188, 1190 ms'),lines[0]);
 });
 
+test('when every check passes and the review of this candidate still refuses, the stop shows what the review demands',()=>{
+ const structured=boundVerificationResult(produced([['typecheck','passed','ok'],['browser','passed','ok'],['visual','passed','ok']])),passed={head,passed:true,detail:'',structured};
+ const refuses={verdict:'changes_requested',reviewedHeadSha:head,findings:'The board has no turn sign.',visualEvidence:{profiles:[{id:'mobile-390-light',passed:false,findings:'The board is cut off.'},{id:'desktop-light',passed:true,findings:'fine'}]}};
+ const shown=(verification,review)=>verificationStopSummary(verification,undefined,review).summary;
+ assert.equal(shown(passed,refuses),'Independent review: The board has no turn sign.\nVisual mobile-390-light: The board is cut off.');
+ for(const other of [undefined,null,{...refuses,verdict:'pass'},{...refuses,reviewedHeadSha:'b'.repeat(40)}])assert.equal(shown(passed,other),verificationStopSummary(passed).summary);
+ const failed={head,passed:false,structured:boundVerificationResult(produced([['typecheck','failed',typeDetail]]))};
+ assert.equal(shown(failed,refuses),verificationStopSummary(failed).summary,'a failed check is what a run has shown first');
+});
+
 test('a stage detail of the verifier\'s full length is kept whole; a stage without any description says so',()=>{
  const limit=Number(producer.match(/const DETAIL_LIMIT=(\d+)/)[1]);
  const long='x'.repeat(limit);

@@ -139,6 +139,19 @@ test('an attempt after an answer that did not come in time thinks less; any othe
  }
 });
 
+test('an answer that broke off is asked for again in fewer words, in the same attempt and in the next one',async()=>{
+ const told=async(options,format)=>{const other=step(options);await other.run(format).catch(error=>assert.match(error.message,/incomplete/));return other.seen.requests.map(({instructions})=>/broke off before its end[^]*clearly shorter/.test(instructions));};
+ const before={detail:'Model output incomplete: incomplete',incompleteReason:'max_output_tokens',partialText:'{"comm'};
+ for(const options of [{},{kind:'research',role:'compose',answer:'{"deliverable":"The report","composerNotes":""}'},{kind:'specification',role:'compose'}]){
+  assert.deepEqual(await told({...options,cut:['{"comm']}),[false,true]);
+  assert.deepEqual(await told({...options,before,cut:['{"comm','{"comm']}),[true,true]);
+  assert.deepEqual(await told({...options,before:{detail:'Invalid project specification: a browser step is missing'}}),[false]);
+ }
+ assert.deepEqual(await told({kind:'assessment',role:'review',bound:true,before,answer:'{}'},'comparison'),[true],'the final review');
+ assert.deepEqual(await told({kind:'specification',role:'revise',payload:{revisionPatchBaseHash:'saved'},before}),[false],'a few named corrections go on from their saved part');
+ assert.deepEqual(await told({capacity:limited,before,cut:['{"comm']}),[false,false],'where usage is a limit');
+});
+
 test('no other request changes, and a question that is not answered changes none either',async()=>{
  const as=async(output,options,format)=>{const {effort,counted,...asked}=await step(options).run(format);assert.deepEqual([effort,counted,asked.output,asked.reserved],[null,null,output,10256+output],JSON.stringify(options));};
  await as(3000,{capacity:limited});await as(3000,{capacity:Error('Mission state operation failed')});await as(3000,{capacity:null});

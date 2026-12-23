@@ -46,7 +46,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
   if(projectRecord.error||!projectRecord.data)throw Error('Current project contract unavailable');
   const scope=managementScope(topology,principalId);
   const project=projectRecord.data as ManagementRow&{team:string[]};
-  const [focused,bindings,team,grants,plans,dependencies,owned,origin,packages,contracts,work,decisions]=await Promise.all([
+  const [focused,bindings,team,grants,plans,dependencies,owned,origin,savedPackages,contracts,work,decisions]=await Promise.all([
     rowsByIds<ManagementNode>(scope.contextIds,ids=>db.from('project_organization_nodes').select('*').in('id',ids),'id'),
     completeManagementRows<AssignmentBinding>(()=>db.from('project_organization_assignments')
       .select('assignment_id,node_id,created_at').in('node_id',scope.decisionIds),'assignment_id'),
@@ -68,6 +68,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
       .select('id,node_id,assignment_id,decision,created_at').eq('project_id',projectId)
       .in('node_id',scope.decisionIds),'id'),
   ]);
+  const packages=savedPackages.filter(p=>p.scope_hash===project.approved_hash);
   const savedStatuses=await rowsByIds<AssignmentStatus>(bindings.map(b=>b.assignment_id),
     ids=>db.from('mission_assignments').select('id,status,updated_at,mission_id,job_key').in('id',ids),'id');
   if(preparingRetryAssignmentId && (!bindings.some(b=>b.assignment_id===preparingRetryAssignmentId&&b.node_id===principalId)

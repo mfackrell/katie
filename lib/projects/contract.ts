@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {validateGameAssessmentCapacity} from './game-evidence';
 import {validateProjectGame,type ProjectGame} from '../../scripts/project-game-rules.mjs';
 import {validateContract} from '../../scripts/project-context.mjs';
+import {releasePathDenied,releasePrefixValid} from '../../scripts/project-release-handoff.mjs';
 import {beginning,shares} from '@/lib/missions/text-room';
 const path = z.string().min(1).max(300).refine(s => s.startsWith('/') && !s.startsWith('//') && !/[\\\s#%]/.test(s) && !s.split('/').some(p => p === '.' || p === '..'), 'Internal application route required');
 const step = z.discriminatedUnion('action', [
@@ -44,7 +45,7 @@ export const SPECIFICATION_LIMIT=20000,GAME_SPECIFICATION_LIMIT=40000;
 // PostgreSQL stores neither of them, so a plan that holds one could never be measured or saved.
 const unstorable = (value: unknown): boolean => typeof value === 'string' ? /[\0\p{Cs}]/u.test(value) : Array.isArray(value) ? value.some(unstorable) : Boolean(value) && typeof value === 'object' && Object.entries(value as object).some(entry => entry.some(unstorable));
 /** Two rules that a writer hears before its first draft, and again with the names of what broke them. */
-export const PLAN_PATH_RULE = 'Each entry of allowedPaths names a file or a directory below app/, apps/, components/, lib/, public/, tests/ or docs/, never one of these directories itself, in letters, digits and _ . - [ ] only, with no .env, .github or node_modules in it.';
+export const PLAN_PATH_RULE = 'Each entry of allowedPaths names, once, a file with its extension or a directory with a closing slash below app/, apps/, components/, lib/, public/, tests/ or docs/, never one of these directories itself, in letters, digits and _ . - [ ] only, with no .env, .git, .github, node_modules, package.json, lock file, .npmrc, vercel.json or next.config in it.';
 export const PLAN_ASSERTION_RULE = 'Every scenario has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or *.';
 // The writer reads 2,000 characters of a refusal: every broken rule, and beside them as many of the names as fit the room. The others are counted.
 function refusal(broken: Array<[rule: string, names: string[]]>, room: number) {
@@ -78,7 +79,8 @@ export function validateProjectPlan(raw: unknown) {
 function validateParsedPlan(p: ProjectPlan, room: number) {
     // A writer has few drafts. It learns every refused path and scenario at once and by name, because it answers a rule that names no place with the same mistake again.
     const contracts = [...p.milestones.map(m => m.contract), p.finalContract];
-    const paths = p.allowedPaths.filter(prefix => !/^(?:app|apps|components|lib|public|tests|docs)\/[a-zA-Z0-9_./[\]-]+\/?$/.test(prefix) || prefix.split('/').some(s => s === '.' || s === '..') || /\.env|\.github|node_modules/.test(prefix));
+    // What no release may publish, no coding run may change either. A name without a closing slash allows one file, and a path that is named twice fits no package.
+    const paths = p.allowedPaths.filter((prefix, at) => !releasePrefixValid(prefix) || releasePathDenied(prefix.replace(/\/$/, '')) || !/(?:\/|\.[a-zA-Z0-9]+)$/.test(prefix) || p.allowedPaths.indexOf(prefix) !== at);
     const silent = contracts.flatMap(c => c.scenarios.filter(s => !s.steps.some(s => s.action === 'expectText' || s.action === 'expectVisible') || s.steps.some(s => s.action.startsWith('expect') && 'selector' in s && /^(?:\*|html|body|:root)$/i.test(s.selector))).map(s => s.name));
     const named = refusal([['Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. ' + PLAN_PATH_RULE, paths], ['Scenarios require actual application assertions. ' + PLAN_ASSERTION_RULE, silent]], room);
     if (named) throw Error(named); for (const c of contracts) {

@@ -7,7 +7,7 @@ const load=modules();
 const {digest}=load('@/lib/projects/contract');
 const {encodeDevelopmentPackageEvidence:encode,nativePackageJsonText}=load('@/lib/missions/development-package-evidence');
 const {developmentPackageInputLimit,missionInputLimit}=load('@/lib/missions/request-budget');
-const {developmentStart}=load('@/lib/projects/start-capacity'),{developmentRequestEvidence}=load('@/lib/projects/game-evidence');
+const {developmentStart,withRoom}=load('@/lib/projects/start-capacity'),{developmentRequestEvidence}=load('@/lib/projects/game-evidence');
 const clone=value=>JSON.parse(JSON.stringify(value));
 
 function fixture(){
@@ -258,14 +258,14 @@ function playedFixture(plays){
  return input;
 }
 /** The four requests of a development, as the mission worker makes them. The model answers nothing. */
-async function requestsOf(f,evidence){
+async function requestsOf(f,evidence,objective=f.mission.objective){
  f.mission.project_evidence=evidence;
  const text={text:'Complete report of the verified change.',model:'fixture',sources:[],calculations:[]},findings={verdict:'changes_requested',findings:['criterion:1: Name the tested commit.'],checks:[{id:'criterion:1',passed:false,evidence:'Name the tested commit.'}]},requests={};
  const again=(job,over)=>({...job,...over,id:over.job_key}),revision=again(f.compose,{job_key:'revision',role:'revise',dependencies:['compose','review']}),second=again(f.review,{job_key:'review_again',dependencies:['revision']});
  for(const [job,before] of [[f.compose,{}],[f.review,{compose:text}],[revision,{compose:text,review:findings}],[second,{compose:text,review:findings,revision:text}]]){
   f.jobs.splice(0,f.jobs.length,f.development,f.compose,f.review,...(['revision','review_again'].includes(job.job_key)?[revision]:[]),...(job===second?[second]:[]));
   for(const other of f.jobs)if(other.job_key!=='development')Object.assign(other,{result:before[other.job_key]??null,status:before[other.job_key]?'completed':'queued'});
-  job.status='running';
+  job.status='running';f.mission.objective=objective;
   await assert.rejects(f.executeClaim({mission:f.mission,job},async(_claim,instruction,input)=>{requests[job.job_key]=[instruction,input];throw Error('recorded');}),/recorded/);
  }
  return requests;
@@ -292,6 +292,38 @@ test('a cited game that cannot be read or is not the approved one makes no reque
   for(const job of [f.compose,f.review])await assert.rejects(f.executeClaim({mission:f.mission,job},async()=>assert.fail('no request')),reason);
   assert.equal(f.commits.length,0);
  }
+});
+// A start without room for the words of the owner cites them.
+const quoted=async()=>withRoom({rpc:async()=>({data:true,error:null})},{id:randomUUID(),organization_version:1},'',async source=>source,Boolean);
+const wordsOf=(words,reads)=>({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:table=>({select:columns=>({eq:(column,value)=>({maybeSingle:async()=>{reads.push([table,columns,column,value]);return {data:words,error:words?null:{message:'timeout'}};}})})})})}});
+test('every request of a mission whose start cites the words of the owner is the request that the whole words give',async()=>{
+ const words={objective:'Every “rule” of the game counts.\n'.repeat(250).slice(0,8000),clarifications:'And one more "rule".\n'.repeat(400).slice(0,8000)},citation=await quoted();
+ // The game of 50 plays has nearly the size that a plan may have.
+ for(const [kind,plays] of [['development',0],['development',50],['assessment',0]]){
+  const source=playedFixture(plays),reads=[],f=runtimeFixture(source,wordsOf(words,reads)),rest='\n\n'+source.objective,label=`${kind} ${plays}`;
+  f.mission.project_kind=kind;
+  const whole=await requestsOf(f,source.projectEvidence,`ORIGINAL USER OUTCOME (must remain authoritative):\n${words.objective}\n${words.clarifications}${rest}`);assert.deepEqual(reads,[],label);
+  assert.deepEqual(await requestsOf(f,source.projectEvidence,citation+rest),whole,label);
+  assert.deepEqual(reads,Array(4).fill(['work_projects','*','id',f.mission.project_id]),'one read for a request');
+  for(const [,input] of Object.values(whole))for(const text of Object.values(words))assert.ok(input.includes(JSON.stringify(text).slice(1,-1)),label);
+ }
+});
+test('only a report without room for the words of the owner is written from their citation, and its review reads them whole',async()=>{
+ const words={objective:'"'.repeat(8000),clarifications:'\n'.repeat(8000)},citation=await quoted(),source=namedFixture(),f=runtimeFixture(source,wordsOf(words,[]));
+ source.projectEvidence.approvedMilestone.requirements=['r'.repeat(20000)];
+ const requests=await requestsOf(f,source.projectEvidence,citation+'\n\n'+source.objective),carries=key=>Object.values(words).map(text=>requests[key][1].includes(JSON.stringify(text).slice(1,-1)));
+ assert.deepEqual(['compose','review','revision','review_again'].map(carries),[[false,false],[true,true],[true,true],[true,true]]);
+ assert.ok(requests.compose[1].length<=developmentPackageInputLimit('compose',true));
+ assert.equal(JSON.parse(requests.compose[1]).objective,citation+'\n\n'+source.objective);
+});
+test('words of the owner that cannot be read make no request, and a coding assignment reads none',async()=>{
+ const reads=[],f=runtimeFixture(namedFixture(),wordsOf(null,reads)),objective=await quoted()+'\n\n'+f.mission.objective;
+ for(const job of [f.compose,f.review]){f.mission.objective=objective;await assert.rejects(f.executeClaim({mission:f.mission,job},async()=>assert.fail('no request')),/the saved project could not be read/);}
+ assert.equal(f.commits.length,0);assert.equal(reads.length,2);
+ f.mission.objective=objective;f.mission.repository_id=randomUUID();f.mission.team[0].config.development=true;
+ Object.assign(f.development,{status:'running',result:null,agent_id:f.mission.team[0].id});
+ await f.executeClaim({mission:f.mission,job:f.development},async()=>assert.fail('no request'));
+ assert.deepEqual([reads.length,f.commits.length,f.mission.objective],[2,1,objective]);
 });
 test('a coding assignment sends no request, so it reads no game',async()=>{
  const source=playedFixture(1),reads=[],f=runtimeFixture(source,projectsOf(null,reads));

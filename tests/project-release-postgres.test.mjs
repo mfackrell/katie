@@ -16,6 +16,14 @@ import {modules} from './helpers/load-project-modules.mjs';
 const MIGRATION = readFileSync('supabase/migrations/20261218200000_project_release_phase.sql', 'utf8');
 // The release requests the production build of the default-branch head (a later migration patching project_release_record).
 const PRODUCTION_REQUEST = readFileSync('supabase/migrations/20261220080000_release_requests_production_build.sql', 'utf8');
+// The way back of a failed release, and stand-ins for what it asks of the projects: which one is covered, what holds one.
+const WAY_BACK = readFileSync('supabase/migrations/20261222120100_release_way_back.sql', 'utf8');
+const COVERED = `
+create table covered(project_id uuid primary key); create table held(project_id uuid primary key, reason text);
+create function project_usage_metered(p_project uuid) returns boolean language sql stable as 'select exists (select 1 from covered where project_id = p_project)';
+create function project_held(p_project uuid) returns text language sql stable as 'select reason from held where project_id = p_project';
+create table deployed_acceptance_units(project_id uuid, purpose text, status text);
+`;
 const sha = c => c.repeat(40);
 const VERIFIED = sha('a'), BASE = sha('b'), INTEGRATION = sha('c'), LATER = sha('d');
 const SCOPE = 'f'.repeat(64), CONTRACT = 'e'.repeat(64);
@@ -470,19 +478,35 @@ test('project release SQL: re-runnable, owner-consent gated, monotonic, evidence
   } finally { await stop(); }
 });
 
+// The server modules around the release phase, none of which these tests call, and the steps of a release up to its merge.
+const releasePhase = (digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')) => modules({
+  '@/lib/data/supabase/admin': {getSupabaseAdminClient() { throw Error('no Supabase client in this test'); }},
+  '@/lib/agents/development': {completionJson() { throw Error('unused'); }, immutablePreviewUrl: raw => raw},
+  '@/lib/projects/preview': {verifyDeployedPreview() { throw Error('unused'); }, advanceDeployedPreview() { throw Error('unused'); },
+    advanceDeployedProduction() { throw Error('unused'); }, PreviewAccessUnavailable: class extends Error {}},
+  '@/lib/projects/contract': {digest},
+  '@octokit/rest': {Octokit: class {}},
+});
+const untilMerged = async (db, project, id, lease) => {
+  const step = (to, evidence) => db.query('select project_release_transition($1, $2, $3, $4, null)', [id, lease, to, evidence]);
+  const record = (kind, evidence) => db.query('select project_release_record($1, $2, $3, $4, null)', [id, lease, kind, evidence]);
+  await step('integrating', {nonce: '1'.repeat(32)});
+  await step('qualifying', {baseSha: BASE, integrationSha: INTEGRATION, integrationBranch: 'release/' + project.replaceAll('-', '').slice(0, 8) + '-' + VERIFIED.slice(0, 12),
+    prNumber: 5, defaultBranch: 'main'});
+  await record('qualification', {runId: 3, conclusion: 'success', headSha: INTEGRATION});
+  const acceptance = {passed: true, headSha: INTEGRATION, projectId: project, contractHash: CONTRACT, deploymentId: 7, statusId: 8, url: 'https://x-abcdefghi-t.vercel.app/feature'};
+  await step('preview_verified', {deploymentId: 7, statusId: 8, url: acceptance.url, acceptance});
+  await step('merging', {nonce: '2'.repeat(32), expectedHead: INTEGRATION, expectedBase: BASE});
+  await record('merge', {mergeSha: INTEGRATION});
+  await step('merged', {mergeSha: INTEGRATION, migrationRunId: 4, migrationConclusion: 'success'});
+};
+
 // The release phase itself, transpiled as it is with its policy, against the same SQL: every record, statement and
 // transition it makes while it requests the production build must be one this database accepts, so no shape of its
 // evidence rests on a fake store alone. Only GitHub, the deploy hook and the clock are scripted; time passes by moving
 // the release's own times back, which the database does not fence.
 test('project release phase on PostgreSQL: the database accepts what the release records while it requests the production build', {timeout: 120000}, async () => {
-  const load = modules({
-    '@/lib/data/supabase/admin': {getSupabaseAdminClient() { throw Error('no Supabase client in this test'); }},
-    '@/lib/agents/development': {completionJson() { throw Error('unused'); }, immutablePreviewUrl: raw => raw},
-    '@/lib/projects/preview': {verifyDeployedPreview() { throw Error('unused'); }, advanceDeployedPreview() { throw Error('unused'); },
-      advanceDeployedProduction() { throw Error('unused'); }, PreviewAccessUnavailable: class extends Error {}},
-    '@/lib/projects/contract': {digest: value => createHash('sha256').update(JSON.stringify(value)).digest('hex')},
-    '@octokit/rest': {Octokit: class {}},
-  });
+  const load = releasePhase();
   const {advanceProjectRelease} = load('@/lib/projects/release'), {RELEASE_POLICY: policy} = load('@/lib/projects/release-policy');
   const NEWER = sha('f'), HOOK = 'https://deploy-hook.example.com/hook', ORIGIN = 'https://widgets.example.com';
   // The longest time between two requests of one outage of the hook (the longest retry interval and the slowest poll).
@@ -493,20 +517,12 @@ test('project release phase on PostgreSQL: the database accepts what the release
     await db.query(FIXTURES);
     await db.query(MIGRATION);
     await db.query(PRODUCTION_REQUEST);
+    // Every pass first asks for failed releases to try again; here is none.
+    await db.query(`create function project_release_way_back(p_first integer, p_most integer) returns jsonb language sql as $f$ select '{"tried": [], "failed": []}'::jsonb $f$`);
     const project = await seed(db);
     // The steps up to the merge, as the first test takes them; the release takes it from there.
     const {id, lease} = (await one(db, 'select project_release_claim(120) as c')).c;
-    const step = (to, evidence) => db.query('select project_release_transition($1, $2, $3, $4, null)', [id, lease, to, evidence]);
-    const record = (kind, evidence) => db.query('select project_release_record($1, $2, $3, $4, null)', [id, lease, kind, evidence]);
-    await step('integrating', {nonce: '1'.repeat(32)});
-    await step('qualifying', {baseSha: BASE, integrationSha: INTEGRATION, integrationBranch: 'release/' + project.replaceAll('-', '').slice(0, 8) + '-' + VERIFIED.slice(0, 12),
-      prNumber: 5, defaultBranch: 'main'});
-    await record('qualification', {runId: 3, conclusion: 'success', headSha: INTEGRATION});
-    const acceptance = {passed: true, headSha: INTEGRATION, projectId: project, contractHash: CONTRACT, deploymentId: 7, statusId: 8, url: 'https://x-abcdefghi-t.vercel.app/feature'};
-    await step('preview_verified', {deploymentId: 7, statusId: 8, url: acceptance.url, acceptance});
-    await step('merging', {nonce: '2'.repeat(32), expectedHead: INTEGRATION, expectedBase: BASE});
-    await record('merge', {mergeSha: INTEGRATION});
-    await step('merged', {mergeSha: INTEGRATION, migrationRunId: 4, migrationConclusion: 'success'});
+    await untilMerged(db, project, id, lease);
     await db.query('select project_release_yield($1, $2, 0)', [id, lease]);
 
     // The deployed server's view: the service role (which, as on Supabase, is not subject to row level security) calls
@@ -662,4 +678,125 @@ test('project release phase on PostgreSQL: the database accepts what the release
     await service?.end().catch(() => {});
     await stop();
   }
+});
+
+// A release that failed is taken up again by the pass of the server itself, with the real release phase and the real
+// functions. Only GitHub and the time of the failure are scripted.
+test('a failed release of a covered project is tried again by itself, after a growing pause and never against a no', {timeout: 120000}, async () => {
+  const load = releasePhase(() => CONTRACT), {advanceProjectRelease} = load('@/lib/projects/release'), {RELEASE_POLICY: policy} = load('@/lib/projects/release-policy');
+  const {db, connect, stop} = await cluster();
+  let service = null;
+  try {
+    for (const sql of [FIXTURES, MIGRATION, PRODUCTION_REQUEST]) await db.query(sql);
+    await assert.rejects(db.query(WAY_BACK), /The way back of every stop is required first/);
+    await db.query('rollback');
+    for (const sql of [COVERED, WAY_BACK, WAY_BACK, 'alter role service_role bypassrls']) await db.query(sql);
+    service = await connect('postgres');
+    await service.query('set role service_role');
+    const rpc = async (name, args) => {
+      const names = Object.keys(args);
+      return (await service.query(`select public.${name}(${names.map((key, i) => `${key} => $${i + 1}`).join(', ')}) as r`, names.map(key => args[key]))).rows[0].r;
+    };
+    const dispatched = [], logged = [];
+    const deps = {
+      rpc, github: () => ({repos: {async get() { return {data: {default_branch: 'main'}}; }}, actions: {async createWorkflowDispatch(args) { dispatched.push(args.inputs.phase); }}}),
+      project: id => one(db, `select id, status, verified_sha, result, '{"name": "Widgets", "finalContract": {}}'::jsonb as spec from work_projects where id = $1`, [id]),
+      env: {VERCEL_ENV: 'production', PROJECT_RELEASE_PRODUCTION_ORIGIN: 'https://widgets.example.com', VERCEL_GIT_REPO_OWNER: 'acme', VERCEL_GIT_REPO_SLUG: 'widgets',
+        KATIE_NATIVE_HANDOFF_HMAC_KEY: 'k'.repeat(48)},
+      now: () => Date.now(), nonce: () => randomUUID().replaceAll('-', ''), policy, startedAt: Date.now(),
+    };
+    const pass = async () => {
+      const {error, warn} = console;
+      console.error = console.warn = (...args) => logged.push(args.map(arg => typeof arg === 'string' ? arg : JSON.stringify(arg)).join(' '));
+      try { return await advanceProjectRelease(deps); } finally { Object.assign(console, {error, warn}); }
+    };
+    const row = async project => one(db, 'select * from project_releases where project_id = $1', [project]);
+    const past = async (sql, args) => { await db.query('set session_replication_role = replica'); try { await db.query(sql, args); } finally { await db.query('set session_replication_role = origin'); } };
+    const texts = async project => (await db.query('select text from published where project_id = $1', [project])).rows.map(r => r.text);
+    const word = async (project, said, chat = null) => (await one(db, 'select project_release_word(p.id, p.actor_id, coalesce($3, p.chat_id), $2) as r from work_projects p where p.id = $1', [project, said, chat])).r;
+    const stopped = 'Release to production stopped: Widgets.\n\nReason: the qualification did not end.\n\nMinimum action: Try it again.';
+    // A finished project whose release failed so long ago, for the so manieth time.
+    const failing = async ({covered = true, ago = '1 second', tries = 0, merged = false} = {}) => {
+      const project = await seed(db);
+      if (covered) await db.query('insert into covered values ($1)', [project]);
+      const {id, lease} = (await one(db, 'select project_release_claim(120) as c')).c;
+      assert.equal((await row(project)).id, id);
+      if (merged) await untilMerged(db, project, id, lease);
+      await db.query('select project_release_fail($1, $2, $3, $4, $5)', [id, lease, 'qualification_timeout', {}, stopped]);
+      await past('update project_releases set failed_at = now() - $2::interval, retries = $3, attempt = $3 + 1 where id = $1', [id, ago, tries]);
+      return project;
+    };
+    const done = project => past(`with p as (update work_projects set status = 'stopped' where id = $1) update project_releases set next_check_at = 'infinity' where project_id = $1`, [project]);
+
+    // Not before its pause; then the whole release starts again, for the same finished commit.
+    const project = await failing({ago: '14 minutes'});
+    assert.deepEqual(await texts(project), ['Release to production stopped: Widgets.\n\nReason: the qualification did not end.\n\nThe release is tried again by itself.']);
+    assert.deepEqual([(await pass()).claimed, (await row(project)).state, dispatched], [0, 'failed', []]);
+    await past(`update project_releases set failed_at = now() - interval '16 minutes' where project_id = $1`, [project]);
+    assert.equal((await pass()).claimed, 1);
+    let r = await row(project);
+    assert.deepEqual([r.state, r.attempt, r.retries, r.verified_sha, r.failure_reason, dispatched], ['integrating', 2, 1, VERIFIED, null, ['integrate']]);
+    assert.equal((await texts(project)).at(-1), 'The release is prepared again. The finished work is unchanged.');
+    const kept = (await db.query(`select data from project_events where project_id = $1 and event = 'project_release_retried'`, [project])).rows.at(-1)?.data;
+    assert.equal(kept?.failureReason, 'qualification_timeout', 'what failed stays in the record');
+
+    // The owner stops it: no further step. A newer version that holds it says so. "Resume" takes it up without a pause.
+    assert.equal(await word(project, 'stop', randomUUID()), null, 'only in its own chat');
+    assert.equal(await word(project, 'stop'), 'The release is stopped. The finished work is kept. Say "resume" to release it.');
+    await db.query(`insert into held values ($1, 'held_by_owner')`, [project]);
+    await assert.rejects(db.query('select project_release_project(r, true) from project_releases r where project_id = $1', [project]), /PROJECT_RELEASE_STOPPED/);
+    await db.query('select project_release_fail(id, lease, $2, $3, null) from project_releases where project_id = $1 and lease is not null', [project, 'stopped_by_owner', {}]);
+    if ((await row(project)).state !== 'failed') {
+      const {lease} = (await one(db, `update project_releases set lease = gen_random_uuid(), lease_until = now() + interval '1 minute' where project_id = $1 returning lease`, [project]));
+      await db.query('select project_release_fail($1, $2, $3, $4, null)', [r.id, lease, 'stopped_by_owner', {}]);
+    }
+    await past(`update project_releases set failed_at = now() - interval '30 days' where project_id = $1`, [project]);
+    assert.deepEqual([(await pass()).claimed, (await row(project)).state, logged], [0, 'failed', []], 'his no holds, however long, and is no error');
+    await db.query(`update held set reason = 'superseded' where project_id = $1`, [project]);
+    assert.match(await word(project, 'resume'), /^A newer finished version uses the same files\./);
+    await assert.rejects(db.query('select project_release_project(r, true) from project_releases r where project_id = $1', [project]), /PROJECT_RELEASE_SUPERSEDED/);
+    await db.query('delete from held');
+    await past('update project_releases set failed_at = now() where project_id = $1', [project]);
+    assert.equal(await word(project, 'resume'), 'The release goes on. The finished work is unchanged.');
+    assert.equal((await pass()).claimed, 1);
+    assert.deepEqual([(await row(project)).state, (await row(project)).attempt], ['integrating', 3]);
+    await done(project);
+
+    // The pause doubles up to the longest one, and the ninety-ninth attempt is the last one.
+    for (const [tries, ago, again] of [[5, '5 hours', false], [5, '361 minutes', true], [12, '7 hours', true], [97, '7 hours', true], [98, '400 days', false]]) {
+      const one = await failing({tries, ago});
+      const {claimed} = await pass(), after = await row(one);
+      assert.deepEqual([claimed, after.state, after.retries, logged], again ? [1, 'integrating', tries + 1, []] : [0, 'failed', tries, []], `${tries} tries, ${ago}`);
+      await done(one);
+    }
+
+    // Merged and not proven live: it goes on after the merge, and the checks that could not be carried out are looked at again.
+    const merged = await failing({ago: '16 minutes', merged: true}), id = (await row(merged)).id;
+    for (const purpose of ['release_preview', 'release_production', 'browser_check']) await db.query('insert into deployed_acceptance_units values ($1, $2, $3)', [merged, purpose, 'inconclusive']);
+    assert.equal(await word(merged, 'stop'), 'The finished product is already on its way to the live site, so this can no longer be stopped.');
+    assert.deepEqual(await rpc('project_release_way_back', {p_first: 900, p_most: 21600}), {tried: [{after: 'qualification_timeout', round: 1, releaseId: id}], failed: []});
+    r = await row(merged);
+    assert.deepEqual([r.state, r.attempt, r.retries, r.merge_sha], ['merged', 1, 1, INTEGRATION]);
+    assert.deepEqual((await db.query('select purpose from deployed_acceptance_units where project_id = $1', [merged])).rows, [{purpose: 'browser_check'}]);
+    await done(merged);
+
+    // A project that is not covered keeps every rule: nothing by itself, its text as it was, ten attempts, no word.
+    const other = await failing({covered: false, ago: '30 days', tries: 8});
+    assert.deepEqual(await texts(other), [stopped]);
+    assert.equal((await pass()).claimed, 0);
+    assert.equal(await word(other, 'resume'), null);
+    await db.query('select project_release_retry($1, $2)', [(await row(other)).id, 'by its operator']);
+    const again = (await one(db, 'select project_release_claim(120) as c')).c;
+    await db.query('select project_release_fail($1, $2, $3, $4, null)', [again.id, again.lease, 'qualification_timeout', {}]);
+    await assert.rejects(db.query('select project_release_retry($1, $2)', [again.id, 'by its operator']), /PROJECT_RELEASE_RETRY_REFUSED/);
+    await done(other);
+
+    // One release that cannot be tried again is named in the log and stops no other one.
+    const unauthorized = await failing({ago: '3 hours'}), next = await failing({ago: '2 hours'});
+    await db.query('delete from benchmark_lifecycle_decisions d using benchmark_lifecycle_proposals p where p.id = d.proposal_id and p.project_id = $1', [unauthorized]);
+    assert.equal((await pass()).claimed, 1);
+    assert.deepEqual([(await row(unauthorized)).state, (await row(next)).state], ['failed', 'integrating']);
+    assert.equal(logged.length, 1);
+    assert.match(logged[0], /^\[Projects\] A failed release could not be tried again .*PROJECT_RELEASE_NOT_AUTHORIZED/);
+  } finally { await service?.end().catch(() => {}); await stop(); }
 });

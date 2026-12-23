@@ -92,7 +92,7 @@ const before=process.env.GITHUB_TOKEN;process.env.GITHUB_TOKEN='fixture-only';
 test.after(()=>{if(before===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=before;});
 
 // What the form of a plan refuses is said before the first draft, whether or not the repository could be read.
-const FORM=/\nFORM OF THE PLAN: Each entry of allowedPaths names a file or a directory below app\/, .*never one of these directories itself, in letters, digits and _ \. - \[ \] only, with no \.env, \.github or node_modules in it\. Every scenario has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or \*\. /;
+const FORM=/\nFORM OF THE PLAN: Each entry of allowedPaths names, once, a file with its extension or a directory with a closing slash below app\/, .*never one of these directories itself, in letters, digits and _ \. - \[ \] only, with no \.env, \.git, \.github, node_modules, package\.json, lock file, \.npmrc, vercel\.json or next\.config in it\. Every scenario has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or \*\. /;
 test('one reading of the repository is made by the writer and seen by every later step of the mission',async()=>{
  const w=world(),compose=await w.run('compose');
  assert.equal(w.questions.length,2,'two choices, then the specification');assert.equal(w.calls.length,1);

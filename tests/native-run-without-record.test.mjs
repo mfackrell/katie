@@ -10,7 +10,8 @@ import {createNativeWipCheckpointer} from '../scripts/benchmark/native-wip-check
 import {captureRecoveryEvidence,recoveryCompletedEvidence,prepareRecovery,recoveryRefs,recordedRefs,unrecordedRunStart,validateRecoveryRecords,loadRecoveryDiagnostics} from '../scripts/benchmark/native-wip-recovery.mjs';
 import {checkpointEvidenceStore,checkpointEvidenceDigest} from '../scripts/benchmark/native-checkpoint-evidence.mjs';
 import {classifyTask4aRecoveryHistory} from '../scripts/benchmark/ordinary-native-authority.mjs';
-import {NATIVE_RUN_POLICY,nativeCapacityFunctionAbsent} from '../scripts/benchmark/native-run-policy.mjs';
+import {NATIVE_RUN_POLICY,classifyNativeStop,nativeCapacityFunctionAbsent,nativeStop,nativeStopError} from '../scripts/benchmark/native-run-policy.mjs';
+import {verificationStopSummary} from '../scripts/benchmark/native-verification-summary.mjs';
 import {protectedGitConfig} from '../scripts/benchmark/native-trust-boundary.mjs';
 import {worktreeEvidence,sanitizeEvidence} from '../scripts/benchmark/native-execution-evidence.mjs';
 import {projectMarker,contractHash} from '../scripts/project-context.mjs';
@@ -28,6 +29,7 @@ const saveDiagnostics=between('const saveDiagnostics=()=>{',"snapshot('initial')
 const afterTurn=line("  child=null;phaseEvidence.outcome=outcome;snapshot('after-'+phase);")+line('  if(planGated&&!reviewing)discardRefused(phase);')+'  saveDiagnostics();\n  preserveWip();\n';
 assert.ok(host.includes(afterTurn),'the discard stands between the end of a turn and the saving of its work');
 const commit=between('const commitCandidate=(label)=>{',"const sockdir=join(root,'sock')");
+const stopped=between(" diagnostics.failure=sanitizeEvidence(error.message,diagnosticSecrets);\n // Every blocked end",'  saveDiagnostics();\n  console.log(')+'}catch{}';
 const verification=between(' const verifyCandidate=async(candidateHead)=>{',' // Ordinary projects use verified lifecycle checkpoints');
 const instructions=line("  if(findings)writeFileSync(join(root,'review-findings.txt')");
 
@@ -76,7 +78,7 @@ function hostState(f,run,extra={}){
   createNativeWipCheckpointer,wipContext:f.context,project:f.project,ordinary:true,providerExecution:false,proof:{taskId:f.taskId,projectId:f.project.id,approvalId:identity.approvalId},executionEpoch:identity.executionEpoch,
   grantId:identity.grantId,recovery:null,activeWipPhase:null,trustedCheckpointSha:f.start,lastCompleted:{checkpointSha:f.start},checkpointBranch:'agent/issue-829-'+run+'-1',capacityObservations:[],capacityCompletedStages:new Set(),
   git:(...args)=>f.git(...args),console:{log:text=>context.log.push(text)},log:[],denied:message=>{throw Error('NATIVE_HOST_DENIED: '+message);},
-  protectedGitConfig,NATIVE_RUN_POLICY,existsSync,readFileSync,mkdtempSync,cpSync,retainedVisualEvidence:null,gatewayFailure:null,readVerificationResult:()=>null,boundVerificationResult:()=>null,...extra};
+  protectedGitConfig,NATIVE_RUN_POLICY,nativeStop,nativeStopError,classifyNativeStop,verificationStopSummary,existsSync,readFileSync,mkdtempSync,cpSync,retainedVisualEvidence:null,gatewayFailure:null,readVerificationResult:()=>null,boundVerificationResult:()=>null,...extra};
  vm.createContext(context);
  // One statement list, so that a later turn sees what an earlier one changed. `request` is the save before a model request
  // in the middle of a turn, `turn` the end of a worker turn as the host handles it, `candidate` the commit that follows,
@@ -84,7 +86,7 @@ function hostState(f,run,extra={}){
  vm.runInContext(checkpointing+commit+`
 globalThis.turn=(phase,reviewing=false)=>{let child={};const outcome={code:0},phaseEvidence={};activeWipPhase={phase,reviewFindings:'',...(reviewing?{boundary:true}:{})};
 ${afterTurn}};globalThis.request=phase=>{activeWipPhase={phase,reviewFindings:''};preserveWip();};globalThis.candidate=commitCandidate;globalThis.told=(phase,findings)=>{${instructions}};globalThis.saved=()=>diagnostics;
-let stopPhase,child;${verification}globalThis.verify=verifyCandidate;globalThis.save=phase=>{activeWipPhase={phase,reviewFindings:'',boundary:true};preserveWip();};
+let stopPhase,child;globalThis.stopped=error=>{${stopped}return diagnostics.stop;};${verification}globalThis.verify=verifyCandidate;globalThis.save=phase=>{activeWipPhase={phase,reviewFindings:'',boundary:true};preserveWip();};
 // How the host ends a run that failed.
 globalThis.ended=()=>{try{preserveWip();}catch{}snapshot('final');return diagnostics;};`,context);
  return context;
@@ -136,6 +138,18 @@ test('the next repair turn is told what was put back, a review is not, and the s
  const last=plain(h.diagnostics.discarded).at(-1);assert.deepEqual([last.phase,last.count,last.paths.length],['repair',60,40]);
  assert.ok(!JSON.stringify(h.diagnostics.discarded).includes('synthetic-secret-value'));assert.equal(existsSync(join(f.workspace,'lib/many')),false);
  assert.equal(h.diagnostics.wipCheckpoint.reviewFindings,'');
+});
+
+test('a run whose changes were all put back ends without progress and names them, because its plan allows none of them',t=>{
+ const f=fixture(t),end=(h,run)=>{let error;try{h.candidate('candidate');}catch(thrown){error=thrown;}assert.ok(error,run);const {kind,phase,detail}=plain(h.stopped(error));return [kind,phase,detail];};
+ const h=hostState(f,'201');f.file('lib/shared.ts','changed');f.file('components/board.tsx','needed');h.turn('implementation');
+ assert.deepEqual(end(h,'outside only'),['no_progress','implementation','NATIVE_REPAIR_NO_PROGRESS: no file that the approved plan allows was changed. Changes outside of the approved paths were put back: components/board.tsx, lib/shared.ts']);
+ // A run that changed nothing at all says nothing about its plan.
+ const idle=hostState(f,'202');idle.turn('implementation');
+ assert.deepEqual(end(idle,'nothing'),['scope_or_authority','implementation','NATIVE_PROJECT_SCOPE_FAILED: No file was changed: the candidate is identical to the approved baseline']);
+ // What was put back is named whatever ends a run that also has work to keep.
+ const both=hostState(f,'203');f.file('app/pilot/page.tsx','work');f.file('lib/helper.ts','misplaced');both.turn('implementation');both.candidate('candidate');
+ assert.equal(plain(both.stopped(Error('NATIVE_REPAIR_NO_PROGRESS: repair left source unchanged'))).detail,'NATIVE_REPAIR_NO_PROGRESS: repair left source unchanged. Changes outside of the approved paths were put back: lib/helper.ts');
 });
 
 test('a discard that fails approves nothing: the refused file is not saved and the scope tool refuses the candidate as before',t=>{

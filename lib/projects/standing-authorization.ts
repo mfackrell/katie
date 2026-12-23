@@ -168,9 +168,10 @@ export async function resumeStandingProjects(db:StandingDb,measure?:StandingMeas
  start?:StandingStartMeasure,build=process.env.VERCEL_GIT_COMMIT_SHA):Promise<StandingRound[]>{
  const answer=await db.rpc('project_standing_resume_due',{});
  if(answer.error)throw Error('Standing management retry unavailable: '+databaseMessage(answer.error).slice(0,300));
- const due=answer.data as {resumed?:unknown;attest?:unknown}|null;
+ const due=answer.data as {resumed?:unknown;attest?:unknown;failed?:unknown}|null;
  if(!Array.isArray(due?.resumed))throw Error('Standing management retry returned no result');
  const rounds=[...due.resumed as StandingRound[]];
+ for(const one of Array.isArray(due.failed)?due.failed:[])report('Standing retry of one project failed',one);
  if(!Array.isArray(due.attest))return rounds;
  for(const asked of due.attest as Array<Record<string,unknown>|null>){
   if(asked?.kind==='start_capacity'){

@@ -57,7 +57,7 @@ test('a readable plan is returned as it was, and the older rules keep their own 
   for (const spec of [silent, whole]) assert.throws(() => validateProjectPlan(spec), /^Error: Scenarios require actual application assertions\. .* Refused: "browser"$/);
 });
 test('a refused plan names every path and every scenario that has to change, with the rule of each', () => {
-  const PATHS = 'Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. Each entry of allowedPaths names a file or a directory below app/, apps/, components/, lib/, public/, tests/ or docs/, never one of these directories itself, in letters, digits and _ . - [ ] only, with no .env, .github or node_modules in it. Refused: ';
+  const PATHS = 'Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. Each entry of allowedPaths names, once, a file with its extension or a directory with a closing slash below app/, apps/, components/, lib/, public/, tests/ or docs/, never one of these directories itself, in letters, digits and _ . - [ ] only, with no .env, .git, .github, node_modules, package.json, lock file, .npmrc, vercel.json or next.config in it. Refused: ';
   const SCENARIOS = 'Scenarios require actual application assertions. Every scenario has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or *. Refused: ';
   const returned = spec => { try { validateProjectPlan(spec); return null; } catch (error) { return error.message; } };
   const spec = plan('software'), good = structuredClone(contract().scenarios[0]), last = good.steps.length - 1;
@@ -68,6 +68,9 @@ test('a refused plan names every path and every scenario that has to change, wit
   for (const c of [spec.milestones[1].contract, spec.finalContract]) c.scenarios = structuredClone(scenarios);
   spec.allowedPaths = [...spec.allowedPaths, 'tests/', 'package.json', 'lib/../secrets/', '.github/workflows/ci.yml'];
   assert.equal(returned(spec), PATHS + '"tests/"; "package.json"; "lib/../secrets/"; ".github/workflows/ci.yml"\n' + SCENARIOS + '"the page"; "the root"; "says nothing"; "everything"', 'each one once, though two contracts hold it');
+  // What no package can hold, no coding run may change or no release may publish stops the project long after the approval.
+  const held = structuredClone(plan('software')); held.allowedPaths = ['app/demo/', 'lib/demo/rules.ts', 'app/demo/[game]/', 'app/demo/', 'app/other', 'lib/demo//', 'app/[...any]', 'apps/demo/package.json', 'app/demo/next.config.mjs', 'lib/demo/.git/', 'public/demo.svg'];
+  assert.equal(returned(held), PATHS + '"app/demo/"; "app/other"; "lib/demo//"; "app/[...any]"; "apps/demo/package.json"; "app/demo/next.config.mjs"; "lib/demo/.git/"');
   const paths = structuredClone(spec); for (const c of [paths.milestones[1].contract, paths.finalContract]) c.scenarios = [structuredClone(good)];
   assert.equal(returned(paths), PATHS + '"tests/"; "package.json"; "lib/../secrets/"; ".github/workflows/ci.yml"');
   paths.allowedPaths = plan('software').allowedPaths; assert.equal(returned(paths), null);

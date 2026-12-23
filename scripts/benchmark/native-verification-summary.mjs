@@ -192,6 +192,14 @@ function grouped(failures){
 }
 const platformLines=findings=>grouped(findings).map(finding=>' - ['+finding.code+'] '+finding.element+' — '+finding.detail+(finding.profiles?.length?' (profiles: '+finding.profiles.join(', ')+')':''));
 const stageList=structured=>structured.stages.map(stage=>stage.id+' '+stage.status).join(', ');
+// A failed stage with everything that failed in it.
+const stageLines=stage=>['Stage '+stage.id+' FAILED'+(stage.reason?': '+stage.reason:stage.failures.length?'':' (the verifier gave no detail for this stage)')+(stage.failureCount>stage.failures.length&&stage.failures.length?' ('+stage.failureCount+' failures, first '+stage.failures.length+' listed)':''),
+ ...grouped(stage.failures).map(failure=>failureLine(stage,failure))];
+// The same in the little room of a stop: each failed stage has an equal part of it, so none is left out.
+function stopText(structured,limit){
+ const stages='Stages: '+stageList(structured)+'.',failed=failedStagesOf(structured),part=Math.floor((limit-stages.length)/failed.length)-1;
+ return [stages,...failed.map(stage=>clip(stageLines(stage).join('\n'),part))].join('\n');
+}
 
 // Every failed stage has its share of the room, and what one does not need goes to the others: many failures of the suite
 // must not hide what the browser has found. The first line of a stage says why it failed; what has no room is counted.
@@ -218,9 +226,7 @@ export function verificationRepairText(verification,policy=NATIVE_RUN_POLICY){
  }
  const lines=[(structured.passed?'PASSED':'FAILED')+head+'. Stages: '+stageList(structured)+'.'];
  if(structured.summary)lines.push('Summary (most actionable first):',structured.summary);
- const blocks=failedStagesOf(structured).map(stage=>Object.assign([
-  'Stage '+stage.id+' FAILED'+(stage.reason?': '+stage.reason:stage.failures.length?'':' (the verifier gave no detail for this stage)')+(stage.failureCount>stage.failures.length&&stage.failures.length?' ('+stage.failureCount+' failures, first '+stage.failures.length+' listed)':''),
-  ...grouped(stage.failures).map(failure=>failureLine(stage,failure))],{stage:stage.id})),others=[];
+ const blocks=failedStagesOf(structured).map(stage=>Object.assign(stageLines(stage),{stage:stage.id})),others=[];
  for(const [status,said] of [['skipped','Stages not run: '],['inconclusive','Stages without a result, for reasons that are not in this candidate: ']]){
   const stages=structured.stages.filter(stage=>stage.status===status);
   if(stages.length)others.push(said+stages.map(stage=>stage.id+(stage.reason?' ('+stage.reason+')':'')).join('; ')+'. They are checked again after the repair.');
@@ -247,11 +253,14 @@ export function verificationReviewText(verification,policy=NATIVE_RUN_POLICY){
  return clip(lines.join('\n'),policy.reviewFindingsLimit);
 }
 
-// Bounded verification part of a typed stop.
-export function verificationStopSummary(verification,policy=NATIVE_RUN_POLICY){
+// Bounded verification part of a typed stop: what the run has shown. It is all that a plan returned for this run is told, so it
+// names what failed. When every check passes and the review of this candidate still refuses, it is what the review demands.
+export function verificationStopSummary(verification,policy=NATIVE_RUN_POLICY,review=null){
  if(!verification||typeof verification.passed!=='boolean'||verification.pending===true)return undefined;
  const structured=structuredOf(verification),facts=structured?verificationFacts(structured):{};
- const summary=structured?(structured.summary||'Stages: '+stageList(structured)):String(verification.detail??'').slice(-policy.stopSummaryLimit);
+ const refused=verification.passed&&review?.verdict==='changes_requested'&&review.reviewedHeadSha===verification.head;
+ const seen=(review?.visualEvidence?.profiles??[]).filter(profile=>!profile.passed).map(profile=>'Visual '+profile.id+': '+profile.findings);
+ const summary=refused?['Independent review: '+review.findings,...seen].join('\n'):structured?structured.summary||stopText(structured,policy.stopSummaryLimit):String(verification.detail??'').slice(-policy.stopSummaryLimit);
  return {head:verification.head??null,passed:verification.passed,failedStages:facts.failedStages??verification.failedStages??[],
   failures:facts.failures??verification.failures??0,summary};
 }

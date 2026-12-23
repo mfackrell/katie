@@ -213,7 +213,7 @@ test('the manager of a covered project decides without a checkpoint when the lat
    if(name==='developer_run_position'){assert.deepEqual(clone(args),{p_task:i.task.id});return runs==='absent'?{data:null,error:{code:'PGRST202',message:'Could not find the function'}}:{data:runs,error:null};}
    if(name==='project_usage_metered'){assert.deepEqual(clone(args),{p_project:i.context.projectId});return covered===null?{data:null,error:{message:'unavailable'}}:{data:covered,error:null};}
    assert.equal(name,'benchmark_lifecycle_snapshot');return {data:i.snapshot,error:null};
-  },from(name){const q={select:()=>q,eq:()=>q,order:()=>q,limit:()=>q,returns:async()=>({data:table[name],error:null})};return q;}};
+  },from(name){const q={select:()=>q,eq:()=>q,order:()=>q,limit:()=>q,returns:async()=>({data:table[name],error:null}),then:(...then)=>q.returns().then(...then)};return q;}};
   class GitHub{
    request=async command=>({data:await i.github(command.slice(4),command.endsWith('/zip')||command.endsWith('/logs'))});
    git={listMatchingRefs:async()=>({data:await i.listWipRefs()}),getCommit:async({commit_sha})=>({data:await i.readCommit(commit_sha)})};
@@ -233,6 +233,41 @@ test('the manager of a covered project decides without a checkpoint when the lat
    assert.match((await look(runs,options)).result,unread);
   // So does a run that left its diagnostics, whatever an earlier run of the task left.
   assert.equal((await look({latest:{...gone,withoutRecord:false},withoutRecord:[{...gone,runId:'1'}]},{lost:false})).result,'authenticated-clean-baseline');
+ }finally{for(const [name,value] of saved)if(value===undefined)delete process.env[name];else process.env[name]=value;}
+});
+
+test('a coding task with more calls than one answer of the database holds is read whole',async()=>{
+ const saved=['KATIE_NATIVE_HANDOFF_HMAC_KEY','GITHUB_TOKEN'].map(name=>[name,process.env[name]]),MOST=1000;
+ const f=fixture(),i=f.input,position=i.snapshot.snapshot,table={mission_calls:i.missionCalls,project_events:i.dispatchEvents};
+ // Earlier runs of the task made most of its calls.
+ const earlier={...clone(f.grant),id:randomUUID(),developer_approval_id:randomUUID()};position.grants.push(earlier);
+ for(let n=0;n<2*MOST+300;n++){
+  const key=randomUUID();
+  f.calls.push({...clone(f.calls[0]),id:randomUUID(),request_key:key,legacy_mission_call_id:key,provider_request_id:'resp-earlier-'+n});
+  i.missionCalls.push({...clone(i.missionCalls[0]),id:key,lease:earlier.id});
+ }
+ position.mission.calls=i.missionCalls.length;
+ position.mission.actual_tokens=position.account.spent_tokens=f.calls.reduce((sum,call)=>sum+call.actual_tokens,0);
+ // However many rows are asked for, an answer holds at most MOST of them and does not say that there are more.
+ const db={rpc:async name=>({data:name==='benchmark_lifecycle_snapshot'?i.snapshot:name==='project_usage_metered'?true:null,error:null}),from(name){
+  let first=0,count=MOST;
+  const q={select:()=>q,eq:()=>q,order:()=>q,limit:n=>{count=n;return q;},range:(from,to)=>{first=from;count=to-from+1;return q;},
+   returns:async()=>({data:clone([...table[name]].sort((a,b)=>String(a.id).localeCompare(String(b.id))).slice(first,first+Math.min(count,MOST))),error:null}),
+   then:(...then)=>q.returns().then(...then)};return q;}};
+ class GitHub{
+  request=async command=>({data:await i.github(command.slice(4),command.endsWith('/zip')||command.endsWith('/logs'))});
+  git={listMatchingRefs:async()=>({data:await i.listWipRefs()}),getCommit:async({commit_sha})=>({data:await i.readCommit(commit_sha)})};
+  issues={get:async n=>({data:await i.readIssue(n.issue_number)})};
+ }
+ try{
+  Object.assign(process.env,{KATIE_NATIVE_HANDOFF_HMAC_KEY:i.handoffKey,GITHUB_TOKEN:'fixture-only'});
+  const {authenticatedNativePackageCapacityCheckpoint:read}=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
+   '@/lib/agents/store':{readTask:async()=>i.task},'@/lib/projects/store':{getDevelopmentProjectContext:async()=>i.context}})('@/lib/agents/development');
+  const {checkpoint}=await read(i.task.id,undefined,true);
+  assert.deepEqual([checkpoint.kind,checkpoint.settledTokens,checkpoint.settledCallIds.length],['authenticated-clean-baseline',position.account.spent_tokens,4]);
+  // One call that is missing in the task's own record is still a refusal.
+  i.missionCalls.pop();
+  await assert.rejects(read(i.task.id,undefined,true),/complete paid call history required/);
  }finally{for(const [name,value] of saved)if(value===undefined)delete process.env[name];else process.env[name]=value;}
 });
 
@@ -694,7 +729,7 @@ test('server rejected inspection uses only explicit read-only RPC and bound hist
       }
       const result=clone(tables[table]);if(table==='benchmark_lifecycle_decisions'&&mode==='drift'&&++historyReads===2)result[0].decision='rejected';
       return {data:result,error:null};
-     }};return q;
+     },then:(...then)=>q.returns().then(...then)};return q;
    }};
    class GitHub{
     request=async command=>{assert.ok(command.startsWith('GET /repos/mfackrell/katie/actions/'));return {data:await i.github(command.slice(4),true)};};

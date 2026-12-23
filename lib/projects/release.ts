@@ -91,7 +91,7 @@ type WorkflowRun = {id: number; status: string | null; conclusion: string | null
   head_branch: string | null; created_at: string; run_started_at?: string | null; html_url?: string; display_title?: string;
   repository?: {full_name?: string} | null; head_repository?: {full_name?: string} | null};
 type Deployment = {id: number; sha: string; environment: string; production_environment?: boolean; creator?: {login?: string} | null};
-type Job = {name: string; status: string | null; conclusion: string | null; head_sha?: string; run_id?: number};
+type Job = {name: string; status: string | null; conclusion: string | null; head_sha?: string; run_id?: number; steps?: {name: string; conclusion: string | null}[]};
 type DeploymentStatus = {id: number; state: string; environment?: string; environment_url?: string; creator?: {login?: string} | null};
 type Pull = {number: number; state: string; draft?: boolean; merged?: boolean; head: {sha: string; ref: string; repo?: {full_name?: string} | null};
   base: {ref: string}};
@@ -561,6 +561,8 @@ async function integrating(ctx: Ctx): Promise<number> {
   if (commit.data.parents.length !== 1 || commit.data.parents[0].sha !== base)
     return invalid('integration_invalid', 'The integration commit is not a single commit on the reported base.');
   const p = pull.data;
+  // Closed without a merge: a person said no. That holds, whatever else has changed.
+  if (p.state === 'closed' && !p.merged) return invalid('pull_request_not_open', 'The release pull request was closed.');
   if (p.state !== 'open' || p.draft || p.head.sha !== integration || p.head.ref !== branch || p.head.repo?.full_name !== r.repository || p.base.ref !== defaultBranch)
     return invalid('pull_request_invalid', 'The release pull request does not present the integration commit to the default branch.');
   if (head.data.object.sha !== base) return ctx.reintegrate('base_moved', {baseSha: base, observedBase: head.data.object.sha, integrationSha: integration, prNumber: pr});
@@ -579,6 +581,21 @@ async function integrating(ctx: Ctx): Promise<number> {
   return 0;
 }
 
+// A failed qualification is a finding about the product only when the main branch it was integrated into passes the same checks without it.
+async function qualificationFindings(ctx: Ctx, run: WorkflowRun): Promise<string[]> {
+  const r = ctx.row;
+  if (run.conclusion !== 'failure') return [];
+  const {data: own} = await ctx.gh.actions.listWorkflowRuns({...ctx.repo, workflow_id: RELEASE_QUALIFICATION_WORKFLOW, head_sha: r.base_sha!, per_page: 50});
+  const main = own.workflow_runs.filter(candidate => candidate.head_sha === r.base_sha && candidate.path === workflowPath(RELEASE_QUALIFICATION_WORKFLOW)
+    && candidate.repository?.full_name === r.repository && (candidate.event === 'workflow_dispatch' || candidate.event === 'push' && candidate.head_branch === r.default_branch))
+    .sort((a, b) => b.id - a.id)[0];
+  if (main?.conclusion !== 'success') return [];
+  const {data: jobs} = await ctx.gh.actions.listJobsForWorkflowRun({...ctx.repo, run_id: run.id, per_page: 100, filter: 'latest'});
+  const failed = jobs.jobs.filter(job => job.conclusion === 'failure' && job.name !== QUALIFICATION_GATE_JOB)
+    .map(job => [job.name, ...(job.steps ?? []).filter(step => step.conclusion === 'failure').map(step => step.name)].join(': '));
+  return [`The complete checks of the repository pass on the newest main branch and fail with the finished product in it${failed.length ? ' (' + failed.join('; ').slice(0, 900) + ')' : ''}. The work goes on from that commit, where its own checks name the cause.`];
+}
+
 async function qualifying(ctx: Ctx): Promise<number> {
   const r = ctx.row;
   if (!r.qualification_run_id) {
@@ -594,7 +611,8 @@ async function qualifying(ctx: Ctx): Promise<number> {
     }
     if (run.status !== 'completed') return ctx.policy.pollSeconds.qualification;
     if (run.conclusion !== 'success')
-      return ctx.fail('qualification_failed', {runId: run.id, conclusion: run.conclusion, url: runUrl(r, run), integrationSha: r.integration_sha, prNumber: r.pr_number},
+      return ctx.fail('qualification_failed', {runId: run.id, conclusion: run.conclusion, url: runUrl(r, run), integrationSha: r.integration_sha, prNumber: r.pr_number,
+        findings: await qualificationFindings(ctx, run)},
         `Full qualification of the integration commit ${r.integration_sha} concluded ${run.conclusion ?? 'without success'}: ${runUrl(r, run)}`);
     // The run conclusion alone is not the qualification: the gate job of exactly this commit must have passed.
     const {data: jobs} = await ctx.gh.actions.listJobsForWorkflowRun({...ctx.repo, run_id: run.id, per_page: 100, filter: 'latest'});
@@ -622,7 +640,7 @@ async function previewVerified(ctx: Ctx): Promise<number> {
     'The default branch of the repository changed during the release.');
   const [head, pull] = await Promise.all([ctx.gh.git.getRef({...ctx.repo, ref: 'heads/' + defaultBranch}),
     ctx.gh.pulls.get({...ctx.repo, pull_number: r.pr_number!})]);
-  if (head.data.object.sha !== r.base_sha)
+  if (head.data.object.sha !== r.base_sha && (pull.data.state === 'open' || pull.data.merged))
     return ctx.reintegrate('base_moved', {baseSha: r.base_sha, observedBase: head.data.object.sha, integrationSha: r.integration_sha, prNumber: r.pr_number});
   if (pull.data.state !== 'open' || pull.data.draft || pull.data.head.sha !== r.integration_sha)
     return ctx.fail(pull.data.head.sha !== r.integration_sha ? 'integration_head_changed' : 'pull_request_not_open',
@@ -1182,6 +1200,10 @@ function timeoutReason(row: ReleaseRow): string {
 export async function advanceProjectRelease(deps: ReleaseDeps): Promise<ReleaseTick> {
   // Only the production runtime drives releases; any other runtime leaves the shared state alone.
   if (deps.env.VERCEL_ENV !== 'production') return {claimed: 0, reason: 'not_production_runtime'};
+  // A failed release of a covered project is tried again after a growing pause. A fault here never stops the other releases.
+  await deps.rpc<{failed?: unknown[]} | null>('project_release_way_back', {p_first: deps.policy.wayBack.firstSeconds, p_most: deps.policy.wayBack.mostSeconds})
+    .then(answer => { for (const one of answer?.failed ?? []) console.warn('[Projects] A failed release could not be tried again', one); })
+    .catch(error => console.error('[Projects] Failed releases could not be tried again', {detail: short(error)}));
   const claimed = await deps.rpc<ReleaseRow | null>('project_release_claim', {p_lease_seconds: deps.policy.leaseSeconds});
   if (!claimed || typeof claimed !== 'object' || typeof claimed.id !== 'string' || typeof claimed.lease !== 'string'
     || !(claimed.state in steps)) return {claimed: 0};
@@ -1203,6 +1225,10 @@ export async function advanceProjectRelease(deps: ReleaseDeps): Promise<ReleaseT
       if (code === 'PROJECT_RELEASE_LEASE_LOST' || code === 'PROJECT_RELEASE_TERMINAL') action = 'superseded';
       else if (code === 'PROJECT_RELEASE_NOT_AUTHORIZED')
         await ctx.fail('release_not_authorized', {state}, 'The committed owner authorization of this project does not (or no longer) cover release to production.');
+      else if (code === 'PROJECT_RELEASE_SUPERSEDED')
+        await ctx.fail('superseded', {state}, 'A newer finished version uses the same files. This one stays as it is, so that the newer work is not undone.');
+      else if (code === 'PROJECT_RELEASE_STOPPED')
+        await ctx.fail('stopped_by_owner', {state}, 'The release was stopped. It goes on when its owner says "resume".');
       else if (code === 'PROJECT_RELEASE_PROJECT_CHANGED')
         await ctx.fail('project_changed', {state}, 'The project is no longer the completed project with the verified head and acceptance contract this release was requested for.');
       else {
