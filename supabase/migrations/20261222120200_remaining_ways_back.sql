@@ -65,7 +65,7 @@ $new$);
 select pg_temp.patch('public.control_work_project(uuid,uuid,uuid,text,text,text,uuid)',
 $old$ if p_action='resume' and p.status in ('blocked','paused') and p.phase<>'specification' and p_hash is null and p.deadline>now() and public.project_usage_metered(p.id) then
 $old$,
-$new$ if p_action='resume' and p.status='stopped' and p.deadline>now() and public.project_usage_metered(p.id) then update work_projects set status='paused' where id=p.id returning * into p; end if;
+$new$ if p_action='resume' and p.status='stopped' and public.project_usage_metered(p.id) then update work_projects set status='paused' where id=p.id returning * into p; end if;
  if p_action='resume' and p.status in ('blocked','paused') and p.phase<>'specification' and p_hash is null and p.deadline>now() and public.project_usage_metered(p.id) then
 $new$);
 select pg_temp.patch('public.control_work_project(uuid,uuid,uuid,text,text,text,uuid)',
