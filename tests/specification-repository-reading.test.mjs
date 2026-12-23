@@ -40,7 +40,7 @@ function world({profile='software',covered=true,repository=true,answers,evidence
    getBlob:async({file_sha})=>({data:{encoding:'base64',content:Buffer.from(sources[file_sha]).toString('base64')}})};
  }
  const rows={work_projects:{repository_id:repository?'repo':null,objective:'OWNER OUTCOME '+objective,clarifications:'The owner clarified the difficulty.'},repo_sync_runs:{repository_full_name:'owner/repo'}};
- const db={from:table=>({select:()=>({eq:()=>({maybeSingle:async()=>{
+ const db={from:table=>({select:()=>({in:async()=>{assert.equal(table,'project_runs');return{data:[],error:null};},eq:()=>({maybeSingle:async()=>{
   if(table==='mission_repository_readings')return faults.readFails?{data:null,error:{message:faults.readFails}}:{data:reading?{reading:structuredClone(reading)}:null,error:null};
   if(table in rows)return{data:rows[table],error:null};throw Error('Unexpected table '+table);}})})})};
  const rpc=async(name,args)=>{rpcs.push(name);
