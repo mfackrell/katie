@@ -42,7 +42,7 @@ async function next(db, ids) {
 const orders = async (db, ids) => (await db.query(`select w.instruction,w.status,w.mission_id is not null started,n.id=$2 reviewer from public.project_organization_work w
   join public.project_organization_nodes n on n.id=w.node_id where w.project_id=$1 order by w.created_at,public.project_org_order_position(w.id),w.instruction`, [ids.project, ids.reviewer])).rows.map(r => [r.instruction, r.status, r.started]);
 
-test('the migration adds one function, changes four, runs twice, opens nothing and writes nothing', async () => {
+test('the migration adds two functions, changes five, runs twice, opens nothing and writes nothing', async () => {
   assert.equal(defining('project_org_orders_continue').length, 1);
   assert.match(migration, /^begin;/m); assert.match(migration, /^commit;\s*$/m);
   assert.doesNotMatch(migration, /^\s*(insert|update|delete|alter|drop|truncate|create table)\b.*;\s*$/im, 'no record and no other object is changed');
@@ -54,18 +54,18 @@ test('the migration adds one function, changes four, runs twice, opens nothing a
   const now = await definitions();
   await db.query(migration);
   assert.deepEqual(await definitions(), now, 'a second run changes nothing');
-  assert.deepEqual(Object.keys(now).filter(key => !old[key]), ['project_org_orders_continue(uuid)']);
-  assert.deepEqual(Object.keys(old).filter(key => old[key][0] !== now[key][0]).sort(), ['project_org_decide_hierarchy(uuid,uuid,jsonb)', 'project_org_direct_package_evidence(uuid)',
-    'project_org_order_position(uuid)', 'project_org_schedule_hierarchy(uuid,uuid)']);
+  assert.deepEqual(Object.keys(now).filter(key => !old[key]).sort(), ['project_org_next_order(uuid)', 'project_org_orders_continue(uuid)']);
+  assert.deepEqual(Object.keys(old).filter(key => old[key][0] !== now[key][0]).sort(), ['project_ordered_work_material(uuid,uuid)', 'project_org_decide_hierarchy(uuid,uuid,jsonb)',
+    'project_org_direct_package_evidence(uuid)', 'project_org_order_position(uuid)', 'project_org_schedule_hierarchy(uuid,uuid)']);
   assert.deepEqual(Object.keys(old).filter(key => old[key][1] !== now[key][1]), [], 'every right stays as it is');
-  for (const role of ['anon', 'authenticated', 'service_role'])
-    assert.equal(await scalar(db, "select has_function_privilege($1,'public.project_org_orders_continue(uuid)','execute') p", [role]), false, role);
+  for (const role of ['anon', 'authenticated', 'service_role']) for (const name of ['project_org_next_order(uuid)', 'project_org_orders_continue(uuid)'])
+    assert.equal(await scalar(db, "select has_function_privilege($1,'public.'||$2,'execute') p", [role, name]), false, role + ' ' + name);
   // A changed predecessor is refused, and nothing is applied.
-  for (const [name, from, to] of [['project_org_direct_package_evidence(uuid)', "status IN('queued','running','blocked')", "status IN('queued','blocked')"], ['project_org_schedule_hierarchy(uuid,uuid)', 'and not public.project_org_management_resting(p.id,id,previous_mid)', 'and true'], ['project_org_decide_hierarchy(uuid,uuid,jsonb)', "status in ('queued','running')) then raise exception 'Worker", "status='queued') then raise exception 'Worker"]]) {
+  for (const [name, from, to] of [['project_ordered_work_material(uuid,uuid)', 'where e.decision_id=w.decision_id and', 'where e.decision_id=w.decision_id  and'], ['project_org_direct_package_evidence(uuid)', "status IN('queued','running','blocked')", "status IN('queued','blocked')"], ['project_org_schedule_hierarchy(uuid,uuid)', 'and not public.project_org_management_resting(p.id,id,previous_mid)', 'and true'], ['project_org_decide_hierarchy(uuid,uuid,jsonb)', "status in ('queued','running')) then raise exception 'Worker", "status='queued') then raise exception 'Worker"]]) {
     const other = (await scenario({changed: false})).db, text = await scalar(other, 'select pg_get_functiondef((\'public.\'||$1)::regprocedure) d', [name]);
     assert.equal(text.split(from).length, 2, name);
     await other.query(text.replace(from, to));
-    await assert.rejects(other.query(migration), /Unexpected predecessor of project_org_/);
+    await assert.rejects(other.query(migration), /Unexpected predecessor of project_or/);
     await other.query('rollback');
     assert.equal(await scalar(other, "select to_regprocedure('public.project_org_orders_continue(uuid)')::text"), null);
   }
@@ -103,6 +103,32 @@ test('a lead whose first order failed can decide the same work again, and the or
     const given = await scalar(db, 'select public.project_ordered_work_material($1,$2) m', [review.claim.job.id, review.claim.job.lease]);
     assert.deepEqual([given.results.map(r => r.result.text), given.missing], [['The corrected plan.'], []], 'the replaced order is no missing text');
     await completeJob(db, review.claim, {text: 'It is right.'});
+    assert.equal((await next(db, ids)).asked, true);
+  }
+});
+
+test('a waiting order runs after the work that its lead ordered again, and gets that text', async () => {
+  for (const changed of [false, true]) {
+    const {db, ids} = await scenario({changed});
+    assert.equal((await next(db, ids)).asked, true);
+    await decide(db, [order(ids, 'developer', 'Inspect the source.'), order(ids, 'reviewer', 'Review the inspection of the worker before you.')]);
+    const first = await next(db, ids);
+    await failJob(db, first.claim.job.id, first.claim.mission.id, 'The source could not be read');
+    assert.equal((await next(db, ids)).asked, true);
+    // The lead orders the failed work again and counts on the review that still waits.
+    await decide(db, [order(ids, 'developer', 'Inspect the source again.'), {action: 'ready'}]);
+    const second = await next(db, ids);
+    assert.equal(second.text, changed ? 'Inspect the source again.' : 'Review the inspection of the worker before you.');
+    if (!changed) continue;
+    await completeJob(db, second.claim, {text: 'The inspection.'});
+    assert.equal((await next(db, ids)).asked, true, 'the lead sees the new text first');
+    await decide(db, [{action: 'ready'}]);
+    const review = await next(db, ids);
+    assert.equal(review.text, 'Review the inspection of the worker before you.');
+    const given = await scalar(db, 'select public.project_ordered_work_material($1,$2) m', [review.claim.job.id, review.claim.job.lease]);
+    assert.deepEqual(given.results.map(r => [r.step, r.result.text]), [['Inspect the source again.', 'The inspection.']]);
+    assert.deepEqual(given.missing.map(m => m.id), [first.claim.job.id], 'the failed one is still said to be missing');
+    await completeJob(db, review.claim, {text: 'It is complete.'});
     assert.equal((await next(db, ids)).asked, true);
   }
 });

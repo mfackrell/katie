@@ -152,6 +152,7 @@ test('an order is not refused for a size its lead could only guess, and its lead
   assert.match(s.instruction(), /run one after the other as you list them/);
   assert.match(s.instruction(), /you are asked again when all of them have ended or one has failed/);
   assert.match(s.instruction(), /A new assign replaces the one its worker has from an earlier decision and that has not started/);
+  assert.match(s.instruction(), /One that another worker still has waiting runs after your new ones and gets their results/);
   // Where usage is a limit the lead splits the list itself, and is told so, as before.
   const limited = session({metered: false});
   const [unchanged] = await limited.decide([order]);

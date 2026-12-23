@@ -252,6 +252,8 @@ of a lead holds (`20261222100255_orders_follow_the_lead.sql`):
 
 - An order replaces the one that its worker has from an earlier decision and that has not started. What was replaced is
   recorded (`organization_order_replaced`). One decision may give a worker several orders.
+- An order that still waits when its lead orders something else runs after the newer orders and gets their results
+  (`project_org_next_order`). A lead that orders only the failed work again can count on the waiting review of it.
 - The orders of one decision run one after the other, and the lead is asked when all have ended or one has failed
   (`project_org_orders_continue`). Where usage is a limit it is asked after each, as before.
 - A lead that names an ended order in `authorize_assignment` wants its work done again. The application makes a new order of

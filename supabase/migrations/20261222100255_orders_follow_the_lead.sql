@@ -12,7 +12,9 @@ begin;
 -- Where usage is only recorded (project_usage_metered):
 -- - an order replaces the one that its worker has from an earlier decision and that has not started;
 -- - one decision may give a worker several orders, which run as the lead listed them;
--- - the lead is asked when the orders of its decision have ended, or when one of them has failed.
+-- - the lead is asked when the orders of its decision have ended, or when one of them has failed;
+-- - an order that still waits when its lead orders something else runs after the newer orders and gets their results. A lead
+--   that ordered only the failed work again counted on the waiting review of it, and that review ran first, without a text.
 -- A project whose usage is a limit keeps its rules.
 --
 -- In every project an order that failed or was replaced has ended. It used to count as unfinished work for ever, so the
@@ -54,10 +56,30 @@ as $function$
 $function$;
 revoke all on function public.project_org_orders_continue(uuid) from public,anon,authenticated,service_role;
 
+-- 3. Which waiting order runs next: the lead whose order has waited longest has its turn, and of its orders those of its
+-- newest decision come first. The lead gave them when it knew how the earlier ones had ended.
+create or replace function public.project_org_next_order(p_project uuid)
+ returns uuid
+ language sql
+ stable security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+ with waiting as (select w.id,w.created_at,public.project_org_order_position(w.id) place,n.parent_id manager
+   from public.project_organization_work w join public.project_organization_nodes n on n.id=w.node_id
+   where w.project_id=p_project and w.status='queued' and public.project_org_dependencies_ready(w.node_id))
+ select id from waiting where manager=(select o.manager from waiting o order by o.created_at,o.place,o.id limit 1)
+  order by created_at desc,place,id limit 1
+$function$;
+revoke all on function public.project_org_next_order(uuid) from public,anon,authenticated,service_role;
+
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);
 begin
  if position('project_org_orders_continue' in body)>0 then return; end if;
+ body:=pg_temp.orders_replace(body,
+  $old$ and project_org_dependencies_ready(node_id) order by created_at,public.project_org_order_position(id),id limit 1;$old$,
+  $new$ and project_org_dependencies_ready(node_id)
+  and (not public.project_usage_metered(p.id) or id=public.project_org_next_order(p.id)) order by created_at,public.project_org_order_position(id),id limit 1;$new$,'project_org_schedule_hierarchy');
  execute pg_temp.orders_replace(body,
   $old$ and not public.project_org_management_braked(p.id,id,previous_mid) and not public.project_org_management_resting(p.id,id,previous_mid)
 $old$,
@@ -66,7 +88,25 @@ $old$,
 $new$,'project_org_schedule_hierarchy');
 end $patch$;
 
--- 3. The order of a new decision takes the place of the one that has not started.
+-- 4. An order also gets what the newer orders of its lead have produced before it.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_ordered_work_material(uuid,uuid)'::regprocedure);
+begin
+ if position('newer orders of its lead' in body)>0 then return; end if;
+ execute pg_temp.orders_replace(body,
+  $old$    where e.decision_id=w.decision_id and public.project_org_order_position(e.id)<public.project_org_order_position(w.id)),
+$old$,
+  $new$    where e.decision_id=w.decision_id and public.project_org_order_position(e.id)<public.project_org_order_position(w.id)
+   union all
+   -- The newer orders of its lead that ran before it: often the failed work, ordered again.
+   select j.id,2,row_number() over (order by e.created_at,public.project_org_order_position(e.id),e.id)
+    from public.project_organization_work e join public.mission_assignments j on j.mission_id=e.mission_id
+    join public.project_organization_nodes en on en.id=e.node_id join public.project_organization_nodes own on own.id=w.node_id and own.parent_id=en.parent_id
+    where e.project_id=w.project_id and e.created_at>w.created_at and e.status='completed'),
+$new$,'project_ordered_work_material');
+end $patch$;
+
+-- 5. The order of a new decision takes the place of the one that has not started.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_decide_hierarchy(uuid,uuid,jsonb)'::regprocedure);
 begin
@@ -81,7 +121,7 @@ begin
  if exists(select 1 from project_organization_work where node_id=ch.id and status in ('queued','running') and (decision_id<>did or not public.project_usage_metered(p.id))) then raise exception 'Worker already has outstanding work';end if;$new$,'project_org_decide_hierarchy');
 end $patch$;
 
--- 4. The accepted package is the project's evidence when all orders have ended. What a failed one left open is its exception,
+-- 6. The accepted package is the project's evidence when all orders have ended. What a failed one left open is its exception,
 -- and every exception must be settled, as before.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_direct_package_evidence(uuid)'::regprocedure);
