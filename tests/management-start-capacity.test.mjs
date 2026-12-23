@@ -95,17 +95,40 @@ test('a plan command of the Project Director is measured in the starts that repe
   await session(project({objective: 'o'.repeat(12000)})).check(director, [long]);
 });
 test('a package is measured with the plan command of its own batch, because both are saved together', async () => {
-  const p = project(), longer = strategy({direction: 'd'.repeat(5000)}), package5000 = commission({deliverables: ['d'.repeat(5500)]});
-  await session(p).check(director, [package5000]);
-  // The saved plan command is long, and the batch replaces it with a short one.
+  // The package uses exactly the room that the short plan command leaves it, so one more character of that command is too many.
+  const p = project(), measuring = await session(p).refused(manager, [commission({deliverables: ['d'.repeat(11000)]})]);
+  const full = commission({deliverables: ['d'.repeat(11000 - (measuring.evidence.capacityFields[0].actual - 12000))]}), longer = strategy({direction: strategy().direction + 'd'});
+  await session(p).check(director, [full]);
+  // The saved plan command is longer, and the batch replaces it with the short one.
   const s = session(p, {saved: longer});
-  refusal(await s.refused(director, [package5000]), 1, 'commission_package');
-  await session(p, {saved: longer}).check(director, [planCommand(), package5000]);
-  const both = await session(p).refused(director, [planCommand(longer), package5000]);
+  refusal(await s.refused(director, [full]), 1, 'commission_package');
+  await session(p, {saved: longer}).check(director, [planCommand(), full]);
+  const both = await session(p).refused(director, [planCommand(longer), full]);
   refusal(both, 2, 'commission_package');
   assert.match(both.message, /The proposed package causes this/);
+  assert.deepEqual(both.evidence.capacityFields, [{field: 'development.objective', actual: 12001, limit: 12000}]);
   // Another manager cannot replace the plan command of the Project Director.
-  refusal(await session(p, {saved: longer}).refused(manager, [planCommand(), package5000]), 2, 'commission_package');
+  refusal(await session(p, {saved: longer}).refused(manager, [planCommand(), full]), 2, 'commission_package');
+});
+test('every package that is over is named in one refusal, each with the number of its command', async () => {
+  const large = (milestoneIndex, characters) => commission({milestoneIndex, deliverables: ['d'.repeat(characters)]}), missing = {data: null, error: {message: 'connection timeout'}};
+  const one = async command => (await session(project()).refused(manager, [command])), first = await one(large(0, 11000)), last = await one(large(1, 11500));
+  const several = session(project()), error = await several.refused(manager, [large(0, 11000), {action: 'ready'}, commission(), large(1, 11500)]);
+  // Neither the position nor the numbers of one package stand for the decision.
+  refusal(error, null, 'commission_package');
+  assert.equal(error.message, `command 1 ${first.message} command 4 ${last.message}`);
+  assert.deepEqual(error.evidence.capacityFields, [{...first.evidence.capacityFields[0], field: 'command 1 development.objective'}, {...last.evidence.capacityFields[0], field: 'command 4 development.objective'}]);
+  assert.deepEqual([several.calls.length, several.warnings], [3, []]);
+  // Of several packages one is over: it is named as a single one is, with its own position.
+  for (const [batch, position] of [[[large(1, 11500), commission()], 1], [[commission(), large(1, 11500)], 2]]) {
+    const error = await session(project()).refused(manager, batch);
+    refusal(error, position, 'commission_package');
+    assert.deepEqual([error.message, error.evidence.capacityFields], [last.message, last.evidence.capacityFields]);
+  }
+  // A package whose size is not known hides none of the others.
+  const unknown = session(project(), {answer: (sized, call) => call <= 2 ? missing : {data: sized, error: null}}), rest = await unknown.refused(manager, [large(0, 11000), large(1, 11500)]);
+  refusal(rest, 2, 'commission_package');
+  assert.deepEqual([rest.message, unknown.warnings.map(([, detail]) => detail.position)], [last.message, [1]]);
 });
 test('a size that is not known refuses nothing, says so, and is measured once more first', async () => {
   const large = commission({deliverables: ['d'.repeat(11000)]}), missing = {data: null, error: {message: '{"message":"Could not find the function public.project_start_measure"}'}};
@@ -145,9 +168,13 @@ test('a package whose files no coding run accepts is refused with the rule and t
       assert.deepEqual(s.warnings, []);
     }
   }
-  // The files are named before the size, because a shorter package with the same files would still not start.
-  const both = of(files(13)); both.deliverables = ['d'.repeat(11000)];
-  assert.equal((await session(software).refused(manager, [both])).evidence.code, 'smart_contract_scope');
+  // Files and sizes are named in one refusal: of one package, and of several with the numbers of their commands.
+  const large = {deliverables: ['d'.repeat(11000)]}, answer = async batch => { const {message, evidence} = await session(software).refused(manager, batch); assert.equal(evidence.reason, message); return [message, evidence.code, evidence.position, evidence.smartFields, evidence.capacityFields]; };
+  const [wrong, , , paths] = await answer([of(files(13))]), [over, , , , sizes] = await answer([{...of(files(1)), ...large}]), named = [{...sizes[0], field: 'command 2 development.objective'}];
+  assert.deepEqual([paths, sizes.map(f => f.field)], [['tasks.development.paths'], ['development.objective']]);
+  assert.deepEqual(await answer([of(files(13)), {...of(files(1)), ...large}]), [`command 1 ${wrong} command 2 ${over}`, 'smart_contract_scope', null, ['command 1 tasks.development.paths'], named]);
+  const [message, ...both] = await answer([{action: 'ready'}, {...of(files(13)), ...large}]);
+  assert.deepEqual([message.startsWith(wrong + ' Start capacity exceeded: '), both[0], both[1], both[2], both[3].map(f => f.field)], [true, 'smart_contract_scope', 2, paths, ['development.objective']]);
   // The instruction states the rule that is enforced.
   const line = MANAGEMENT_INSTRUCTION.split('\n').find(text => text.startsWith('commission_package: '));
   assert.ok(line.includes('tasks.development.paths names every file the coding run may write: 1 to 12 exact files, written only with letters, digits and . _ / [ ] -, for a game with its registered engine file (game.enginePath of the approved specification) among them.'));

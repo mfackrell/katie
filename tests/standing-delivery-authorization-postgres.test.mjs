@@ -128,6 +128,7 @@ test('a standing authorization decides only for the projects it covers, through 
     try {
       const waitsForLock = async () => {
         for (let i = 0; i < 100; i++) {
+          await client.query('select pg_stat_clear_snapshot()');
           if (Number((await one(`select count(*) n from pg_stat_activity where wait_event_type='Lock' and wait_event='advisory' and query like '%developer_standing_decide%'`)).n) === 1) return;
           await new Promise(resolve => setTimeout(resolve, 50));
         }

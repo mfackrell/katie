@@ -296,7 +296,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   });
   const validCount=Boolean(counted&&Number.isSafeInteger(counted.input_tokens)&&counted.input_tokens>=0);
   const inputTokens=validCount?counted!.input_tokens+256:Buffer.byteLength(JSON.stringify(request),'utf8');
-  if(!providerControlled)outputTokens=await specificationRetryOutputLimit(claim,inputTokens,outputTokens);
+  if(!providerControlled)outputTokens=await specificationRetryOutputLimit(claim,inputTokens,outputTokens,expandedOutputTokens!==undefined);
   request.max_output_tokens=outputTokens;
   let searchCalls=tools==='research'?4:0;
   if(tools==='research'&&claim.mission.project_id&&!providerControlled&&!fullBenchmark){

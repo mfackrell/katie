@@ -65,7 +65,8 @@ function coordinator({deployedPassed=true,visualPassed=true,captureError=null,pr
  return{tick:runProjectBatch,setVisualPassed:v=>{visualPassed=v;},setContinuation:v=>{continuation=v;},get p(){return p;},runs,calls,missions,complete,setPreview:v=>{preview=v;}};
 }
 test('actual coordinator accumulates reviewed increments, waits for a real preview and requires final whole-project assessment',async()=>{
- const f=coordinator();await f.tick();assert.match(f.calls.at(-1).p_data.objective,/persistent position/);f.complete('c'.repeat(40));await f.tick();assert.equal(f.p.verified_sha,'c'.repeat(40));await f.tick();assert.match(f.calls.at(-1).p_data.objective,new RegExp('PREVIOUS VERIFIED HEAD: '+'c'.repeat(40)));f.complete('d'.repeat(40));await f.tick();assert.equal(f.p.phase,'delivery');await f.tick();assert.equal(f.p.status,'running');assert.equal(f.calls.at(-1).p_action,'wait');
+ const f=coordinator();await f.tick();assert.match(f.calls.at(-1).p_data.objective,/persistent position/);f.complete('c'.repeat(40));await f.tick();assert.equal(f.p.verified_sha,'c'.repeat(40));await f.tick();const second=f.calls.at(-1).p_data;assert.match(second.objective,/APPROVED DEVELOPMENT MILESTONE 2\/2\. The complete approved requirements, implementation instructions, narrow paths, verified base SHA and scenario names are saved in projectEvidence\.approvedMilestone\./);
+ assert.deepEqual(JSON.parse(JSON.stringify(second.evidence.approvedMilestone)),{index:1,total:2,title:'Persistence',summary:plan.summary,instruction:plan.milestones[1].instruction,requirements:plan.requirements,allowedPaths:plan.allowedPaths,browserContractHash:modules()('@/lib/projects/contract').digest(contract),browserScenarioNames:['Move token'],browserContractSource:'server-owned project_runs.binding.contract',previousVerifiedHead:'c'.repeat(40),unresolvedFindings:null});f.complete('d'.repeat(40));await f.tick();assert.equal(f.p.phase,'delivery');await f.tick();assert.equal(f.p.status,'running');assert.equal(f.calls.at(-1).p_action,'wait');
  f.setPreview({url:'https://pilot.vercel.app/pilot',headSha:'d'.repeat(40),deploymentId:1,statusId:2});await f.tick();assert.equal(f.p.phase,'browser_check');assert.equal(f.p.status,'running');await f.tick();assert.equal(f.p.phase,'assessment');await f.tick();assert.match(f.calls.at(-1).p_data.objective,/ENTIRE original user outcome/);assert.equal(f.calls.at(-1).p_data.evidence.milestones.length,2);assert.equal(JSON.stringify(f.calls.at(-1).p_data.evidence.approvedFinalContract),JSON.stringify(contract));assert.equal(f.calls.at(-1).p_data.evidence.finalIntegratedEvidence.verification.changedFiles[0].patch,'Actual immutable source patch fixture');await f.tick();assert.equal(f.p.status,'running','a pending assessment is not completion');const m=f.missions.get(f.p.active_mission_id);m.mission.status='completed';m.mission.result='Verified playable preview and usage instructions';await f.tick();assert.equal(f.p.status,'completed');assert.match(f.p.result,/Completed: Token board/);assert.match(f.p.result,/Independent implementation review/);assert.match(f.p.result,/Verified preview:/);const count=f.calls.length;await f.tick();assert.equal(f.calls.length,count,'completed projects must not schedule more verification');
 });
 test('a failed browser assertion cannot advance a milestone or complete a project',async()=>{const f=coordinator();await f.tick();f.complete('c'.repeat(40),true);await f.tick();assert.equal(f.p.status,'blocked');assert.equal(f.p.verified_sha,null);assert.equal(f.calls.at(-1).p_action,'error');});
@@ -347,6 +348,48 @@ test('all increments retain game rules while the final model gate binds to the s
  assert.equal((await getDevelopmentProjectContext('job')).gameFinal,true,'final model gate stays available after project advancement');
 });
 
+/** Answers like the database: one row by its key, and only the columns that were asked for. */
+function rowsOf(tables){
+ const reads=[];
+ return{reads,from:table=>{
+  let columns;const wanted=[],q={select:c=>{columns=c;return q;},eq:(key,value)=>{wanted.push([key,value]);return q;},maybeSingle:async()=>{
+   reads.push(`${table}:${columns}`);
+   if(tables[table] instanceof Error)return{data:null,error:{message:tables[table].message}};
+   const row=tables[table].find(row=>wanted.every(([key,value])=>row[key]===value));
+   return{data:row?structuredClone(columns==='*'?row:Object.fromEntries(columns.split(',').map(c=>[c,row[c]]))):null,error:null};
+  }};return q;
+ }};
+}
+const contextRows=(profile,index,findings,game)=>{
+ const p={...owner,profile,organization_version:1,clarifications:'Keyboard as well.',spec:{...plan,...(game?{game}:{})}},binding={version:1,projectId:id,scopeHash:p.approved_hash,baseSha:'c'.repeat(40),baselineSha:p.baseline_sha,allowedPaths:plan.allowedPaths,contractHash:'c'.repeat(64),contract};
+ return{p,binding,rows:{mission_assignments:[{id:'job',mission_id:'mission'},{id:'other',mission_id:'other'}],project_runs:[{mission_id:'other',milestone_index:0,binding:null},{mission_id:'mission',milestone_index:index,binding}],work_projects:[p],
+  agent_missions:[{id:'other',project_evidence:{approvedMilestone:{unresolvedFindings:'Findings of another mission'}}},{id:'mission',project_evidence:{approvedMilestone:{index,total:2,unresolvedFindings:findings}}}]}};
+};
+const contextOf=rows=>{const db=rowsOf(rows);return{db,read:modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/store').getDevelopmentProjectContext};};
+test('the coder of every project reads the owner outcome, its milestone and the findings its repair started with',async()=>{
+ const {gameFixture}=await import('./fixtures/game-project.mjs'),{game}=gameFixture(),{packFindings}=modules({'@/lib/data/supabase/admin':{}})('@/lib/projects/start-capacity'),finding='Move token: expected "Moved", received ""';
+ // The text of this version and the two of the version before. A start of that version without findings saved the last status text of its project.
+ const repairs=[packFindings([finding],{checks:[]}),packFindings(['x'.repeat(9000)],{checks:[]}),'TARGETED REPAIR ONLY. Preserve approved scope and verified prior milestones. Fix these reviewer findings: '+finding,'Actual deployed browser acceptance failed. Repair the unmet original requirements: '+finding];
+ for(const profile of ['software','game'])for(const index of [0,1])for(const [findings,shown] of [...repairs.map(text=>[text,text]),['Delegated organization management is progressing.'],['Working on development milestone.'],[null],[undefined],[''],[17],[['a list']]]){
+  const {p,binding,rows}=contextRows(profile,index,findings,profile==='game'?game:undefined),{db,read}=contextOf(rows),context=await read('job'),stage=plan.milestones[index];
+  assert.deepEqual(context,{...binding,organizationVersion:1,originalUserOutcome:`ORIGINAL USER OUTCOME (authoritative):\n${p.objective}\nKeyboard as well.`,
+   approvedMilestone:{title:stage.title,...(profile==='software'?{summary:plan.summary}:{}),instruction:stage.instruction,requirements:plan.requirements,allowedPaths:plan.allowedPaths,...(shown?{unresolvedFindings:shown}:{})},
+   ...(profile==='game'?{game,gameFinal:index===1}:{})});
+  assert.deepEqual(db.reads,['mission_assignments:mission_id','project_runs:*','work_projects:*','agent_missions:project_evidence']);
+  // The dispatch reads the context a second time and compares the two texts.
+  assert.equal(JSON.stringify(await read('job')),JSON.stringify(context));
+ }
+});
+test('a coder is told no milestone that is not approved, and no repair without its findings',async()=>{
+ for(const change of [({p})=>{p.approved_hash=null;},({p})=>{p.approved_hash='d'.repeat(64);},({p})=>{p.spec=null;},({rows})=>{rows.project_runs[1].milestone_index=2;},({rows})=>{rows.project_runs[1].milestone_index=-1;}]){
+  const made=contextRows('software',1,'Findings');change(made);const {db,read}=contextOf(made.rows);
+  assert.deepEqual(await read('job'),{...made.binding,organizationVersion:1});assert.ok(!db.reads.some(read=>read.startsWith('agent_missions')));
+ }
+ const {rows}=contextRows('software',1,'Findings');rows.agent_missions=Error('connection timeout');
+ await assert.rejects(contextOf(rows).read('job'),/^Error: Saved development evidence unavailable$/);
+ for(const evidence of [null,{},{approvedMilestone:null}]){const {rows}=contextRows('software',1,'Findings');rows.agent_missions[1].project_evidence=evidence;assert.ok(!('unresolvedFindings' in (await contextOf(rows).read('job')).approvedMilestone));}
+});
+
 test('game specification adapter choice comes from server-owned project evidence and retains reviewed research',async()=>{
  const f=coordinator(),mid=randomUUID();f.p.phase='specification';f.p.profile='game';
  f.runs.push({mission_id:mid,kind:'research',ordinal:1,milestone_index:0,binding:null,outcome:{reviewedMissionId:mid}});
@@ -486,6 +529,63 @@ test('game capacity estimator counts shared browser evidence once and admits a b
  assert.ok(JSON.stringify(result,null,1).length<=24000);
  assert.equal(result.gameRules.rules[0].description,spec.game.rules.rules[0].description);
  assert.equal(result.approvedFinalContract.scenarios.length,scenarioCount);
+});
+
+/** The receipts of a finished project: one per check in the candidate and in the published preview, and one per run. */
+const finished=(spec,runs,note='')=>{
+ const head='c'.repeat(40),{digest}=modules()('@/lib/projects/contract'),checks=spec.finalContract.scenarios.map(s=>({name:s.name,passed:true,detail:'All rendered assertions passed '.padEnd(100,'.')}));
+ const p={...owner,profile:spec.game?'game':'software',verified_sha:head,spec,preview:{url:'https://preview.vercel.app/pilot',headSha:head,deploymentId:1,statusId:2,note,browserAcceptance:{passed:true,headSha:head,deploymentId:1,contractHash:digest(spec.finalContract),url:'https://preview.vercel.app/pilot',checks}}};
+ return{p,runs,outcome:{head,taskId:randomUUID(),verification:{pullRequest:42,observedHeadSha:head,testedHeadSha:head,reviewedHeadSha:head,projectAcceptance:{version:1,projectId:id,contractHash:digest(spec.finalContract),headSha:head,passed:true,checks},changedFiles:Array.from({length:6},(_,i)=>({path:`app/pilot/source-${i}.ts`,status:'added',additions:40,deletions:0,patch:'+'.repeat(700)}))}}};
+};
+/** Runs as a project has them: a research, a plan, then every milestone with the attempts before its accepted one. */
+const attempts=count=>[{phase:'research',index:0,status:'completed'},{phase:'specification',index:0,status:'completed'},...Array.from({length:count-2},(_,i)=>{const index=Math.floor(i*2/(count-2)),last=i===count-3||Math.floor((i+1)*2/(count-2))!==index;return{phase:'development',index,status:last?'completed':'blocked',...(last?{head:'c'.repeat(40)}:{head:String(i).padStart(40,'0')})};})];
+test('a plan that was admitted at its limit is assessed with the receipts of every check, after any number of runs',async()=>{
+ const {gameFixture}=await import('./fixtures/game-project.mjs'),{gameAssessmentCapacity,projectAssessmentEvidence,jsonbTextSize}=modules()('@/lib/projects/game-evidence');
+ const seen=new Set();
+ for(const scenarios of [3,5,6,8,10,12])for(const runs of [4,9,14,24,60]){
+  const g=gameFixture(),game=structuredClone(g.game),final={...g.contract,scenarios:Array.from({length:scenarios},(_,i)=>({...structuredClone(g.contract.scenarios[0]),name:`Check ${i+1} of the finished game`}))};
+  const spec={...plan,game,allowedPaths:g.allowedPaths,milestones:[0,1].map(i=>({title:`Part ${i+1}`,instruction:'Implement',contract:final})),finalContract:final};
+  game.rules.rules[0].description+='r'.repeat(24000-gameAssessmentCapacity(spec).requiredCharacters);
+  assert.equal(gameAssessmentCapacity(spec).requiredCharacters,24000);
+  const {p,outcome}=finished(spec),history=attempts(runs),result=projectAssessmentEvidence(p,history,outcome),{verification}=result.finalIntegratedEvidence;
+  assert.ok(jsonbTextSize(result)<=29000,`${scenarios} checks, ${runs} runs: ${jsonbTextSize(result)}`);
+  assert.deepEqual([result.gameRules,result.approvedFinalContract,result.preview,verification.projectAcceptance],[game.rules,final,p.preview,outcome.verification.projectAcceptance]);
+  // Whatever is left out is counted, and the accepted run of every milestone is there.
+  assert.equal(result.milestones.length+(result.earlierRunsNotShown??0),runs);
+  assert.deepEqual(result.milestones.filter(run=>run.status==='completed'),history.filter(run=>run.status==='completed'));
+  assert.equal(verification.changedFiles.length+verification.omittedFileCount,6);
+  const {earlierRunsNotShown,...rest}=result,complete={...rest,milestones:history,finalIntegratedEvidence:{...rest.finalIntegratedEvidence,verification:{...verification,changedFiles:[],omittedFileCount:0}}};
+  assert.equal(earlierRunsNotShown>0,runs>4&&jsonbTextSize(complete)>24000,`${scenarios} checks, ${runs} runs`);seen.add(earlierRunsNotShown>0);
+ }
+ assert.equal(seen.size,2,'Finished work on both sides of the size of an admitted plan was measured');
+});
+test('above the size of an admitted plan the newest run of each milestone stands for the earlier ones, and above 29,000 characters the evidence is refused',async()=>{
+ const {gameFixture}=await import('./fixtures/game-project.mjs'),{projectAssessmentEvidence,jsonbTextSize}=modules()('@/lib/projects/game-evidence'),g=gameFixture();
+ const history=[{phase:'research',index:0,status:'completed'},{phase:'specification',index:0,status:'blocked'},{phase:'specification',index:0,status:'completed'},{phase:'development',index:0,status:'blocked',head:'1'.repeat(40)},{phase:'development',index:1,status:'completed',head:'2'.repeat(40)},{phase:'development',index:0,status:'completed',head:'3'.repeat(40)},{phase:'development',index:1,status:'blocked',head:'4'.repeat(40)}];
+ const newest=[history[0],history[2],history[5],history[6]];
+ for(const spec of [plan,{...plan,game:g.game,finalContract:g.contract}]){
+  const of=(note,runs,files)=>{const {p,outcome}=finished(spec,runs,'n'.repeat(note));return projectAssessmentEvidence(p,runs,{...outcome,verification:{...outcome.verification,changedFiles:files}});};
+  const empty=jsonbTextSize(of(0,history,[])),all=of(24000-empty,history,[]);
+  assert.equal(jsonbTextSize(all),24000);
+  assert.deepEqual([all.milestones,Object.hasOwn(all,'earlierRunsNotShown')],[history,false]);
+  const shorter=of(24001-empty,history,[]);
+  assert.deepEqual([shorter.milestones,shorter.earlierRunsNotShown],[newest,3]);
+  // Runs that each stand for something of their own are all shown, and nothing is said about others.
+  const single=of(26000-empty,newest,[]);
+  assert.deepEqual([single.milestones,Object.hasOwn(single,'earlierRunsNotShown')],[newest,false]);
+  // What is refused is the size after the earlier runs are left out.
+  const widest=29000-jsonbTextSize(shorter)+24001-empty;
+  assert.equal(jsonbTextSize(of(widest,history,[])),29000);
+  assert.throws(()=>of(widest+1,history,[]),error=>/^Saved project receipts exceed the pre-approved assessment envelope/.test(error.message)&&error.chars===29001&&error.limit===29000);
+  // The source excerpts take only the room that the receipts leave.
+  const files=[{path:'app/pilot/a.ts',status:'added',additions:1,deletions:0,patch:'p'.repeat(500)},{path:'app/pilot/b.ts',status:'added',additions:1,deletions:0,patch:'p'.repeat(500)}],shown=files.map(file=>({...file})),named=files.map(({path,status})=>({path,status,patchUnavailable:true}));
+  // The number of the files is part of every measurement, and has one digit in all of them.
+  const sizeOf=list=>jsonbTextSize(list)-2,room=extra=>of(widest-extra,history,files).finalIntegratedEvidence.verification;
+  for(const [extra,changed,omitted] of [[sizeOf(shown),shown,0],[sizeOf(shown)-1,[shown[0],named[1]],0],[sizeOf([shown[0],named[1]])-1,[shown[0]],1],[sizeOf(named),named,0],[sizeOf([named[0]]),[named[0]],1],[sizeOf([named[0]])-1,[],2],[0,[],2]]){
+   const {changedFiles,omittedFileCount,changedFileCount}=room(extra);
+   assert.deepEqual([changedFiles,omittedFileCount,changedFileCount],[changed,omitted,2],`${spec.game?'game':'software'}, room for ${extra}`);
+  }
+ }
 });
 
 test('Full staging project baseline stays pinned to the bound frozen benchmark baseline',async()=>{

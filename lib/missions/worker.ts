@@ -22,7 +22,7 @@ import { agentRpc } from '@/lib/agents/store';
 import { dispatchDevelopment,dispatchProviderCheckpointRecovery,reconcileDevelopment,developmentEvidence } from '@/lib/agents/development';
 import type { AgentTask } from '@/lib/agents/policy';
 import { missionModel,MissionModelFailure } from './model';
-import {fitsMissionEnvelope,missionInputLimit} from './request-budget';
+import {composedInputLimit,fitsMissionEnvelope,missionInputLimit} from './request-budget';
 import {specificationCandidateEvidence} from '@/lib/projects/specification-recovery';
 import { rpc,readMission } from './store';
 import {encodeOperationalEvidence} from './operational-evidence';
@@ -166,7 +166,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
    if(compactText.length+suffix.length>missionInputLimit(claim))throw new MissionModelFailure('Specification repair context exceeds the phase-specific bounded envelope even without the rejected draft; original requirements and saved draft retained for scope clarification.',{repairContextOverflow:true,specificationValidationFeedback:job.result?.specificationValidationFeedback,rejectedSpecification:job.result?.rejectedSpecification});
    return compactText;
   }
-  return JSON.stringify(encodeOperationalEvidence(encodeDevelopmentPackageEvidence(data,mission.project_kind,missionInputLimit(claim))));
+  return JSON.stringify(encodeOperationalEvidence(encodeDevelopmentPackageEvidence(data,mission.project_kind,composedInputLimit(claim))));
  };
  const finalWork=job.role==='compose'||job.role==='revise';
  const targetedPatch=job.role==='revise'&&typeof job.payload.revisionPatchBaseHash==='string';
@@ -238,7 +238,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
   let unrevised=false;try{unrevised=job.role==='revise'&&plan!==undefined&&digest(plan)===digest(parseJSON(String(priorSpecification)));}catch{/* The reviewed draft was no plan. */}
   if(plan&&!unrevised){
    const capacity=await draftCapacity(draft,plan);
-   if(!capacity||capacity.fits){await commit({...acceptedDraft(draft,plan),sources:[],calculations:[],recovery:{kind:'revalidated_saved_specification',previousFailure:job.result.specificationValidationFeedback}});return;}
+   // This text answers no request of its own, so no provider receipt can size its review: its lead commissions that itself.
+   if(!capacity||capacity.fits){await commit({text:acceptedDraft(draft,plan).text,sources:[],calculations:[],recovery:{kind:'revalidated_saved_specification',previousFailure:job.result.specificationValidationFeedback}});return;}
    // A draft without findings was saved while its size was unknown. It counts as one of the bounded drafts now.
    if(typeof job.result.specificationValidationFeedback!=='string')throw oversizedDraft(draft,capacity);
    // Otherwise its writer gets it back with the numbers of now for one more draft.

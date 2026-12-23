@@ -137,6 +137,8 @@ async function session(node, commands) {
   assert.equal(asked.schedule?.nodeId, node, 'the responsible manager is asked: ' + JSON.stringify(asked));
   await decide(db, commands);
 }
+// A reviewed plan is measured with the project text it has. Only a draft leaves room for a longer one.
+const REVIEWED = {projectText: 0};
 /** A project whose plan was measured, stored and approved. */
 async function approvedPlan({profile, shape}) {
   const ids = await projectIn('specification', {profile, shape}), spec = plan(profile, shape), mission = await scalar(db, 'select gen_random_uuid()');
@@ -146,7 +148,7 @@ async function approvedPlan({profile, shape}) {
   await stored(db, `insert into mission_assignments(id,mission_id,job_key,role,agent_id,instruction,status,attempts,result,detail)
     values(gen_random_uuid(),$1,'compose','compose',$2,'Write the plan.','completed',1,jsonb_build_object('text',$3::text),'Composed')`, [mission, ids.agents.developer, JSON.stringify(spec)]);
   await stored(db, 'update work_projects set active_mission_id=$2 where id=$1', [ids.project, mission]);
-  ids.admitted = await planCapacity(client(), await saved(ids.project), spec);
+  ids.admitted = await planCapacity(client(), await saved(ids.project), spec, REVIEWED);
   assert.equal(await finish(ids.project, 'spec', {spec, baseline: HEAD, detail: 'The plan is ready.', capacity: ids.admitted}), true);
   assert.deepEqual([(await saved(ids.project)).phase, (await saved(ids.project)).status], ['development', 'running'], 'the standing authorization approved the scope');
   return ids;
@@ -204,7 +206,7 @@ test('the coding start that the worker makes has exactly the measured sizes, and
   for (const profile of PROFILES) for (const shape of ['direct', 'hierarchy']) {
     const label = profile + ' ' + shape, ids = await approvedPlan({profile, shape}), command = packageCommand(ids);
     // The approval changes no number.
-    assert.deepEqual(await planCapacity(client(), await saved(ids.project), plan(profile, shape)), ids.admitted, label);
+    assert.deepEqual(await planCapacity(client(), await saved(ids.project), plan(profile, shape), REVIEWED), ids.admitted, label);
     const proposed = sizes((await packageStartCapacity(client(), await saved(ids.project), command)).proposed);
     await commission(ids, shape, command);
     const waiting = await saved(ids.project), start = developmentStart(waiting, await projectSource(waiting), null);
@@ -231,8 +233,7 @@ test('the coding start that the worker makes has exactly the measured sizes, and
     assert.deepEqual(predicted, actual, label);
 
     // The proposal was measured with room for the findings of a repair, where the first start states that there are none.
-    const findings = profile === 'game' ? {'development.evidence': 602 - 'null'.length} : {'development.objective': 600 - 'None.'.length, 'development.input': 600 - 'None.'.length};
-    assert.deepEqual(proposed, Object.fromEntries(Object.entries(actual).map(([name, chars]) => [name, chars + (findings[name] ?? 0)])), label);
+    assert.deepEqual(proposed, {...actual, 'development.evidence': actual['development.evidence'] + 602 - 'null'.length}, label);
     const admitted = sizes(ids.admitted);
     for (const [name, chars] of Object.entries(actual)) assert.ok(chars <= admitted[name], `${label} ${name}: ${chars} of ${admitted[name]}`);
   }
@@ -311,7 +312,7 @@ test('the findings of a repair reach the coding start that follows the decision 
     assert.deepEqual([repair.findings, repair.scopeHash, repair.milestoneIndex], [[FINDING, 'The reset keeps the old count.'], p.approved_hash, 0], profile);
     assert.deepEqual([p.phase, p.status, p.active_mission_id], ['development', 'running', null], profile);
 
-    const {objective, evidence, mission} = await stopHoldAndResume(ids, profile), text = profile === 'game' ? evidence.approvedMilestone.unresolvedFindings : objective;
+    const {objective, evidence, mission} = await stopHoldAndResume(ids, profile), text = evidence.approvedMilestone.unresolvedFindings;
     assert.ok(text.includes(`TARGETED REPAIR ONLY. Preserve the approved scope and the verified prior milestones. Fix these findings:\n1. ${FINDING}\n2. The reset keeps the old count.`), text);
     // The coding starts from the verified head of the finished work.
     const {binding} = await one(db, 'select binding from project_runs where mission_id=$1', [mission.id]), measured = developmentBinding(p, binding.allowedPaths);
@@ -364,7 +365,7 @@ test('the starts before the coding and the reviewed plan are measured as the dat
     const lifted = await pass();
     assert.equal(lifted.named('project_standing_resume')[0].data.resumed, true, JSON.stringify(lifted.named('project_standing_resume')[0]));
     const kept = lifted.finishes.length ? lifted.finishes[0].p_data : (await next('spec')).data, p = await saved(id);
-    assert.deepEqual(kept.capacity, await planCapacity(client(), p, spec), profile);
+    assert.deepEqual(kept.capacity, await planCapacity(client(), p, spec, REVIEWED), profile);
     assert.deepEqual([kept.capacity.fits, p.phase, p.status, p.spec], [true, 'approval', 'awaiting_input', spec], profile);
     // The plan that waited for its repository is measured again before its scope is offered.
     await stored(db, "update work_projects set status='running' where id=$1", [id]);

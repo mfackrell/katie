@@ -7,6 +7,7 @@ const load=modules();
 const {digest}=load('@/lib/projects/contract');
 const {encodeDevelopmentPackageEvidence:encode,nativePackageJsonText}=load('@/lib/missions/development-package-evidence');
 const {developmentPackageInputLimit,missionInputLimit}=load('@/lib/missions/request-budget');
+const {developmentStart}=load('@/lib/projects/start-capacity'),{developmentRequestEvidence}=load('@/lib/projects/game-evidence');
 const clone=value=>JSON.parse(JSON.stringify(value));
 
 function fixture(){
@@ -73,14 +74,41 @@ test('unbound, malformed, nonnative and nondevelopment source remains verbatim',
  const input=fixture();assert.equal(encode(input,'assessment'),input);assert.equal(encode(input,'research'),input);
 });
 
-test('package admission shares existing runtime envelopes without raising any role limit',()=>{
+test('what a package may state for its requests did not change, and no request holds less',()=>{
  assert.equal(developmentPackageInputLimit('compose',true),48000);
  assert.equal(developmentPackageInputLimit('compose',false),48000);
  assert.equal(developmentPackageInputLimit('review',true),96000);
  assert.equal(developmentPackageInputLimit('review',false),48000);
- for(const role of ['compose','review'])for(const game of [true,false]){
-  const claim={mission:{project_id:'project',project_kind:'development',objective:'Approved outcome',project_evidence:game?{gameContract:{}}:{},repository_id:null},job:{role,payload:{}}};
-  assert.equal(missionInputLimit(claim),developmentPackageInputLimit(role,game));
+ for(const role of ['compose','revise','review'])for(const evidence of [{gameContract:{}},{},null]){
+  const claim={mission:{project_id:'project',project_kind:'development',objective:'Approved outcome',project_evidence:evidence,repository_id:null},job:{role,payload:{}}};
+  // The writer of the report has the ordinary envelope. The independent review reads the complete plan, with a game or
+  // without, and a report that it returned is written again beside its findings.
+  assert.equal(missionInputLimit(claim),role==='compose'?48000:96000);
+  assert.ok(missionInputLimit(claim)>=developmentPackageInputLimit(role==='review'?role:'compose',Boolean(evidence?.gameContract)));
+  // A review outside a project has no plan to read, unless its evidence carries a game.
+  claim.mission.project_id=null;assert.equal(missionInputLimit(claim),role==='review'&&evidence?.gameContract?96000:48000);
+ }
+});
+
+test('a final report without room for all receipts leaves out excerpts, then the steps of the contract, then the texts of the review',()=>{
+ const head='c'.repeat(40),screens=['mobile-390-light','mobile-390-dark','mobile-430-light','mobile-430-dark','desktop-light','desktop-dark'];
+ for(const rules of [{},{gameRules:{rules:[{id:'turn',description:'One move for each turn'}]}}]){
+  const profiles=screens.map(id=>({id,screenshotSha256:'1'.repeat(64),passed:true,findings:'Readable and complete. '.repeat(20),comparison:{regression:false,findings:'As before. '.repeat(20)}}));
+  const steps=[{action:'click',selector:'#save'},{action:'expectText',selector:'#state',value:'Saved'}],checks=[{name:'Save',passed:true,detail:'2 rendered assertions passed'}];
+  const input={objective:'Assess the delivered result',projectPhase:'assessment',evidence:[],projectEvidence:{...rules,approvedScopeHash:'b'.repeat(64),approvedFinalContract:{path:'/app',scenarios:[{name:'Save',steps}]},preview:{browserAcceptance:{passed:true,checks}},
+   finalIntegratedEvidence:{head,taskId:'task',verification:{testedHeadSha:head,projectAcceptance:{passed:true,checks},visualReview:{passed:true,headSha:head,profiles},changedFileCount:3,omittedFileCount:1,
+    changedFiles:[{path:'app/a.ts',status:'added',additions:1,deletions:0,patch:'+'.repeat(3000)},{path:'app/b.ts',status:'added',patchUnavailable:true}]}}}},saved=clone(input),size=value=>JSON.stringify(value).length;
+  const shown=limit=>clone(encode(input,'assessment',limit)),noted=changed=>{const value=clone(saved);value.projectEvidence.receiptsNote=shown(size(input)-1).projectEvidence.receiptsNote;changed(value.projectEvidence,value.projectEvidence.finalIntegratedEvidence.verification);return value;};
+  assert.equal(encode(input,'assessment',size(input)),input,'What fits is complete');
+  const files=(_evidence,proof)=>{proof.changedFiles[0]={path:'app/a.ts',status:'added',additions:1,deletions:0,patchUnavailable:true};},contract=evidence=>{evidence.approvedFinalContract.scenarios[0].steps='2 steps, not shown';},texts=(_evidence,proof)=>{for(const screen of proof.visualReview.profiles){delete screen.findings;delete screen.comparison;}};
+  const forms=[[files],[files,contract],[files,contract,texts]].map(changes=>noted((...of)=>changes.forEach(change=>change(...of))));
+  assert.match(forms[0].projectEvidence.receiptsNote,/^This request has no room for the complete receipts/);
+  let above=size(input);
+  for(const form of forms){assert.deepEqual(shown(above-1),form);assert.ok(size(form)<above);above=size(form);}
+  assert.equal(encode(input,'assessment',above-1),input,'What fits in no form is refused with its complete size');
+  // The independent review has no such form, whatever its size, and no other phase has one.
+  assert.equal(encode(input,'assessment'),input);assert.equal(encode(input,'research',1000),input);
+  assert.deepEqual(clone(input),saved);
  }
 });
 
@@ -242,11 +270,12 @@ async function requestsOf(f,evidence){
  }
  return requests;
 }
-const projectsOf=(game,reads,error=null)=>({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:table=>({select:columns=>({eq:(column,value)=>({maybeSingle:async()=>{reads.push([table,columns,column,value]);return {data:{spec:{game}},error};}})})})})}});
+/** The saved project, with its approved plan. */
+const projectsOf=(spec,reads,error=null)=>({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:table=>({select:columns=>({eq:(column,value)=>({maybeSingle:async()=>{reads.push([table,columns,column,value]);return {data:error?null:{spec:clone(spec)},error};}})})})})}});
 
 test('every request of a development with a cited game is the request that a copy of the game gives',async()=>{
  for(const plays of [0,100]){
-  const source=playedFixture(plays),game=clone(source.projectEvidence.gameContract),reads=[],f=runtimeFixture(source,projectsOf(game,reads));
+  const source=playedFixture(plays),game=clone(source.projectEvidence.gameContract),reads=[],f=runtimeFixture(source,projectsOf({game},reads));
   const copy=await requestsOf(f,clone(source.projectEvidence));assert.deepEqual(reads,[],'a copy needs no read');
   const citation=await requestsOf(f,{...clone(source.projectEvidence),gameContract:cited(game)});
   assert.deepEqual(citation,copy);assert.deepEqual(Object.keys(copy),['compose','review','revision','review_again']);
@@ -258,7 +287,7 @@ test('every request of a development with a cited game is the request that a cop
 test('a cited game that cannot be read or is not the approved one makes no request',async()=>{
  const source=playedFixture(1),game=clone(source.projectEvidence.gameContract),evidence={...clone(source.projectEvidence),gameContract:cited(game)};
  const changed=clone(game);changed.rules.rules[0].text='Another rule.';
- for(const [answer,error,reason] of [[changed,null,/not its approved one/],[null,null,/not its approved one/],[game,{message:'connection timeout'},/Approved game unavailable: connection timeout/]]){
+ for(const [answer,error,reason] of [[{game:changed},null,/not its approved one/],[{game:null},null,/not its approved one/],[null,null,/not its approved one/],[{game},{message:'connection timeout'},/Approved plan unavailable: connection timeout/]]){
   const f=runtimeFixture(source,projectsOf(answer,[],error));f.mission.project_evidence=clone(evidence);
   for(const job of [f.compose,f.review])await assert.rejects(f.executeClaim({mission:f.mission,job},async()=>assert.fail('no request')),reason);
   assert.equal(f.commits.length,0);
@@ -294,6 +323,102 @@ test('a game of another shape, or none, is never shortened',()=>{
  for(const change of [game=>{game.acceptance.scenarios={};},game=>{game.acceptance=null;},game=>{delete game.acceptance.scenarios[0].steps;},game=>{game.acceptance.scenarios[1]=null;}]){
   const input=playedFixture(3);change(input.projectEvidence.gameContract);assert.ok(!JSON.stringify(encode(input,'development',2000)).includes('gameContractNote'));
  }
- for(const gameContract of [null,undefined,'x',[]]){const input=playedFixture(3);input.projectEvidence.gameContract=gameContract;assert.equal(encode(input,'development',2000),input);}
+ for(const gameContract of [null,undefined,'x',[]]){
+  const input=playedFixture(3);input.projectEvidence.gameContract=gameContract;const view=encode(input,'development',2000);
+  // Nothing of the plan changes. Only the records that the receipt repeats are referenced, as in every development.
+  assert.deepEqual([view.objective,view.projectEvidence],[input.objective,input.projectEvidence]);assert.deepEqual(view,encode(input,'development'));
+  assert.deepEqual(withRecords(view),clone(input));
+ }
  for(const projectEvidence of [null,undefined,'x']){const input={...playedFixture(3),projectEvidence};assert.equal(encode(input,'development',2000),input);}
+});
+
+// ---------------------------------------------------------------------------
+// A development without a game: its milestone cites the browser contract, and every request holds the contract itself
+// ---------------------------------------------------------------------------
+/** A view with the records of its receipt in their places again. */
+function withRecords(view){
+ const restored=clone(view),{receipt}=restored.evidence[0].result.external;delete restored.developmentEvidenceEncoding;
+ for(const key of ['projectAcceptance','visualReview'])if(receipt[key+'Ref']){receipt[key]=clone(record(view,receipt[key+'Ref']));delete receipt[key+'Ref'];}
+ return restored;
+}
+/** A start of an ordinary application as it is composed and saved, with its package, and the plan it cites. */
+function softwareFixture({steps=25,value=60}={}){
+ const {contract:_contract,...source}=fixture(),contract={path:'/approved-app',scenarios:['open','reset'].map((name,scenario)=>({name,steps:[{action:'goto',path:'/approved-app'},
+  ...Array.from({length:steps-1},(_,i)=>({action:'expectText',selector:`#row-${scenario}-${i}`,value:`Shown ${i} `+'v'.repeat(value)}))]}))};
+ const earlier={path:'/approved-app',scenarios:[{name:'first',steps:[{action:'expectVisible',selector:'#first'}]}]};
+ const spec={name:'Board',summary:'A board with moves',requirements:['Move the token.','Reset the board.'],allowedPaths:['app/approved-app/'],
+  milestones:[{title:'First',instruction:'Open it',contract:earlier},{title:'Board',instruction:'Build the board',contract}],finalContract:contract};
+ const start=developmentStart({profile:'software',spec,milestone_index:1,approval_hash:'b'.repeat(64),approved_hash:'b'.repeat(64),baseline_sha:'a'.repeat(40),verified_sha:null},'ORIGINAL USER OUTCOME (must remain authoritative):\nBuild the board.','1. Reset fails.');
+ const objective=startGoal(start.objective,{objective:'Implement only the approved change.',deliverables:['Tested candidate'],milestone:spec.milestones[1],acceptance:['Every original requirement']},1);
+ source.evidence[0].result=verifiedResult(digest(contract));
+ return {spec,contract,input:{...source,objective,projectEvidence:clone(start.evidence)}};
+}
+const opened=({spec,input})=>developmentRequestEvidence(input.projectEvidence,'project',async()=>spec);
+const withoutSteps=contract=>({...contract,scenarios:contract.scenarios.map(scenario=>({...scenario,steps:scenario.steps.length+' steps, not shown'}))});
+
+test('every request of an ordinary application holds the browser contract its milestone cites, and only a report without room for its steps leaves them out',async()=>{
+ for(const [size,shortened] of [[{},false],[{steps:100,value:200},true]]){
+  const {spec,contract,input}=softwareFixture(size),reads=[],f=runtimeFixture(input,projectsOf(spec,reads)),saved=clone(input.projectEvidence);
+  const requests=await requestsOf(f,input.projectEvidence);
+  assert.deepEqual(Object.keys(requests),['compose','review','revision','review_again']);
+  assert.deepEqual(reads,Array(4).fill(['work_projects','spec','id',f.mission.project_id]),'one read for a request');
+  assert.deepEqual(input.projectEvidence,saved,'the saved evidence still cites it');
+  const complete={...saved,approvedMilestone:{...saved.approvedMilestone,browserContract:contract}};
+  for(const [key,[,text]] of Object.entries(requests)){
+   const review=key.startsWith('review'),data=JSON.parse(review?text.split('\nEvidence and candidate:\n')[1]:text);
+   assert.ok(text.length<=(review?96000:48000),key);
+   assert.equal(data.objective,input.objective);
+   if(review||!shortened){assert.deepEqual(data.projectEvidence,complete,key);continue;}
+   const {browserContractNote,...milestone}=data.projectEvidence.approvedMilestone;
+   assert.match(browserContractNote,/^This request has no room for the complete browser contract, so it leaves out the steps of its scenarios\..*the independent reviewer reads all of it\.$/);
+   assert.deepEqual({...data.projectEvidence,approvedMilestone:milestone},{...complete,approvedMilestone:{...complete.approvedMilestone,browserContract:withoutSteps(contract)}},key);
+  }
+  if(shortened)assert.ok(requests.review[1].length>48000,'the review needs the larger envelope');
+ }
+});
+test('a browser contract that cannot be read or is not the approved one makes no request',async()=>{
+ const {spec,input}=softwareFixture(),changed=clone(spec);changed.milestones[1].contract.scenarios[0].steps[1].value+='.';
+ for(const [answer,error,reason] of [[changed,null,/^Error: The browser contract cited by this development is not its approved one$/],[{...spec,milestones:spec.milestones.slice(0,1)},null,/not its approved one/],[null,null,/not its approved one/],[spec,{message:'connection timeout'},/Approved plan unavailable: connection timeout/]]){
+  const f=runtimeFixture(input,projectsOf(answer,[],error));
+  for(const job of [f.compose,f.review])await assert.rejects(f.executeClaim({mission:f.mission,job},async()=>assert.fail('no request')),reason);
+  assert.equal(f.commits.length,0);
+ }
+ // A coding assignment sends no request, so it reads nothing here.
+ const reads=[],f=runtimeFixture(input,projectsOf(null,reads));f.mission.repository_id=randomUUID();f.mission.team[0].config.development=true;
+ Object.assign(f.development,{status:'running',result:null,agent_id:f.mission.team[0].id});
+ await f.executeClaim({mission:f.mission,job:f.development},async()=>assert.fail('no request'));
+ assert.deepEqual([reads,f.commits[0].p_status],[[],'awaiting_approval']);
+});
+test('a mission of an earlier release repeats its contract in the objective, and its requests stay as they were',async()=>{
+ const {contract,input}=softwareFixture(),before={approvedScopeHash:'b'.repeat(64)};
+ input.objective=`Build the board.\nEXACT APPROVED BROWSER CONTRACT:${JSON.stringify(contract)}`;
+ for(const evidence of [before,{},null]){
+  const reads=[],f=runtimeFixture(input,projectsOf(null,reads)),requests=await requestsOf(f,evidence);
+  assert.deepEqual(reads,[]);
+  for(const [key,[,text]] of Object.entries(requests)){
+   const data=JSON.parse(key.startsWith('review')?text.split('\nEvidence and candidate:\n')[1]:text);
+   assert.deepEqual([data.objective,data.projectEvidence],[input.objective,evidence],key);assert.deepEqual(data.evidence[0].result,clone(input.evidence[0].result),key);
+  }
+ }
+});
+test('the steps of a browser contract are left out last, and everything beside them stays complete',async()=>{
+ const {contract,input:saved}=softwareFixture(),input={...saved,projectEvidence:await opened(softwareFixture())},before=clone(input),size=value=>JSON.stringify(value).length,complete=encode(input,'development');
+ // The records that the receipt repeats are referenced, as in a game.
+ assert.deepEqual([complete.objective,complete.projectEvidence],[input.objective,input.projectEvidence]);assert.ok(size(complete)<size(input));assert.deepEqual(withRecords(complete),before);
+ const least=encode(input,'development',size(complete)-4000);
+ assert.ok(least.evidence[0].result.verification.changedFiles.every(file=>file.patchRef));assert.deepEqual(least.projectEvidence,before.projectEvidence);
+ assert.equal(JSON.stringify(encode(input,'development',size(least))),JSON.stringify(least),'as long as the complete contract fits, nothing else changes');
+ const shorter=encode(input,'development',size(least)-1),{browserContractNote,...milestone}=shorter.projectEvidence.approvedMilestone;
+ assert.ok(size(shorter)<size(least)&&browserContractNote);
+ assert.deepEqual({...shorter,projectEvidence:{...shorter.projectEvidence,approvedMilestone:milestone}},{...clone(shorter),projectEvidence:{...before.projectEvidence,approvedMilestone:{...before.projectEvidence.approvedMilestone,browserContract:withoutSteps(contract)}}});
+ assert.equal(shorter.objective,input.objective);
+ // The excerpts have their room again, as much as fits.
+ assert.ok(shorter.evidence[0].result.verification.changedFiles.some(file=>file.patch));
+ // Nothing fits: the request stays complete, and the model boundary refuses it.
+ assert.deepEqual(encode(input,'development',2000),complete);assert.equal(encode(input,'assessment',2000),input);
+ assert.deepEqual(input,before,'saved data is never changed');
+ // A contract of another shape is not shortened.
+ for(const change of [contract=>{contract.scenarios={};},contract=>{delete contract.scenarios[0].steps;},contract=>{contract.scenarios[1]=null;}]){
+  const other=clone(before);change(other.projectEvidence.approvedMilestone.browserContract);assert.ok(!JSON.stringify(encode(other,'development',2000)).includes('browserContractNote'));
+ }
 });

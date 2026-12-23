@@ -16,7 +16,7 @@ function fixture(p=project(),checkpoint=source(),options={}){
  class Octokit{repos={get:async()=>({data:{default_branch:'main',owner:{type:'User'}}}),getContent:async({path})=>({data:{content:Buffer.from(path==='.github/workflows/autonomous-development.yml'?'project-browser-check.mjs projectAcceptance project-game-check.mjs project-game-rules.mjs':path.endsWith('project-context.mjs')?'export const GAME_PROJECT_CONTEXT_VERSION = 1;':path.endsWith('project-ci.mjs')?'checkGameModel(context,root,dependencies)':path.endsWith('project-game-check.mjs')?'runGameModelAcceptance':'export function validateGameAcceptance export function runGameModelAcceptance').toString('base64')}}),getBranch:async()=>{github.push({main:true});return {data:{commit:{sha:main}}};},getCommit:async args=>{github.push(args);if(options.commitMissing)throw Error('Not found');return {data:{sha:options.commitSha??args.ref}};}};users={getAuthenticated:async()=>({data:{type:'User',login:'owner'}})};}
  const runs=p.phase==='specification'?[{kind:'research',mission_id:randomUUID(),milestone_index:0,ordinal:1,outcome:{reviewedMissionId:'reviewed-research'}}]:[];
  const load=modules({'@octokit/rest':{Octokit},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>measuring(db,p)},
-  '@/lib/projects/store':{projectRpc:rpc,getDevelopmentProjectContext:async()=>options.history?.context??null,projectRuns:async()=>runs,milestoneEvidence:async()=>runs.map(r=>({phase:r.kind,index:0,missionStatus:'completed',result:'Reviewed new export API constraints.',evidence:r.outcome}))},
+  '@/lib/projects/store':{projectRpc:rpc,getDevelopmentProjectContext:async()=>options.history?.context??null,projectRuns:async()=>runs,milestoneEvidence:async()=>runs.map(r=>({phase:r.kind,index:0,missionStatus:'completed',result:options.research??'Reviewed new export API constraints.',evidence:r.outcome}))},
   '@/lib/projects/specification-recovery':{loadSpecificationRecovery:async()=>null,specificationProjectAdmission:()=>({requiredTokens:10000,requiredMissionSlots:3})},
   '@/lib/projects/specialist-dispatch':{runSpecialistResourceBatch:async()=>{}},
   '@/lib/agents/store':{readTask:async()=>options.history?.task},
@@ -34,8 +34,8 @@ test('follow-up baseline pins exact retained commit after repository checks rath
 test('partial failed/stopped/blocked sources retain raw verified commits without claiming accepted delivery',async()=>{
  for(const status of ['failed','stopped','blocked']){
   const cp=source();Object.assign(cp,{verifiedSource:false,acceptedOriginal:false});Object.assign(cp.source,{status,preview:null});
-  const f=fixture(project(),cp);assert.equal(await f.worker.baseline(f.p),head);const evidence=f.followup.projectFollowupPlanningEvidence(await f.followup.loadProjectFollowupSource(f.p));assert.equal(evidence.acceptedOriginal,false);assert.equal(evidence.verifiedSource,false);assert.equal(evidence.savedSpecification.scopeApproved,true);assert.match(evidence.note,/Unaccepted original work remains unaccepted/);
-  cp.source.approvedScopeHash=null;const pending=f.followup.projectFollowupPlanningEvidence(await f.followup.loadProjectFollowupSource(f.p));assert.equal(pending.savedSpecification.scopeApproved,false);
+  const f=fixture(project(),cp);assert.equal(await f.worker.baseline(f.p),head);const [evidence]=f.followup.projectFollowupPlanningEvidence(await f.followup.loadProjectFollowupSource(f.p),f.p.objective);assert.equal(evidence.acceptedOriginal,false);assert.equal(evidence.verifiedSource,false);assert.equal(evidence.savedSpecification.scopeApproved,true);assert.match(evidence.note,/Unaccepted original work remains unaccepted/);
+  cp.source.approvedScopeHash=null;const [pending]=f.followup.projectFollowupPlanningEvidence(await f.followup.loadProjectFollowupSource(f.p),f.p.objective);assert.equal(pending.savedSpecification.scopeApproved,false);
   cp.source.verifiedSha=null;assert.equal(await f.worker.baseline(f.p),base);
   cp.source.baselineSha=null;await assert.rejects(f.worker.baseline(f.p),/no exact retained commit/);
  }
@@ -56,7 +56,8 @@ test('a source with another identity fails closed',async()=>{
  const conflict=fixture({...project(),repository_full_name:'different/project'});await assert.rejects(conflict.followup.loadProjectFollowupSource(conflict.p),/repository/);
  const wrongRepo=source();wrongRepo.source.repositoryFullName='other/project';const mismatch=fixture(project(),wrongRepo);await assert.rejects(mismatch.worker.baseline(mismatch.p),/connected target/);
 });
-test('a predecessor that is too large alone is a named stop with its numbers, and is never cut to fit',async()=>{
+// A shorter form leaves out what stands elsewhere, and says so. No text of the owner is cut.
+test('a predecessor that is too large in every form is a named stop with its numbers, and is never cut to fit',async()=>{
  for(const phase of ['research','specification']){
   const start=async length=>{
    const cp=source();cp.source.clarifications='A'.repeat(length);const f=fixture({...project(),phase},cp);
@@ -68,9 +69,52 @@ test('a predecessor that is too large alone is a named stop with its numbers, an
   assert.deepEqual(JSON.parse(JSON.stringify(capacity)),{version:1,fits:false,checks:[{name:`${phase}.evidence`,chars,limit}]});
   assert.equal(detail,`Start capacity exceeded: ${phase}.evidence ${chars.toLocaleString('en-US')} of 24,000 characters (${(chars-limit).toLocaleString('en-US')} over).`);
   const room=limit-(chars-25000),[started,{evidence}]=await start(room);
-  assert.equal(started,'child');assert.equal(evidence.priorProject.clarifications,'A'.repeat(room));assert.equal(JSON.stringify(evidence.priorProject).length,limit);
+  assert.equal(started,'child');assert.equal(evidence.priorProject.clarifications,'A'.repeat(room));assert.equal(JSON.stringify(evidence.priorProject).length,limit);assert.equal('shorterForm' in evidence.priorProject,false);
   assert.equal((await start(room+1))[1].capacity.checks[0].chars,limit+1);
  }
+});
+// The objective of a follow-up project states what its owner asked for, then and now (create_project_followup).
+const composed=cp=>`ORIGINAL USER OUTCOME:\n${cp.source.objective}\n\nSAVED USER CLARIFICATIONS:\n${cp.source.clarifications}\n\nREQUESTED CHANGE:\n${cp.requestedChange}`;
+test('a predecessor without room for its complete record starts in the longest form that has room, which says what it leaves out',async()=>{
+ const plain=value=>JSON.parse(JSON.stringify(value)),steps=(name,count)=>Array.from({length:count},(_,i)=>({action:'expectText',selector:`#${name}-${i}`,value:'The saved value '.repeat(3).trim()}));
+ const checks=[...Array.from({length:12},(_,i)=>({name:`Check ${i+1}`,passed:true,detail:'8 rendered application assertion(s) passed'})),{name:'Check 13',passed:false,detail:'The total is not shown'}],profiles=['mobile-390-light','desktop-dark'].map((id,i)=>({id,passed:i>0,screenshotSha256:'4'.repeat(64)}));
+ const source13=(browser,model)=>{
+  const cp=source(),finalContract={path:'/inventory',scenarios:Array.from({length:13},(_,i)=>({name:`Check ${i+1}`,steps:steps(`check-${i+1}`,browser)}))};
+  const game=model===undefined?undefined:{enginePath:'lib/inventory/engine.mjs',rules:{rules:[{id:'turn',description:'One move for each turn'}]},acceptance:{schemaVersion:1,scenarios:[{id:'engine',kind:'model',ruleIds:['turn'],steps:steps('engine',model)},{id:'Check 1',kind:'browser',ruleIds:['turn'],steps:finalContract.scenarios[0].steps}]}};
+  Object.assign(cp,{requestedChange:'Add export. '.repeat(60).trim()});
+  Object.assign(cp.source,{profile:game?'game':'software',objective:'Build inventory controls. '.repeat(100).trim(),clarifications:'Preserve stored records. '.repeat(100).trim(),preview:{url:'https://preview.example/inventory',headSha:head,browserAcceptance:{passed:false,checks,visualAcceptance:{passed:false,profiles}}},
+   spec:{...spec,requirements:Array.from({length:12},(_,i)=>`Requirement ${i+1} `.padEnd(300,'r')),milestones:[{title:'Inventory',instruction:'Build it',contract:finalContract}],finalContract,...(game?{game}:{})}});
+  return cp;
+ };
+ const hidden=scenario=>({...scenario,steps:scenario.steps.length+' steps, not shown'}),by={shown:scenario=>scenario,hidden};
+ // The complete record, the record without what stands elsewhere, and the two forms that count steps.
+ for(const [browser,model,engineSteps,browserSteps] of [[1,undefined],[1,1],[10,undefined,null,'shown'],[17,undefined,null,'hidden'],[8,20,'shown','shown'],[9,80,'hidden','shown'],[17,80,'hidden','hidden']])for(const phase of ['research','specification']){
+  const cp=source13(browser,model),plan=cp.source.spec,p={...project(),phase,profile:cp.source.profile,objective:composed(cp),clarifications:''},history=technicalHistory('ready'),f=fixture(p,cp,{history}),label=`${phase} ${browser} ${model}`;
+  assert.equal((await f.worker.runProjectBatch()).status,'processed');
+  const child=f.calls.find(x=>x.name==='finish_work_project')?.args;assert.equal(child.p_action,'child',label+JSON.stringify(child.p_data).slice(0,300));
+  const prior=child.p_data.evidence.priorProject,{technicalHistory:shownHistory,preview,savedSpecification,...rest}=plain(prior);
+  assert.ok(JSON.stringify(prior).length<=24000,label);
+  const [forms]=[f.followup.projectFollowupPlanningEvidence(await f.followup.loadProjectFollowupSource(p),p.objective)],sizes=forms.map(form=>JSON.stringify(form).length);
+  assert.deepEqual([plain(forms[0]),sizes],[plain(prior),[...sizes].sort((a,b)=>b-a)],'the longest form comes first');
+  // Every form names what the owner approved, where the work stands and what is not accepted.
+  assert.deepEqual([savedSpecification.requirements,savedSpecification.allowedPaths,savedSpecification.name,savedSpecification.summary,rest.source.startingCommit,rest.sourceProjectId,rest.acceptedOriginal],[plan.requirements,plan.allowedPaths,plan.name,plan.summary,head,sourceId,true],label);
+  assert.equal(shownHistory.headSha,head);assert.equal(shownHistory.acceptsChangedCode,false);
+  if(browserSteps===undefined){
+   assert.deepEqual([rest.shorterForm,rest.objective,rest.clarifications,rest.requestedChange],[undefined,cp.source.objective,cp.source.clarifications,cp.requestedChange],label);
+   assert.deepEqual([preview,savedSpecification.finalContract,savedSpecification.game],[plain(cp.source.preview),plain(plan.finalContract),plan.game&&plain(plan.game)],label);
+   continue;
+  }
+  assert.match(rest.shorterForm,/^This start has no room for the complete record of the prior project/,label);
+  for(const key of ['objective','clarifications','requestedChange'])assert.equal(key in rest,false,label);
+  assert.deepEqual(preview.browserAcceptance,{passed:false,checks:[checks[12]],visualAcceptance:{passed:false,profiles:[profiles[0]]}},'what failed is named');
+  assert.deepEqual(savedSpecification.finalContract,plain({...plan.finalContract,scenarios:plan.finalContract.scenarios.map(by[browserSteps])}),label);
+  if(!plan.game)continue;
+  const [engine,{steps:same,...played}]=plan.game.acceptance.scenarios;
+  assert.deepEqual(savedSpecification.game,plain({...plan.game,acceptance:{...plan.game.acceptance,scenarios:[by[engineSteps](engine),{...played,stepsRef:'finalContract.scenarios[name=Check 1].steps'}]}}),label);
+ }
+ // A text of the owner that the new project does not state itself stays in every form.
+ const cp=source13(17),f=fixture({...project(),objective:'Another wording.'},cp),[only]=f.followup.projectFollowupPlanningEvidence(await f.followup.loadProjectFollowupSource(f.p),f.p.objective);
+ assert.deepEqual([only.objective,only.clarifications,only.requestedChange],[cp.source.objective,cp.source.clarifications,cp.requestedChange]);assert.match(only.shorterForm,/has no room/);
 });
 
 function technicalHistory(kind='retained'){
@@ -98,7 +142,7 @@ test('retained review stays historical BLOCKED-workflow evidence and reaches bot
  }
 });
 test('ordinary READY history is retained only for its exact source and is never new child acceptance',async()=>{
- const history=technicalHistory('ready'),f=fixture(project(),source(),{history});const read=await f.followup.loadProjectFollowupSource(f.p);const proof=f.followup.projectFollowupPlanningEvidence(read).technicalHistory;
+ const history=technicalHistory('ready'),f=fixture(project(),source(),{history});const read=await f.followup.loadProjectFollowupSource(f.p);const [{technicalHistory:proof}]=f.followup.projectFollowupPlanningEvidence(read,f.p.objective);
  assert.equal(proof.workflowReceipt.outcome,'READY');assert.equal(proof.review.kind,'successful-native-workflow');assert.equal(proof.headSha,head);assert.equal(proof.acceptsChangedCode,false);assert.equal(proof.authorizesChild,false);
  assert.equal(f.p.verified_sha,null);assert.equal(f.p.approved_hash,null);assert.equal(f.calls.some(c=>c.name==='project_development_review_settlement'),false);
 });

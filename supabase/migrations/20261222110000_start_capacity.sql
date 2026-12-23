@@ -10,7 +10,7 @@
 --   measured again, at most once an hour while it is held. Every measurement that holds it is recorded, and it resumes
 --   when it fits. A measurement that was tried once is not tried again, so a start that is refused for another reason
 --   than the measured one does not repeat without end. The writer of a plan is not held: it goes on with its last draft
---   and the measured numbers, after pauses that grow to one hour.
+--   and the measured numbers, after pauses that grow to one hour. The older recoveries of a game's plan leave it this stop.
 --
 -- Two repeated texts leave a coding start. Its package section cites the approved milestone by index and contract hash,
 -- and its evidence no longer repeats the completion contract of the project. Both stay complete where they are stored.
@@ -232,14 +232,16 @@ begin if position('public.project_plan_capacity_valid(' in body)>0 then return; 
 end $patch$;
 
 -- 5. One named stop for a start that does not fit, whether it was measured beforehand or refused by the start. It is
--- decided before lifecycle_job_failed: a writer whose drafts were rejected only for their size stopped for the size of
--- the plan, not for a failed job.
+-- decided before lifecycle_job_failed: a writer whose saved draft lacks only room stopped for the size of the plan,
+-- whatever ended its last attempt: its answer, a provider that did not answer or a worker that ended.
 do $patch$ declare body text:=pg_get_functiondef('public.project_org_named_stop_kind(text)'::regprocedure);
 begin if position('start_capacity' in body)>0 then return; end if;
  execute pg_temp.start_capacity_replace(body,
   $old$  when p_detail like 'The % worker failed before its result could be verified: %' then 'lifecycle_job_failed'$old$,
   $new$  when p_detail like 'Start capacity exceeded: %' then 'start_capacity'
   when p_detail like 'The % worker failed before its result could be verified: Start capacity exceeded: %' then 'start_capacity'
+  when p_detail like 'The % worker failed before its result could be verified: Specification draft does not fit its start: %' then 'start_capacity'
+  when p_detail like 'Provider unavailable; saved work and authorization are preserved. Start capacity exceeded: %' then 'start_capacity'
   when p_detail like 'Project coordination error: %' and (p_detail like '%Project milestone context exceeds its bounded input%'
    or p_detail like '%Work package exceeds bounded mission context%' or p_detail like '%Project evidence exceeds bounded context%'
    or p_detail like '%Saved project receipts exceed the pre-approved assessment envelope%'
@@ -257,7 +259,9 @@ begin if position('start_capacity' in body)>0 then return; end if;
  elsif p.detail like 'Project coordination error: %' or p.detail='Project coordination failed' then kind:='coordination_error';$new$,'project_standing_resume kind order');
  body:=pg_temp.start_capacity_replace(body,
   $old$  if kind<>'management_unchanged' and not named_changed and not refused_figure then$old$,
-  $new$  if kind not in ('management_unchanged','start_capacity') and not named_changed and not refused_figure then$new$,'project_standing_resume named wait');
+  $new$  -- The rounds of a writer keep their distance: the later settlement of its own calls also changes this state.
+  if kind='start_capacity' and m.project_kind='specification' and m.status='blocked' then named_changed:=false; end if;
+  if kind not in ('management_unchanged','start_capacity') and not named_changed and not refused_figure then$new$,'project_standing_resume named wait');
  body:=pg_temp.start_capacity_replace(body,
   $old$'activeMissionId',p.active_mission_id,'missionWindow',restored));$old$,
   $new$'activeMissionId',p.active_mission_id,'missionWindow',restored)||case when kind='start_capacity' then jsonb_build_object('evidence',p_evidence) else '{}'::jsonb end);$new$,'project_standing_resume recorded measurement');
@@ -278,9 +282,9 @@ begin if position('start_capacity' in body)>0 then return; end if;
     end if;
    end if;
    if writing then
-    -- No draft of the plan fitted. Its writer goes on, at most once an hour: the mission worker measures the saved draft
-    -- first and sends it to review without another model call when it fits by now. Otherwise the writer gets it back with
-    -- its numbers for one more draft. Any other failed work of the mission keeps its own rules.
+    -- No draft of the plan fitted. Its writer goes on in every round: the mission worker measures the saved draft first
+    -- and sends it to review without another model call when it fits by now. Otherwise the writer gets it back with its
+    -- numbers for one more draft. Any other failed work of the mission keeps its own rules.
     select j.id into job from public.mission_assignments j where j.mission_id=m.id and j.status='failed' and j.role in ('compose','revise')
      and j.lease is null and j.lease_until is null and jsonb_typeof(j.result->'rejectedSpecification')='string'
      and not exists(select 1 from public.mission_assignments x where x.mission_id=m.id and x.status='failed' and x.id<>j.id);
@@ -333,7 +337,9 @@ begin if position('start_capacity' in body)>0 then return; end if;
      (select min(n.deadline) from public.project_organization_nodes n where n.id in (writer.worker_id,writer.manager_id))));
     update public.project_worker_contracts c set deadline=renewed,contract=jsonb_set(c.contract,'{deadline}',to_jsonb(renewed))
      where c.id=writer.id and c.deadline<renewed;
-    update public.mission_assignments set status='queued',available_at=now() where id=job;
+    -- A provider that failed ended the last attempt, not the next one: its record would name a later stop after it.
+    update public.mission_assignments set status='queued',available_at=now(),
+     result=(result-'providerFailure')#-'{diagnostic,providerAvailability}' where id=job;
     -- project_restore_mission_window below moves the window of the running mission by the time since the stop.
     update public.agent_missions set status='running',detail=null,deadline=greatest(deadline,stopped+needed),updated_at=now() where id=m.id;
     p_evidence:=jsonb_build_object('requeuedAssignmentId',job,'contractId',writer.id,
@@ -345,6 +351,22 @@ begin if position('start_capacity' in body)>0 then return; end if;
  end if;
 
  -- The mission whose window the stop suspended: the lifecycle mission that is$new$,'project_standing_resume start capacity');
+end $patch$;
+
+-- 7. Two older recoveries of a blocked game plan start again from the composition that its review sent back, and so give
+-- up the last draft. In a covered project the rounds of the writer continue this stop, so both leave it alone.
+do $patch$ declare body text:=pg_get_functiondef('public.recover_game_specification_checkpoint(uuid)'::regprocedure); anchor text:=
+ $old$     OR p.deadline<=now()+interval '10 minutes' THEN RETURN false; END IF;$old$;
+begin if position('start_capacity' in body)>0 then return; end if;
+ execute pg_temp.start_capacity_replace(body,anchor,anchor||$new$
+  IF public.project_org_named_stop_kind(p.detail)='start_capacity' AND public.project_standing_authorization(p.id) IS NOT NULL THEN RETURN false; END IF;$new$,'recover_game_specification_checkpoint covered writer');
+end $patch$;
+
+do $patch$ declare body text:=pg_get_functiondef('public.recover_game_revision_timeout(uuid)'::regprocedure); anchor text:=
+ $old$   or p.approved_hash is not null then return false; end if;$old$;
+begin if position('start_capacity' in body)>0 then return; end if;
+ execute pg_temp.start_capacity_replace(body,anchor,anchor||$new$
+ if public.project_org_named_stop_kind(p.detail)='start_capacity' and public.project_standing_authorization(p.id) is not null then return false; end if;$new$,'recover_game_revision_timeout covered writer');
 end $patch$;
 
 commit;

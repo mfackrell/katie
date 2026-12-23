@@ -66,7 +66,7 @@ test('counting failure remains conservative and does not remove live-research to
  await client.responses.create({...research,max_tool_calls:2},{timeout:5000});assert.equal(calls[1].tools[0].max_uses,2);
 });
 
-function fixture({counts=[10000,10000],failFirst=false,remaining=120000,authorized=true}={}){
+function fixture({counts=[10000,10000],failFirst=false,remaining=120000,authorized=true,capacity}={}){
  const events=[],inferences=[],reservations=[],checkpoints=[];let used=0,actual=0,routes=0,denials=0;
  const perCall=new Map();
  const choices=[pick('anthropic','preferred'),pick('google','next-compatible')];
@@ -88,6 +88,7 @@ function fixture({counts=[10000,10000],failFirst=false,remaining=120000,authoriz
     used+=args.p_tokens;reservations.push(args);perCall.set(args.p_call,{reserved:args.p_tokens,settled:false});return true;
    }
    if(name==='mission_call_capacity')return{authorized,remainingTokens:remaining-used,callsRemaining:10,routingCallsRemaining:20};
+   if(name==='specification_call_capacity'&&capacity!==undefined)return capacity;
    if(name==='finish_mission_call'){
     const prior=perCall.get(args.p_call);if(!prior||prior.settled)return true;prior.settled=true;
     if(args.p_tokens!==null){used+=args.p_tokens-prior.reserved;actual+=args.p_tokens;}return true;
@@ -113,6 +114,21 @@ test('timeout reservation stays charged but accurate next-provider counting leav
  assert.equal(h.reservations[0].p_tokens,10000+256+16000);
  assert.equal(h.used(),h.reservations[0].p_tokens+30,'unknown first call was not refunded');
  assert.equal(h.actual(),30);assert.equal(h.events.find(e=>e.kind==='route').planning,true);
+});
+
+test('a plan without a game is requested with more output only where usage is recorded, and exactly that is reserved',async()=>{
+ const limited={authorized:true,remainingTokens:118000,stageRemainingTokens:30000,callsRemaining:9,routingCallsRemaining:9},metered=room=>({...limited,metered:true,remainingTokens:room,stageRemainingTokens:room});
+ for(const role of ['compose','revise'])for(const [capacity,output] of [[metered(60000),12000],[metered(19000),8744],[metered(16256),6000],[limited,6000],[{...limited,remainingTokens:900000,stageRemainingTokens:900000},6000]]){
+  const h=fixture({capacity});h.c.job.role=role;h.c.mission.project_evidence={projectProfile:'software',specificationBudget:{version:1}};
+  await h.call(h.c,'Write complete JSON','Evidence');
+  assert.deepEqual([h.inferences.map(i=>i.body.max_tokens),h.reservations.map(r=>r.p_tokens)],[[output],[10000+256+output]],role+JSON.stringify(capacity));
+ }
+ // Fewer than the 6,000 tokens it always had are not asked for: the allowance refuses the request as before.
+ const h=fixture({capacity:{...limited,stageRemainingTokens:16255}});h.c.mission.project_evidence={projectProfile:'software',specificationBudget:{version:1}};
+ await assert.rejects(h.call(h.c,'Write complete JSON','Evidence'),/No eligible model request fits/);assert.equal(h.inferences.length,0);
+ // A mission without stages has no capacity of a stage, and keeps its 6,000.
+ const old=fixture({capacity:null});old.c.mission.project_evidence={projectProfile:'software'};
+ await old.call(old.c,'Write complete JSON','Evidence');assert.equal(old.inferences[0].body.max_tokens,6000);
 });
 
 test('one unaffordable candidate is skipped without inference; next compatible model may fit',async()=>{

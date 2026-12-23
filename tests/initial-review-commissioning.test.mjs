@@ -34,6 +34,7 @@ function fixture({available=30000,countFailure=false,badMarker=false,rebalance=f
  const calls=[];let modelCalls=0,countCalls=0,managementInputs=0;
  const context=modules()('@/lib/projects/management-context');
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/inspection':{workflowInspection:async()=>null},
+  '@/lib/projects/start-capacity':{...modules()('@/lib/projects/start-capacity'),planCapacityOfProject:async()=>({version:1,fits:true,checks:[]})},
   '@/lib/projects/management-context':{...context,buildManagementDecisionContext:(...args)=>{managementInputs++;return context.buildManagementDecisionContext(...args);}},'@/lib/missions/store':{
   readMission:async()=>({mission,jobs:rows.mission_assignments.filter(j=>j.mission_id===missionId)}),rpc:async(name,args)=>{calls.push({name,args});
    if(name==='project_provider_mode')return false;
@@ -42,7 +43,7 @@ function fixture({available=30000,countFailure=false,badMarker=false,rebalance=f
     {action:'amend_delegation',nodeId:writer,expectedTokens:100000,tokens:80000,reason:'Preserve commitments and reallocate unused authority.'},
     {action:'amend_delegation',nodeId:reviewer,expectedTokens:available,tokens:25000,reason:'Commission the existing independent review.'},
    ]}:available>=args.p_tokens?{commands:[],availableTokens:available,...(metered?{metered:true}:{})}:null;
-   if(name==='project_org_decide')return true;
+   if(name==='project_org_decide'||name==='commit_mission_work')return true;
    throw Error('Unexpected RPC '+name);},
  }});
  const count=async(request,reference)=>{countCalls++;if(countFailure)throw Error('Native input counter unavailable');return {inputTokens:countTokens,...reference,requestHash:specification?createHash('sha256').update(JSON.stringify(load('@/lib/missions/initial-review-request').initialReviewCountRequest(request,reference.model))).digest('hex'):'a'.repeat(64),checkedAt:new Date().toISOString()};};
@@ -176,6 +177,27 @@ test('legacy specification reviews without normalization retain the established 
  await assert.rejects(f.load('@/lib/missions/worker').executeClaim({mission:f.mission,job:f.review},async()=>{calls++;throw Error('Existing review reached');}),/Existing review reached/);assert.equal(calls,1);
  delete f.claim.job.payload.deterministicReviewCommissioning;
  await assert.rejects(f.run(),/Management inference is forbidden/);assert.equal(f.stats().modelCalls,1);assert.equal(f.stats().countCalls,0);
+});
+
+// A draft whose size could not be measured is committed by a later pass, which asks no model. The receipts of its writer
+// belong to an earlier request, so the review of this text cannot be sized from them.
+test('the next session of the lead commissions the review of a draft that was saved first and committed later',async()=>{
+ for(const role of ['compose','revise']){
+  const f=fixture({specification:true}),text=f.compose.result.text;
+  const writer={...f.compose,id:role==='revise'?randomUUID():f.compose.id,job_key:role==='revise'?'revision':'compose',role,status:'running',result:{rejectedSpecification:text,specificationCharacters:text.length,startCapacityUnavailable:true}};
+  if(role==='revise'){
+   f.compose.result.text=JSON.stringify({...JSON.parse(text),summary:'The first version'});
+   f.rows.mission_assignments.push({...f.review,id:randomUUID(),status:'completed',result:{verdict:'changes_requested',findings:['State the reload behaviour.'],checks:[]}},writer);
+   f.rows.project_organization_assignments.push({assignment_id:writer.id,node_id:f.rows.project_organization_assignments[0].node_id});
+   Object.assign(f.review,{job_key:'review_again',dependencies:['revision']});
+  }
+  await f.load('@/lib/missions/worker').executeClaim({mission:f.mission,job:writer},async()=>{throw Error('The saved draft needs no request');});
+  const {args}=f.calls.find(c=>c.name==='commit_mission_work');assert.equal(args.p_status,'completed');assert.equal(args.p_result.text,text);
+  Object.assign(role==='revise'?writer:f.compose,{status:'completed',result:args.p_result});
+  delete f.claim.job.payload.deterministicReviewCommissioning;
+  await assert.rejects(f.run(),/Management inference is forbidden/);
+  assert.deepEqual(f.stats(),{modelCalls:1,countCalls:0},role+': the lead decides itself, with no count of a request that was never sent');
+ }
 });
 
 test('counter failure and insufficient measured allocation stop before management inference or commissioning',async()=>{

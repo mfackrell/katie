@@ -20,7 +20,10 @@ test('saved exact visual evidence avoids replay; failed fresh visual-only captur
  returned=manifest();assert.equal((await projectVisualAcceptance(p,{})).passed,false,'Heuristic pass cannot substitute for independent screenshot review');assert.equal((await projectVisualAcceptance(p,{visualReview:native()})).passed,true);
 });
 test('assessment evidence retains authenticated native visual review instead of dropping its provenance',()=>{
- const {projectAssessmentEvidence}=load('@/lib/projects/game-evidence'),review=native();const result=projectAssessmentEvidence(p,[],{head,taskId:'task',verification:{observedHeadSha:head,testedHeadSha:head,reviewedHeadSha:head,visualReview:review,changedFiles:[]}});assert.deepEqual(JSON.parse(JSON.stringify(result.finalIntegratedEvidence.verification.visualReview)),review);assert.throws(()=>projectAssessmentEvidence(p,[],null,{detail:'x'.repeat(25000)}),/assessment envelope/,'New visual evidence cannot exceed the existing pre-approved envelope');
+ const {projectAssessmentEvidence}=load('@/lib/projects/game-evidence'),review=native();const result=projectAssessmentEvidence(p,[],{head,taskId:'task',verification:{observedHeadSha:head,testedHeadSha:head,reviewedHeadSha:head,visualReview:review,changedFiles:[]}});assert.deepEqual(JSON.parse(JSON.stringify(result.finalIntegratedEvidence.verification.visualReview)),review);
+ const {jsonbTextSize}=load('@/lib/projects/game-evidence'),visual=length=>projectAssessmentEvidence(p,[],null,{detail:'x'.repeat(length)}),room=29000-jsonbTextSize(visual(0));
+ assert.equal(jsonbTextSize(visual(room)),29000);
+ assert.throws(()=>visual(room+1),error=>/assessment envelope/.test(error.message)&&error.chars===29001&&error.limit===29000,'New visual evidence cannot exceed the envelope of the finished work');
 });
 
 test('protected Preview capture failures return bounded missing evidence rather than throwing',async()=>{

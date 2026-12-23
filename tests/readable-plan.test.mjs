@@ -7,7 +7,7 @@ import {projectMarker} from '../scripts/project-context.mjs';
 // A coding run reads the browser contract of its milestone with rules of its own. A plan that broke one of them was
 // approved, and then no coding run could start. Now the writer of the plan gets it back.
 const load = modules({'@/lib/projects/organization': {organizationProjectEvidence: async () => ({})}});
-const {validateProjectPlan} = load('@/lib/projects/contract'), {developmentBinding, projectMarkerContext} = load('@/lib/projects/start-capacity');
+const {validateProjectPlan, specificationView, canonical, SPECIFICATION_LIMIT, GAME_SPECIFICATION_LIMIT} = load('@/lib/projects/contract'), {developmentBinding, projectMarkerContext} = load('@/lib/projects/start-capacity');
 const contract = () => ({path: '/counter', scenarios: [{name: 'browser', steps: [{action: 'goto', path: '/counter'}, {action: 'fill', selector: '#name', value: 'Ann'}, {action: 'click', selector: '#increment'},
   {action: 'expectVisible', selector: '#count'}, {action: 'expectText', selector: '#count', value: '1'}]}]});
 function plan(profile) {
@@ -55,4 +55,91 @@ test('a readable plan is returned as it was, and the older rules keep their own 
   for (const c of [silent.milestones[1].contract, silent.finalContract]) c.scenarios[0].steps.splice(3);
   for (const c of [whole.milestones[1].contract, whole.finalContract]) c.scenarios[0].steps[3].selector = 'body';
   for (const spec of [silent, whole]) assert.throws(() => validateProjectPlan(spec), /^Error: Scenarios require actual application assertions$/);
+});
+
+// ---------------------------------------------------------------------------
+// The size of a plan, and the characters that no database stores
+// ---------------------------------------------------------------------------
+const size = spec => canonical(specificationView(spec)).length;
+/** A plan of exactly this size. The text of a game grows in a state of its engine, any other plan in its first milestone. */
+function sized(profile, characters) {
+  const spec = plan(profile), [first] = spec.milestones;
+  if (profile === 'game') { spec.game.acceptance.scenarios[0].steps[0].expectedState.note = ''; spec.game.acceptance.scenarios[0].steps[0].expectedState.note = 'x'.repeat(characters - size(spec)); return spec; }
+  const {steps} = first.contract.scenarios[0];
+  while (characters - size(spec) > 3000) steps.push({action: 'expectText', selector: '#line-' + steps.length, value: 'y'.repeat(1900)});
+  first.instruction += 'x'.repeat(characters - size(spec));
+  return spec;
+}
+test('a contract that equals finalContract is counted once, and the view gives every contract back', () => {
+  const other = spec => { spec.milestones[0].contract.scenarios[0].steps.pop(); return spec; };
+  for (const profile of ['software', 'game']) for (const spec of [plan(profile), other(plan(profile))]) {
+    const same = canonical(spec.milestones[0].contract) === canonical(spec.finalContract), before = structuredClone(spec), view = specificationView(spec);
+    const {contract: _first, ...first} = spec.milestones[0], {contract: _last, ...last} = spec.milestones[1];
+    assert.deepEqual(view.milestones, [same ? {...first, contractRef: 'finalContract'} : spec.milestones[0], {...last, contractRef: 'finalContract'}]);
+    const {milestones: _milestones, game: _game, ...rest} = spec, {milestones, game, ...shown} = view;
+    assert.deepEqual([shown, spec], [rest, before]);
+    assert.deepEqual(milestones.map(({contractRef, ...milestone}) => contractRef ? {...milestone, contract: view[contractRef]} : milestone), spec.milestones);
+    assert.equal(Object.hasOwn(view, 'game'), profile === 'game');
+    // The order in which a writer names the fields of a contract makes no other contract.
+    const turned = structuredClone(spec); turned.finalContract = Object.fromEntries(Object.entries(turned.finalContract).reverse());
+    assert.equal(size(turned), size(spec));
+  }
+});
+test('a plan without a game is measured by what it says, and is refused above 20,000 characters with its number', () => {
+  assert.deepEqual([SPECIFICATION_LIMIT, GAME_SPECIFICATION_LIMIT], [20000, 40000]);
+  const full = sized('software', 20000);
+  assert.equal(size(full), 20000);
+  assert.deepEqual(validateProjectPlan(full), full);
+  assert.throws(() => validateProjectPlan(sized('software', 20001)), /^Error: Specification needs 20,001 characters, maximum 20,000; a milestone contract that equals finalContract is counted once\. Preserve every requirement; state each one once, shorten the instructions and give a milestone contract only the steps that prove that milestone$/);
+  // The complete text is longer, because the last milestone repeats finalContract.
+  const repeated = plan('software'), steps = Array.from({length: 7}, (_, i) => ({action: 'expectText', selector: '#line-' + i, value: 'y'.repeat(1900)}));
+  for (const contract of [repeated.milestones[1].contract, repeated.finalContract]) contract.scenarios[0].steps.push(...steps);
+  assert.ok(size(repeated) < 20000 && canonical(repeated).length > 25000);
+  assert.deepEqual(validateProjectPlan(repeated), repeated);
+  // With the same steps in the first milestone as well, nothing is added. A first milestone that differs is counted.
+  repeated.milestones[0].contract.scenarios[0].steps.push(...steps);
+  assert.deepEqual(validateProjectPlan(repeated), repeated);
+  repeated.milestones[0].contract.scenarios[0].steps.pop();
+  assert.throws(() => validateProjectPlan(repeated), new RegExp(`^Error: Specification needs ${size(repeated).toLocaleString('en-US')} characters, maximum 20,000; `));
+});
+test('a game plan keeps its own limit, and the size of a plan is stated only when nothing else is wrong with it', () => {
+  const full = sized('game', 40000);
+  assert.equal(size(full), 40000);
+  assert.deepEqual(validateProjectPlan(full), full);
+  assert.throws(() => validateProjectPlan(sized('game', 40001)), /^Error: Specification exceeds the 40,000-character lossless game approval\/evidence package; /);
+  for (const [change, words] of [[spec => { spec.allowedPaths = ['lib/.env']; }, /^Error: Scope requires isolated application/], [spec => { spec.milestones[1].contract.scenarios[0].steps.pop(); }, /^Error: Final milestone must execute the entire final acceptance contract$/],
+    [spec => { spec.milestones[0].contract.scenarios[0].steps[2].selector = 'a\nb'; }, /^Error: No coding run can read /], [spec => { spec.summary += '\0'; }, /^Error: Specification contains a null character /]]) {
+    const large = sized('software', 21000); change(large); assert.throws(() => validateProjectPlan(large), words);
+  }
+});
+
+/** Every text of a plan, with a function that replaces it. Only the parts of a game have keys that a writer chooses. */
+function textsOf(value, set, at = '') {
+  if (typeof value === 'string') return [{at, text: value, set}];
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, item]) => [
+    ...(at.startsWith('game') && !Array.isArray(value) ? [{at: `${at}.${key} (key)`, text: key, set: text => { delete value[key]; value[text] = item; }}] : []),
+    ...textsOf(item, text => { value[key] = text; }, at ? `${at}.${key}` : key)]);
+}
+test('a character that no database stores is refused wherever it stands in a plan', () => {
+  const refused = /^Specification contains a null character or half of a surrogate pair \(a broken emoji\), which no database can store; remove it$/;
+  for (const profile of ['software', 'game']) {
+    const count = textsOf(plan(profile), null).length, seen = new Set();
+    for (let index = 0; index < count; index++) for (const [name, character] of [['null', '\0'], ['a first half', '\ud83d'], ['a second half', '\ude00'], ['two halves in the wrong order', '\ude00\ud83d'], ['a half before a whole one', '\ud83d😀']]) for (const place of ['start', 'end']) {
+      const spec = plan(profile), {at, text, set} = textsOf(spec, null)[index];
+      // The name of an action is one of five words, and a path starts with a slash. The schema refuses everything else there.
+      if (at.endsWith('.action') && !at.startsWith('game') || at.endsWith('path') && place === 'start' && !at.startsWith('game')) continue;
+      set(place === 'end' ? text + character : character + text);
+      assert.match(reason(() => validateProjectPlan(spec)) ?? 'accepted', refused, `${profile}, ${at}: ${name}`);
+      seen.add(at.replace(/\.\d+(?=\.|$)/g, '[]'));
+    }
+    for (const at of ['name', 'summary', 'requirements[]', 'allowedPaths[]', 'milestones[].title', 'milestones[].instruction', 'milestones[].contract.path', 'milestones[].contract.scenarios[].name', 'milestones[].contract.scenarios[].steps[].selector', 'milestones[].contract.scenarios[].steps[].value', 'milestones[].contract.scenarios[].steps[].path', 'finalContract.scenarios[].steps[].value',
+      ...(profile === 'game' ? ['game.enginePath', 'game.rules.rules[].id', 'game.acceptance.scenarios[].steps[].expectedState.count (key)', 'game.acceptance.scenarios[].steps[].action (key)'] : [])]) assert.ok(seen.has(at), `${profile}, ${at} was not tried: ${[...seen]}`);
+  }
+  // Complete characters of every length are texts like any other.
+  for (const profile of ['software', 'game']) {
+    const spec = plan(profile); spec.summary = 'é 王 😀 \ud83d\ude00 👩‍👩‍👧'; spec.requirements = ['♟ 𝒜.']; spec.milestones[0].instruction = '\u0001\u007f\ufffd\ud7ff\ue000';
+    if (spec.game) spec.game.acceptance.scenarios[0].steps[0].expectedState['😀'] = '𝒜';
+    assert.deepEqual(validateProjectPlan(spec), spec);
+  }
 });

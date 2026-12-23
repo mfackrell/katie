@@ -77,10 +77,11 @@ export function gameAssessmentCapacity(plan:ProjectPlan){
  // browser contract. Browser check results are represented once in the preview;
  // the previous estimator duplicated them and rejected otherwise valid plans.
  // Keep a 5 KB allowance for preview metadata, immutable receipts, milestone
- // history, identifiers and verification. Source patches are separately bounded
+ // history, identifiers and verification, or what the second copy of the results
+ // takes where that is more. Source patches are separately bounded
  // by projectAssessmentEvidence and are not needed for the SQL 24 KB base envelope.
  const fixed={gameRules:plan.game.rules,approvedFinalContract:plan.finalContract,preview:{checks},approvedScopeHash:'x'.repeat(64)};
- return {requiredCharacters:size(fixed)+5000,maximumCharacters:ASSESSMENT_BASE_LIMIT};
+ return {requiredCharacters:size(fixed)+Math.max(5000,size(checks)),maximumCharacters:ASSESSMENT_BASE_LIMIT};
 }
 export function validateGameAssessmentCapacity(plan:ProjectPlan){
  const capacity=gameAssessmentCapacity(plan);
@@ -102,7 +103,7 @@ export function projectAssessmentEvidence(p:Project,history:Array<{phase:string;
  }:null;
  const result={milestones:history,approvedFinalContract:p.spec.finalContract,approvedScopeHash:p.approved_hash,finalIntegratedEvidence:proof,preview:p.preview,...(visualAcceptance?{visualAcceptance}:{}),...(p.spec.game?{gameRules:p.spec.game.rules}:{})};
  const review=v?.visualReview as Record<string,unknown>|undefined;
- if(size(result)>ASSESSMENT_BASE_LIMIT&&p.spec.game&&p.approved_hash&&p.verified_sha&&proof&&typeof proof.taskId==='string'&&
+ if(size(result)>ASSESSMENT_BASE_LIMIT&&p.approved_hash&&p.verified_sha&&proof&&typeof proof.taskId==='string'&&
     proof.head===p.verified_sha&&review?.projectId===p.id&&review.headSha===proof.head&&review.contractHash===digest(p.spec.finalContract)&&
     review.passed===true&&Array.isArray(review.profiles)&&review.profiles.length===6){
   const visualReviewRef:ReviewRef={projectId:p.id,scopeHash:p.approved_hash,taskId:proof.taskId,head:p.verified_sha,reviewSha256:digest(review)};

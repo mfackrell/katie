@@ -9,9 +9,9 @@ export async function assertProjectHierarchyRecovery(db,{project,owner,rootNode,
  await db.query('begin');
  try{
   await db.query("set local session_replication_role='replica'");
-  await db.query("update work_projects set deadline=date_trunc('second',clock_timestamp())-interval '1 hour' where id=$1",[project]);
-  await db.query("update project_provider_execution set deadline=date_trunc('second',clock_timestamp())-interval '1 hour' where project_id=$1",[project]);
-  await db.query("update project_organization_nodes set deadline=date_trunc('second',clock_timestamp())-(case depth when 0 then interval '30 minutes' when 1 then interval '90 minutes' when 2 then interval '120 minutes' else interval '150 minutes' end) where project_id=$1",[project]);
+  await db.query("update work_projects set deadline=date_trunc('second',transaction_timestamp())-interval '1 hour' where id=$1",[project]);
+  await db.query("update project_provider_execution set deadline=date_trunc('second',transaction_timestamp())-interval '1 hour' where project_id=$1",[project]);
+  await db.query("update project_organization_nodes set deadline=date_trunc('second',transaction_timestamp())-(case depth when 0 then interval '30 minutes' when 1 then interval '90 minutes' when 2 then interval '120 minutes' else interval '150 minutes' end) where project_id=$1",[project]);
   await db.query("set local session_replication_role='origin'");
   assert.equal((await db.query('show session_replication_role')).rows[0].session_replication_role,'origin');
   await db.query('set role service_role');

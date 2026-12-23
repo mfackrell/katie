@@ -1063,7 +1063,8 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   const fields=[...unusable.map(([field])=>field),...(unusable.length?wrong.filter(f=>!/^tasks\.\w+\.(parentObjective|estimate\.basis|maxAssignments|deadline|tokens|capability)$/.test(f)):wrong),
    ...(assigned!=null&&c.capability!=null&&assigned!==c.capability?['smart.capability']:[]),
    // A package states what it may use beside its contracts: more than its composition and review keep, and a ceiling.
-   ...(c.action==='commission_package'&&!providerControlled&&!unusable.length?[...(positive(c.tokens)>60000?[]:['tokens']),...(Number(c.ceilingMicrousd)>0?[]:['ceilingMicrousd'])]:[])].slice(0,32);
+   // The application writes the tokens of a package with three usable workers, and the ceiling where usage is only recorded.
+   ...(c.action==='commission_package'&&!providerControlled?[...(unusable.length||positive(c.tokens)>60000?[]:['tokens']),...(unusable.length&&metered||Number(c.ceilingMicrousd)>0?[]:['ceilingMicrousd'])]:[])].slice(0,32);
   if(fields.length){
    const rejected=new ManagementCommandRejection('Correct SMART fields against the contract schema: '+fields.join(', ')
     +(unusable.length?'. '+unusable.map(([field,tool])=>field+' ('+tool+')').join(', ')+': name active direct workers of yours that have the tool in brackets and whose deadline has not passed':''),'smart_contract_fields',index+1,c.action);
@@ -1505,15 +1506,14 @@ export async function assertStartsFit(projectId:string,principal:{kind:string},b
    return null;
   }
  };
- const refuse=(over:Array<{position:number;reason:string;capacity:StartCapacity}>,action:unknown)=>{
-  const named=(position:number,text:string)=>over.length>1?'command '+position+' '+text:text;
-  const rejected=new ManagementCommandRejection(over.map(x=>named(x.position,x.reason)).join(' '),'smart_contract_capacity',over.length===1?over[0].position:null,action);
-  rejected.evidence.capacityFields=over.flatMap(x=>x.capacity.checks.filter(c=>c.chars>c.limit).map(c=>({field:named(x.position,c.name),actual:c.chars,limit:c.limit})));
+ // A fault without a size is one of the files.
+ const refuse=(faults:Array<{position:number;reason:string;capacity?:StartCapacity}>,action:unknown)=>{
+  const one=faults.every(x=>x.position===faults[0].position),named=(position:number,text:string)=>one?text:'command '+position+' '+text;
+  const files=faults.filter(x=>!x.capacity),sizes=faults.flatMap(x=>(x.capacity?.checks??[]).filter(c=>c.chars>c.limit).map(c=>({field:named(x.position,c.name),actual:c.chars,limit:c.limit})));
+  const rejected=new ManagementCommandRejection(faults.map(x=>named(x.position,x.reason)).join(' '),files.length?'smart_contract_scope':'smart_contract_capacity',one?faults[0].position:null,action);
+  if(files.length)rejected.evidence.smartFields=files.map(x=>named(x.position,'tasks.development.paths'));
+  if(sizes.length)rejected.evidence.capacityFields=sizes;
   rejected.evidence.proposalHash=proposalHash;throw rejected;
- };
- const refuseFiles=(position:number,reason:string)=>{
-  const rejected=new ManagementCommandRejection(reason,'smart_contract_scope',position,'commission_package');
-  rejected.evidence.smartFields=['tasks.development.paths'];rejected.evidence.proposalHash=proposalHash;throw rejected;
  };
  const db=getSupabaseAdminClient() as unknown as StartDb;
  const strategy=plan&&(({purpose,direction,outcomes,milestones,organizations})=>({purpose,direction,outcomes,milestones,organizations}))(plan.command) as ProjectStrategy|undefined;
@@ -1522,13 +1522,13 @@ export async function assertStartsFit(projectId:string,principal:{kind:string},b
   if(excess)refuse([{position:plan.position,reason:strategyCapacityReason(excess),capacity:excess}],'plan');
  }
  // Every package is measured before one is refused, so that one answer names all that has to change.
- const over:Parameters<typeof refuse>[0]=[];
+ const faults:Parameters<typeof refuse>[0]=[];
  for(const {command,position} of packages){
   const size=await measure(position,async()=>packageStartCapacity(db,await savedProject(projectId),command,strategy));
-  if(size?.files)refuseFiles(position,size.files);
-  if(size&&!size.proposed.fits)over.push({position,reason:packageCapacityReason(size),capacity:size.without.fits?size.proposed:size.without});
+  if(size?.files)faults.push({position,reason:size.files});
+  if(size&&!size.proposed.fits)faults.push({position,reason:packageCapacityReason(size),capacity:size.without.fits?size.proposed:size.without});
  }
- if(over.length)refuse(over,'commission_package');
+ if(faults.length)refuse(faults,'commission_package');
 }
 
 // Pass the director's strategy and accepted organization outputs into the
