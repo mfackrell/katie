@@ -10,8 +10,11 @@ export async function archiveNativeVisualEvidence(runtime,root,workflow){
   if(!/^native-visual-[a-f0-9]{40}-[A-Za-z0-9]{6}$/.test(directory.name))continue;
   assert.ok(directory.isDirectory(),'Captured screenshot directory must be regular');
   const files=readdirSync(join(staged,directory.name),{withFileTypes:true});
-  assert.ok([7,19].includes(files.length),'Retain only the exact checkpoint image set');
   assert.ok(files.some(file=>file.name==='manifest.json'),'Captured manifest is required');
+  // The manifest records every picture of a checkpoint: captures, prior captures, review images and their panels.
+  const {profiles}=JSON.parse(readFileSync(join(staged,directory.name,'manifest.json'),'utf8'));
+  const recorded=profiles.flatMap(p=>[p.screenshot,p.previousScreenshot,p.reviewScreenshot,...(p.panels??[])]).filter(Boolean).map(record=>record.file);
+  assert.deepEqual(files.map(file=>file.name).sort(),['manifest.json',...recorded].sort(),'Retain only the exact checkpoint image set');
   for(const file of files){
    assert.ok(file.isFile(),'Captured screenshot files must be regular');
    archive.file(directory.name+'/'+file.name,readFileSync(join(staged,directory.name,file.name)),{createFolders:false});

@@ -9,6 +9,17 @@ export function assertNativeArmPhase(arm,phase){
  if(!BENCHMARK_ARMS.includes(arm))throw Error('NATIVE_ARM_INVALID');
  if(!NATIVE_PHASES.includes(phase))throw Error('NATIVE_PHASE_INVALID');
 }
+// What the reviewer is told about pictures that are sheets of panels, instead of the sentence for a plain pair of
+// candidates. Empty when no picture is one. It stands in this module because the worker's container holds no other tool
+// that knows the evidence.
+export function visualPanelNote(manifest){
+ const sheets=manifest.profiles.filter(profile=>profile.panels?.length).map(profile=>profile.id),others=manifest.profiles.map(profile=>profile.id).filter(id=>!sheets.includes(id));
+ if(!sheets.length)return '';
+ return 'The images of '+sheets.join(', ')+' are sheets of labelled panels: the page as opened in the named profile, the same page on the phone turned to landscape, and the last screen of the named scenario.'+
+  (manifest.previousHeadSha?' The panel labelled PRIOR shows the prior candidate as opened; every other panel shows CURRENT.':'')+
+  ' Inspect every panel; a material visual failure in any panel fails the profile of that image.'+
+  (manifest.previousHeadSha&&others.length?' Each image of '+others.join(', ')+' compares PRIOR candidate '+manifest.previousHeadSha+' above CURRENT candidate below.':'');
+}
 // The SDK puts its own helper commands (the `apply_patch` command a worker edits files with)
 // on the PATH of every command it runs, and refuses to do so while its state directory lies
 // inside the temporary directory. A worker's home is a scratch file system, so the SDK gets a

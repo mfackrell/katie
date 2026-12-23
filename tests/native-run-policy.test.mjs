@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {NATIVE_RUN_POLICY,NATIVE_PLAN_PHASES,NATIVE_STOP_KINDS,readNativeDeliveryPlan,emptyNativeRounds,validNativeRounds,takeNativeRound,
  createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopContinuable,nativeStopError,classifyNativeStop} from '../scripts/benchmark/native-run-policy.mjs';
+import {VERIFIER_LIMITS} from '../scripts/project-ci.mjs';
 
 // A delivery-plan-v1 as the approval authority carries it. Numbers are arbitrary fixtures.
 const plan=(change=()=>{})=>{
@@ -20,6 +21,13 @@ test('all run tunables live in one frozen policy object',()=>{
   assert.ok(Number.isSafeInteger(NATIVE_RUN_POLICY[key])&&NATIVE_RUN_POLICY[key]>0,key);
  assert.deepEqual(Object.keys(NATIVE_RUN_POLICY.phaseStartFloorSeconds).sort(),Object.keys(NATIVE_PLAN_PHASES).sort());
  assert.ok(NATIVE_RUN_POLICY.jobTimeoutSeconds-NATIVE_RUN_POLICY.jobSetupAllowanceSeconds-NATIVE_RUN_POLICY.shutdownGraceSeconds>NATIVE_RUN_POLICY.verificationTimeoutSeconds,'a run can always hold at least one verification');
+});
+
+// The host kills a verification that goes past its timeout, and then no stage says that it was slow. The browser stages have a
+// budget that grows with the contract and is outside this sum: with a large contract the whole can still go past the timeout.
+test('the time limits of the stages with a command or a game fit into one verification together',()=>{
+ const {typecheckMs,gateMs,buildMs,gameMs,...others}=VERIFIER_LIMITS;assert.deepEqual(others,{},'a new limit belongs into this sum');
+ assert.ok(typecheckMs+gateMs+buildMs+gameMs<=NATIVE_RUN_POLICY.verificationTimeoutSeconds*1000);
 });
 
 test('the approved plan is read from the authority in either stored form; a legacy authority has none',()=>{

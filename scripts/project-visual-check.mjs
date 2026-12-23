@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {mkdirSync,readFileSync,writeFileSync,lstatSync,realpathSync} from 'node:fs';
+import {mkdirSync,readFileSync,writeFileSync,rmSync,lstatSync,realpathSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {PERCEPTION,MEASURE_ATTEMPTS,PixelProbe,gatherRegions,regionTextContrast,regionDiscernible} from './project-perception.mjs';
 
@@ -16,6 +16,52 @@ export const visualHash=value=>createHash('sha256').update(value).digest('hex');
 // The scenario matrix exercises every capture profile and, in addition, every
 // phone profile turned sideways. The capture list above stays the reviewed set.
 export const MATRIX_PROFILES=Object.freeze([...VISUAL_PROFILES,...VISUAL_PROFILES.filter(p=>p.isMobile&&p.height>p.width).map(p=>Object.freeze({...p,id:p.id+'-landscape',width:p.height,height:p.width}))]);
+// What Katie's application shell (components/application-shell.tsx) leaves to a route: a header above the page in a narrow
+// window, a sidebar beside it in a wide one, and the whole window under the frame-free prefix. A test compares these
+// numbers with the rendered shell in every matrix profile.
+const FRAME=Object.freeze({wideFrom:1024,header:56,sidebar:240,freePrefix:'/project-pilots'});
+export function firstScreenArea(path,profile){
+ const {width,height}=profile;
+ if(path.startsWith(FRAME.freePrefix))return{width,height};
+ return width<FRAME.wideFrom?{width,height:height-FRAME.header}:{width:width-FRAME.sidebar,height};
+}
+// The listed elements whose grid cannot fit the first screen in some matrix profile, whatever the layout, each with the
+// numbers of the profile it misses by most. `frameFreeFits` says whether the same grid fits every profile on a route
+// without the frame. This is a necessary condition: a grid that is not named here can still fail in the browser.
+export function firstScreenFeasibility(contract){
+ const missing=(needed,area)=>Math.max(needed.width-area.width,needed.height-area.height);
+ return(contract.firstscreen??[]).filter(entry=>entry.cells).flatMap(({selector,cells:[columns,rows]})=>{
+  const profiles=MATRIX_PROFILES.map(profile=>{
+   const side=PERCEPTION.targetSize[profile.isMobile?'mobile':'desktop'],needed={width:columns*side,height:rows*side};
+   return{profile,needed,available:firstScreenArea(contract.path,profile)};
+  });
+  const worst=profiles.reduce((a,b)=>missing(b.needed,b.available)>=missing(a.needed,a.available)?b:a);
+  if(missing(worst.needed,worst.available)<=0)return[];
+  const {id,width,height}=worst.profile;
+  return[{selector,cells:[columns,rows],profile:id,viewport:{width,height},needed:worst.needed,available:worst.available,
+   frameFreeFits:profiles.every(({profile,needed})=>missing(needed,firstScreenArea(FRAME.freePrefix,profile))<=0)}];
+ });
+}
+// Limits of one review sheet. The reviewing model takes pictures of at most 2,048 px a side and 2,500 blocks of 32 px. Six
+// sheets travel in one request body of 2,000,000 bytes as base64, which leaves each of them 200,000 bytes. A panel is kept
+// as a file of its own, under the limit of every other picture of the evidence.
+export const SHEET=Object.freeze({label:28,block:32,maxSide:2048,maxBlocks:2500,maxBytes:200_000,maxPanelBytes:250_000,qualities:Object.freeze([75,55])});
+// Places the labelled panels ({label,width,height}) of a review sheet: upright phone pictures side by side in the first row,
+// every wider picture in a row of its own, and above each row a strip for the labels.
+export function sheetLayout(profile,panels){
+ const upright=panel=>profile.isMobile&&panel.width===profile.width&&panel.height===profile.height;
+ const rows=[panels.filter(upright),...panels.filter(panel=>!upright(panel)).map(panel=>[panel])].filter(row=>row.length),placed=[];
+ let width=0,height=0;
+ for(const row of rows){
+  let left=0;
+  for(const panel of row){placed.push({...panel,left,top:height+SHEET.label,labelTop:height});left+=panel.width;}
+  width=Math.max(width,left);height+=SHEET.label+Math.max(...row.map(panel=>panel.height));
+ }
+ return{width,height,blocks:Math.ceil(width/SHEET.block)*Math.ceil(height/SHEET.block),panels:placed};
+}
+// Label text for the markup of a sheet. It holds scenario names, which are plan text: control characters would make the
+// markup invalid and end the comparison.
+export const sheetLabel=text=>text.replace(/\p{C}/gu,' ').replace(/[&<>"']/g,character=>'&#'+character.charCodeAt(0)+';');
 // Chromium cannot capture a taller picture; a longer page cannot be inspected completely.
 const PAGE_HEIGHT_LIMIT=16384;
 
@@ -208,22 +254,35 @@ export async function inspectVisualPage(page,profile,options={}){
   if(!unstable||attempt>=MEASURE_ATTEMPTS)return observed;
  }
 }
+const jpegRecord=(file,bytes)=>({file,mimeType:'image/jpeg',bytes:bytes.length,sha256:visualHash(bytes)});
+const panelFile=(id,index)=>'panel-'+id+'-'+(index+1)+'.jpg';
+// A capture may carry a review sheet ({image,panels}, composeReviewSheets): the reviewer looks at the sheet instead of the
+// plain screenshot, and the panels are kept beside it for the comparison with the next candidate.
 export function visualManifest(identity,profiles){
  if(!identity||!/^[a-f0-9]{40}$/.test(identity.headSha)||!/^[a-f0-9]{64}$/.test(identity.contractHash)||typeof identity.projectId!=='string')throw Error('Visual evidence identity required');
- const captures=profiles.map((p,i)=>{const expected=VISUAL_PROFILES[i];if(!expected||p.id!==expected.id)throw Error('Visual profile order mismatch');const bytes=p.image;if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>250000)throw Error('Visual screenshot missing or too large');return{...expected,passed:p.passed,issues:p.issues,controlsInspected:p.controlsInspected??0,screenshot:{file:expected.id+'.jpg',mimeType:'image/jpeg',bytes:bytes.length,sha256:visualHash(bytes)}};});
+ const captures=profiles.map((p,i)=>{const expected=VISUAL_PROFILES[i];if(!expected||p.id!==expected.id)throw Error('Visual profile order mismatch');const bytes=p.image;if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>250000)throw Error('Visual screenshot missing or too large');return{...expected,passed:p.passed,issues:p.issues,controlsInspected:p.controlsInspected??0,screenshot:jpegRecord(expected.id+'.jpg',bytes),...(p.sheet?{reviewScreenshot:jpegRecord('review-'+expected.id+'.jpg',p.sheet.image),panels:p.sheet.panels.map(({label,width,height,image},n)=>({label,width,height,...jpegRecord(panelFile(expected.id,n),image)}))}:{})};});
  if(captures.length!==VISUAL_PROFILES.length)throw Error('Complete mobile/desktop light/dark visual matrix required');
  return{version:1,...identity,checkedAt:new Date().toISOString(),passed:captures.every(p=>p.passed),independentReviewRequired:true,profiles:captures};
 }
 export function saveVisualEvidence(directory,manifest,profiles){
  mkdirSync(directory,{recursive:true});
- for(const [i,p]of manifest.profiles.entries())writeFileSync(join(directory,p.screenshot.file),profiles[i].image,{mode:0o600});
+ for(const [i,p]of manifest.profiles.entries()){
+  writeFileSync(join(directory,p.screenshot.file),profiles[i].image,{mode:0o600});
+  if(p.panels){writeFileSync(join(directory,p.reviewScreenshot.file),profiles[i].sheet.image,{mode:0o600});p.panels.forEach((panel,n)=>writeFileSync(join(directory,panel.file),profiles[i].sheet.panels[n].image,{mode:0o600}));}
+ }
  writeFileSync(join(directory,'manifest.json'),JSON.stringify(manifest,null,2)+'\n',{mode:0o600});
 }
 export function readVisualEvidence(directory,identity){
  const root=realpathSync(directory),manifest=JSON.parse(readFileSync(join(root,'manifest.json'),'utf8'));
  if(manifest.version!==1||manifest.headSha!==identity.headSha||manifest.contractHash!==identity.contractHash||manifest.projectId!==identity.projectId||manifest.independentReviewRequired!==true||manifest.profiles?.length!==6)throw Error('Visual evidence candidate mismatch');
  const image=(record,file)=>{if(record?.file!==file||record.mimeType!=='image/jpeg')throw Error('Visual evidence profile mismatch');const path=join(root,file);if(lstatSync(path).isSymbolicLink()||realpathSync(path)!==resolve(root,file))throw Error('Visual screenshot path invalid');const bytes=readFileSync(path);if(bytes.length!==record.bytes||bytes.length>250000||visualHash(bytes)!==record.sha256||bytes[0]!==255||bytes[1]!==216)throw Error('Visual screenshot integrity failure');return{path,sha256:record.sha256,bytes:bytes.length};};
- const images=manifest.profiles.map((p,i)=>{const expected=VISUAL_PROFILES[i];if(Object.entries(expected).some(([k,v])=>p[k]!==v))throw Error('Visual evidence profile mismatch');const current=image(p.screenshot,expected.id+'.jpg');if(!manifest.previousHeadSha){if(p.reviewScreenshot||p.previousScreenshot)throw Error('Visual comparison baseline missing');return current;}if(!/^[a-f0-9]{40}$/.test(manifest.previousHeadSha)||manifest.previousHeadSha===manifest.headSha)throw Error('Visual comparison candidate invalid');image(p.previousScreenshot,'previous-'+expected.id+'.jpg');return image(p.reviewScreenshot,'review-'+expected.id+'.jpg');});
+ const images=manifest.profiles.map((p,i)=>{const expected=VISUAL_PROFILES[i];if(Object.entries(expected).some(([k,v])=>p[k]!==v))throw Error('Visual evidence profile mismatch');const current=image(p.screenshot,expected.id+'.jpg');
+  // Panels make the review image a sheet; each of them is evidence like every other picture.
+  if(p.panels!==undefined){
+   if(!Array.isArray(p.panels)||p.panels.length<1||p.panels.length>3||!p.reviewScreenshot||p.panels.some(panel=>typeof panel?.label!=='string'||![[p.width,p.height],[p.height,p.width]].some(([width,height])=>panel.width===width&&panel.height===height)))throw Error('Visual review panels invalid');
+   p.panels.forEach((panel,n)=>image(panel,panelFile(expected.id,n)));
+  }
+  if(!manifest.previousHeadSha){if(p.previousScreenshot||p.reviewScreenshot&&!p.panels)throw Error('Visual comparison baseline missing');return p.panels?image(p.reviewScreenshot,'review-'+expected.id+'.jpg'):current;}if(!/^[a-f0-9]{40}$/.test(manifest.previousHeadSha)||manifest.previousHeadSha===manifest.headSha)throw Error('Visual comparison candidate invalid');image(p.previousScreenshot,'previous-'+expected.id+'.jpg');return image(p.reviewScreenshot,'review-'+expected.id+'.jpg');});
  return{manifest,images,manifestHash:visualHash(JSON.stringify(manifest))};
 }
 export async function createVisualComparison(directory,previousDirectory){
@@ -231,16 +290,31 @@ export async function createVisualComparison(directory,previousDirectory){
  readVisualEvidence(directory,current);readVisualEvidence(previousDirectory,{...current,headSha:prior.headSha});
  if(current.headSha===prior.headSha)throw Error('Visual comparison requires distinct candidates');
  const {default:sharp}=await import('sharp');
+ const unused=[];
  current.previousHeadSha=prior.headSha;
  for(let i=0;i<current.profiles.length;i++){
   const p=current.profiles[i],old=prior.profiles[i],before=readFileSync(join(previousDirectory,old.screenshot.file)),after=readFileSync(join(directory,p.screenshot.file));
   const previousFile='previous-'+p.id+'.jpg';writeFileSync(join(directory,previousFile),before,{mode:0o600});p.previousScreenshot={...old.screenshot,file:previousFile};
   const label=text=>Buffer.from(`<svg width="${p.width}" height="28"><rect width="100%" height="100%" fill="white"/><text x="8" y="19" font-size="14" fill="black">${text}</text></svg>`);
-  const comparison=sharp({create:{width:p.width,height:p.height*2+56,channels:3,background:'#fff'}}).composite([{input:label('PRIOR '+prior.headSha.slice(0,12)+' / '+p.id),top:0,left:0},{input:before,top:28,left:0},{input:label('CURRENT '+current.headSha.slice(0,12)+' / '+p.id),top:p.height+28,left:0},{input:after,top:p.height+56,left:0}]);
-  let bytes=await comparison.clone().jpeg({quality:75}).toBuffer();if(bytes.length>250000)bytes=await comparison.clone().jpeg({quality:55}).toBuffer();if(bytes.length>250000)throw Error('Visual comparison exceeds bounded review image size');
+  // On a phone, when both candidates have panels, the comparison is a sheet as well: the prior candidate as opened beside
+  // everything the current one shows. A desktop pair already fills the largest picture the reviewer can take.
+  let bytes=null;
+  if(p.isMobile&&p.panels&&old.panels){
+   const {width,height}=p,shorten=(text,most)=>text.length>most?text.slice(0,most-1)+'…':text;
+   const layout=sheetLayout(p,[{label:'PRIOR '+prior.headSha.slice(0,12)+', as opened',width,height,image:before},{label:'CURRENT '+current.headSha.slice(0,12)+', as opened',width,height,image:after},...p.panels.map(panel=>({label:'CURRENT, '+panel.label,width:panel.width,height:panel.height,image:readFileSync(join(directory,panel.file))}))]);
+   // A character takes about 8 px at this size. A longer label ends with an ellipsis, so that it is seen to be cut.
+   const strip=panel=>Buffer.from(`<svg width="${panel.width}" height="${SHEET.label}"><rect width="100%" height="100%" fill="white"/><text x="8" y="19" font-size="14" fill="black">${sheetLabel(shorten(panel.label,Math.floor(panel.width/8)-2))}</text></svg>`);
+   const sheet=sharp({create:{width:layout.width,height:layout.height,channels:3,background:'#fff'}}).composite(layout.panels.flatMap(panel=>[{input:strip(panel),top:panel.labelTop,left:panel.left},{input:panel.image,top:panel.top,left:panel.left}]));
+   for(const quality of SHEET.qualities){bytes=await sheet.clone().jpeg({quality}).toBuffer();if(bytes.length<=SHEET.maxBytes)break;bytes=null;}
+  }
+  // Otherwise the pair as ever. Panels then belong to no picture the reviewer sees and leave the evidence.
+  if(!bytes&&p.panels){unused.push(...p.panels.map(panel=>panel.file));delete p.panels;}
+  const comparison=bytes?null:sharp({create:{width:p.width,height:p.height*2+56,channels:3,background:'#fff'}}).composite([{input:label('PRIOR '+prior.headSha.slice(0,12)+' / '+p.id),top:0,left:0},{input:before,top:28,left:0},{input:label('CURRENT '+current.headSha.slice(0,12)+' / '+p.id),top:p.height+28,left:0},{input:after,top:p.height+56,left:0}]);
+  if(comparison){bytes=await comparison.clone().jpeg({quality:75}).toBuffer();if(bytes.length>250000)bytes=await comparison.clone().jpeg({quality:55}).toBuffer();if(bytes.length>250000)throw Error('Visual comparison exceeds bounded review image size');}
   const file='review-'+p.id+'.jpg';writeFileSync(join(directory,file),bytes,{mode:0o600});p.reviewScreenshot={file,mimeType:'image/jpeg',bytes:bytes.length,sha256:visualHash(bytes)};
  }
  writeFileSync(join(directory,'manifest.json'),JSON.stringify(current,null,2)+'\n',{mode:0o600});
+ for(const file of unused)rmSync(join(directory,file),{force:true});
  return readVisualEvidence(directory,current);
 }
 export function bindVisualReview(evidence,decision,acceptedHashes){

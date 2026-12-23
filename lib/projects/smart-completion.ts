@@ -14,11 +14,15 @@ import {MAX_CONTRACT_TOKENS,positive,smartJsonbChars} from './smart-diagnostics'
 type Row=Record<string,unknown>;
 type PackageRole='development'|'compose'|'review';
 const object=(v:unknown):v is Row=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+// A coding run names at most this many files (validateProjectContext).
+const RUN_FILES=12;
 // What a package keeps for its composition and review, whatever their contracts say (project_org_initial_native_package_limits).
 const PACKAGE_COMPLETION_TOKENS=60_000;
 // Each role of a package and the field of the command that names its worker.
 const PACKAGE_WORKERS=[['development','workerId'],['compose','writerId'],['review','reviewerId']] as const;
 const READ_ONLY_CAPABILITIES=['analysis','research','writing','repository_review'];
+/** Whether one of these paths is the file or a directory that holds it. */
+const holds=(scope:readonly unknown[],file:string)=>scope.some(path=>path===file||typeof path==='string'&&path.endsWith('/')&&file.startsWith(path));
 
 /** One saved assignment a lead may commission, as the project's records describe it. */
 export type SmartTarget={role:unknown;capability:unknown;worker:Row|undefined;contextChars:number;contract:Row|undefined;
@@ -38,6 +42,10 @@ export type SmartFacts={
   metered?:boolean;
   /** The recorded ceiling a package without one of its own is written down with, where usage is only recorded. */
   ceilingMicrousd?:unknown;
+  /** The files in which the approved plan places the rules of its game and its computer player. */
+  registeredFiles?:readonly string[];
+  /** The direct reports that code or lead coding, and the approved scope of the lead from which they get theirs. */
+  coders?:readonly unknown[];scope?:readonly unknown[];
  };
 };
 
@@ -124,10 +132,16 @@ function completedPackage(given:Row,facts:SmartFacts,now:number):Row{
  const deadline=latestDeadline([...workers.map(w=>w?.deadline),facts.principal?.deadline,facts.projectDeadline],now);
  if(!object(command.tasks)||!deadline||!Number.isFinite(attempts))return command;
  const tasks:Row={...command.tasks};
- // The coding worker's exact files are the lead's decision; composition and review write nothing.
+ // Where the rules of a game and its computer player stand is decided by the approved plan, and no run of it starts without
+ // these files. The other files of the coding worker are the lead's decision; composition and review write nothing.
+ const files=object(tasks.development)&&Array.isArray(tasks.development.paths)?tasks.development.paths as unknown[]:[];
+ const missing=(facts.packages.registeredFiles??[]).filter(file=>!files.includes(file)),added=files.length>0&&files.length+missing.length<=RUN_FILES?missing:[];
+ if(added.length)tasks.development={...tasks.development as Row,paths:[...files,...added]};
  PACKAGE_WORKERS.forEach(([role],i)=>{tasks[role]=completedContract(tasks[role],{parentObjective:facts.principal?.objective,deadline,
   readOnly:role!=='development',assignments:{atMost:attempts},contextChars:contextChars(role,workers[i]!,command.milestoneIndex)});});
  const completed:Row={...command,tasks,deadline,maxAttempts:attempts};
+ const scope=Array.isArray(command.paths)?command.paths.map(String):[],outside=added.filter(file=>!holds(scope,file));
+ if(scope.length&&outside.length)completed.paths=[...command.paths as unknown[],...outside];
  if(providerControlled)return completed;
  const [development,compose,review]=PACKAGE_WORKERS.map(([role])=>object(tasks[role])?positive((tasks[role] as Row).tokens):NaN);
  const needed=development+Math.max(PACKAGE_COMPLETION_TOKENS,compose+review);
@@ -149,6 +163,12 @@ export function completeSmartCommands(batch:Row[],facts:SmartFacts,now=Date.now(
    return deadline?{...command,deadline}:command;
   }
   if(command.action==='commission_package')return completedPackage(command,facts,now);
+  if(command.action==='grant_scope'){
+   // A scope is granted once and never grows: without the registered files its coder could never start a run of the game.
+   const {registeredFiles=[],coders=[],scope=[]}=facts.packages,paths=Array.isArray(command.paths)?command.paths as unknown[]:[];
+   const missing=paths.length&&coders.includes(command.nodeId)?registeredFiles.filter(file=>holds(scope,file)&&!holds(paths,file)):[];
+   return missing.length?{...command,paths:[...paths,...missing]}:command;
+  }
   if(command.action==='assign'){
    const worker=facts.workers.find(w=>w.id===command.nodeId);
    if(!worker||!object(command.smart))return command;

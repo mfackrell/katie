@@ -224,6 +224,45 @@ test('a package is completed from the workers it names, whichever lead commissio
   assert.equal(completeSmartCommands([unknown], facts(), NOW)[0], unknown);
 });
 
+test('the registered files of a game are part of every package of it, whatever files its lead lists', () => {
+  const {registeredGameFiles} = load('@/lib/projects/contract'), engine = 'lib/game/engine.mjs', player = 'lib/game/player.mjs';
+  // A plan without a game registers nothing, a game without a computer player only its engine.
+  assert.deepEqual([null, {}, {game: null}, {game: {enginePath: engine, acceptance: {opponent: null}}}, {game: {enginePath: engine, acceptance: {}}}, {game: {enginePath: engine, acceptance: {opponent: {path: player}}}}].map(plan => plain(registeredGameFiles(plan))),
+    [[], [], [], [engine], [engine], [engine, player]]);
+  const listed = (paths, scope = ['app/game/'], registeredFiles = [engine, player]) => {
+    const given = packaged({paths: scope}); given.tasks = {...given.tasks, development: {...given.tasks.development, paths}};
+    const [done] = complete([given], {packages: packages({registeredFiles})});
+    return [done.tasks.development.paths, done.paths, done.tasks.compose.paths, done.tasks.review.paths];
+  };
+  const files = (count, first = []) => [...first, ...Array.from({length: count - first.length}, (_, i) => `app/game/part-${i}.tsx`)];
+  assert.deepEqual(listed(['app/game/page.tsx']), [['app/game/page.tsx', engine, player], ['app/game/', engine, player], [], []]);
+  assert.deepEqual(listed(['app/game/page.tsx', engine], ['app/game/', 'lib/game/']), [['app/game/page.tsx', engine, player], ['app/game/', 'lib/game/'], [], []], 'the scope that holds them stays as it is');
+  assert.deepEqual(listed([engine, player, 'app/game/page.tsx'], ['app/', 'lib/']), [[engine, player, 'app/game/page.tsx'], ['app/', 'lib/'], [], []]);
+  // A run names at most twelve files, and a lead that lists none has not decided yet: both are refused by name, never completed by half.
+  assert.deepEqual(listed(files(10))[0], [...files(10), engine, player]);
+  for (const paths of [files(11), files(12), [], undefined]) assert.deepEqual(listed(paths).slice(0, 2), [paths, ['app/game/']]);
+  assert.deepEqual(listed(['app/game/page.tsx'], ['app/game/'], []), [['app/game/page.tsx'], ['app/game/'], [], []], 'other projects register no files');
+});
+
+// A scope is granted once. A coder whose scope lacks a registered file could never start a run of the game.
+test('the scope of whoever codes a game holds its registered files, as far as the lead holds them itself', () => {
+  const engine = 'lib/game/engine.mjs', player = 'lib/game/player.mjs', coder = 'coder', tester = 'tester';
+  const granted = (paths, {nodeId = coder, scope = ['app/game/', 'lib/game/', 'tests/game/'], registeredFiles = [engine, player]} = {}) => {
+    const given = {action: 'grant_scope', nodeId, paths}, [done] = complete([given], {packages: packages({registeredFiles, coders: [coder], scope})});
+    assert.deepEqual([done.action, done.nodeId], ['grant_scope', nodeId]);
+    return done.paths;
+  };
+  assert.deepEqual(granted(['app/game/']), ['app/game/', engine, player]);
+  assert.deepEqual(granted(['app/game/', engine]), ['app/game/', engine, player]);
+  assert.deepEqual(granted(['app/game/', 'lib/game/']), ['app/game/', 'lib/game/'], 'a directory holds its files');
+  assert.deepEqual(granted(['app/game/'], {scope: ['app/game/', engine]}), ['app/game/', engine], 'a lead passes on nothing that it does not hold');
+  assert.deepEqual(granted(['app/game/'], {scope: []}), ['app/game/']);
+  assert.deepEqual(granted(['tests/game/'], {nodeId: tester}), ['tests/game/'], 'who does not code gets no file more');
+  assert.deepEqual(granted(['app/game/'], {registeredFiles: []}), ['app/game/']);
+  // A grant without a path is refused as before.
+  for (const none of [[], undefined, null]) assert.deepEqual(granted(none), none);
+});
+
 test('the note of a commission says what the application does with the attempts its lead names', () => {
   for (const [metered, stored] of [[true, [8, 8, 8, 8]], [false, [8, 8, 8, 1]]]) {
     const note = commissioningSmartCapacityInstruction(capacity({metered}), NOW), shown = JSON.parse(note.slice(note.indexOf('{'), note.indexOf('. The numbers above')));
