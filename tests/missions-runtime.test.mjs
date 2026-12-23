@@ -373,6 +373,10 @@ test('HTTP status retries retained management transport once without interpretin
   ...[400,401,402,403,404,422,501].map(status=>({error:{name:'HttpError',status,message:'502 rate limit'},retry:false})),
   {error:{name:'HttpError',status:'502',message:'Server Error'},retry:false},
   {error:Error('fetch failed'),retry:true},
+  // A refusal raised in PostgreSQL is an answer, whatever words it quotes; the way to the database can still fail.
+  {error:Error('Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Opening incomplete, decision not saved: no direct report holds connection_timeout."}'),retry:false},
+  {error:Error('Mission state operation failed: {"code":"57014","details":null,"hint":null,"message":"canceling statement due to statement timeout"}'),retry:true},
+  {error:Error('Mission state operation failed: TypeError: fetch failed'),retry:true},
   {error:{name:'HttpError',status:502,message:'Server Error'},attempts:2,retry:false},
  ];
  for(const item of cases){

@@ -44,7 +44,7 @@ const rpc = async (name, args) => {
   return {project_provider_mode: false, project_dispatch_recovery_candidates: [], project_standing_resume_due: {resumed: []}, finish_work_project: true}[name] ?? null;
 };
 const db = {from: query, rpc: async (name, args) => { try { return {data: await rpc(name, args), error: null}; } catch (error) { return {data: null, error: {message: error.message}}; } }};
-const receipts = modules()('@/lib/projects/game-evidence'), {digest} = modules()('@/lib/projects/contract'), {startCapacityStatement} = modules()('@/lib/projects/start-capacity');
+const receipts = modules()('@/lib/projects/game-evidence'), {digest, singleIncrement} = modules()('@/lib/projects/contract'), {startCapacityStatement} = modules()('@/lib/projects/start-capacity');
 const load = modules({
   '@/lib/projects/game-evidence': {...receipts, projectAssessmentEvidence: (...args) => { if (world.receipts) throw world.receipts; return receipts.projectAssessmentEvidence(...args); }},
   '@/lib/projects/store': {projectRpc: rpc, projectRuns: async () => structuredClone(world.runs), milestoneEvidence: async () => structuredClone(world.evidence), acceptanceBinding: binding => binding, getDevelopmentProjectContext: none},
@@ -204,9 +204,12 @@ test('a plan is saved for approval only with the measurement that admits it', as
     const [p, given, spec] = make({profile, organization_version}), f = coordinator(p, given);
     assert.deepEqual([await f.tick(), f.finishes().map(a => a.p_action)], [processed, ['spec']], `${name} ${profile} ${JSON.stringify(f.finishes().at(-1)?.p_data).slice(0, 300)}`);
     const {capacity, spec: saved} = f.finishes()[0].p_data;
-    assert.deepEqual([JSON.stringify(saved), capacity.version, capacity.fits, capacity.checks.map(c => c.name)], [JSON.stringify(spec), 1, true, NAMES], name);
-    // Every milestone and the final assessment were measured as future starts, and nothing was started.
-    assert.deepEqual(f.measured().map(a => [a.p_kind, a.p_milestone]).sort(), [['assessment', null], ['development', 0], ['development', 1]]);
+    // One package carries the whole contract of a project with a management organization, so its plan is saved as one increment. A trial and a plan that was saved before keep their form.
+    const joined = name === 'a reviewed plan' && organization_version === 1;
+    assert.deepEqual([JSON.stringify(saved), capacity.version, capacity.fits, capacity.checks.map(c => c.name)], [JSON.stringify(joined ? singleIncrement(spec) : spec), 1, true, NAMES], name);
+    // Every milestone of the saved plan and the final assessment were measured as future starts, and nothing was started.
+    assert.deepEqual(f.measured().map(a => [a.p_kind, a.p_milestone]).sort(), [['assessment', null], ['development', 0], ...(joined ? [] : [['development', 1]])]);
+    assert.equal(saved.milestones.length, joined ? 1 : 2);
     assert.ok(f.measured().every(a => a.p_command === null));
     assert.equal(f.composed, organization_version, 'the text of the project is composed once in a pass');
   }
@@ -461,10 +464,9 @@ test('a stopped coding start is measured as the next pass starts it', async () =
 test('a stopped plan is measured wherever it is saved, with the numbers its admission has', async () => {
   for (const profile of ['software', 'game']) for (const organization_version of [0, 1]) {
     const spec = profile === 'game' ? gamePlan() : softwarePlan(), text = JSON.stringify(spec), over = {profile, organization_version};
-    const waiting = project({phase: 'approval', ...unapproved, spec, ...over}), completed = writing(over);
-    const admission = coordinator({...completed}, draftMission(completed, {status: 'completed', result: text}));
+    const completed = writing(over), admission = coordinator({...completed}, draftMission(completed, {status: 'completed', result: text}));
     await admission.tick();
-    const {capacity} = admission.finishes()[0].p_data;
+    const {capacity, spec: saved} = admission.finishes()[0].p_data, waiting = project({phase: 'approval', ...unapproved, spec: saved, ...over});
     for (const [p, given] of [[waiting, {}], [completed, draftMission(completed, {status: 'completed', result: text})]]) {
       const {sent} = await attested(p, given);
       assert.deepEqual(sent, [{p_project: p.id, p_evidence: {server: capacity, phase: p.phase, build: BUILD}}], `${profile} ${p.phase}`);

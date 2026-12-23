@@ -70,7 +70,7 @@ const load = modules({
   '@/lib/projects/specialist-dispatch': {runSpecialistResourceBatch: none},
   '@octokit/rest': {Octokit: class { constructor() { throw Error('The repository was read'); }}},
 });
-const {runProjectBatch} = load('@/lib/projects/worker'), {getDevelopmentProjectContext} = load('@/lib/projects/store');
+const {runProjectBatch} = load('@/lib/projects/worker'), {getDevelopmentProjectContext} = load('@/lib/projects/store'), {singleIncrement} = load('@/lib/projects/contract');
 const {developmentBinding, developmentStart, measureStart, packageStartCapacity, planCapacity, projectMarkerContext, projectSource, strategyExcess} = load('@/lib/projects/start-capacity');
 // One pass of the worker: its result, its calls to the database and what it reported.
 async function pass() {
@@ -365,8 +365,10 @@ test('the starts before the coding and the reviewed plan are measured as the dat
     const lifted = await pass();
     assert.equal(lifted.named('project_standing_resume')[0].data.resumed, true, JSON.stringify(lifted.named('project_standing_resume')[0]));
     const kept = lifted.finishes.length ? lifted.finishes[0].p_data : (await next('spec')).data, p = await saved(id);
-    assert.deepEqual(kept.capacity, await planCapacity(client(), p, spec, REVIEWED), profile);
-    assert.deepEqual([kept.capacity.fits, p.phase, p.status, p.spec], [true, 'approval', 'awaiting_input', spec], profile);
+    // The plan is measured in the form in which it is saved: one package carries its whole contract.
+    const whole = singleIncrement(spec);
+    assert.deepEqual(kept.capacity, await planCapacity(client(), p, whole, REVIEWED), profile);
+    assert.deepEqual([kept.capacity.fits, p.phase, p.status, p.spec], [true, 'approval', 'awaiting_input', whole], profile);
     // The plan that waited for its repository is measured again before its scope is offered.
     await stored(db, "update work_projects set status='running' where id=$1", [id]);
     assert.deepEqual((await next('spec')).data.capacity, kept.capacity, profile);

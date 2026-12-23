@@ -33,6 +33,14 @@ const every = function* () {
 };
 const same = (actual, expected, what) => { assert.equal(JSON.stringify(actual), JSON.stringify(expected), what); assert.deepEqual(JSON.parse(JSON.stringify(actual ?? null)), JSON.parse(JSON.stringify(expected ?? null)), what); };
 
+// The plan of a project with a management organization has one increment, because one package carries its whole contract. Every other text is the old one.
+const SEVERAL = 'Use the fewest necessary cumulative coding milestones (one to six); prefer one complete increment when sufficient.', ONE = 'Use exactly one coding milestone that delivers the complete outcome; its contract is the finalContract.';
+const specificationText = (p, source, prior, trial = false) => {
+  const old = frozen.frozenSpecification(p, source, prior);
+  assert.equal(old.split(SEVERAL).length, 2);
+  return p.organization_version === 1 && !trial ? old.replace(SEVERAL, ONE) : old;
+};
+
 test('the shared builders compose every start exactly as it was composed before', async () => {
   for (const p of every()) {
     const label = `${p.profile} ${p.organization_version} ${p.milestone_index} ${p.verified_sha}`;
@@ -40,7 +48,7 @@ test('the shared builders compose every start exactly as it was composed before'
     const source = frozen.frozenSource(p, organization, false);
     for (const prior of [null, {id: 'predecessor'}]) {
       assert.equal(capacity.researchObjective(p, source, Boolean(prior)), frozen.frozenResearch(p, source, prior), label);
-      assert.equal(capacity.specificationObjective(p, source, Boolean(prior)), frozen.frozenSpecification(p, source, prior), label);
+      for (const trial of [false, true]) { const text = frozen.frozenSource(p, organization, trial); assert.equal(capacity.specificationObjective(p, text, Boolean(prior)), specificationText(p, text, prior, trial), label); }
     }
     // The findings were the detail of the project. They are a parameter now.
     for (const findings of [null, 'Fix “the reset”.\nThen the rest.']) {
@@ -264,6 +272,19 @@ test('a coding start that uses its reserves completely has exactly the admitted 
   }
 });
 
+test('a plan that is not saved yet is measured in the form in which its project saves it', async () => {
+  for (const profile of ['software', 'game']) for (const organization_version of [0, 1]) for (const trial of [false, true]) {
+    const p = project({profile, organization_version, phase: 'specification', spec: null, approval_hash: null, approved_hash: null}), plan = planOf(profile), calls = [];
+    const source = frozen.frozenSource(p, organization, trial), one = organization_version === 1 && !trial, label = `${profile} ${organization_version} ${trial}`;
+    const saved = capacity.planToSave(p, source, plan);
+    assert.deepEqual(saved.milestones.map(m => [m.title, m.contract]), one ? [[plan.name, plan.finalContract]] : plan.milestones.map(m => [m.title, m.contract]), label);
+    const known = measuring({from: () => ({select() { return this; }, eq() { return this; }, maybeSingle: async () => ({data: p, error: null})})}, p, {calls});
+    const measured = await load(known).planCapacityOfProject(known, p.id, plan, {source});
+    assert.deepEqual([...new Set(calls.map(c => c.p_milestone))], one ? [0, null] : [0, 1, null], label);
+    assert.deepEqual(measured, await load(known).planCapacity(known, p, saved, {source}), label);
+  }
+});
+
 // The ways a database can fail to measure.
 const failures = {
   'an error': () => ({data: null, error: {message: JSON.stringify({code: 'PGRST202', message: 'Could not find the function public.project_start_measure'})}}),
@@ -461,7 +482,7 @@ test('a plan command is refused only for starts that fit without it', async () =
     assert.ok(excess.checks.length > 0 && excess.checks.every(c => c.chars > c.limit));
     // The plan is still to be written only before the approval. The text for a follow-up project is the longer one.
     assert.deepEqual(excess.checks.filter(c => c.name === 'specification.objective').map(c => c.chars),
-      approved ? [] : [[...frozen.frozenSpecification(p, frozen.frozenSource(p, {...organization, strategy: long}, false), true)].length]);
+      approved ? [] : [[...specificationText(p, frozen.frozenSource(p, {...organization, strategy: long}, false), true)].length]);
     assert.match(capacity.strategyCapacityReason(excess), /^Start capacity exceeded: .*The plan command causes this: every later start repeats its purpose, direction, outcomes, milestones and organizations/);
     // An outcome that leaves no room by itself is not the fault of the command.
     const crowded = {...p, objective: 'o'.repeat(12000)};

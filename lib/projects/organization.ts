@@ -72,7 +72,9 @@ export async function executiveChoices(choices:OrchestrationChoice[]):Promise<Or
  return result;
 }
 // Where usage is only recorded (project_usage_metered), the rules that divide an allowance do not bind.
-export const METERED_INSTRUCTION='\nUSAGE OF THIS PROJECT IS RECORDED, NOT LIMITED: The token and ceiling figures of its appointments, contracts and packages are estimates that are written down. They need not fit a share, the sum of sibling allocations, earlier contracts or what was used before, whatever a rule above or below says, and no exception with reason resources is needed for them. Size each job by the work it has.\nWHAT THE WORKER OF AN ASSIGN RECEIVES: the contract you write, the owner\'s project objective, the saved result of every assignment that the inventory, instruction, objective or deliverable of the contract names by its full id (a shortened id names nothing), and the results of the earlier assigns of the same decision; for repository_review, and for no other capability, also source files of the connected repository. It sees nothing else of this context: name the assignment ids it needs and write every other fact into the instruction. All of this shares the room of one request, and a text that does not fit loses its end: name only what the job needs. Inventory sizes of an assign are estimates too: the application lowers them to that room, and they are no reason to split work, whatever a rule above or below says. The assigns of one decision run one after the other as you list them, and you are asked again when all of them have ended or one has failed. A new assign replaces the one its worker has from an earlier decision and that has not started (blocked in work, without a mission). One that another worker still has waiting runs after your new ones and gets their results. An assign that has ended is not authorized again: its work is a new assign. An exception about it stays open until completed work resolves it.';
+export const METERED_INSTRUCTION='\nUSAGE OF THIS PROJECT IS RECORDED, NOT LIMITED: The token and ceiling figures of its appointments, contracts and packages are estimates that are written down. They need not fit a share, the sum of sibling allocations, earlier contracts or what was used before, whatever a rule above or below says, and no exception with reason resources is needed for them. Size each job by the work it has.\nWHAT THE WORKER OF AN ASSIGN RECEIVES: the contract you write, the owner\'s project objective, the saved result of every assignment that the inventory, instruction, objective or deliverable of the contract names by its full id (a shortened id names nothing), and the results of the earlier assigns of the same decision; for repository_review, and for no other capability, also source files of the connected repository. It sees nothing else of this context: name the assignment ids it needs and write every other fact into the instruction. All of this shares the room of one request, and a text that does not fit loses its end: name only what the job needs. Inventory sizes of an assign are estimates too: the application lowers them to that room, and they are no reason to split work, whatever a rule above or below says. The assigns of one decision run one after the other as you list them, and you are asked again when all of them have ended or one has failed. A new assign replaces the one its worker has from an earlier decision and that has not started (blocked in work, without a mission). One that another worker still has waiting runs after your new ones and gets their results. An assign that has ended is not authorized again: its work is a new assign. An exception about it stays open until completed work resolves it or it is answered for you.';
+// The same projects: what the application does itself (project_org_application_commands) and answers in the owner's place.
+export const APPLICATION_INSTRUCTION='\nWHAT THE APPLICATION DOES IN THIS PROJECT: After ready it runs research and specification, asks you for the coding package, and then delivers and assesses the result. It appoints missing workers and commissions saved phase work itself, so assign no work that repeats a phase. You give the direction: your plan is part of the request of every phase. What you cannot decide is answered at once in the owner\'s place: read answeredExceptions and go on.';
 export const MANAGEMENT_INSTRUCTION=`You are a management-only agent in a persistent software organization. Return ONLY a JSON array of management commands. Never write code, perform research, run tests, or substitute your own technical output for execution workers. Managers manage; workers execute.
 Native research reserves ${RESEARCH_TOOL_TOKENS_PER_CALL} tokens per permitted search call (one to four calls) and ${DEFAULT_WORK_OUTPUT_TOKENS} output tokens, PLUS actual input and routing. Estimate research for that complete workload; the application raises a lower estimate to this execution floor. Use analysis only when supplied evidence actually suffices, never to relabel required live research.
 For an existing unexecuted ordinary lifecycle assignment, authorize_assignment may correct resources by including expectedContractHash on the command equal to the supplied current contractHash. Copy the complete saved contract, changing only tokens, estimate.tokens and deadline. Preserve instruction, capability, scope, acceptance and all other fields. The corrected limits must fit the worker's existing delegation including its other contracts and future review. Substantive paid execution or external dispatch cannot use this correction. A native-verified routing-only request denial is corrected deterministically by the application, preserving every paid routing receipt. The same correction runs a failed lifecycle assignment once more when the application lists it for a rerun (every call settled, offered once), corrects a contracted assignment that admission returned to you, and reopens a lifecycle mission stopped only by its own window within the project, manager and worker deadlines. Do not create replacement assignments or repeat the planning stage.
@@ -476,10 +478,10 @@ export function deliveryDirectorStage(data:DeliveryInput,limit:number){
  const {project,principalId,previousMissionId,nodes,packages,attempts,missions}=data;
  const principal=nodes.find(n=>n.id===principalId),pkg=packages[0],spec=project.spec as ManagementRow;
  const contract=pkg?.contract as ManagementRow,fullContract=(contract?.milestone as ManagementRow)?.contract;
- if(project.phase!=='development'||project.profile!=='game'||project.milestone_index!==0||!project.approved_hash||
+ if(project.phase!=='development'||project.milestone_index!==0||!project.approved_hash||
   project.approved_hash!==project.approval_hash||!Array.isArray(spec?.milestones)||spec.milestones.length!==1||
   !fullContract||canonical(fullContract)!==canonical(spec.finalContract)||canonical(spec.milestones[0]?.contract)!==canonical(fullContract)||
-  typeof previousMissionId!=='string'||nodes.length!==3||principal?.kind!=='project_director'||principal.parent_id!=null||principal.status!=='active'||
+  typeof previousMissionId!=='string'||principal?.kind!=='project_director'||principal.parent_id!=null||principal.status!=='active'||
   packages.length!==1||pkg.project_id!==project.id||pkg.manager_id!==principalId||pkg.scope_hash!==project.approved_hash||
   pkg.milestone_index!==0||pkg.writer_id!==pkg.worker_id||!['review','running'].includes(String(pkg.status)))return null;
  const attempt=attempts.filter(a=>a.package_id===pkg.id).sort((a,b)=>Number(b.attempt)-Number(a.attempt))[0];
@@ -522,7 +524,7 @@ export function deliveryDirectorStage(data:DeliveryInput,limit:number){
  // An order that failed or was replaced has ended, and nothing changes its row again. What its failure left open is its exception.
  if(!pending&&!page.length&&(unresolved.length||data.work.some(w=>['queued','running'].includes(String(w.status)))))
   throw new ManagementCommandRejection('Outstanding work or exceptions outside this decision prevent package acceptance','delivery_incomplete');
- const deadline=new Date(Math.min(...[project.deadline,pkg.deadline,...nodes.map(n=>n.deadline)].map(d=>Date.parse(String(d))))).toISOString();
+ const deadline=new Date(Math.min(...[project.deadline,pkg.deadline,principal.deadline,developer.deadline,reviewer.deadline].map(d=>Date.parse(String(d))))).toISOString();
  // Once a correction has passed, the original report is superseded. Carry
  // its immutable identity and every earlier finding, plus the full corrected
  // text and fresh review. Do not cite the rejected report as a resolution.
@@ -625,9 +627,8 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const statuses=await managementRowsByIds<AssignmentStatus>(bindings.map(b=>b.assignment_id),
   ids=>db.from('mission_assignments').select('id,status,updated_at,mission_id,job_key').in('id',ids),'id');
  const previousMissionId=(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId;
- const directGame=project.phase==='development'&&(projectRecord.data as ManagementRow).profile==='game'&&
-  node.kind==='project_director'&&topology.length===3&&packages.length===1&&packages[0].manager_id===principalId;
- const selectedIds=deliveryEvidenceIds(selectManagementEvidenceIds(bindings,statuses,scope.decisionIds),statuses,directGame?previousMissionId:null);
+ const directPackage=project.phase==='development'&&node.kind==='project_director'&&packages.length===1&&packages[0].manager_id===principalId;
+ const selectedIds=deliveryEvidenceIds(selectManagementEvidenceIds(bindings,statuses,scope.decisionIds),statuses,directPackage?previousMissionId:null);
  const [evidence,attempts]=await Promise.all([
   managementRowsByIds<ManagementRow>(selectedIds,ids=>db.from('mission_assignments').select('id,status,result,detail,mission_id,role,agent_id,instruction,payload,dependencies,lease,lease_until,attempts').in('id',ids),'id'),
   managementRowsByIds<ManagementRow>(packages.map(p=>String(p.id)),ids=>db.from('project_work_package_attempts').select('*').in('package_id',ids),['package_id','attempt']),
@@ -671,7 +672,8 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const appointmentAgents=commissioningStage?.action==='appoint'?eligibleCommissioningAgents(topology,team):null;
  if(appointmentAgents)requireCommissioningAgentPair(appointmentAgents);
  const ordinaryPackage=!providerControlled&&!signedCommissioning&&!recovery&&!milestonePackages.length
-  ?ordinaryCommissioningPackageRoles(node,focused,roleTeam,decisions,statuses,grants,project):null;
+  ?await staffedPackageRoles(node,focused,grants,project,()=>rpc<ProjectStaff[]|null>('project_org_staff',{p_project:claim.mission.project_id}))
+   ??ordinaryCommissioningPackageRoles(node,focused,roleTeam,decisions,statuses,grants,project):null;
  const packageRoles=commissioningStage?.action==='commission_package'
   ?committedCommissioningPackageRoles(node,focused,team,decisions,statuses,grants,project.approved_hash,commissioningStage,project.milestone_index):ordinaryPackage?.roles??null;
  if(packageRoles&&milestonePackages.length)throw Error('A package already exists for the approved commissioning milestone');
@@ -679,7 +681,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   Date.now(),metered):null;
  const baseInstruction=providerControlled
   ?MANAGEMENT_INSTRUCTION+'\nThis owner-started trial uses provider-account controls. Omit package tokens and ceilingMicrousd. Node and SMART tokens describe task sizing only. All deadlines must fit project.deadline. Use one coding milestone within app/milestone-3-tic-tac-toe/, lib/milestone-3-tic-tac-toe/, and tests/milestone-3-tic-tac-toe/. Keep management decisions, dependency checks, independent QA and final evidence-based closure. Internal financial reconciliation is not required.'
-  :MANAGEMENT_INSTRUCTION+(metered?METERED_INSTRUCTION:'');
+  :MANAGEMENT_INSTRUCTION+(metered?METERED_INSTRUCTION+APPLICATION_INSTRUCTION:'');
  const instruction=recovery
   ?baseInstruction+'\nONE-SHOT RECOVERY: Use only plan, appoint Functional Directors, and ready. Do not create dependency commands or use IDs for appointments that have yet to be committed. Downstream management and execution are paused after this decision.'
   :baseInstruction+scopedRootDelegationDirective({
@@ -956,7 +958,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  }
  const deterministic=retainedPackage?.commands??(establishedDevelopmentScope?[establishedDevelopmentScope]:null)??(completedPhaseHandoff?[{action:'ready'}]:null)??specificationCommands??reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
   ?resourceStage.map(s=>({action:'authorize_assignment',assignmentId:s.assignmentId,expectedContractHash:s.expectedContractHash,resources:s.requestCorrection!.resources})):null);
- const delivery=directGame&&!deterministic&&!providerControlled&&!signedCommissioning&&!signedPackage&&!recovery&&
+ const delivery=directPackage&&!deterministic&&!providerControlled&&!signedCommissioning&&!signedPackage&&!recovery&&
   !nativePackageCapacity&&!resourceStage.length&&!pendingStage.length
   ?deliveryDirectorStage({project:projectRecord.data as ManagementRow,principalId,previousMissionId,nodes:focused,packages,attempts,
     // Reuse the status lookup only in this view. The canonical assignment
@@ -1354,6 +1356,20 @@ export function ordinaryCommissioningPackageRoles(principal:ManagementNode,nodes
   if(stage.action!=='commission_package')return null;
   return {stage,roles:committedCommissioningPackageRoles(principal,nodes,team,decisions,statuses,grants,project.approved_hash,stage,0,'current_grant')};
  }catch{return null;}
+}
+type ProjectStaff={developer_id:string|null;reviewer_id:string|null};
+// The workers that carry a project now (project_org_staff) carry its coding package, whoever else reports to the Director and
+// whenever each was appointed. They come before the pair of the accepted appointments, which may name somebody whose time has
+// passed. Asked only when the Director has granted the approved scope to a direct worker. The exact roles are a help: without
+// them the Director gets the general directive, as before.
+export async function staffedPackageRoles(principal:ManagementNode,nodes:ManagementNode[],grants:ManagementRow[],project:ManagementRow,readStaff:()=>Promise<ProjectStaff[]|null>):Promise<{roles:CommissioningPackageRoles;stage:CodingCapacityStage}|null>{
+ const spec=project.spec as ManagementRow|undefined,paths=(id:string)=>grants.find(g=>g.node_id===id&&g.scope_hash===project.approved_hash)?.paths as string[]|undefined;
+ const parentPaths=paths(principal.id),direct=nodes.filter(n=>n.parent_id===principal.id&&n.kind==='worker');
+ if(principal.kind!=='project_director'||project.phase!=='development'||project.milestone_index!==0||typeof project.approved_hash!=='string'||project.approved_hash!==project.approval_hash
+  ||!Array.isArray(spec?.milestones)||spec.milestones.length!==1||!parentPaths?.length||!direct.some(n=>paths(n.id)?.length))return null;
+ const staff=(await readStaff().catch(()=>null))?.[0],coder=direct.find(n=>n.id===staff?.developer_id),reviewer=direct.find(n=>n.id===staff?.reviewer_id),coderPaths=coder&&paths(coder.id);
+ return coder&&reviewer&&coderPaths?.length?{stage:{action:'commission_package',coderId:coder.id,parentPaths,coderPaths},
+  roles:{workerId:coder.id,writerId:coder.id,reviewerId:reviewer.id,milestoneIndex:0,paths:[...coderPaths]}}:null;
 }
 export function commissioningPackageRoleInstruction(roles:CommissioningPackageRoles,providerControlled=true):string{
  return '\n'+(providerControlled?'SIGNED ':'')+'PACKAGE ROLE CONTRACT — MANDATORY, overrides general candidate lists and examples: Use EXACTLY these persisted node IDs and zero-based milestone in the single commission_package command: '+JSON.stringify(roles)+
