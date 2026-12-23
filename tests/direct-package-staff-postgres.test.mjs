@@ -9,15 +9,17 @@ import {startRelease, seed, stored, tick, one, scalar, claimAssignment} from './
 // final assessment, because the closure of the project accepts no other one. Synthetic projects only.
 const dir = new URL('../supabase/migrations/', import.meta.url);
 const file = suffix => readFileSync(new URL(readdirSync(dir).find(name => name.endsWith(suffix)), dir), 'utf8');
-const sql = file('_direct_package_staff.sql');
+const sql = file('_direct_package_staff.sql'), pairSql = file('_package_pair_assesses.sql');
 const fixture = name => readFileSync(new URL('./fixtures/' + name + '.sql', import.meta.url), 'utf8');
 const earlier = [fixture('usage-never-stops-release'), file('_usage_never_stops_covered_projects.sql'), fixture('start-capacity-schema'), file('_start_capacity.sql')];
-const CHANGED = ['finish_work_project_lifecycle', 'project_org_direct_package_evidence', 'project_package_command', 'project_start_measure'];
+// Each migration with the functions it changes, and a statement of the first one without which it changes nothing.
+const MIGRATIONS = [[sql, ['project_org_direct_package_evidence', 'project_package_command'], 'project_package_command(uuid,uuid,jsonb)', ['parent_id is not null)<>2', 'parent_id is not null)<>3']],
+  [pairSql, ['finish_work_project_lifecycle', 'project_start_measure'], 'finish_work_project_lifecycle(uuid,uuid,text,jsonb)', ['Direct project requires its appointed capable developer', 'Direct project needs its appointed capable developer']]];
 
 let release;
 before(async () => { release = await startRelease(); }, {timeout: 600000});
 after(async () => { await release?.stop(); });
-const base = async changed => { const db = await release.fresh(); for (const step of [...earlier, ...(changed ? [sql] : [])]) await db.query(step); return db; };
+const base = async changed => { const db = await release.fresh(); for (const step of [...earlier, ...(changed ? [sql, pairSql] : [])]) await db.query(step); return db; };
 // One more node below the Director, with an agent of its own.
 async function add(db, ids, name, tools, kind = 'worker') {
   const agent = await scalar(db, 'select gen_random_uuid() id'), actor = await scalar(db, 'select gen_random_uuid() id');
@@ -51,19 +53,21 @@ const order = (ids, more = {}) => ({action: 'commission_package', workerId: ids.
   deliverables: ['The approved game'], interfaces: ['The existing application'], acceptance: ['Moves alternate'], dependencies: [], paths: ['app/demo/'], tokens: 900000, ceilingMicrousd: 9000000,
   deadline: later(8), maxAttempts: 2, tasks: {development: smart('development', ['app/demo/page.tsx']), compose: smart('compose'), review: smart('review')}, ...more});
 
-test('the migration changes four functions, keeps their privileges, runs twice and leaves anything unexpected alone', async () => {
+test('each migration changes two functions, keeps their privileges, runs twice and leaves anything unexpected alone', async () => {
   const db = await base(false), definitions = () => scalar(db, `select jsonb_object_agg(oid::regprocedure::text,jsonb_build_array(proname,md5(pg_get_functiondef(oid)),prosecdef,proconfig,proacl::text))
-    from pg_proc where pronamespace='public'::regnamespace and prokind='f'`), old = await definitions();
-  await db.query(sql);
-  const first = await definitions();
-  assert.deepEqual(Object.keys(first), Object.keys(old));
-  assert.deepEqual(Object.keys(old).filter(key => old[key][1] !== first[key][1]).map(key => old[key][0]).sort(), CHANGED);
-  for (const key of Object.keys(old)) assert.deepEqual(first[key].slice(2), old[key].slice(2), key);
-  await db.query(sql); assert.deepEqual(await definitions(), first, 'a second run changes nothing');
-  const other = await base(false), body = "select pg_get_functiondef('public.project_package_command(uuid,uuid,jsonb)'::regprocedure) d";
-  await other.query((await scalar(other, body)).replace('parent_id is not null)<>2', 'parent_id is not null)<>3'));
-  await assert.rejects(other.query(sql), /Unexpected definition of project_package_command: the statement to change occurs 0 times/);
-  await other.query('rollback');
+    from pg_proc where pronamespace='public'::regnamespace and prokind='f'`);
+  for (const [migration, names, first, [found, other]] of MIGRATIONS) {
+    const old = await definitions(), body = "select pg_get_functiondef('public." + first + "'::regprocedure) d", before = await scalar(db, body);
+    await db.query(before.replace(found, other));
+    await assert.rejects(db.query(migration), new RegExp('Unexpected definition of ' + first.split('(')[0] + ': the statement to change occurs 0 times'));
+    await db.query('rollback'); await db.query(before); assert.deepEqual(await definitions(), old);
+    await db.query(migration);
+    const changed = await definitions();
+    assert.deepEqual(Object.keys(changed), Object.keys(old));
+    assert.deepEqual(Object.keys(old).filter(key => old[key][1] !== changed[key][1]).map(key => old[key][0]).sort(), names);
+    for (const key of Object.keys(old)) assert.deepEqual(changed[key].slice(2), old[key].slice(2), key);
+    await db.query(migration); assert.deepEqual(await definitions(), changed, 'a second run changes nothing');
+  }
 });
 
 test('a Director with a third worker commissions its coding package, and only the pair counts', async () => {
