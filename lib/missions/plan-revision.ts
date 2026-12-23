@@ -1,7 +1,6 @@
 import {canonical,digest,specificationView,projectPlanSchema,validateProjectPlan,GAME_SPECIFICATION_LIMIT,SPECIFICATION_LIMIT} from '@/lib/projects/contract';
 import {savedPlanText,specificationFindings} from '@/lib/projects/specification-recovery';
 import {readMission} from './store';
-import {piece} from './text-room';
 import {parseJSON,type Assignment,type Mission} from './types';
 
 // The plan of a covered project is revised until its independent review approves it. The project worker hands the ids of the
