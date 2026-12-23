@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {validateGameAssessmentCapacity} from './game-evidence';
 import {validateProjectGame,type ProjectGame} from '../../scripts/project-game-rules.mjs';
 import {validateContract} from '../../scripts/project-context.mjs';
+import {beginning,shares} from '@/lib/missions/text-room';
 const path = z.string().min(1).max(300).refine(s => s.startsWith('/') && !s.startsWith('//') && !/[\\\s#%]/.test(s) && !s.split('/').some(p => p === '.' || p === '..'), 'Internal application route required');
 const step = z.discriminatedUnion('action', [
     z.object({ action: z.literal('goto'), path }).strict(), z.object({ action: z.literal('click'), selector: z.string().min(1).max(500) }).strict(), z.object({ action: z.literal('fill'), selector: z.string().min(1).max(500), value: z.string().min(1).max(2000) }).strict(), z.object({ action: z.literal('expectVisible'), selector: z.string().min(1).max(500) }).strict(), z.object({ action: z.literal('expectText'), selector: z.string().min(1).max(500), value: z.string().max(2000) }).strict(),
@@ -28,15 +29,23 @@ export function specificationView(p:ProjectPlan){
 export const SPECIFICATION_LIMIT=20000,GAME_SPECIFICATION_LIMIT=40000;
 // PostgreSQL stores neither of them, so a plan that holds one could never be measured or saved.
 const unstorable = (value: unknown): boolean => typeof value === 'string' ? /[\0\p{Cs}]/u.test(value) : Array.isArray(value) ? value.some(unstorable) : Boolean(value) && typeof value === 'object' && Object.entries(value as object).some(entry => entry.some(unstorable));
+/** Two rules that a writer hears before its first draft, and again with the names of what broke them. */
+export const PLAN_PATH_RULE = 'Each entry of allowedPaths names a file or a directory below app/, apps/, components/, lib/, public/, tests/ or docs/, never one of these directories itself, in letters, digits and _ . - [ ] only, with no .env, .github or node_modules in it.';
+export const PLAN_ASSERTION_RULE = 'Every scenario has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or *.';
+// The writer reads 2,000 characters of a refusal: every broken rule, and beside them as many of the names as fit. The others are counted.
+function refusal(broken: Array<[rule: string, names: string[]]>) {
+    const lists = broken.filter(([, names]) => names.length).map(([rule, names]) => ({ rule: rule + ' Refused: ', names: [...new Set(names)].map(name => { const shown = beginning(name, 100); return JSON.stringify(shown === name ? name : shown + '…'); }) }));
+    const rooms = shares(lists.map(l => l.names.join('; ').length), 2000 - lists.map(l => l.rule).join('\n').length);
+    return lists.map(({ rule, names }, i) => { const listed = (n: number) => names.slice(0, n).join('; ') + (n < names.length ? `; and ${names.length - n} more` : ''); let n = names.length; while (n > 1 && listed(n).length > rooms[i]) n--; return rule + listed(n); }).join('\n');
+}
 export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.parse(raw); if (unstorable(p))
     throw Error('Specification contains a null character or half of a surrogate pair (a broken emoji), which no database can store; remove it');
     // A writer has few drafts. It learns every refused path and scenario at once and by name, because it answers a rule that names no place with the same mistake again.
-    const contracts = [...p.milestones.map(m => m.contract), p.finalContract], refusals: string[] = [], named = (items: string[], room: number) => [...new Set(items)].map(item => item.slice(0, room).replace(/[\ud800-\udbff]$/, '')).join('; ');
+    const contracts = [...p.milestones.map(m => m.contract), p.finalContract];
     const paths = p.allowedPaths.filter(prefix => !/^(?:app|apps|components|lib|public|tests|docs)\/[a-zA-Z0-9_./[\]-]+\/?$/.test(prefix) || prefix.split('/').some(s => s === '.' || s === '..') || /\.env|\.github|node_modules/.test(prefix));
-    if (paths.length) refusals.push(`Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. Each path names a file or a directory below app/, apps/, components/, lib/, public/, tests/ or docs/, in letters, digits and _ . - [ ] only. Refused: ${named(paths, 100)}`);
     const silent = contracts.flatMap(c => c.scenarios.filter(s => !s.steps.some(s => s.action === 'expectText' || s.action === 'expectVisible') || s.steps.some(s => s.action.startsWith('expect') && 'selector' in s && /^(?:\*|html|body|:root)$/i.test(s.selector))).map(s => s.name));
-    if (silent.length) refusals.push(`Scenarios require actual application assertions. Each has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or *. Refused: ${named(silent, 80)}`);
-    if (refusals.length) throw Error(refusals.join('\n')); for (const c of contracts) {
+    const named = refusal([['Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. ' + PLAN_PATH_RULE, paths], ['Scenarios require actual application assertions. ' + PLAN_ASSERTION_RULE, silent]]);
+    if (named) throw Error(named); for (const c of contracts) {
     if (new Set(c.scenarios.map(s => s.name)).size !== c.scenarios.length)
         throw Error('Browser scenario names must be unique within each contract');
     const steps=c.scenarios.reduce((n,s)=>n+s.steps.length,0);

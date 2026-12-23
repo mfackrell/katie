@@ -292,12 +292,14 @@ function historyOf(history) {
   const runs = (Array.isArray(source.native?.runs) ? source.native.runs : [])
     .map(run => group(run, ['calls', 'reservedTokens', 'actualTokens', 'peakReservedTokens'], 'history.native.runs'))
     .filter(run => run.calls > 0);
-  const phases = Object.fromEntries(NATIVE_PHASES.map(phase => [phase, {instances: 0, calls: 0, maxCalls: 0, seconds: 0}]));
+  const phases = Object.fromEntries(NATIVE_PHASES.map(phase => [phase, {instances: 0, unfinished: 0, calls: 0, maxCalls: 0, seconds: 0}]));
   for (const item of Array.isArray(source.phases) ? source.phases : []) {
     const phase = STAGE_PHASE[item?.stage];
     if (!phase || !isInt(item.calls) || item.calls === 0) continue;
     const seconds = Number.isFinite(item.seconds) && item.seconds > 0 ? Math.ceil(item.seconds) : 0;
     phases[phase].instances += 1;
+    // The host marks a writing phase that committed nothing.
+    if (item.completed === false) phases[phase].unfinished += 1;
     phases[phase].calls = safe(phases[phase].calls + item.calls, 'history.phases.calls');
     phases[phase].maxCalls = Math.max(phases[phase].maxCalls, item.calls);
     phases[phase].seconds = safe(phases[phase].seconds + seconds, 'history.phases.seconds');
@@ -346,8 +348,14 @@ function organizationOf(organization) {
 
 // ------------------------------------------------------------- estimator ----
 
-// Peak reservation of one call and how it grows with every further call of a phase.
+// Peak reservation of one call and how it grows with every further call of a phase. The policy's prior stays beside an
+// observed one: see phaseEstimate.
 function reservationModel(observed, scope, policy) {
+  const rule = policy.native.reservation;
+  const base = rule.baseTokens + times(rule.perChangedLineTokens, scope.changedLines, 'scope.changedLines') +
+    times(rule.perContractStepTokens, scope.contract.steps, 'scope.contract.steps') +
+    times(rule.perAllowedPathTokens, scope.allowedPaths, 'scope.allowedPaths');
+  const prior = {peak: safe(base, 'reservation'), growth: rule.growthPerCallTokens, callsAtPeak: 1};
   const peak = observed.native.peakReservedTokens;
   if (peak > 0) {
     const run = observed.runs.reduce((best, item) => (!best || item.peakReservedTokens > best.peakReservedTokens ||
@@ -357,14 +365,10 @@ function reservationModel(observed, scope, policy) {
     const runPeak = Math.max(run.peakReservedTokens, 1);
     // Linear growth from the first to the peak call: average = (first + peak) / 2.
     const above = times(runPeak, calls, 'history.native.runs') - run.reservedTokens;
-    const growth = calls >= 2 ? (above > 0 ? Math.floor((2 * above) / (calls * (calls - 1))) : 0) : policy.native.reservation.growthPerCallTokens;
-    return {source: 'observed', peak, growth, callsAtPeak: calls};
+    const growth = calls >= 2 ? (above > 0 ? Math.floor((2 * above) / (calls * (calls - 1))) : 0) : rule.growthPerCallTokens;
+    return {source: 'observed', peak, growth, callsAtPeak: calls, prior};
   }
-  const prior = policy.native.reservation;
-  const base = prior.baseTokens + times(prior.perChangedLineTokens, scope.changedLines, 'scope.changedLines') +
-    times(prior.perContractStepTokens, scope.contract.steps, 'scope.contract.steps') +
-    times(prior.perAllowedPathTokens, scope.allowedPaths, 'scope.allowedPaths');
-  return {source: 'prior', peak: safe(base, 'reservation'), growth: prior.growthPerCallTokens, callsAtPeak: 1};
+  return {source: 'prior', ...prior, prior};
 }
 
 function priorCalls(phase, scope, knownDefects, policy) {
@@ -379,24 +383,30 @@ function priorCalls(phase, scope, knownDefects, policy) {
 
 const KINDRED = {implementation: 'repair', repair: 'implementation', review: 'final_review', final_review: 'review'};
 
+// What was observed raises the caps of a phase above the policy's priors and never lowers them. A run that stopped early
+// shows what it used, not what the work needs: sized from it, the next round would have even less room to do the work.
 function phaseEstimate(phase, context) {
   const {observed, scope, knownDefects, policy, platform, reservation} = context;
   const own = observed.phases[phase], kin = observed.phases[KINDRED[phase]];
   const writes = phase === 'implementation' || phase === 'repair';
   const runCalls = observed.runs.reduce((most, run) => Math.max(most, run.calls), 0);
+  const prior = priorCalls(phase, scope, knownDefects, policy);
+  // The same holds for what the phase is expected to use, as long as one of the observed instances ended without a result.
+  const average = seen => Math.max(ceilDiv(seen.calls, seen.instances), seen.unfinished ? prior : 0);
   let basis, expected, source;
-  if (own.instances) { basis = own.maxCalls; expected = ceilDiv(own.calls, own.instances); source = 'observed'; }
-  else if (kin.instances) { basis = kin.maxCalls; expected = ceilDiv(kin.calls, kin.instances); source = 'observed_kindred_phase'; }
-  else if (writes && runCalls) { basis = runCalls; expected = runCalls; source = 'observed_run'; }
-  else { basis = priorCalls(phase, scope, knownDefects, policy); expected = basis; source = 'prior'; }
-  const maxCalls = Math.max(policy.native.phases[phase].minimumCalls, percent(basis, policy.native.margins.callsPercent, 'calls'));
+  if (own.instances) { basis = own.maxCalls; expected = average(own); source = 'observed'; }
+  else if (kin.instances) { basis = kin.maxCalls; expected = average(kin); source = 'observed_kindred_phase'; }
+  else if (writes && runCalls) { basis = runCalls; expected = Math.max(runCalls, prior); source = 'observed_run'; }
+  else { basis = prior; expected = prior; source = 'prior'; }
+  const maxCalls = Math.max(policy.native.phases[phase].minimumCalls, percent(Math.max(basis, prior), policy.native.margins.callsPercent, 'calls'));
   if (maxCalls > platform.maxCalls) fail('platform_maximum_exceeded', {ledger: 'account.developmentCalls', required: maxCalls, maximum: platform.maxCalls});
   // Token cap of one phase instance: every call at the observed peak (or the prior), calls beyond the
   // observed run length growing by the measured growth, each with the stated margin and never above
   // the largest single reservation the platform admits.
   let maxTokens = 0;
+  const projection = (model, call) => safe(model.peak + times(model.growth, Math.max(0, call - model.callsAtPeak), 'reservation'), 'reservation');
   for (let call = 1; call <= maxCalls; call += 1) {
-    const projected = safe(reservation.peak + times(reservation.growth, Math.max(0, call - reservation.callsAtPeak), 'reservation'), 'reservation');
+    const projected = Math.max(projection(reservation, call), projection(reservation.prior, call));
     maxTokens += Math.min(platform.maxReservationTokens, percent(projected, policy.native.margins.reservationPercent, 'reservation'));
   }
   return {maxCalls, maxTokens: safe(maxTokens, 'native.phases'), expectedCalls: Math.min(expected, maxCalls), source};
@@ -443,12 +453,15 @@ function assemble(context, contingencyRepairs, contingencyTurnLimit) {
   const expectedReviews = maxReviews ? Math.min(maxReviews + 1, expectedRepairs + (REVIEW_LEAD[nextAction] ? 1 : 0)) : 0;
   const expectedNativeCalls = implementing * estimate.implementation.expectedCalls + expectedRepairs * estimate.repair.expectedCalls +
     expectedReviews * Math.min(reviewCalls, Math.max(estimate.review.expectedCalls, estimate.final_review.expectedCalls));
-  const expectedPerCall = observed.native.calls > 0 ? ceilDiv(observed.native.actualTokens, observed.native.calls) : policy.native.expected.tokensPerCall;
+  // Calls of phases that ended without a result are the short ones at the start of a conversation.
+  const unfinished = NATIVE_PHASES.some(phase => observed.phases[phase].unfinished) || !NATIVE_PHASES.some(phase => observed.phases[phase].instances);
+  const expectedPerCall = Math.max(observed.native.calls > 0 ? ceilDiv(observed.native.actualTokens, observed.native.calls) : 0, unfinished ? policy.native.expected.tokensPerCall : 0);
   const expectedNativeTokens = Math.min(nativeTokens, times(expectedNativeCalls, expectedPerCall, 'native.expected'));
 
   // Wall time: every native call plus one verification pass per resume, implementation and repair round.
   const timed = NATIVE_PHASES.reduce((sum, phase) => ({calls: sum.calls + observed.phases[phase].calls, seconds: sum.seconds + observed.phases[phase].seconds}), {calls: 0, seconds: 0});
-  const secondsPerCall = timed.calls > 0 && timed.seconds > 0 ? Math.max(1, ceilDiv(timed.seconds, timed.calls)) : policy.native.run.secondsPerCall;
+  // Faster calls than the prior do not shorten the time either: too few runs would end the plan before its work.
+  const secondsPerCall = Math.max(policy.native.run.secondsPerCall, timed.calls > 0 && timed.seconds > 0 ? ceilDiv(timed.seconds, timed.calls) : 0);
   const verificationSeconds = safe(policy.native.run.verificationBaseSeconds +
     times(times(scope.contract.scenarios, Math.max(1, scope.contract.profiles), 'scope.contract'), policy.native.run.verificationSecondsPerScenarioProfile, 'scope.contract') +
     times(scope.contract.modelScenarios, policy.native.run.verificationSecondsPerModelScenario, 'scope.contract'), 'scope.contract');
@@ -563,8 +576,7 @@ function contingencyStatement(draft, context, clamp) {
   const sources = new Set(NATIVE_PHASES.filter(phase => draft.phases[phase].maxCalls > 0).map(phase => draft.estimate[phase].source));
   const basis = sources.size === 0 ? 'No paid native phase remains.'
     : [...sources].every(source => source === 'prior') ? 'Native call and token caps are policy priors for a task without settled history'
-      : sources.has('prior') ? 'Native call and token caps are this task\'s observed usage, with policy priors where a phase was never observed,'
-        : 'Native call and token caps are this task\'s observed usage';
+      : 'Native call and token caps are this task\'s observed usage, never below the policy priors,' + (sources.has('prior') ? ' which alone size a phase that was never observed,' : '');
   const parts = [
     'The maximum covers ' + plural(draft.maxRepairs, 'repair round') + ' (' + draft.expectedRepairs + ' expected from ' +
       plural(draft.knownDefects, 'known defect') + ', ' + draft.contingencyRepairs + ' contingency) and up to ' + plural(draft.maxReviews + (draft.maxReviews ? 1 : 0), 'review') + '.',

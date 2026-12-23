@@ -133,7 +133,7 @@ test('a writing worker is told about dependencies, finishing and earlier rounds;
  assert.match(finishing,/keep fixing it in this turn/);
  assert.match(earlier,/git log --stat/);assert.match(earlier,/never restore an approach that has already failed/);
  for(const text of [dependencies,finishing,earlier])assert.doesNotMatch(text,/tic-tac|\btoe\b|checkers|chess|milestone|mission|playwright|typecheck|\btsc\b/i,'general wording only');
- assert.match(child,/const anchored=efficiency\+allowance\+\(reviewing\?/,'reviews are told their allowance too');
+ assert.match(child,/const anchored=efficiency\+turns\+allowance\+\(reviewing\?/,'reviews are told their allowance too');
  assert.match(child,/:prompts\[phase\]\+creationScope\+testScope\+editing\+dependencies\+finishing\+\(phase==='repair'\?earlier:''\)\);/);
  assert.match(child,/const roundCalls=Number\(process\.env\.KATIE_NATIVE_ROUND_CALLS\);/);
  assert.match(child,/Number\.isSafeInteger\(roundCalls\)&&roundCalls>0\?' REQUEST ALLOWANCE: this round allows '\+roundCalls\+' model requests in total/);
@@ -192,5 +192,9 @@ if(sdk)test('with the real SDK, a round at its cap finishes its turn: the comman
   assert.equal(run.provider.calls,3,'exactly the capped number of provider calls');
   assert.deepEqual(run.failures,[]);
   assert.equal(readFileSync(join(root,'notes.txt'),'utf8'),'step 1\nstep 2\nstep 3\n','every command the provider asked for within the cap ran');
- }finally{await run.close();rmSync(scratch,{recursive:true,force:true});}
+ }finally{
+  await run.close();
+  // The SDK still writes into its home after its last turn: every try starts anew, and what stays is no failure of the test.
+  for(let left=40;left;left--)try{rmSync(scratch,{recursive:true,force:true});break;}catch{await new Promise(resolve=>setTimeout(resolve,250));}
+ }
 });

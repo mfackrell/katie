@@ -8,6 +8,8 @@ import {measuring, measuredStart, jsonbText, packageContract, startGoal, develop
 import {gameFixture} from './fixtures/game-project.mjs';
 import * as frozen from './fixtures/start-composition-frozen.mjs';
 import {projectMarkerBytes} from '../scripts/project-context.mjs';
+import {describeProfiles} from '../scripts/project-perception.mjs';
+import {MATRIX_PROFILES, VISUAL_PROFILES} from '../scripts/project-visual-check.mjs';
 
 // The size of a phase start is measured where the start is composed. One module composes the starts, so that what is
 // measured before a plan is approved, before a package is commissioned and before a stop is lifted is what starts.
@@ -218,37 +220,49 @@ test('the final assessment of a plan is measured with one check for each final s
 test('a plan that is admitted at its limit can be assessed and reported, however long the names of its checks are', async () => {
   const load = modules(), {projectAssessmentEvidence, assessmentRequestEvidence, jsonbTextSize} = load('@/lib/projects/game-evidence'), {digest} = load('@/lib/projects/contract');
   const {encodeDevelopmentPackageEvidence} = load('@/lib/missions/development-package-evidence'), seen = new Set();
-  for (const profile of ['software', 'game']) for (const scenarios of [3, 10, 20]) for (const length of [20, 105, 150, 200]) {
-    const label = `${profile}, ${scenarios} checks named with ${length} characters`, spec = planOf(profile);
-    const contract = {path: '/pilot', scenarios: Array.from({length: scenarios}, (_, i) => ({name: `Check ${i + 1} `.padEnd(length, 'n'), steps: [{action: 'click', selector: '#move'}, {action: 'expectText', selector: '#state', value: 'Moved'}]}))};
+  // A quotation mark in a name takes two characters of the evidence.
+  for (const profile of ['software', 'game']) for (const [scenarios, length, letter] of [[3, 20, 'n'], [17, 150, 'n'], [20, 105, 'n'], [20, 200, 'n'], [10, 200, '"']]) {
+    const label = `${profile}, ${scenarios} checks named with ${length} characters ${letter}`, spec = planOf(profile);
+    const contract = {path: '/pilot', scenarios: Array.from({length: scenarios}, (_, i) => ({name: `Check ${i + 1} `.padEnd(length, letter), steps: [{action: 'click', selector: '#move'}, {action: 'expectText', selector: '#state', value: 'Moved'}]}))};
     Object.assign(spec, {finalContract: contract, milestones: Array.from({length: 6}, (_, i) => ({title: `Part ${i + 1}`, instruction: 'Build this part', contract}))});
     const p = project({profile, spec}), admitted = async () => (await capacity.planCapacity(measuring({}, p), p, spec)).checks.find(c => c.name === 'assessment.evidence'), {chars, limit} = await admitted();
     const last = contract.scenarios[0].steps[1], fill = 'x'.repeat(limit - chars);
     if (profile === 'game') spec.game.rules.rules[0].description += fill; else last.value += fill;
     assert.equal((await admitted()).chars, 24000, label);
-    // The finished work: every check passed twice, every milestone after a failed run, and a saved review of six screens.
-    const url = 'https://pilot.example/board', contractHash = digest(contract), checks = contract.scenarios.map(s => ({name: s.name, passed: true, detail: '2 rendered application assertion(s) passed'}));
-    const finished = {...p, phase: 'assessment', milestone_index: 6, verified_sha: HEAD, preview: {url, headSha: HEAD, provider: 'hosting', immutable: true, statusId: 23244719239, deploymentId: 8091471281,
-      browserAcceptance: {url, version: 1, passed: true, headSha: HEAD, projectId: p.id, contractHash, statusId: 23244719239, deploymentId: 8091471281, checkedAt: '2026-12-01T22:53:06.809Z', checks}}};
+    // The finished work with receipts as long as they get: every check passed twice, the captures of the deployed screens,
+    // an address with the longest host name, every milestone after a failed run, and a saved review of all screens.
+    const url = `https://${'pilot-'.repeat(11).slice(0, 63)}.example.app/pilot`, contractHash = digest(contract), checkedAt = '2026-12-01T22:53:06.809Z', deployment = {url, headSha: HEAD, statusId: 23244719239, deploymentId: 8091471281};
+    const checks = contract.scenarios.map(s => ({name: s.name, passed: true, detail: `Approved rendered application assertions passed in ${describeProfiles(MATRIX_PROFILES)}`}));
+    const visualAcceptance = {...deployment, version: 1, passed: true, projectId: p.id, contractHash, checkedAt, independentReviewRequired: true, profiles: VISUAL_PROFILES.map(screen => ({...screen, passed: true, issues: [], controlsInspected: 24, screenshot: {file: `${screen.id}.jpg`, bytes: 187654, sha256: HASH, mimeType: 'image/jpeg'}}))};
+    const finished = {...p, phase: 'assessment', milestone_index: 6, verified_sha: HEAD, preview: {...deployment, provider: 'hosting', immutable: true, browserAcceptance: {...deployment, version: 1, passed: true, projectId: p.id, contractHash, checkedAt, checks, visualAcceptance}}};
     const history = [{phase: 'research', index: 0, status: 'completed'}, {phase: 'specification', index: 0, status: 'completed'}, ...Array.from({length: 12}, (_, i) => ({phase: 'development', index: i >> 1, status: i % 2 ? 'completed' : 'blocked', head: String(i).padStart(40, '0')}))];
     for (const text of [160, 1200]) {
-      const review = {version: 1, projectId: p.id, headSha: HEAD, contractHash, manifestHash: HASH, passed: true, previousHeadSha: BASE, profiles: ['mobile-390-light', 'mobile-390-dark', 'mobile-430-light', 'mobile-430-dark', 'desktop-light', 'desktop-dark']
-        .map(id => ({id, screenshotSha256: HASH, reviewImageSha256: HASH, previousScreenshotSha256: HASH, passed: true, findings: 'r'.repeat(text), comparison: {regression: false, findings: 'r'.repeat(text)}}))};
+      const review = {version: 1, projectId: p.id, headSha: HEAD, contractHash, manifestHash: HASH, passed: true, previousHeadSha: BASE, profiles: VISUAL_PROFILES
+        .map(({id}) => ({id, screenshotSha256: HASH, reviewImageSha256: HASH, previousScreenshotSha256: HASH, passed: true, findings: 'r'.repeat(text), comparison: {regression: false, findings: 'r'.repeat(text)}}))};
       const outcome = {head: HEAD, taskId: randomUUID(), verification: {pullRequest: 'https://pilot.example/pull/42', observedHeadSha: HEAD, testedHeadSha: HEAD, reviewedHeadSha: HEAD, baseSha: BASE,
         projectAcceptance: {version: 1, projectId: p.id, contractHash, headSha: HEAD, passed: true, checks}, visualReview: review, changedFiles: Array.from({length: 8}, (_, i) => ({path: `app/pilot/part-${i}.tsx`, status: 'added', additions: 40, deletions: 0, patch: '+'.repeat(900)}))}};
-      const evidence = projectAssessmentEvidence(finished, history, outcome), {verification} = evidence.finalIntegratedEvidence;
+      const evidence = projectAssessmentEvidence(finished, history, outcome), {verification} = evidence.finalIntegratedEvidence, acceptance = outcome.verification.projectAcceptance;
       assert.ok(jsonbTextSize(evidence) <= 29000, `${label}: ${jsonbTextSize(evidence)}`);
-      assert.deepEqual([evidence.approvedFinalContract, evidence.preview, verification.projectAcceptance, evidence.gameRules], [contract, finished.preview, outcome.verification.projectAcceptance, spec.game?.rules], label);
+      assert.deepEqual([evidence.approvedFinalContract, evidence.preview, evidence.gameRules], [contract, finished.preview, spec.game?.rules], label);
+      // Only where both lists of the same passed checks have no room does the one of the deployed page stand for both.
+      const both = {...evidence, finalIntegratedEvidence: {...evidence.finalIntegratedEvidence, verification: {...verification, projectAcceptance: acceptance, changedFiles: []}}}, once = jsonbTextSize(both) > 29000;
+      assert.deepEqual(verification.projectAcceptance, once ? {...acceptance, checks: `All ${scenarios} checks of approvedFinalContract passed on the pull request. preview.browserAcceptance.checks names each of them as it passed again on the deployed page; the list of the pull request stays saved with its task.`} : acceptance, label);
+      if (once) {
+        // Not for a check that failed or is another one, and not for a receipt that the database compares.
+        const whole = {...outcome.verification, reviewSettlement: {receiptId: randomUUID()}}, other = {...acceptance, checks: checks.with(1, {...checks[1], name: checks[1].name.replace('Check', 'Other')})}, failed = {...finished, preview: {...finished.preview, browserAcceptance: {...finished.preview.browserAcceptance, checks: checks.with(1, {...checks[1], passed: false})}}};
+        for (const [saved, verified] of [[finished, whole], [finished, {...outcome.verification, projectAcceptance: other}], [failed, outcome.verification]])
+          assert.throws(() => projectAssessmentEvidence(saved, history, {...outcome, verification: verified}), /exceed the pre-approved assessment envelope/, label);
+      }
       const requested = await assessmentRequestEvidence(evidence, p.id, async () => [{kind: 'development', binding: {projectId: p.id, scopeHash: HASH, contractHash}, outcome}]);
       assert.deepEqual(requested.finalIntegratedEvidence.verification.visualReview, review, label);
       // Its start has the longest objective, and a lead that says a lot about the report.
       const request = {objective: 'o'.repeat(12000), projectPhase: 'assessment', projectEvidence: requested, assignment: 'a'.repeat(3000), evidence: []}, report = encodeDevelopmentPackageEvidence(request, 'assessment', 48000);
       assert.ok(JSON.stringify(report).length <= 48000, `${label}: ${JSON.stringify(report).length}`);
       assert.ok(JSON.stringify(request).length <= 96000, label);
-      seen.add(`${profile} ${text} ${report === request}`);
+      seen.add(`${profile} ${text} ${report === request}`).add(`${profile} ${scenarios} ${letter} ${once ? 'one list' : 'both lists'}`);
     }
   }
-  assert.deepEqual([...seen].sort(), ['game 1200 false', 'game 160 true', 'software 1200 false', 'software 160 true'], 'Only a review with unusually long texts shortens the request for the report');
+  assert.deepEqual([...seen].sort(), ['game', 'software'].flatMap(profile => [`${profile} 10 " one list`, `${profile} 1200 false`, `${profile} 160 true`, `${profile} 17 n one list`, `${profile} 20 n one list`, `${profile} 3 n both lists`]), 'Only a review with unusually long texts shortens the request for the report');
 });
 
 test('a plan fits up to each of its six limits and not one character further', async () => {
@@ -594,5 +608,7 @@ test('the shared module needs neither the project worker nor a mission module to
   };
   visit('lib/projects/start-capacity.ts');
   assert.ok(seen.has('lib/projects/contract.ts') && seen.has('lib/projects/game-evidence.ts'), 'the imports are followed');
-  assert.deepEqual([...seen].filter(file => file.startsWith('lib/missions/') || /^lib\/projects\/(worker|organization)\.ts$/.test(file)), []);
+  // A module that imports nothing itself (the helper that cuts texts) brings nothing with it.
+  const alone = file => !/^import (?!type )/m.test(readFileSync(file, 'utf8'));
+  assert.deepEqual([...seen].filter(file => file.startsWith('lib/missions/') && !alone(file) || /^lib\/projects\/(worker|organization)\.ts$/.test(file)), []);
 });

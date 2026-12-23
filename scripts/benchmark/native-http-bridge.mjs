@@ -2,7 +2,9 @@ import {createNativeReasoningProvenance,nativeAdmissionDiagnostic} from './nativ
 import {createServer} from 'node:http';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {forwardAuthorizedModelRequest} from './authenticated-native-gateway.mjs';
-import {assertNativeRequestTools} from './shared-native-policy.mjs';
+import {assertNativeRequestTools,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE} from './shared-native-policy.mjs';
+import {NATIVE_CONVERSATION_FULL_NEW_SESSION} from './shared-native-phase.mjs';
+export {NATIVE_ROUND_END_NOTICE};
 
 // Fixed classifications only: never pass database messages, request content or
 // credentials to the child or a recovery decision. Every bridge failure is fatal
@@ -20,16 +22,38 @@ export function nativeGatewayFailureClass(error){
 // answers the next request itself: no provider is called, nothing is reserved or charged, and
 // the cap on provider calls holds exactly. The work done so far is committed and verified by
 // the lifecycle, and the plan's next round continues from it.
-export const NATIVE_ROUND_END_NOTICE='Platform notice: this round has used all of its model requests, so no further command can run in it. The files changed so far are kept and are verified next.';
-export function nativeRoundEndReply(model){
- const item={id:'msg_katie_round_end',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:NATIVE_ROUND_END_NOTICE,annotations:[],logprobs:[]}]};
- const response={id:'katie-round-end',object:'response',created_at:Math.floor(Date.now()/1000),model:typeof model==='string'?model.slice(0,120):'',status:'completed',output:[item],
-  usage:{input_tokens:0,output_tokens:0,total_tokens:0}};
+export const nativeRoundEndReply=model=>nativeNoticeReply(model,NATIVE_ROUND_END_NOTICE,'round_end');
+// Any notice of the platform: a complete reply that asks for no command, so the turn ends. `inputTokens` is what the
+// conversation holds when the platform knows it; the SDK plans its summaries with it.
+export function nativeNoticeReply(model,text,name,inputTokens=0){
+ const item={id:'msg_katie_'+name,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[],logprobs:[]}]};
+ const response={id:'katie-'+name.replaceAll('_','-'),object:'response',created_at:Math.floor(Date.now()/1000),model:typeof model==='string'?model.slice(0,120):'',status:'completed',output:[item],
+  usage:{input_tokens:inputTokens,output_tokens:0,total_tokens:inputTokens}};
  const events=[['response.created',{type:'response.created',response:{...response,status:'in_progress',output:[]}}],
   ['response.output_item.added',{type:'response.output_item.added',output_index:0,item}],['response.output_item.done',{type:'response.output_item.done',output_index:0,item}],
   ['response.completed',{type:'response.completed',response}]];
  return {contentType:'text/event-stream',body:events.map(([event,data])=>'event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n').join('')+'data: [DONE]\n\n'};
 }
+// The provider answered with a server error, or its answer broke off. What such a request used is unknown, so it keeps its
+// reservation and is never sent again. A reply that took too long and a run that was stopped are not meant here.
+export function nativeRequestUnanswered(error){
+ const cause=error?.message==='GATEWAY_UPSTREAM_UNCERTAIN'?error.cause:null;
+ return /^GATEWAY_(?:PROVIDER_HTTP_5\d\d|AUTHORITATIVE_RECEIPT_MISSING)$/.test(cause?.message)||typeof cause?.code==='string'&&/^E(?!RR_)[A-Z_]+$/.test(cause.code);
+}
+// A request without tools is the SDK's own: it asks for a summary of a long conversation, and whatever answers it is all
+// that the session knows afterwards. A notice would become that memory, and the phase would never see it. When there is
+// too much to summarize, the SDK gets the provider's own error for it: it leaves out the oldest part and asks again.
+const asksForSummary=body=>!body?.tools?.length;
+function nativeTooLongReply(model){
+ const response={id:'katie-too-long',object:'response',created_at:Math.floor(Date.now()/1000),model:typeof model==='string'?model.slice(0,120):'',status:'failed',output:[],
+  error:{code:'context_length_exceeded',message:'The conversation is longer than one request may be.'}};
+ return {contentType:'text/event-stream',body:'event: response.failed\ndata: '+JSON.stringify({type:'response.failed',response})+'\n\n'};
+}
+// The SDK offers a tool that opens a picture and cannot leave it out. What it opened stands in every later request of the
+// session, so a denial would end the round for one look at a file.
+const withoutOpenedPictures=body=>!Array.isArray(body?.input)?body:{...body,input:body.input.map(item=>
+ ['function_call_output','custom_tool_call_output'].includes(item?.type)&&Array.isArray(item.output)&&item.output.some(part=>part?.type==='input_image')
+  ?{...item,output:item.output.map(part=>part?.type==='input_image'?{type:'input_text',text:NATIVE_PICTURE_NOTICE}:part)}:item)};
 export function nativeChildInterruptionRetryable(outcome,gatewayFailure){
  return !gatewayFailure&&outcome?.code===null&&['SIGKILL','SIGHUP'].includes(outcome?.signal);
 }
@@ -37,12 +61,16 @@ export function nativeChildInterruptionRetryable(outcome,gatewayFailure){
 // Runs in the trusted execution host, outside the agent's mount namespace.
 // The caller must supply a server-owned grant and DB client. This bridge
 // deliberately does not forward model requests unless all dependencies exist.
+// `worker` (NATIVE_WORKER, plan-governed runs only): how much one reply may hold. The session of such a run goes on after
+// a reply that was cut off and after a conversation that has no room left, so both reach it as a notice, not as a denial.
+// It also goes on after a request that the provider did not answer: after a pause the bridge asks with a new request, which
+// has an admission, a reservation and a place in the round of its own.
 export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
- providerNamespace,upperTokens,upstream,recordReceipt,clientToken,fullMission=false,developerProjectId=null,task4a=false,successorEnvelope=null,onFailure=()=>{},phaseBudget=null,requireInputCount=false,beforeRequest=()=>{},providerExecutionForward,imageProvenance,roundEnd=()=>false}){
+ providerNamespace,upperTokens,upstream,recordReceipt,clientToken,fullMission=false,developerProjectId=null,task4a=false,successorEnvelope=null,onFailure=()=>{},phaseBudget=null,requireInputCount=false,beforeRequest=()=>{},providerExecutionForward,imageProvenance,roundEnd=()=>false,worker=null}){
  if((!providerExecutionForward&&(!db||!grantToken||(!trialId&&!developerProjectId)||(trialId&&developerProjectId)||!upstream||!recordReceipt))||
     typeof clientToken!=='string'||clientToken.length<12)
   throw Error('NATIVE_GATEWAY_NOT_CONFIGURED');
- const reasoningProvenance=createNativeReasoningProvenance({usageOptional:Boolean(providerExecutionForward)});
+ const reasoningProvenance=createNativeReasoningProvenance({usageOptional:Boolean(providerExecutionForward),ownEvents:Boolean(worker)});
  return createServer(async(req,res)=>{
   if(req.method!=='POST'||req.url!=='/v1/responses'){
    res.writeHead(404);res.end();return;
@@ -56,6 +84,11 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    res.writeHead(401,{'cache-control':'no-store'});res.end();return;
   }
   let body=null;
+  const notice=(reply,diagnostic)=>{
+   if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.error(diagnostic);
+   res.writeHead(200,{'content-type':reply.contentType,'cache-control':'no-store'});
+   res.end(reply.body);
+  };
   try{
    let raw='';
    for await(const chunk of req){
@@ -64,27 +97,36 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    }
    body=JSON.parse(raw);
    assertNativeRequestTools(body);
+   if(worker)body=withoutOpenedPictures(body);
    // Preserve completed tool writes BEFORE admission can reject the next call.
    // This callback has no authority to reserve tokens or issue execution grants.
    await beforeRequest();
-   const result=providerExecutionForward?await providerExecutionForward(body,reasoningProvenance):await forwardAuthorizedModelRequest({
+   const ask=()=>forwardAuthorizedModelRequest({
     db,grantToken,trialId,developerProjectId,task4a,executionEpoch,model:body.model,
     requestBody:body,upperTokens,successorEnvelope,upstream,providerNamespace,recordReceipt,reasoningProvenance,imageProvenance,
-    fullMission:typeof fullMission==='function'?fullMission():fullMission,requireInputCount,phaseBudget
+    fullMission:typeof fullMission==='function'?fullMission():fullMission,requireInputCount,phaseBudget,replyTokens:worker?.replyTokens??null
    });
+   let result=null;
+   if(providerExecutionForward)result=await providerExecutionForward(body,reasoningProvenance);
+   else for(let attempt=0;;attempt++)try{result=await ask();break;}catch(error){
+    const pause=worker?.pauses?.[attempt];
+    if(pause===undefined||!nativeRequestUnanswered(error))throw error;
+    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.error('NATIVE_GATEWAY_ASKED_ANEW',String(error.cause.message).slice(0,120));
+    await new Promise(resolve=>setTimeout(resolve,pause*1000));
+    if(res.destroyed)throw error;
+   }
    if(!result||typeof result.body!=='string')throw Error('UPSTREAM_RESPONSE_INVALID');
+   // The provider was called and its usage is settled; only the reply is unusable.
+   if(worker&&result.cut===true&&body.stream===true)return notice(nativeNoticeReply(body.model,asksForSummary(body)?NATIVE_CONVERSATION_FULL_NEW_SESSION.trim():NATIVE_REPLY_CUT_NOTICE,'reply_cut',result.usage?.input_tokens),'NATIVE_GATEWAY_REPLY_CUT');
    res.writeHead(200,{'content-type':result.contentType||'application/json',
     'cache-control':'no-store'});
    res.end(result.body);
   }catch(error){
    // Only the per-round budget of a streamed request, and only where the host says the
    // round may end this way (a writing phase of a plan-governed run).
-   if(error?.message==='GATEWAY_PHASE_BUDGET_EXHAUSTED'&&body?.stream===true&&roundEnd()===true){
-    const reply=nativeRoundEndReply(body.model);
-    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.error('NATIVE_GATEWAY_ROUND_END');
-    res.writeHead(200,{'content-type':reply.contentType,'cache-control':'no-store'});
-    res.end(reply.body);return;
-   }
+   if(error?.message==='GATEWAY_PHASE_BUDGET_EXHAUSTED'&&body?.stream===true&&roundEnd()===true)return notice(nativeRoundEndReply(body.model),'NATIVE_GATEWAY_ROUND_END');
+   // Refused before anything was reserved: the conversation is larger than one request may be.
+   if(worker&&body?.stream===true&&(error?.message==='GATEWAY_REQUEST_EXCEEDS_GRANT'||error?.requestTooLarge===true))return notice(asksForSummary(body)?nativeTooLongReply(body.model):nativeNoticeReply(body.model,NATIVE_CONVERSATION_FULL_NOTICE,'conversation_full'),'NATIVE_GATEWAY_CONVERSATION_FULL');
    onFailure(nativeGatewayFailureClass(error));
    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled'){
     const code=String(error?.message||'UNKNOWN');

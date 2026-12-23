@@ -1,0 +1,474 @@
+// A worker of a plan-governed run reasons, has room to read and to write, and goes on after a turn that ended before the
+// work was done. Its first real runs showed each of these: a report of work that was never done, a plan instead of the
+// work, and a file lost in a reply that was cut off.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {createServer} from 'node:http';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {createNativeHttpBridge} from '../scripts/benchmark/native-http-bridge.mjs';
+import {createNativePhaseBudget} from '../scripts/benchmark/native-run-policy.mjs';
+import {forwardAuthorizedModelRequest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
+import {createNativeReasoningProvenance} from '../scripts/benchmark/native-request-admission.mjs';
+import {createResponsesProvider,patientFetch} from '../scripts/benchmark/native-provider-receipts.mjs';
+import {executeSharedNativePhase,NATIVE_UNCHANGED_FOLLOW_UP,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW} from '../scripts/benchmark/shared-native-phase.mjs';
+import {nativeCodexConfig,NATIVE_WORKER,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE} from '../scripts/benchmark/shared-native-policy.mjs';
+
+const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
+const scratchRoot=mkdtempSync(join(tmpdir(),'native-worker-room-'));
+// The SDK may still write into its home after its last turn (it downloads its list of plugins with git). `maxRetries` would
+// only repeat the removal of a folder that has new files, so every try starts anew; what stays is no failure of a test.
+test.after(async()=>{for(let left=40;left;left--)try{return rmSync(scratchRoot,{recursive:true,force:true});}catch{await new Promise(resolve=>setTimeout(resolve,250));}});
+const model='synthetic-model',token='synthetic-client-token';
+
+// ------------------------------------------------------------------ session ----
+const base=phase=>{const home=join(mkdtempSync(join(scratchRoot,'case-')),'home');
+ return {arm:'full',phase,gateway:NATIVE_GATEWAY_URL,bearer:'synthetic-session-secret',model,home,state:home+'/.codex',root:'/work',prompt:'The assigned work.'};};
+// Scripted SDK: every turn ends with the next message. `inputs` holds [thread, input] of every turn.
+const scripted=messages=>{
+ const seen={options:[],inputs:[]};
+ class Codex{startThread(options){const thread=seen.options.push(options);
+  return {id:'thread-'+thread,runStreamed:async input=>{const text=messages[seen.inputs.length]??'Done.';seen.inputs.push([thread,input]);
+   return {events:(async function*(){if(text)yield {type:'item.completed',item:{type:'agent_message',text}};yield {type:'turn.completed'};})()};}};}}
+ return {Codex,seen};
+};
+const runPhase=async(messages,{phase='implementation',worker=NATIVE_WORKER,...rest}={})=>{
+ const {Codex,seen}=scripted(messages),args=base(phase),before=process.env.KATIE_OUTER_SANDBOX_CONFIRMED;
+ delete process.env.KATIE_OUTER_SANDBOX_CONFIRMED;
+ try{return {seen,prompt:args.prompt,result:await executeSharedNativePhase({...args,Codex,...(worker?{worker}:{}),...rest})};}
+ catch(error){return {seen,prompt:args.prompt,error};}
+ finally{if(before!==undefined)process.env.KATIE_OUTER_SANDBOX_CONFIRMED=before;}
+};
+
+test('every session of a worker reasons; a run without a delivery plan keeps its plain session',async()=>{
+ assert.ok(['medium','high','xhigh'].includes(NATIVE_WORKER.effort));
+ for(const phase of ['implementation','repair','review','final-review']){
+  const with_=await runPhase(['PASS'],{phase}),without=await runPhase(['PASS'],{phase,worker:null});
+  assert.equal(with_.seen.options[0].modelReasoningEffort,NATIVE_WORKER.effort,phase);
+  assert.equal('modelReasoningEffort' in without.seen.options[0],false,phase);
+  assert.deepEqual(with_.seen.options[0],{...without.seen.options[0],modelReasoningEffort:NATIVE_WORKER.effort});
+ }
+ const config=nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER);
+ assert.match(config,new RegExp('^tool_output_token_limit = '+NATIVE_WORKER.commandOutputTokens+'$','m'));
+ assert.match(config,new RegExp('^model_auto_compact_token_limit = '+NATIVE_WORKER.compactTokens+'$','m'));
+ assert.ok(config.indexOf('tool_output_token_limit')<config.indexOf('[model_providers'),'settings of the SDK itself stand before the first table');
+ assert.doesNotMatch(nativeCodexConfig(),/token_limit|features/);
+ // A summary would take the screenshots and the differences from a review: it keeps its conversation or starts anew.
+ for(const phase of ['implementation','repair'])assert.equal(nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER,phase),config);
+ for(const phase of ['review','final-review'])assert.equal(nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER,phase),config.replace(/^model_auto_compact_token_limit.*\n/m,''));
+ assert.match(config,/\n\[features\]\nmulti_agent = false\n$/,'one worker, without helpers of other models');
+ // What one request may hold: the conversation at which a summary replaces its older part, the outputs of one more
+ // reply, and the smallest reply.
+ assert.ok(NATIVE_WORKER.compactTokens+4*NATIVE_WORKER.commandOutputTokens+4096+1024<=120000);
+});
+
+test('a round that changed nothing is contradicted once, then starts again in a new session',async()=>{
+ let asked=0;const {seen,prompt,result}=await runPhase(['Here is my plan.','Implemented and verified.','I can do that now.','Still nothing.'],{unchanged:async()=>{asked++;return true;}});
+ assert.deepEqual(seen.inputs,[[1,prompt],[1,NATIVE_UNCHANGED_FOLLOW_UP],[2,prompt+NATIVE_UNCHANGED_NEW_SESSION],[3,prompt+NATIVE_UNCHANGED_NEW_SESSION]]);
+ assert.equal(asked,NATIVE_WORKER.unchangedTurns);assert.equal(result.followedUp,true);assert.equal(result.completed,true);
+ assert.match(NATIVE_UNCHANGED_FOLLOW_UP,/whatever your last message reports/);
+ // It ends as soon as something changed.
+ const answers=[true,true,false],changed=await runPhase([],{unchanged:async()=>answers.shift()});
+ assert.deepEqual(changed.seen.inputs.map(([thread])=>thread),[1,1,2]);assert.equal(answers.length,0);
+ const first=await runPhase([],{unchanged:async()=>false});assert.equal(first.seen.inputs.length,1);assert.equal(first.result.followedUp,false);
+});
+
+test('a reply that was cut off is continued in its session, a conversation without room in a new one',async()=>{
+ const {seen,prompt,result}=await runPhase([NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,'Finished.'],{unchanged:async()=>false});
+ assert.deepEqual(seen.inputs,[[1,prompt],[1,NATIVE_REPLY_CUT_FOLLOW_UP],[2,prompt+NATIVE_CONVERSATION_FULL_NEW_SESSION]]);
+ assert.equal(result.reviewMessage,'Finished.');assert.equal(result.threadId,'thread-2');assert.equal(result.followedUp,false);
+ // Both rules together: the cut reply is told first, then the empty round.
+ const empty=[true,false],both=await runPhase([NATIVE_REPLY_CUT_NOTICE,'Nothing written.','Written.'],{unchanged:async()=>empty.shift()});
+ assert.deepEqual(both.seen.inputs,[[1,both.prompt],[1,NATIVE_REPLY_CUT_FOLLOW_UP],[1,NATIVE_UNCHANGED_FOLLOW_UP]]);
+ // Reviews go on as well, with their screenshots in a new session, and the verdict is the last message.
+ const images=['mobile-390-light','mobile-390-dark','mobile-430-light','mobile-430-dark','desktop-light','desktop-dark'].map(name=>'/trusted/visual/'+name+'.jpg');
+ const review=await runPhase([NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_REPLY_CUT_NOTICE,'PASS'],{phase:'final-review',reviewImages:images});
+ assert.equal(review.result.reviewMessage,'PASS');
+ assert.deepEqual(review.seen.inputs[1],[2,[{type:'text',text:review.prompt+NATIVE_CONVERSATION_FULL_NEW_REVIEW},...images.map(path=>({type:'local_image',path}))]]);
+ assert.deepEqual(review.seen.inputs[2],[2,NATIVE_REPLY_CUT_FOLLOW_UP]);
+});
+
+
+test('the further turns are bounded, a used-up round gets none, and a review never passes on a notice',async()=>{
+ const endless=await runPhase(Array(50).fill(NATIVE_REPLY_CUT_NOTICE),{unchanged:async()=>true});
+ assert.equal(endless.seen.inputs.length,1+NATIVE_WORKER.continuations);assert.equal(endless.result.completed,true);
+ const used=await runPhase([NATIVE_ROUND_END_NOTICE],{unchanged:async()=>{throw Error('the work tree is not examined');}});
+ assert.equal(used.seen.inputs.length,1);assert.equal(used.result.reviewMessage,NATIVE_ROUND_END_NOTICE);
+ for(const notice of [NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE]){
+  const review=await runPhase(Array(50).fill(notice),{phase:'review'});
+  assert.equal(review.error?.message,'NATIVE_TURN_INCOMPLETE');assert.equal(review.seen.inputs.length,1+NATIVE_WORKER.continuations);
+ }
+ // A message of an earlier turn is never the result of a later one that said nothing.
+ const silent=await runPhase([NATIVE_REPLY_CUT_NOTICE,''],{phase:'review'});assert.equal(silent.result.reviewMessage,'');assert.equal(silent.seen.inputs.length,2);
+ // Without a delivery plan a notice is a message like any other: one turn.
+ for(const notice of [NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_ROUND_END_NOTICE]){
+  const plain=await runPhase([notice],{worker:null});assert.equal(plain.seen.inputs.length,1);assert.equal(plain.result.reviewMessage,notice);
+ }
+});
+
+test('the texts for the worker are general and hold no amount',()=>{
+ for(const text of [NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE])
+  assert.doesNotMatch(text,/\d|tic-tac|\btoe\b|checkers|chess|milestone|mission|playwright/i,text);
+ for(const notice of [NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE])assert.match(notice,/^Platform notice: /);
+ assert.equal(new Set([NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE]).size,3);
+});
+
+// ----------------------------------------------------------- gateway and bridge ----
+const message=text=>({id:'msg_synthetic',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[],logprobs:[]}]});
+const usageOf=(input,output,reasoning=0)=>({input_tokens:input,output_tokens:output,total_tokens:input+output,output_tokens_details:{reasoning_tokens:reasoning}});
+const stream=(output,usage,{id='resp_synthetic',cut=false}={})=>{
+ const response={id,object:'response',created_at:1,model,status:cut?'incomplete':'completed',...(cut?{incomplete_details:{reason:'max_output_tokens'}}:{}),output,usage,service_tier:'default'};
+ const events=[['response.created',{type:'response.created',response:{...response,status:'in_progress',output:[]}}],
+  ...output.flatMap((item,output_index)=>[['response.output_item.added',{type:'response.output_item.added',output_index,item}],['response.output_item.done',{type:'response.output_item.done',output_index,item}]]),
+  [cut?'response.incomplete':'response.completed',{type:cut?'response.incomplete':'response.completed',response}]];
+ return events.map(([event,data])=>'event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n').join('')+'data: [DONE]\n\n';
+};
+const digest=body=>createHash('sha256').update(JSON.stringify(body)).digest('hex');
+// The trusted side of a run with a counting provider: `count` says how large a request is, `answer` what comes back.
+async function gateway({worker=NATIVE_WORKER,count=()=>12000,answer=()=>({body:stream([message('synthetic reply')],usageOf(12000,20)),usage:usageOf(12000,20)}),upperTokens=120000,provider=null,live=()=>true,...rest}={}){
+ const log={counted:[],asked:[],reserved:[],settled:[],failures:[]};
+ const upstream=async body=>{log.asked.push(body);if(provider)return provider(body);const reply=answer(log.asked.length,body);return {providerRequestId:'resp_synthetic',actualTokens:reply.usage.total_tokens,contentType:'text/event-stream',...reply};};
+ upstream.countInputTokens=async body=>{log.counted.push(body);const inputTokens=count(log.counted.length,body);
+  if(inputTokens>120000)throw Object.assign(Error('GATEWAY_INPUT_COUNT_INVALID'),{requestTooLarge:true});return {inputTokens,requestHash:digest(body)};};
+ const db={rpc:async(name,args)=>{if(name==='benchmark_gateway_execution_live')return {data:live(log.asked.length)};log.reserved.push(args.p_tokens);return {data:'operation-'+log.reserved.length};}};
+ const server=createNativeHttpBridge({db,grantToken:'x'.repeat(48),trialId:'trial',executionEpoch:1,providerNamespace:'openai-responses',upperTokens,upstream,recordReceipt:async receipt=>log.settled.push(receipt.actualTokens),
+  clientToken:token,requireInputCount:true,onFailure:kind=>log.failures.push(kind),...(worker?{worker}:{}),...rest});
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+ const url='http://127.0.0.1:'+server.address().port+'/v1';
+ return {log,url,close:()=>new Promise(resolve=>server.close(resolve)),
+  post:async body=>{const response=await fetch(url+'/responses',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)});return {status:response.status,text:await response.text()};}};
+}
+// Every turn of a session offers the SDK's tools; its request for a summary offers none.
+const summary={model,stream:true,input:[{role:'user',content:[{type:'input_text',text:'synthetic'}]}]},request={...summary,tools:[{type:'function',name:'exec_command',parameters:{}}]};
+const finalResponse=text=>JSON.parse(text.split('\n').filter(line=>line.startsWith('data: {')).at(-1).slice(6)).response;
+
+test('one reply may hold as much as the request leaves room for; the reservation covers it',async()=>{
+ for(const [input,reply] of [[12000,NATIVE_WORKER.replyTokens],[120000-1024-NATIVE_WORKER.replyTokens,NATIVE_WORKER.replyTokens],[100000,120000-1024-100000],[120000-1024-4096,4096]]){
+  const run=await gateway({count:()=>input});
+  try{
+   assert.equal((await run.post(request)).status,200);
+   assert.equal(run.log.asked[0].max_output_tokens,reply,input+' tokens');
+   assert.deepEqual(run.log.reserved,[input+reply+1024]);assert.ok(run.log.reserved[0]<=120000);
+   // Only the reply's own limit differs from what was counted.
+   assert.deepEqual({...run.log.asked[0],max_output_tokens:0},{...run.log.counted[0],max_output_tokens:0});assert.ok(Object.isFrozen(run.log.asked[0]));
+  }finally{await run.close();}
+ }
+ // A limit that the client itself sets stays, and every other run keeps the fixed one.
+ const set=await gateway();try{await set.post({...request,max_output_tokens:500});assert.equal(set.log.asked[0].max_output_tokens,500);}finally{await set.close();}
+ const plain=await gateway({worker:null});try{await plain.post(request);assert.equal(plain.log.asked[0].max_output_tokens,4096);assert.deepEqual(plain.log.reserved,[12000+4096+1024]);}finally{await plain.close();}
+ const small=await gateway({upperTokens:30000,count:()=>9000});try{await small.post(request);assert.equal(small.log.asked[0].max_output_tokens,30000-9000-1024);}finally{await small.close();}
+});
+
+test('a long session that hands back its reasoning is not counted twice',async()=>{
+ const reasoning=n=>({id:'rs_'+n,type:'reasoning',summary:[],encrypted_content:'opaque-'+n});
+ const answer=n=>({body:stream([reasoning(n),message('step '+n)],usageOf(12000,900,800)),usage:usageOf(12000,900,800)});
+ const long=async worker=>{const run=await gateway({worker,answer});try{const input=[...request.input];for(let n=1;n<=40;n++){const reply=await run.post({...request,input});assert.equal(reply.status,200,'request '+n+' '+run.log.failures);input.push(reasoning(n),message('step '+n));}return run.log;}finally{await run.close();}};
+ const log=await long(NATIVE_WORKER);
+ assert.equal(log.asked.length,40);assert.deepEqual([...new Set(log.reserved)],[12000+NATIVE_WORKER.replyTokens+1024]);
+ // Where nothing else is said the headroom stays, and with it the limit.
+ await assert.rejects(long(null),/request \d+ admission/);
+ // Reasoning that no reply of this run contained is refused as before.
+ const foreign=await gateway();try{assert.equal((await foreign.post({...request,input:[reasoning(1)]})).status,403);assert.deepEqual(foreign.log.failures,['request-schema']);assert.equal(foreign.log.asked.length,0);}finally{await foreign.close();}
+});
+
+test('reasoning is recognized in the text of its own event, however the provider encrypts it for the last one',async()=>{
+ // The event of the item and the last event of the stream hold two encryptions of one reasoning; the client keeps the first.
+ const item={id:'rs_1',type:'reasoning',summary:[{text:'**Reading**',type:'summary_text'}],encrypted_content:'first-encryption'},usage=usageOf(12000,900,800);
+ const twice=stream([item,message('step')],usage).split('\n\n').map(event=>event.startsWith('event: response.completed')?event.replaceAll('first-encryption','second-encryption'):event).join('\n\n');
+ assert.match(twice,/first-encryption/);assert.match(twice,/second-encryption/);
+ for(const encrypted_content of ['first-encryption','second-encryption','foreign']){
+  const run=await gateway({answer:()=>({body:twice,usage})});
+  try{
+   assert.equal((await run.post(request)).status,200);
+   // The SDK writes the parts of a summary in its own order and an absent content as null.
+   const next=await run.post({...request,input:[...request.input,{type:'reasoning',id:'rs_1',summary:[{type:'summary_text',text:'**Reading**'}],content:null,encrypted_content},message('step')]});
+   assert.equal(next.status,encrypted_content==='foreign'?403:200,encrypted_content);
+  }finally{await run.close();}
+ }
+ // Every other run keeps the rule it had: the item of the last event, as it was.
+ for(const [encrypted_content,status] of [['first-encryption',403],['second-encryption',200]]){
+  const plain=await gateway({worker:null,answer:()=>({body:twice,usage})});
+  try{await plain.post(request);assert.equal((await plain.post({...request,input:[...request.input,{...item,encrypted_content},message('step')]})).status,status,encrypted_content);}finally{await plain.close();}
+ }
+});
+
+test('without a provider count the reply shrinks by the size of the request itself',async()=>{
+ const asked=[],reserved=[],upstream=async body=>{asked.push(body);return {providerRequestId:'resp_synthetic',actualTokens:5,usage:usageOf(3,2),contentType:'text/event-stream',body:stream([message('x')],usageOf(3,2))};};
+ const forward=(text,replyTokens)=>forwardAuthorizedModelRequest({db:{rpc:async(name,args)=>{if(name==='benchmark_gateway_execution_live')return {data:true};reserved.push(args.p_tokens);return {data:'op'};}},grantToken:'x'.repeat(48),trialId:'trial',executionEpoch:1,model,
+  requestBody:{model,input:text},upperTokens:120000,upstream,providerNamespace:'openai-responses',recordReceipt:async()=>{},reasoningProvenance:createNativeReasoningProvenance(),replyTokens});
+ await forward('short',32000);assert.equal(asked[0].max_output_tokens,32000);
+ await forward('x'.repeat(100000),32000);assert.ok(asked[1].max_output_tokens<20000&&asked[1].max_output_tokens>=4096);assert.ok(reserved[1]<=120000);
+ await assert.rejects(forward('x'.repeat(119000),32000),/GATEWAY_REQUEST_EXCEEDS_GRANT/);
+ await forward('short',null);assert.equal(asked[2].max_output_tokens,4096);
+});
+
+test('a reply that was cut off reaches the worker as a notice: its usage is settled once and nothing counts as a failure',async()=>{
+ const cut={body:stream([message('half a file')],usageOf(15000,32000),{cut:true}),usage:usageOf(15000,32000),cut:true};
+ const run=await gateway({answer:n=>n===1?cut:{body:stream([message('shorter')],usageOf(15100,50)),usage:usageOf(15100,50)}});
+ try{
+  const first=await run.post(request);assert.equal(first.status,200);assert.doesNotMatch(first.text,/half a file|response\.incomplete/);
+  const response=finalResponse(first.text);assert.equal(response.status,'completed');assert.equal(response.output[0].content[0].text,NATIVE_REPLY_CUT_NOTICE);
+  assert.deepEqual(response.usage,{input_tokens:15000,output_tokens:0,total_tokens:15000},'the SDK learns how large the conversation is, without the lost reply');
+  assert.equal(finalResponse((await run.post(request)).text).output[0].content[0].text,'shorter');
+  assert.deepEqual(run.log.settled,[47000,15150]);assert.deepEqual(run.log.failures,[]);
+ }finally{await run.close();}
+ // Every other run, and a request that is not streamed, get the reply as it is.
+ for(const [worker,body] of [[null,request],[NATIVE_WORKER,{...request,stream:false}]]){const plain=await gateway({worker,answer:()=>cut});try{assert.match((await plain.post(body)).text,/half a file/);assert.deepEqual(plain.log.failures,[]);}finally{await plain.close();}}
+});
+
+test('a conversation that no longer fits reaches the worker as a notice before anything is asked or reserved',async()=>{
+ for(const tokens of [116000,125000]){
+  const run=await gateway({count:()=>tokens});
+  try{
+   const reply=await run.post(request);assert.equal(reply.status,200,String(tokens));
+   assert.equal(finalResponse(reply.text).output[0].content[0].text,NATIVE_CONVERSATION_FULL_NOTICE);
+   assert.deepEqual([run.log.asked.length,run.log.reserved.length,run.log.failures.length],[0,0,0]);
+   assert.equal((await run.post({...request,stream:false})).status,403);assert.equal(run.log.failures.length,1);
+  }finally{await run.close();}
+  const plain=await gateway({worker:null,count:()=>tokens});try{assert.equal((await plain.post(request)).status,403);assert.equal(plain.log.failures.length,1);}finally{await plain.close();}
+ }
+ // Any other refusal stays one, for a worker as well.
+ const denied=await gateway({count:()=>-1});try{assert.equal((await denied.post(request)).status,403);assert.equal(denied.log.failures.length,1);}finally{await denied.close();}
+});
+
+test('no notice becomes the memory of a session: the summary of a conversation is asked for again with less, or says where the work is',async()=>{
+ const lastEvent=text=>JSON.parse(text.split('\n').filter(line=>line.startsWith('data: {')).at(-1).slice(6));
+ for(const tokens of [116000,125000]){
+  const run=await gateway({count:()=>tokens});
+  try{
+   // The provider's own error for it: the SDK leaves out the oldest part of the conversation and asks again.
+   const event=lastEvent((await run.post(summary)).text);
+   assert.deepEqual([event.type,event.response.status,event.response.error.code],['response.failed','failed','context_length_exceeded']);
+   assert.deepEqual([run.log.asked.length,run.log.reserved.length,run.log.failures.length],[0,0,0]);
+  }finally{await run.close();}
+  const plain=await gateway({worker:null,count:()=>tokens});try{assert.equal((await plain.post(summary)).status,403);assert.equal(plain.log.failures.length,1);}finally{await plain.close();}
+ }
+ const cut={body:stream([message('half a summary')],usageOf(110000,5000),{cut:true}),usage:usageOf(110000,5000),cut:true},run=await gateway({answer:()=>cut});
+ try{
+  assert.equal(finalResponse((await run.post(summary)).text).output[0].content[0].text,NATIVE_CONVERSATION_FULL_NEW_SESSION.trim());
+  assert.deepEqual([run.log.settled,run.log.failures],[[115000],[]]);
+ }finally{await run.close();}
+});
+
+test('a picture that the worker opened with the tool of the SDK ends no round: a sentence takes its place',async()=>{
+ const picture={type:'input_image',image_url:'data:image/png;base64,AAAA'},opened=output=>({...request,input:[...request.input,{type:'function_call',call_id:'c',name:'view_image',arguments:'{}'},{type:'function_call_output',call_id:'c',output}]});
+ const run=await gateway();
+ try{
+  for(const [output,sent] of [[[picture],[{type:'input_text',text:NATIVE_PICTURE_NOTICE}]],[[{type:'input_text',text:'kept'},picture],[{type:'input_text',text:'kept'},{type:'input_text',text:NATIVE_PICTURE_NOTICE}]],['plain text','plain text']]){
+   assert.equal((await run.post(opened(output))).status,200);assert.deepEqual(run.log.asked.at(-1).input.at(-1).output,sent);
+  }
+  assert.deepEqual(run.log.failures,[]);
+  // Nothing else about pictures changes: one in a message still needs its provenance.
+  assert.equal((await run.post({...request,input:[{role:'user',content:[picture]}]})).status,403);assert.deepEqual(run.log.failures,['request-schema']);
+ }finally{await run.close();}
+ const plain=await gateway({worker:null});try{assert.equal((await plain.post(opened([picture]))).status,403);assert.deepEqual(plain.log.failures,['request-schema']);}finally{await plain.close();}
+});
+
+test('the provider says which reply was cut off and how large a request is; a reply may take the stated time',async()=>{
+ const key='k'.repeat(40),reply=(body,type='text/event-stream')=>new Response(body,{headers:{'content-type':type}});
+ const asking=(body,options={})=>createResponsesProvider({apiKey:key,fetchImpl:async()=>reply(body),...options})({model});
+ assert.equal((await asking(stream([message('x')],usageOf(3,2),{cut:true}))).cut,true);
+ assert.equal('cut' in await asking(stream([message('x')],usageOf(3,2))),false);
+ const filtered=stream([message('x')],usageOf(3,2),{cut:true}).replaceAll('max_output_tokens','content_filter');assert.equal('cut' in await asking(filtered),false);
+ const counting=tokens=>createResponsesProvider({apiKey:key,fetchImpl:async()=>reply(JSON.stringify({object:'response.input_tokens',input_tokens:tokens}),'application/json')}).countInputTokens({model});
+ assert.equal((await counting(120000)).inputTokens,120000);
+ for(const [tokens,large] of [[120001,true],[-1,false]])await assert.rejects(counting(tokens),error=>error.message==='GATEWAY_INPUT_COUNT_INVALID'&&error.requestTooLarge===large);
+ // A refusal that generated nothing (429) is asked again. After a 5xx or an answer that broke off nobody knows what was
+ // used: neither is asked again. Counting generates nothing, and nobody else waits.
+ const told=(list,options)=>{const asked=[];return {asked,provider:createResponsesProvider({apiKey:key,...options,fetchImpl:async url=>{asked.push(new URL(url).pathname);const next=list[asked.length-1];if(next instanceof Error)throw next;
+  return typeof next==='number'?new Response('{}',{status:next}):reply(next,next.startsWith('{')?'application/json':undefined);}})};};
+ const done=stream([message('x')],usageOf(3,2)),count='{"object":"response.input_tokens","input_tokens":7}',pauses=[0,0,0];
+ const waited=told([429,429,429,done],{pauses});assert.match((await waited.provider({model})).body,/response\.completed/);assert.equal(waited.asked.length,4);
+ for(const [list,options,calls,error] of [[[429,429,429,429,done],{pauses},4,/HTTP_429/],[[400,done],{pauses},1,/HTTP_400/],[[500,done],{pauses},1,/HTTP_500/],[[503,done],{pauses},1,/HTTP_503/],[[429,504,done],{pauses},2,/HTTP_504/],[[Error('reset'),done],{pauses},1,/reset/],[[429,done],{},1,/HTTP_429/]]){
+  const run=told(list,options);await assert.rejects(run.provider({model}),error);assert.equal(run.asked.length,calls);
+ }
+ // Before every repeat the caller is asked, and a refusal of the caller ends the call.
+ const again=[],asked=told([429,429,done],{pauses});await asked.provider({model},{beforeRepeat:async()=>{again.push(asked.asked.length);}});assert.deepEqual(again,[1,2]);
+ const stopped=told([429,done],{pauses});await assert.rejects(stopped.provider({model},{beforeRepeat:async()=>{throw Error('GATEWAY_EXECUTION_STOPPED');}}),/GATEWAY_EXECUTION_STOPPED/);assert.equal(stopped.asked.length,1);
+ const counted=told([Error('reset'),502,count],{pauses});assert.equal((await counted.provider.countInputTokens({model})).inputTokens,7);assert.equal(counted.asked.length,3);
+ for(const [list,options,calls] of [[[Error('reset'),count],{},1],[[400,count],{pauses},1],[[503,503,503,503,count],{pauses},4]]){const run=told(list,options);await assert.rejects(run.provider.countInputTokens({model}),/GATEWAY_INPUT_COUNT_UNAVAILABLE/);assert.equal(run.asked.length,calls);}
+ assert.ok(NATIVE_WORKER.pauses.length>=2&&NATIVE_WORKER.pauses.every((pause,i,all)=>pause>0&&(i===0||pause>all[i-1])));
+ // The provider takes its time; only the stated one ends the call.
+ const slow=async(url,{signal})=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>resolve(reply(stream([message('late')],usageOf(3,2)))),300);signal.addEventListener('abort',()=>{clearTimeout(timer);reject(signal.reason);});});
+ await assert.rejects(createResponsesProvider({apiKey:key,fetchImpl:slow,replySeconds:0.05})({model}),/timeout/i);
+ assert.match((await createResponsesProvider({apiKey:key,fetchImpl:slow,replySeconds:5})({model})).body,/late/);
+ assert.ok(NATIVE_WORKER.replySeconds>=600);
+});
+
+test('a request is sent again only while its grant is live, under the one reservation it has',async()=>{
+ for(const stopsAfter of [1,9]){
+  let sent=0;const reserved=[],settled=[],reply=(status,body='{}')=>new Response(body,{status,headers:{'content-type':body==='{}'?'application/json':'text/event-stream'}});
+  const upstream=createResponsesProvider({apiKey:'k'.repeat(40),pauses:[0,0,0],fetchImpl:async url=>String(url).endsWith('input_tokens')?reply(200,'{"object":"response.input_tokens","input_tokens":7}'):++sent<3?reply(429):reply(200,stream([message('x')],usageOf(3,2)))});
+  const call=forwardAuthorizedModelRequest({db:{rpc:async(name,args)=>{if(/live/.test(name))return {data:sent<stopsAfter};reserved.push(args.p_tokens);return {data:'op'};}},grantToken:'x'.repeat(48),developerProjectId:'p',executionEpoch:1,model,requestBody:request,upperTokens:120000,
+   upstream,providerNamespace:'openai-responses',recordReceipt:async receipt=>settled.push(receipt.actualTokens),requireInputCount:true,replyTokens:32000});
+  if(stopsAfter===1)await assert.rejects(call,error=>error.message==='GATEWAY_UPSTREAM_UNCERTAIN'&&error.cause.message==='GATEWAY_EXECUTION_STOPPED');else await call;
+  assert.deepEqual([sent,reserved.length,settled],stopsAfter===1?[1,1,[]]:[3,1,[5]]);
+ }
+});
+
+test('after a request that the provider did not answer the round goes on with a new one, which has its own reservation and place',async()=>{
+ const patient={...NATIVE_WORKER,pauses:[0,0,0]},event=(name,data)=>new Response('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n',{status:200,headers:{'content-type':'text/event-stream'}});
+ const done=()=>new Response(stream([message('done')],usageOf(3,2)),{status:200,headers:{'content-type':'text/event-stream'}}),status=code=>()=>new Response('{}',{status:code});
+ const broken=code=>()=>{throw Object.assign(Error('socket hang up'),{code});},late=()=>{throw new DOMException('The operation was aborted due to timeout','TimeoutError');};
+ const failed=()=>event('response.failed',{type:'response.failed',response:{id:'resp_failed',status:'failed',error:{code:'server_error',message:'synthetic'}}});
+ const provider=list=>{let n=0;return createResponsesProvider({apiKey:'k'.repeat(40),pauses:patient.pauses,fetchImpl:async()=>list[n++]()});};
+ const rounds=maxCalls=>{const budget=createNativePhaseBudget();budget.begin({phase:'implementation',budget:'implementation',caps:{maxCalls,maxTokens:2000000}});return budget;};
+ const run=async(list,options={})=>{
+  const phaseBudget=options.phaseBudget??rounds(20),g=await gateway({worker:patient,provider:provider(list),...options,phaseBudget});
+  try{const answer=await g.post(request);return {...g.log,status:answer.status,said:answer.status===200?finalResponse(answer.text).output[0].content[0].text:null,round:phaseBudget.snapshot()};}finally{await g.close();}
+ };
+ for(const [name,fail] of [['a server error',status(503)],['a failure inside the stream',failed],['a connection that broke',broken('ECONNRESET')],['a provider that cannot be reached',broken('EAI_AGAIN')]]){
+  const seen=await run([fail,fail,done]);
+  assert.deepEqual([seen.status,seen.said,seen.asked.length,seen.reserved.length,seen.settled,seen.failures],[200,'done',3,3,[5],[]],name);
+  // The unanswered requests stay reserved and counted: nobody knows what they used.
+  assert.deepEqual([seen.round.calls,seen.round.settledTokens,seen.round.heldTokens],[3,5,seen.reserved[0]*2],name);
+ }
+ // It ends: with the pauses, with the round, and with the grant.
+ const never=await run(Array(9).fill(status(500)));assert.deepEqual([never.status,never.asked.length,never.settled,never.failures],[403,4,[],['upstream-uncertain']]);
+ const last=await run([status(500),done],{phaseBudget:rounds(1),roundEnd:()=>true});assert.deepEqual([last.status,last.said,last.asked.length,last.failures],[200,NATIVE_ROUND_END_NOTICE,1,[]]);
+ const stopped=await run([status(500),done],{live:asked=>asked<1});assert.deepEqual([stopped.status,stopped.asked.length,stopped.failures],[403,1,['authorization']]);
+ // A reply that took too long, a request the provider does not want, and usage that could not be recorded are not asked anew,
+ // and a run without a delivery plan keeps the rule it had.
+ for(const [list,options] of [[[late,done],{}],[[status(400),done],{}],[[done,done],{recordReceipt:async()=>{throw Error('GATEWAY_LEDGER_RECEIPT_REJECTED');}}],[[status(503),done],{worker:null}]]){
+  const seen=await run(list,options);assert.deepEqual([seen.status,seen.asked.length,seen.failures],[403,1,['upstream-uncertain']]);
+ }
+});
+
+test('the call to the provider waits through silence, follows no redirect and ends with its signal',async()=>{
+ const seen=[],server=createServer((req,res)=>{let raw='';req.on('data',part=>{raw+=part;});req.on('end',()=>{
+  seen.push([req.method,req.url,req.headers.authorization,raw]);
+  if(req.url==='/moved'){res.writeHead(307,{location:'/v1/responses'});return res.end();}
+  if(req.url==='/broken'){res.writeHead(200,{'content-type':'text/event-stream'});res.write('half');return setTimeout(()=>res.destroy(),20);}
+  if(req.url==='/never')return;
+  res.writeHead(req.url==='/refused'?429:200,{'content-type':'text/event-stream'});res.write('event: „first“\n\n');setTimeout(()=>res.end('event: last 王\n\n'),200);
+ });});
+ let connections=0;server.on('connection',()=>connections++);
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const {port}=server.address(),ask=(path,ms=5000,body='{"text":"Zähler 😀"}')=>patientFetch(new URL('http://127.0.0.1:'+port+path),{method:'POST',redirect:'error',headers:{authorization:'Bearer synthetic','content-type':'application/json'},body,signal:AbortSignal.timeout(ms)});
+ try{
+  const reply=await ask('/v1/responses');
+  assert.deepEqual([reply.ok,reply.status,reply.headers.get('Content-Type'),reply.headers.get('x-none'),await reply.text()],[true,200,'text/event-stream',null,'event: „first“\n\nevent: last 王\n\n']);
+  assert.deepEqual(seen[0],['POST','/v1/responses','Bearer synthetic','{"text":"Zähler 😀"}']);
+  const refused=await ask('/refused');assert.deepEqual([refused.ok,refused.status],[false,429]);
+  const moved=await ask('/moved');assert.deepEqual([moved.ok,moved.status],[false,307]);assert.equal(seen.at(-1)[1],'/moved','the credential goes nowhere else');
+  assert.equal(connections,seen.length,'no request goes over a connection that the provider may be closing');
+  await assert.rejects(ask('/broken'),/aborted|reset|hang up/i);await assert.rejects(ask('/never',50),/abort|timeout/i);
+ }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+ await assert.rejects(ask('/v1/responses'),/ECONNREFUSED/);
+ assert.match(read('scripts/benchmark/native-development-host.mjs'),/replySeconds:worker\.replySeconds,pauses:worker\.pauses,fetchImpl:patientFetch/);
+ assert.match(read('scripts/benchmark/native-sdk-input-count-probe.mjs'),/fetchImpl:patientFetch/,'the qualification asks the real provider the same way');
+});
+
+test('the host makes a worker of every phase under a delivery plan and of no other run',()=>{
+ const host=read('scripts/benchmark/native-development-host.mjs'),child=read('scripts/benchmark/native-development-child.mjs');
+ assert.match(host,/const worker=planGated&&!forecastRules\?NATIVE_WORKER:null;/);
+ assert.ok(host.indexOf('const worker=')>host.lastIndexOf('forecastRules=true'),'the kind of the run is decided before');
+ assert.match(host,/createResponsesProvider\(\{[^}]*\.\.\.\(worker\?\{replySeconds:worker\.replySeconds,pauses:worker\.pauses,fetchImpl:patientFetch\}:\{\}\)\}\)/);
+ assert.match(host,/phaseBudget,worker,/);
+ assert.match(host,/,\.\.\.\(worker\?\['--setenv','KATIE_NATIVE_WORKER','1'\]:\[\]\)/);
+ assert.match(child,/const worker=process\.env\.KATIE_NATIVE_WORKER==='1'\?NATIVE_WORKER:null;/);
+ assert.match(child,/nativeCodexConfig\(gateway,worker,phase\)/);assert.match(child,/nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\),worker\)/);assert.match(child,/reviewImages,unchanged,worker:worker&&restored\?\{\.\.\.worker,unchangedTurns:1\}:worker,/);
+ // The real SDK does it in the real container, and the real provider counts the requests that come out of it.
+ const qualification=read('.github/workflows/benchmark-gateway-qualification.yml');
+ assert.match(qualification,/KATIE_NATIVE_PROBE_WORKER: '1'\n(?: {10}.*\n)*? {10}KATIE_NATIVE_PROBE_CAPTURE_FIRST_REQUESTS: '1'/);
+ assert.match(qualification,/tests\/native-worker-room\.test\.mjs/);
+});
+
+// ----------------------------------------------------------------- real SDK ----
+// Runs where the pinned SDK is installed (see native-round-end.test.mjs); the gateway qualification requires it.
+const sdk=await import('@openai/codex-sdk').then(module=>module.Codex,()=>null);
+if(process.env.KATIE_REQUIRE_NATIVE_SDK==='1')assert.ok(sdk,'the pinned SDK is required here');
+const workspace=()=>{
+ const scratch=mkdtempSync(join(scratchRoot,'sdk-')),home=join(scratch,'home'),state=join(home,'.codex'),root=join(scratch,'work');
+ mkdirSync(state,{recursive:true});mkdirSync(root,{recursive:true});
+ execFileSync('git',['init','-q',root]);execFileSync('git',['-C',root,'-c','user.email=worker@example.invalid','-c','user.name=worker','commit','-q','--allow-empty','-m','baseline'],{stdio:'ignore'});
+ return {home,state,root};
+};
+const call=(n,name,args)=>({id:'fc_'+n,type:'function_call',name,call_id:'call_'+n,status:'completed',arguments:JSON.stringify(args)}),command=(n,cmd)=>call(n,'exec_command',{cmd,max_output_tokens:60000});
+const reasoning=n=>({id:'rs_'+n,type:'reasoning',summary:[],encrypted_content:Buffer.from('synthetic-reasoning-'+n).toString('base64')});
+const reply=(output,usage,extra={})=>({body:stream(output,usage,extra),usage,...(extra.cut?{cut:true}:{})});
+const text=body=>JSON.stringify(body.input);
+if(sdk)test('with the real SDK, a worker reasons, reads a long output whole, survives a cut reply, summarizes a long conversation and starts again after an empty round',async()=>{
+ const {home,state,root}=workspace();
+ // One letter more than the worker is given of an output would lose its middle.
+ const long="node -e \"process.stdout.write('A'.repeat(15000)+'MIDDLE'+'B'.repeat(15000))\"";
+ const script=[
+  ()=>reply([reasoning(1),command(1,long)],usageOf(12000,900,800)),
+  ()=>reply([message('a file that is far too long')],usageOf(20000,32000,2000),{cut:true}),
+  // This reply reports a conversation at the size at which the SDK has to summarize it.
+  ()=>reply([reasoning(3),command(3,"printf 'kept' > notes.txt")],usageOf(NATIVE_WORKER.compactTokens+5000,900,800)),
+  ()=>reply([message('SUMMARY OF THE WORK SO FAR')],usageOf(30000,300,100)),
+  ()=>reply([message('Done with the first session.')],usageOf(9000,50,20)),
+  ()=>reply([message('Written in the follow-up.')],usageOf(9000,50,20))
+ ];
+ const run=await gateway({answer:n=>script[n-1]()});
+ try{
+  // The configuration of the worker, at a port of this test: another file uses the fixed one at the same time.
+  writeFileSync(join(state,'config.toml'),nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER).replace(NATIVE_GATEWAY_URL,run.url));
+  const answers=[true,false],events=[];
+  const result=await executeSharedNativePhase({Codex:sdk,arm:'full',phase:'implementation',gateway:run.url,bearer:token,model:'gpt-5.3-codex',home,state,root,prompt:'Synthetic qualification only.',
+   sandboxMode:'danger-full-access',worker:NATIVE_WORKER,unchanged:async()=>answers.shift(),onEvent:event=>{events.push(event.type);}});
+  assert.equal(result.reviewMessage,'Written in the follow-up.');assert.equal(events.includes('turn.failed'),false);
+  assert.deepEqual(run.log.failures,[]);assert.equal(run.log.asked.length,script.length,'one provider call for every reply of the script');
+  const asked=run.log.asked;
+  for(const body of asked)assert.equal(body.reasoning?.effort,NATIVE_WORKER.effort,'every request reasons');
+  assert.ok(text(asked[1]).includes('A'.repeat(15000)+'MIDDLE'+'B'.repeat(15000)),'a long command output reaches the model whole');
+  assert.ok(asked[1].input.some(item=>item.type==='reasoning'),'the reasoning of the round is handed back');
+  assert.ok(text(asked[2]).includes(NATIVE_REPLY_CUT_FOLLOW_UP)&&!text(asked[2]).includes('far too long'),'the session goes on after the cut reply');
+  assert.ok(!asked[3].tools?.length&&text(asked[4]).includes('SUMMARY OF THE WORK SO FAR')&&!text(asked[4]).includes('MIDDLE'),'a summary replaces the older part of the conversation');
+  assert.equal(readFileSync(join(root,'notes.txt'),'utf8'),'kept');
+  assert.ok(text(asked[5]).includes(NATIVE_UNCHANGED_FOLLOW_UP));
+ }finally{await run.close();}
+});
+
+const options=(run,at,phase='implementation')=>{
+ writeFileSync(join(at.state,'config.toml'),nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER,phase).replace(NATIVE_GATEWAY_URL,run.url));
+ return {Codex:sdk,arm:'full',phase,gateway:run.url,bearer:token,model:'gpt-5.3-codex',...at,prompt:'Synthetic qualification only.',worker:NATIVE_WORKER,
+  ...(phase==='implementation'?{sandboxMode:'danger-full-access',unchanged:async()=>false}:{})};
+};
+if(sdk)test('with the real SDK, a conversation that is too long to be summarized at once is summarized without its oldest part, and no notice becomes a summary',async()=>{
+ // Twelve whole outputs in one reply: more than one request can hold, whether it goes on or asks for the summary.
+ const output=n=>command(n,`node -e "process.stdout.write('OUTPUT-${n}-'+'x'.repeat(39000))"`),size=body=>Math.ceil(Buffer.byteLength(JSON.stringify(body))/4);
+ for(const cut of [false,true]){
+  const run=await gateway({count:(n,body)=>size(body),answer:(n,body)=>{const usage=usageOf(size(body),200,50);
+   return body.tools?.length?reply(n===1?Array.from({length:12},(_,i)=>output(i+1)):[message('Finished.')],usage):reply([message(cut?'half':'SUMMARY OF THE WORK SO FAR')],usage,{cut});}});
+  try{
+   const result=await executeSharedNativePhase(options(run,workspace()));
+   assert.equal(result.reviewMessage,'Finished.');assert.deepEqual(run.log.failures,[]);
+   assert.equal(run.log.asked.length,3,'one reply, one summary, one reply: what is too long is asked of nobody');assert.ok(run.log.counted.length>3);
+   const [,summarized,next]=run.log.asked;
+   assert.ok(!summarized.tools?.length&&!text(summarized).includes('OUTPUT-1-')&&text(summarized).includes('OUTPUT-12-'),'the oldest part is left out');
+   assert.ok(text(next).includes('Synthetic qualification only.')&&!text(next).includes('Platform notice'));
+   assert.ok(text(next).includes(cut?NATIVE_CONVERSATION_FULL_NEW_SESSION.trim():'SUMMARY OF THE WORK SO FAR'));
+  }finally{await run.close();}
+ }
+});
+
+if(sdk)test('with the real SDK, a review keeps everything it has seen up to the limit of a request',async()=>{
+ // The provider reports a conversation above the size at which a writing session is summarized, then one that is full.
+ const sizes=[12000,NATIVE_WORKER.compactTokens+5000,114000,118000,12000];
+ const run=await gateway({count:n=>sizes[n-1],answer:n=>reply([n<=3?command(n,'printf SEEN-'+n):message('PASS')],usageOf(sizes[run.log.counted.length-1],200,50))});
+ try{
+  const result=await executeSharedNativePhase(options(run,workspace(),'review'));
+  assert.equal(result.reviewMessage,'PASS');assert.deepEqual(run.log.failures,[]);
+  const {counted,asked}=run.log;
+  assert.equal(counted.length,5);assert.ok(counted.every(body=>body.tools?.length>0),'no summary');
+  assert.ok(text(counted[3]).includes('printf SEEN-1')&&text(counted[3]).includes('printf SEEN-3'));
+  assert.equal(asked.length,4);assert.ok(text(asked[3]).includes(NATIVE_CONVERSATION_FULL_NEW_REVIEW.trim().slice(0,80))&&!text(asked[3]).includes('SEEN-'),'a full review starts anew');
+ }finally{await run.close();}
+});
+
+if(sdk)test('with the real SDK, a worker has no sub-agents, and a picture that it opens ends nothing',async()=>{
+ const at=workspace(),usage=usageOf(12000,200,50);
+ writeFileSync(join(at.root,'picture.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64'));
+ const run=await gateway({answer:n=>reply([n===1?call(1,'view_image',{path:join(at.root,'picture.png')}):message('Finished.')],usage)});
+ try{
+  const result=await executeSharedNativePhase(options(run,at));
+  assert.equal(result.reviewMessage,'Finished.');assert.deepEqual(run.log.failures,[]);assert.equal(run.log.asked.length,2);
+  assert.deepEqual(run.log.asked[1].input.at(-1).output,[{type:'input_text',text:NATIVE_PICTURE_NOTICE}]);
+  assert.doesNotMatch(JSON.stringify(run.log.asked[0].tools),/spawn_agent|multi_agent/);
+ }finally{await run.close();}
+});

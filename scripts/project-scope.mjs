@@ -7,7 +7,7 @@ export function assertProjectScope(request,workspace=process.cwd(),verifyCommitt
  const git=args=>execFileSync('git',['-c','core.fsmonitor=false',...args],{cwd:workspace,encoding:'utf8',timeout:10000,maxBuffer:1024*1024});
  git(['merge-base','--is-ancestor',c.baselineSha,'HEAD']);git(['merge-base','--is-ancestor',c.baseSha,'HEAD']);
  const changed=git(['diff',...(verifyCommitted?[]:['--cached']),'--no-ext-diff','--no-renames','--name-only','-z',c.baselineSha,...(verifyCommitted?['HEAD']:['--'])]).split('\0').filter(Boolean);
- if(!changed.length)throw Error('Project produced no cumulative change');
+ if(!changed.length)throw Error('No file was changed: the candidate is identical to the approved baseline');
  for(const path of changed){if(path.split('/').some(p=>p==='.github'||p==='.git'||p==='node_modules'||p.startsWith('.env')||/^(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc|vercel\.json|next\.config\.[a-z]+)$/.test(p)))throw Error('Project publishing denied: protected configuration '+path);if(!(c.cumulativePaths??c.allowedPaths).some(p=>path===p||p.endsWith('/')&&path.startsWith(p)))throw Error('Project publishing denied: unapproved path '+path);const mode=git(['ls-files','--stage','--',path]).split(' ')[0];if(mode==='120000'||mode==='160000')throw Error('Project publishing denied: symlinks and submodules are unavailable');}
  if(c.cumulativePaths){
   const delta=git(['diff',...(verifyCommitted?[]:['--cached']),'--no-ext-diff','--no-renames','--name-only','-z',c.baseSha,...(verifyCommitted?['HEAD']:['--'])]).split('\0').filter(Boolean);

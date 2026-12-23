@@ -110,7 +110,7 @@ function mission({history=[],covered=true,profile=null,research='Reviewed resear
   catch(error){jobs.splice(jobs.indexOf(job),1);return {error:error.message,saved:error.partial};}
   Object.assign(job,{status:'completed',result:commits.at(-1).p_result});return {commit:commits.at(-1)};
  };
- return {m,run,commits,inputs,jobs};
+ return {m,run,commits,inputs,jobs,missions};
 }
 const review=(verdict,findings='Checked.')=>JSON.stringify({verdict,findings,checks:PROJECT_ACCEPTANCE_IDS.map((id,i)=>({id,passed:verdict==='approve'||i>0,evidence:verdict==='approve'||i>0?'Checked.':findings}))});
 
@@ -286,17 +286,28 @@ test('a writer that starts from a valid version without room gets its measured n
 });
 // The names of a refused plan are its writer's. PostgreSQL refuses a text that ends in half an emoji, and the answer with it.
 test('a refusal that names long names with emoji is saved whole, wherever it is cut',async()=>{
- const step={action:'expectText',selector:'body',value:'Moved'};
+ const step={action:'expectText',selector:'body',value:'Moved'},HALF=/\\ud[89a-f][0-9a-f]{2}/i;
+ /** One pass of the mission worker for the first assignment of h: what it saves. */
+ const pass=async(h,model)=>{
+  const job={id:randomUUID(),mission_id:h.m.id,job_key:'compose',role:'compose',agent_id:h.m.team[0].id,instruction:'Write it.',status:'running',payload:{},result:null,dependencies:[],attempts:1,lease:randomUUID()},commits=[];let free=true;
+  h.jobs.push(job);
+  const {runMissionBatch}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},...room,'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},'@/lib/missions/store':{readMission:async id=>h.missions.get(id),
+   rpc:async(name,args)=>{if(name==='commit_mission_work'){commits.push(args);return true;}if(!name.startsWith('claim_mission_work')||!free)return null;free=false;return {mission:h.m,job};}}})('@/lib/missions/worker');
+  await runMissionBatch(model);assert.equal(commits.length,1);assert.doesNotMatch(JSON.stringify(commits),HALF,'no half of a character');
+  return commits[0].p_result;
+ };
  for(const shift of [0,1]){
   const names=Array.from({length:12},(_,i)=>'x'.repeat(shift)+String.fromCharCode(97+i)+'\u{1F3B2}'.repeat(60)),wrong={...contract,scenarios:names.map(name=>({name,steps:[step]}))};
-  const h=mission(),job={id:randomUUID(),mission_id:h.m.id,job_key:'compose',role:'compose',agent_id:h.m.team[0].id,instruction:'Write it.',status:'running',payload:{},result:null,dependencies:[],attempts:1,lease:randomUUID()},commits=[];let free=true;
-  h.jobs.push(job);
-  const {runMissionBatch}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},...room,'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},'@/lib/missions/store':{readMission:async()=>({mission:h.m,jobs:h.jobs}),
-   rpc:async(name,args)=>{if(name==='commit_mission_work'){commits.push(args);return true;}if(!name.startsWith('claim_mission_work')||!free)return null;free=false;return {mission:h.m,job};}}})('@/lib/missions/worker');
-  await runMissionBatch(async()=>({text:JSON.stringify(plan(2,{milestones:[{title:'Board',instruction:'Build it.',contract:wrong}],finalContract:wrong})),model:'fixture'}));
-  const saved=commits[0].p_result;assert.match(saved.detail,/^Invalid project specification: Scenarios require/);
+  const saved=await pass(mission(),async()=>({text:JSON.stringify(plan(2,{milestones:[{title:'Board',instruction:'Build it.',contract:wrong}],finalContract:wrong})),model:'fixture'}));
+  assert.match(saved.detail,/^Invalid project specification: Scenarios require/);
   assert.deepEqual([saved.detail.length>=599,saved.specificationValidationFeedback.length>=900],[true,true]);
-  assert.doesNotMatch(JSON.stringify(commits),/\\ud[89a-f][0-9a-f]{2}/i,'no half of a character');
+ }
+ // The refusal of an earlier version is shown to the next writer, and saved again when that writer gets no answer.
+ for(const shift of [0,1]){
+  const refused=JSON.parse(gameText(2));refused.game.rules.rules[0].category='x'.repeat(shift)+'\u{1F3B2}'.repeat(1500);
+  const h=mission({profile:'game',history:written([[{text:gameText(1)},refusal(1)],[{text:JSON.stringify(refused)},refusal(2)]])});
+  const told=(await pass(h,async()=>{throw Error('Provider unavailable');})).specificationValidationFeedback;
+  assert.ok(told.length>=1999&&told.includes('\u{1F3B2}'),String(told.length));
  }
 });
 
@@ -309,11 +320,11 @@ test('the writer learns every path and every scenario that its form refuses, by 
  assert.ok((await h.run('compose','compose',text(3),{result:first.saved})).commit);
  const told=h.inputs[1].shown.specificationValidationFeedback.split('\n');
  assert.equal(told.length,2);
- assert.match(told[0],/below app\/, apps\/, components\/, lib\/, public\/, tests\/ or docs\/, in letters, digits and _ \. - \[ \] only\. Refused: tests\/; \.env$/);
- assert.match(told[1],/never html, body, :root or \*\. Refused: Reset the board; Reload$/);
+ assert.match(told[0],/below app\/, apps\/, components\/, lib\/, public\/, tests\/ or docs\/, never one of these directories itself, in letters, digits and _ \. - \[ \] only, with no \.env, \.github or node_modules in it\. Refused: "tests\/"; "\.env"$/);
+ assert.match(told[1],/never html, body, :root or \*\. Refused: "Reset the board"; "Reload"$/);
  // The rules themselves are what they were: one name for a directory below the root, one element for a text.
  assert.ok(validateProjectPlan(plan(4,{allowedPaths:['tests/board/']})));
- for(const selector of ['*','HTML',':root'])assert.throws(()=>validateProjectPlan(plan(5,{finalContract:{...contract,scenarios:[{name:'Whole page',steps:[{action:'expectVisible',selector}]}]}})),/Refused: Whole page$/);
+ for(const selector of ['*','HTML',':root'])assert.throws(()=>validateProjectPlan(plan(5,{finalContract:{...contract,scenarios:[{name:'Whole page',steps:[{action:'expectVisible',selector}]}]}})),/Refused: "Whole page"$/);
 });
 test('a saved plan is only read from the same project',async()=>{
  const h=mission({history:written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]])});

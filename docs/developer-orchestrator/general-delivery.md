@@ -25,6 +25,18 @@ amounts, fail closed) are unchanged.
   repair rounds, management turns, percentages). The policy file documents each
   value. Platform bounds that no policy file may exceed live in SQL
   (`developer_delivery_platform()`).
+- What was observed raises the cap of a coding phase and never lowers it below
+  the policy's prior for its scope. A run that ended after a few calls shows what
+  it used, not what the work needs. When the cap followed the observation alone,
+  one run that wrote nothing gave the next one a fifth of the room, and that one
+  could not write anything either. The same holds for the seconds of a call, from
+  which the number of runs follows.
+- A plan carries the digest of the policy that sized it. Under the owner's
+  standing authorization the next run always gets the caps of the policy the
+  server runs: a decided plan of another policy is not continued and a waiting
+  proposal of another policy is not committed, a new one is made and decided in
+  the same pass (`sizedByAnotherPolicy`, lib/projects/delivery-upkeep.ts). Where
+  the owner decides, the owner's decision and the owner's proposal stand.
 - The plan states two different amounts and they must not be confused:
   the **maximum authorized exposure** (what every ledger is raised to cover,
   the worst case) and the **expected cost** (what the remaining work is
@@ -591,15 +603,72 @@ another commit than the claimed release, or the run stops before it receives its
   (`native-development-child-contained-probe.mjs`, source-write step). The
   worker is also told that any other way of writing a file is acceptable and
   that a missing editing tool is no reason to stop.
-- A writing turn (implementation or repair) of a plan-governed run that leaves
-  nothing to commit (no tracked change against the committed candidate and no
-  untracked file) is followed up once, in the same session, with a fixed note
-  (`NATIVE_UNCHANGED_FOLLOW_UP`). A work tree that carries restored work in
-  progress is not such a turn. The follow-up belongs to the same phase
-  instance: its calls are metered and capped by the same phase budget, and it
-  takes no additional plan round. If nothing changed afterwards either, the
-  lifecycle stops the run for lack of progress as before.
-  Tests: `tests/native-worker-editing.test.mjs`.
+- **How the worker of a plan-governed run works** is one record,
+  `NATIVE_WORKER` in `shared-native-policy.mjs`. The host passes it to the
+  gateway bridge and tells the worker process with `KATIE_NATIVE_WORKER`; every
+  other authority kind keeps the plain session. It exists because the first real
+  runs of a new project wrote no file at all, each for another reason below.
+  - *It reasons.* The SDK sends no reasoning effort for a model it has no data
+    for, and the provider then lets the model answer without any reasoning. Every
+    session states the effort.
+  - *A reply has room.* The gateway sets the reply's limit: `replyTokens`,
+    reasoning included, or what the request leaves of its 120,000 tokens, but
+    never less than 4,096. With the provider's own count of the request nothing
+    is added for reasoning that is handed back, because the count holds it
+    already. A reply may take `replySeconds`; the host asks with `patientFetch`,
+    because the built-in fetch gives up after five silent minutes.
+  - *A busy provider does not end it.* A request that the provider refuses with 429
+    (nothing was generated) is sent again after `pauses`, while its grant is live.
+    After a 5xx or an answer that broke off it is not, because its usage is unknown:
+    it keeps its reservation, and after the same pauses the round goes on with a new
+    request, which has a reservation and a place in the round of its own. The free
+    count of a request is asked again after any failure of the moment.
+  - *A command output reaches it.* 40,000 bytes instead of the SDK's 10,000 for
+    an unknown model. When the conversation of a writing phase reaches
+    `compactTokens`, the SDK replaces its older part by a summary, which costs
+    one call. No notice may take the place of that summary, because it is all the
+    session knows afterwards: for a conversation that is too long to be
+    summarized the bridge answers with the provider's own error, so that the SDK
+    leaves out the oldest part and asks again, and a summary that was cut off is
+    replaced by the sentence that tells a new session where the work is. The
+    approved request stands in the prompt only as long as a summary keeps the
+    prompt whole (`promptRequestBytes`); a longer one is read from its file. A
+    review is never summarized, because a summary keeps neither the screenshots
+    nor the differences it judges.
+  - *It works alone and with text.* The SDK's sub-agents are switched off: it
+    offers them with models that no grant covers. A picture that the worker opens
+    with the SDK's own tool is replaced by a sentence (`NATIVE_PICTURE_NOTICE`),
+    because the refusal of such a request would end the round. The screenshots of
+    a review are attached to its request as before.
+  - *It is told how a turn ends*: a reply without a command ends it, and nobody
+    reads a plan, a question or an offer.
+- **A turn that ended before the work was done goes on**, at most
+  `continuations` times in one phase instance and always inside its request and
+  token cap; no additional plan round is taken.
+  - A writing turn (implementation or repair) that leaves nothing to commit (no
+    tracked change against the committed candidate and no untracked file) is told
+    so in the same session, also against its own report
+    (`NATIVE_UNCHANGED_FOLLOW_UP`). When it changes nothing again, the round
+    starts anew in a new session, because the old one believes its report. After
+    `unchangedTurns` of them the lifecycle stops the run for lack of progress. In
+    a work tree that a run restored with unfinished work, a turn that changed
+    nothing further is told so once, in its own session (`worktreeState`); what
+    was restored is committed and verified in any case.
+  - A reply that was cut off at its limit reaches the worker as a notice of the
+    platform instead of half a command (`NATIVE_REPLY_CUT_NOTICE`). Its usage is
+    settled, and the session goes on with shorter replies.
+  - A conversation that has no room for another request is refused before
+    anything is reserved. It reaches the worker as a notice as well
+    (`NATIVE_CONVERSATION_FULL_NOTICE`), and the round goes on in a new session
+    with the files as they are. A review starts anew with its screenshots.
+  - A review that still ends with one of these two notices has no verdict and
+    fails like any incomplete turn.
+  Tests: `tests/native-worker-room.test.mjs` (with the real SDK in the gateway
+  qualification, which also lets the real provider count the real first requests
+  of the four phases), `tests/native-worker-editing.test.mjs`.
+- A run whose candidate is identical to its baseline says so ("No file was
+  changed"), and its stop carries that sentence. Before, it was reported as a
+  violation of the approved scope that nobody had committed.
 - A worker sees the same locked packages as the trusted verifier. The
   development workflow installs the SDK beside the locked dependencies
   without discarding the lockfile and fails if the manifest or the lockfile
@@ -626,9 +695,9 @@ another commit than the claimed release, or the run stops before it receives its
   reaches its call or token cap ends as a finished turn. The gateway bridge
   answers the next request itself with a fixed notice
   (`NATIVE_ROUND_END_NOTICE`): no provider is called, nothing is reserved or
-  charged, the cap on provider calls holds exactly. The lifecycle then commits
-  and verifies what the round changed and continues with the plan's next
-  round. A review that reaches its cap has no verdict and still stops the run
+  charged, the cap on provider calls holds exactly. No further turn follows. The
+  lifecycle then commits and verifies what the round changed and continues with
+  the plan's next round. A review that reaches its cap has no verdict and still stops the run
   (`plan_exhausted`), as does every run without a delivery plan.
   Tests: `tests/native-round-end.test.mjs` (with the real SDK in the gateway
   qualification).
@@ -836,8 +905,12 @@ requirement is removed to make it fit.
 - **Refused paths and scenarios are named, all at once.** A writer has few drafts,
   and a rule that names no place is answered with the same mistake again. The
   refusal of a plan therefore lists every entry of `allowedPaths` and every
-  browser scenario that has to change, with the rule of each
-  (`validateProjectPlan`), and the writer reads both rules before its first draft.
+  browser scenario that has to change, quoted and with the rule of each
+  (`validateProjectPlan`). The writer reads 2,000 characters of a refusal: both
+  rules are always in them, and names that find no room are counted. Before its
+  first draft it hears both rules, whether or not the repository could be read
+  (`specificationPhaseRule`). Recovery does not take the names for a reason: a
+  scenario about a wrong password is no missing permission.
 - **When a size is measured.** The mission worker measures every draft of a
   plan before its review is paid for: a new draft, a saved draft and a
   composition that was taken over from an earlier mission. The project worker
@@ -952,11 +1025,14 @@ requirement is removed to make it fit.
   receipts. Above 24,000 the evidence cites the saved visual review of the
   finished work instead of repeating it (`visualReviewRef`), and the newest run
   of each phase and milestone stands for the earlier ones
-  (`earlierRunsNotShown` counts them). Every request of the assessment reads the
-  cited review again. The request for the report leaves out the excerpts of the
-  source where it has no room for them, then the steps of the browser contract
-  and at last what the review says about each screen (`receiptsNote`). The
-  independent review shows everything.
+  (`earlierRunsNotShown` counts them). Where the evidence would still have more
+  than 29,000, the checks that passed on the deployed page stand for the same
+  checks of the pull request, and `projectAcceptance` says so. A plan that is
+  admitted can therefore be assessed, however long the names of its checks are.
+  Every request of the assessment reads the cited review again. The request for
+  the report leaves out the excerpts of the source where it has no room for them,
+  then the steps of the browser contract and at last what the review says about
+  each screen (`receiptsNote`). The independent review shows everything.
 - **One marker.** Both dispatches write the project marker of the coding
   request with `projectMarkerContext`, and the plan is measured with the same
   function, so the measured size is the size of the marker. The dispatch of an

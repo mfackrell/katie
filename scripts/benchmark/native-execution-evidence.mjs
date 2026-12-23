@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
+import {lstatSync,readFileSync,readlinkSync} from 'node:fs';
+import {join} from 'node:path';
 export const NATIVE_EXECUTION_EVIDENCE_VERSION='bounded-execution-v1';
 const hash=value=>createHash('sha256').update(String(value??'')).digest('hex');
 export function sanitizeEvidence(value,secrets=[],limit=1600){
@@ -40,6 +42,19 @@ export function worktreeMatchesHead(root){
   return execFileSync('git',['-c','core.hooksPath=/dev/null','status','--porcelain=v1','-z','--untracked-files=all'],
    {cwd:root,timeout:60000,maxBuffer:64*1024*1024,stdio:['ignore','pipe','ignore']}).length===0;
  }catch{return false;}
+}
+// What the work tree holds beyond its commit, as one value: two equal values mean that nothing was written in between, also in a
+// tree that a run restored with unfinished work. Null when it cannot be told.
+export function worktreeState(root){
+ const git=(...args)=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:root,timeout:60000,maxBuffer:64*1024*1024,stdio:['ignore','pipe','ignore']});
+ try{
+  const state=createHash('sha256').update(git('diff','--no-ext-diff','--no-textconv','--binary','HEAD'));
+  for(const path of git('ls-files','-z','--others','--exclude-standard').toString().split('\0').filter(Boolean)){
+   const file=join(root,path),stat=lstatSync(file);
+   state.update('\0'+path+'\0'+(stat.mode&0o111)+'\0').update(stat.isSymbolicLink()?readlinkSync(file):stat.isFile()?readFileSync(file):'');
+  }
+  return state.digest('hex');
+ }catch{return null;}
 }
 export function worktreeEvidence(root,secrets=[]){
  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd:root,encoding:'utf8',timeout:10000,maxBuffer:256*1024});

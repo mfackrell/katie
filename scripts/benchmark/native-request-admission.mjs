@@ -48,30 +48,34 @@ const textParts=(x,imageProvenance,onImage)=>{
  }
  return true;
 };
-const reasoningKey=(item,model)=>createHash('sha256').update(JSON.stringify([model,item.id,item.encrypted_content,item.summary??[],item.content??[]])).digest('hex');
+const reasoningKey=(item,model,summary=item.summary??[],content=item.content??[])=>createHash('sha256').update(JSON.stringify([model,item.id,item.encrypted_content,summary,content])).digest('hex');
+const reasoningTexts=list=>(Array.isArray(list)?list:[]).map(part=>[part?.type,part?.text]);
 
 // Scope is one trusted bridge/grant, never caller-supplied evidence. OpenAI's
 // Responses contract defines encrypted_content as encrypted reasoning tokens;
 // max_output_tokens bounds all generated tokens, including hidden reasoning.
 // https://developers.openai.com/api/reference/resources/responses/methods/create
-export function createNativeReasoningProvenance({usageOptional=false}={}){
- const caps=new Map();
+// `ownEvents` (plan-governed runs): the client keeps the item of its own event and writes its parts in its own order. The
+// provider may encrypt the same reasoning once more for the last event, so both texts of one stream belong to it. Every
+// other run keeps the item of the last event only.
+export function createNativeReasoningProvenance({usageOptional=false,ownEvents=false}={}){
+ const caps=new Map(),keyOf=(item,model)=>ownEvents?reasoningKey(item,model,reasoningTexts(item.summary),reasoningTexts(item.content)):reasoningKey(item,model);
  return {
-  bound(item,model){return caps.get(reasoningKey(item,model));},
+  bound(item,model){return caps.get(keyOf(item,model));},
   remember(result,model,outputCap){
-   let terminal;
+   let terminal;const finished=[];
    if(result.contentType?.includes('text/event-stream')){
     for(const line of result.body.split('\n')){
      if(!line.startsWith('data: '))continue;
-     try{const e=JSON.parse(line.slice(6));if(e.type==='response.completed')terminal=e.response;}catch{}
+     try{const e=JSON.parse(line.slice(6));if(e.type==='response.completed')terminal=e.response;else if(ownEvents&&e.type==='response.output_item.done')finished.push(e.item);}catch{}
     }
    }else{try{terminal=JSON.parse(result.body);}catch{}}
    if(terminal?.status!=='completed'||terminal.id!==result.providerRequestId||!Array.isArray(terminal.output))return;
    if((!usageOptional||result.actualTokens!==null)&&(terminal.usage?.total_tokens!==result.actualTokens||
       !Number.isSafeInteger(terminal.usage?.output_tokens)||terminal.usage.output_tokens<0||terminal.usage.output_tokens>outputCap))return;
-   for(const item of terminal.output){
+   for(const item of [...terminal.output,...finished]){
     if(item?.type!=='reasoning'||typeof item.id!=='string'||typeof item.encrypted_content!=='string'||!item.encrypted_content)continue;
-    const key=reasoningKey(item,model);
+    const key=keyOf(item,model);
     // Existing provenance can never be replaced with a smaller bound.
     caps.set(key,Math.max(caps.get(key)??0,outputCap));
    }

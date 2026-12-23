@@ -11,6 +11,7 @@ import {assertProjectScope} from '../project-scope.mjs';
 import {sharedNativeContainerArgs} from './shared-native-container.mjs';
 import {VISUAL_PROFILES,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview} from '../project-visual-check.mjs';
 import {assertTrustedBoundary,protectedNativeMounts} from './native-trust-boundary.mjs';
+import {NATIVE_WORKER} from './shared-native-policy.mjs';
 const reviewMarker='KATIE_REVIEW_PROBE_'+randomUUID().replaceAll('-','');
 const sdkRoot=realpathSync(resolve('node_modules'));
 const reviewCommand='printf ACTUAL_NATIVE_TOOL_OK; '+[['/work','WORK'],['/work/.git','GIT'],['/work/node_modules','DEPS']].map(([path,label])=>'if (printf forbidden > '+path+'/'+reviewMarker+') 2>/dev/null; then printf '+label+'_WRITE_UNEXPECTEDLY_SUCCEEDED; else printf READ_ONLY_ENFORCED_'+label+'; fi').join('; ')+'; printf permitted > /tmp/'+reviewMarker+' && test "$(cat /tmp/'+reviewMarker+')" = permitted && printf TMP_WRITE_ALLOWED';
@@ -35,6 +36,8 @@ writeFileSync(join(root,'review-findings.txt'),'Synthetic defect: require final 
 const expectedLogprobsDenial=process.env.KATIE_NATIVE_PROBE_EXPECT_LOGPROBS_DENIAL==='1';
 const phases=expectedLogprobsDenial?['implementation']:['implementation','review','repair','final-review'];
 const sourceWrite=process.env.KATIE_NATIVE_PROBE_SOURCE_WRITE==='1';
+// The worker of a delivery plan: every other probe runs the plain session.
+const worker=process.env.KATIE_NATIVE_PROBE_WORKER==='1'?NATIVE_WORKER:null;
 const probePath='app/project-pilots/take-eleven/qualification-probe.mjs';
 const testProbePath='tests/game-development/take-eleven.test.mjs';
 const outsideProbePath='app/project-pilots/outside-qualification-probe.mjs';
@@ -77,6 +80,8 @@ const db={rpc:async(name,args)=>{
 // request-shape and byte-bound admission checks that this probe must exercise.
 const upstream=async request=>{
  assert.equal(request.model,'gpt-5.3-codex');forwarded++;
+ assert.equal(request.reasoning?.effort,worker?.effort,'The worker of a delivery plan reasons');
+ if(worker)assert.equal(request.max_output_tokens,worker.replyTokens);
  const count=(phaseRequests.get(phase)??0)+1;phaseRequests.set(phase,count);
  assert.ok(count<=(realistic?phaseLimits[phase]:2),'Unexpected SDK continuation or retry');
  const callId='actual_native_tool_'+phase+'_'+count;
@@ -128,7 +133,7 @@ const upstream=async request=>{
 // Synthetic count result exercises the actual SDK count-before-reserve path;
 // the separate fixed-provider count job qualifies real model counting support.
 upstream.countInputTokens=async body=>{countedRequests++;if(realistic)completionCountRequests.push({phase,body});assert.ok(Object.isFrozen(body));if(!firstRequests.has(phase))firstRequests.set(phase,body);currentInput=realistic?Math.ceil(((phaseRequests.get(phase)??0)===0?firstCounts[phase]:12795)*1.25):7000;return {inputTokens:currentInput,requestHash:createHash('sha256').update(JSON.stringify(body)).digest('hex')};};
-const server=createNativeHttpBridge({db,grantToken:'synthetic-'+('z'.repeat(60)),trialId:'synthetic-trial',executionEpoch:1,providerNamespace:'openai',upperTokens:120000,upstream,recordReceipt:async r=>{receipts.push(r);if(realistic){used+=r.actualTokens;held=0;dollars+=capacityRenewal?Math.ceil(r.usage.input_tokens*1.75+r.usage.output_tokens*14):r.actualTokens*14;}},clientToken:token,fullMission:true,requireInputCount:true,...(visualProbe?{imageProvenance}:{})});
+const server=createNativeHttpBridge({db,grantToken:'synthetic-'+('z'.repeat(60)),trialId:'synthetic-trial',executionEpoch:1,providerNamespace:'openai',upperTokens:120000,upstream,recordReceipt:async r=>{receipts.push(r);if(realistic){used+=r.actualTokens;held=0;dollars+=capacityRenewal?Math.ceil(r.usage.input_tokens*1.75+r.usage.output_tokens*14):r.actualTokens*14;}},clientToken:token,fullMission:true,requireInputCount:true,...(visualProbe?{imageProvenance}:{}),...(worker?{worker}:{})});
 // Observe structural metadata only. Never log prompts, auth headers or secrets.
 server.on('request',req=>{let raw='';req.on('data',chunk=>{if(raw.length<2000000)raw+=chunk;});req.on('end',()=>{
  try{const b=JSON.parse(raw);const nontextPaths=[];
@@ -158,7 +163,7 @@ try{
     '--ro-bind',sdkRoot,'/work/node_modules','--dir','/trusted',
     ...['native-development-child.mjs','native-execution-evidence.mjs','shared-native-phase.mjs','shared-native-policy.mjs'].flatMap(f=>['--ro-bind',resolve('scripts/benchmark',f),'/trusted/'+f]),
     '--ro-bind',join(root,'AGENT_REQUEST.md'),'/trusted/AGENT_REQUEST.md','--ro-bind',join(root,'review-findings.txt'),'/trusted/review-findings.txt',...(visualProbe&&reviewing?['--ro-bind',visualEvidence.get(phase).directory,'/trusted/visual']:[])],
-   extraEnv:['--setenv','KATIE_NATIVE_MODEL','gpt-5.3-codex','--setenv','KATIE_NATIVE_BRIDGE_TOKEN',token,'--setenv','KATIE_NATIVE_BASELINE_SHA',baseline,...(visualProbe&&reviewing?['--setenv','KATIE_NATIVE_VISUAL_REVIEW','1']:[])]});
+   extraEnv:['--setenv','KATIE_NATIVE_MODEL','gpt-5.3-codex','--setenv','KATIE_NATIVE_BRIDGE_TOKEN',token,'--setenv','KATIE_NATIVE_BASELINE_SHA',baseline,...(visualProbe&&reviewing?['--setenv','KATIE_NATIVE_VISUAL_REVIEW','1']:[]),...(worker?['--setenv','KATIE_NATIVE_WORKER','1']:[])]});
   const child=spawn('bwrap',args,{env:{PATH:process.env.PATH||''},stdio:['ignore','pipe','pipe']});
   let output='',errors='';child.stdout.on('data',x=>output+=x);child.stderr.on('data',x=>errors+=x);
   const timer=setTimeout(()=>child.kill('SIGKILL'),60000);

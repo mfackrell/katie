@@ -379,6 +379,9 @@ test('the coder of every project reads the owner outcome, its milestone and the 
   // The dispatch reads the context a second time and compares the two texts.
   assert.equal(JSON.stringify(await read('job')),JSON.stringify(context));
  }
+ // A game plan that was saved before games had registered rules is still a game: its coder reads what it always read.
+ const {rows}=contextRows('game',1,null),{approvedMilestone,...older}=await contextOf(rows).read('job');
+ assert.deepEqual([Object.keys(approvedMilestone),'game' in older],[['title','instruction','requirements','allowedPaths'],false]);
 });
 test('a coder is told no milestone that is not approved, and no repair without its findings',async()=>{
  for(const change of [({p})=>{p.approved_hash=null;},({p})=>{p.approved_hash='d'.repeat(64);},({p})=>{p.spec=null;},({rows})=>{rows.project_runs[1].milestone_index=2;},({rows})=>{rows.project_runs[1].milestone_index=-1;}]){
