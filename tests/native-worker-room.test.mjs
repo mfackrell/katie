@@ -9,13 +9,14 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
+import vm from 'node:vm';
 import {createNativeHttpBridge,nativeRequestUnanswered} from '../scripts/benchmark/native-http-bridge.mjs';
 import {createNativePhaseBudget} from '../scripts/benchmark/native-run-policy.mjs';
 import {forwardAuthorizedModelRequest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
 import {createNativeReasoningProvenance} from '../scripts/benchmark/native-request-admission.mjs';
 import {createResponsesProvider,patientFetch} from '../scripts/benchmark/native-provider-receipts.mjs';
 import {executeSharedNativePhase,NATIVE_UNCHANGED_FOLLOW_UP,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW} from '../scripts/benchmark/shared-native-phase.mjs';
-import {nativeCodexConfig,NATIVE_WORKER,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE} from '../scripts/benchmark/shared-native-policy.mjs';
+import {nativeCodexConfig,NATIVE_WORKER,NATIVE_COMMAND_OUTPUT_BYTES,NATIVE_HANDOFF_REQUEST,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE} from '../scripts/benchmark/shared-native-policy.mjs';
 
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const scratchRoot=mkdtempSync(join(tmpdir(),'native-worker-room-'));
@@ -58,11 +59,13 @@ test('every session of a worker reasons; a run without a delivery plan keeps its
  assert.doesNotMatch(nativeCodexConfig(),/token_limit|features/);
  // A summary would take the screenshots and the differences from a review: it keeps its conversation or starts anew.
  for(const phase of ['implementation','repair'])assert.equal(nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER,phase),config);
- for(const phase of ['review','final-review'])assert.equal(nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER,phase),config.replace(/^model_auto_compact_token_limit.*\n/m,''));
+ for(const phase of ['review','final-review'])assert.equal(nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER,phase),config.replace(/^model_auto_compact_token_limit.*\n^compact_prompt.*\n/m,''));
+ assert.deepEqual(config.split('\n').filter(line=>line.startsWith('compact_prompt = ')).map(line=>JSON.parse(line.slice('compact_prompt = '.length))),[NATIVE_HANDOFF_REQUEST]);
  assert.match(config,/\n\[features\]\nmulti_agent = false\n$/,'one worker, without helpers of other models');
- // What one request may hold: the conversation at which a summary replaces its older part, the outputs of one more
- // reply, and the smallest reply.
- assert.ok(NATIVE_WORKER.compactTokens+4*NATIVE_WORKER.commandOutputTokens+4096+1024<=120000);
+ // What one request may hold: the conversation at which a summary replaces its older part, two whole outputs of one more
+ // reply, and the summary with its reasoning. Up to that point every reply keeps its whole room.
+ assert.ok(NATIVE_WORKER.compactTokens+2*NATIVE_WORKER.commandOutputTokens+NATIVE_WORKER.handoffTokens+1024<=120000);
+ assert.ok(NATIVE_WORKER.compactTokens+NATIVE_WORKER.replyTokens+1024<=120000);
 });
 
 test('a round that changed nothing is contradicted once, then starts again in a new session',async()=>{
@@ -110,7 +113,7 @@ test('the further turns are bounded, a used-up round gets none, and a review nev
 });
 
 test('the texts for the worker are general and hold no amount',()=>{
- for(const text of [NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE])
+ for(const text of [NATIVE_HANDOFF_REQUEST,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE])
   assert.doesNotMatch(text,/\d|tic-tac|\btoe\b|checkers|chess|milestone|mission|playwright/i,text);
  for(const notice of [NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE])assert.match(notice,/^Platform notice: /);
  assert.equal(new Set([NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE]).size,3);
@@ -154,6 +157,15 @@ test('one reply may hold as much as the request leaves room for; the reservation
    assert.deepEqual(run.log.reserved,[input+reply+1024]);assert.ok(run.log.reserved[0]<=120000);
    // Only the reply's own limit differs from what was counted.
    assert.deepEqual({...run.log.asked[0],max_output_tokens:0},{...run.log.counted[0],max_output_tokens:0});assert.ok(Object.isFrozen(run.log.asked[0]));
+  }finally{await run.close();}
+ }
+ // The summary that a session goes on with never gets the rest that another request may live with.
+ for(const [input,reply] of [[12000,NATIVE_WORKER.replyTokens],[120000-1024-NATIVE_WORKER.handoffTokens,NATIVE_WORKER.handoffTokens],[120000-1024-NATIVE_WORKER.handoffTokens+1,null]]){
+  const run=await gateway({count:()=>input});
+  try{
+   const sent=await run.post(summary);
+   if(reply)assert.deepEqual([sent.status,run.log.asked[0].max_output_tokens,run.log.reserved],[200,reply,[input+reply+1024]],input+' tokens');
+   else{assert.match(sent.text,/context_length_exceeded/,'the SDK leaves out the oldest part and asks again');assert.deepEqual([run.log.asked,run.log.reserved,run.log.failures],[[],[],[]]);}
   }finally{await run.close();}
  }
  // A limit that the client itself sets stays, and every other run keeps the fixed one.
@@ -373,6 +385,24 @@ test('the call to the provider waits through silence, follows no redirect and en
  assert.match(read('scripts/benchmark/native-sdk-input-count-probe.mjs'),/fetchImpl:patientFetch/,'the qualification asks the real provider the same way');
 });
 
+test('a worker knows that its conversation keeps only its handoff, and works part by part; a review knows how to read',()=>{
+ const child=read('scripts/benchmark/native-development-child.mjs'),start=child.indexOf('const prompts='),end=child.indexOf('const {reviewMessage}=',start);
+ assert.ok(start>=0&&end>start);
+ const prompt=(phase,worker=NATIVE_WORKER)=>vm.runInNewContext(child.slice(start,end)+'anchored',{phase,worker,NATIVE_COMMAND_OUTPUT_BYTES,baseline:'a'.repeat(40),process:{env:{KATIE_NATIVE_VISUAL_REVIEW:'0'}}});
+ for(const phase of ['implementation','repair']){
+  assert.match(prompt(phase),/ READING: what you read fills your conversation, and when it is full, only your own handoff of it remains\. Never read a long file from beginning to end: find the names you need with `grep -n`, then read the lines around them\. WORK PART BY PART: read what the next one or two files need, write them, check them, and only then read for the files after them\. What is written is kept\. YOUR TURN: /,phase);
+ }
+ for(const phase of ['review','final-review']){
+  assert.match(prompt(phase),/ READING: what you read fills your conversation, and when it is full, this review starts again from the beginning\. Read the complete difference, but of any other long file only the places that matter: find the names/,phase);
+  assert.doesNotMatch(prompt(phase),/PART BY PART|handoff/,phase);
+ }
+ for(const phase of ['implementation','repair','review','final-review'])assert.doesNotMatch(prompt(phase,null),/ READING: |PART BY PART/,phase+' of a run without a delivery plan');
+ // The request for the handoff names what the next part of the session cannot find out without reading again.
+ for(const part of ['STATE: ','FACTS: ','RULES: ','CHECKS: ','NEXT: '])assert.equal(NATIVE_HANDOFF_REQUEST.split('\n').filter(line=>line.startsWith(part)).length,1,part);
+ assert.match(NATIVE_HANDOFF_REQUEST,/exported names you will use with their complete signatures and types/);
+ assert.doesNotMatch(NATIVE_HANDOFF_REQUEST,/concise/);
+});
+
 test('the host makes a worker of every phase under a delivery plan and of no other run',()=>{
  const host=read('scripts/benchmark/native-development-host.mjs'),child=read('scripts/benchmark/native-development-child.mjs');
  assert.match(host,/const worker=planGated&&!forecastRules\?NATIVE_WORKER:null;/);
@@ -430,6 +460,9 @@ if(sdk)test('with the real SDK, a worker reasons, reads a long output whole, sur
   assert.ok(asked[1].input.some(item=>item.type==='reasoning'),'the reasoning of the round is handed back');
   assert.ok(text(asked[2]).includes(NATIVE_REPLY_CUT_FOLLOW_UP)&&!text(asked[2]).includes('far too long'),'the session goes on after the cut reply');
   assert.ok(!asked[3].tools?.length&&text(asked[4]).includes('SUMMARY OF THE WORK SO FAR')&&!text(asked[4]).includes('MIDDLE'),'a summary replaces the older part of the conversation');
+  const handoff=JSON.stringify(NATIVE_HANDOFF_REQUEST).slice(1,-1);
+  assert.ok(text(asked[3]).includes(handoff)&&text(asked[3]).includes('MIDDLE')&&!text(asked[3]).includes('CONTEXT CHECKPOINT'),'the platform says what the summary has to hold');
+  assert.ok(!text(asked[4]).includes(handoff)&&text(asked[4]).includes('Synthetic qualification only.'),'the instructions stay, the request for the summary does not');
   assert.equal(readFileSync(join(root,'notes.txt'),'utf8'),'kept');
   assert.ok(text(asked[5]).includes(NATIVE_UNCHANGED_FOLLOW_UP));
  }finally{await run.close();}

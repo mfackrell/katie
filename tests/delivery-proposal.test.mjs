@@ -32,7 +32,7 @@ export function developerState() {
     snapshot: {approval: {id: ids.approval, trial_id: null}, calls: [call('op-1', 9000, 600), call('op-2', 11000, 800), call('op-3', 12000, 700), call('op-4', 14000, 900), call('op-5', 8000, 300)]},
     deliveryContext: {
       version: 'delivery-context-v1',
-      platform: {maxCumulativeTokens: 10000000, maxCalls: 10000, minDurationSeconds: 60, maxDurationSeconds: 31536000, maxReservationTokens: 120000,
+      platform: {maxCumulativeTokens: 2000000000, maxCalls: 10000, minDurationSeconds: 60, maxDurationSeconds: 31536000, maxReservationTokens: 120000,
         maxLedgerMicrousdPerMillion: '28000000', organizationCeilingCapMicrousd: '1000000000', proposalValiditySeconds: {min: 259200, max: 2592000}, priceFreshnessSeconds: 86400},
       account: {model: 'coder-1', limits: {}, spentTokens: 90000, heldTokens: 0, exposureMicrousd: '300000', perCallMicrousd: '1440000'},
       history: {

@@ -30,25 +30,25 @@
     },
     "phases": {
       "implementation": {
-        "baseCalls": 12,
-        "perAllowedPathCalls": 2,
-        "perScenarioCalls": 1,
+        "baseCalls": 60,
+        "perAllowedPathCalls": 6,
+        "perScenarioCalls": 2,
         "minimumCalls": 6
       },
       "repair": {
-        "baseCalls": 8,
-        "perKnownDefectCalls": 2,
-        "perChangedFileCalls": 1,
+        "baseCalls": 40,
+        "perKnownDefectCalls": 4,
+        "perChangedFileCalls": 2,
         "minimumCalls": 6
       },
       "review": {
-        "baseCalls": 4,
-        "changedFilesPerCall": 2,
+        "baseCalls": 12,
+        "changedFilesPerCall": 1,
         "minimumCalls": 3
       },
       "final_review": {
-        "baseCalls": 4,
-        "changedFilesPerCall": 2,
+        "baseCalls": 12,
+        "changedFilesPerCall": 1,
         "minimumCalls": 3
       }
     },
@@ -147,18 +147,18 @@
     "native.reservation.perContractStepTokens": "Prior: extra reservation tokens per acceptance-contract step (the contract is part of every request).",
     "native.reservation.perAllowedPathTokens": "Prior: extra reservation tokens per allowed path (files the worker may read or write).",
     "native.reservation.growthPerCallTokens": "Prior for how much the reservation grows per additional call inside one phase: the command output that every call adds to the conversation, up to the largest single reservation the platform admits.",
-    "native.phases.implementation.baseCalls": "Prior calls of one implementation phase, never undercut by an observation: fixed part.",
+    "native.phases.implementation.baseCalls": "Prior calls of one implementation phase, never undercut by an observation: fixed part. It holds the reading: the first real round that wrote code spent 43 of its 53 requests on the sources that its files depend on and ended with a third of the files. A request takes about ten seconds, so the round stays far inside the time of a run.",
     "native.phases.implementation.perAllowedPathCalls": "Prior: implementation calls per allowed path.",
     "native.phases.implementation.perScenarioCalls": "Prior: implementation calls per acceptance scenario.",
     "native.phases.implementation.minimumCalls": "Floor for the implementation call cap after the margin.",
-    "native.phases.repair.baseCalls": "Prior calls of one repair phase, never undercut by an observation: fixed part.",
+    "native.phases.repair.baseCalls": "Prior calls of one repair phase, never undercut by an observation: fixed part. A repair is a new session: it reads the work and what it depends on again.",
     "native.phases.repair.perKnownDefectCalls": "Prior: repair calls per known defect addressed in one round (at most defectsPerRepairRound defects per round).",
     "native.phases.repair.perChangedFileCalls": "Prior: repair calls per file already changed by the candidate.",
     "native.phases.repair.minimumCalls": "Floor for the repair call cap after the margin.",
-    "native.phases.review.baseCalls": "Prior calls of one independent review, never undercut by an observation: fixed part.",
+    "native.phases.review.baseCalls": "Prior calls of one independent review, never undercut by an observation: fixed part. A review whose conversation is full starts again inside the same calls.",
     "native.phases.review.changedFilesPerCall": "Prior: one more review call for every this many changed files.",
     "native.phases.review.minimumCalls": "Floor for the review call cap after the margin.",
-    "native.phases.final_review.baseCalls": "Prior calls of one final review, never undercut by an observation: fixed part.",
+    "native.phases.final_review.baseCalls": "Prior calls of one final review, never undercut by an observation: fixed part. A review whose conversation is full starts again inside the same calls.",
     "native.phases.final_review.changedFilesPerCall": "Prior: one more final-review call for every this many changed files.",
     "native.phases.final_review.minimumCalls": "Floor for the final-review call cap after the margin.",
     "native.rounds.defectsPerRepairRound": "Known defects one repair round is expected to fix. Expected repair rounds = known defects / this, rounded up.",

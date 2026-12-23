@@ -12,7 +12,7 @@ export const tokenDigest=token=>{
 };
 export async function forwardAuthorizedModelRequest({
  db,grantToken,trialId,executionEpoch,model,requestBody,
- upperTokens,upstream,providerNamespace,recordReceipt,fullMission=false,reasoningProvenance,imageProvenance,requireInputCount=false,developerProjectId=null,task4a=false,successorEnvelope=null,phaseBudget=null,replyTokens=null
+ upperTokens,upstream,providerNamespace,recordReceipt,fullMission=false,reasoningProvenance,imageProvenance,requireInputCount=false,developerProjectId=null,task4a=false,successorEnvelope=null,phaseBudget=null,replyTokens=null,smallestReply=SMALLEST_REPLY
 }){
  if(!db||typeof db.rpc!=='function'||typeof upstream!=='function'||
     typeof recordReceipt!=='function'||(!trialId&&!developerProjectId)||(trialId&&developerProjectId)||!providerNamespace||
@@ -56,7 +56,7 @@ export async function forwardAuthorizedModelRequest({
  // A long request leaves less room for the reply, but never less than the smallest one. Only the reply's own limit
  // changes: the context is the counted one.
  const fitReply=held=>{
-  const room=Math.max(SMALLEST_REPLY,upperTokens-held-PROTOCOL_HEADROOM);
+  const room=Math.max(smallestReply,upperTokens-held-PROTOCOL_HEADROOM);
   if(flexible&&room<outputCap){outputCap=room;boundedBody=freeze({...boundedBody,max_output_tokens:room});}
  };
  if(!syntheticFixture&&typeof upstream.countInputTokens!=='function')fitReply(admission.plaintextBytes+admission.opaqueTokens);
