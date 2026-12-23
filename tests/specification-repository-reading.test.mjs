@@ -105,7 +105,7 @@ test('one reading of the repository is made by the writer and seen by every late
  assert.equal(w.reading().layout['app/board/'],'page.tsx');assert.equal(w.reading().layout['lib/other/'],60);
  assert.deepEqual(Object.keys(w.reading().files[0]),['path','totalLines','shownLines','truncated','excerpt'],'a plan needs no transport hashes');
  // What can never pass must not be asked of the contract, and it stays a requirement.
- const rules=/REPOSITORY READING: [\s\S]*BROWSER CONTRACT: .*sandbox without network, credentials, sign-in or stored data, and again on its deployment in a signed-out browser.*stays a full requirement outside the contract/;
+ const rules=/REPOSITORY READING: [\s\S]*Each entry of allowedPaths names a file or a directory below app\/, .*never one of these directories itself, in letters, digits and _ \. - \[ \] only\.[\s\S]*BROWSER CONTRACT: .*sandbox without network, credentials, sign-in or stored data, and again on its deployment in a signed-out browser.*Every scenario has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or \*\..*stays a full requirement outside the contract/;
  assert.match(compose.call.instruction,rules);assert.doesNotMatch(compose.call.instruction,/do not claim to have inspected it/);
  assert.equal('repositoryReadingUnavailable' in compose.commit.p_result,false);
  for(const key of ['review','revision','review_again']){
