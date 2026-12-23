@@ -74,6 +74,19 @@ async function standingDecides(p: Project) {
     try { return !!await standingDecidesProject(getSupabaseAdminClient() as unknown as StandingDb, p); }
     catch (error) { console.error('[Projects] Standing coverage unavailable for the reply', error instanceof Error ? error.message : 'Unknown error'); return false; }
 }
+function deterministicProjectCreationDenial(error: unknown): boolean {
+    const message = errorMessage(error).trim();
+    if (!message) return false;
+    return /\b(?:active project|prevents creation|already active|not authorized|unauthori[sz]ed|permission denied|forbidden|owner access|policy|scope|consent|ownership|conflict)\b/i.test(message);
+}
+function errorMessage(error: unknown): string {
+    if (error instanceof Error) return error.message;
+    if (error && typeof error === 'object' && 'message' in error) {
+        const message = (error as { message?: unknown }).message;
+        if (typeof message === 'string') return message;
+    }
+    return '';
+}
 /** Asked instead of acting on a copied conversation. The next message decides; see the answer below. */
 export const PASTED_CONVERSATION_QUESTION = 'This looks like a pasted conversation, so I haven’t started anything. Do you want me to build something from it? If so, tell me what to build.';
 /** Whether this is a conversation of the Developer Orchestrator. Set when it was created, never by a message. */
@@ -291,7 +304,12 @@ export async function handleProjectChat(input: {
         });
     }
     catch (error) {
-        console.error('[Projects] Durable project creation could not be confirmed', error instanceof Error ? error.message : 'Unknown error');
+        const message = errorMessage(error) || 'Unknown error';
+        if (deterministicProjectCreationDenial(error)) {
+            console.warn('[Projects] Durable project creation denied', message);
+            throw error;
+        }
+        console.error('[Projects] Durable project creation could not be confirmed', message);
         return 'I could not confirm that a durable project record was created, so nothing was started. Please send the request again.';
     }
     if (await standingDecides(created))
