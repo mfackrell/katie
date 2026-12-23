@@ -69,7 +69,7 @@ test('real worker retains historical findings, repairs substantive coverage and 
  const make=(role,key)=>({id:randomUUID(),mission_id:mission.id,role,job_key:key,agent_id:role==='review'?reviewer:lead,status:'running',instruction:'Verify original requirements',dependencies:[],payload:{},attempts:1,lease:randomUUID(),result:null});
  const compose={...make('compose','compose'),status:'completed',result:{text:JSON.stringify(plan)}},review=make('review','review');
  const jobs=[compose,review],calls=[];
- const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async()=>({mission,jobs}),rpc:async(name,args)=>{calls.push({name,args});return true;}}});
+ const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},'@/lib/missions/store':{readMission:async()=>({mission,jobs}),rpc:async(name,args)=>{calls.push({name,args});return true;}}});
  const worker=runtime('@/lib/missions/worker'),ids=runtime('@/lib/projects/completion').PROJECT_ACCEPTANCE_IDS;
  const verdict=pass=>({text:JSON.stringify({verdict:pass?'approve':'revise',findings:pass?'Verified explicit insufficient-stones invariant against the original rule.':'Missing model assertion for a permitted take value exceeding the remaining nonterminal stones.',checks:ids.map(id=>({id,passed:pass||id!=='criterion:1',evidence:'Checked original rule and explicit model steps for insufficient stones.'}))}),model:'offline-review-fixture',sources:[],calculations:[]});
  await worker.executeClaim({mission,job:review},async(claim,instruction,input)=>{

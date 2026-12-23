@@ -214,6 +214,45 @@ The first limits of a coding package (`project_org_initial_native_package_limits
 Once a delivery plan had raised both of those contracts to the package's whole room for completion, the sum counted that room
 twice, and no later attempt had limits at all; the room is now never more than the package has beside its development.
 
+### A plan is written against the repository
+
+The specification names files, routes, selectors, visible texts, helpers and tests. Its writer and its reviewers had only
+the research, which reads the web, so a plan for existing software was written against a repository nobody had looked at.
+Its review then refused it for exactly that: baseline claims without evidence, test hooks and directories that do not exist.
+A Project Director that ordered a repository review first got no further: the file list its worker chose from ended after 430
+of 2,136 files, at the letter "l" of the alphabet, so four reviews in a row reported that the source was not included.
+
+For a project whose usage is a record and that has a repository, the first step of a specification mission that writes now
+reads the repository before it writes (`lib/missions/specification-reading.ts`):
+
+- It reads the commit the work starts from: the verified head or the starting commit of the earlier work, otherwise the head
+  of the default branch.
+- A model chooses up to twelve files from the names of all readable files. It gets the outcome and, where they exist, the
+  earlier work's files, the plan and everything its reviews found. A second choice follows with the first excerpts at hand.
+  When no choice comes, the names closest to the assignment are read.
+- The excerpts share 30,000 characters. A file that fits is shown completely; a longer one is shown around the wanted words,
+  its declarations, routes and hooks, with the line numbers of the file. `layout` names what lies beside the files and counts
+  the rest. A chosen path that does not exist is reported in the reading, so nobody has to guess whether it does.
+- The reading is saved once for the mission (`mission_repository_readings`, `checkpoint_mission_repository_reading`,
+  supabase/migrations/20261222100270_specification_reads_repository.sql), because the context of an admitted mission can no
+  longer change. The writer, both reviews and the revision see this one reading, and a review a lead commissions is prepared
+  with it, so nobody judges a plan by another commit than the one it was written against. A mission that continues a refused
+  plan makes its own reading, for that plan and its findings.
+- The phase rule says what follows from it (`specificationPhaseRule`): every existing name in the plan comes from the reading,
+  the earlier work or the request; every other name is new, and the plan says that this work creates it.
+- A specification with a reading has 96,000 characters for a request and room for a complete plan in every step. When a
+  request would be longer, only the excerpts are shortened (`requestWithReading`), never the plan, the findings or the
+  requirements.
+
+A repository that cannot be read does not stop the work. The step continues as before, its saved result says why
+(`repositoryReadingUnavailable`), and the next writing step tries again. A choice of files takes at most 45 seconds, each call
+to GitHub 15, and no second choice starts after 70 seconds, so that the plan keeps most of the worker's time. A project whose
+usage is limited keeps the calls and requests it was planned with.
+
+Ordered repository reviews (`repository_review`) use the same selection: every directory of the repository appears in the
+list they choose from, a wrong path is reported instead of failing the work, and the excerpts take the room the request
+leaves, up to 24,000 characters.
+
 ### A changed objective
 
 A clarification (amend, answer, context) changes the objective the financial
