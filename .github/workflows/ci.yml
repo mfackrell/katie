@@ -40,7 +40,7 @@ jobs:
           CANDIDATE: b7136e2c5998e45eb67245f5ca293c6e25c20c52
           TOOLS: ${{ matrix.tools }}
           LANES: ${{ matrix.lanes }}
-          KATIE_VERIFIER_GATE_MS: '10800000'
+          KATIE_VERIFIER_GATE_MS: '7200000'
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/project-tools" "$RUNNER_TEMP/out"
