@@ -958,15 +958,15 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  }
  const deterministic=retainedPackage?.commands??(establishedDevelopmentScope?[establishedDevelopmentScope]:null)??(completedPhaseHandoff?[{action:'ready'}]:null)??specificationCommands??reviewCommands??(resourceStage.length>0&&resourceStage.every(s=>s.requestCorrection&&!s.expired)
   ?resourceStage.map(s=>({action:'authorize_assignment',assignmentId:s.assignmentId,expectedContractHash:s.expectedContractHash,resources:s.requestCorrection!.resources})):null);
- const delivery=directPackage&&!deterministic&&!providerControlled&&!signedCommissioning&&!signedPackage&&!recovery&&
+ let delivery=directPackage&&!deterministic&&!providerControlled&&!signedCommissioning&&!signedPackage&&!recovery&&
   !nativePackageCapacity&&!resourceStage.length&&!pendingStage.length
   ?deliveryDirectorStage({project:projectRecord.data as ManagementRow,principalId,previousMissionId,nodes:focused,packages,attempts,
     // Reuse the status lookup only in this view. The canonical assignment
     // projection must match the archived preflight byte for byte.
     jobs:evidence.map(j=>({...j,job_key:statuses.find(s=>s.id===j.id&&s.mission_id===j.mission_id)?.job_key})),
     missions:evidenceMissions,bindings,grants,workerContracts,exceptions,work},missionInputLimit(claim)):null;
- if(delivery?.phase==='revision'&&!await rpc<boolean>('project_delivery_revision_pending',{p_mission:previousMissionId}))
-  throw new ManagementCommandRejection('Saved revision and independent review lack current delivery authorization','delivery_revision_authority');
+ // Its two contracts need the separate approval of a trial. Without one, a returned report is commissioned like all saved work.
+ if(delivery?.phase==='revision'&&!await rpc<boolean>('project_delivery_revision_pending',{p_mission:previousMissionId}))delivery=null;
  const response:Pick<ModelResult,'text'|'managementResponse'>=deterministic?{text:JSON.stringify(deterministic)}:
   await model(claim,delivery?.instruction??decisionInstruction,delivery?.input??managementInput(),'none');
  try{

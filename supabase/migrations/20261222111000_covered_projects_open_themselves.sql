@@ -13,7 +13,8 @@ begin;
 -- For a covered project (project_usage_metered, 20261222085000) the application makes the decisions that are only
 -- administrative, through the ordinary decision function and in the scheduler's own transaction:
 --  * the opening. It keeps the saved plan and every appointed worker, and appoints only what is missing;
---  * the contract of a saved research, specification or assessment assignment, whose worker and instruction are saved;
+--  * the contract of a saved research, specification or assessment assignment, whose worker and instruction are saved, and of
+--    the correction of a coding report that its independent review returned;
 --  * the word to go on, once a manager was heard about a step and nothing new waits for its decision. A manager could keep
 --    its project from ever starting: with an answer that is refused, or with one more piece of its own analysis in every
 --    decision, each of which asked it again.
@@ -163,6 +164,7 @@ grant execute on function public.project_org_opening_commands(uuid) to service_r
 -- without a contract gets one; every fact in it is saved already: the worker, the instruction, the capability and the time.
 -- An assignment that came back to its manager (project_org_attention_detail) keeps its contract word for word, as
 -- project_smart_contract requires, with the time and the tokens that are left. That rule also bounds it to one rerun.
+-- In a coding mission the package's own contracts cover everything but the correction of a report that its review returned.
 create or replace function public.project_org_commissioning_commands(p_node uuid, p_mission uuid)
  returns jsonb
  language sql
@@ -193,7 +195,7 @@ as $function$
    join public.mission_assignments j on j.mission_id=m.id
    join public.project_organization_nodes w on w.project_id=p.id and w.agent_id=j.agent_id and w.kind='worker' and w.parent_id=n.id
    left join public.project_worker_contracts c on c.target_assignment=j.id
-   where m.id=p_mission and m.project_kind in ('research','specification','assessment')
+   where m.id=p_mission and (m.project_kind in ('research','specification','assessment') or m.project_kind='development' and j.role='revise')
     and j.role in ('plan','work','compose','review','revise') and j.lease is null and j.lease_until is null
     and case when c.id is null then m.status='running' and m.deadline>now() and j.status in ('queued','awaiting_approval')
       and not exists(select 1 from public.project_worker_admissions a where a.assignment_id=j.id)
@@ -513,6 +515,37 @@ begin
   closures := closures || pass;
 
 $new$||anchor,'project_org_supersede_exceptions');
+end $patch$;
+
+-- 15. A coding report that its independent review returns is corrected and reviewed again inside the same mission. The
+-- correction gets the room of the report it corrects. A package's contract counts the attempts of the package: the second
+-- review of an attempt belongs to that attempt, and with two of them the review of the next attempt was refused for good.
+do $patch$
+declare body text; name text;
+ counted constant text:='(select count(*) from public.project_worker_admissions where contract_id=c.id)';
+ attempts constant text:='(select count(distinct x.mission_id) from public.project_worker_admissions y join public.mission_assignments x on x.id=y.assignment_id where y.contract_id=c.id)';
+begin
+ body:=pg_get_functiondef('public.project_smart_contract(uuid,uuid,uuid,text,jsonb,uuid,uuid,uuid)'::regprocedure);
+ if position('the room of the report it corrects' in body)=0 then
+  execute pg_temp.opening_replace(body,$old$  -- Work a lead assigns directly runs in the same request envelope as saved lifecycle work.
+$old$,$new$  -- The correction of a returned coding report has the room of the report it corrects.
+  when p_target is not null and p_package is null and p_work is null and p_role='revise' and public.project_usage_metered(p.id)
+   and exists(select 1 from mission_assignments j join agent_missions m on m.id=j.mission_id where j.id=p_target and j.role=p_role
+    and m.project_id=p.id and m.project_kind='development' and m.project_kind=p.phase) then greatest(48000,coalesce((a.config->>'maxInputChars')::bigint,16000))
+  -- Work a lead assigns directly runs in the same request envelope as saved lifecycle work.
+$new$,'project_smart_contract');
+ end if;
+ body:=pg_get_functiondef('public.project_smart_admit(uuid,bigint)'::regprocedure);
+ if position('count(distinct x.mission_id)' in body)=0 then
+  execute pg_temp.opening_replace(body,$old$ if (select count(*) from project_worker_admissions where contract_id=c.id)>=($old$,
+   $new$ if (case when c.package_id is not null and public.project_usage_metered(p.id) then (select count(distinct x.mission_id) from project_worker_admissions y join mission_assignments x on x.id=y.assignment_id
+   where y.contract_id=c.id and x.mission_id<>m.id) else (select count(*) from project_worker_admissions where contract_id=c.id) end)>=($new$,'project_smart_admit');
+ end if;
+ foreach name in array array['project_org_package_repair_availability','project_org_package_repair_capacity'] loop
+  select pg_get_functiondef(p.oid) into strict body from pg_proc p where p.pronamespace='public'::regnamespace and p.proname=name;
+  continue when position('count(distinct x.mission_id)' in body)>0;
+  execute pg_temp.opening_replace(body,counted,'case when public.project_usage_metered(p.id) then '||attempts||' else '||counted||' end',name);
+ end loop;
 end $patch$;
 
 notify pgrst, 'reload schema';
