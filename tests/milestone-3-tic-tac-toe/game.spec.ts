@@ -108,7 +108,7 @@ describe('milestone 3 tic-tac-toe engine', () => {
       {
         type: 'response',
         payload: {
-          text: '{"move": 8}',
+          text: '{"move": 0}',
           model: 'router-test-model',
           provider: 'openai',
           providerResponseId: 'attempt-2',
@@ -146,7 +146,10 @@ describe('milestone 3 tic-tac-toe engine', () => {
     expect(result.provenance[0].parseResult).toBe('malformed');
     expect(result.provenance[0].failureReason).toBe('structured_malformed');
     expect(result.provenance[1].parseResult).toBe('valid');
-    expect(result.provenance[1].legalMove).toBe(true);
+    expect(result.provenance[1].selectedMove).toBe(0);
+    expect(result.provenance[1].legalMove).toBe(false);
+    expect(result.provenance[1].outcome).toBe('retry');
+    expect(result.provenance[1].failureReason).toBe('illegal_move');
     expect(result.provenance[2].outcome).toBe('success');
     expect(result.provenance[2].upstreamResponseId).toBe('attempt-3');
   });
