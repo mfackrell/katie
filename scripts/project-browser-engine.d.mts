@@ -17,16 +17,27 @@ export type PlatformFinding={code:string;element:string;detail:string;profiles:s
  */
 export type BrowserOptions={executablePath?:string;timeout?:number;deployed?:boolean;cookies?:PreviewCookie[];proxy?:{server:string;username?:string;password?:string};perception?:boolean;excused?:PlatformFinding[]};
 export function runScenarios(contract:unknown,origin:string,options?:BrowserOptions):Promise<AcceptanceCheck[]>;
-/** `platformIssues` is present only when an `excused` list was supplied. */
-export type VisualCapture=VisualProfile&{passed:boolean;issues:VisualIssue[];controlsInspected:number;image:Buffer;platformIssues?:VisualIssue[]};
+/** What the reviewer is shown instead of the plain capture: one picture of labelled panels. `panels` holds every panel but the capture itself. */
+export type ReviewPanel={label:string;width:number;height:number;image:Buffer};
+export type ReviewSheet={image:Buffer;panels:ReviewPanel[]};
+/** `platformIssues` is present only when an `excused` list was supplied, `sheet` only where one was composed for the capture. */
+export type VisualCapture=VisualProfile&{passed:boolean;issues:VisualIssue[];controlsInspected:number;image:Buffer;platformIssues?:VisualIssue[];sheet?:ReviewSheet};
 export function runVisualChecks(contract:unknown,origin:string,options?:BrowserOptions):Promise<VisualCapture[]>;
-export type MatrixOptions=BrowserOptions&{profiles?:readonly VisualProfile[]};
+/** Per matrix profile: the page as opened and the last screen of the passed scenarios chosen for review, as JPEG. */
+export type ReviewFrames={profile:string;scenarios:number[];opening:Buffer|null;ends:Array<{scenario:number;name:string;image:Buffer}>};
+/** `frames` asks for the pictures of ReviewFrames in the report. */
+export type MatrixOptions=BrowserOptions&{profiles?:readonly VisualProfile[];frames?:boolean};
 export function runScenarioMatrix(contract:unknown,origin:string,options?:MatrixOptions):Promise<AcceptanceCheck[]>;
 export type MatrixFailure={scenario:string;profiles:string[];step:number|null;action:string|null;selector:string|null;message:string};
 export type MatrixIssue={code:string;element:string;detail:string;profiles:string[];attribution:'project';source:'target'|'audit';action?:string;selector?:string;scenarios:string[]};
-export type MatrixReport={checks:AcceptanceCheck[];profiles:string[];failures:MatrixFailure[];issues:MatrixIssue[];platformFindings:PlatformFinding[];budgetMs:number;seconds:number};
+export type MatrixReport={checks:AcceptanceCheck[];profiles:string[];failures:MatrixFailure[];issues:MatrixIssue[];platformFindings:PlatformFinding[];budgetMs:number;seconds:number;frames?:ReviewFrames[]};
 /** The matrix outcome in structured form; `checks` is exactly what runScenarioMatrix returns. */
 export function runScenarioMatrixReport(contract:unknown,origin:string,options?:MatrixOptions):Promise<MatrixReport>;
+/**
+ * One entry of `sheets` per capture: null where the capture alone is reviewed. `skipped` names what should have been shown
+ * and is not, with the reason. Never throws.
+ */
+export function composeReviewSheets(executablePath:string,frames:readonly ReviewFrames[],captures:readonly VisualCapture[],options?:{deadline?:number}):Promise<{sheets:Array<ReviewSheet|null>;skipped:Array<{profile:string;reason:string}>}>;
 export type ControlAudit={path:string;available:boolean;profiles:Array<{id:string;available:boolean;reason?:string;issues:VisualIssue[]}>;findings:PlatformFinding[];omitted:number};
 /** Audits a guaranteed-nonexistent path of the application at `origin` (the origin under verification). */
 export function runControlAudit(origin:string,options?:Omit<MatrixOptions,'excused'>):Promise<ControlAudit>;

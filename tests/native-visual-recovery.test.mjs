@@ -5,10 +5,11 @@ import {mkdtempSync,mkdirSync,cpSync,readFileSync,readdirSync,rmSync,writeFileSy
 import {tmpdir} from 'node:os';
 import {join,basename} from 'node:path';
 import {deflateRawSync} from 'node:zlib';
+import {randomBytes} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import sharp from 'sharp';
-import {VISUAL_PROFILES,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview,visualHash,assertVisualReviewAvailable} from '../scripts/project-visual-check.mjs';
+import {VISUAL_PROFILES,SHEET,sheetLayout,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview,visualHash,assertVisualReviewAvailable} from '../scripts/project-visual-check.mjs';
 import {restoreNativeVisualEvidence,stageNativeVisualRecovery} from '../scripts/benchmark/native-visual-recovery.mjs';
 import {compactNativeEvidence,executeNativeDevelopmentLifecycle} from '../scripts/benchmark/native-development-lifecycle.mjs';
 import {sanitizeEvidence} from '../scripts/benchmark/native-execution-evidence.mjs';
@@ -30,11 +31,19 @@ function zip(entries){
  const central=Buffer.concat(centrals),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(entries.length,8);end.writeUInt16LE(entries.length,10);end.writeUInt32LE(central.length,12);end.writeUInt32LE(offset,16);
  return Buffer.concat([...locals,central,end]);
 }
-async function fixture(t,{comparison=false,action='review',passed=true}={}){
+// What a review sheet of the capture `p` is made of, as the browser check hands it over. Bytes after the end of a JPEG do not
+// change the picture: `padding` makes every picture as large as the evidence allows.
+const jpeg=async(width,height,background,padding=0)=>{const image=await sharp({create:{width,height,channels:3,background}}).jpeg().toBuffer();return padding?Buffer.concat([image,randomBytes(padding-image.length)]):image;};
+async function sheet(p,padded){
+ const {width,height}=p,turned={width:height,height:width},panels=[{label:'last screen of "Place a mark"',width,height},...(p.isMobile?[{label:'landscape, as opened',...turned},{label:'landscape, last screen of "Place a mark"',...turned}]:[])];
+ for(const [i,panel] of panels.entries())panel.image=await jpeg(panel.width,panel.height,['#664422','#226644','#442266'][i],padded&&SHEET.maxPanelBytes);
+ const layout=sheetLayout(p,[{width,height},...panels]);return{image:await jpeg(layout.width,layout.height,'#ffffff',padded&&SHEET.maxBytes),panels};
+}
+async function fixture(t,{comparison=false,action='review',passed=true,sheets=false,padded=false}={}){
  const root=mkdtempSync(join(tmpdir(),'native-visual-recovery-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const head='a'.repeat(40),prior='b'.repeat(40),projectId='11111111-1111-4111-8111-111111111111',contractHash='c'.repeat(64);
  const identity={headSha:head,projectId,contractHash};
- const captures=await Promise.all(VISUAL_PROFILES.map(async p=>({...p,passed,issues:passed?[]:[{code:'control-size',element:'#button',detail:'Small target'}],image:await sharp({create:{width:p.width,height:p.height,channels:3,background:'#224466'}}).jpeg().toBuffer()})));
+ const captures=await Promise.all(VISUAL_PROFILES.map(async p=>({...p,passed,issues:passed?[]:[{code:'control-size',element:'#button',detail:'Small target'}],image:await jpeg(p.width,p.height,'#224466',padded&&250_000),...(sheets?{sheet:await sheet(p,padded)}:{})})));
  const current=join(root,'source');saveVisualEvidence(current,visualManifest(identity,captures),captures);
  let evidence=readVisualEvidence(current,identity);
  if(comparison){const previous=join(root,'previous');saveVisualEvidence(previous,visualManifest({...identity,headSha:prior},captures),captures);evidence=await createVisualComparison(current,previous);}
@@ -240,4 +249,46 @@ test('bounded ZIP rejects missing or ambiguous manifests, traversal, symlinks, e
  const files=f.files.map(e=>({...e,bytes:Buffer.from(e.bytes)})),image=files.find(e=>e.name===jpeg);image.bytes[100]^=1;
  const entry=files.find(e=>e.name===manifestName),manifest=JSON.parse(entry.bytes);manifest.profiles[0].screenshot.sha256=visualHash(image.bytes);entry.bytes=Buffer.from(JSON.stringify(manifest));
  f.setArchive(zip(files));await assert.rejects(f.restore,/NATIVE_VISUAL_RECOVERY_DENIED/);
+});
+
+test('review sheets and their panels are recovered with the review they belong to, a first one and a later one',async t=>{
+ for(const [comparison,action,panels] of [[false,'review',14],[true,'final-review',12]]){
+  const f=await fixture(t,{sheets:true,comparison,action}),restored=await f.restore();
+  // One manifest, six captures, six sheets, their panels and, on a later review, the six prior captures.
+  assert.equal(readdirSync(restored.directory).length,1+6+6+(comparison?6:0)+panels);
+  assert.deepEqual(restored.evidence.manifest,f.evidence.manifest);
+  assert.deepEqual(restored.evidence.images.map(image=>[basename(image.path),image.sha256]),VISUAL_PROFILES.map((p,i)=>['review-'+p.id+'.jpg',f.evidence.images[i].sha256]));
+  for(const profile of restored.evidence.manifest.profiles)for(const panel of profile.panels??[])assert.equal(visualHash(readFileSync(join(restored.directory,panel.file))),panel.sha256);
+  const staged=stageNativeVisualRecovery(f.options);assert.equal(staged.evidence.manifestHash,f.evidence.manifestHash);assert.equal(readdirSync(staged.directory).length,readdirSync(restored.directory).length);
+ }
+});
+
+test('a panel that is missing, altered, added or renamed denies the recovery',async t=>{
+ const f=await fixture(t,{sheets:true}),phone=VISUAL_PROFILES[0].id,panel=f.prefix+'panel-'+phone+'-2.jpg',manifestName=f.prefix+'manifest.json';
+ const files=()=>f.files.map(entry=>({...entry,bytes:Buffer.from(entry.bytes)})),find=(list,name)=>list.find(entry=>entry.name===name);
+ assert.ok(find(f.files,panel));
+ for(const change of [
+  list=>list.splice(list.findIndex(entry=>entry.name===panel),1),
+  list=>{find(list,panel).bytes[100]^=1;},
+  list=>list.push({name:f.prefix+'panel-'+phone+'-4.jpg',bytes:Buffer.from(find(list,panel).bytes)}),
+  list=>{find(list,panel).name=f.prefix+'panel-'+phone+'-9.jpg';},
+  // A manifest that names other files is not the one the saved proof was made of, whatever it agrees with.
+  list=>{const entry=find(list,manifestName),m=JSON.parse(entry.bytes);m.profiles[0].panels[1].file='panel-'+phone+'-9.jpg';entry.bytes=Buffer.from(JSON.stringify(m));find(list,panel).name=f.prefix+'panel-'+phone+'-9.jpg';},
+  list=>{const entry=find(list,manifestName),m=JSON.parse(entry.bytes);m.profiles[0].panels[0].file='../panel.jpg';entry.bytes=Buffer.from(JSON.stringify(m));},
+  list=>{const entry=find(list,manifestName),m=JSON.parse(entry.bytes);m.profiles[0].panels='all';entry.bytes=Buffer.from(JSON.stringify(m));},
+  list=>{const entry=find(list,manifestName),m=JSON.parse(entry.bytes);delete m.profiles[0].panels;entry.bytes=Buffer.from(JSON.stringify(m));for(const n of [1,2,3])list.splice(list.findIndex(e=>e.name===f.prefix+'panel-'+phone+'-'+n+'.jpg'),1);}
+ ]){
+  const list=files();change(list);f.setArchive(zip(list));await assert.rejects(f.restore,/NATIVE_VISUAL_RECOVERY_DENIED/,String(change));
+  assert.equal(readdirSync(f.root).filter(name=>name.startsWith('native-visual-')).length,0);
+ }
+ f.setArchive(zip(files()));assert.equal((await f.restore()).evidence.manifestHash,f.evidence.manifestHash);
+});
+
+test('the largest evidence a candidate can have fits one recovery archive, on a first and on a later review',async t=>{
+ const limit=8*1024*1024;
+ const first=await fixture(t,{sheets:true,padded:true});assert.ok(zip(first.files).length<=limit,String(zip(first.files).length));
+ assert.equal((await first.restore()).evidence.manifestHash,first.evidence.manifestHash);
+ // The sheets of a later review are composed anew: here from plain colours, so what they may take is added.
+ const later=await fixture(t,{sheets:true,padded:true,comparison:true,action:'final-review'}),composed=later.evidence.images.reduce((sum,image)=>sum+image.bytes,0);
+ assert.ok(zip(later.files).length-composed+4*SHEET.maxBytes+2*250_000<=limit,String(zip(later.files).length));
 });

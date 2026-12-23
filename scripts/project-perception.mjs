@@ -534,6 +534,139 @@ export async function measureTarget(page,locator,options={}){
 }
 export const unstableTarget=facts=>({code:'unmeasurable-target',element:facts.descriptor,detail:'Contract target perceivability could not be measured: its rendered area kept changing during the measurement.'});
 
+// ---- the first screen ----
+
+// Runs in the page. Where the first displayed match of every selector stands with nothing scrolled and every running
+// animation at rest, and the part of the window its clipping ancestors leave visible. Everything is measured and put back
+// in one task, so the page gets no animation event and its animations go on. Something is scrolled only when it was
+// scrolled before; for each such container, and for no other, the page gets one scroll event with its position unchanged.
+// `found` holds, by position, the matches of the selectors that only Playwright can resolve.
+export function firstScreenFacts({selectors,found=[]}){
+ const root=document.documentElement,body=document.body,rootStyle=getComputedStyle(root);
+ const propagated=Boolean(body)&&rootStyle.overflowX==='visible'&&rootStyle.overflowY==='visible';
+ // The ancestor in the rendered tree: slots and shadow hosts included.
+ const above=e=>e.assignedSlot??e.parentElement??e.getRootNode().host??null;
+ // Style sheets often take an outline or a shadow away by giving it a transparent colour: that draws nothing.
+ const clear=colour=>/^rgba\(.*, 0\)$|\/ 0\)$/.test(colour),visibleShadow=s=>s.boxShadow!=='none'&&s.boxShadow.split(/,(?![^(]*\))/).some(layer=>!clear(layer.trim().replace(/ -?[\d.]+px.*$/,'')));
+ const drawn=s=>!clear(s.backgroundColor)||s.backgroundImage!=='none'||visibleShadow(s)||s.outlineStyle!=='none'&&!clear(s.outlineColor)||
+  ['Top','Right','Bottom','Left'].some(side=>parseFloat(s[`border${side}Width`])>0&&!clear(s[`border${side}Color`]));
+ const painted=(e,s)=>drawn(s)||['::before','::after'].some(part=>{const p=getComputedStyle(e,part);return p.content!=='none'&&p.display!=='none'&&(p.content!=='""'||drawn(p));});
+ // What a person sees of an element: its whole box when it paints one, else the part of it that its visible contents take.
+ // A row stretches its items to the longest of them: a board without a background is not cut off because the list beside
+ // it goes on below the window.
+ const seenParts=e=>{
+  const s=getComputedStyle(e),shown=s.visibility==='visible',box=e.getBoundingClientRect();
+  if(Number(s.opacity)===0)return[];
+  if(shown&&painted(e,s))return[box];
+  const inner=[...e.shadowRoot?.childNodes??(e.assignedNodes?.().length?e.assignedNodes():e.childNodes)].flatMap(child=>{
+   if(child.nodeType===Node.ELEMENT_NODE)return seenParts(child);
+   if(child.nodeType!==Node.TEXT_NODE||!shown)return[];
+   const range=document.createRange();range.selectNodeContents(child);return[...range.getClientRects()];
+  }).filter(r=>r.right>r.left&&r.bottom>r.top);
+  if(s.display==='contents')return inner;
+  if(!inner.length)return shown?[box]:[];
+  const edge=(side,pick,limit)=>limit(box[side],pick(...inner.map(r=>r[side])));
+  const part={left:edge('left',Math.min,Math.max),top:edge('top',Math.min,Math.max),right:edge('right',Math.max,Math.min),bottom:edge('bottom',Math.max,Math.min)};
+  return[part.right>part.left&&part.bottom>part.top?part:box];
+ };
+ const matches=selectors.map((selector,i)=>{if(found[i])return found[i];try{return[...document.querySelectorAll(selector)];}catch{return[];}});
+ // Scroll positions are remembered before anything moves: a page at rest can be shorter, which would cut them.
+ const scrolled=new Map(),seen=new Set(),scopes=new Set([document]),animated=[];
+ for(const element of matches.flat()){
+  for(let a=above(element);a&&!seen.has(a);a=above(a)){seen.add(a);if(a.scrollLeft||a.scrollTop)scrolled.set(a,{left:a.scrollLeft,top:a.scrollTop});}
+  for(let scope=element.getRootNode();scope.host;scope=scope.host.getRootNode())scopes.add(scope);
+ }
+ try{
+  // Rest is where the engine's own pictures put an animation: at its end, or, when it is endless, not applied at all,
+  // which is the instant before its start.
+  for(const scope of scopes)for(const animation of scope.getAnimations()){
+   const time=animation.currentTime,rate=animation.playbackRate,end=animation.effect?.getComputedTiming().endTime;
+   if(animation.playState!=='running'||!rate||typeof time!=='number'||typeof end!=='number')continue;
+   animated.push([animation,time]);animation.currentTime=rate<0?0:Number.isFinite(end)?end:-1;
+  }
+  const displayed=element=>{
+   const r=element.getBoundingClientRect();let opacity=1;
+   for(let e=element;e;e=above(e))opacity*=Number(getComputedStyle(e).opacity);
+   return r.width>0&&r.height>0&&getComputedStyle(element).visibility==='visible'&&opacity>0;
+  };
+  const chosen=matches.map(list=>list.find(displayed));
+  for(const element of chosen)for(let a=element&&above(element);a;a=above(a))if(scrolled.has(a))a.scrollTo({left:0,top:0,behavior:'instant'});
+  return chosen.map(element=>{
+   if(!element)return{displayed:false};
+   const box=element.getBoundingClientRect(),area={left:0,top:0,right:root.clientWidth,bottom:innerHeight},by={},clips=[];
+   // The same chain as in targetFacts: an absolutely positioned box is clipped only from its containing block up, a
+   // fixed box only by the window.
+   for(let position=getComputedStyle(element).position,a=above(element);a&&position!=='fixed';a=above(a)){
+    const s=getComputedStyle(a);
+    if(position==='absolute'&&s.position==='static')continue;
+    if(a!==root&&!(a===body&&propagated)&&(s.overflowX!=='visible'||s.overflowY!=='visible'))clips.push([a,s]);
+    position=s.position;
+   }
+   // From the outside in, so that a wrapper of the same size is not blamed for the limit of the box around it.
+   for(const [a,s] of clips.reverse()){
+    const r=a.getBoundingClientRect(),name=a.tagName.toLowerCase()+(a.id?'#'+a.id:''),left=r.left+a.clientLeft,top=r.top+a.clientTop,right=left+a.clientWidth,bottom=top+a.clientHeight;
+    if(s.overflowX!=='visible'){if(left>area.left){area.left=left;by.left=name;}if(right<area.right){area.right=right;by.right=name;}}
+    if(s.overflowY!=='visible'){if(top>area.top){area.top=top;by.top=name;}if(bottom<area.bottom){area.bottom=bottom;by.bottom=name;}}
+   }
+   const own=box.left<area.left||box.top<area.top||box.right>area.right||box.bottom>area.bottom?seenParts(element)[0]:box;
+   return{displayed:true,width:box.width,height:box.height,box:{left:own.left,top:own.top,right:own.right,bottom:own.bottom},area,by};
+  });
+ }finally{
+  for(const [animation,time] of animated)try{animation.currentTime=time;}catch{}
+  for(const [a,{left,top}] of scrolled)if(a.scrollLeft!==left||a.scrollTop!==top)a.scrollTo({left,top,behavior:'instant'});
+ }
+}
+// Playwright rests a page for a picture by ending its animations, for good, and the paused ones with them: the page would
+// then be judged in a place it never chose. It leaves an animation of rate 0 alone, so what is paused gets that rate for the
+// time of a picture.
+export async function keepPaused(page,shoot){
+ const held=await page.evaluateHandle(()=>{
+  const held=[],roots=[document];
+  for(const root of roots){
+   for(const element of root.querySelectorAll('*'))if(element.shadowRoot)roots.push(element.shadowRoot);
+   for(const animation of root.getAnimations())if(animation.playState==='paused'){held.push([animation,animation.playbackRate]);animation.playbackRate=0;}
+  }
+  return held;
+ }).catch(()=>null);
+ try{return await shoot();}
+ finally{await held?.evaluate(held=>{for(const [animation,rate] of held)animation.playbackRate=rate;}).catch(()=>{});await held?.dispose().catch(()=>{});}
+}
+// Selectors of a contract are Playwright selectors. What the page's own selector engine does not find (another selector
+// language, an element inside a shadow tree) is looked up by Playwright, and everything is measured again in one task.
+export async function measureFirstScreen(page,selectors){
+ const facts=await page.evaluate(firstScreenFacts,{selectors});
+ if(facts.every(fact=>fact.displayed))return facts;
+ const found=await page.evaluateHandle(()=>[]);
+ try{
+  for(const [i,fact] of facts.entries())if(!fact.displayed)await page.locator(selectors[i]).evaluateAll((elements,{found,i})=>{found[i]=elements;},{found,i});
+  return await page.evaluate(firstScreenFacts,{selectors,found});
+ }finally{await found.dispose().catch(()=>{});}
+}
+// Pure verdict over the entries of a contract's first screen. A record holds only what the verdict and its text need, in
+// whole pixels, so two measurements of a page at rest give equal records and equal text. An element that is not displayed
+// is a finding only when the page has just opened: later a scenario may have replaced it.
+export function judgeFirstScreen(list,facts,{minimum,opening=false}){
+ const whole=Math.round,size=(width,height)=>`${whole(width)}x${whole(height)}`;
+ const records=list.map(({cells:[columns,rows]=[0,0]},i)=>{
+  if(!facts[i].displayed)return{displayed:false};
+  const {width,height,box,area,by}=facts[i],beyond={top:area.top-box.top,right:box.right-area.right,bottom:box.bottom-area.bottom,left:area.left-box.left};
+  const outside=Object.keys(beyond).filter(side=>beyond[side]>P.clipTolerance);
+  return{displayed:true,
+   ...(outside.length?{outside:outside.map(side=>[side,whole(beyond[side])]),visible:size(Math.max(0,area.right-area.left),Math.max(0,area.bottom-area.top)),by:[...new Set(Object.values(by))]}:{}),
+   ...(width+P.clipTolerance<columns*minimum||height+P.clipTolerance<rows*minimum?{small:size(width,height)}:{})};
+ });
+ const findings=list.flatMap(({selector,cells},i)=>{
+  const {displayed,outside,visible,by,small}=records[i],said=[];
+  if(!displayed&&opening)said.push('Not displayed when the page opens.');
+  if(outside)said.push(`Not entirely on the first screen: ${outside.map(([side,beyond])=>`${side} edge ${beyond} px`).join(', ')} outside the visible area of ${visible} px${by.length?` (limited by ${by.join(', ')})`:''}.`);
+  if(small)said.push(`Too small for ${size(...cells)} cells of ${minimum} px: ${small} px, needs ${size(cells[0]*minimum,cells[1]*minimum)} px.`);
+  return said.length?[{code:'first-screen',element:selector,detail:said.join(' ')}]:[];
+ });
+ return{records,findings};
+}
+export const sameFirstScreen=(first,second)=>JSON.stringify(first)===JSON.stringify(second);
+export const unsettledFirstScreen=selector=>({code:'first-screen',element:selector,detail:'Its place on the first screen kept changing while the page was idle.'});
+
 // Pixel measurements for the page audit. Each item is {kind:'text'|'paint',
 // rect, opacity, signature, path, ink}; rect is in client coordinates and ink
 // is the one specified text fill, when the text has exactly one.
@@ -710,6 +843,7 @@ export const REMEDIES=Object.freeze({
  'unreachable-target':'Remedy: let the container scroll or size the layout so the whole element fits in this viewport.',
  'clipped-control':'Remedy: let the container scroll or size the layout so the whole control fits in this viewport.',
  'horizontal-overflow':'Remedy: constrain widths so the page fits the viewport without horizontal scrolling.',
+ 'first-screen':'Remedy: size and arrange the page so that every listed element is entirely visible without scrolling in this viewport; on a phone in landscape place status and controls beside the board; keep listed elements still while the page is idle.',
  'unmeasurable-target':'Remedy: keep the element still while the page is idle and do not override colour or visibility with !important.',
  'unmeasurable-text':'Remedy: keep the text still while the page is idle and do not override colour or visibility with !important.',
  'unmeasurable-control':'Remedy: keep the control still while the page is idle and do not override colour or visibility with !important.'

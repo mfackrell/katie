@@ -4,8 +4,9 @@ import {createServer} from 'node:http';
 import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import chromium from '@sparticuz/chromium';
 import {parseProjectContext} from '../scripts/project-context.mjs';
-import {runScenarios,runScenarioMatrix,runVisualChecks} from '../scripts/project-browser-engine.mjs';
+import {runScenarios,runScenarioMatrixReport,runVisualChecks,composeReviewSheets} from '../scripts/project-browser-engine.mjs';
 import {visualManifest,saveVisualEvidence,readVisualEvidence,visualHash} from '../scripts/project-visual-check.mjs';
 import {historicalTask4a,qualifyTask4aVisualRejection} from './helpers/qualify-task4a-visual-rejection.mjs';
 const context=parseProjectContext(readFileSync('tests/fixtures/task4a-verifier-request.md','utf8'));
@@ -17,8 +18,8 @@ test('known small-target rejection qualifies the verifier without accepting the 
  const server=createServer((_req,res)=>{res.setHeader('content-type','text/html');res.end(html);});await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port,root=mkdtempSync(join(tmpdir(),'historical-negative-unit-'));
  try{
   const interaction=await runScenarios(context.contract,origin,{timeout:20000});assert.ok(interaction.every(c=>c.passed),'Previously accepted interaction checks still pass');
-  const checks=await runScenarioMatrix(context.contract,origin,{timeout:60000}),profiles=await runVisualChecks(context.contract,origin,{timeout:60000});assert.ok(checks.every(c=>!c.passed),'Current visual criteria must prevent acceptance');
-  const manifest=visualManifest({projectId:historicalTask4a.projectId,headSha:historicalTask4a.headSha,contractHash:historicalTask4a.contractHash},profiles);saveVisualEvidence(root,manifest,profiles);const evidence=readVisualEvidence(root,historicalTask4a);
+  const {checks,frames}=await runScenarioMatrixReport(context.contract,origin,{timeout:60000,frames:true}),profiles=await runVisualChecks(context.contract,origin,{timeout:60000});assert.ok(checks.every(c=>!c.passed),'Current visual criteria must prevent acceptance');
+  const identity={projectId:historicalTask4a.projectId,headSha:historicalTask4a.headSha,contractHash:historicalTask4a.contractHash},manifest=visualManifest(identity,profiles);saveVisualEvidence(root,manifest,profiles);const evidence=readVisualEvidence(root,historicalTask4a);
   const failures=profiles.flatMap(p=>p.issues.map(i=>p.id+' '+i.element+': '+i.detail));checks[0]={...checks[0],passed:false,detail:'Rendered visual acceptance failed: '+failures.join('; ')};
   const report={version:1,projectId:historicalTask4a.projectId,headSha:historicalTask4a.headSha,contractHash:historicalTask4a.contractHash,passed:false,checks};
   const log='Node totals for successful files: {"tests":2,"passed":2,"failed":0,"cancelled":0,"skipped":0,"todo":0}; 0 failed files/suites.\nVitest: 1 files, 1 passed, 0 failed/skipped/todo.\nSmoke check passed with status 200 at http://127.0.0.1:3100/.\nApproved integrated browser acceptance failed\n';
@@ -28,6 +29,12 @@ test('known small-target rejection qualifies the verifier without accepting the 
   for(const mutate of [m=>m.passed=true,m=>m.headSha='a'.repeat(40),m=>m.profiles.pop(),m=>m.profiles[0].issues[0].code='text-contrast',m=>m.profiles[0].issues[0].element='#different',m=>m.profiles[0].issues.push({code:'invisible-control',element:'#extra',detail:'Invisible'}),m=>{m.profiles[4].passed=false;m.profiles[4].issues=[{code:'control-size'}];}]){
    const changed=structuredClone(evidence);mutate(changed.manifest);changed.manifestHash=visualHash(JSON.stringify(changed.manifest));assert.throws(()=>qualifyTask4aVisualRejection({...args,evidence:changed}));
   }
+  // As the verifier writes its evidence: the reviewer's picture of a profile is a sheet, and the candidate is refused for the same defect.
+  const {sheets}=await composeReviewSheets(await chromium.executablePath(),frames,profiles),composed=profiles.map((profile,i)=>({...profile,sheet:sheets[i]})),directory=join(root,'with-sheets');
+  saveVisualEvidence(directory,visualManifest(identity,composed),composed);const seen=readVisualEvidence(directory,historicalTask4a);
+  assert.ok(seen.images.every((image,i)=>image.sha256!==seen.manifest.profiles[i].screenshot.sha256),'every picture of the reviewer is a sheet');
+  assert.deepEqual(qualifyTask4aVisualRejection({...args,evidence:seen}).failures,result.failures);
+  seen.images[0]={...seen.images[0],sha256:seen.manifest.profiles[0].screenshot.sha256};assert.throws(()=>qualifyTask4aVisualRejection({...args,evidence:seen}));
   writeFileSync(join(root,manifest.profiles[0].screenshot.file),Buffer.from('substituted screenshot'));assert.throws(()=>readVisualEvidence(root,historicalTask4a),/integrity/);rmSync(join(root,'manifest.json'));assert.throws(()=>readVisualEvidence(root,historicalTask4a));
  }finally{await new Promise(r=>server.close(r));rmSync(root,{recursive:true,force:true});}
 });

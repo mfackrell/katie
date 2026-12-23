@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
+import {currentGamePlan} from './fixtures/current-game-project.mjs';
 
 function fixture({available=30000,countFailure=false,badMarker=false,rebalance=false,specification=false,countTokens=1000,version=1,metered=false}={}){
  const id=()=>randomUUID(),project=id(),principal=id(),writer=id(),reviewer=id(),writerAgent=id(),reviewerAgent=id(),managerAgent=id();
@@ -195,7 +196,8 @@ test('legacy specification reviews without normalization retain the established 
 // belong to an earlier request, so the review of this text cannot be sized from them.
 test('the next session of the lead commissions the review of a draft that was saved first and committed later',async()=>{
  for(const role of ['compose','revise']){
-  const f=fixture({specification:true}),text=f.compose.result.text;
+  // Only a plan in the current format is admitted now.
+  const f=fixture({specification:true}),text=f.compose.result.text=JSON.stringify(currentGamePlan());
   const writer={...f.compose,id:role==='revise'?randomUUID():f.compose.id,job_key:role==='revise'?'revision':'compose',role,status:'running',result:{rejectedSpecification:text,specificationCharacters:text.length,startCapacityUnavailable:true}};
   if(role==='revise'){
    f.compose.result.text=JSON.stringify({...JSON.parse(text),summary:'The first version'});
