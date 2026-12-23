@@ -1,6 +1,6 @@
 -- What a phase start, a scope approval, a coding assignment and the resume of a stop run beside
 -- tests/fixtures/negative-outcomes-release.sql, which is loaded first and leaves these functions out or replaces them with
--- a stand-in: the nine functions the start capacity migration changes and the eleven that work with them, each exactly as
+-- a stand-in: the nine functions the start capacity migration changes and the twelve that work with them, each exactly as
 -- production defines it before that migration, with production's access, one trigger, and two tables with production's
 -- column lists (no constraints, no rows). Used by the tests of the start capacity migration.
 set check_function_bodies = off;
@@ -1890,6 +1890,18 @@ AS $function$
  select standalone_verify_scope(p_owner,p_actor,p_chat)
 $function$;
 
+CREATE OR REPLACE FUNCTION public.project_org_refused_plan(p_project uuid)
+ RETURNS uuid
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+ select m.id from public.work_projects p join public.agent_missions m on m.id=p.active_mission_id and m.project_id=p.id
+  where p.id=p_project and p.phase='specification' and p.approved_hash is null and public.project_usage_metered(p.id)
+   and m.project_kind='specification' and m.status='blocked'
+   and not exists(select 1 from public.mission_assignments j where j.mission_id=m.id and j.result->'clarification'->'essential'='true'::jsonb)
+$function$;
+
 -- Access and the trigger, as production has them.
 revoke all on function public.finish_work_project(uuid,uuid,text,jsonb),
  public.finish_work_project_lifecycle(uuid,uuid,text,jsonb),
@@ -1910,7 +1922,8 @@ revoke all on function public.finish_work_project(uuid,uuid,text,jsonb),
  public.project_org_scope_approved(),
  public.project_scope_proposal(uuid),
  public.project_usage_metered(uuid),
- public.standalone_authorize_scope(uuid,uuid,uuid) from public;
+ public.standalone_authorize_scope(uuid,uuid,uuid),
+ public.project_org_refused_plan(uuid) from public;
 grant execute on function public.finish_work_project(uuid,uuid,text,jsonb),
  public.prepare_mission_development(uuid,uuid),
  public.project_org_named_stop_kind(text),
@@ -1925,5 +1938,6 @@ grant execute on function public.finish_work_project(uuid,uuid,text,jsonb),
  public.project_org_retained_package_commands(uuid,uuid),
  public.project_scope_proposal(uuid),
  public.project_usage_metered(uuid),
- public.standalone_authorize_scope(uuid,uuid,uuid) to service_role;
+ public.standalone_authorize_scope(uuid,uuid,uuid),
+ public.project_org_refused_plan(uuid) to service_role;
 CREATE TRIGGER project_org_scope AFTER UPDATE OF approved_hash ON public.work_projects FOR EACH ROW EXECUTE FUNCTION project_org_scope_approved();

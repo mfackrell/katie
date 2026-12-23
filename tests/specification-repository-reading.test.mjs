@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
+import {planRoom} from './helpers/plan-room.mjs';
 
 // A specification names files, selectors, texts and tests. Its writer and reviewers used to have the research only, which
 // reads the web, so plans were written against a repository nobody had looked at, and refused for that. These tests run
@@ -37,7 +38,7 @@ function world({profile='software',covered=true,repository=true,answers,evidence
   if(name==='project_usage_metered'){assert.equal(args.p_project,mission.project_id);return covered;}
   if(name==='checkpoint_mission_repository_reading'){if(savedNull)return null;reading??=structuredClone(args.p_reading);return structuredClone(reading);}
   if(name==='commit_mission_work'){commits.push(args);return true;}throw Error('Unexpected rpc '+name);};
- const overrides={'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{readMission:async()=>({mission,jobs}),rpc}};
+ const overrides={'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{readMission:async()=>({mission,jobs}),rpc},'@/lib/projects/start-capacity':planRoom(modules())['@/lib/projects/start-capacity']};
  const load=modules(overrides);
  const ids=load('@/lib/projects/completion').PROJECT_ACCEPTANCE_IDS;
  const verdict=approve=>JSON.stringify({verdict:approve?'approve':'revise',findings:approve?'Complete.':'The restart control #restart does not exist in the repository.',optionalSuggestions:null,

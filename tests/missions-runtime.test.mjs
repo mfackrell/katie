@@ -204,7 +204,7 @@ test('a specification that has read its repository gets room for the source and 
  }
  for(const role of ['compose','revise']){
   assert.equal(missionOutputLimit(claim(role,{...recovery,...read}),'x'.repeat(40000)),missionOutputLimit(claim(role,read),'x'.repeat(40000)),'a corrected plan may be as long as a first one');
-  assert.equal(missionOutputLimit(claim(role,recovery),'x'),6000,'without a reading the saved plan is only corrected');
+  assert.equal(missionOutputLimit(claim(role,recovery),'x'),12000,'every step writes the complete plan');
  }
 });
 test('a repository review chooses its files with a short answer and reads as much as its request leaves room for',async()=>{
