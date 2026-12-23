@@ -327,8 +327,9 @@ reads the repository before it writes (`lib/missions/specification-reading.ts`):
   signed-out browser. The contract covers what the application itself shows there. What needs a session, an AI model, saved
   data or another person stays a requirement, names its own proof and is judged after deployment.
 - A specification with a reading has 96,000 characters for a request and room for a complete plan in every step. When a
-  request would be longer, only the excerpts are shortened (`requestWithReading`), never the plan, the findings or the
-  requirements; the lines that declare or address something stay longest.
+  request would be longer, the reviews of older versions and the end of the research give way first (`fittedPlanRequest`),
+  then the excerpts (`requestWithReading`), never the plan, its newest review or the requirements; the lines that declare or
+  address something stay longest.
 - The writer of a revision gets the reviewer's own advice beside the checks that failed.
 
 A repository that cannot be read does not stop the work, and neither does a choice of files that fails: chance files are not

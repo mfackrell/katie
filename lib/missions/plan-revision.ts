@@ -87,8 +87,10 @@ export function fittedPlanRequest<T extends object>(request:T,fits:(request:T,re
   for(let characters=text.length-2000;characters>RESEARCH_KEPT-2000;characters-=2000)parts.push([newest,Math.max(RESEARCH_KEPT,characters),draft]);
  }
  for(const finding of [4000,2000,1000,500])parts.push([newest,Math.min(text.length,RESEARCH_KEPT),true,finding]);
- // The source of the repository takes the room of the older reviews and of the end of the research, never that of the plan.
- for(const room of reading?[reading,0]:[0])for(const part of room?parts.filter(([,,draft,finding])=>draft&&finding===undefined):parts){const fitted=build(...part);if(fits(fitted,room))return fitted;}
+ // The source of the repository takes the room of the older reviews and of the end of the research, never that of the plan. When
+ // it does not fit as a whole, it gets everything that these two can give.
+ const beside=reading?parts.filter(([,,draft,finding])=>draft&&finding===undefined):[];
+ for(const [list,room] of [[beside,reading],[beside.slice(-1),0],[parts,0]] as const)for(const part of list){const fitted=build(...part);if(fits(fitted,room))return fitted;}
  return request;
 }
 function shortened(review:Row,limit:number):Row{

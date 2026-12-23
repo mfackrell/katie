@@ -322,6 +322,11 @@ test('what a request leaves out has an order: the oldest reviews, the end of the
  const old=at(12000);assert.equal(old.previousPlan.specification,undefined);assert.match(old.previousPlan.leftOut,/Write the complete specification anew/);assert.deepEqual(old.priorReviewFindings,[request.priorReviewFindings[0]]);
  for(const r of [some,newest,old])assert.equal(r.objective,request.objective);
  assert.equal(fittedPlanRequest(request,()=>false),request,'what can never fit is refused by the size check of every request');
+ // A reading of the repository has the room of the older reviews and of the end of the research, also when it does not fit as a whole.
+ const beside=(limit,reading)=>fittedPlanRequest(request,(r,reserved)=>JSON.stringify(r).length+reserved<=limit,reading);
+ assert.deepEqual(beside(40000,5000),request);assert.deepEqual(beside(29000,7000),newest);
+ for(const [limit,reading] of [[29000,20000],[40000,30000]]){const least=beside(limit,reading);assert.equal(least.priorReviewFindings.length,1);assert.equal(least.projectEvidence.reviewedResearch.text.length,4000);assert.ok(least.previousPlan.specification);}
+ assert.deepEqual(beside(12000,20000),old,'the plan and its newest review come before the source');
 });
 
 // The real project worker on a recording store. answers: what the database says to a call; saved: rows of mission_assignments.
