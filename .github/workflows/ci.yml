@@ -121,12 +121,12 @@ jobs:
         if: needs.plan.outputs.full == 'true'
         env:
           PLAN_ID: ${{ needs.plan.outputs.id }}
-        run: node scripts/ci/qualify.mjs shard 4
+        run: node scripts/ci/qualify.mjs shard 6
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: needs.plan.outputs.full == 'true' && needs.plan.outputs.reuse == ''
         with:
-          name: test-report-${{ github.run_attempt }}-4
-          path: ${{ runner.temp }}/report-4.json
+          name: test-report-${{ github.run_attempt }}-6
+          path: ${{ runner.temp }}/report-6.json
           if-no-files-found: error
           retention-days: 1
 

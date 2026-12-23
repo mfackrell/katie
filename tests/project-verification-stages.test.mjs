@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {execFileSync,spawnSync} from 'node:child_process';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {boundVerificationResult,readVerificationResult,verificationRepairText} from '../scripts/benchmark/native-verification-summary.mjs';
+import {contractHash,projectMarker} from '../scripts/project-context.mjs';
 import {runVerificationStages,verifierLimits,VERIFIER_LIMITS} from '../scripts/project-ci.mjs';
 import {inventory} from '../scripts/run-tests.mjs';
 
@@ -63,6 +65,7 @@ test('a failed gate still yields browser findings through a separate production 
  const gateFailed=await run(t,{npm:async task=>task==='ci:gate'?{status:1,timedOut:false,tail:'1 failing test'}:ok,browser:async()=>failing});
  assert.deepEqual(statuses(gateFailed.result),{'game-model':'passed',typecheck:'passed',gate:'failed',browser:'failed',visual:'failed'});
  assert.equal(gateFailed.result.message,'Isolated project CI failed: gate, browser, visual');
+ assert.deepEqual(gateFailed.result.stages[4].failures,[{code:'control-size',element:'#go',detail:'Control is 20×20px; 44px minimum for this viewport.',profiles:['mobile-390-dark']}]);
  const browserOnly=await run(t,{browser:async()=>failing});
  assert.deepEqual([browserOnly.result.outcome,browserOnly.result.exitCode,browserOnly.result.message],['failed',1,'Approved integrated browser acceptance failed']);
 });
@@ -72,7 +75,7 @@ test('a candidate that does not come to an end has failed; a broken sandbox is i
  const expired=await run(t,{npm:async task=>task==='ci:gate'?{status:null,signal:'SIGKILL',timedOut:true,tail:'Collecting page data ...'}:ok});
  assert.deepEqual(statuses(expired.result),{'game-model':'passed',typecheck:'passed',gate:'failed',browser:'passed',visual:'passed'});
  assert.deepEqual([expired.result.outcome,expired.result.exitCode],['failed',1]);
- assert.equal(expired.result.stages[2].detail,'npm run ci:gate did not end within 150 min and was stopped. Last output: Collecting page data ...');
+ assert.equal(expired.result.stages[2].detail,'npm run ci:gate did not end within 135 min and was stopped. Last output: Collecting page data ...');
  const sandbox=await run(t,{preflight:async()=>({status:1,timedOut:false,tail:'bwrap: setting up uid map: Permission denied'})});
  assert.deepEqual(statuses(sandbox.result),{'game-model':'inconclusive',typecheck:'inconclusive',gate:'inconclusive',browser:'inconclusive',visual:'inconclusive'});
  assert.equal(sandbox.result.outcome,'inconclusive');assert.deepEqual(sandbox.calls,['unbuild']);
@@ -90,14 +93,35 @@ test('a candidate that does not come to an end has failed; a broken sandbox is i
  assert.deepEqual([statuses(mixed.result)['game-model'],mixed.result.outcome,mixed.result.exitCode],['inconclusive','failed',1]);
 });
 
+test('a browser that did not start says nothing about the page, and what it found before stays found',async t=>{
+ const launch='browserType.launch: Target page, context or browser has been closed',issues=[{code:'text-contrast',element:'#hint',detail:'2.9:1',profiles:['mobile-390-dark']}];
+ const check=(name,detail)=>({name,passed:false,detail}),browser=(checks,details)=>async()=>({report:{version:1,passed:false,checks},details,visual:null});
+ const stages=async(...page)=>{const {result}=await run(t,{browser:browser(...page)});return [statuses(result).browser,result.outcome,result.exitCode];};
+ // The disk is full when Chromium is unpacked, no namespace, or the isolated check was killed: no report and no details at all.
+ for(const detail of ["ENOSPC: no space left on device, open '/tmp/chromium'",'Isolated acceptance failed: unshare: unshare failed: Operation not permitted','Isolated acceptance failed: '])
+  assert.deepEqual(await stages([check('network isolation',detail)],null),['inconclusive','inconclusive',3],detail);
+ const matrix=(failures,issues=[])=>({matrix:{seconds:3,failures,issues}});
+ assert.deepEqual(await stages([check('Scenario',launch),check('browser runner',launch)],matrix([{message:launch}])),['inconclusive','inconclusive',3]);
+ assert.deepEqual(await stages([check('browser runner','Local Next application did not start (exit=1, signal=null): bwrap: Creating new namespace failed')],{}),['inconclusive','inconclusive',3]);
+ // One profile without a browser is no pass, even when nothing was found in the others.
+ assert.deepEqual(await stages([check('Scenario','desktop-dark: '+launch)],matrix([{message:launch,profiles:['desktop-dark']}])),['inconclusive','inconclusive',3]);
+ // The application itself does not start: this is the candidate's.
+ assert.deepEqual(await stages([check('browser runner',"Local Next application did not start (exit=1, signal=null): Error: Cannot find module './engine'")],{}),['failed','failed',1]);
+ // The captures did not come to an end after the scenarios had found something, because the browser was gone or the time was over.
+ for(const expired of [false,true]){
+  const {written}=await run(t,{browser:browser([check('Scenario','too faint'),check('browser runner',expired?'page.goto: net::ERR_CONNECTION_REFUSED':launch)],{...matrix([{message:launch}],issues),expired})});
+  assert.deepEqual([written.outcome,written.stages[3].status,written.stages[3].failures.map(failure=>failure.code)],['failed','failed',['text-contrast']]);
+ }
+});
+
 test('time limits are named settings with generous defaults and validated overrides',()=>{
- assert.deepEqual(verifierLimits({}),{typecheckMs:600_000,gateMs:9_000_000,suiteMs:3_600_000,buildMs:600_000});
+ assert.deepEqual(verifierLimits({}),{typecheckMs:600_000,gateMs:8_100_000,suiteMs:5_400_000,buildMs:600_000});
  assert.deepEqual(verifierLimits({KATIE_VERIFIER_GATE_MS:'2400000',KATIE_VERIFIER_SUITE_MS:'1200000'}),{...VERIFIER_LIMITS,gateMs:2_400_000,suiteMs:1_200_000});
  for(const bad of ['10','abc','99999999'])for(const name of ['KATIE_VERIFIER_GATE_MS','KATIE_VERIFIER_SUITE_MS'])assert.throws(()=>verifierLimits({[name]:bad}),new RegExp(name));
 });
 
 // The gate of this repository runs step by step, its suite in several sandboxes (scripts/project-regression.mjs).
-const BESIDE=1.6;
+const BESIDE=1.65;
 const stepwise=suite=>({steps:['typecheck','test','check:url','build','smoke'],suite});
 test('the gate runs step by step: the suite within its own time, every other step once, the types not again',async t=>{
  const asked=[];
@@ -169,4 +193,18 @@ test('the whole regression suite has room in the time it has in several sandboxe
  // well and cannot change these numbers: they never fail here because others have added tests.
  const share=['pull_request','push','merge_group'].includes(process.env.GITHUB_EVENT_NAME)?0.8:0.95;
  assert.ok(expected<=share*VERIFIER_LIMITS.suiteMs,`The suite needs about ${Math.round(expected/60000)} min on four processors and the verification of a project allows ${VERIFIER_LIMITS.suiteMs/60000}. Make the suite faster, or raise suiteMs together with the limits around it.`);
+});
+
+test('the program ends with 1 only for a conclusion about the candidate; what stops it before its stages ends with 3',t=>{
+ const directory=mkdtempSync(join(tmpdir(),'verification-exit-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+ const git=(...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.com',...args],{cwd:directory,encoding:'utf8',stdio:'pipe'}).trim();
+ const commit=dependencies=>{writeFileSync(join(directory,'package.json'),JSON.stringify({dependencies}));git('add','package.json');git('commit','-qm','state');return git('rev-parse','HEAD');};
+ git('init','-q');const base=commit({});commit({other:'1.0.0'});
+ const contract={path:'/',scenarios:[{name:'state',steps:[{action:'expectText',selector:'#state',value:'Ready'}]}]},request=join(directory,'request.md');
+ const run=baseSha=>{
+  writeFileSync(request,projectMarker({version:1,projectId:context.projectId,baseSha,baselineSha:baseSha,allowedPaths:['app/pilot/'],contractHash:contractHash(contract),contract}));
+  const {status,stderr}=spawnSync(process.execPath,[join(process.cwd(),'scripts/project-ci.mjs'),'--request',request,'--output',join(directory,'out.json')],{cwd:directory,encoding:'utf8'});return [status,stderr.trim()];
+ };
+ assert.deepEqual(run(base),[1,'The candidate changed a dependency manifest']);
+ assert.deepEqual(run('f'.repeat(40)),[3,'Unable to compare the dependency manifests with the verified baseline']);
 });

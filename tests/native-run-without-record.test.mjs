@@ -4,7 +4,7 @@ import {chmodSync,cpSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,copyFi
 import {EventEmitter} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import vm from 'node:vm';
 import {createNativeWipCheckpointer} from '../scripts/benchmark/native-wip-checkpoint.mjs';
 import {captureRecoveryEvidence,recoveryCompletedEvidence,prepareRecovery,recoveryRefs,recordedRefs,unrecordedRunStart,validateRecoveryRecords,loadRecoveryDiagnostics} from '../scripts/benchmark/native-wip-recovery.mjs';
@@ -236,6 +236,13 @@ async function begin(f,{runs=f.runs,receipt=202,checkpoint=f.start,artifacts={20
  const decided=await vm.runInNewContext('(async()=>{\n'+position+'\nreturn {plan:recoveryPlan,first:firstRunStart};})()',context);
  return {...decided,restored:decided.plan?decided.plan.restore():null,calls};
 }
+
+test('a verifier that ended outside its stages says nothing about the candidate, and needs no file to say so',async t=>{
+ const f=fixture(t),h=hostState(f,'201',{spawn:(_node,...rest)=>spawn(process.execPath,...rest)}),ends=code=>writeFileSync(join(f.root,'project-tools','project-ci.mjs'),"console.error('error: unable to write file: No space left on device');process.exitCode="+code+';\n');
+ ends(3);await assert.rejects(h.verify(f.start),/^Error: NATIVE_HOST_DENIED: deterministic verification infrastructure failed before candidate tests: preparation$/);
+ // A conclusion without a list of stages is still one about the candidate.
+ ends(1);assert.equal((await h.verify(f.start)).passed,false);
+});
 
 test('a run after a killed run continues from the checkpoint that run started from',async t=>{
  const f=killed(t),run=await begin(f);

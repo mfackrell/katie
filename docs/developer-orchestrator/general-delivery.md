@@ -913,18 +913,38 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   `inconclusive` (the verifier's own environment) or `skipped`.
   Inconclusive is never a candidate failure and never a pass. A stage of the
   candidate's own commands that does not end within its limit has failed.
+- What ends the verifier outside its stages (a full disk, an installation that
+  failed), a sandbox that does not start and a browser that does not start say
+  nothing about the candidate: the program ends with 3, and the run stops as
+  infrastructure without a repair. Exit code 1 means that a stage, or the
+  comparison of the dependency manifests, has rejected the candidate. What the
+  scenarios have found on the page stays found when the check breaks off later.
 - The repository gate runs step by step (`scripts/project-regression.mjs`). Its
   regression suite runs in several sandboxes at a time, as many as the machine
-  has processors: every test file has a sandbox of its own, with its own network,
-  processes and `/tmp`, over one of a few copies of the commit. The files are
-  those of the commit, and the candidate's own runner has to know the same ones.
-  A file that fails beside others is run again alone, and only that counts. When
-  the time of the whole suite (`VERIFIER_LIMITS.suiteMs`) ends, the stage is
-  inconclusive, because every file has a limit of its own and none of them can
-  have used that time up. A tree whose gate or runner is another one keeps its
-  own gate as one command under `gateMs`. `KATIE_VERIFIER_LANES` sets the number
-  of sandboxes. A test in `tests/project-verification-stages.test.mjs` says when
-  the suite outgrows its time.
+  has processors. Every test file has a sandbox of its own, with its own network,
+  processes and `/tmp`, over a clean copy of the commit that is used once: what
+  another file has written or changed never answers in its place, and a file
+  that changes tracked files (other than the pictures in `test-artifacts`) has
+  failed. The files are those of the commit, and the candidate's own runner has
+  to know the same ones. A tree whose gate or runner is another one keeps its own
+  gate as one command under `gateMs`. `KATIE_VERIFIER_LANES` sets the number of
+  sandboxes.
+- A file that fails beside others is run again alone, and only that counts. A
+  file that does not end within its time has failed, also when it has stopped its
+  own runner. The end of the time of the whole suite (`VERIFIER_LIMITS.suiteMs`)
+  is inconclusive; once a file has failed, enough of that time is kept free to
+  repeat at least one failure (`REGRESSION.answerMs`), so that files that hang
+  always get an answer with their names. A test in
+  `tests/project-verification-stages.test.mjs` says when the suite outgrows its
+  time.
+- A test that fails in the same way on the commit the project started from is not
+  a failure of the candidate. A file that has failed alone runs once more over
+  that commit, and only the tests that do not fail there count. The others are
+  listed as platform findings (`fails-before-this-project`): a test that cannot
+  pass in the sandbox, or that was broken before, would otherwise stop every
+  project for good, because no repair of the candidate can end it. Nothing is
+  released on this ground: the repository's own complete `ci` has to pass for the
+  integrated commit. A start commit that gives no answer excuses nothing.
 - Every element the contract's scenarios read or operate is measured on
   rendered pixels in every profile (`scripts/project-perception.mjs`): legible
   text, a visible boundary or enough contrasting paint, target size, not

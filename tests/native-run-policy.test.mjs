@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {VERIFIER_LIMITS} from '../scripts/project-ci.mjs';
+import {acceptanceBudget} from '../scripts/project-browser-engine.mjs';
 import {NATIVE_RUN_POLICY,NATIVE_PLAN_PHASES,NATIVE_STOP_KINDS,readNativeDeliveryPlan,emptyNativeRounds,validNativeRounds,takeNativeRound,
  createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopContinuable,nativeStopError,classifyNativeStop} from '../scripts/benchmark/native-run-policy.mjs';
 
@@ -22,10 +23,13 @@ test('all run tunables live in one frozen policy object',()=>{
   assert.ok(Number.isSafeInteger(NATIVE_RUN_POLICY[key])&&NATIVE_RUN_POLICY[key]>0,key);
  assert.deepEqual(Object.keys(NATIVE_RUN_POLICY.phaseStartFloorSeconds).sort(),Object.keys(NATIVE_PLAN_PHASES).sort());
  assert.ok(NATIVE_RUN_POLICY.jobTimeoutSeconds-NATIVE_RUN_POLICY.jobSetupAllowanceSeconds-NATIVE_RUN_POLICY.shutdownGraceSeconds>NATIVE_RUN_POLICY.verificationTimeoutSeconds,'a run can always hold at least one verification');
- // The verifier names the stage that did not end: its own limits and ten minutes for the browser stages end before the limits of its callers.
+ // The verifier names the stage that did not end: all its own limits together end before the limits of its callers. 780 s are
+ // those of the baseline, its installation, that of the SDK and the two probes of the sandbox; the browser has what the largest
+ // contract of a project gives it.
+ const largest={path:'/',scenarios:Array.from({length:20},(_,i)=>({name:'scenario '+i,steps:Array.from({length:5},()=>({action:'expectText',selector:'#state',value:'Ready'}))}))};
  const {timeoutSeconds}=JSON.parse(readFileSync('config/delivery-policy.json','utf8')).native.run,verification=NATIVE_RUN_POLICY.verificationTimeoutSeconds;
  // The gate runs as one command, or step by step: then its suite has suiteMs and each of its three other steps buildMs.
- const {typecheckMs,gateMs,suiteMs,buildMs}=VERIFIER_LIMITS,stages=600+(typecheckMs+Math.max(gateMs+buildMs,suiteMs+3*buildMs))/1000;
+ const {typecheckMs,gateMs,suiteMs,buildMs}=VERIFIER_LIMITS,stages=780+(acceptanceBudget(largest).totalMs+typecheckMs+Math.max(gateMs+buildMs,suiteMs+3*buildMs))/1000;
  for(const workflow of ['autonomous-development','project-reverify']){
   const job=/\n  test:\n[^]*?\n    timeout-minutes: (\d+)\n/.exec(readFileSync('.github/workflows/'+workflow+'.yml','utf8'))[1]*60;
   assert.ok(stages<=verification&&verification<job,`stages ${stages} s, verification ${verification} s, job ${job} s of ${workflow}`);

@@ -65,7 +65,7 @@
     "run": {
       "timeoutSeconds": 16200,
       "secondsPerCall": 120,
-      "verificationBaseSeconds": 600,
+      "verificationBaseSeconds": 2700,
       "verificationSecondsPerScenarioProfile": 60,
       "verificationSecondsPerModelScenario": 5
     },
@@ -169,7 +169,7 @@
     "native.expected.tokensPerCall": "Prior for the actual tokens of one native call, used for the expected cost. An observation replaces it once every observed phase ended with a result.",
     "native.run.timeoutSeconds": "Graceful deadline of one workflow run, enforced by the native host. Must stay below the workflow job timeout so the checkpoint can still be saved.",
     "native.run.secondsPerCall": "Prior for the wall time of one native call including its tool work, never undercut by an observation. It sizes the number of runs.",
-    "native.run.verificationBaseSeconds": "Fixed wall time of one deterministic verification pass.",
+    "native.run.verificationBaseSeconds": "Fixed wall time of one deterministic verification pass: installing the verified dependencies, the type check, the whole regression suite in several sandboxes (36 minutes measured on four processors), a production build and the start of the browser.",
     "native.run.verificationSecondsPerScenarioProfile": "Extra verification wall time per acceptance scenario and browser profile.",
     "native.run.verificationSecondsPerModelScenario": "Extra verification wall time per registered model scenario (cheap deterministic checks).",
     "native.dispatches.contingency": "Extra workflow runs allowed beyond the computed number, for runs that end early for infrastructure or run-time reasons.",
