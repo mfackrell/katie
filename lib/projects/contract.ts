@@ -37,5 +37,13 @@ export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.
             throw Error('Scenarios require actual application assertions');
 } if (digest(p.milestones.at(-1)!.contract) !== digest(p.finalContract))
     throw Error('Final milestone must execute the entire final acceptance contract'); if(p.game){validateProjectGame(p.game,p.allowedPaths,p.finalContract);validateGameAssessmentCapacity(p);if(canonical(gameSpecificationView(p)).length>40000)throw Error('Specification exceeds the 40,000-character lossless game approval/evidence package; preserve requirements and remove duplicate explanatory material');} return p; }
+// A Project Director orders one package that covers the whole approved contract (project_package_command). A plan in several
+// cumulative milestones is saved as that one increment; the last milestone already carries the final contract.
+export function singleIncrement(p:ProjectPlan):ProjectPlan{
+ if(p.milestones.length===1)return p;
+ const stages=p.milestones.map((m,i)=>`${i+1}. ${m.title}`),whole=p.milestones.map((m,i)=>`${stages[i]}: ${m.instruction}`).join('\n');
+ return validateProjectPlan({...p,milestones:[{title:p.name,contract:p.finalContract,
+  instruction:whole.length<=3500?whole:`Implement every approved requirement and pass the complete final contract, in this order: ${stages.join('; ')}.`}]});
+}
 export function projectMessage(id: string, status: string, text: string) { return `<!-- katie-project-status:${id}:${status} -->\n\n${text}`; }
 export function projectId(request: string) { const h = createHash('sha256').update('katie-project:' + request).digest('hex'); return h.slice(0, 8) + '-' + h.slice(8, 12) + '-4' + h.slice(13, 16) + '-a' + h.slice(17, 20) + '-' + h.slice(20, 32); }

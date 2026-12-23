@@ -25,12 +25,12 @@ function fixture(){
  const rows={work_projects:[project],project_organization_nodes:nodes,managed_agents:team,project_organization_decisions:decisions,project_organization_scope_grants:grants,
   project_organization_assignments:[{assignment_id:appointment.id,node_id:principal},{assignment_id:job.id,node_id:principal}],mission_assignments:[appointment,job]};
  const db={from(table){let selected=rows[table]??[],single=false;const q={select(){return q;},eq(k,v){selected=selected.filter(r=>r[k]===v);return q;},in(k,ids){selected=selected.filter(r=>ids.includes(r[k]));return q;},order(){return q;},range(a,b){selected=selected.slice(a,b+1);return q;},single(){single=true;return q;},then(ok){return Promise.resolve({data:single?selected[0]??null:selected,error:null}).then(ok);}};return q;}};
- const calls=[],stats={model:0,context:0};
+ const calls=[],stats={model:0,context:0};let staff=null;
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{
-  calls.push({name,args:plain(args)});if(name==='project_provider_mode')return false;if(name==='project_usage_metered')return false;if(name==='project_org_retained_package_commands')return proof;if(name==='project_org_initial_development_scope')return null;if(name==='project_org_decide')return true;throw Error('Unexpected RPC '+name);
+  calls.push({name,args:plain(args)});if(name==='project_provider_mode')return false;if(name==='project_usage_metered')return false;if(name==='project_org_retained_package_commands')return proof;if(name==='project_org_initial_development_scope')return null;if(name==='project_org_staff')return staff;if(name==='project_org_decide')return true;throw Error('Unexpected RPC '+name);
  }},'@/lib/projects/management-context':{...modules()('@/lib/projects/management-context'),buildManagementDecisionContext:()=>{stats.context++;return '{}';}}});
  const run=model=>load('@/lib/projects/organization').executeManagementClaim(claim,model??(async()=>{stats.model++;throw Error('Management inference forbidden');}));
- return {project,nodes,team,decisions,grants,rows,claim,command,proof,calls,stats,load,run,setProof:p=>{proof=p;},statuses:[{id:appointmentId,status:'completed'}]};
+ return {project,nodes,team,decisions,grants,rows,claim,command,proof,calls,stats,load,run,setProof:p=>{proof=p;},setStaff:s=>{staff=s;},statuses:[{id:appointmentId,status:'completed'}]};
 }
 
 test('ordinary pre-scope appointments bind current coder/writer and independent reviewer through accepted contracts and approved grants',()=>{
@@ -94,6 +94,20 @@ test('changed retained proof, role independence, contract capacity, scope or acc
  for(const mutate of [f=>f.setProof(null),f=>{f.claim.job.payload.deterministicPackageCommissioning=null;f.setProof(null);},f=>{f.claim.job.payload.deterministicPackageCommissioning=false;f.setProof(null);},f=>{f.proof.sourceStateHash='bad';},f=>{f.proof.commands=[];},f=>{f.command.writerId=f.command.reviewerId;},f=>{f.command.tasks.development.maxAssignments=2;},f=>{f.command.tasks.compose.inventory[0].contextChars=48000;},f=>{f.command.paths=['app/elsewhere/'];},f=>{f.nodes[1].objective='Changed authority';},f=>{f.rows.project_work_packages=[{id:randomUUID(),project_id:f.project.id,manager_id:f.nodes[0].id,milestone_index:0}];}]){
   const f=fixture();mutate(f);await assert.rejects(f.run());assert.deepEqual(f.stats,{model:0,context:0});assert.equal(f.calls.some(c=>c.name==='project_org_decide'),false);
  }
+});
+
+test('the workers that carry the project now come before the pair that was accepted earlier',async()=>{
+ const f=fixture();delete f.claim.job.payload.deterministicPackageCommissioning;
+ const [,coder,earlier]=f.nodes,next={...earlier,id:randomUUID(),agent_id:randomUUID()};
+ earlier.deadline=new Date(Date.now()-3600000).toISOString();
+ f.nodes.push(next);f.team.push({...f.team[1],id:next.agent_id});f.setStaff([{developer_id:coder.id,reviewer_id:next.id,researcher_id:next.id}]);
+ f.command.reviewerId=next.id;
+ await f.run(async(_claim,instruction)=>{
+  assert.ok(instruction.includes('"reviewerId":"'+next.id+'"'));assert.equal(instruction.includes('"reviewerId":"'+earlier.id+'"'),false);
+  return {text:JSON.stringify([f.command])};
+ });
+ assert.equal(f.calls.find(c=>c.name==='project_org_decide').args.p_commands[0].reviewerId,next.id);
+ f.setStaff(null);await assert.rejects(f.run(async()=>assert.fail('the pair of the appointments has no time left')),/No available committed worker sizing capacity/);
 });
 
 test('ordinary future management receives exact accepted role binding and per-role capacity before inference',async()=>{
