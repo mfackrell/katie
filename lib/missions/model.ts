@@ -278,6 +278,9 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
  const effort=namedCorrections||lost||expandedOutputTokens!==undefined?'low' as const:'medium' as const;
  const thinking=tools==='none'&&reviewFormat!=='source_selection'&&!providerControlled&&(!fullBenchmark||ordinary)&&!fenced
   ?await thinkingCapacity(claim,choice.provider.name,selectedModel):null;
+ // An answer that broke off is lost, and the same request would break off again. Its repetition is told so, here and in the next attempt.
+ if(thinking&&!namedCorrections&&(expandedOutputTokens!==undefined||claim.job.result?.incompleteReason==='max_output_tokens'))
+  instruction+='\nThe last answer to this assignment was too long: it broke off before its end and could not be used. Write the complete answer again and clearly shorter: keep what the assignment requires and leave out the rest.';
  const sources:ModelResult['sources']=[],calculations:unknown[]=[];
  if(!fitsMissionEnvelope(instruction,input,missionInputLimit(claim)))throw Error('Mission evidence exceeds bounded context. Narrow the objective or deliverable.');
  let context:unknown[]=[{role:'user',content:visual?[{type:'input_text',text:input},...visual.content]:input}];
