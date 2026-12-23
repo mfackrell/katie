@@ -111,7 +111,8 @@ jobs:
   test:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # The same verification as in the job `test` of autonomous-development.yml.
+    timeout-minutes: 210
     outputs:
       passed: ${{ steps.check.outputs.passed }}
       head: ${{ steps.check.outputs.head }}

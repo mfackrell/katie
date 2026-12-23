@@ -593,7 +593,7 @@ export async function runMissionBatch(model=missionModel){
   if(!claim)break;
   claims.push(claim);
  }
- const outcomes=await Promise.all(claims.map(async claim=>{
+ const steps=claims.map(async claim=>{
   try{await executeClaim(claim,model);return {jobId:claim.job.id,status:'processed'};}
   catch(error){
    // A paid response may be retried only after native code independently proves
@@ -665,6 +665,9 @@ export async function runMissionBatch(model=missionModel){
    const stopDetail=stopped?piece(startCapacityDetail(capacity)+(partial.startCapacity===undefined?' Last attempt: '+detail:''),0,600):detail;
    await rpc('commit_mission_work',{p_id:claim.job.id,p_lease:claim.job.lease,p_result:{...saved,detail:stopDetail,diagnostic},p_children:[],p_status:status,p_mission_status:status==='failed'?'blocked':null,p_final:null});
    return {jobId:claim.job.id,status:status==='queued'?'retrying':status==='failed'?'blocked':'waiting'};}
- }));
+ });
+ // The pass ends when every step has ended, also when the failure of one of them could not be saved.
+ await Promise.allSettled(steps);
+ const outcomes=await Promise.all(steps);
  return{claimed:claims.length,outcomes,...(releaseFence?{releaseFence}:{})};
 }

@@ -40,7 +40,8 @@ test('delegated reservation refusal tries the existing eligible chain without an
  assert.deepEqual(t.reservations.map(value=>value.p_model),['anthropic:claude-opus-5-5','openai:gpt-6.2-sol']);
  assert.deepEqual(t.reservations.map(value=>value.p_tokens),[10000+256+5000,100+256+5000]);
  assert.deepEqual(t.dispatches.map(value=>value.model),['gpt-6.2-sol']);
- assert.equal(t.capacityReads(),1);assert.equal(t.settled.length,1);
+ // One read explains the refusal, the other asks what the next model may think.
+ assert.equal(t.capacityReads(),2);assert.equal(t.dispatches[0].reasoning,undefined);assert.equal(t.settled.length,1);
 });
 
 test('expired, exhausted or unavailable native authority stops the existing chain before another count or provider call',async()=>{

@@ -73,7 +73,13 @@ export function boundedProvider(choice:OrchestrationChoice):Client{
    responses:{create:async(request,options)=>{
     const body:Item={...request};delete body.executionEffort;
     if(provider==='grok'){body.tools=request.tools?.map(tool=>{const native:Item={...tool};delete native.search_context_size;return native;});delete body.reasoning;delete body.text;delete body.include;body.input=[{role:'system',content:body.instructions},...request.input];delete body.instructions;}
-    return client.responses.create(body as unknown as OpenAI.Responses.ResponseCreateParamsNonStreaming,options);
+    const response=await client.responses.create(body as unknown as OpenAI.Responses.ResponseCreateParamsNonStreaming,options);
+    // A model that thinks may send a remark before its answer and marks it as one. The SDK joins the texts of all messages;
+    // only the answer is the text of this response.
+    const messages=(response.output??[]).flatMap(item=>item.type==='message'?[item as typeof item&{phase?:string|null}]:[]);
+    if(messages.some(message=>message.phase==='commentary'))
+     response.output_text=messages.filter(message=>message.phase!=='commentary').flatMap(message=>message.content.map(part=>part.type==='output_text'?part.text:'')).join('');
+    return response;
    }}
   };
  }

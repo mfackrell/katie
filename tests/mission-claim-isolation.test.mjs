@@ -52,3 +52,53 @@ test('a claim that fails after work was claimed in the same pass does not strand
   assert.equal((await ordinary.run()).claimed, 3, 'an ordinary pass is unchanged: at most three assignments');
   assert.deepEqual(ordinary.executed.sort(), ['assignment-1', 'assignment-2', 'assignment-3']);
 });
+
+// A step may think for minutes, and the platform may end an invocation as soon as its request is answered. Whatever
+// fails beside a step, the pass and the route answer only when every step that was claimed has ended.
+test('a step still runs to its end when a step beside it fails and its failure cannot be saved', async t => {
+  const original = process.env.VERCEL_ENV, consoleError = console.error;
+  delete process.env.VERCEL_ENV;
+  console.error = () => {};
+  t.after(() => { if (original === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = original; console.error = consoleError; });
+  const finished = [];
+  let claimed = 0;
+  const load = modules({
+    '@/lib/missions/store': {rpc: async (name, args) => {
+      if (name === 'claim_mission_work') return ++claimed < 3 ? claimOf(claimed) : null;
+      if (name === 'commit_mission_work') throw Error('fetch failed');
+      if (name === 'project_org_finish_work') finished.push(args.p_job);
+      return null;
+    }},
+  });
+  const pass = load('@/lib/missions/worker').runMissionBatch(async claim => {
+    if (claim.job.id === 'assignment-1') throw Error('Empty model result');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    return {text: 'Summary of the saved findings.'};
+  });
+  await assert.rejects(pass, /fetch failed/);
+  assert.deepEqual(finished, ['assignment-2'], 'the step beside it has ended before the pass does');
+});
+
+test('the scheduled route answers when its steps have ended, also when another part of it fails', async t => {
+  const consoleError = console.error;
+  console.error = () => {};
+  t.after(() => { console.error = consoleError; });
+  for (const failing of ['projects', 'missions']) {
+    const ended = [];
+    const part = name => async () => {
+      if (name === failing) throw Error('database unavailable');
+      await new Promise(resolve => setTimeout(resolve, 50));
+      ended.push(name);
+      return {};
+    };
+    const {GET} = modules({
+      'next/server': {NextResponse: Response}, '@/lib/runpod/durable-results': {assertCronAuth: () => true},
+      '@/lib/projects/worker': {runProjectBatch: part('projects')}, '@/lib/missions/worker': {runMissionBatch: part('missions')},
+      '@/lib/recovery/worker': {runRecoveryBatch: part('recovery')}, '@/lib/executive/autonomous': {}, '@/lib/executive/general': {},
+      '@/lib/chat/one-time-image-replay': {},
+    })('@/app/api/internal/missions/run/route');
+    const response = await GET(new Request('https://example.test/api/internal/missions/run'));
+    assert.equal(response.status, 503, 'the failure is still reported');
+    assert.deepEqual(ended.sort(), ['missions', 'projects', 'recovery'].filter(name => name !== failing));
+  }
+});

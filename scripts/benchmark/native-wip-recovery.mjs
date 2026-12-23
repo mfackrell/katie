@@ -741,11 +741,14 @@ function requirePhaseEvidence(record,last,authorityKind){
 export const usableCompletedEvidence=(record,diagnostics)=>record.authorityKind==='provider-execution'?undefined:
  requirePhaseEvidence(record,recoveryCompletedEvidence(record,diagnostics),record.authorityKind);
 
+// The saved positions of one task, over all of its runs. They are immutable, so a task that reached the bound could never be
+// continued again: it lies far above what the plans of one task can leave. GitHub returns such a list whole.
+export const MAX_CHECKPOINT_REFS=20000;
 export function recoveryRefs(workspace,taskId){
  if(!/^[a-f0-9-]{36}$/.test(taskId))fail('invalid task identity');
  const output=gitAt(workspace)('ls-remote','--refs','origin',`refs/tags/katie-wip/${taskId}/*`);
  const refs=output?output.split('\n').map(line=>{const [checkpointSha,ref]=line.split(/\s+/);return {checkpointSha,ref};}):[];
- if(refs.length>1000)fail('checkpoint selection exceeds bounds');
+ if(refs.length>=MAX_CHECKPOINT_REFS)fail('checkpoint selection exceeds bounds');
  return refs;
 }
 

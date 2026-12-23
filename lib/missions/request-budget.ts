@@ -162,15 +162,39 @@ export async function assertSpecificationStageCapacity(claim:Claim,requestedToke
   throw new MissionAdmissionError(requestedTokens+executionFloor+protectedTokens,capacity?{...capacity,reason:`Specification ${stage} request needs ${requestedTokens} tokens plus ${executionFloor} execution-output headroom; stage allowance remaining ${capacity.stageRemainingTokens}, mission allowance remaining ${capacity.remainingTokens}, protected future stages ${protectedTokens}. No provider call was authorized.`}:capacity);
 }
 /** All retries within one worker invocation share its original wall-clock window.
- * Reserve two minutes for persistence/cleanup before the six-minute worker lease. */
+ * Reserve two minutes for persistence/cleanup before the worker lease ends. The lease says how long that window is: six
+ * minutes, and twelve where usage is recorded and no limit (claim_mission_work_release_epoch), because such a step thinks
+ * before it writes. The route that runs the steps lives as long as the longer lease (app/api/internal/missions/run). */
 export function missionExecutionDeadline(claim:Claim,now=Date.now()){
  const lease=Date.parse(claim.job.lease_until);
  const mission=Date.parse(claim.mission.deadline??'');
- return Math.min(now+240_000,Number.isFinite(lease)?lease-120_000:Infinity,Number.isFinite(mission)?mission-5000:Infinity);
+ return Math.min(Number.isFinite(lease)?Math.min(lease-120_000,now+600_000):now+240_000,Number.isFinite(mission)?mission-5000:Infinity);
 }
-export function missionAttemptTimeout(deadline:number,outputTokens:number,now=Date.now()){
+export function missionAttemptTimeout(deadline:number,outputTokens:number,now=Date.now(),thinks=false){
  // Long structured drafts are not given the same timeout as a short classifier.
  // This does NOT extend the caller's overall runtime, lease, or project deadline.
- return Math.min(outputTokens>=12000?180_000:90_000,deadline-now-5000);
+ // A request that thinks may use all of its room, and models write 60 to 120 tokens a second. An answer that ends at its
+ // limit is repeated with less thought; one whose request ends before it is lost, and its use stays unknown for an hour.
+ // So it has the most that one request of this runtime waits for its answer: five minutes without a word.
+ return Math.min(thinks?290_000:outputTokens>=12000?180_000:90_000,deadline-now-5000);
+}
+/** Room to think, on top of the room for the text: a model that reasons spends both out of one limit, the thought first. */
+export const THINKING_ROOM=12_000,PATCH_THINKING_ROOM=4_000;
+const LEAST_THINKING_ROOM=2_000;
+/** OpenAI's reasoning models. In a request that names no effort they answer without any thought. */
+const reasons=(provider:string,model:string)=>provider==='openai'&&/^(?:gpt-(?:[5-9]|[1-9]\d)|o[1-9])/i.test(model)&&!/chat/i.test(model);
+/**
+ * What a step may think before it answers, or null where its request stays as it is. Only where usage is recorded and no
+ * limit: anywhere else the thought would take the place of the text. A question that finds no answer changes nothing.
+ */
+export async function thinkingCapacity(claim:Claim,provider:string,model:string):Promise<MissionCapacity|null>{
+ if(!claim.mission.project_id||!reasons(provider,model))return null;
+ const capacity=await rpc<MissionCapacity|null>('mission_call_capacity',{p_id:claim.job.id,p_lease:claim.job.lease}).catch(()=>null);
+ return capacity?.metered===true?capacity:null;
+}
+/** The tokens added to the output of a request that needs `tokens` without them. 0: there is no room for a useful thought. */
+export function thinkingRoom(capacity:MissionCapacity|null,wanted:number,tokens:number):number{
+ const room=capacity?Math.min(wanted,capacity.remainingTokens-tokens):0;
+ return Number.isSafeInteger(room)&&room>=LEAST_THINKING_ROOM?room:0;
 }
 

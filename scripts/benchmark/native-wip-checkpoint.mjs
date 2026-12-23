@@ -98,7 +98,11 @@ export function createNativeWipCheckpointer({workspace,tempRoot,toolsRoot,reques
     savedAt:new Date().toISOString()};
    const message=JSON.stringify(metadata);
    if(Buffer.byteLength(message)>24000)throw Object.assign(Error('NATIVE_WIP_CHECKPOINT_DENIED: metadata exceeds byte limit'),{code:'NATIVE_WIP_METADATA_LIMIT',bytes:Buffer.byteLength(message),limit:24000});
-   if(last?.tree===tree&&last.phase===phase&&last.message===JSON.stringify({...metadata,savedAt:last.savedAt}))return last.record;
+   // Every request is saved before it is sent. Under a plan, one that changed neither the source nor the position names only a
+   // later settled request: it leaves no further tag, because a task keeps all of its tags and every reader bounds their number.
+   const settled=leaveOutRefused?last?.record.lastCompleted?.modelCall:null;
+   const same=settled&&lastCompleted?.modelCall?{...metadata,lastCompleted:{...lastCompleted,modelCall:settled}}:metadata;
+   if(last?.tree===tree&&last.phase===phase&&last.message===JSON.stringify({...same,savedAt:last.savedAt}))return last.record;
    const sha=git(['-c','user.name=katie-unverified-wip','-c','user.email=katie-native-checkpoint@users.noreply.github.com',
     'commit-tree',tree,'-p',head,...(last?['-p',last.record.checkpointSha]:[])],env,message+'\n');
    const ref=`refs/tags/katie-wip/${identity.taskId}/${identity.runId}-${identity.runAttempt}/${++sequence}`;

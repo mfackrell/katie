@@ -133,7 +133,7 @@ test('a writing worker is told about dependencies, finishing and earlier rounds;
  assert.match(finishing,/keep fixing it in this turn/);
  assert.match(earlier,/git log --stat/);assert.match(earlier,/never restore an approach that has already failed/);
  for(const text of [dependencies,finishing,earlier])assert.doesNotMatch(text,/tic-tac|\btoe\b|checkers|chess|milestone|mission|playwright|typecheck|\btsc\b/i,'general wording only');
- assert.match(child,/const anchored=efficiency\+turns\+allowance\+\(reviewing\?/,'reviews are told their allowance too');
+ assert.match(child,/const anchored=efficiency\+reading\+turns\+allowance\+\(reviewing\?/,'reviews are told their allowance too');
  assert.match(child,/:prompts\[phase\]\+creationScope\+testScope\+editing\+dependencies\+finishing\+\(phase==='repair'\?earlier:''\)\);/);
  assert.match(child,/const roundCalls=Number\(process\.env\.KATIE_NATIVE_ROUND_CALLS\);/);
  assert.match(child,/Number\.isSafeInteger\(roundCalls\)&&roundCalls>0\?' REQUEST ALLOWANCE: this round allows '\+roundCalls\+' model requests in total/);

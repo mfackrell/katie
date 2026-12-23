@@ -4,6 +4,7 @@ import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runVerificationStages,verifierLimits,VERIFIER_LIMITS} from '../scripts/project-ci.mjs';
+import {inventory} from '../scripts/run-tests.mjs';
 
 // Synthetic stage runners: no sandbox, no application. Each scenario decides
 // what every stage reports and the test checks the classification.
@@ -58,22 +59,44 @@ test('a failed gate still yields browser findings through a separate production 
  assert.deepEqual([browserOnly.result.outcome,browserOnly.result.exitCode,browserOnly.result.message],['failed',1,'Approved integrated browser acceptance failed']);
 });
 
-test('the verifier\'s own time limit or a broken sandbox is inconclusive, never a candidate failure',async t=>{
- const expired=await run(t,{npm:async task=>task==='ci:gate'?{status:null,signal:'SIGKILL',timedOut:true,tail:''}:ok});
- assert.deepEqual(statuses(expired.result),{'game-model':'passed',typecheck:'passed',gate:'inconclusive',browser:'passed',visual:'passed'});
- assert.deepEqual([expired.result.outcome,expired.result.exitCode],['inconclusive',3]);assert.match(expired.result.stages[2].detail,/45 min limit/);
+test('a candidate that does not come to an end has failed; a broken sandbox is inconclusive, never a candidate failure',async t=>{
+ // A page that never ends its first rendering holds the production build for ever: only the limit of the stage ends it.
+ const expired=await run(t,{npm:async task=>task==='ci:gate'?{status:null,signal:'SIGKILL',timedOut:true,tail:'Collecting page data ...'}:ok});
+ assert.deepEqual(statuses(expired.result),{'game-model':'passed',typecheck:'passed',gate:'failed',browser:'passed',visual:'passed'});
+ assert.deepEqual([expired.result.outcome,expired.result.exitCode],['failed',1]);
+ assert.equal(expired.result.stages[2].detail,'npm run ci:gate did not end within 150 min and was stopped. Last output: Collecting page data ...');
  const sandbox=await run(t,{preflight:async()=>({status:1,timedOut:false,tail:'bwrap: setting up uid map: Permission denied'})});
  assert.deepEqual(statuses(sandbox.result),{'game-model':'inconclusive',typecheck:'inconclusive',gate:'inconclusive',browser:'inconclusive',visual:'inconclusive'});
  assert.equal(sandbox.result.outcome,'inconclusive');assert.deepEqual(sandbox.calls,[]);
  const budget=await run(t,{browser:async()=>({report:browserReport(false,'budget-exceeded: the time allowed ran out'),details:{matrix:{seconds:300,failures:[{message:'budget-exceeded: the time allowed for rendered acceptance ran out before this step'}],issues:[]},visual:{seconds:1}},visual:visual(true)})});
- assert.equal(statuses(budget.result).browser,'inconclusive');assert.equal(budget.result.outcome,'inconclusive');
+ assert.equal(statuses(budget.result).browser,'failed');assert.equal(budget.result.outcome,'failed');
+ assert.match(budget.result.stages[3].detail,/No step failed by itself, but the approved scenarios did not end in the time they have\. The page has to answer faster\.$/);
+ // The runner itself without a report says nothing about the page.
+ const silent=await run(t,{browser:async()=>({report:{version:1,passed:false,checks:[{name:'browser runner',passed:false,detail:'Browser stage ended without a report.'}]},details:{expired:true},visual:null})});
+ assert.equal(statuses(silent.result).browser,'inconclusive');
+ // An engine of version 1 that never answers has failed; the sandbox that cannot start it has not.
+ const engine=async error=>statuses((await run(t,{gameModel:()=>{throw Error(error);}})).result)['game-model'];
+ assert.deepEqual([await engine('spawnSync bwrap ETIMEDOUT'),await engine('spawnSync bwrap ENOENT'),await engine('spawnSync bwrap EAGAIN')],['failed','inconclusive','inconclusive']);
  // A real candidate failure beside an inconclusive stage is still a failure.
- const mixed=await run(t,{npm:async task=>task==='typecheck'?{status:2,timedOut:false,tail:'error TS1'}:ok,preflight:async()=>ok,gameModel:()=>{throw Error('spawnSync bwrap ETIMEDOUT');}});
+ const mixed=await run(t,{npm:async task=>task==='typecheck'?{status:2,timedOut:false,tail:'error TS1'}:ok,preflight:async()=>ok,gameModel:()=>{throw Error('spawnSync bwrap EAGAIN');}});
  assert.deepEqual([statuses(mixed.result)['game-model'],mixed.result.outcome,mixed.result.exitCode],['inconclusive','failed',1]);
 });
 
 test('time limits are named settings with generous defaults and validated overrides',()=>{
- assert.deepEqual(verifierLimits({}),{typecheckMs:600_000,gateMs:2_700_000,buildMs:600_000});
+ assert.deepEqual(verifierLimits({}),{typecheckMs:600_000,gateMs:9_000_000,buildMs:600_000});
  assert.equal(verifierLimits({KATIE_VERIFIER_GATE_MS:'2400000'}).gateMs,2_400_000);
  for(const bad of ['10','abc','99999999'])assert.throws(()=>verifierLimits({KATIE_VERIFIER_GATE_MS:bad}),/KATIE_VERIFIER_GATE_MS/);
+});
+
+test('the whole regression suite has room in the time of the repository gate',()=>{
+ // The gate runs every test file one after the other. Estimated like the parts of the continuous integration
+ // (scripts/ci/shards.mjs): a file without a measured time counts like the slower quarter of comparable files.
+ const times=JSON.parse(readFileSync('scripts/ci/timings.json','utf8')),files=inventory(),slow=/postgres|browser|integration/;
+ const quartile=list=>list.sort((a,b)=>a-b)[Math.floor(list.length*0.75)];
+ const known=files.filter(file=>times[file]>0),most=quartile(known.map(file=>times[file])),heavy=quartile(known.filter(file=>slow.test(file)).map(file=>times[file]));
+ const expected=files.reduce((sum,file)=>sum+(times[file]>0?times[file]:slow.test(file)?heavy:most),0);
+ // A change of the repository keeps a fifth of the time free. The candidate and the release of a project run this test as
+ // well and cannot change these numbers: they never fail here because others have added tests.
+ const share=['pull_request','push','merge_group'].includes(process.env.GITHUB_EVENT_NAME)?0.8:0.95;
+ assert.ok(expected<=share*VERIFIER_LIMITS.gateMs,`The suite needs about ${Math.round(expected/60000)} min and the gate of a project's verification allows ${VERIFIER_LIMITS.gateMs/60000}. Make the suite faster, or raise gateMs together with the limits around it.`);
 });

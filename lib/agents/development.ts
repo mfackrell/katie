@@ -10,7 +10,7 @@ import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaim
 import {awaitsDecision,commitOnStandingAuthorization,projectStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
-import {loadRecoveryDiagnostics,usableCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence,recordedRefs,unrecordedRunStart,artifactDigest} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {loadRecoveryDiagnostics,usableCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence,recordedRefs,unrecordedRunStart,artifactDigest,MAX_CHECKPOINT_REFS} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {checkpointEvidenceStore} from '../../scripts/benchmark/native-checkpoint-evidence.mjs';
 import {NATIVE_RUN_POLICY,NATIVE_STOP_KINDS,nativeStopContinuable,nativeCapacityFunctionAbsent} from '../../scripts/benchmark/native-run-policy.mjs';
 import {lifecycleProposalFromSnapshot,deliveryProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
@@ -237,7 +237,7 @@ export async function authenticatedLifecycleCheckpoint(taskId:string,approvedCon
  // Tags without a record prove nothing and are left out: those of a run without a record, and one that a failed save of
  // the recorded run left behind. Every other tag counts.
  const refs=recordedRefs(listed.data,taskId,runs,{record,diagnostics});
- if(!refs.length||listed.data.length>=1000)throw Error('Recovery checkpoint inventory unavailable');
+ if(!refs.length||listed.data.length>=MAX_CHECKPOINT_REFS)throw Error('Recovery checkpoint inventory unavailable');
  const ordered=refs.map(r=>{const suffix=r.ref.slice(('refs/tags/katie-wip/'+taskId+'/').length),m=suffix.match(/^(\d+)-(\d+)\/(\d+)$/);if(!m)throw Error('Invalid checkpoint reference');return {ref:r.ref,sha:r.object.sha,parts:m.slice(1).map(BigInt)};})
   .sort((a,b)=>{for(let i=0;i<3;i++)if(a.parts[i]!==b.parts[i])return a.parts[i]>b.parts[i]?-1:1;return 0;});
  if(ordered[0].sha!==record.checkpointSha||ordered[0].ref!==record.ref)throw Error('Latest durable checkpoint changed');

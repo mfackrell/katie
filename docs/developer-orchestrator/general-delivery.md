@@ -368,6 +368,36 @@ is a record, a review chooses twice and shows up to eight files with 24,000 char
 question and its six files keep the size such work was planned with. Where usage is a record, the files are chosen for the
 order together with the texts it names. The excerpts take the room that the request leaves.
 
+### A step thinks before it answers
+
+OpenAI's reasoning models answer without any thought when a request names no effort, and no request named one. In six
+days all decisions of the leads, all ordered analyses and all versions of a plan that such a model wrote came that way.
+
+Where usage is a record, a step of a project now states the effort, and has the room and the time that it takes
+(`thinkingCapacity` and `thinkingRoom` in `lib/missions/request-budget.ts`, `executeMissionModel` in
+`lib/missions/model.ts`):
+
+- **Which steps.** Decisions, ordered work, plans, reviews and reports, also those of a coded package and of the final
+  assessment, think with medium effort, and the few named corrections of a saved text with low effort. The choice of
+  source files is a short list, and a request with tools goes on in the same conversation: both stay as they were. So does
+  every model of another provider, which decides about its thought itself, and every project whose usage is limited.
+- **Room.** A reasoning model spends the thought and the text out of one limit. The thought has 12,000 tokens of its own
+  (4,000 for named corrections) on top of the room of the text, or what one call has left of its 120,000. With less than
+  2,000 left the request names no effort.
+- **A cut answer.** When the thought has taken the room of the text, the answer ends at its limit. It is repeated once on
+  the same model, with the same room and low effort. An attempt that follows an answer which did not come in time thinks
+  with low effort too: the same request would be lost a second time.
+- **A remark.** A model that thinks may send a remark before its answer and marks it as `commentary`. Only the answer is
+  read (`boundedProvider` in `lib/orchestration/bounded-provider.ts`).
+- **Time.** Every request that thinks may take 290 seconds, because the runtime gives up on a silent request after 300: an
+  answer that uses its whole room has to be back before its request ends, since a lost one stays unsettled for an hour. The lease
+  of such a step is twelve minutes instead of six (`20261222111100_a_step_has_time_to_think.sql`), a call that it reserves
+  does not make it shorter, and `missionExecutionDeadline` ends the step two minutes before it. The scheduled route lives
+  as long as that lease (`maxDuration` in `app/api/internal/missions/run/route.ts`).
+
+The result of a step names the effort it was asked for (`requestedExecutionEffort`), and the receipt of its call the
+tokens of the thought (`output_tokens_details.reasoning_tokens`).
+
 ### A changed objective
 
 A clarification (amend, answer, context) changes the objective the financial
@@ -717,14 +747,26 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
     an unknown model. When the conversation of a writing phase reaches
     `compactTokens`, the SDK replaces its older part by a summary, which costs
     one call. No notice may take the place of that summary, because it is all the
-    session knows afterwards: for a conversation that is too long to be
-    summarized the bridge answers with the provider's own error, so that the SDK
-    leaves out the oldest part and asks again, and a summary that was cut off is
-    replaced by the sentence that tells a new session where the work is. The
-    approved request stands in the prompt only as long as a summary keeps the
-    prompt whole (`promptRequestBytes`); a longer one is read from its file. A
-    review is never summarized, because a summary keeps neither the screenshots
-    nor the differences it judges.
+    session knows afterwards: of a conversation that is too long to be summarized
+    the bridge leaves out the outputs of the oldest commands
+    (`NATIVE_OUTPUT_LEFT_OUT_NOTICE`), because the SDK itself would begin with the
+    request and the previous handoff, and a summary that was cut off is replaced by
+    the sentence that tells a new session where the work is.
+  - *It keeps what it has read.* The SDK's own request for that summary wants it
+    concise. In the first real round that wrote code, four summaries kept a page or
+    less, once a single sentence, and the worker read the same sources again after
+    each of them: 43 of its 53 requests, and a third of the files written. The
+    platform asks for a handoff instead (`NATIVE_HANDOFF_REQUEST`): the state of each
+    file, the facts that were read with exact names and signatures, the rules, the
+    checks and the next steps. It never has less room than `handoffTokens`. The worker is told that its conversation keeps only
+    this handoff, that it finds the places it needs in a long file instead of reading
+    it from beginning to end, and that it writes one part before it reads for the
+    next. The rounds of `config/delivery-policy.json` hold the requests that this
+    reading takes; the time of the run bounds a round that does not end.
+  - *The approved request stays in view.* It stands in the prompt as long as a
+    summary keeps the prompt whole (`promptRequestBytes`); a longer one is read
+    from its file. A review is never summarized, because a summary keeps neither
+    the screenshots nor the differences it judges.
   - *It works alone and with text.* The SDK's sub-agents are switched off: it
     offers them with models that no grant covers. A picture that the worker opens
     with the SDK's own tool is replaced by a sentence (`NATIVE_PICTURE_NOTICE`),
@@ -1236,7 +1278,9 @@ taken in the order in which it became due
 (`20261222110950_due_work_takes_turns.sql`). The mission worker takes at most three
 pieces every minute, and it took the oldest assignment first: an open coding run is
 looked at again a minute after every look, for hours, so six of them left no place
-for the later steps of any other project.
+for the later steps of any other project. Work whose worker died is due again from
+then on, behind the work that became due before
+(`20261222110960_work_of_a_dead_worker_takes_its_turn.sql`).
 
 ### A negative outcome goes to its manager
 

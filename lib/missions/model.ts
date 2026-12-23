@@ -17,7 +17,7 @@ import { rpc } from './store';
 import {finishMissionCall} from './provider-receipt';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import { calculate,planSchema,missionDeliverableSchema,missionRevisionPatchSchema,parseJSON,RESEARCH_TOOL_TOKENS_PER_CALL,type Claim } from './types';
-import {MissionAdmissionError,explainAdmissionDenial,missionExecutionDeadline,missionAttemptTimeout,fitsMissionEnvelope,missionInputLimit,missionOutputLimit,assertSpecificationStageCapacity,specificationRoutingOutputFloor,specificationRetryOutputLimit,researchToolCalls,type MissionCapacity} from './request-budget';
+import {MissionAdmissionError,explainAdmissionDenial,missionExecutionDeadline,missionAttemptTimeout,fitsMissionEnvelope,missionInputLimit,missionOutputLimit,assertSpecificationStageCapacity,specificationRoutingOutputFloor,specificationRetryOutputLimit,researchToolCalls,thinkingCapacity,thinkingRoom,THINKING_ROOM,PATCH_THINKING_ROOM,type MissionCapacity} from './request-budget';
 
 const calculator={type:'function',name:'calculate',description:'Execute a deterministic arithmetic calculation. Numbers must come from supplied evidence or explicitly labeled assumptions.',strict:true,parameters:{type:'object',properties:{operation:{type:'string',enum:['add','subtract','multiply','divide','power']},values:{type:'array',items:{type:'number'},minItems:2,maxItems:12}},required:['operation','values'],additionalProperties:false}};
 export class MissionModelFailure extends Error { constructor(message:string,readonly partial:Record<string,unknown>){super(message);this.name='MissionModelFailure';} }
@@ -210,15 +210,20 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
    try{result=await executeMissionModel(claim,instruction,input,effectiveTools,choice,executionDeadline,expandedOutputTokens,acceptanceInjection&&attemptedModels.length===1,reviewFormat,metered,ordinary,Boolean(continuation));}
    catch(error){
     if(error instanceof MissionModelFailure&&typeof error.partial.partialText==='string')incomplete=error.partial;
-    if(!(error instanceof MissionModelFailure)||error.partial.incompleteReason!=='max_output_tokens'||!String(error.partial.partialText??'').trim()||expandedOutputTokens||Number(error.partial.outputTokenLimit)>=12000)throw error;
+    if(!(error instanceof MissionModelFailure)||error.partial.incompleteReason!=='max_output_tokens'||expandedOutputTokens)throw error;
+    // The thought may have taken the room of the text, or all of it. The repetition thinks less, so it is worth its call
+    // even where the text had the whole room already.
+    const cutAt=Number(error.partial.outputTokenLimit);
+    if(!error.partial.thinkingTokenLimit&&(!String(error.partial.partialText??'').trim()||cutAt>=12000))throw error;
     // One capacity correction on the selected model, within the same ledger and
     // wall-clock window. Never rotate through providers with an identical cap.
     // Where usage is only recorded it has the whole room at once: a complete text can need more than twice a small limit.
     const room=await rpc<MissionCapacity|null>('mission_call_capacity',{p_id:claim.job.id,p_lease:claim.job.lease}).catch(()=>null);
-    expandedOutputTokens=room?.metered===true?12000:Math.min(12000,Number(error.partial.outputTokenLimit)*2);
+    // Never less than the answer had.
+    expandedOutputTokens=Math.max(cutAt,room?.metered===true?12000:Math.min(12000,cutAt*2));
     result=await executeMissionModel(claim,instruction,input,effectiveTools,choice,executionDeadline,expandedOutputTokens,acceptanceInjection&&attemptedModels.length===1,reviewFormat,metered,ordinary,Boolean(continuation));
    }
-   const complete={...result,requestedExecutionEffort:claim.job.role==='revise'&&typeof claim.job.payload.revisionPatchBaseHash==='string'?'low':['compose','revise'].includes(claim.job.role)&&claim.mission.project_kind!=='specification'?'medium':undefined,provider:choice.provider.name,routingReason:choice.reasoning,attemptedModels};
+   const complete={...result,requestedExecutionEffort:result.requestedExecutionEffort??(claim.job.role==='revise'&&typeof claim.job.payload.revisionPatchBaseHash==='string'?'low':['compose','revise'].includes(claim.job.role)&&claim.mission.project_kind!=='specification'?'medium':undefined),provider:choice.provider.name,routingReason:choice.reasoning,attemptedModels};
    if(checkpointHash&&!await rpc<boolean>('checkpoint_mission_review_model',{p_id:claim.job.id,p_lease:claim.job.lease,p_hash:checkpointHash,p_response:complete}))throw Error('Worker no longer authorized to persist review checkpoint');
    return complete;
   }catch(error){
@@ -265,6 +270,14 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
  const drafting=['compose','revise'].includes(claim.job.role)&&reviewFormat!=='source_selection';
  let outputTokens=expandedOutputTokens??Math.min(missionOutputLimit(claim,input),reviewFormat==='source_selection'?6000:Infinity);
  const client=boundedProvider(choice);
+ // A decision, a plan, a review or a report is thought through before it is written. A few named corrections need little
+ // thought, and so does the repetition of an answer that was cut off: it needs the room for its text. The choice of source
+ // files is a short list, and a request with tools goes on in the same conversation; both stay as they are. An attempt that
+ // follows one whose answer did not come in time thinks less too: the same request would be lost a second time.
+ const namedCorrections=targetedPatch||specificationPatch,lost=/timed out/i.test(String(claim.job.result?.detail??''));
+ const effort=namedCorrections||lost||expandedOutputTokens!==undefined?'low' as const:'medium' as const;
+ const thinking=tools==='none'&&reviewFormat!=='source_selection'&&!providerControlled&&(!fullBenchmark||ordinary)&&!fenced
+  ?await thinkingCapacity(claim,choice.provider.name,selectedModel):null;
  const sources:ModelResult['sources']=[],calculations:unknown[]=[];
  if(!fitsMissionEnvelope(instruction,input,missionInputLimit(claim)))throw Error('Mission evidence exceeds bounded context. Narrow the objective or deliverable.');
  let context:unknown[]=[{role:'user',content:visual?[{type:'input_text',text:input},...visual.content]:input}];
@@ -276,7 +289,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   const calculatorAvailable=tools==='calculate'&&turn<3&&calculations.length<8;
   const calculatorPhase=tools!=='calculate'?'':'\nUse the calculator whenever the assignment needs arithmetic; for qualitative analysis without arithmetic, return the complete analysis directly without a tool call. Return the COMPLETE assigned analysis as explanatory prose and tables when ready. Do not emit tool arguments as your final answer. '+(calculatorAvailable?`Request useful independent calculations together. At most ${8-calculations.length} additional calculator calls are available across ${3-turn} remaining tool turns; finish as soon as you have the needed results.`:'The calculator phase is finished. No tools remain; finish using the returned results and state any remaining limitation.');
   // The JSON-object transport must be named in the input itself; jsonObjectInput guarantees it.
-  const request=jsonObjectInput({...((fullBenchmark||fenced)?{service_tier:'default'}:{}),model:selectedModel,instructions:instruction+(gameSpecification&&!specificationPatch&&drafting?GAME_SPECIFICATION_EXECUTION_RULES:'')+calculatorPhase+(tools==='research'?'\nUse live web search for this assignment and cite consulted primary pages with native inline URL citations. Use at most four native web calls. If the first query returns no results, broaden the query before concluding that research is unavailable. Return source-supported findings and explicitly identify gaps; do not substitute remembered URLs or claim uncited research.':'')+(gameSpecification&&specificationV2&&!specificationPatch&&drafting?'\n'+COMPACT_GAME_INSTRUCTION:''),input:context,max_output_tokens:outputTokens,store:false,executionEffort:targetedPatch?'low' as const:deliverableEnvelope?'medium' as const:undefined,
+  const request=jsonObjectInput({...((fullBenchmark||fenced)?{service_tier:'default'}:{}),model:selectedModel,instructions:instruction+(gameSpecification&&!specificationPatch&&drafting?GAME_SPECIFICATION_EXECUTION_RULES:'')+calculatorPhase+(tools==='research'?'\nUse live web search for this assignment and cite consulted primary pages with native inline URL citations. Use at most four native web calls. If the first query returns no results, broaden the query before concluding that research is unavailable. Return source-supported findings and explicitly identify gaps; do not substitute remembered URLs or claim uncited research.':'')+(gameSpecification&&specificationV2&&!specificationPatch&&drafting?'\n'+COMPACT_GAME_INSTRUCTION:''),input:context,max_output_tokens:outputTokens,store:false,executionEffort:targetedPatch?'low' as const:deliverableEnvelope?'medium' as const:undefined,...(thinking?{reasoning:{effort}}:{}),
    ...(managementEnvelope?{text:{format:{type:'json_object'}}}:reviewFormat?{text:{format:missionReviewFormat(reviewFormat)}}:targetedPatch||specificationPatch?{text:{format:zodTextFormat(missionRevisionPatchSchema,'mission_revision_patch')}}:claim.job.role==='plan'?{text:{format:zodTextFormat(planSchema,'mission_plan')}}:claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?{text:{format:gameSpecification?{type:'json_object'}:zodTextFormat(projectPlanSchema.omit({game:true}),'project_specification')}}:deliverableEnvelope?{text:{format:zodTextFormat(missionDeliverableSchema,'mission_deliverable')}}:{}),
    ...(tools==='research'?{tools:[{type:'web_search',search_context_size:'low'}],include:['web_search_call.action.sources'],tool_choice:'required',max_tool_calls:4}:calculatorAvailable?{tools:[calculator],tool_choice:'auto'}:{}),
   });
@@ -301,7 +314,11 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   const validCount=Boolean(counted&&Number.isSafeInteger(counted.input_tokens)&&counted.input_tokens>=0);
   const inputTokens=validCount?counted!.input_tokens+256:Buffer.byteLength(JSON.stringify(request),'utf8');
   if(!providerControlled)outputTokens=await specificationRetryOutputLimit(claim,inputTokens,outputTokens,expandedOutputTokens!==undefined);
-  request.max_output_tokens=outputTokens;
+  // The larger text of a repetition is an offer: beside a long input it takes what one call has left, and never less than the first one asked for.
+  if(thinking&&expandedOutputTokens!==undefined)outputTokens=Math.min(outputTokens,Math.max(missionOutputLimit(claim,input),thinking.remainingTokens-inputTokens));
+  let thought=thinkingRoom(thinking,namedCorrections?PATCH_THINKING_ROOM:THINKING_ROOM,inputTokens+outputTokens);
+  if(!thought)delete request.reasoning;
+  request.max_output_tokens=outputTokens+thought;
   let searchCalls=tools==='research'?4:0;
   if(tools==='research'&&claim.mission.project_id&&!providerControlled&&!fullBenchmark){
    const capacity=await rpc<MissionCapacity>('mission_call_capacity',{p_id:claim.job.id,p_lease:claim.job.lease});
@@ -309,8 +326,8 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
    if(searchCalls<1)throw new MissionAdmissionError(inputTokens+outputTokens+RESEARCH_TOOL_TOKENS_PER_CALL,capacity);
    if('max_tool_calls' in request)request.max_tool_calls=searchCalls;
   }
-  const reserve=inputTokens+outputTokens+searchCalls*RESEARCH_TOOL_TOKENS_PER_CALL;
-  const inferenceTimeout=tools==='calculate'?Math.min(90_000,calculationDeadline-Date.now()-5000):missionAttemptTimeout(executionDeadline,outputTokens);
+  const reserve=inputTokens+outputTokens+thought+searchCalls*RESEARCH_TOOL_TOKENS_PER_CALL;
+  const inferenceTimeout=tools==='calculate'?Math.min(90_000,calculationDeadline-Date.now()-5000):missionAttemptTimeout(executionDeadline,outputTokens,Date.now(),thought>0);
   if(inferenceTimeout<1000)throw Error('Mission execution time window exhausted before dispatch; saved work remains intact');
   if(!providerControlled){
    await assertSpecificationStageCapacity(claim,reserve);
@@ -343,18 +360,25 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
     // Admission/token counting may have taken the entire remaining window.
     // Recompute immediately before inference, not before asynchronous RPCs.
     const now=Date.now();
-    const timeout=Math.min(inferenceTimeout,missionAttemptTimeout(executionDeadline,outputTokens,now),
+    const timeout=Math.min(inferenceTimeout,missionAttemptTimeout(executionDeadline,outputTokens,now,thought>0),
      tools==='calculate'?calculationDeadline-now-5000:Infinity,
      originalMission79DispatchRemainingMs(claim,executionDeadline,now));
     if(timeout<1000)throw new MissionBeforeProviderDispatchExpired();
     return client.responses.create(request,{timeout});
    };
-   const requestHash=createHash('sha256').update(JSON.stringify(request)).digest('hex');
+   const hash=()=>createHash('sha256').update(JSON.stringify(request)).digest('hex');
+   let requestHash=hash();
    const response=providerControlled?await trialProviderRequest(claim,'inference',requestHash,send,result=>{
     const refused=(result.output??[]).some(item=>item&&typeof item==='object'&&'content' in item&&Array.isArray(item.content)&&item.content.some(block=>block?.type==='refusal'));
     const definitive=result.status==='completed'||result.status==='incomplete'&&result.incomplete_details?.reason==='max_output_tokens';
     return definitive&&!refused&&!result.error&&typeof result.id==='string'&&result.id.length>0?result.id:null;
-   },executionDeadline,typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'?(result=>({text:result.output_text??'',status:result.status??'unknown',model:selectedModel,output:result.output??[],usage:result.usage??null,...(visual?{visualInput:{authorizationId:visual.authorizationId,manifestHash:visual.manifestHash,imageHashes:visual.imageHashes}}:{})})):undefined):await send();
+   },executionDeadline,typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'?(result=>({text:result.output_text??'',status:result.status??'unknown',model:selectedModel,output:result.output??[],usage:result.usage??null,...(visual?{visualInput:{authorizationId:visual.authorizationId,manifestHash:visual.manifestHash,imageHashes:visual.imageHashes}}:{})})):undefined):await send().catch(error=>{
+    // A model that does not take this setting refuses the request before it starts and uses nothing. It is asked without it.
+    const refused=error as {status?:unknown;param?:unknown;message?:unknown}|null;
+    if(!thought||refused?.status!==400||!/reasoning/i.test(String(refused.param??refused.message)))throw error;
+    thought=0;delete request.reasoning;requestHash=hash();
+    return send();
+   });
    if(providerControlled)console.info('[Trial model usage]',{jobId:claim.job.id,model:selectedModel,requestId:response.id,usage:response.usage});
    if((fullBenchmark||fenced)&&(response as {service_tier?:string}).service_tier!=='default')throw Error('Full provider service tier uncertain; reservation retained');
    let draftCheckpointFailed=false;
@@ -384,7 +408,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
     if(!stored)throw new MissionModelFailure('Paid management response could not be checkpointed; no retry authorized',{checkpointFailed:true,managementResponse});
    }
    if(draftCheckpointFailed)throw new MissionModelFailure('Provider specification response could not be checkpointed; no retry authorized',{checkpointFailed:true,partialText:response.output_text??''});
-   if(response.status!=='completed')throw new MissionModelFailure('Model output incomplete: '+response.status,{responseStatus:response.status,incompleteReason:response.incomplete_details?.reason??null,outputTokenLimit:outputTokens,partialText:response.output_text??'',outputKinds:((response.output??[]) as Array<Record<string,unknown>>).flatMap(item=>Array.isArray(item.nativeAnthropic)?item.nativeAnthropic.map((block:Record<string,unknown>)=>String(block.type??'unknown')):[String(item.type??'unknown')]),provider:choice.provider.name,model:selectedModel,providerErrorCode:response.error?.code??null,providerErrorMessage:response.error?.message?.slice(0,600)??null});
+   if(response.status!=='completed')throw new MissionModelFailure('Model output incomplete: '+response.status,{responseStatus:response.status,incompleteReason:response.incomplete_details?.reason??null,outputTokenLimit:outputTokens,...(thought?{thinkingTokenLimit:thought}:{}),partialText:response.output_text??'',outputKinds:((response.output??[]) as Array<Record<string,unknown>>).flatMap(item=>Array.isArray(item.nativeAnthropic)?item.nativeAnthropic.map((block:Record<string,unknown>)=>String(block.type??'unknown')):[String(item.type??'unknown')]),provider:choice.provider.name,model:selectedModel,providerErrorCode:response.error?.code??null,providerErrorMessage:response.error?.message?.slice(0,600)??null});
    text=response.output_text?.trim()??'';
    const output=response.output as unknown as Array<Record<string,unknown>>;
    for(const item of output){for(const block of (Array.isArray(item.content)?item.content:[]) as Array<Record<string,unknown>>){for(const a of (Array.isArray(block.annotations)?block.annotations:[]) as Array<Record<string,unknown>>){if(a.type==='url_citation'&&typeof a.url==='string'&&/^https?:\/\//.test(a.url))sources.push({url:a.url,title:String(a.title??'')});}}}
@@ -420,10 +444,10 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
     if(!sources.length)throw new MissionModelFailure('Research returned no cited live sources',{text,sources,calculations,model:selectedModel,consultedSources:[...consulted],outputTypes:output.map(item=>String(item.type))});
    }
    if(deliverableEnvelope){
-    try{const parsed=missionDeliverableSchema.parse(parseJSON(text));return{text:parsed.deliverable,composerNotes:parsed.composerNotes,sources,calculations,model:selectedModel};}
+    try{const parsed=missionDeliverableSchema.parse(parseJSON(text));return{text:parsed.deliverable,composerNotes:parsed.composerNotes,sources,calculations,model:selectedModel,...(thought?{requestedExecutionEffort:effort}:{})};}
     catch{throw new MissionModelFailure('Invalid deliverable output contract; generated response remains saved.',{rejectedDeliverableResponse:text,deliverableContractFeedback:'Return only JSON with deliverable and composerNotes string fields. All user-facing content belongs in deliverable; internal change notes belong only in composerNotes.'});}
    }
-   return{text,sources,calculations,model:selectedModel,...(managementResponse?{managementResponse}:{}),...(visual?{visualReviewReceipt:{authorizationId:visual.authorizationId,projectId:claim.mission.project_id!,assignmentId:claim.job.id,requestHash,providerReceipt:response.id!,manifestHash:visual.manifestHash,imageHashes:visual.imageHashes}}:{})};
+   return{text,sources,calculations,model:selectedModel,...(thought?{requestedExecutionEffort:effort}:{}),...(managementResponse?{managementResponse}:{}),...(visual?{visualReviewReceipt:{authorizationId:visual.authorizationId,projectId:claim.mission.project_id!,assignmentId:claim.job.id,requestHash,providerReceipt:response.id!,manifestHash:visual.manifestHash,imageHashes:visual.imageHashes}}:{})};
   }catch(error){
    if(fullBenchmark)await fullBenchmarkAccounting(claim,ordinary).finish(callId,error instanceof MissionBeforeProviderDispatchExpired||rejectedBeforeInference(error)?0:null).catch(()=>{});
    else if(!providerControlled&&!managementSettled)await rpc('finish_mission_call',{p_call:callId,p_tokens:error instanceof MissionBeforeProviderDispatchExpired||rejectedBeforeInference(error)?0:null}).catch(()=>{});

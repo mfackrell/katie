@@ -28,7 +28,8 @@ const MAX_LOG=16000;
 function ownerClient():Octokit{
  const token=process.env.GITHUB_TOKEN??process.env.GITHUB_PAT??process.env.GH_TOKEN;
  if(!token)throw Error('Existing server-side GitHub owner connection is unavailable');
- return new Octokit({auth:token,request:{timeout:15000}});
+ // The client has no time limit of its own, and the invocation outlives the four minutes of a claimed case.
+ return new Octokit({auth:token,request:{fetch:(url:string,init?:RequestInit)=>fetch(url,{...init,signal:AbortSignal.timeout(15000)})}});
 }
 function repoInfo(fullName:string){
  if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName))throw Error('Connected repository name invalid');

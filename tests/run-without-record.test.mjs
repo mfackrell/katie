@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {resolve} from 'node:path';
 import {modules} from './helpers/load-project-modules.mjs';
-import {recordedRefs,unrecordedRunStart} from '../scripts/benchmark/native-wip-recovery.mjs';
+import {recordedRefs,unrecordedRunStart,MAX_CHECKPOINT_REFS} from '../scripts/benchmark/native-wip-recovery.mjs';
 import {checkpointEvidenceDigest} from '../scripts/benchmark/native-checkpoint-evidence.mjs';
 import {NATIVE_RUN_POLICY} from '../scripts/benchmark/native-run-policy.mjs';
 
@@ -155,10 +155,10 @@ test('nothing else is accepted for a run without a record, and an unknown run ke
  await refused(w=>{w.position='absent';},old);
  await refused(w=>{w.position.latest.withoutRecord=false;w.position.withoutRecord=[];},old);
  await refused(w=>{Object.assign(w.position.latest,{withoutRecord:false,runId:null,runAttempt:null});w.position.withoutRecord=[];},old);
- // GitHub cuts a long list of tags without a word. A list as long as the limit proves nothing, whoever left its tags.
+ // The saved work of many long runs keeps no task from going on. A list beyond every bound proves nothing, whoever left its tags.
  const many=count=>w=>{w.refs.push(...Array.from({length:count-w.refs.length},(_,index)=>['202-1/'+(index+3),sha('9')]));};
- await refused(many(1000),/Recovery checkpoint inventory unavailable/);
- const w=world();many(999)(w);assert.deepEqual((await w.development.authenticatedLifecycleCheckpoint(w.task.id)).checkpoint,w.start);
+ await refused(many(MAX_CHECKPOINT_REFS),/Recovery checkpoint inventory unavailable/);
+ for(const count of [1000,5000]){const w=world();many(count)(w);assert.deepEqual((await w.development.authenticatedLifecycleCheckpoint(w.task.id)).checkpoint,w.start);}
 }));
 
 test('a later tag that a failed save of the recorded run left behind never stops the task',()=>withToken(async()=>{

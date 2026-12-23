@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {digest} from '@/lib/projects/contract';
-import {loadRetainedImplementationEvidence,loadRecoveryDiagnostics,loadRejectedRetainedCheckpointDiagnostics} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {loadRetainedImplementationEvidence,loadRecoveryDiagnostics,loadRejectedRetainedCheckpointDiagnostics,MAX_CHECKPOINT_REFS} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {readDeveloperHandoff} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
 import {unpackDevelopmentRequest} from '../../scripts/request-envelope.mjs';
 
@@ -122,7 +122,7 @@ async function authenticatePaidFailureSource(input:NativePackageCleanBaselineInp
   grant.owner_actor_id!==approval.actor_id||grant.repository!==repository||grant.model!==approval.model||grant.protocol_digest!==approval.protocol_digest)
   deny('historical grant binding differs');
  const inventory=await input.listWipRefs();
- const refs:unknown[]=Array.isArray(inventory)&&inventory.length<1000?inventory:deny('bounded WIP inventory required');
+ const refs:unknown[]=Array.isArray(inventory)&&inventory.length<MAX_CHECKPOINT_REFS?inventory:deny('bounded WIP inventory required');
  if(refs.length&&!inspectEligibility&&!retainedRefs)deny('existing WIP requires ordinary checkpoint recovery');
  if(retainedRefs)same(refs,retainedRefs,'retained WIP inventory changed');
  if(refs.some(value=>{const ref=row(value);return typeof ref.ref!=='string'||!ref.ref.startsWith('refs/tags/katie-wip/'+taskId+'/')||!/^[a-f0-9]{40}$/.test(String(row(ref.object).sha??''));}))deny('WIP inventory identity differs');
