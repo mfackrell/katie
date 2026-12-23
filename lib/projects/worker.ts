@@ -8,7 +8,7 @@ import { readMission } from '@/lib/missions/store';
 import { readTask } from '@/lib/agents/store';
 import { developmentPreview, dispatchOwnerRenewedNativeDevelopment, maintainDeliveryAuthorizations, recoverUnusedNativeStartup, projectAcceptanceSchema, reconcileDevelopment, retryImmutableProjectVerification, loadRetainedReviewSettlement, retainedDevelopmentEvidence } from '@/lib/agents/development';
 import { parseJSON } from '@/lib/missions/types';
-import { validateProjectPlan, digest, projectPlanSchema } from './contract';
+import { validateProjectPlan, digest, projectPlanSchema, singleIncrement } from './contract';
 import {projectAssessmentEvidence} from './game-evidence';
 import {loadProjectFollowupSource,projectFollowupBaseline,projectFollowupPlanningEvidence} from './followup';
 import {loadSpecificationRecovery,specificationProjectAdmission,specificationRecoveryKey} from './specification-recovery';
@@ -19,7 +19,7 @@ import {runSpecialistResourceBatch} from './specialist-dispatch';
 import {announceBlockedRecoveryResources} from './recovery-budget';
 import {recoverSpecificationRoute} from './specification-route-recovery';
 import { projectRpc, projectRuns, milestoneEvidence, acceptanceBinding, getDevelopmentProjectContext, type Project, type Run } from './store';
-import {FINDINGS_ROOM,StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,planCapacityOfProject,planToSave,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
+import {FINDINGS_ROOM,StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
 import { projectClosure, projectImpediment, assertProjectAssessmentBinding } from './completion';
 import {runProjectRelease} from './release';
 import {resumeStandingProjects,type StandingDb,type StandingStart} from './standing-authorization';
@@ -128,6 +128,8 @@ async function advance(p: Project) {
       }
     }
     const finish = (action: string, data: Record<string, unknown> = {}) => projectRpc<boolean>('finish_work_project', { p_id: p.id, p_lease: p.lease, p_action: action, p_data: ['block','input'].includes(action) ? {...data, impediment: data.impediment ?? projectImpediment(p,String(data.detail??'Required evidence unavailable'))} : data });
+    // Where usage is only recorded (project_usage_metered), no figure below stops the project, and its plan is revised until it is approved.
+    const isCovered=async()=>!providerControlled&&p.organization_version===1&&await projectRpc<boolean>('project_usage_metered',{p_project:p.id})===true;
     // A start or a plan that does not fit is a named stop with its numbers. It
     // is measured again before it is lifted.
     const tooLarge = (capacity: StartCapacity) => {
@@ -295,8 +297,9 @@ async function advance(p: Project) {
             // The same text fails at every pass. A covered project gives it back to its writer with the reason; for any other one nothing changes.
             const revise=(reason:string)=>projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease,p_invalid:reason}).catch(()=>false);
             try {
-                spec = planToSave(p,source,validateProjectPlan(parseJSON(m.result ?? '')));
+                spec = validateProjectPlan(parseJSON(m.result ?? ''));
                 if(game&&!spec.game)throw Error('Game specification requires source-grounded rules and registered model/browser acceptance');
+                if(spec.milestones.length>1&&await isCovered())spec=singleIncrement(spec);
             } catch (error) {
                 if (await revise(error instanceof Error?error.message:'The reviewed plan is not a valid specification.')) return;
                 throw error;
@@ -462,8 +465,7 @@ async function advance(p: Project) {
       assessmentVisual=await visualGate(finalRun?.outcome?.verification,true);
       if(!assessmentVisual.passed&&!assessmentVisual.pendingAssessmentReview)return;
     }
-    // Where usage is only recorded (project_usage_metered), no figure below stops the project, and its plan is revised until it is approved.
-    const covered=!providerControlled&&p.organization_version===1&&await projectRpc<boolean>('project_usage_metered',{p_project:p.id})===true;
+    const covered=await isCovered();
     const recovery=!providerControlled&&p.phase==='specification'&&!p.active_mission_id
       ? await loadSpecificationRecovery(p.id,runs,source,covered) : null;
     if(recovery?.hasPriorDraft&&!recovery.checkpoint&&!continuation){
@@ -572,7 +574,7 @@ async function advance(p: Project) {
         // Keep the complete independently reviewed research as structured evidence,
         // not a second copy inside the 12 KB mission instruction. The original
         // user objective remains unchanged and authoritative.
-        objective = specificationObjective(p,source,Boolean(priorSource));
+        objective = specificationObjective(p,source,Boolean(priorSource),covered);
     }
     else if (p.phase === 'development')
         ({objective,evidence:projectEvidence,capacity}=await pendingDevelopmentStart(p,runs,source,continuation));
@@ -623,7 +625,7 @@ async function measureStoppedStart(request: {projectId:string;phase:string}): Pr
     if(mission.status!=='completed')return {};
     let spec: ReturnType<typeof validateProjectPlan>;
     try{spec=validateProjectPlan(parseJSON(mission.result??''));}catch{return {};}
-    return {server:await planCapacityOfProject(startDb(),p.id,spec,{projectText:0})};
+    return {server:await planCapacity(startDb(),p,spec,{projectText:0})};
 }
 async function reconcileParkedDispatch() {
     if(await dispatchOwnerRenewedNativeDevelopment())return true;

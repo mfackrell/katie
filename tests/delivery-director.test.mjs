@@ -205,34 +205,107 @@ test('executeManagementClaim re-reads durable rows, never retries a failed call 
  assert.equal(commits.at(-1)[0].action,'evaluate_package');
 });
 
-test('a returned report without the approval of a trial goes to its manager like all saved work',async()=>{
- for(const approved of [true,false]){
-  const data=returnReport(fixture()),asked=[],seen=[];
-  for(const n of data.nodes)n.project_id=data.project.id;
-  data.exceptions=[];
-  const rows={work_projects:[data.project],project_organization_nodes:data.nodes,project_organization_assignments:data.bindings,
-   mission_assignments:data.jobs,agent_missions:data.missions,project_work_packages:data.packages,project_work_package_attempts:data.attempts};
-  const db={from(table){
-   let values=rows[table]??[],single=false;
-   const q={select(){return q;},order(){return q;},eq(k,v){values=values.filter(r=>r[k]===v);return q;},
-    in(k,ids){values=values.filter(r=>ids.includes(r[k]));return q;},range(a,b){values=values.slice(a,b+1);return q;},
-    single(){single=true;return q;},then(ok){return Promise.resolve({data:single?values[0]:values,error:null}).then(ok);}};
-   return q;
-  }};
-  const {executeManagementClaim}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
-   '@/lib/missions/store':{rpc:async(name,args)=>{
-    asked.push(name);
-    if(name==='project_delivery_revision_pending'){assert.equal(args.p_mission,'mission');return approved;}
-    if(name==='project_org_package_native_capacity')return null;
-    assert.ok(['project_provider_mode','project_usage_metered'].includes(name),name);return false;
-   }},'@/lib/projects/initial-development-scope':{initialDevelopmentScopeCommand:async()=>null},
-   '@/lib/missions/inspection':{workflowInspection:async()=>null}})('@/lib/projects/organization');
-  await assert.rejects(executeManagementClaim({mission:{id:randomUUID(),project_id:data.project.id,project_kind:'management',calls:0,
-    project_evidence:{organizationNodeId:'root',previousMissionId:'mission'}},
-   job:{id:randomUUID(),agent_id:'director',role:'work',lease:randomUUID(),payload:{organizationNodeId:'root'}}},
-   async(_claim,instruction)=>{seen.push(instruction);throw Error('asked');}),/^Error: asked$/);
-  assert.ok(asked.includes('project_delivery_revision_pending'));
-  assert.equal(seen.length,1,'its manager is asked and the session is not refused');
-  assert.equal(seen[0].includes('Commission both existing queued follow-ups together'),approved);
+// One session of a manager on these rows: what its model is told and shown, or why the session ends before.
+async function session(data,{covered=true,approved=null,manager='root'}={}){
+ for(const n of data.nodes)n.project_id=data.project.id;
+ Object.assign(data,{exceptions:[],told:null,shown:null,refusal:null,asked:[]});
+ const rows={work_projects:[data.project],project_organization_nodes:data.nodes,project_organization_assignments:data.bindings,
+  mission_assignments:data.jobs,agent_missions:data.missions,project_work_packages:data.packages,project_work_package_attempts:data.attempts};
+ const db={from(table){
+  let values=rows[table]??[],single=false;
+  const q={select(){return q;},order(){return q;},eq(k,v){values=values.filter(r=>r[k]===v);return q;},
+   in(k,ids){values=values.filter(r=>ids.includes(r[k]));return q;},range(a,b){values=values.slice(a,b+1);return q;},
+   single(){single=true;return q;},then(ok){return Promise.resolve({data:single?values[0]:values,error:null}).then(ok);}};
+  return q;
+ }};
+ const answers={project_provider_mode:false,project_usage_metered:covered,project_delivery_revision_pending:approved};
+ const {executeManagementClaim}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
+  '@/lib/missions/store':{rpc:async(name,args)=>{data.asked.push([name,args.p_mission]);return answers[name]??null;}},
+  '@/lib/projects/initial-development-scope':{initialDevelopmentScopeCommand:async()=>null},
+  '@/lib/missions/inspection':{workflowInspection:async()=>null}})('@/lib/projects/organization');
+ await executeManagementClaim({mission:{id:randomUUID(),project_id:data.project.id,project_kind:'management',calls:0,
+   project_evidence:{organizationNodeId:manager,previousMissionId:'mission'}},
+  job:{id:randomUUID(),agent_id:data.nodes.find(n=>n.id===manager).agent_id,role:'work',lease:randomUUID(),payload:{organizationNodeId:manager}}},
+  async(_claim,instruction,input)=>{Object.assign(data,{told:instruction,shown:input});throw Error('asked');}).catch(e=>{if(e.message!=='asked')data.refusal=e.message;});
+ return data;
+}
+test('a returned report goes to the manager of a covered project like all saved work; any other project still needs its approval',async()=>{
+ for(const [approved,covered] of [[true,false],[true,true],[false,true],[false,false]]){
+  const {told,refusal,asked}=await session(returnReport(fixture()),{covered,approved});
+  assert.ok(asked.some(([name,mission])=>name==='project_delivery_revision_pending'&&mission==='mission'));
+  if(!approved&&!covered){assert.match(refusal,/Saved revision and independent review lack current delivery authorization/);assert.equal(told,null);continue;}
+  assert.equal(told.includes('Commission both existing queued follow-ups together'),approved,'its manager is asked and the session is not refused');
  }
+});
+
+test('every covered project gets the evaluation page in its session, any other project only as a game with three',async()=>{
+ const PAGE='Evaluate this latest terminal package against ALL original package.contract.acceptance criteria';
+ const manager=data=>{data.nodes.push({id:'lead',parent_id:'root',kind:'manager',status:'active',agent_id:'dave',tools:['manage'],deadline});data.packages[0].manager_id='lead';};
+ for(const [name,change,options,page] of [
+  ['a covered software project',d=>{d.project.profile='software';},{},true],
+  ['a software project that is not covered',d=>{d.project.profile='software';},{covered:false},false],
+  ['a game with three that is not covered',()=>{},{covered:false},true],
+  ['the package of a Functional Director, asked itself',manager,{manager:'lead'},false],
+  ['the package of a Functional Director, its Director asked',manager,{},false],
+ ]){
+  const data=fixture();Object.assign(data.project,{status:'running',organization_version:1});change(data);
+  const {told,shown}=await session(data,options);
+  assert.equal(told.includes(PAGE),page,name);
+  // Only the page shows every result of the attempt; the general context shows the latest one of each worker.
+  assert.equal(JSON.stringify(JSON.parse(shown)).includes('"id":"z"'),page,name);
+ }
+});
+
+test('the page shows what the answer is measured by, and why the last answer was refused',()=>{
+ const data=fixture();data.exceptions=[];data.project.spec.requirements=['Every move is counted.'];
+ const read=()=>JSON.parse(stage(data).input),before=stage(data).input;data.metered=true;
+ assert.deepEqual(read().project.requirements,['Every move is counted.']);
+ assert.equal('earlierFindings' in read().package,false);assert.equal('refusedAnswer' in read(),false);
+ data.packages[0].findings=['The score is missing.'];
+ assert.deepEqual(read().package.earlierFindings,['The score is missing.'],'what was rejected before the repair');
+ // The sessions of the Director itself: one before this attempt, one that was refused about it.
+ const answer=(id,created_at,detail,node_id='root')=>{data.jobs.push({id,job_key:'plan',role:'work',status:'failed',agent_id:'director',mission_id:'session-'+id,detail});
+  data.bindings.push({assignment_id:id,node_id,created_at});};
+ answer('older','2028-03-04T00:00:00.000Z','An answer about the attempt before.');answer('other','2028-03-06T00:00:00.000Z','The failed work of its reviewer.','qa');
+ assert.equal('refusedAnswer' in read(),false);
+ answer('last','2028-03-06T00:00:00.000Z','Verified original package acceptance required');
+ assert.equal(read().refusedAnswer,'Verified original package acceptance required');
+ data.metered=false;assert.equal(stage(data).input,before,'a project that is not covered reads the page as before');
+ assert.equal('requirements' in read().project,false);
+});
+
+test('the Director can always name the coding job of a package that waits for it',async()=>{
+ // The report came back twice, and the developer finished ordered work since: its latest result is another one.
+ for(const [name,ordered,covered] of [['after two reviews',false,true],['after ordered work',true,true],['another project is told what it was told before',true,false]]){
+  const data=returnReport(fixture());
+  Object.assign(data.project,{status:'running',organization_version:1,profile:'software'});
+  data.missions[0].status='blocked';data.packages[0].status='review';
+  data.jobs.find(j=>j.id==='r').status='completed';data.jobs.find(j=>j.id==='r').result={text:'Corrected report'};
+  Object.assign(data.jobs.find(j=>j.id==='t'),{status:'completed',result:{verdict:'changes_requested',findings:['Still open']}});
+  for(const b of data.bindings)b.created_at??='2028-03-05T00:01:00.000Z';
+  // An attempt before this one has its own coding job.
+  data.jobs.push({...data.jobs[0],id:'before',mission_id:'earlier'});data.bindings.push({assignment_id:'before',node_id:'coder',created_at:'2028-03-04T00:00:00.000Z'});
+  data.missions.push({id:'earlier',project_kind:'development',project_id:'project',status:'blocked'});
+  data.attempts[0].attempt=2;data.attempts.unshift({attempt:1,package_id:'pkg',mission_id:'earlier',base_sha:base});
+  if(ordered){
+   data.jobs.push({id:'w',job_key:'plan',role:'work',status:'completed',agent_id:'alice',mission_id:'order',dependencies:[],result:{text:'Which checks are proven'}});
+   data.bindings.push({assignment_id:'w',node_id:'coder',created_at:'2028-03-05T00:02:00.000Z'});
+   data.missions.push({id:'order',project_kind:'organization_work',project_id:'project',status:'completed'});
+  }
+  const {told}=await session(data,{covered});
+  assert.equal(told.includes('PACKAGE THAT WAITS FOR YOU'),covered,name);
+  assert.equal(told.includes('packageId:"pkg",assignmentId:"a"'),covered,name);
+ }
+});
+
+test('the evaluation page serves every covered project, whoever else belongs to its organization',()=>{
+ const software=fixture();software.exceptions=[];assert.equal(stage(software)?.phase,'evaluation','a game with three, as before');
+ software.project.profile='software';assert.equal(stage(software),null);software.metered=true;assert.equal(stage(software)?.phase,'evaluation');
+ const data=fixture(),early='2028-03-01T00:00:00.000Z';data.exceptions=[];
+ data.nodes.push({id:'third',parent_id:'root',kind:'worker',status:'active',agent_id:'carol',tools:['analysis','research'],deadline:early},
+  {id:'quality',parent_id:'root',kind:'manager',status:'active',agent_id:'dave',tools:['manage'],deadline:early});
+ assert.equal(stage(data),null);data.metered=true;
+ const read=stage(data);assert.equal(read?.phase,'evaluation');
+ assert.deepEqual(JSON.parse(read.input).workers.map(w=>w.id),['coder','qa'],'the two that carry the package');
+ assert.equal(read.deadline,deadline,'the time of others does not shorten it');
 });

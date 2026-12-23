@@ -10,6 +10,8 @@ begin;
 -- that pair stopped it later, at a place where nobody was asked any more.
 --
 -- One definition now says which direct workers carry the phases (project_org_staff); nothing counts nodes or reads areas.
+-- A worker can also be lost later: its time ends, or its agent is archived. Then the same definition gives its place in the
+-- coding package and in the final assessment to the one that was appointed instead (9., 10.).
 -- For a covered project (project_usage_metered, 20261222085000) the application makes the decisions that are only
 -- administrative, through the ordinary decision function and in the scheduler's own transaction:
 --  * the opening. It keeps the saved plan and every appointed worker, and appoints only what is missing;
@@ -28,6 +30,9 @@ begin
  if to_regprocedure('public.project_org_orders_continue(uuid)') is null or to_regprocedure('public.project_org_plan_step(uuid,uuid)') is null
   or to_regprocedure('public.project_start_measure(uuid,text,text,jsonb,jsonb,integer)') is null then
   raise exception 'The rules for waiting orders, for a refused plan and for the size of a start are required first'; end if;
+ if position('Direct Project Director package requires its developer as composer' in pg_get_functiondef('public.project_package_command(uuid,uuid,jsonb)'::regprocedure))=0
+  or position('The pair of the accepted package makes the final assessment' in pg_get_functiondef('public.finish_work_project_lifecycle(uuid,uuid,text,jsonb)'::regprocedure))=0 then
+  raise exception 'The rules for the coding package of a Project Director and for its final assessment are required first'; end if;
 end $require$;
 
 -- Changes one statement of a function in place. A function that does not carry the statement exactly once is left alone
@@ -162,6 +167,7 @@ grant execute on function public.project_org_opening_commands(uuid) to service_r
 
 -- 4. The contracts of the saved lifecycle assignments of a manager's direct workers that can run now, or null. An assignment
 -- without a contract gets one; every fact in it is saved already: the worker, the instruction, the capability and the time.
+-- Its estimate is at most half of the time that is left, because some of that time is over when the worker starts.
 -- An assignment that came back to its manager (project_org_attention_detail) keeps its contract word for word, as
 -- project_smart_contract requires, with the time and the tokens that are left. That rule also bounds it to one rerun.
 -- In a coding mission the package's own contracts cover everything but the correction of a report that its review returned.
@@ -188,7 +194,7 @@ as $function$
       'contextChars',public.project_lifecycle_context_limit(j.id)/2)),
     'estimate',jsonb_build_object('basis','declared_inventory','rationale','One complete attempt of the saved assignment by its appointed worker.',
       'uncertainty','The real workload is known after the attempt.','tokens',m.token_allowance,
-      'seconds',greatest(1,least(m.max_minutes*60,floor(extract(epoch from least(w.deadline,n.deadline,p.deadline)-now()))))::integer),
+      'seconds',greatest(1,least(m.max_minutes*60,floor(extract(epoch from least(w.deadline,n.deadline,p.deadline)-now())/2)))::integer),
     'paths','[]'::jsonb,'tokens',m.token_allowance,'maxAssignments',1,'deadline',least(w.deadline,n.deadline,p.deadline))) end command
    from public.agent_missions m join public.work_projects p on p.id=m.project_id and p.phase=m.project_kind
    join public.project_organization_nodes n on n.id=p_node and n.project_id=p.id and n.kind<>'worker'
@@ -234,7 +240,7 @@ as $function$
        and e.event in ('advance','package_decision_requested','resume','note','context','amend','answer','approve')) step
       cross join lateral (select s.status,s.created_at from public.agent_missions s where s.project_id=p.id and s.project_kind='management' and s.created_at>step.began
        and s.project_evidence->>'organizationNodeId'=n.id::text and s.project_evidence->>'previousMissionId' is not distinct from p_mission::text
-       and s.status in ('completed','blocked','stopped') order by s.created_at desc,s.id limit 1) heard
+       and s.status in ('completed','blocked','stopped') and s.project_evidence->>'decidedBy' is null order by s.created_at desc,s.id limit 1) heard
       where (heard.status<>'completed' and p.phase<>'development' or exists(select 1 from public.agent_missions own join public.project_organization_nodes w on w.parent_id=n.id
          and w.id::text=own.project_evidence->>'organizationNodeId' where own.project_id=p.id and own.project_kind='organization_work'
          and own.project_evidence->>'previousMissionId' is not distinct from p_mission::text and own.created_at>step.began and own.created_at<heard.created_at))
@@ -263,7 +269,7 @@ create or replace function public.project_org_application_decision(p_job uuid)
  security definer
  set search_path to 'public', 'pg_temp'
 as $function$
-declare m public.agent_missions; node uuid; previous uuid; commands jsonb; facts jsonb; refusal text; held constant uuid:=gen_random_uuid();
+declare m public.agent_missions; node uuid; previous uuid; commands jsonb; facts jsonb; refusal text; held constant uuid:=gen_random_uuid(); opening boolean; asked boolean;
 begin
  perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
  select x.* into m from public.agent_missions x join public.mission_assignments j on j.mission_id=x.id
@@ -272,8 +278,10 @@ begin
  node:=(m.project_evidence->>'organizationNodeId')::uuid; previous:=(m.project_evidence->>'previousMissionId')::uuid;
  commands:=public.project_org_application_commands(node,previous);
  if commands is null then return false; end if;
+ opening:=public.project_org_opening_commands(node) is not null;
+ select n.decision_needed into asked from public.project_organization_nodes n where n.id=node;
  facts:=jsonb_build_object('missionId',m.id,'managerId',node,'previousMissionId',previous,'assignmentId',p_job,'reason',case
-   when public.project_org_opening_commands(node) is not null then public.project_org_plan_gap(node)
+   when opening then public.project_org_plan_gap(node)
    when commands->0->>'action'='authorize_assignment' then 'saved work was ready to be commissioned'
    else 'the manager was heard about this step and nothing new waits for its decision' end,
   'actions',(select jsonb_agg(c->>'action') from jsonb_array_elements(commands) c),'paidInference',0);
@@ -289,15 +297,53 @@ begin
  end;
  update public.agent_missions set project_evidence=project_evidence||'{"decidedBy":"application"}'::jsonb where id=m.id;
  insert into public.project_events(project_id,event,data) values(m.project_id,'application_decision',facts);
+ -- An opening or a contract answers nothing else: the result of its own analysis, or a question, for which the manager was to
+ -- be asked and that came after its own last session still waits for it.
+ if asked and (opening or commands->0->>'action'='authorize_assignment') then
+  update public.project_organization_nodes n set decision_needed=true
+   from (select coalesce(max(s.created_at),'-infinity') as heard from public.agent_missions s where s.project_id=m.project_id and s.project_kind='management'
+     and s.project_evidence->>'organizationNodeId'=node::text and s.project_evidence->>'decidedBy' is null) last
+   where n.id=node and (exists(select 1 from public.agent_missions own join public.project_organization_nodes w on w.parent_id=node and w.id::text=own.project_evidence->>'organizationNodeId'
+      where own.project_id=m.project_id and own.project_kind='organization_work' and own.status in ('completed','blocked','stopped') and own.created_at>last.heard)
+    or exists(select 1 from public.project_organization_exceptions e where e.project_id=m.project_id and e.owner_id=node and e.status='open' and e.created_at>last.heard));
+ end if;
  return true;
 end $function$;
 revoke all on function public.project_org_application_decision(uuid) from public,anon,authenticated;
 grant execute on function public.project_org_application_decision(uuid) to service_role;
 
+-- Whether a worker is missing that the application can appoint now, while no work of the project runs.
+create or replace function public.project_org_opening_due(p_project uuid)
+ returns boolean
+ language sql
+ stable security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+ select exists(select 1 from public.work_projects p join public.project_organization_nodes d on d.project_id=p.id and d.kind='project_director'
+   and d.status='active' and d.deadline>now()
+  where p.id=p_project and not exists(select 1 from public.agent_missions m where m.id=p.active_mission_id and m.status not in ('completed','blocked','stopped'))
+   and public.project_org_opening_commands(d.id) is not null and public.project_org_application_commands(d.id,p.active_mission_id) is not null)
+$function$;
+revoke all on function public.project_org_opening_due(uuid) from public,anon,authenticated;
+grant execute on function public.project_org_opening_due(uuid) to service_role;
+
 -- 7. The scheduler serves a manager for whom the application can decide first, in every phase and also when its last session
 -- changed nothing. The application makes that decision in the session just created, and the same pass goes on with the work
 -- it allows. The orders of one decision run without a decision between them, as for a manager (20261222100255). An order
 -- that waits for a worker whose time ended, or whose agent was archived, failed every pass before anyone could be appointed.
+-- The session of a manager was created with the first agent of the default team, and got the manager's own agent two
+-- statements later. An archived first agent ended every pass of every project with that team.
+create or replace function public.project_org_session_agent(p_team uuid[])
+ returns uuid
+ language sql
+ stable security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+ select a.id from public.managed_agents a where not a.archived and not exists(select 1 from public.project_organization_leadership l where l.agent_id=a.id)
+  order by array_position(p_team,a.id),a.created_at,a.id limit 1
+$function$;
+revoke all on function public.project_org_session_agent(uuid[]) from public,anon,authenticated;
+grant execute on function public.project_org_session_agent(uuid[]) to service_role;
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);
  name constant text:='project_org_schedule_hierarchy';
@@ -328,30 +374,35 @@ $old$,$new$ then depth else -depth end,created_at,id limit 1;
  end if;
  if n.id is null then
 $new$,name);
+ body:=pg_temp.opening_replace(body,'array[p.team[1]]','array[public.project_org_session_agent(p.team)]',name);
  execute pg_temp.opening_replace(body,$old$  and not exists(select 1 from mission_calls where job_id=target.id);
 
  return jsonb_build_object('missionId',mid,'nodeId',n.id);$old$,$new$  and not exists(select 1 from mission_calls where job_id=target.id);
 
- if public.project_org_application_decision(j) then return public.project_org_schedule_hierarchy(p_project,p_lease); end if;
+ if public.project_org_application_decision(j) then return public.project_org_schedule(p_project,p_lease); end if;
  return jsonb_build_object('missionId',mid,'nodeId',n.id);$new$,name);
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.project_admit_director_recovery(uuid,uuid,text,timestamptz)'::regprocedure);
+begin
+ if position('project_org_session_agent' in body)>0 then return; end if;
+ execute pg_temp.opening_replace(body,'array[p.team[1]]','array[public.project_org_session_agent(p.team)]','project_admit_director_recovery');
 end $patch$;
 
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_plan_step(uuid,uuid)'::regprocedure);
 begin
- if position('project_org_opening_commands' in body)>0 then return; end if;
+ if position('project_org_opening_due' in body)>0 then return; end if;
  execute pg_temp.opening_replace(body,$old$ return 'worker';
 $old$,$new$ -- The next version of a plan needs its workers. When one is missing, the application appoints it first.
- if p.active_mission_id is null and exists(select 1 from public.project_organization_nodes d where d.project_id=p.id and d.kind='project_director'
-  and d.status='active' and d.deadline>now() and public.project_org_opening_commands(d.id) is not null
-  and public.project_org_application_commands(d.id,null) is not null) then return null; end if;
+ if p.active_mission_id is null and public.project_org_opening_due(p.id) then return null; end if;
  return 'worker';
 $new$,'project_org_plan_step');
 end $patch$;
 
--- 8. The research, specification and assessment missions run with these workers: the developer writes the result, the
--- reviewer reviews it, and a third worker researches when there is one. The default team remains the team of a project
--- whose organization does not show such a pair, as before. A start is measured with the same workers (20261222110000).
+-- 8. The research, specification and assessment missions of a covered project run with these workers: the developer writes
+-- the result, the reviewer reviews it, and a third worker researches when there is one. A project that is not covered, or
+-- whose organization does not show such a pair, keeps its team. A start is measured with the same workers (20261222110000).
 create or replace function public.project_org_phase_team(p_project uuid, p_kind text)
  returns uuid[]
  language sql
@@ -362,7 +413,7 @@ as $function$
   cross join lateral (values (1,staff.developer_id),(2,staff.reviewer_id),
    (3,case when p_kind='research' and staff.researcher_id not in (staff.developer_id,staff.reviewer_id) then staff.researcher_id end)) role(place,id)
   join public.project_organization_nodes w on w.id=role.id
-  where p.id=p_project and p.organization_version=1 and not public.project_provider_mode(p.id) and p_kind in ('research','specification','assessment')
+  where p.id=p_project and public.project_usage_metered(p.id) and p_kind in ('research','specification','assessment')
    and staff.developer_id is not null and staff.reviewer_id is not null
 $function$;
 revoke all on function public.project_org_phase_team(uuid,text) from public,anon,authenticated;
@@ -398,34 +449,136 @@ begin
   $new$perform create_mission(mid,m.objective,coalesce(public.project_org_phase_team(p.id,'research'),p.team),120,null);$new$,'recover_project_research');
 end $patch$;
 
--- 9. A Project Director orders the coding package of its direct developer, who also composes, and its independent
--- reviewer. Both are checked above; how many other nodes the project has does not matter.
-do $patch$
-declare body text:=pg_get_functiondef('public.project_package_command(uuid,uuid,jsonb)'::regprocedure);
- name constant text:='project_package_command';
+-- 9. The Project Director's own coding package always belongs to workers that can do it. Its two workers are saved with it,
+-- and a project has one package for a milestone. When one of them was lost after the order, another one was appointed (5.),
+-- but the package stayed with the lost one: its coding, its report or its correction never started. A package that waits now
+-- passes to the workers that carry the phases, with its contracts, its scope and their time. A coding mission that waits for
+-- the lost worker ends first, and the Director judges that attempt. A package under review keeps the workers its evidence names.
+-- A contract names the version of its agent. Work whose agent was edited afterwards was refused at every start: the contracts
+-- of work that has not ended name the present version.
+-- A lead can accept a worker's result before the package is ordered or while it runs. The coding admits active workers only, so
+-- the two workers are active again until the package itself is accepted, as with other work of an accepted worker.
+create or replace function public.project_org_package_staff(p_project uuid)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+declare k public.project_work_packages; staff record; until timestamptz;
 begin
- if position('Direct Project Director package requires its developer as composer' in body)>0 then return; end if;
- body:=pg_temp.opening_replace(body,$old$  (select count(*) from project_organization_nodes where project_id=p.id and parent_id is not null)<>2
-  or c->>'writerId' is distinct from c->>'workerId'
-  or exists(select 1 from project_organization_nodes where project_id=p.id and kind='manager')
-$old$,$new$  c->>'writerId' is distinct from c->>'workerId'
-$new$,name);
- execute pg_temp.opening_replace(body,'Direct Project Director package requires exactly its developer/composer and an analysis-only independent reviewer',
-  'Direct Project Director package requires its developer as composer and an independent reviewer without development',name);
+ if not public.project_usage_metered(p_project) then return; end if;
+ update public.project_worker_contracts c set agent_version=a.version from public.project_organization_nodes w join public.managed_agents a on a.id=w.agent_id
+  where c.project_id=p_project and w.id=c.worker_id and c.agent_version<>a.version
+   and not exists(select 1 from public.project_work_packages x where x.id=c.package_id and x.status='accepted')
+   and not exists(select 1 from public.mission_assignments x where x.id=c.target_assignment and x.status='completed')
+   and not exists(select 1 from public.project_organization_work x where x.id=c.work_id and x.status not in ('queued','running'));
+ select w.* into k from public.project_work_packages w join public.work_projects p on p.id=w.project_id and p.approved_hash=w.scope_hash
+  join public.project_organization_nodes director on director.id=w.manager_id and director.kind='project_director'
+  where w.project_id=p_project order by w.milestone_index desc,w.created_at desc,w.id limit 1 for update of w;
+ select * into staff from public.project_org_staff(p_project);
+ with active as (update public.project_organization_nodes x set status='active',evidence=null from public.work_projects p
+   where p.id=p_project and p.phase='development' and k.status is distinct from 'accepted' and x.id in (staff.developer_id,staff.reviewer_id) and x.status='accepted'
+   returning x.id,x.parent_id,p.active_mission_id)
+ insert into public.project_events(project_id,event,data) select p_project,'organization_reporting_line_reactivated',jsonb_build_object('managerId',parent_id,'missionId',active_mission_id,
+  'work',jsonb_build_array(jsonb_strip_nulls(jsonb_build_object('packageId',k.id,'reason','coding_package','workerId',id))),
+  'nodes',jsonb_build_array(jsonb_build_object('nodeId',id,'kind','worker','priorStatus','accepted','submissionCleared',false)),'paidInference',0) from active;
+ if k.id is null or (k.worker_id,k.reviewer_id) is not distinct from (staff.developer_id,staff.reviewer_id) then return; end if;
+ if k.status='running' then
+  with over as (update public.agent_missions m set status='blocked',updated_at=now(),
+    detail='A worker of this coding package is no longer available. The attempt ends here; its lead judges what is saved, and the next attempt gets the present workers.'
+   from public.project_work_package_attempts t where t.package_id=k.id and m.id=t.mission_id and m.status='running'
+    and not exists(select 1 from public.mission_assignments j where j.mission_id=m.id and (j.lease is not null or j.status in ('running','waiting_external')))
+    and exists(select 1 from public.mission_assignments j join public.project_organization_nodes lost on lost.project_id=p_project and lost.agent_id=j.agent_id
+      and (lost.id=k.worker_id and lost.id is distinct from staff.developer_id or lost.id=k.reviewer_id and lost.id is distinct from staff.reviewer_id)
+     where j.mission_id=m.id and j.status in ('queued','awaiting_approval'))
+   returning m.id)
+  update public.mission_assignments j set status='stopped',updated_at=now() from over where j.mission_id=over.id and j.status in ('queued','awaiting_approval');
+ elsif k.status in ('queued','rejected','repair') and staff.developer_id is not null and staff.reviewer_id is not null then
+  select least(min(x.deadline),(select p.deadline from public.work_projects p where p.id=p_project)) into until
+   from public.project_organization_nodes x where x.id in (k.manager_id,staff.developer_id,staff.reviewer_id);
+  insert into public.project_organization_scope_grants(node_id,parent_id,scope_hash,paths) values(staff.developer_id,k.manager_id,k.scope_hash,k.paths)
+   on conflict(node_id,scope_hash) do update set paths=array(select unnest(project_organization_scope_grants.paths) union select unnest(excluded.paths) order by 1);
+  update public.project_work_packages set worker_id=staff.developer_id,writer_id=staff.developer_id,reviewer_id=staff.reviewer_id,deadline=until where id=k.id;
+  update public.project_worker_contracts c set worker_id=x.id,agent_version=a.version,deadline=until,contract=jsonb_set(c.contract,'{deadline}',to_jsonb(until))
+   from public.project_organization_nodes x join public.managed_agents a on a.id=x.agent_id
+   where c.package_id=k.id and x.id=case c.role when 'review' then staff.reviewer_id else staff.developer_id end;
+  insert into public.project_events(project_id,event,data) values(p_project,'package_worker_replaced',jsonb_build_object('packageId',k.id,'managerId',k.manager_id,
+   'before',jsonb_build_object('developer',k.worker_id,'reviewer',k.reviewer_id,'deadline',k.deadline),
+   'after',jsonb_build_object('developer',staff.developer_id,'reviewer',staff.reviewer_id,'deadline',until),'paidInference',0));
+ end if;
+end $function$;
+revoke all on function public.project_org_package_staff(uuid) from public,anon,authenticated;
+grant execute on function public.project_org_package_staff(uuid) to service_role;
+-- A defect that the final assessment finds opens the accepted package again, and whether it can be repaired is decided in the
+-- same pass. With a worker whose time was over it never could.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_reopen_verified_package(uuid,uuid,text)'::regprocedure);
+begin
+ if position('project_org_package_staff' in body)>0 then return; end if;
+ execute pg_temp.opening_replace(body,$old$ return jsonb_build_object('reopened',true,'packageId',w.id,'managerId',w.manager_id);
+$old$,$new$ perform public.project_org_package_staff(p.id);
+ return jsonb_build_object('reopened',true,'packageId',w.id,'managerId',w.manager_id);
+$new$,'project_org_reopen_verified_package');
 end $patch$;
 
--- 10. The accepted result of that package is the project's evidence whatever else the organization contains. The pair, the
--- Director's own acceptance, the settled exceptions and the end of all organization work stay required.
+-- The team of a phase mission is fixed when the mission starts. When the time of one of its workers ended before the mission, work
+-- could neither be started by that worker nor be given to it, and no decision of a manager could change it. The mission ends, and
+-- the phase starts again with the present workers (8.); a plan goes on from its saved drafts, as after every interruption
+-- (20261222100260).
+create or replace function public.project_org_phase_restart(p_project uuid, p_lease uuid)
+ returns boolean
+ language plpgsql
+ security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+declare ended public.agent_missions;
+begin
+ update public.agent_missions m set status='blocked',updated_at=now(),detail='The time of a worker of this mission is over. The '||m.project_kind||' goes on with the present workers.'
+  from public.work_projects p where p.id=p_project and p.status='running' and p.lease=p_lease and p.lease_until>now() and public.project_usage_metered(p.id)
+   and m.id=p.active_mission_id and m.status='running' and m.project_kind in ('research','specification','assessment')
+   and not exists(select 1 from public.mission_assignments j where j.mission_id=m.id and (j.lease is not null or j.status in ('running','waiting_external')))
+   and exists(select 1 from public.mission_assignments j where j.mission_id=m.id and j.status in ('queued','awaiting_approval'))
+   and exists(select 1 from jsonb_array_elements(m.team) member join public.project_organization_nodes w on w.project_id=p.id and w.kind='worker'
+     and w.agent_id::text=member->>'id' where not (w.status in ('active','accepted') and w.deadline>now()))
+  returning m.* into ended;
+ if ended.id is null then return false; end if;
+ update public.mission_assignments set status='stopped',updated_at=now() where mission_id=ended.id and status in ('queued','awaiting_approval');
+ if ended.project_kind<>'specification' then
+  update public.project_runs set outcome=coalesce(outcome,'{}'::jsonb)||'{"superseded":true,"reason":"worker_unavailable"}'::jsonb where project_id=p_project and mission_id=ended.id;
+  update public.work_projects set active_mission_id=null where id=p_project;
+ end if;
+ insert into public.project_events(project_id,event,data) values(p_project,'phase_started_again',jsonb_build_object('missionId',ended.id,'kind',ended.project_kind,'reason','worker_unavailable','paidInference',0));
+ return true;
+end $function$;
+revoke all on function public.project_org_phase_restart(uuid,uuid) from public,anon,authenticated;
+grant execute on function public.project_org_phase_restart(uuid,uuid) to service_role;
+
+-- 10. The accepted package stays the evidence of a covered project when one of its workers is lost afterwards, and the final
+-- assessment that the other workers made (8.) counts. Its report still comes from a direct developer of the Project Director,
+-- and its review from another direct worker that may not write code and did not write this code.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_direct_package_evidence(uuid)'::regprocedure);
- name constant text:='project_org_direct_package_evidence';
 begin
- if position('(SELECT count(*) FROM project_organization_nodes' in body)=0 then return; end if;
- execute pg_temp.opening_replace(body,$old$  AND (SELECT count(*) FROM project_organization_nodes WHERE project_id=p.id)=3
-$old$,'',name);
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.opening_replace(body,$old$  AND developer.deadline>now() AND reviewer.deadline>now()
+$old$,$new$  AND (public.project_usage_metered(p.id) OR developer.deadline>now() AND reviewer.deadline>now())
+$new$,'project_org_direct_package_evidence');
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_closure_guard()'::regprocedure);
+begin
+ if position('project_usage_metered' in body)>0 then return; end if;
+ execute pg_temp.opening_replace(body,$old$    AND composer.agent_id::text=e->>'writerAgentId' AND reviewer.agent_id::text=e->>'reviewerAgentId'
+$old$,$new$    AND (composer.agent_id::text=e->>'writerAgentId' AND reviewer.agent_id::text=e->>'reviewerAgentId'
+     OR public.project_usage_metered(new.id) AND reviewer.agent_id::text<>e->>'writerAgentId'
+      AND EXISTS(SELECT 1 FROM project_organization_nodes lead JOIN project_organization_nodes wrote ON wrote.parent_id=lead.id JOIN project_organization_nodes checked ON checked.parent_id=lead.id
+       WHERE lead.project_id=new.id AND lead.kind='project_director' AND wrote.kind='worker' AND wrote.agent_id=composer.agent_id AND 'development'=ANY(wrote.tools)
+        AND checked.kind='worker' AND checked.agent_id=reviewer.agent_id AND NOT 'development'=ANY(checked.tools)))
+$new$,'project_org_closure_guard');
 end $patch$;
 
--- 11. The approved scope goes to the developer without a model, whatever areas the plan names and whoever else was appointed.
+-- 11. The approved scope of a covered project goes to the developer without a model, whatever areas the plan names and whoever
+-- else was appointed.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_initial_development_scope(uuid,uuid)'::regprocedure);
  name constant text:='project_org_initial_development_scope';
@@ -433,40 +586,67 @@ begin
  if position('project_org_staff' in body)>0 then return; end if;
  body:=pg_temp.opening_replace(body,$old$ SELECT * INTO coder FROM project_organization_nodes WHERE project_id=p.id AND parent_id=n.id AND kind='worker' AND 'development'=ANY(tools);
  SELECT * INTO reviewer FROM project_organization_nodes WHERE project_id=p.id AND parent_id=n.id AND kind='worker' AND NOT 'development'=ANY(tools);$old$,
-  $new$ SELECT w.* INTO coder FROM public.project_org_staff(p.id) staff JOIN project_organization_nodes w ON w.id=staff.developer_id;
- SELECT w.* INTO reviewer FROM public.project_org_staff(p.id) staff JOIN project_organization_nodes w ON w.id=staff.reviewer_id;$new$,name);
- body:=pg_temp.opening_replace(body,$old$,'hex') AND plan.organizations='[]'::jsonb)$old$,$new$,'hex'))$new$,name);
+  $new$ IF public.project_usage_metered(p.id) THEN
+  SELECT w.* INTO coder FROM public.project_org_staff(p.id) staff JOIN project_organization_nodes w ON w.id=staff.developer_id;
+  SELECT w.* INTO reviewer FROM public.project_org_staff(p.id) staff JOIN project_organization_nodes w ON w.id=staff.reviewer_id;
+ ELSE
+  SELECT * INTO coder FROM project_organization_nodes WHERE project_id=p.id AND parent_id=n.id AND kind='worker' AND 'development'=ANY(tools);
+  SELECT * INTO reviewer FROM project_organization_nodes WHERE project_id=p.id AND parent_id=n.id AND kind='worker' AND NOT 'development'=ANY(tools);
+ END IF;$new$,name);
+ body:=pg_temp.opening_replace(body,$old$,'hex') AND plan.organizations='[]'::jsonb)$old$,
+  $new$,'hex') AND (public.project_usage_metered(p.id) OR plan.organizations='[]'::jsonb))$new$,name);
  execute pg_temp.opening_replace(body,$old$  AND (SELECT count(*) FROM project_organization_nodes WHERE project_id=p.id)=3
-$old$,'',name);
+$old$,$new$  AND (public.project_usage_metered(p.id) OR (SELECT count(*) FROM project_organization_nodes WHERE project_id=p.id)=3)
+$new$,name);
 end $patch$;
 
--- 12. Closure by the Project Director needs an accepted direct report without implementation authority whose evidence is the
--- final independent review. That is what a quality directorate is; its area is not asked for any more. Authority passes down
--- only from a node's own tools, so nobody below such a report can write code either.
+-- 12. Closure by the Project Director of a covered project needs an accepted direct report without implementation authority
+-- whose evidence is the final independent review. That is what a quality directorate is; its area is not asked for any more.
+-- Authority passes down only from a node's own tools, so nobody below such a report can write code either.
 -- Work ordered from a worker whose agent was archived is refused with that reason. The scheduler ends such an order (7.), so a
 -- lead that gave it again and again would be asked in every pass.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_decide_hierarchy(uuid,uuid,jsonb)'::regprocedure);
  name constant text:='project_org_decide_hierarchy';
 begin
- if position($done$qa.parent_id=n.id and not 'development'=any(qa.tools) and qa.status='accepted'$done$ in body)>0 then return; end if;
+ if position('The agent of this worker was archived' in body)>0 then return; end if;
  body:=pg_temp.opening_replace(body,$old$
- or not exists(select 1 from project_organization_nodes where parent_id=n.id and kind='manager' and area in ('quality_assurance','independent_qa') and status='accepted')$old$,'',name);
+ or not exists(select 1 from project_organization_nodes where parent_id=n.id and kind='manager' and area in ('quality_assurance','independent_qa') and status='accepted')$old$,$new$
+ or not public.project_usage_metered(p.id) and not exists(select 1 from project_organization_nodes where parent_id=n.id and kind='manager' and area in ('quality_assurance','independent_qa') and status='accepted')$new$,name);
  body:=pg_temp.opening_replace(body,$old$ then raise exception 'Worker assignment outside delegated authority';end if;
 $old$,$new$ then raise exception 'Worker assignment outside delegated authority';end if;
  if public.project_usage_metered(p.id) and exists(select 1 from managed_agents a where a.id=ch.agent_id and a.archived)
  then raise exception 'The agent of this worker was archived. Order the work from another direct worker or appoint one.';end if;
 $new$,name);
  execute pg_temp.opening_replace(body,$old$qa.parent_id=n.id and qa.area in ('quality_assurance','independent_qa') and qa.kind='manager' and qa.status='accepted'$old$,
-  $new$qa.parent_id=n.id and not 'development'=any(qa.tools) and qa.status='accepted'$new$,name);
+  $new$qa.parent_id=n.id and case when public.project_usage_metered(p.id) then not 'development'=any(qa.tools)
+   else qa.area in ('quality_assurance','independent_qa') and qa.kind='manager' end and qa.status='accepted'$new$,name);
 end $patch$;
 
 -- 13. The coding package of a covered project is its Project Director's to order. When the project waits for it and nobody is
 -- asked, the Director is asked, once, and again after each recovery interval of project_standing_resume.
+-- A package gets its present workers before anything else is decided (9.), and a missing worker is appointed before anything
+-- that needs it: the correction of the package and the final assessment. An accepted package ended the pass before that.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule(uuid,uuid)'::regprocedure);
+ name constant text:='project_org_schedule';
 begin
  if position('package_decision_requested' in body)>0 then return; end if;
+ body:=pg_temp.opening_replace(body,$old$ PERFORM public.project_org_supersede_exceptions(p_project);
+$old$,$new$ PERFORM public.project_org_supersede_exceptions(p_project);
+ PERFORM public.project_org_package_staff(p_project);
+ IF public.project_org_phase_restart(p_project,p_lease) THEN
+  RETURN jsonb_build_object('waiting',true,'detail','The time of a worker is over. This phase goes on with the present workers.');
+ END IF;
+$new$,name);
+ body:=pg_temp.opening_replace(body,$old$     OR public.project_org_lifecycle_stop(id,active_mission_id) IS NOT NULL)) THEN RETURN NULL; END IF;
+$old$,$new$     OR public.project_org_lifecycle_stop(id,active_mission_id) IS NOT NULL))
+   AND NOT EXISTS(SELECT 1 FROM work_projects WHERE id=p_project AND active_mission_id IS NULL AND public.project_org_opening_due(id)) THEN RETURN NULL; END IF;
+$new$,name);
+ body:=pg_temp.opening_replace(body,$old$ r:=project_org_schedule_before_exception_recovery(p_project,p_lease);
+$old$,$new$ IF public.project_org_opening_due(p_project) THEN r:=public.project_org_schedule_hierarchy(p_project,p_lease); IF r IS NOT NULL THEN RETURN r; END IF; END IF;
+ r:=project_org_schedule_before_exception_recovery(p_project,p_lease);
+$new$,name);
  execute pg_temp.opening_replace(body,$old$ if r->>'detail' is distinct from 'Functional Director must commission the next approved coding package.' then return r;end if;
 $old$,$new$ if r->>'detail' is distinct from 'Functional Director must commission the next approved coding package.' then return r;end if;
  if public.project_usage_metered(p_project) then
@@ -481,7 +661,7 @@ $old$,$new$ if r->>'detail' is distinct from 'Functional Director must commissio
   insert into project_events(project_id,event,data) values(p_project,'package_decision_requested',jsonb_build_object('managerId',recovered));
   return project_org_schedule_before_exception_recovery(p_project,p_lease);
  end if;
-$new$,'project_org_schedule');
+$new$,name);
 end $patch$;
 
 -- 14. Nobody above the Project Director of a covered project decides for it. An exception that waits for the owner, or that
@@ -517,7 +697,9 @@ begin
 $new$||anchor,'project_org_supersede_exceptions');
 end $patch$;
 
--- 15. A coding report that its independent review returns is corrected and reviewed again inside the same mission. The
+-- 15. The room of a phase assignment is the same for every version of its agent (missionInputLimit). A contract for an agent
+-- that was edited while the phase ran was measured with the agent's own limit and refused until the phase was over.
+-- A coding report that its independent review returns is corrected and reviewed again inside the same mission. The
 -- correction gets the room of the report it corrects. A package's contract counts the attempts of the package: the second
 -- review of an attempt belongs to that attempt, and with two of them the review of the next attempt was refused for good.
 do $patch$
@@ -527,6 +709,13 @@ declare body text; name text;
 begin
  body:=pg_get_functiondef('public.project_smart_contract(uuid,uuid,uuid,text,jsonb,uuid,uuid,uuid)'::regprocedure);
  if position('the room of the report it corrects' in body)=0 then
+  body:=pg_temp.opening_replace(body,$old$    and exists(select 1 from jsonb_array_elements(m.team) member where member->>'id'=w.agent_id::text
+      and (member->>'version')::integer=a.version))
+  then public.project_lifecycle_context_limit(p_target)
+$old$,$new$    and exists(select 1 from jsonb_array_elements(m.team) member where member->>'id'=w.agent_id::text
+      and ((member->>'version')::integer=a.version or public.project_usage_metered(p.id))))
+  then public.project_lifecycle_context_limit(p_target)
+$new$,'project_smart_contract');
   execute pg_temp.opening_replace(body,$old$  -- Work a lead assigns directly runs in the same request envelope as saved lifecycle work.
 $old$,$new$  -- The correction of a returned coding report has the room of the report it corrects.
   when p_target is not null and p_package is null and p_work is null and p_role='revise' and public.project_usage_metered(p.id)
@@ -546,6 +735,18 @@ $new$,'project_smart_contract');
   continue when position('count(distinct x.mission_id)' in body)>0;
   execute pg_temp.opening_replace(body,counted,'case when public.project_usage_metered(p.id) then '||attempts||' else '||counted||' end',name);
  end loop;
+end $patch$;
+
+-- 16. The owner's word to resume a project in development looked for a retained package order in the only assignment of the
+-- active mission. A coding mission has several, and the word ended with an internal error. Only a management session can hold
+-- such an order.
+do $patch$
+declare body text:=pg_get_functiondef('public.control_work_project(uuid,uuid,uuid,text,text,text,uuid)'::regprocedure);
+ name constant text:='control_work_project';
+begin
+ if position($done$m.project_kind='management' where j.mission_id=p.active_mission_id$done$ in body)>0 then return; end if;
+ execute pg_temp.opening_replace(body,$old$project_org_retained_package_proposal(p.id,(select id from mission_assignments where mission_id=p.active_mission_id))$old$,
+  $new$project_org_retained_package_proposal(p.id,(select j.id from mission_assignments j join agent_missions m on m.id=j.mission_id and m.project_kind='management' where j.mission_id=p.active_mission_id))$new$,name);
 end $patch$;
 
 notify pgrst, 'reload schema';

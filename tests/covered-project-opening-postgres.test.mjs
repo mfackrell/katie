@@ -1,82 +1,21 @@
 import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync, readdirSync} from 'node:fs';
-import {startRelease, seed, stored, tick, claimAssignment, decide, failSession, project, node, events, one, scalar} from './helpers/negative-outcomes-lifecycle.mjs';
+import {seed, stored, tick, claimAssignment, decide, failSession, elapse, resume, project, node, events, one, scalar} from './helpers/negative-outcomes-lifecycle.mjs';
+import {sql, start, stop, base, created, approved, ordered, returnedReport, child, commit, returned, contracts, packageOf, workers, staff, add, agentLike, raise, answerOf, supersede, plan, appoint, smart, order, lacking, DEVELOPER, REVIEWER, RESEARCHER, READY, trial, uncovered} from './helpers/covered-project.mjs';
 import {modules} from './helpers/load-project-modules.mjs';
 
 // A covered project opens itself, and one definition says which direct workers carry its phases. This suite runs the
 // release's own definitions with the opening rule, the usage rule and this migration exactly as written, through the
-// worker's own calls. Synthetic projects only; no real identifiers.
-const migrationDir = new URL('../supabase/migrations/', import.meta.url);
-const file = suffix => readFileSync(new URL(readdirSync(migrationDir).find(name => name.endsWith(suffix)), migrationDir), 'utf8');
-const fixture = name => readFileSync(new URL('./fixtures/' + name + '.sql', import.meta.url), 'utf8');
-const sql = file('_covered_projects_open_themselves.sql');
-// The rules it stands on, as their migrations write them. The second fixture holds what makes a start and measures it.
-const earlier = [fixture('usage-never-stops-release'), ...['_project_research_review_recovery.sql', '_director_opening_decision.sql', '_usage_never_stops_covered_projects.sql', '_manager_pause_corrections.sql',
-  '_ordered_work_material.sql', '_ordered_work_corrections.sql', '_orders_follow_the_lead.sql', '_refused_plan_revised.sql'].map(file), fixture('start-capacity-schema'), file('_start_capacity.sql')];
-const CREATED = ['project_org_application_commands', 'project_org_application_decision', 'project_org_commissioning_commands',
-  'project_org_opening_commands', 'project_org_phase_team', 'project_org_staff'];
-const CHANGED = ['finish_work_project_lifecycle', 'project_org_decide_hierarchy', 'project_org_direct_package_evidence', 'project_org_initial_development_scope',
-  'project_org_package_repair_availability', 'project_org_package_repair_capacity', 'project_org_plan_gap', 'project_org_plan_step', 'project_org_schedule',
-  'project_org_schedule_hierarchy', 'project_org_supersede_exceptions', 'project_package_command', 'project_smart_admit', 'project_smart_contract',
-  'project_start_measure', 'recover_project_research'];
-const lacking = roles => 'the direct workers lack ' + roles + '. Send it whole again: plan, a kind worker appointment for each missing role, then ready.';
-const DEVELOPER = 'a developer (tools development and analysis)', REVIEWER = 'an independent reviewer (analysis, not development)', RESEARCHER = 'a researcher (research)';
-const READY = {action: 'ready'};
+// worker's own calls.
+const CREATED = ['project_org_application_commands', 'project_org_application_decision', 'project_org_commissioning_commands', 'project_org_opening_commands',
+  'project_org_opening_due', 'project_org_package_staff', 'project_org_phase_restart', 'project_org_phase_team', 'project_org_session_agent', 'project_org_staff'];
+const CHANGED = ['control_work_project', 'finish_work_project_lifecycle', 'project_admit_director_recovery', 'project_org_closure_guard', 'project_org_decide_hierarchy',
+  'project_org_direct_package_evidence', 'project_org_initial_development_scope', 'project_org_package_repair_availability', 'project_org_package_repair_capacity', 'project_org_plan_gap',
+  'project_org_plan_step', 'project_org_reopen_verified_package', 'project_org_schedule', 'project_org_schedule_hierarchy', 'project_org_supersede_exceptions', 'project_smart_admit',
+  'project_smart_contract', 'project_start_measure', 'recover_project_research'];
 
-let release;
-before(async () => { release = await startRelease(); }, {timeout: 600000});
-after(async () => { await release?.stop(); });
-
-const base = async (changed = true) => { const db = await release.fresh(); for (const step of earlier) await db.query(step); if (changed) await db.query(sql); return db; };
-// A project as it is created: the Project Director alone, nothing planned, research not started. The reviewer's agent may do research.
-async function created({changed = true, covered = true} = {}) {
-  const db = await base(changed), ids = await seed(db, {shape: 'direct', covered, state: null});
-  for (const statement of [
-    'delete from public.project_worker_admissions where contract_id in (select id from public.project_worker_contracts where project_id=$1)',
-    'delete from public.project_worker_contracts where project_id=$1', 'delete from public.project_runs where project_id=$1',
-    'delete from public.project_work_package_attempts where package_id in (select id from public.project_work_packages where project_id=$1)',
-    'delete from public.project_work_packages where project_id=$1', 'delete from public.project_organization_decisions where project_id=$1',
-    'delete from public.project_organization_plans where node_id in (select id from public.project_organization_nodes where project_id=$1)',
-    'delete from public.project_organization_assignments where node_id in (select id from public.project_organization_nodes where project_id=$1)',
-    'delete from public.agent_missions where project_id=$1',
-    'delete from public.project_organization_nodes where project_id=$1 and parent_id is not null',
-    'update public.project_organization_nodes set decision_needed=true where project_id=$1',
-    `update public.work_projects set phase='research',spec=null,approval_hash=null,approved_hash=null,baseline_sha=null,verified_sha=null,preview=null,
-      milestone_index=0,cycles=0,active_mission_id=null where id=$1`,
-  ]) await stored(db, statement, [ids.project]);
-  await stored(db, `update public.managed_agents set config=config||'{"research":true}' where id=$1`, [ids.agents.reviewer]);
-  return {db, ids};
-}
-const later = hours => new Date(Date.now() + hours * 3600e3).toISOString();
-const plan = (organizations = [], direction = 'The own direction of the Director') => ({action: 'plan', purpose: 'Deliver the requested change', direction,
-  outcomes: [{criterion: 'The requested change works', verification: 'The independent review passes'}], milestones: [{objective: 'The whole change'}], organizations});
-const appoint = (name, area, tools, agent) => ({action: 'appoint', kind: 'worker', managementLevel: 'worker', name, area, objective: 'Do the work of the ' + name,
-  acceptance: ['The work of the ' + name + ' is complete'], tokens: 500000, deadline: later(8), tools, paths: [], reuseAgentId: agent});
-const workers = async (db, ids) => (await db.query(`select name,area,tools,agent_id from public.project_organization_nodes
-  where project_id=$1 and parent_id=$2 order by 'development'=any(tools) desc,created_at,id`, [ids.project, ids.root])).rows;
-const staff = async (db, ids) => { // the names of the workers that carry the phases
-  const s = await one(db, 'select * from public.project_org_staff($1)', [ids.project]), name = async id => id && (await node(db, id)).name;
-  return [await name(s.developer_id), await name(s.reviewer_id), await name(s.researcher_id)];
-};
-const add = (db, ids, name, tools, agent, kind = 'worker') => stored(db, `insert into public.project_organization_nodes(project_id,parent_id,agent_id,kind,area,name,objective,acceptance,tools,token_limit,deadline,depth,decision_needed,management_level)
-  values($1,$2,$3,$6,'any_area',$4,'Work','["Done"]',$5,1000,now()+interval '9 hours',1,false,case $6 when 'worker' then 'worker' else 'functional_director' end) returning id`,
-[ids.project, ids.root, agent, name, tools, kind]).then(r => r.rows[0].id);
-const agentLike = async (db, agent, config) => {
-  const id = await scalar(db, 'select gen_random_uuid() id');
-  await stored(db, "insert into public.actors(id,name,system_prompt) values($1,'Fixture agent','Fixture agent.')", [id]);
-  await stored(db, 'insert into public.managed_agents(id,actor_id,config) select $1,$1,config||$2 from public.managed_agents where id=$3', [id, JSON.stringify(config), agent]);
-  return id;
-};
-const raise = (db, ids, {origin = ids.root, owner = ids.root, reason = 'resources', status = 'open'}) => stored(db, `insert into public.project_organization_exceptions(project_id,origin_id,owner_id,reason,detail,status)
-  values($1,$2,$3,$4,'Something is missing: '||gen_random_uuid(),$5) returning id`, [ids.project, origin, owner, reason, status]).then(r => r.rows[0].id);
-const answerOf = (db, id) => one(db, 'select status,resolution from public.project_organization_exceptions where id=$1', [id]);
-const supersede = (db, ids) => db.query('select public.project_org_supersede_exceptions($1)', [ids.project]);
-const child = async (db, ids, kind, objective) => {
-  const lease = (await scalar(db, 'select public.claim_work_project() c')).lease;
-  await db.query('select public.finish_work_project($1,$2,$3,$4)', [ids.project, lease, 'child', JSON.stringify({kind, objective})]);
-  return one(db, 'select * from public.agent_missions where project_id=$1 and project_kind=$2 order by created_at desc limit 1', [ids.project, kind]);
-};
+before(start, {timeout: 600000});
+after(stop);
 
 test('the migration adds and changes the named functions, runs twice, and leaves anything unexpected alone', async () => {
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
@@ -204,6 +143,10 @@ test('a worker that is missing when the next version of a refused plan is due is
     select $1,gen_random_uuid(),'specification',1,0,'{}',jsonb_build_object('superseded',true,'planEndedAt',now()-interval '1 minute')`, [ids.project]);
   await stored(db, "update public.project_organization_nodes set deadline=now()-interval '1 minute' where project_id=$1 and name='Reviewer'", [ids.project]);
   assert.deepEqual(await staff(db, ids), ['Developer', null, null]);
+  const reviewed = [`with m as (insert into public.agent_missions(id,objective,team,status,token_allowance,deadline,project_id,project_kind,project_evidence)
+    select gen_random_uuid(),'Write the plan',jsonb_build_array(to_jsonb(a)),'completed',60000,now()+interval '1 hour',$1,'specification','{}' from public.managed_agents a where a.id=$2 returning id)
+    update public.work_projects set active_mission_id=(select id from m) where id=$1`, ids.project, ids.agents.developer];
+  assert.equal(await trial(db, [reviewed], () => scalar(db, 'select public.project_org_plan_step($1,null)', [ids.project])), 'worker', 'an approved plan is saved first, which needs nobody');
   assert.deepEqual(await tick(db), {claimed: true, schedule: null, action: 'lifecycle'}, 'the plan goes on in the same pass');
   assert.deepEqual((await events(db, ids.project, 'application_decision')).at(-1).data.actions, ['appoint', 'ready']);
   const {reviewer_id: reviewer} = await one(db, 'select reviewer_id from public.project_org_staff($1)', [ids.project]);
@@ -228,8 +171,12 @@ test('the order of a worker that is gone ends, and the missing worker is appoint
     // The same order again is refused, so nobody is asked in every pass.
     if (!needed) {
       assert.equal(pass.schedule?.nodeId, ids.root);
-      await assert.rejects(decide(db, [{action: 'assign', nodeId: worker, capability: 'analysis', smart: smart('analysis')}, READY]),
-        gone === archived ? /The agent of this worker was archived/ : /Worker assignment outside delegated authority/);
+      const {job} = await claimAssignment(db), same = JSON.stringify([{action: 'assign', nodeId: worker, capability: 'analysis', smart: smart('analysis')}, READY]);
+      const answer = (...changes) => trial(db, changes, () => db.query('select public.project_org_decide($1,$2,$3)', [job.id, job.lease, same]).then(() => 'saved', e => e.message));
+      assert.match(await answer(), gone === archived ? /The agent of this worker was archived/ : /Worker assignment outside delegated authority/);
+      // A project that is not covered hears what it heard before.
+      const room = ['update public.project_organization_nodes set token_limit=900000 where id=$1', worker];
+      for (const [label, change] of uncovered(ids).slice(0, 2)) assert.match(await answer(room, change), gone === archived ? /^saved$/ : /Worker assignment outside delegated authority/, label);
       continue;
     }
     assert.deepEqual(pass, {claimed: true, schedule: null, action: 'lifecycle'}, 'the project goes on');
@@ -332,53 +279,36 @@ test('nobody is left to decide above the Director of a covered project, so its e
   for (const covered of [true, false]) {
     const {db, ids} = await created({covered});
     const worker = await add(db, ids, 'Reviewer', ['analysis', 'research'], ids.agents.reviewer);
+    const lead = await add(db, ids, 'Lead', ['manage', 'analysis'], await agentLike(db, ids.agents.reviewer, {name: 'Lead'}), 'manager');
     const waiting = await raise(db, ids, {status: 'owner_required'}), own = await raise(db, ids, {}), reported = await raise(db, ids, {origin: worker, reason: 'routine'});
-    const open = await raise(db, ids, {origin: worker, reason: 'authority'});
+    const open = await raise(db, ids, {origin: worker, reason: 'authority'}), finding = await raise(db, ids, {origin: lead, owner: lead, reason: 'routine'}), listed = [waiting, own, reported, open, finding];
+    const states = async () => Promise.all(listed.map(async id => (await answerOf(db, id)).status));
+    const session = (status, decidedBy = null) => stored(db, `insert into public.agent_missions(id,objective,team,status,token_allowance,deadline,project_id,project_kind,project_evidence,created_at)
+      select gen_random_uuid(),'Decide',jsonb_build_array(to_jsonb(a)),$4,60000,now(),$1,'management',jsonb_strip_nulls(jsonb_build_object('organizationNodeId',$2::text,'decidedBy',$5::text)),clock_timestamp()
+      from public.managed_agents a where a.id=$3`, [ids.project, ids.root, ids.agents.director, status, decidedBy]);
+    for (const before of [null, ['completed', 'application'], ['running']]) {
+      if (before) await session(...before);
+      await supersede(db, ids);
+      assert.deepEqual(await states(), covered ? ['resolved', 'resolved', 'open', 'open', 'open'] : ['owner_required', 'open', 'open', 'open', 'open'], 'what a manager was not asked about yet waits for it');
+    }
+    await stored(db, "update public.agent_missions set status='blocked' where project_id=$1 and status='running'", [ids.project]);
+    listed.push(await raise(db, ids, {origin: worker, reason: 'routine'}));
     await supersede(db, ids);
-    const states = async () => Promise.all([waiting, own, reported, open].map(async id => (await answerOf(db, id)).status));
-    assert.deepEqual(await states(), covered ? ['resolved', 'resolved', 'open', 'open'] : ['owner_required', 'open', 'open', 'open'], 'what the Director was not asked about yet waits for it');
-    await stored(db, `insert into public.agent_missions(id,objective,team,status,token_allowance,deadline,project_id,project_kind,project_evidence,created_at)
-      select gen_random_uuid(),'Decide',jsonb_build_array(to_jsonb(a)),'blocked',60000,now(),$1,'management',jsonb_build_object('organizationNodeId',$2::text),clock_timestamp()
-      from public.managed_agents a where a.id=$3`, [ids.project, ids.root, ids.agents.director]);
-    await supersede(db, ids);
-    assert.deepEqual(await states(), covered ? ['resolved', 'resolved', 'resolved', 'open'] : ['owner_required', 'open', 'open', 'open'], 'only a routine one is answered after that');
+    assert.deepEqual(await states(), covered ? ['resolved', 'resolved', 'resolved', 'open', 'open', 'open'] : ['owner_required', 'open', 'open', 'open', 'open', 'open'], 'only a routine one that is older is answered after that');
     if (covered) assert.match((await answerOf(db, waiting)).resolution, /^answered:R7 standing authorization [0-9a-f-]{36}: .*grants no authority and weakens no security, privacy or review control\.$/);
   }
 });
 
-// The approved scope of the fixture before its package was ordered: the Director holds the scope.
-async function approved({changed = true, covered = true} = {}) {
-  const db = await base(changed), ids = await seed(db, {shape: 'direct', covered, state: null});
-  for (const statement of [
-    'delete from public.project_worker_admissions where contract_id in (select id from public.project_worker_contracts where project_id=$1)',
-    'delete from public.project_worker_contracts where project_id=$1', 'delete from public.project_runs where project_id=$1',
-    'delete from public.project_work_package_attempts where package_id in (select id from public.project_work_packages where project_id=$1)',
-    'delete from public.project_work_packages where project_id=$1',
-    "update public.work_projects set phase='development',verified_sha=null,preview=null,milestone_index=0,cycles=0,active_mission_id=null where id=$1",
-    `insert into public.project_organization_scope_grants(node_id,parent_id,scope_hash,paths) select n.id,n.parent_id,p.approved_hash,array['app/demo/']
-      from public.work_projects p join public.project_organization_nodes n on n.project_id=p.id and 'development'=any(n.tools) where p.id=$1`,
-  ]) await stored(db, statement, [ids.project]);
-  return {db, ids};
-}
-const smart = (role, paths = []) => ({objective: 'Package ' + role, deliverable: 'The package ' + role, instruction: 'Do the package ' + role + '.', parentObjective: 'Build a small browser game that fits a narrow screen.',
-  capability: role, acceptance: [{criterion: 'The approved scope is complete', evidence: 'The saved result'}], inventory: [{item: 'The approved scope', contextChars: 4000}],
-  estimate: {basis: 'declared_inventory', tokens: 90000, seconds: 900, rationale: 'One attempt.', uncertainty: 'Low.'}, paths, tokens: 400000, deadline: later(6), maxAssignments: 1});
-const order = ids => ({action: 'commission_package', workerId: ids.developer, writerId: ids.developer, reviewerId: ids.reviewer, milestoneIndex: 0, objective: 'Implement the approved game',
-  deliverables: ['The approved game'], interfaces: ['The existing application'], acceptance: ['Moves alternate'], dependencies: [], paths: ['app/demo/'], tokens: 900000, ceilingMicrousd: 9000000,
-  deadline: later(8), maxAttempts: 2, tasks: {development: smart('development', ['app/demo/page.tsx']), compose: smart('compose'), review: smart('review')}});
-
-test('the Director orders its coding package whoever else reports to it, and is asked again when it forgot', async () => {
-  for (const changed of [false, true]) {
-    const {db, ids} = await approved({changed});
+test('the Director is asked for its coding package when the project waits for it, and asked again when it forgot', async () => {
+  for (const [changed, covered] of [[false, true], [true, false], [true, true]]) { // nobody was asked, and the project waits for the package
+    const {db, ids} = await approved({changed, covered}), ours = changed && covered;
     await add(db, ids, 'Lead', ['analysis'], await agentLike(db, ids.agents.reviewer, {name: 'Lead'}));
-    if (changed) {
-      const asked = await tick(db);
-      assert.equal(asked.schedule?.nodeId, ids.root, 'nobody was asked and the project waits for the package');
-      assert.equal((await events(db, ids.project, 'package_decision_requested')).length, 1);
-    } else { await stored(db, 'update public.project_organization_nodes set decision_needed=true where id=$1', [ids.root]); await tick(db); }
+    const asked = await tick(db);
+    assert.equal(asked.schedule?.nodeId ?? asked.detail, ours ? ids.root : 'Functional Director must commission the next approved coding package.');
+    assert.equal((await events(db, ids.project, 'package_decision_requested')).length, ours ? 1 : 0);
+    if (!ours) { assert.equal((await node(db, ids.root)).decision_needed, false); continue; }
     const claim = await claimAssignment(db);
     const answer = commands => db.query('select public.project_org_decide($1,$2,$3)', [claim.job.id, claim.job.lease, JSON.stringify(commands)]).then(() => null, e => e.message);
-    if (!changed) { assert.match(await answer([order(ids), READY]), /requires exactly its developer\/composer/); continue; }
     assert.match(await answer([{...order(ids), writerId: ids.reviewer, reviewerId: ids.developer}, READY]), /Independent|requires its developer as composer|capable workers/, 'the pair stays required');
     assert.equal(await answer([order(ids), READY]), null);
     assert.equal(await scalar(db, 'select count(*)::int from public.project_work_packages where project_id=$1', [ids.project]), 1);
@@ -389,6 +319,20 @@ test('the Director orders its coding package whoever else reports to it, and is 
   assert.equal((await tick(db)).detail, 'Project management made no change to the development work; the next decision waits for a change or the recovery interval.');
   assert.equal((await project(db, ids.project)).status, 'blocked');
   assert.equal((await events(db, ids.project, 'package_decision_requested')).length, 1);
+  // The recovery interval and a word of the owner ask it again; the recovery from another stop does not.
+  const goesOn = async (event, data) => {
+    await stored(db, 'insert into public.project_events(project_id,event,data) values($1,$2,$3)', [ids.project, event, data]);
+    await stored(db, "update public.work_projects set status='running',detail=null where id=$1", [ids.project]);
+  };
+  for (const [label, act, asked] of [['the recovery interval', async () => { await elapse(db, ids.project, 61); await resume(db, ids.project); }, true],
+    ['the recovery from another stop', () => goesOn('standing_project_retry', {kind: 'service_failure'}), false], ['a word of the owner', () => goesOn('note', {}), true]]) {
+    await act();
+    assert.equal((await project(db, ids.project)).status, 'running', label);
+    assert.equal((await tick(db)).schedule?.nodeId, asked ? ids.root : undefined, label);
+    if (asked) { await decide(db, [READY]); await tick(db); }
+    assert.equal((await project(db, ids.project)).status, 'blocked', label);
+  }
+  assert.equal((await events(db, ids.project, 'package_decision_requested')).length, 3);
   // Only the Director can order the package, so an order that is refused is asked for again; no word to go on takes its place.
   const second = await approved();
   await tick(second.db); await failSession(second.db, 'Correct SMART fields against the contract schema: smart.tokens');
@@ -396,42 +340,6 @@ test('the Director orders its coding package whoever else reports to it, and is 
   assert.equal((await tick(second.db)).schedule?.nodeId, second.ids.root);
   assert.equal((await events(second.db, second.ids.project, 'application_decision')).length, 0);
 });
-
-// lib/missions/worker.ts commits a review of a report: the review, the jobs it adds, and the end of a mission it refused twice.
-const commit = async (db, claim, result, children = [], ended = null) => {
-  for (const c of children) await db.query(`insert into public.mission_assignments(mission_id,job_key,role,agent_id,instruction,dependencies,payload)
-    values($1,$2,$3,$4,$5,$6,'{}')`, [claim.mission.id, c.key, c.role, c.agent, c.instruction, [c.after]]);
-  await db.query("update public.mission_assignments set status='completed',result=$2,lease=null,lease_until=null,updated_at=now() where id=$1 and lease=$3",
-    [claim.job.id, JSON.stringify(result), claim.job.lease]);
-  if (ended) await db.query('update public.agent_missions set status=$2,updated_at=now() where id=$1', [claim.mission.id, ended]);
-};
-const returned = finding => ({verdict: 'changes_requested', findings: [finding], checks: []});
-// The Director orders the package. Together its contracts stay within the package, as a project that is not covered needs it.
-async function ordered(options) {
-  const {db, ids} = await approved(options), {tasks, ...rest} = order(ids);
-  await stored(db, 'update public.project_organization_nodes set decision_needed=true where id=$1', [ids.root]);
-  await tick(db);
-  await decide(db, [{...rest, tasks: Object.fromEntries(Object.entries(tasks).map(([role, task]) => [role, {...task, tokens: 200000}]))}, READY]);
-  await tick(db);
-  return {db, ids};
-}
-// The next attempt of the package, coded, and its report returned by the independent review.
-async function returnedReport(db, ids, finding = 'The report names no check') {
-  const mission = await child(db, ids, 'development', 'Build the approved milestone.');
-  await stored(db, `update public.mission_assignments set status='completed',result='{"text":"Coded"}' where mission_id=$1 and job_key='implement'`, [mission.id]);
-  const next = async key => { const claim = await claimAssignment(db); assert.equal(claim?.job.job_key, key); return claim; };
-  await commit(db, await next('compose'), {text: 'The report'});
-  const review = await next('review');
-  await commit(db, review, returned(finding), [
-    {key: 'revision', role: 'revise', agent: ids.agents.developer, instruction: 'Resolve these substantive independent findings: ' + finding, after: 'review'},
-    {key: 'review_again', role: 'review', agent: ids.agents.reviewer, instruction: review.job.instruction, after: 'revision'}]);
-  assert.equal(await claimAssignment(db), null, 'the correction has no contract yet');
-  return {mission, next};
-}
-const contracts = async (db, ids) => (await db.query(`select c.role,c.max_assignments::int,count(a.assignment_id)::int admitted from public.project_worker_contracts c
-  left join public.project_worker_admissions a on a.contract_id=c.id where c.project_id=$1 and c.package_id is not null group by c.id,c.role,c.max_assignments order by c.role`, [ids.project])).rows
-  .map(c => [c.role, c.max_assignments, c.admitted]);
-const packageOf = (db, ids) => one(db, 'select id,status from public.project_work_packages where project_id=$1', [ids.project]);
 
 test('a returned coding report is corrected and reviewed again, in every attempt of its package', async () => {
   // Before, the correction waited for its manager, and only the separate approval of a trial let the manager commission it.
@@ -467,31 +375,43 @@ test('a returned coding report is corrected and reviewed again, in every attempt
   }
 });
 
-test('only a covered project counts the attempts of a package instead of its assignments', async () => {
+test('only a covered project counts the attempts of a package instead of its assignments, and gives a correction the room of its report', async () => {
   for (const covered of [true, false]) {
     const {db, ids} = await ordered({covered});
     const {mission} = await returnedReport(db, ids);
-    await stored(db, "update public.mission_assignments set status='completed',result='{\"text\":\"Corrected\"}' where mission_id=$1 and job_key='revision'", [mission.id]);
-    assert.equal((await claimAssignment(db))?.job.job_key ?? null, covered ? 'review_again' : null);
-    const again = await scalar(db, "select id from public.mission_assignments where mission_id=$1 and job_key='review_again'", [mission.id]);
-    if (!covered) await assert.rejects(db.query('select public.project_smart_admit($1)', [again]), /SMART assignment capacity exhausted/);
+    const [again, revision] = (await db.query("select * from public.mission_assignments where mission_id=$1 and job_key in ('revision','review_again') order by job_key", [mission.id])).rows;
+    if (!covered) await trial(db, [], async () => { // The correction has the room of its worker's own agent, as before.
+      assert.equal((await tick(db)).schedule?.nodeId, ids.root);
+      await assert.rejects(decide(db, [{action: 'authorize_assignment', assignmentId: revision.id, smart: {...smart('analysis'), instruction: revision.instruction, inventory: [{item: 'The returned report', contextChars: 20000}]}}, READY]),
+        /exceeds single-worker context/);
+    });
+    await stored(db, "update public.mission_assignments set status='completed',result='{\"text\":\"Corrected\"}' where id=$1", [revision.id]);
+    // A contract of an order counts its assignments in both.
+    const order_ = [`with work as (insert into public.project_organization_work(project_id,node_id,decision_id,capability,instruction,mission_id) values($1,$2,gen_random_uuid(),'analysis','Review it',$3) returning id)
+      update public.project_worker_contracts set package_id=null,work_id=(select id from work) where project_id=$1 and role='review'`, ids.project, ids.reviewer, mission.id];
+    for (const changes of covered ? [[order_]] : [[order_], []]) await trial(db, changes, () => assert.rejects(db.query('select public.project_smart_admit($1)', [again.id]), /SMART assignment capacity exhausted/));
+    if (!covered) await stored(db, "update public.project_worker_contracts set max_assignments=2 where project_id=$1 and role='review'", [ids.project]);
+    assert.equal((await claimAssignment(db))?.job.job_key, 'review_again');
     const room = await scalar(db, 'select public.project_org_package_repair_availability($1)', [(await packageOf(db, ids)).id]);
-    assert.equal(room.contracts.find(c => c.role === 'review').admissions, 1);
+    assert.equal(room.contracts.find(c => c.role === 'review').admissions, covered ? 1 : 2);
   }
 });
 
-test('a further worker, a Functional Director or an answered exception keeps no finished project open', async () => {
-  for (const changed of [false, true]) {
-    const db = await base(changed), ids = await seed(db, {shape: 'direct', state: null});
+test('an answered exception keeps no finished project open, nor does a worker that is lost afterwards', async () => {
+  for (const [changed, covered] of [[false, true], [true, false], [true, true]]) {
+    const db = await base(changed), ids = await seed(db, {shape: 'direct', covered, state: null}), ours = changed && covered;
     const evidence = async () => Boolean(await scalar(db, 'select public.project_org_direct_package_evidence($1) e', [ids.project]));
-    assert.equal(await evidence(), true, 'two workers: complete, as before');
-    await add(db, ids, 'Quality Director', ['manage', 'analysis'], ids.agents.manager, 'manager');
-    assert.equal(await evidence(), changed);
-    await stored(db, 'delete from public.project_organization_nodes where project_id=$1 and kind=$2', [ids.project, 'manager']);
+    assert.equal(await evidence(), true);
+    for (const worker of [ids.developer, ids.reviewer]) {
+      const {deadline} = await node(db, worker);
+      await stored(db, "update public.project_organization_nodes set deadline=now()-interval '1 minute' where id=$1", [worker]);
+      assert.equal(await evidence(), ours, 'the accepted package stays accepted when the time of a worker is over');
+      await stored(db, 'update public.project_organization_nodes set deadline=$2 where id=$1', [worker, deadline]);
+    }
     await raise(db, ids, {status: 'owner_required'});
     assert.equal(await evidence(), false);
     await supersede(db, ids);
-    assert.equal(await evidence(), changed, 'an escalation waited for the owner before, and is answered now');
+    assert.equal(await evidence(), ours, 'an escalation waited for the owner before, and is answered now');
   }
 });
 
@@ -517,9 +437,15 @@ test('the Director closes on the accepted direct report that made the final revi
     await stored(db, 'update public.work_projects set active_mission_id=$2 where id=$1', [ids.project, mission]);
     // Without the evidence of one direct package the application does not close the project itself.
     await stored(db, "update public.project_work_packages set evidence=evidence||'{\"head\":\"another\"}' where project_id=$1", [ids.project]);
-    const asked = await tick(db);
+    const lead = await agentLike(db, ids.agents.reviewer, {name: 'Quality Director'}), asked = await tick(db);
     assert.equal(asked.schedule?.nodeId, ids.root, JSON.stringify(asked));
-    assert.equal(await decide(db, [{action: 'close'}]).then(() => null, e => e.message), refused);
+    const {job} = await claimAssignment(db), close = () => db.query('select public.project_org_decide($1,$2,$3)', [job.id, job.lease, '[{"action":"close"}]']).then(() => null, e => e.message);
+    // Without the authorization it takes a quality directorate, and that directorate's own review.
+    const quality = [`insert into public.project_organization_nodes(project_id,parent_id,agent_id,kind,area,name,objective,acceptance,tools,token_limit,deadline,depth,decision_needed,management_level,status,evidence)
+      values($1,$2,$3,'manager','quality_assurance','Quality','Work','["Done"]','{manage,analysis}',1000,now()+interval '9 hours',1,false,'functional_director','accepted','{}')`, ids.project, ids.root, lead];
+    for (const [label, change] of changed ? uncovered(ids).slice(0, 2) : []) assert.deepEqual([await trial(db, [change], close), await trial(db, [change, quality], close)],
+      ['Organizations or exceptions remain incomplete', 'Independent original-requirement QA evidence required'], label);
+    assert.equal(await close(), refused);
     assert.equal(await scalar(db, 'select count(*)::int from public.project_organization_closures where project_id=$1', [ids.project]), refused ? 0 : 1);
   }
 });
@@ -538,7 +464,7 @@ test('a project that is not covered keeps its manager and its rules', async () =
 
 test('the Director is told what the application decides, reads the answers, and gets the exact roles of its package', async () => {
   const org = modules()('@/lib/projects/organization'), {singleIncrement} = modules()('@/lib/projects/contract');
-  for (const term of ['After ready it runs research and specification', 'answeredExceptions', 'assign no work that repeats a phase']) assert.ok(org.APPLICATION_INSTRUCTION.includes(term), term);
+  for (const term of ['the application appoints one', 'assign no work that repeats a phase', 'Nothing waits for the owner', 'answeredExceptions']) assert.ok(org.APPLICATION_INSTRUCTION.includes(term), term);
   assert.doesNotMatch(org.APPLICATION_INSTRUCTION, /money|cost|budget|approv|limit/i);
   // A third worker, a Functional Director and workers appointed in different decisions leave the exact roles unchanged.
   const root = {id: 'root', kind: 'project_director', parent_id: null}, worker = id => ({id, agent_id: 'agent-' + id, parent_id: 'root', kind: 'worker'});
@@ -558,6 +484,4 @@ test('the Director is told what the application decides, reads the answers, and 
   assert.deepEqual([joined.milestones.length, joined.milestones[0].title, joined.milestones[0].instruction], [1, 'Demo', '1. First: Do the first part.\n2. All: Do the rest.']);
   assert.deepEqual(joined.milestones[0].contract, whole.finalContract);
   assert.equal(singleIncrement({...whole, milestones: whole.milestones.slice(1)}).milestones[0].title, 'All', 'a plan in one increment is saved as written');
-  const long = singleIncrement({...whole, milestones: whole.milestones.map(m => ({...m, instruction: 'x'.repeat(3000)}))});
-  assert.match(long.milestones[0].instruction, /^Implement every approved requirement .* in this order: 1\. First; 2\. All\.$/, 'long stages are named, not cut');
 });

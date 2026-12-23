@@ -129,6 +129,12 @@ function completedPackage(given:Row,facts:SmartFacts,now:number):Row{
   readOnly:role!=='development',assignments:{atMost:attempts},contextChars:contextChars(role,workers[i]!,command.milestoneIndex)});});
  const completed:Row={...command,tasks,deadline,maxAttempts:attempts};
  if(providerControlled)return completed;
+ if(metered){
+  // A file or a directory that is named twice is one.
+  const once=(paths:unknown)=>Array.isArray(paths)?{paths:[...new Set(paths)]}:{};
+  Object.assign(completed,once(completed.paths));
+  if(object(tasks.development))tasks.development={...tasks.development,...once(tasks.development.paths)};
+ }
  const [development,compose,review]=PACKAGE_WORKERS.map(([role])=>object(tasks[role])?positive((tasks[role] as Row).tokens):NaN);
  const needed=development+Math.max(PACKAGE_COMPLETION_TOKENS,compose+review);
  if(Number.isSafeInteger(needed)&&!(positive(command.tokens)>=needed))completed.tokens=needed;
