@@ -1,7 +1,7 @@
 import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
-import {startRelease, seed, stored, tick, decide, elapse, resume, project, node, events, one, scalar, claimAssignment, completeJob} from './helpers/negative-outcomes-lifecycle.mjs';
+import {startRelease, seed, stored, tick, decide, elapse, resume, project, node, events, one, scalar, claimAssignment, completeJob, failJob} from './helpers/negative-outcomes-lifecycle.mjs';
 import {modules} from './helpers/load-project-modules.mjs';
 
 // When the second review of a specification mission refused the plan, nobody could go on: a manager cannot change the
@@ -13,11 +13,12 @@ const dir = new URL('../supabase/migrations/', import.meta.url);
 const read = file => readFileSync(new URL(file, dir), 'utf8');
 const creating = name => readdirSync(dir).filter(file => file.endsWith('.sql')).sort().filter(file => read(file).includes(`create or replace function public.${name}(`)).at(-1);
 const sql = read(creating('project_org_revise_plan')), usage = read(creating('project_usage_metered')), pauses = read(creating('project_org_management_resting'));
+const orderRules = readdirSync(dir).filter(file => file.endsWith('.sql')).sort().map(read).filter(text => /create or replace function public\.(project_ordered_work_material|project_org_next_order)\(/.test(text));
 const ledger = readFileSync(new URL('./fixtures/usage-never-stops-release.sql', import.meta.url), 'utf8');
 // The release's answer for every project that is no benchmark of its own; its fixture leaves the function out.
 const ASSESSMENT = "create or replace function public.benchmark_project_assessment_cap(p_project uuid) returns integer language sql stable set search_path to 'public' as 'select 120000'";
 const CREATED = {project_org_plan_step: 'uuid,uuid', project_org_refused_plan: 'uuid', project_org_revise_plan: 'uuid,uuid,text'};
-const PATCHED = ['finish_work_project', 'finish_work_project_lifecycle', 'project_org_return_assignment', 'project_org_schedule_hierarchy', 'project_standing_resume'];
+const PATCHED = ['control_work_project', 'finish_work_project', 'finish_work_project_lifecycle', 'project_org_return_assignment', 'project_org_schedule_hierarchy', 'project_standing_resume'];
 const {digest, validateProjectPlan} = modules()('@/lib/projects/contract');
 const contract = {path: '/board', scenarios: [{name: 'Move token', steps: [{action: 'click', selector: '#move'}, {action: 'expectText', selector: '#state', value: 'Moved'}]}]};
 const plan = version => JSON.stringify(validateProjectPlan({name: 'Token board', summary: `A usable board. Version ${version}.`, requirements: ['Move the token.'], allowedPaths: ['app/board/'],
@@ -32,7 +33,7 @@ after(async () => { await release?.stop(); });
 // A synthetic project in its plan phase: the research is reviewed, no scope is approved.
 async function scenario({covered = true, shape = 'direct', changed = true, version = 1} = {}) {
   const db = await release.fresh();
-  for (const file of [ledger, usage, pauses, ASSESSMENT, ...(changed ? [sql] : [])]) await db.query(file);
+  for (const file of [ledger, usage, pauses, ASSESSMENT, ...orderRules, ...(changed ? [sql] : [])]) await db.query(file);
   const ids = await seed(db, {shape, covered, state: null});
   for (const table of ['project_runs', 'project_work_packages', 'project_organization_decisions']) await stored(db, `delete from public.${table} where project_id=$1`, [ids.project]);
   await stored(db, `update public.work_projects set phase='specification',spec=null,approval_hash=null,approved_hash=null,baseline_sha=null,verified_sha=null,
@@ -71,7 +72,7 @@ async function start(db, ids, source, more = {}) {
   return project(db, ids.project);
 }
 
-test('the migration adds three functions, changes five, keeps every privilege, runs twice and leaves anything unexpected alone', async () => {
+test('the migration adds three functions, changes six, keeps every privilege, runs twice and leaves anything unexpected alone', async () => {
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
   assert.doesNotMatch(sql, /^\s*(insert|update|delete|alter|drop|truncate|create table)\b[^\n]*;\s*$/im, 'no record and no other object is changed');
   const {db} = await scenario({changed: false});
@@ -118,6 +119,8 @@ test('the run of a refused plan ends, the next version starts from the saved pla
   assert.deepEqual([outcome.superseded, outcome.reason, outcome.round, outcome.reviewId, 'nextPlanAt' in outcome], [true, 'plan_refused', 1, review, false]);
   const [event] = await events(db, ids.project, 'plan_revision');
   assert.deepEqual(event.data, {missionId: mission, reason: 'plan_refused', round: 1, reviewId: review});
+  // Both carry the start of their transaction, as the words of the owner do: one that is said while the pass ends the plan counts.
+  assert.equal(await scalar(db, "select (r.outcome->>'planEndedAt')::timestamptz=e.created_at s from public.project_runs r join public.project_events e on e.project_id=r.project_id and e.event='plan_revision' where r.mission_id=$1", [mission]), true);
   let p = await project(db, ids.project);
   assert.deepEqual([p.status, p.phase, p.active_mission_id, p.lease, p.detail], ['running', 'specification', null, null, 'The independent review found open points in the plan. The plan is revised with them now. All finished work is kept.']);
   assert.deepEqual(await kept(), saved);
@@ -161,7 +164,7 @@ test('ten refusals in a row: two versions follow at once, then the pause grows t
   assert.equal((await run(db, again)).outcome.round, 1);
 });
 
-test('a question that only the owner can answer reaches him, and nothing starts before his answer', async () => {
+test('a question that only the owner can answer reaches the owner, and nothing starts before the answer', async () => {
   for (const jobs of [[written('compose', 1), judged('review', question)], [...REFUSED().slice(0, 3), judged('review_again', question)]]) {
     const {db, ids} = await scenario(), mission = await ended(db, ids, {jobs});
     const turn = await tick(db);
@@ -191,6 +194,64 @@ test('a plan mission that ended in another way continues too, and a reviewed pla
   assert.deepEqual([outcome.reason, outcome.round, outcome.detail], ['plan_invalid', 2, 'Specification exceeds its limit']);
   assert.equal((await project(db, ids.project)).detail, 'The reviewed plan does not have the required form yet. It is corrected now. All finished work is kept.');
   await assert.rejects(db.query('select public.project_org_revise_plan($1,gen_random_uuid())', [ids.project]), /Project lease required/);
+});
+
+// What the owner says to a project, with the application's own function.
+const says = (db, ids, action, text) => scalar(db, `select public.control_work_project(p.id,p.actor_id,p.chat_id,$2,$3) r from public.work_projects p where p.id=$1`, [ids.project, action, text]);
+
+test('what the owner adds is planned for by the Project Director before the next version of the plan is written', async () => {
+  for (const pausing of [false, true]) {
+    const {db, ids} = await scenario();
+    await stored(db, "update public.project_runs set outcome=jsonb_build_object('reviewedMissionId',mission_id) where mission_id=$1", [ids.research]);
+    let mission;
+    for (let round = 1; round <= (pausing ? 3 : 1); round++) { mission = await ended(db, ids, {jobs: REFUSED(2 * round - 1)}); await tick(db); }
+    assert.equal(Boolean((await run(db, mission)).outcome.nextPlanAt), pausing);
+    await says(db, ids, 'context', 'The board shows the time as well.');
+    const p = await project(db, ids.project);
+    assert.deepEqual([p.phase, p.status, p.active_mission_id], ['specification', 'running', null]);
+    assert.equal(await scalar(db, 'select public.project_org_plan_ready($1) r', [ids.root]), false, 'the saved strategy belongs to the older objective');
+    // The renewal of the standing authorization for the longer objective is outside this fixture.
+    await stored(db, `update public.project_organization_authority a set objective_hash=encode(sha256(convert_to(p.objective||p.clarifications,'UTF8')),'hex') from public.work_projects p where p.id=a.project_id and p.id=$1`, [ids.project]);
+    assert.equal((await tick(db)).schedule.nodeId, ids.root, 'the Project Director is asked first');
+    await decide(db, [{action: 'plan', purpose: 'Deliver the board with the time', direction: 'One package covers the whole board.', outcomes: [{criterion: 'The board is delivered', verification: 'The final assessment passes'}],
+      milestones: [{objective: 'The whole board'}], organizations: []}, {action: 'ready'}]);
+    let turn;
+    for (let i = 0; i < 4 && (turn = await tick(db)).action !== 'lifecycle'; i++) assert.notEqual(turn.claimed, false);
+    assert.equal(turn.action, 'lifecycle', 'then the project worker starts the next version, without a pause');
+    const next = await start(db, ids, await jobId(db, mission, 'revision'));
+    assert.equal(await scalar(db, "select project_kind k from public.agent_missions where id=$1", [next.active_mission_id]), 'specification');
+  }
+});
+
+test('an amendment ends the plan that was made for the older objective, also while a session of a manager is active', async () => {
+  for (const between of [true, false]) {
+    const {db, ids} = await scenario();
+    // The first review asked for a revision: the plan goes on, and its Project Director is asked for the next contract.
+    const mission = await ended(db, ids, {status: 'running', jobs: [written('compose', 1), judged('review', {...refused(1), verdict: 'changes_requested'}), ['revision', 'revise', 'queued', null, ['review']], ['review_again', 'review', 'queued', null, ['revision']]]});
+    if (between) await stored(db, `with m as (insert into public.agent_missions(id,objective,team,status,detail,token_allowance,deadline,project_id,project_kind,project_evidence)
+      select gen_random_uuid(),'Decide',jsonb_build_array(to_jsonb(a)),'running','Deciding',60000,now()+interval '1 hour',$1,'management',jsonb_build_object('organizationNodeId',$2::text,'previousMissionId',$3::text)
+      from public.managed_agents a where a.id=$4 returning id) update public.work_projects set active_mission_id=(select id from m) where id=$1`, [ids.project, ids.root, mission, ids.agents.director]);
+    await says(db, ids, 'amend', 'The board shows the time as well.');
+    const p = await project(db, ids.project);
+    assert.deepEqual([p.phase, p.status, p.active_mission_id], ['research', 'running', null]);
+    const open = () => scalar(db, `select count(*)::integer n from public.agent_missions m left join public.mission_assignments j on j.mission_id=m.id
+      where m.project_id=$1 and m.project_kind in ('research','specification') and (m.status in ('draft','running','awaiting_approval') or m.status='stopped' and j.status in ('queued','running'))`, [ids.project]);
+    assert.equal(await open(), 0, 'nothing of the older plan is left open');
+    assert.equal(await scalar(db, "select status s from public.mission_assignments where mission_id=$1 and job_key='compose'", [mission]), 'completed', 'what was finished stays saved');
+    assert.equal(await scalar(db, "select status s from public.agent_missions where id=$1", [ids.research]), 'completed');
+  }
+  // A project that is not covered follows the same rule: the older plan could never be placed in the new phase.
+  const {db, ids} = await scenario({covered: false}), mission = await ended(db, ids, {status: 'running', jobs: [['compose', 'compose', 'queued', null, []]], active: false});
+  await says(db, ids, 'amend', 'The board shows the time as well.');
+  assert.equal(await scalar(db, 'select status s from public.agent_missions where id=$1', [mission]), 'stopped');
+});
+
+test('the page says that the next version is being written, and nothing else changes in that sentence', async () => {
+  for (const [status, text] of [['revise', 'The next version of the plan is being written with everything its reviews found. All finished work is kept.'], ['unreviewed', 'Working on specification milestone.']]) {
+    const {db, ids} = await scenario(), mission = await ended(db, ids, {jobs: REFUSED()}); await tick(db);
+    const hash = await scalar(db, "select encode(sha256(convert_to(public.project_canonical((result->>'text')::jsonb),'UTF8')),'hex') h from public.mission_assignments where mission_id=$1 and job_key='revision'", [mission]);
+    assert.equal((await start(db, ids, await jobId(db, mission, 'revision'), {status, ...(status === 'unreviewed' ? {fullSpecificationHash: hash} : {})})).detail, text);
+  }
 });
 
 test('without the coverage, in another phase, or without an organization every pass is the one of the release', async () => {
@@ -256,17 +317,17 @@ test('a project that stopped here before continues by itself, also when a manage
   }
 });
 
-// An analysis that the Project Director orders from one of its workers, given in a session of its own; it waits then.
-async function order(db, ids, worker) {
+// Analyses that the Project Director orders from its workers, given in one session of its own; they wait then.
+async function order(db, ids, ...workers) {
   const root = await node(db, ids.root);
   await stored(db, 'update public.project_organization_nodes set decision_needed=true where id=$1', [ids.root]);
   assert.equal((await tick(db)).schedule.nodeId, ids.root);
-  await decide(db, [{action: 'assign', nodeId: worker, capability: 'analysis', smart: {objective: 'Compare the plan with the rules', deliverable: 'One comparison', instruction: 'Compare the plan with every rule.',
+  await decide(db, workers.map(nodeId => ({action: 'assign', nodeId, capability: 'analysis', smart: {objective: 'Compare the plan with the rules', deliverable: 'One comparison', instruction: 'Compare the plan with every rule.',
     parentObjective: root.objective, capability: 'analysis', acceptance: [{criterion: 'Every rule is compared', evidence: 'One line for each rule'}], inventory: [{item: 'The rules', contextChars: 1000}],
-    estimate: {basis: 'declared_inventory', rationale: 'One comparison.', uncertainty: 'Low.', tokens: 20000, seconds: 600}, paths: [], tokens: 20000, maxAssignments: 1, deadline: new Date(Date.now() + 2 * 3600e3).toISOString()}}]);
+    estimate: {basis: 'declared_inventory', rationale: 'One comparison.', uncertainty: 'Low.', tokens: 20000, seconds: 600}, paths: [], tokens: 20000, maxAssignments: 1, deadline: new Date(Date.now() + 2 * 3600e3).toISOString()}})));
   for (let i = 0; i < 3 && (await project(db, ids.project)).active_mission_id; i++) await tick(db);
   await stored(db, 'update public.project_organization_nodes set decision_needed=true where id=$1', [ids.root]);
-  return scalar(db, "select id from public.project_organization_work where project_id=$1 and node_id=$2 and status='queued'", [ids.project, worker]);
+  return scalar(db, "select id from public.project_organization_work where project_id=$1 and node_id=$2 and status='queued'", [ids.project, workers.at(-1)]);
 }
 const orders = async (db, ids) => (await db.query('select w.node_id,w.status,m.status mission,m.detail from public.project_organization_work w left join public.agent_missions m on m.id=w.mission_id where w.project_id=$1 order by w.created_at,w.id', [ids.project])).rows;
 
@@ -280,9 +341,62 @@ test('work that a manager had ordered runs before the next step of the plan, and
   assert.equal((await tick(db)).action, 'lifecycle', 'the project worker starts the next version');
   assert.equal((await node(db, ids.root)).decision_needed, true);
   const p = await start(db, ids, await jobId(db, mission, 'revision')); assert.ok(p.active_mission_id);
-  assert.equal((await tick(db)).schedule.nodeId, ids.root, 'the writer needs a contract, so his manager is asked now');
+  assert.equal((await tick(db)).schedule.nodeId, ids.root, 'the writer needs a contract, so its manager is asked now');
   await decide(db, [{action: 'ready'}]);
   assert.equal((await project(db, ids.project)).status, 'running');
+});
+
+test('after a failed order what else its lead had ordered waits for its next decision, and the plan goes on without it', async () => {
+  for (const [decided, older] of [[false, false], [true, false], [false, true]]) {
+    const {db, ids} = await scenario();
+    if (older) await order(db, ids, ids.reviewer); // in an earlier decision; the newer one comes first
+    assert.ok(await order(db, ids, ids.developer, ...(older ? [] : [ids.reviewer])));
+    await stored(db, 'update public.project_organization_nodes set decision_needed=false where id=$1', [ids.root]);
+    assert.equal((await tick(db)).schedule.nodeId, ids.developer);
+    const claim = await claimAssignment(db); await failJob(db, claim.job.id, claim.mission.id, 'No provider answered.');
+    // The refused plan is the active mission again when the scheduler has not looked at the failed order yet.
+    const mission = await ended(db, ids, {jobs: REFUSED()});
+    assert.deepEqual((await tick(db)).schedule, {handled: true}, 'the run of the refused plan ends');
+    assert.deepEqual((await orders(db, ids)).map(w => [w.node_id, w.status]).sort((a, b) => a[1] < b[1] ? -1 : 1), [[ids.developer, 'blocked'], [ids.reviewer, 'queued']]);
+    assert.equal((await node(db, ids.root)).decision_needed, true, 'the Project Director has yet to decide what follows');
+    if (decided) {
+      // It has decided, and it left the order as it is: then the order runs before the plan goes on.
+      await stored(db, 'update public.project_organization_nodes set decision_needed=false where id=$1', [ids.root]);
+      assert.equal((await tick(db)).schedule.nodeId, ids.reviewer); continue;
+    }
+    assert.equal((await tick(db)).action, 'lifecycle', 'the project worker starts the next version');
+    await start(db, ids, await jobId(db, mission, 'revision'));
+    assert.equal((await tick(db)).schedule.nodeId, ids.root, 'the Project Director decides about its order while the plan is written');
+  }
+});
+
+test('the owner resumes a project whose plan was stopped or ran out of time in the pause, and ends a pause between two versions', async () => {
+  const expired = /This milestone is blocked or expired\. Explain the blocker/, open = [written('compose', 1), ['review', 'review', 'queued', null, ['compose']]];
+  for (const [what, status, change] of [['the time passed while the project was paused', 'running', "update public.agent_missions set deadline=now()-interval '1 minute' where id=$1"], ['the owner stopped the plan', 'stopped', null]]) for (const covered of [true, false]) {
+    const {db, ids} = await scenario({covered}), mission = await ended(db, ids, {status, jobs: open});
+    if (change) await stored(db, change, [mission]);
+    await stored(db, "update public.work_projects set status=$2 where id=$1", [ids.project, change ? 'paused' : 'blocked']);
+    await elapse(db, ids.project, 600); assert.equal(await resume(db, ids.project), null, what + ': nothing resumes it but the owner');
+    if (!covered) { await assert.rejects(says(db, ids, 'resume'), expired, what); continue; }
+    await says(db, ids, 'resume');
+    const p = await project(db, ids.project), {outcome} = await run(db, mission);
+    assert.deepEqual([p.status, p.active_mission_id, outcome.superseded, outcome.reason], ['running', null, true, 'plan_interrupted'], what);
+    assert.equal(await scalar(db, 'select status s from public.agent_missions where id=$1', [mission]), 'stopped');
+    assert.equal((await tick(db)).action, 'lifecycle', what + ': the project worker starts the next version');
+    assert.ok((await start(db, ids, await jobId(db, mission, 'compose'))).active_mission_id);
+  }
+  // A question that only the owner can answer is answered, not resumed.
+  const asked = await scenario(); await ended(asked.db, asked.ids, {jobs: [written('compose', 1), judged('review', question)]});
+  await stored(asked.db, "update public.work_projects set status='blocked' where id=$1", [asked.ids.project]);
+  await assert.rejects(says(asked.db, asked.ids, 'resume'), expired);
+
+  const {db, ids} = await scenario();
+  for (let round = 1; round <= 3; round++) { await ended(db, ids, {jobs: REFUSED(2 * round - 1)}); await tick(db); }
+  assert.deepEqual((await tick(db)).schedule, {handled: true}, 'the pause after the third refusal');
+  await says(db, ids, 'resume');
+  assert.equal((await tick(db)).action, 'lifecycle', 'the resume of the owner ends it');
+  const other = await scenario({covered: false});
+  await assert.rejects(says(other.db, other.ids, 'resume'), /Project action is unavailable or approval is stale/, 'another running project keeps its rule');
 });
 
 test('an order that waits runs before the approved plan is saved, because it was given without that approval and could not start any more', async () => {
@@ -295,7 +409,7 @@ test('an order that waits runs before the approved plan is saved, because it was
     for (let i = 0; i < 6 && (turn = await tick(db)).action !== 'lifecycle'; i++) if (turn.schedule?.nodeId) { started.push(turn.schedule.nodeId); await completeJob(db, await claimAssignment(db), {text: 'Done.'}); }
     assert.equal(turn.action, 'lifecycle', 'the project worker saves the approved plan');
     assert.equal((await project(db, ids.project)).active_mission_id, mission);
-    assert.deepEqual(started, dependent ? [ids.reviewer] : [ids.reviewer, ids.developer], 'in the order in which they were given');
+    assert.deepEqual(started, dependent ? [ids.reviewer] : [ids.developer, ids.reviewer], 'the newest decision of the Project Director first');
     assert.deepEqual((await orders(db, ids)).map(w => w.status), ['completed', dependent ? 'queued' : 'completed']);
   }
 });

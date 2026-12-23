@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
 
@@ -13,6 +13,9 @@ const {selectPlanRevision}=load('@/lib/projects/specification-recovery');
 const {digest,validateProjectPlan,canonical}=load('@/lib/projects/contract');
 const {PROJECT_ACCEPTANCE_IDS}=load('@/lib/projects/completion');
 const {fittedPlanRequest,IDENTICAL_PLAN}=load('@/lib/missions/plan-revision');
+const {missionOutputLimit}=load('@/lib/missions/request-budget');
+const {measureResult}=load('@/lib/missions/review-length');
+const {specificationFollowupStage}=load('@/lib/missions/specification-followup-request');
 const contract={path:'/board',scenarios:[{name:'Move token',steps:[{action:'click',selector:'#move'},{action:'expectText',selector:'#state',value:'Moved'}]}]};
 const plan=(version,more={})=>({name:'Token board',summary:`A usable board. Version ${version}.`,requirements:['Move the token.'],allowedPaths:['app/board/'],
  milestones:[{title:'Board',instruction:'Build the board and its moves.',contract}],finalContract:contract,...more});
@@ -79,11 +82,11 @@ test('an answer without the form of a plan never replaces an earlier text that h
 let desk;
 const {executeClaim}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async id=>desk.missions.get(id),
  rpc:async(name,args)=>{assert.equal(name,'commit_mission_work');desk.commits.push(args);return true;}}})('@/lib/missions/worker');
-function mission({history=[],covered=true,profile=null,research='Reviewed research: the board needs no server.',evidence={}}={}){
+function mission({history=[],covered=true,profile=null,research='Reviewed research: the board needs no server.',evidence={},objective=OBJECTIVE}={}){
  const project=randomUUID(),recovery=selectPlanRevision(history),missions=new Map(),commits=[],inputs=[];
- for(const id of new Set(history.map(j=>j.mission_id)))missions.set(id,{mission:{id,project_id:project,project_kind:'specification'},jobs:history.filter(j=>j.mission_id===id)});
+ for(const id of new Set(history.map(j=>j.mission_id)))missions.set(id,{mission:{id,project_id:project,project_kind:'specification',objective:OBJECTIVE,project_evidence:{}},jobs:history.filter(j=>j.mission_id===id)});
  const {text:_text,...reference}=recovery.checkpoint??{};
- const m={id:randomUUID(),project_id:project,project_kind:'specification',objective:OBJECTIVE,status:'running',
+ const m={id:randomUUID(),project_id:project,project_kind:'specification',objective,status:'running',
   team:[{id:randomUUID(),config:{instructions:'Write the plan.'}},{id:randomUUID(),config:{instructions:'Review independently.'}}],
   project_evidence:{...(covered?{planRevision:true}:{}),...(profile?{projectProfile:profile}:{}),reviewedResearch:{text:research,reviewedMissionId:randomUUID(),phase:'research'},
    ...(recovery.checkpoint?{savedSpecificationCheckpoint:reference,specificationRecovery:{fingerprint:null,priorReviews:recovery.priorReviews,diagnostics:recovery.diagnostics}}:{}),...evidence}};
@@ -157,6 +160,90 @@ test('a saved game plan that was refused is not handed to a review again without
  // A saved draft that validates now and that no review refused still goes to the review without a new request.
  const other=mission({profile:'game'});
  assert.equal((await other.run('compose','compose',()=>assert.fail('No request'),{result:{rejectedSpecification:gameText(1),specificationValidationFeedback:'Saved'}})).commit.p_result.recovery.kind,'revalidated_saved_specification');
+});
+
+test('an unchanged text counts again once the owner has said something new, and what the organization adds changes nothing',async()=>{
+ const history=written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]]);
+ const same=mission({history,objective:OBJECTIVE+'\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE (data, within original scope):\n{"direction":"A newer one."}'});
+ assert.match((await same.run('compose','compose',text(2))).error,/identical to one that the independent review refused/);
+ for(const words of [{objective:OBJECTIVE+'\nUSER CLARIFICATION: The start page shows it, exactly as the plan says.'},{evidence:{ownerClarifications:'The start page shows it, exactly as the plan says.'}}]){
+  const h=mission({history,...words});
+  assert.equal((await h.run('compose','compose',text(2))).commit.p_result.text,text(2),'its review decides, with the new words');
+  // What this mission's own review refuses was refused for these words.
+  await h.run('review','review',review('revise','The reset has no scenario.'),{dependencies:['compose']});
+  assert.match((await h.run('revise','revision',text(2),{dependencies:['review']})).error,/identical to one that the independent review refused/);
+ }
+ // A saved game plan that was refused for the older words goes to its writer all the same, not to the next review without one.
+ const game=mission({history:written([[{text:gameText(1)},refusal(1)]]),profile:'game',objective:OBJECTIVE+'\nUSER CLARIFICATION: Count down.'});
+ await game.run('compose','compose',gameText(2),{result:{rejectedSpecification:gameText(1),specificationValidationFeedback:'Saved'}});
+ assert.equal(game.inputs.length,1);
+});
+
+test('a word limit of the product is a requirement of the plan and never a limit of the plan itself',async()=>{
+ const objective='ORIGINAL USER OUTCOME (must remain authoritative):\nAdd a help page. Its assistant shall give an answer of at most 3 words.';
+ for(const setup of [{},{profile:'game'}]){
+  const h=mission({objective,...setup}),plan=setup.profile?gameText(1):text(1);
+  await h.run('compose','compose',plan);
+  const {commit}=await h.run('review','review',review('approve'),{dependencies:['compose']});
+  assert.deepEqual([commit.p_result.verdict,commit.p_mission_status,commit.p_result.findings],['pass','completed',['Checked.']]);
+  assert.equal(h.inputs[1].shown.measuredLength.wordLimit,null);assert.match(h.inputs[1].shown.objective,/at most 3 words/);
+ }
+ assert.equal(missionOutputLimit({mission:mission({objective}).m,job:{role:'compose',payload:{}}},''),12000);
+ // Work whose text is the answer itself keeps the limit.
+ assert.equal(measureResult({objective,project_kind:'research'},'one two three four').wordLimit,3);
+ assert.equal(measureResult({objective,project_kind:null},'one two three four').wordLimit,3);
+});
+
+test('a refused draft that no review has seen returns to its writer with the words of the owner and the research',async()=>{
+ const h=mission({profile:'game',evidence:{ownerClarifications:'The counter is blue.'}}),draft=JSON.parse(gameText(1));
+ draft.milestones[0].contract={...draft.milestones[0].contract,path:'/another-page'};
+ const first=await h.run('compose','compose',JSON.stringify(draft));
+ assert.ok(first.error);assert.equal(first.saved.rejectedSpecification,JSON.stringify(draft));
+ await h.run('compose','compose',gameText(2),{result:first.saved});
+ const {shown}=h.inputs[1];
+ assert.equal(shown.projectEvidence.ownerClarifications,'The counter is blue.');assert.match(shown.projectEvidence.reviewedResearch.text,/no server/);
+ assert.equal(shown.rejectedDraft.specification.name,'Counter');assert.ok(shown.rejectedDraft.currentValidation);
+});
+
+test('an answer of the reviewer that cannot be used is asked for once more with the reason, and then the mission ends',async()=>{
+ const unusable='{"verdict":"approve","findings":"Fine.","checks":[]}';
+ for(const [covered,second] of [[true,review('approve')],[true,unusable],[false,unusable]]){
+  const h=mission({covered});await h.run('compose','compose',text(1));
+  const job={id:randomUUID(),mission_id:h.m.id,job_key:'review',role:'review',agent_id:h.m.team[1].id,instruction:'Review it.',status:'running',payload:{},result:null,dependencies:['compose'],attempts:0,lease:randomUUID()};
+  h.jobs.push(job);const seen=[],commits=[];let free=true;
+  const {runMissionBatch}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async()=>({mission:h.m,jobs:h.jobs}),
+   rpc:async(name,args)=>{if(name==='commit_mission_work'){commits.push(args);return true;}if(!name.startsWith('claim_mission_work')||!free)return null;free=false;job.attempts++;return {mission:h.m,job};}}})('@/lib/missions/worker');
+  const model=async(_claim,instructions,input)=>{seen.push({instructions,input});return {text:seen.length===1?unusable:second,model:'fixture'};};
+  await runMissionBatch(model);
+  assert.deepEqual([commits[0].p_status,commits[0].p_mission_status],covered?['queued',null]:['failed','blocked']);
+  if(!covered)continue;
+  job.result=commits[0].p_result;free=true;await runMissionBatch(model);
+  assert.equal(seen[1].input,seen[0].input,'the same candidate and evidence');
+  assert.ok(seen[1].instructions.startsWith(seen[0].instructions));
+  assert.match(seen[1].instructions.slice(seen[0].instructions.length),/^\nYour last answer to this review could not be used: .+ Judge the same candidate/);
+  assert.deepEqual([commits[1].p_status,commits[1].p_mission_status],second===unusable?['failed','blocked']:['completed','completed']);
+ }
+});
+
+test('the second half of a first game mission has room for a long plan, a long review and the words of the owner',()=>{
+ const f=gameFixture(),state='The counter keeps its state. ',team=[0,1].map(()=>({id:randomUUID(),config:{instructions:'Work on the plan.'}}));
+ const text=JSON.stringify(validateProjectPlan({name:'Counter',summary:'A complete original counter game.',requirements:['Counter starts at zero and increments by one',...Array.from({length:28},(_,i)=>`Rule ${i}: `+state.repeat(16))],
+  allowedPaths:f.allowedPaths,milestones:[{title:'Complete counter',instruction:'Implement all original rules. '+state.repeat(115),contract:f.contract}],finalContract:f.contract,game:f.game}));
+ const result={text,specificationNormalization:{operation:'canonical-validation-and-contract-expansion',expandedHash:createHash('sha256').update(text).digest('hex'),independentReviewRequired:true}};
+ const checks=PROJECT_ACCEPTANCE_IDS.map((id,i)=>({id,passed:false,evidence:`Open point ${i}. `+'No scenario shows this state. '.repeat(110)})),findings=checks.map(c=>c.id+': '+c.evidence);
+ for(const covered of [true,false]){
+  const m={id:randomUUID(),project_id:randomUUID(),project_kind:'specification',status:'running',team,objective:'ORIGINAL USER OUTCOME (must remain authoritative):\n'+'Count exactly. '.repeat(520),
+   project_evidence:{...(covered?{planRevision:true}:{}),projectProfile:'game',specificationBudget:{version:1},ownerClarifications:'The counter is blue. '.repeat(90),reviewedResearch:{reviewedMissionId:randomUUID(),text:'Reviewed research. '.repeat(3000)}}};
+  const job=(role,job_key,agent,dependencies,saved,status='completed')=>({id:randomUUID(),mission_id:m.id,role,job_key,agent_id:team[agent].id,dependencies,instruction:'Complete the assigned outcome.',payload:{},status,attempts:status==='queued'?0:1,lease:null,lease_until:null,result:saved});
+  const jobs=[job('compose','compose',0,[],result),job('review','review',1,['compose'],{verdict:'changes_requested',findings,checks}),job('revise','revision',0,['review'],result),job('review','review_again',1,['revision'],null,'queued')];
+  if(!covered){assert.throws(()=>specificationFollowupStage(m,jobs),/exceeds its existing envelope/,'every other project keeps its rule');continue;}
+  const {request}=specificationFollowupStage(m,jobs),shown=JSON.parse(request.input.split('\nEvidence and candidate:\n').at(-1)),research=shown.projectEvidence.reviewedResearch;
+  assert.ok(request.input.length<=96000,String(request.input.length));
+  assert.equal(shown.objective,m.objective);assert.equal(shown.projectEvidence.ownerClarifications,m.project_evidence.ownerClarifications);
+  assert.deepEqual(shown.priorFindings[0].findings,findings,'the review is complete, and each finding is sent once');
+  assert.deepEqual(shown.priorFindings[0].failedChecks[1],{id:PROJECT_ACCEPTANCE_IDS[1],evidenceRef:'findings[1] after id+": "'});
+  assert.ok(research.text.length>=4000&&research.leftOutCharacters>0,'only the end of the research is left out');
+ }
 });
 
 test('a plan that breaks the form returns to its writer with the reason, in the mission and at the start of the next one',async()=>{
@@ -248,6 +335,7 @@ function coordinator({project={},mission=null,runs=[],saved=[],answers={},organi
  return {p,pass,calls,milestones:()=>own.milestones,started:()=>calls.find(c=>c.name==='finish_work_project'&&c.args.p_action==='child')?.args.p_data,named:name=>calls.filter(c=>c.name===name)};
 }
 const research=()=>({kind:'research',mission_id:randomUUID(),ordinal:1,milestone_index:0,outcome:{reviewedMissionId:randomUUID()}});
+const currentRun=mission_id=>({kind:'specification',mission_id,ordinal:2,milestone_index:0,outcome:null});
 const endedRun=(mission_id,ordinal)=>({kind:'specification',mission_id,ordinal,milestone_index:0,outcome:{superseded:true,reason:'plan_refused',planEndedAt:'2026-01-02T00:00:00Z'}});
 
 test('the project worker starts the next version from the newest saved plan, however many versions were refused and whatever was used',async()=>{
@@ -278,6 +366,16 @@ test('a plan that passed its review without a valid form goes back to its writer
  const valid={id:randomUUID(),project_kind:'specification',status:'completed',result:text(1)},c=coordinator({project:{repository_id:null},mission:valid,runs:[research(),{kind:'specification',mission_id:valid.id,ordinal:2,milestone_index:0,outcome:null}]});
  await c.pass();
  assert.equal(c.named('project_org_revise_plan').length,0);assert.equal(c.named('finish_work_project')[0].args.p_action,'spec');
+});
+
+test('a refusal that is saved after the scheduler was asked revises the plan in the same pass, and another project stops as before',async()=>{
+ for(const covered of [true,false]){
+  const mission={id:randomUUID(),project_kind:'specification',status:'blocked',detail:'The plan has open points.'};
+  const c=coordinator({mission,runs:[research(),currentRun(mission.id)],answers:{project_org_revise_plan:covered}});
+  await c.pass();
+  const [asked]=c.named('project_org_revise_plan');assert.deepEqual([asked.args.p_project,asked.args.p_lease,'p_invalid' in asked.args],[c.p.id,c.p.lease,false]);
+  assert.deepEqual(c.named('finish_work_project').map(x=>[x.args.p_action,x.args.p_data.detail]),covered?[]:[['block','A project milestone is blocked: The plan has open points.']]);
+ }
 });
 
 test('a management session that ended while the project was being claimed is not taken for the plan',async()=>{

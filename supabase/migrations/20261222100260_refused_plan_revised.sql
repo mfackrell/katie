@@ -21,6 +21,7 @@ begin;
 do $require$
 begin
  if to_regprocedure('public.project_usage_metered(uuid)') is null then raise exception 'The usage rule of the covered projects is required first'; end if;
+ if to_regprocedure('public.project_org_next_order(uuid)') is null then raise exception 'The rule for waiting orders is required first'; end if;
 end $require$;
 
 -- The specification mission of a covered project that ended without an approved plan, unless a question to the owner is open.
@@ -70,7 +71,7 @@ begin
    else 'The independent review found open points in the plan. The plan is revised with them' end
   ||case when pause is null then ' now' else ' after a pause of '||(extract(epoch from pause)/60)::integer||' minutes' end||'. All finished work is kept.';
  update public.project_runs set outcome=coalesce(outcome,'{}'::jsonb)||jsonb_strip_nulls(jsonb_build_object('superseded',true,'reason',reason,
-   'round',round,'reviewId',review,'planEndedAt',clock_timestamp(),'nextPlanAt',clock_timestamp()+pause,'detail',left(p_invalid,600)))
+   'round',round,'reviewId',review,'planEndedAt',now(),'nextPlanAt',clock_timestamp()+pause,'detail',left(p_invalid,600)))
   where project_id=p.id and mission_id=ended;
  insert into public.project_events(project_id,event,data) values(p.id,'plan_revision',jsonb_strip_nulls(jsonb_build_object('missionId',ended,
   'reason',reason,'round',round,'reviewId',review,'nextPlanAt',clock_timestamp()+pause,'detail',left(p_invalid,600))));
@@ -91,7 +92,7 @@ create or replace function public.project_org_plan_step(p_project uuid, p_lease 
  security definer
  set search_path to 'public', 'pg_temp'
 as $function$
-declare p public.work_projects; plan public.agent_missions; newest public.project_runs;
+declare p public.work_projects; plan public.agent_missions; newest public.project_runs; director uuid;
 begin
  select * into p from public.work_projects where id=p_project;
  if p.phase is distinct from 'specification' or p.approved_hash is not null or not public.project_usage_metered(p.id) then return null; end if;
@@ -103,9 +104,21 @@ begin
  else
   select * into newest from public.project_runs r where r.project_id=p.id order by r.ordinal desc limit 1;
   if newest.kind is distinct from 'specification' or newest.outcome->'superseded' is distinct from 'true'::jsonb then return null; end if;
+  -- What the owner has added is part of the objective: the Project Director plans for it before the next version is written,
+  -- because no contract of that version can be given before.
+  select d.id into director from public.project_organization_nodes d where d.project_id=p.id and d.kind='project_director' and d.status='active'
+   and not public.project_org_plan_ready(d.id);
+  if found then
+   update public.project_organization_nodes set decision_needed=true
+    where id=director;
+   return null;
+  end if;
  end if;
- if exists(select 1 from public.project_organization_work w where w.project_id=p.id and w.status='queued'
-  and public.project_org_dependencies_ready(w.node_id)) then return 'order'; end if;
+ -- After a failed order the older ones and the rest of its decision wait for the next decision of their lead, and the plan does not wait with them.
+ if exists(select 1 from public.project_organization_work w join public.project_organization_nodes n on n.id=w.node_id
+  join public.project_organization_nodes l on l.id=n.parent_id where w.id=public.project_org_next_order(p.id)
+  and not (l.status='active' and l.decision_needed and exists(select 1 from public.project_organization_work e join public.project_organization_nodes o on o.id=e.node_id
+   where o.parent_id=l.id and e.created_at>=w.created_at and e.status='blocked' and e.mission_id is not null))) then return 'order'; end if;
  if (newest.outcome->>'nextPlanAt')::timestamptz>clock_timestamp() and not exists(select 1 from public.project_events e where e.project_id=p.id
    and e.event in ('resume','note','context','amend','answer','approve') and e.created_at>(newest.outcome->>'planEndedAt')::timestamptz) then
   update public.work_projects set lease=null,lease_until=null,updated_at=now()
@@ -135,11 +148,11 @@ do $patch$
 declare body text:=pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure);
 begin
  if position('project_org_plan_step' in body)>0 then return; end if;
- body:=pg_temp.plan_replace(body,$old$ if p.organization_version=0 then return null;end if;
-$old$,$new$ if p.organization_version=0 then return null;end if;
- -- The next step of a covered project's plan is the project worker's, not a manager's. An order that waits goes before it.
+ body:=pg_temp.plan_replace(body,$old$ -- Provider availability is infrastructure state, not a management decision.
+$old$,$new$ -- The next step of a covered project's plan is the project worker's, not a manager's. An order that waits goes before it.
  case public.project_org_plan_step(p.id,p_lease) when 'done' then return jsonb_build_object('handled',true); when 'worker' then return null;
   when 'order' then select * into w from project_organization_work where project_id=p.id and status='queued' limit 1; else null; end case;
+ -- Provider availability is infrastructure state, not a management decision.
 $new$,'project_org_schedule_hierarchy');
  execute pg_temp.plan_replace(body,$old$ and not public.project_org_management_braked(p.id,id,previous_mid) and not public.project_org_management_resting(p.id,id,previous_mid)
 $old$,$new$ and not public.project_org_management_braked(p.id,id,previous_mid) and not public.project_org_management_resting(p.id,id,previous_mid)
@@ -162,6 +175,34 @@ $old$,$new$ if manager is null then return false; end if;
    where id=m.id and status='running';
  end if;
 $new$,'project_org_return_assignment');
+end $patch$;
+
+-- A changed objective ends the plan or research that was made for the old one. Only the active mission was ended: between two
+-- steps of a plan that is its manager's session, and the plan stayed open with a step that no later phase could place.
+do $patch$
+declare body text:=pg_get_functiondef('public.control_work_project(uuid,uuid,uuid,text,text,text,uuid)'::regprocedure);
+ changed text:=$old$  update work_projects set clarifications=clarifications||E'\nUSER AMENDMENT: '||p_text$old$;
+begin
+ if position('made for the old objective' in body)>0 then return; end if;
+ body:=pg_temp.plan_replace(body,changed,$new$  -- The plan or research that was made for the old objective ends as well when a manager's session is the active mission.
+  perform control_mission(m.id,'stop') from agent_missions m where m.project_id=p.id and m.project_kind in ('research','specification')
+   and m.status in ('draft','running','awaiting_approval');
+$new$||changed,'control_work_project');
+ -- The owner resumes a project whose plan mission was stopped, or whose time passed during the pause: the plan goes on with its next version.
+ body:=pg_temp.plan_replace(body,$old$ then raise exception 'This milestone is blocked or expired. Explain the blocker before asking for a revised project scope; budgets are not reset by resume';end if;$old$,$new$ then
+   if p.phase is distinct from 'specification' or p.approved_hash is not null or not public.project_usage_metered(p.id)
+    or not exists(select 1 from agent_missions m where m.id=p.active_mission_id and m.project_kind='specification')
+    or exists(select 1 from mission_assignments j where j.mission_id=p.active_mission_id and j.result->'clarification'->'essential'='true'::jsonb)
+    then raise exception 'This milestone is blocked or expired. Explain the blocker before asking for a revised project scope; budgets are not reset by resume';end if;
+   perform control_mission(m.id,'stop') from agent_missions m where m.id=p.active_mission_id and m.status in ('draft','running','awaiting_approval');
+   update project_runs set outcome=coalesce(outcome,'{}'::jsonb)||jsonb_build_object('superseded',true,'reason','plan_interrupted','planEndedAt',now())
+    where project_id=p.id and mission_id=p.active_mission_id;
+   update work_projects set active_mission_id=null
+    where id=p.id;
+  end if;$new$,'control_work_project');
+ -- A project that pauses between two versions of its plan is running. The owner's resume is recorded, and with it the pause ends.
+ execute pg_temp.plan_replace(body,$old$ elsif p_action='resume' and p.status in ('paused','blocked') and p.deadline>now() then$old$,$new$ elsif p_action='resume' and p.status='running' and public.project_usage_metered(p.id) then null;
+ elsif p_action='resume' and p.status in ('paused','blocked') and p.deadline>now() then$new$,'control_work_project');
 end $patch$;
 
 -- A project that stopped here before this rule existed, or on the way to its next version, continues like after every
@@ -201,7 +242,7 @@ $new$,'finish_work_project');
  body:=pg_temp.plan_replace(body,$old$  if spec_block is null and (select count(*) from project_runs where project_id=p.id)+spec_milestones+2>p.max_missions then$old$,
   $new$  if spec_block is null and (select count(*) from project_runs where project_id=p.id)+spec_milestones+2>p.max_missions and not public.project_usage_metered(p.id) then$new$,'finish_work_project');
  execute pg_temp.plan_replace(body,$old$'Produce the assigned specification. Reuse the saved checkpoint verbatim when present; preserve the original requirements.'$old$,
-  $new$case when spec_checkpoint_data->>'status'='revise' then 'Write the next complete version of the specification. Start from the previous version, resolve every finding of its reviews and preserve the original requirements.'
+  $new$case when spec_checkpoint_data->>'status'='revise' and public.project_usage_metered(p.id) then 'Write the next complete version of the specification. Start from the previous version, resolve every finding of its reviews and preserve the original requirements.'
      else 'Produce the assigned specification. Reuse the saved checkpoint verbatim when present; preserve the original requirements.' end$new$,'finish_work_project');
 end $patch$;
 
@@ -209,7 +250,11 @@ do $patch$
 declare body text:=pg_get_functiondef('public.finish_work_project_lifecycle(uuid,uuid,text,jsonb)'::regprocedure);
 begin
  if position('if seq>p.max_missions and not public.project_usage_metered(p.id) then' in body)>0 then return; end if;
- execute pg_temp.plan_replace(body,$old$if seq>p.max_missions then$old$,$new$if seq>p.max_missions and not public.project_usage_metered(p.id) then$new$,'finish_work_project_lifecycle');
+ body:=pg_temp.plan_replace(body,$old$if seq>p.max_missions then$old$,$new$if seq>p.max_missions and not public.project_usage_metered(p.id) then$new$,'finish_work_project_lifecycle');
+ -- The reason for the next version stays readable while it is written, not only until it starts.
+ execute pg_temp.plan_replace(body,$old$detail='Working on '||kind||' milestone.'$old$,
+  $new$detail=case when kind='specification' and p_data#>>'{evidence,savedSpecificationCheckpoint,status}'='revise'
+    then 'The next version of the plan is being written with everything its reviews found. All finished work is kept.' else 'Working on '||kind||' milestone.' end$new$,'finish_work_project_lifecycle');
 end $patch$;
 
 notify pgrst, 'reload schema';

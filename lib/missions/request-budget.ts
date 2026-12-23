@@ -63,7 +63,7 @@ export function missionOutputLimit(claim:Claim,input:string):number {
   // Recovery needs room for retained input findings, not a larger deliverable.
   const evidence=claim.mission.project_evidence as {savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown}|null;
   if(claim.mission.project_kind==='specification'&&evidence?.savedSpecificationCheckpoint&&evidence?.specificationRecovery&&!isPlanRevision(claim.mission))return 6000;
-  const limit=measureDeliverable(claim.mission.objective,'').wordLimit;
+  const limit=claim.mission.project_kind==='specification'?null:measureDeliverable(claim.mission.objective,'').wordLimit;
   return missionInputLimit(claim)>48000&&(limit===null||limit>1200)?12000:6000;
  }
  if(claim.job.role==='review'){

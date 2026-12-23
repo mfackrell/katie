@@ -36,7 +36,7 @@ import {initialResearchReviewRequest,staticResearchReviewEvidence,WORKER_BASE,RE
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat,GAME_REVIEW_REPRESENTATION} from './initial-specification-review-request';
 import {specificationFollowupStage} from './specification-followup-request';
 import {recoverSavedResearchCompose} from './saved-compose-recovery';
-import { measureDeliverable } from './review-length';
+import { measureDeliverable,measureResult } from './review-length';
 import { getObjectiveFirstInstruction } from '@/lib/chat/deliverable-standard';
 import { projectReviewAssessment, PROJECT_ACCEPTANCE_IDS, PROJECT_REVIEW_INSTRUCTION } from '@/lib/projects/completion';
 import { parseJSON,validatePlan,reviewSchema,type Claim } from './types';
@@ -129,7 +129,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   if(specificationPatchBase)return JSON.stringify({objective:mission.objective,assignment:job.instruction,candidate:{text:specificationPatchBase,sha256:specificationTextHash(specificationPatchBase)},validation:job.result?.specificationValidationFeedback,patchValidation:job.result?.specificationPatchFeedback,independentReviewFindings:priorReviews,instruction:'Return only exact before/after edits resolving these actual diagnostics. Preserve all other requirements, states and test steps. At most eight unique nonoverlapping edits, at most 6000 original characters and 35% of the original candidate. The complete patched candidate must pass unchanged validation and fresh independent review.'});
   if(patchContinuation?.unfinishedSpan)return JSON.stringify({objective:'Finish the one unfinished edit by shortening its actual source span, preserving every fact, source ID, qualification and coverage limitation. All preceding completed edits are already applied. Return only exact before/after edits within editableSpan; no other text can change.',measuredWholeCandidate:measureDeliverable(mission.objective,patchContinuation.text),remainingPatchCharacters:remainingPatchCharacters(),candidateHash:patchHash(),editableSpan:patchContinuation.unfinishedSpan,scope:'Only this remaining span is assigned to this editor. The entire candidate, all source artifacts and prior findings remain saved for full independent review.'});
   if(job.role==='revise'&&typeof job.payload.revisionPatchBaseHash==='string')return JSON.stringify({objective:mission.objective,assignment:patchContinuation?'Preserve the complete edits already recovered in this candidate. Resolve only remaining actual findings and the measured word excess with at most two small edits within remainingPatchCharacters. Do not repeat edits already applied.':job.instruction,completedEditRecovery:patchContinuation?{...patchContinuation.recoveredPatch,remainingPatchCharacters:remainingPatchCharacters()}:undefined,revisionPatchFeedback:job.result?.revisionPatchFeedback,measuredLength:measureDeliverable(mission.objective,String(patchBase()??'')),deliverableLengthFeedback:job.result?.deliverableLengthFeedback,rejectedRevisionPatch:job.result?.rejectedRevisionPatch,priorReviewFindings:revisionFindings,candidate:{text:patchBase(),sha256:patchHash()},scope:'Apply only factual/length corrections established by the actual saved review. The independent reviewer receives the complete original source artifacts and the complete patched candidate.'});
-  const request={objective:mission.objective,projectPhase:mission.project_kind,projectEvidence:rejectedDraft&&!lineage?.reviews.length?undefined:(job.role==='compose'&&!lineage
+  const request={objective:mission.objective,projectPhase:mission.project_kind,projectEvidence:rejectedDraft&&!lineage?undefined:(job.role==='compose'&&!lineage
      ?researchRecoveryEvidence(requestEvidence,true)
      :(()=>{const raw=researchRecoveryEvidence(requestEvidence,false);
        if(!raw||typeof raw!=='object'||Array.isArray(raw))return raw;
@@ -144,7 +144,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   // Keep the complete rejected draft in storage, never let it crowd the original
   // requirements out of a bounded repair request. Diagnostics remain actionable.
   const suffix='';
-  if(rejectedDraft&&JSON.stringify(data).length+suffix.length>missionInputLimit(claim)){
+  if(rejectedDraft&&(lineage?encoded(data):JSON.stringify(data)).length+suffix.length>missionInputLimit(claim)){
    const compact={...data,coverageRepair,rejectedDraft:{status:rejectedDraft.status,specificationOmitted:true,assessmentCapacity:rejectedDraft.assessmentCapacity,allowedRuleCategories:GAME_RULE_CATEGORIES,missingRuleCoverage:rejectedDraft.missingRuleCoverage,currentValidation:rejectedDraft.currentValidation.slice(0,600),uniqueCharacters:rejectedDraft.uniqueCharacters,uniqueCharacterLimit:40000,omissionReason:'The full rejected draft remains saved. Restore its existing scenarios rather than inventing coverage; use coverageRepair.requiredCoverage to produce genuine new assertions. Regenerate only if input limits prevent preserving the draft.'}};
    const compactText=JSON.stringify(compact);
    if(compactText.length+suffix.length>missionInputLimit(claim))throw new MissionModelFailure('Specification repair context exceeds the phase-specific bounded envelope even without the rejected draft; original requirements and saved draft retained for scope clarification.',{repairContextOverflow:true,specificationValidationFeedback:job.result?.specificationValidationFeedback,rejectedSpecification:job.result?.rejectedSpecification});
@@ -327,7 +327,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   catch(error){const detail=error&&typeof error==='object'&&'message' in error&&typeof error.message==='string'?error.message:'Invalid independent assessment';throw new MissionModelFailure('Independent assessment contract validation failed: '+detail,{reviewPhase:'assessment',reviewContractFeedback:detail.slice(0,600)});}
   const target=completed.find(x=>x.job_key===(job.job_key==='review_again'?'revision':'compose'));
   if(!target?.result)throw Error('Review candidate missing');
-  const measured=measureDeliverable(mission.objective,String(target.result.text??target.result.output??''));
+  const measured=measureResult(mission,String(target.result.text??target.result.output??''));
   const gameReview=mission.project_kind==='specification'&&(mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game';
   const persisted=researchRecoveryEvidence(requestEvidence,false);
   // Supply historical findings once in priorFindings for every specification
@@ -382,9 +382,16 @@ export async function executeClaim(claim:Claim,model=missionModel){
    ?initialSpecificationReviewRequest(claim,saved.jobs):null;
   const followupRequest=specificationFollowupStage(mission,saved.jobs,job.id)?.request;
   const initialRequest=followupRequest??initialResearch??initialSpecification;
-  const checked=await model(claim,initialRequest?.instruction??reviewFrame,initialRequest?.input??reviewInput,'none',assessmentVisual?'comparison_visual':'comparison',assessmentVisual);
-  const decision=parseJSON(checked.text);
-  const evaluated=validateAnswerReview(decision,assessment,projectReview?PROJECT_ACCEPTANCE_IDS:undefined);
+  const unusable=lineage&&feedback?'\nYour last answer to this review could not be used: '+feedback+' Judge the same candidate and answer in the required form, with every required check.':'';
+  const checked=await model(claim,(initialRequest?.instruction??reviewFrame)+unusable,initialRequest?.input??reviewInput,'none',assessmentVisual?'comparison_visual':'comparison',assessmentVisual);
+  let decision:unknown,evaluated:ReturnType<typeof validateAnswerReview>;
+  try{decision=parseJSON(checked.text);evaluated=validateAnswerReview(decision,assessment,projectReview?PROJECT_ACCEPTANCE_IDS:undefined);}
+  catch(error){
+   if(!lineage)throw error;
+   // This plan is not judged yet: its reviewer is asked once more and told why the answer could not be used.
+   const detail=error instanceof Error?error.message:'Invalid review';
+   throw new MissionModelFailure('The answer of the independent review could not be used: '+detail,{reviewPhase:'comparison',reviewContractFeedback:detail.slice(0,600)});
+  }
   let visualReview:ReturnType<typeof bindVisualReview>|undefined;
   if(assessmentVisual){
    const receipt=checked.visualReviewReceipt;
@@ -428,7 +435,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
    if(specificationPatchBase){try{appliedPatch=applyMissionRevisionPatch(specificationPatchBase,specificationTextHash(specificationPatchBase),rawResponse);candidate=appliedPatch.text;}catch(error){patchFailed=true;candidate=specificationPatchBase;throw error;}}
    validated=specificationV2?validateGameSpecificationResponse(candidate):validateProjectPlan(parseJSON(candidate));
    if(gamePlan&&!validated.game)throw Error('Game specification requires source-grounded rules, a pure engine and registered acceptance');
-   if(lineage?.refused.has(digest(validated)))throw Error(IDENTICAL_PLAN);
+   if(lineage?.stillRefused.has(digest(validated)))throw Error(IDENTICAL_PLAN);
   }catch(error){validation=error&&typeof error==='object'&&'message' in error&&typeof error.message==='string'?error.message.slice(0,2000):'Invalid JSON';}
   if(specificationV2){
    let checkpointSaved=false;
@@ -546,7 +553,7 @@ export async function runMissionBatch(model=missionModel){
    // An archive failure must still reach the existing fenced terminal commit.
    // Preserve the paid response there; do not leave it running for lease retry.
    const checkpointFailed=Boolean(specificationCheckpointError)||(error instanceof MissionModelFailure&&error.partial.checkpointFailed===true);
-   const invalidContract=error instanceof MissionModelFailure&&(error.partial.reviewPhase==='assessment'||Boolean(error.partial.sourceCheckContractFeedback)||Boolean(error.partial.sourceDigestContractFeedback)||Boolean(error.partial.deliverableContractFeedback)||Boolean(error.partial.revisionPatchFeedback)||Boolean(error.partial.deliverableLengthFeedback));
+   const invalidContract=error instanceof MissionModelFailure&&(['assessment','comparison'].includes(String(error.partial.reviewPhase))||Boolean(error.partial.sourceCheckContractFeedback)||Boolean(error.partial.sourceDigestContractFeedback)||Boolean(error.partial.deliverableContractFeedback)||Boolean(error.partial.revisionPatchFeedback)||Boolean(error.partial.deliverableLengthFeedback));
    let recoverableEdits=false;
    if(claim.job.attempts<2&&claim.job.role==='revise'&&typeof claim.job.payload.revisionPatchBaseHash==='string'&&error instanceof MissionModelFailure&&error.partial.incompleteReason==='max_output_tokens'&&typeof error.partial.partialText==='string'){
     try{const source=await readMission(claim.mission.id);const base=source.jobs.find(j=>j.job_key==='compose'&&j.status==='completed')?.result?.text;

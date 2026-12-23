@@ -7,7 +7,7 @@ import {WORKER_BASE,REVIEW_TIMING,staticResearchReviewEvidence} from './initial-
 import {SPECIFICATION_PHASE_RULE} from './specification-repair-request';
 import {encodeOperationalEvidence} from './operational-evidence';
 import {researchRecoveryEvidence,movedPlanningEvidence} from './research-evidence';
-import {measureDeliverable} from './review-length';
+import {measureResult} from './review-length';
 import {missionOutputLimit,fitsMissionEnvelope,missionInputLimit,CONTINUATION_SPECIFICATION_TOKENS} from './request-budget';
 import type {Assignment,Claim} from './types';
 
@@ -61,7 +61,7 @@ export function initialSpecificationReviewRequest(claim:Claim,jobs:Assignment[])
   originalEvidence:'The full reviewed research is included; earlier drafts remain in durable mission records',...movedPlanningEvidence(persisted)};
  const payload={objective:mission.objective,projectEvidence,
   candidate:{key:target.job_key,result:substantive(target.result)},
-  measuredLength:measureDeliverable(mission.objective,target.result.text),
+  measuredLength:measureResult(mission,target.result.text),
   evidence:completed.filter(j=>j.role==='work'||j.role==='development').map(j=>({key:j.job_key,result:substantive(j.result)})),priorFindings:[]};
  const instruction=WORKER_BASE+SPECIFICATION_PHASE_RULE+'\n'+GAME_SPECIFICATION_FORMAT+'\n'+PROJECT_REVIEW_INSTRUCTION+GAME_REVIEW_REPRESENTATION+REVIEW_TIMING;
  const input='Independent assessment:\n'+JSON.stringify(assessment)+'\nRequired acceptance IDs:\n'+JSON.stringify(PROJECT_ACCEPTANCE_IDS)
