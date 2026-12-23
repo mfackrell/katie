@@ -4,7 +4,7 @@ import {chmodSync,cpSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,copyFi
 import {EventEmitter} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import vm from 'node:vm';
 import {createNativeWipCheckpointer} from '../scripts/benchmark/native-wip-checkpoint.mjs';
 import {captureRecoveryEvidence,recoveryCompletedEvidence,prepareRecovery,recoveryRefs,recordedRefs,unrecordedRunStart,validateRecoveryRecords,loadRecoveryDiagnostics} from '../scripts/benchmark/native-wip-recovery.mjs';
@@ -14,6 +14,7 @@ import {NATIVE_RUN_POLICY,nativeCapacityFunctionAbsent} from '../scripts/benchma
 import {protectedGitConfig} from '../scripts/benchmark/native-trust-boundary.mjs';
 import {worktreeEvidence,sanitizeEvidence} from '../scripts/benchmark/native-execution-evidence.mjs';
 import {projectMarker,contractHash} from '../scripts/project-context.mjs';
+import {readVerificationResult,boundVerificationResult,verificationInconclusive} from '../scripts/benchmark/native-verification-summary.mjs';
 
 // The host's own statements, executed unchanged.
 const host=readFileSync(new URL('../scripts/benchmark/native-development-host.mjs',import.meta.url),'utf8');
@@ -236,6 +237,47 @@ async function begin(f,{runs=f.runs,receipt=202,checkpoint=f.start,artifacts={20
  const decided=await vm.runInNewContext('(async()=>{\n'+position+'\nreturn {plan:recoveryPlan,first:firstRunStart};})()',context);
  return {...decided,restored:decided.plan?decided.plan.restore():null,calls};
 }
+
+test('a verifier that ended outside its stages says nothing about the candidate, and needs no file to say so',async t=>{
+ const f=fixture(t),h=hostState(f,'201',{spawn:(_node,...rest)=>spawn(process.execPath,...rest)}),ends=code=>writeFileSync(join(f.root,'project-tools','project-ci.mjs'),"console.error('error: unable to write file: No space left on device');process.exitCode="+code+';\n');
+ // The result of an earlier check of the same candidate is not that of this one.
+ const earlier=join(f.root,'project-verification.json');writeFileSync(earlier,'{}');
+ ends(3);await assert.rejects(h.verify(f.start),/^Error: NATIVE_HOST_DENIED: deterministic verification infrastructure failed before candidate tests: preparation$/);
+ assert.equal(existsSync(earlier),false);
+ // A conclusion without a list of stages is still one about the candidate.
+ ends(1);assert.equal((await h.verify(f.start)).passed,false);
+});
+
+test('only a verifier that ended with 0 passes a candidate, and only its result for this commit is read',async t=>{
+ const f=fixture(t),marker=join(f.root,'project-verification-failure.json');
+ const h=hostState(f,'201',{spawn:(_node,...rest)=>spawn(process.execPath,...rest),readVerificationResult,boundVerificationResult,verificationInconclusive,NATIVE_RUN_POLICY:{...NATIVE_RUN_POLICY,verificationTimeoutSeconds:3}});
+ const result=(statuses,headSha=f.start)=>JSON.stringify({version:1,kind:'project-verification',headSha,passed:statuses.every(status=>status==='passed'),stages:statuses.map((status,index)=>({id:['gate','browser'][index],status,seconds:1,detail:'said by the '+['gate','browser'][index]}))});
+ // What the verifier writes, says and does at the end.
+ const check=({file,says='',opens=false,end})=>{writeFileSync(join(f.root,'project-tools','project-ci.mjs'),"import {writeFileSync} from 'node:fs';\n"+(file?`writeFileSync(${JSON.stringify(join(f.root,'project-verification.json'))},${JSON.stringify(file)});\n`:'')+
+  (opens?`writeFileSync(${JSON.stringify(marker)},'{"version":1,"kind":"infrastructure","stage":"browser"}');\n`:'')+`console.log(${JSON.stringify(says)});\n${end}\n`);return h.verify(f.start);};
+ const passed=await check({file:result(['passed','passed']),end:'process.exitCode=0;'});assert.deepEqual([passed.passed,passed.inconclusive,passed.structured.stages.length],[true,undefined,2]);
+ for(const code of [1,2,3,70])assert.equal((await check({file:result(['failed','passed']),end:`process.exitCode=${code};`})).passed,false,'exit code '+code);
+ for(const code of [1,2,70]){const bare=await check({end:`process.exitCode=${code};`});assert.deepEqual([bare.passed,bare.structured],[false,undefined],'exit code '+code+' without a result');}
+ // One that was killed, by whomever, that did not end in its time, or that the end of the run has stopped has said nothing, whatever it wrote.
+ for(const end of ["process.kill(process.pid,'SIGKILL');","process.kill(process.pid,'SIGTERM');",'setTimeout(()=>{},20000);'])await assert.rejects(check({file:result(['passed','passed']),end}),/deterministic verification interrupted/);
+ h.gatewayFailure='deadline';await assert.rejects(check({file:result(['passed','passed']),end:'process.exitCode=0;'}),/deterministic verification interrupted/);h.gatewayFailure=null;
+ // The result of another commit is not that of this one. The printed line counts when the file is missing.
+ assert.equal((await check({file:result(['failed','passed'],'f'.repeat(40)),end:'process.exitCode=1;'})).structured,undefined);
+ assert.equal((await check({says:'PROJECT_VERIFICATION_RESULT '+result(['failed','passed']),end:'process.exitCode=1;'})).structured.stages[0].status,'failed');
+ // The marker of an earlier check does not speak for this one, and beside a list of stages it adds nothing.
+ writeFileSync(marker,'{"version":1,"kind":"infrastructure","stage":"browser"}');assert.equal((await check({end:'process.exitCode=1;'})).passed,false);
+ const open=await check({file:result(['passed','inconclusive']),opens:true,end:'process.exitCode=3;'});assert.deepEqual([open.passed,open.inconclusive],[false,true]);
+ assert.equal((await check({file:result(['failed','inconclusive']),end:'process.exitCode=1;'})).inconclusive,undefined);
+});
+
+test('the deadline of the run ends the check that is running, and nothing else does while its authority lives',async()=>{
+ const timer=between(' let unreadableSince=null;\n stopTimer=setInterval(',' // Run the existing trusted deterministic/build/browser verifier');let tick,left=1;const killed=[],later=new Date(Date.now()+3600_000).toISOString();
+ const h={setInterval:run=>{tick=run;return 1;},stopTimer:null,gatewayFailure:null,runDeadline:{remainingSeconds:()=>left},child:{kill:signal=>killed.push(signal)},providerExecution:false,providerAbort:null,grantId:'grant',proof:{projectId:'project'},NATIVE_RUN_POLICY,
+  readOne:async table=>table==='work_projects'?{status:'running',deadline:later,approval_hash:'scope',approved_hash:'scope'}:{stopped_at:null,revoked_at:null,deadline:later}};
+ vm.createContext(h);vm.runInContext(timer,h);
+ await tick();assert.deepEqual([h.gatewayFailure,killed],[null,[]]);
+ left=0;await tick();assert.deepEqual([h.gatewayFailure,killed],['deadline',['SIGKILL']]);
+});
 
 test('a run after a killed run continues from the checkpoint that run started from',async t=>{
  const f=killed(t),run=await begin(f);

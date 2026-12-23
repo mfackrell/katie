@@ -2,15 +2,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { inventory, runFiles } from "../scripts/run-tests.mjs";
-import { proofKey, requireJobs, schedule } from "../scripts/ci/qualify.mjs";
+import { PARTS, proofKey, requireJobs, schedule } from "../scripts/ci/qualify.mjs";
 
 test("the whole discovered inventory maps to exactly one host per file, including the Word fixture", () => {
   const weights = JSON.parse(readFileSync("scripts/ci/timings.json", "utf8"));
   const files = inventory();
   const full = schedule(files, weights, true);
   assert.deepEqual(full.flat().sort(), files.sort());
-  assert.equal(full.length, 5);
-  assert.deepEqual(full[4], ["tests/document-production.test.ts"]);
+  assert.equal(full.length, PARTS + 1);
+  assert.deepEqual(full[PARTS], ["tests/document-production.test.ts"]);
+  // The job with the Word acceptance runs that last part and hands in its report under the same number.
+  const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+  assert.deepEqual([/qualify\.mjs shard (\d+)/.exec(workflow)[1], /name: test-report-\$\{\{ github\.run_attempt \}\}-(\d+)/.exec(workflow)[1], /report-(\d+)\.json/.exec(workflow)[1]], Array(3).fill(String(PARTS)));
+  // The parts are even: the slowest one ends little after the mean. A stale table or one very long file would show here.
+  const loads = full.slice(0, PARTS).map(part => part.reduce((sum, file) => sum + (weights[file] ?? 30000), 0));
+  assert.ok(Math.max(...loads) <= 1.15 * loads.reduce((a, b) => a + b) / PARTS, loads.map(ms => Math.round(ms / 1000)).join(", ") + " s");
   assert.deepEqual(schedule(["tests/ci-qualification.test.mjs"], weights, false), [["tests/ci-qualification.test.mjs"]]);
   assert.throws(() => runFiles([]));
   assert.throws(() => runFiles(["missing"]));

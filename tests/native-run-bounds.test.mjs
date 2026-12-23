@@ -78,9 +78,29 @@ test('a structured result is the only repair input; platform findings are excuse
  assert.equal(readVerificationResult({files:['/nonexistent'],output:'noise\n'+JSON.stringify(verifier)+'\ndone',headSha:sha('a')}).passed,false);
  assert.equal(readVerificationResult({output:JSON.stringify(verifier),headSha:sha('b')}),null,'bound to the verified head');
  const l=lifecycle({options:{verifyCandidate:async h=>({head:h,passed:false,detail:'x',structured:inconclusive})}});
- await assert.rejects(l.run(),error=>error.nativeStop.kind==='infrastructure'&&error.nativeStop.phase==='verification'&&classifyNativeStop({error})==='infrastructure');
+ // The stop names the stage that stayed open and why.
+ await assert.rejects(l.run(),error=>error.nativeStop.kind==='infrastructure'&&error.nativeStop.phase==='verification'&&classifyNativeStop({error})==='infrastructure'&&/nothing is concluded about the candidate\. browser: verifier lost its browser$/.test(error.message));
  assert.deepEqual(l.phases(),['implementation'],'an inconclusive verification is not repair input');
  assert.equal(verificationStopSummary(verification).failedStages[0],'typecheck');
+});
+
+test('a stage that failed is repaired although another one stayed open',async()=>{
+ // The last checks of a real run ended like this: the suite had no result, and the page had text that nobody could read.
+ const structured=boundVerificationResult({version:1,kind:'project-verification',headSha:sha('a'),passed:false,stages:[
+  {id:'gate',status:'inconclusive',detail:"The verifier's 45 min limit for this stage expired."},
+  {id:'browser',status:'failed',detail:'too faint',failureCount:1,failures:[{code:'text-contrast',element:'#hint',detail:'2.9:1 is below 4.5:1.'}]}],platformFindings:[]});
+ for(const inconclusive of [undefined,true])assert.equal(verificationInconclusive({structured,...(inconclusive?{inconclusive}:{})}),false);
+ let checks=0;
+ const l=lifecycle({options:{verifyCandidate:async h=>checks++?{head:h,passed:true,detail:'ok'}:{head:h,passed:false,detail:'x',structured}}});
+ await l.run();
+ assert.deepEqual(l.phases(),['implementation','repair','final-review']);
+ // A run outside a delivery plan (a provider trial, a benchmark arm, Task 4A) stops there as it always did, before any paid review.
+ checks=0;const earlier=lifecycle({options:{verifyFirst:false,verifyCandidate:async h=>checks++?{head:h,passed:true,detail:'ok'}:{head:h,passed:false,detail:'x',structured}}});
+ await assert.rejects(earlier.run(),error=>error.nativeStop?.kind==='infrastructure'&&/nothing is concluded about the candidate\. gate: The verifier's 45 min limit/.test(error.message));
+ assert.deepEqual(earlier.phases(),['implementation']);
+ const findings=l.events.find(event=>event.phase==='repair').findings;
+ assert.match(findings,/\[text-contrast\] — element #hint — 2\.9:1 is below 4\.5:1\./);
+ assert.match(findings,/Stages without a result, for reasons that are not in this candidate: gate \(The verifier's 45 min limit for this stage expired\.\)\. They are checked again after the repair\./);
 });
 
 test('plan rounds are counted across runs through the checkpoint record and end in plan_exhausted',async()=>{
@@ -105,8 +125,8 @@ test('plan rounds are counted across runs through the checkpoint record and end 
 
 test('no paid phase and no verification starts that cannot finish before the run deadline; work in progress is kept',async()=>{
  let now=1_000_000;
- // Enough time for exactly one verification (its timeout plus the start margin) and a little more.
- const oneVerification=NATIVE_RUN_POLICY.verificationTimeoutSeconds+NATIVE_RUN_POLICY.verificationStartMarginSeconds;
+ // Enough time to start one verification (its floor plus the start margin) and a little more.
+ const oneVerification=NATIVE_RUN_POLICY.verificationFloorSeconds+NATIVE_RUN_POLICY.verificationStartMarginSeconds;
  const runSeconds=oneVerification+600;
  const deadline=createNativeRunDeadline({startedAt:now,timeoutSeconds:runSeconds,now:()=>now});
  const head=sha('a');

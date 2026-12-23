@@ -706,11 +706,29 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
 - Order of work on resume: verify the saved candidate first, repair only what
   the verifier reported, review the exact commit that passed verification.
 - The verifier describes every stage in `detail` (why it failed, was skipped or
-  stayed inconclusive). That text reaches the repair worker whole
+  stayed inconclusive) and lists in `failures` what failed in it, up to 40
+  entries: each type error, each failed test with its error and its place, each
+  failed step, and each finding on the page and in its pictures with its remedy.
+  Every failed stage reaches the repair worker
   (`native-verification-summary.mjs`; contract test
-  `tests/native-verification-contract.test.mjs`). A repair that follows a failed
-  verification needs no review of its candidate, and its checkpoint is
-  recoverable as such.
+  `tests/native-verification-contract.test.mjs`), because every round that
+  repairs only what the last lines of a log happened to say costs another
+  verification. The text of a repair holds `repairFindingsLimit` characters and up
+  to `structuredFailuresPerStage` entries of a stage: each failed stage has its
+  share, what a short one does not need goes to the others, and what has no room
+  is counted. A repair that follows a failed verification needs no review of
+  its candidate, and its checkpoint is recoverable as such.
+- A stage that failed is a conclusion, also when another stage stayed
+  inconclusive: the candidate goes to repair with the finding, and the next
+  verification looks at every stage again. Only a verification without any
+  failed stage is an infrastructure stop, and its text names the stages that
+  stayed open and why. A run outside a delivery plan (a provider trial, a
+  benchmark arm) concludes nothing from a verification with an open stage.
+- A verification starts when `verificationFloorSeconds` and
+  `verificationStartMarginSeconds` are left before the run's deadline and is
+  stopped at the deadline at the latest
+  (`run_time_exhausted`); the next run starts with it and has all of its time.
+  One run therefore holds several of them, one after each repair.
 - A worker's own sandbox is not the verifier. Errors it reports in files outside
   the worker's write scope are never a reason to stop without repairing the
   worker's own files.
@@ -898,8 +916,42 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
 - The trusted verifier (`scripts/project-ci.mjs`) runs every stage and writes
   `project-verification.json`: game model, typecheck, repository gate, browser
   scenarios, visual review inputs. A stage is `passed`, `failed`,
-  `inconclusive` (the verifier's own time limit or environment) or `skipped`.
-  Inconclusive is never a candidate failure and never a pass.
+  `inconclusive` (the verifier's own environment) or `skipped`.
+  Inconclusive is never a candidate failure and never a pass. A stage of the
+  candidate's own commands that does not end within its limit has failed.
+- What ends the verifier outside its stages (a full disk, an installation that
+  failed), a sandbox that does not start and a browser that does not start say
+  nothing about the candidate: the program ends with 3, and the run stops as
+  infrastructure without a repair. Exit code 1 means that a stage, or the
+  comparison of the dependency manifests, has rejected the candidate. What the
+  scenarios have found on the page stays found when the check breaks off later.
+- The repository gate runs step by step (`scripts/project-regression.mjs`). Its
+  regression suite runs in several sandboxes at a time, one for each processor of
+  the machine as far as its memory has 3 GB for each of them. Every test file has a sandbox of its own, with its own network,
+  processes and `/tmp`, over a clean copy of the commit that is used once: what
+  another file has written or changed never answers in its place, and a file
+  that changes tracked files (other than the pictures in `test-artifacts`) has
+  failed. The files are those of the commit, and the candidate's own runner has
+  to know the same ones. A tree whose gate or runner is another one keeps its own
+  gate as one command under `gateMs`. `KATIE_VERIFIER_LANES` sets the number of
+  sandboxes for a verifier that is started with it; a coding run does not pass it
+  on.
+- A file that fails beside others is run again alone, and only that counts. A
+  file that does not end within its time has failed, also when it has stopped its
+  own runner. The end of the time of the whole suite (`VERIFIER_LIMITS.suiteMs`)
+  is inconclusive; once a file has failed, enough of that time is kept free to
+  repeat at least one failure (`REGRESSION.answerMs`), so that files that hang
+  always get an answer with their names. A test in
+  `tests/project-verification-stages.test.mjs` says when the suite outgrows its
+  time.
+- A test that fails in the same way on the commit the project started from is not
+  a failure of the candidate. A file that has failed alone runs once more over
+  that commit, and only the tests that do not fail there count. The others are
+  listed as platform findings (`fails-before-this-project`): a test that cannot
+  pass in the sandbox, or that was broken before, would otherwise stop every
+  project for good, because no repair of the candidate can end it. Nothing is
+  released on this ground: the repository's own complete `ci` has to pass for the
+  integrated commit. A start commit that gives no answer excuses nothing.
 - Every element the contract's scenarios read or operate is measured on
   rendered pixels in every profile (`scripts/project-perception.mjs`): legible
   text, a visible boundary or enough contrasting paint, target size, not

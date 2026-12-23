@@ -312,6 +312,23 @@ test('a fresh task of another kind and size is planned from documented priors an
   assert.ok(deliveryPlan(fresh(40)).totals.maxTokens > 10000000);
 });
 
+// Measured in the first real round that wrote code: 43 requests to read what its files depend on, ten more for three of its nine files.
+test('a round has the requests to read what its files depend on and to write all of them', () => {
+  const reading = 43, perFile = 10 / 3;
+  const planned = paths => deliveryPlan(amend(fresh(), i => { i.scope.allowedPaths = paths; })).native.phases;
+  for (const paths of [1, 4, 9, 12]) {
+    const {implementation, repair} = planned(paths);
+    assert.ok(implementation.maxCalls >= reading + perFile * paths, paths + ' files: ' + implementation.maxCalls + ' requests');
+    // A repair is a new session: it reads again, however little it changes.
+    assert.ok(repair.maxCalls >= reading, paths + ' files: ' + repair.maxCalls + ' requests of a repair');
+  }
+  const one = planned(1), many = planned(31);
+  assert.ok(many.implementation.maxCalls - one.implementation.maxCalls >= perFile * 30, 'every further file has its own requests');
+  // Before the first run nothing is changed yet: what the task may change sizes its later repairs and reviews.
+  assert.ok(many.repair.maxCalls > one.repair.maxCalls);
+  assert.ok(many.review.maxCalls > one.review.maxCalls);
+});
+
 test('remaining phases follow the next action of the checkpoint', () => {
   const at = (nextAction, verification) => deliveryPlan(amend(resumed(), i => {
     i.checkpoint.lastCompleted.adaptiveRepair.nextAction = nextAction;

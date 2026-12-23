@@ -23,7 +23,7 @@ const install=/npm error (?:code ENOTCACHED|Exit handler never called)|baseline 
 const testFailure=/\b(AssertionError|expect\w* failed|test failed|independent review rejected|missing requirement|changes_requested|Rendered text does not equal approved expected value|TypeError|SyntaxError)\b/i;
 
 const browserPaths=['scripts/project-browser-check.mjs','scripts/project-browser-engine.mjs','scripts/project-sandbox.mjs','lib/projects/preview.ts','tests/project-browser-check.test.mjs','tests/project-sandbox.test.mjs'];
-const dependencyPaths=['scripts/project-ci.mjs','scripts/project-sandbox.mjs','tests/project-sandbox.test.mjs','tests/projects-runtime.test.mjs'];
+const dependencyPaths=['scripts/project-ci.mjs','scripts/project-regression.mjs','scripts/project-sandbox.mjs','tests/project-regression.test.mjs','tests/project-sandbox.test.mjs','tests/projects-runtime.test.mjs'];
 export const allowedInfrastructurePaths=(kind:'browser'|'dependency'):string[]=>kind==='browser'?browserPaths:dependencyPaths;
 
 export function validRepairPath(path:string):boolean{

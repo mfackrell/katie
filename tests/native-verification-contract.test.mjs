@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {boundVerificationResult,verificationRepairText,verificationStopSummary,verificationFailureIdentity,verificationFacts} from '../scripts/benchmark/native-verification-summary.mjs';
 import {NATIVE_RUN_POLICY} from '../scripts/benchmark/native-run-policy.mjs';
+import {sanitizeEvidence} from '../scripts/benchmark/native-execution-evidence.mjs';
 
 // The trusted verifier (scripts/project-ci.mjs) and the reader of its result
 // (native-verification-summary.mjs) are separate programs. This suite pins the
@@ -54,4 +55,29 @@ test('a stage detail of the verifier\'s full length is kept whole; a stage witho
  // An explicit reason still wins, and control characters or secrets are removed by the caller's sanitizer.
  const sanitized=boundVerificationResult({...produced([['gate','failed','token=abc']]),stages:[{id:'gate',status:'failed',reason:'stated reason',detail:'ignored'}]},{sanitize:text=>text.replace('stated','clean')});
  assert.equal(sanitized.stages[0].reason,'clean reason');
+});
+
+test('the host removes secrets from the words of the verifier without shortening them',()=>{
+ const host=readFileSync(new URL('../scripts/benchmark/native-development-host.mjs',import.meta.url),'utf8');
+ assert.ok(host.includes('{sanitize:text=>sanitizeEvidence(text,diagnosticSecrets,NATIVE_RUN_POLICY.structuredSummaryLimit)}'));
+ const long='first '+'word '.repeat(238)+'last',message='m '.repeat(299)+'e';
+ const {stages:[stage]}=boundVerificationResult({...produced([['typecheck','failed',long]]),stages:[{id:'typecheck',status:'failed',detail:long,failures:[{file:'lib/a.ts',message}]}]},
+  {sanitize:text=>sanitizeEvidence(text,['hidden'],NATIVE_RUN_POLICY.structuredSummaryLimit)});
+ assert.equal(stage.reason,long);assert.equal(stage.failures[0].message,message);
+});
+
+test('no stage hides another one from the repair: each has its share of the text, and what has no room is counted',()=>{
+ const limit=NATIVE_RUN_POLICY.repairFindingsLimit,many=(id,n,size)=>({id,status:'failed',detail:id+' says why',failureCount:n,
+  failures:Array.from({length:n},(_,i)=>({file:id+'/'+i,message:'x'.repeat(size)}))});
+ const text=(...stages)=>verificationRepairText({head,passed:false,structured:boundVerificationResult({...produced([]),stages:[...stages,{id:'model',status:'skipped',detail:'not registered'},{id:'pictures',status:'inconclusive',detail:'no browser'}]})});
+ const count=(value,id)=>[...value.matchAll(new RegExp('^ - '+id+'/','gm'))].length;
+ for(const n of [1,3,12,25,40]){
+  const value=text(many('gate',n,560),many('browser',n,560),many('visual',2,120));
+  assert.ok(value.length<=limit);assert.equal(count(value,'visual'),2);assert.ok(Math.min(count(value,'gate'),count(value,'browser'))>=Math.min(n,8),n+' failures');
+  for(const id of ['gate','browser','visual'])assert.ok(value.includes('Stage '+id+' FAILED: '+id+' says why'));
+  for(const stage of ['gate','browser']){const shown=count(value,stage),left=Math.min(n,NATIVE_RUN_POLICY.structuredFailuresPerStage)-shown;assert.equal(value.includes(` - and ${left} more of stage ${stage} that this text has no room for`),left>0);}
+  assert.ok(value.endsWith('They are checked again after the repair.'));assert.match(value,/Stages not run: model \(not registered\)/);assert.match(value,/Stages without a result[^\n]+pictures \(no browser\)/);
+ }
+ // What the short stages do not need belongs to the long one.
+ const alone=text(many('gate',25,560),many('visual',1,20));assert.equal(count(alone,'gate'),25);assert.ok(alone.length<=limit);
 });

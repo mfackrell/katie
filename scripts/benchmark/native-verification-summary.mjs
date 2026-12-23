@@ -122,13 +122,21 @@ export function boundVerificationResult(result,{sanitize=text=>text,policy=NATIV
 const structuredOf=verification=>isObject(verification?.structured)&&Array.isArray(verification.structured.stages)?verification.structured:null;
 const failedStagesOf=structured=>structured.stages.filter(stage=>stage.status==='failed');
 
+const openStagesOf=structured=>structured.stages.filter(stage=>stage.status==='inconclusive');
 // True when the verifier could not reach a conclusion about the candidate
-// (its own infrastructure failed): a typed stop, never repair input.
-export function verificationInconclusive(verification){
+// (its own infrastructure failed): a typed stop, never repair input. A stage that
+// failed is a conclusion, also beside one that stayed open: it is repaired now, and
+// the next verification looks at every stage again. The runs outside a delivery plan
+// (`anyOpenStage`) keep the rule they had: one open stage, and nothing is concluded.
+export function verificationInconclusive(verification,{anyOpenStage=false}={}){
  if(!verification||typeof verification!=='object')return false;
- if(verification.inconclusive===true)return true;
  const structured=structuredOf(verification);
- return Boolean(structured)&&structured.stages.some(stage=>stage.status==='inconclusive');
+ return structured?openStagesOf(structured).length>0&&(anyOpenStage||!failedStagesOf(structured).length):verification.inconclusive===true;
+}
+// Which stages stayed open and why, for the text of that stop.
+export function verificationOpenStages(verification){
+ const structured=structuredOf(verification);
+ return structured?openStagesOf(structured).map(stage=>stage.id+(stage.reason?': '+stage.reason:'')).join('; '):'';
 }
 
 // Small facts kept in the checkpoint record itself (the remaining-work
@@ -183,6 +191,21 @@ function grouped(failures){
 const platformLines=findings=>grouped(findings).map(finding=>' - ['+finding.code+'] '+finding.element+' — '+finding.detail+(finding.profiles?.length?' (profiles: '+finding.profiles.join(', ')+')':''));
 const stageList=structured=>structured.stages.map(stage=>stage.id+' '+stage.status).join(', ');
 
+// Every failed stage has its share of the room, and what one does not need goes to the others: many failures of the suite
+// must not hide what the browser has found. The first line of a stage says why it failed; what has no room is counted.
+function fitted(blocks,room){
+ const size=lines=>lines.reduce((sum,line)=>sum+line.length+1,0),kept=new Map();
+ for(const [index,lines] of [...blocks].sort((a,b)=>size(a)-size(b)).entries()){
+  const share=Math.floor(room/(blocks.length-index)),own=[...lines];
+  if(size(own)>share){
+   while(own.length>1&&size(own)>share-80)own.pop();
+   own.push(' - and '+(lines.length-own.length)+' more of stage '+lines.stage+' that this text has no room for');
+  }
+  kept.set(lines,own);room-=size(own);
+ }
+ return blocks.flatMap(lines=>kept.get(lines));
+}
+
 // Whole structured verification for the repair worker, bounded in size.
 export function verificationRepairText(verification,policy=NATIVE_RUN_POLICY){
  if(!verification)return 'no result is available';
@@ -193,12 +216,14 @@ export function verificationRepairText(verification,policy=NATIVE_RUN_POLICY){
  }
  const lines=[(structured.passed?'PASSED':'FAILED')+head+'. Stages: '+stageList(structured)+'.'];
  if(structured.summary)lines.push('Summary (most actionable first):',structured.summary);
- for(const stage of structured.stages.filter(stage=>stage.status==='failed')){
-  lines.push('Stage '+stage.id+' FAILED'+(stage.reason?': '+stage.reason:stage.failures.length?'':' (the verifier gave no detail for this stage)')+(stage.failureCount>stage.failures.length&&stage.failures.length?' ('+stage.failureCount+' failures, first '+stage.failures.length+' listed)':''));
-  for(const failure of grouped(stage.failures))lines.push(failureLine(stage,failure));
+ const blocks=failedStagesOf(structured).map(stage=>Object.assign([
+  'Stage '+stage.id+' FAILED'+(stage.reason?': '+stage.reason:stage.failures.length?'':' (the verifier gave no detail for this stage)')+(stage.failureCount>stage.failures.length&&stage.failures.length?' ('+stage.failureCount+' failures, first '+stage.failures.length+' listed)':''),
+  ...grouped(stage.failures).map(failure=>failureLine(stage,failure))],{stage:stage.id})),others=[];
+ for(const [status,said] of [['skipped','Stages not run: '],['inconclusive','Stages without a result, for reasons that are not in this candidate: ']]){
+  const stages=structured.stages.filter(stage=>stage.status===status);
+  if(stages.length)others.push(said+stages.map(stage=>stage.id+(stage.reason?' ('+stage.reason+')':'')).join('; ')+'. They are checked again after the repair.');
  }
- const notRun=structured.stages.filter(stage=>stage.status==='skipped');
- if(notRun.length)lines.push('Stages not run: '+notRun.map(stage=>stage.id+(stage.reason?' ('+stage.reason+')':'')).join('; ')+'. They are checked again after the repair.');
+ lines.push(...fitted(blocks,policy.repairFindingsLimit-[...lines,...others].reduce((sum,line)=>sum+line.length+1,0)),...others);
  if(structured.platformFindings.length)lines.push('Platform findings — NOT defects of this project and NOT yours to fix; do not change project files because of them:',...platformLines(structured.platformFindings));
  return clip(lines.join('\n'),policy.repairFindingsLimit);
 }

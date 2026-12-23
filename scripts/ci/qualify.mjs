@@ -13,9 +13,13 @@ const command = (cmd, ...args) => execFileSync(cmd, args, { encoding: "utf8" }).
 const read = path => JSON.parse(readFileSync(path, "utf8"));
 const output = (name, value) => appendFileSync(env.GITHUB_OUTPUT, name + "=" + value + "\n");
 
+// The regression runs in this many parts beside each other. Six even ones end with the
+// longest other job; more would only take runners from other work.
+export const PARTS = 6;
+
 export function schedule(files, weights, full) {
   const ms = files.reduce((sum, path) => sum + (weights[path] ?? 30000), 0);
-  const count = Math.min(files.length, 4, full ? 4 : Math.max(1, Math.ceil(ms / 145000)));
+  const count = Math.min(files.length, PARTS, full ? PARTS : Math.max(1, Math.ceil(ms / 145000)));
   // The Word acceptance job needs this generated DOCX in the same filesystem.
   if (full) {
     const doc = "tests/document-production.test.ts";
@@ -95,7 +99,7 @@ async function main() {
     output("reuse", reuse);
     output("full", full);
     output("id", id);
-    output("matrix", JSON.stringify(shards.slice(0, 4).map((_, i) => i)));
+    output("matrix", JSON.stringify(shards.slice(0, PARTS).map((_, i) => i)));
     return;
   }
   if (id !== env.PLAN_ID) throw new Error("Independent inventory or revision mismatch");

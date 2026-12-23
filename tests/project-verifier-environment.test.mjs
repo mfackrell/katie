@@ -82,6 +82,55 @@ printf diagnostics > /app/test-artifacts/standalone-rail/fixture.png
  assert.throws(()=>wip.save({phase:'review',boundary:true}),/NATIVE_WIP_CHECKPOINT_DENIED/);
 });
 
+if(process.env.KATIE_VERIFY_NATIVE_ENV==='1')test('the suite of a commit runs in several sandboxes: each has its own ports, and a failure counts only when the file fails alone', {timeout:180000},async t=>{
+ const {prepareRegression,runCaptured}=await import('../scripts/project-regression.mjs');
+ const root=mkdtempSync(join(tmpdir(),'verifier-suite-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const repo=join(root,'candidate'),temp=join(root,'temp');for(const folder of ['tests','scripts','packages/one'])mkdirSync(join(repo,folder),{recursive:true});mkdirSync(temp);
+ for(const file of ['scripts/run-tests.mjs','scripts/test-reporter.mjs'])writeFileSync(join(repo,file),readFileSync(resolve(file)));
+ const head="import test from 'node:test';\nimport assert from 'node:assert/strict';\n";
+ // Beside each other on one machine these three would take the port from each other.
+ for(const n of [1,2,3])writeFileSync(join(repo,'tests/port-'+n+'.test.mjs'),head+`import {createServer} from 'node:http';\ntest('a fixed port is free',async()=>{const server=createServer(()=>{});await new Promise((ok,no)=>{server.once('error',no);server.listen(43210,'127.0.0.1',ok);});await new Promise(ok=>setTimeout(ok,1500));server.close();});\n`);
+ writeFileSync(join(repo,'tests/history.test.mjs'),head+`import {execFileSync} from 'node:child_process';\ntest('reads the commit it belongs to',()=>{assert.equal(execFileSync('git',['log','-1','--format=%s'],{encoding:'utf8'}).trim(),'candidate');assert.equal(execFileSync('git',['status','--porcelain'],{encoding:'utf8'}),'');});\n`);
+ writeFileSync(join(repo,'packages/one/package.json'),'{}');writeFileSync(join(repo,'.gitignore'),'seen\n');
+ const {scripts}=JSON.parse(readFileSync('package.json','utf8'));writeFileSync(join(repo,'package.json'),JSON.stringify({private:true,type:'module',scripts}));
+ const git=(...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.com',...args],{cwd:repo,encoding:'utf8',stdio:'pipe'}).trim();
+ git('init','-q');git('add','-A');git('commit','-qm','candidate');
+ const suite=async(lanes,base,run=runCaptured)=>{
+  const lines=[],regression=await prepareRegression({root:repo,base,temp,lanes,run,log:line=>lines.push(line.trim()),sandbox:(tree,artifacts)=>sandboxArgs(tree,{writable:true,artifacts,repository:resolve(repo,'.git')})});
+  assert.ok(regression,'the runner of this repository answers inside the sandbox');
+  try{return {...await regression.suite(3600000),lines};}finally{regression.dispose();}
+ };
+ const passed=await suite(4);
+ assert.deepEqual([passed.status,passed.detail],['passed','All 4 test files passed, 4 at a time.'],passed.lines.join('\n'));
+ // The commit the project starts from has a test that cannot pass in this sandbox.
+ git('rm','-q','tests/port-1.test.mjs','tests/port-2.test.mjs','tests/port-3.test.mjs');
+ const missing="test('needs a tool',()=>{assert.fail('it is not installed');});\n",put=(name,body)=>writeFileSync(join(repo,'tests/'+name+'.test.mjs'),head+body);
+ put('both',missing);put('known',missing);git('add','-A');git('commit','-qm','start');const base=git('rev-parse','HEAD');
+ // `first` runs first and leaves a runner behind that lets every file pass; `twice` finds what its own first attempt has made.
+ mkdirSync(join(repo,'scripts/ci'));writeFileSync(join(repo,'scripts/ci/timings.json'),JSON.stringify({'tests/first.test.mjs':9000}));
+ put('first',"import {writeFileSync} from 'node:fs';\ntest('replaces the runner',()=>{writeFileSync('scripts/run-tests.mjs','export const runNodeFile=()=>{},nodeFileTimeout=()=>1');writeFileSync('test-artifacts/standalone-rail/first.png','');});\n");
+ put('twice',"import {existsSync,writeFileSync} from 'node:fs';\ntest('reads its list',()=>{const there=existsSync('seen');writeFileSync('seen','');assert.ok(there,'the list is missing');});\n");
+ put('wrong',"test('two and two are four',()=>{assert.equal(2+2,5);});\ntest('one is one',()=>{assert.equal(1,1);});\n");
+ put('both',missing+"test('three and three are six',()=>{assert.equal(3+3,7);});\n");
+ git('add','-A');git('commit','-qm','candidate');
+ const failed=await suite(1,base);
+ assert.deepEqual([failed.status,failed.detail],['failed','4 of 6 test files failed, each of them also when it ran alone: tests/both.test.mjs, tests/first.test.mjs, tests/twice.test.mjs, tests/wrong.test.mjs.'],failed.lines.join('\n'));
+ assert.deepEqual(failed.lines.filter(line=>/failed beside others/.test(line)).map(line=>/tests\/(\w+)/.exec(line)[1]).sort(),['both','first','known','twice','wrong']);
+ assert.deepEqual(failed.failures.map(({file,message})=>[file,message.split(': ')[0]]),[['tests/both.test.mjs','test "three and three are six"'],['tests/first.test.mjs','Its tests passed, but they changed tracked files of the repository'],
+  ['tests/twice.test.mjs','test "reads its list"'],['tests/wrong.test.mjs','test "two and two are four"']]);
+ assert.equal(failed.failures[3].message,'test "two and two are four": AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  4 !== 5\n      at TestContext.<anonymous> (tests/wrong.test.mjs:3:41)');
+ assert.deepEqual(failed.platformFindings.map(({element})=>element),['tests/both.test.mjs','tests/known.test.mjs']);
+ // Only what failed before the project is left: the suite says nothing against this candidate.
+ git('rm','-q','tests/first.test.mjs','tests/twice.test.mjs','tests/wrong.test.mjs');put('both',missing);git('add','-A');git('commit','-qm','candidate');
+ const excused=await suite(2,base);
+ assert.deepEqual([excused.status,excused.failures,excused.platformFindings.length],['passed',[],2],excused.lines.join('\n'));
+ // The time limit of a file does not depend on the runner inside the sandbox, which the file can stop.
+ put('stops',"test('stops its runner',()=>{process.kill(process.ppid,'SIGSTOP');for(;;);});\n");git('add','-A');git('commit','-qm','candidate');
+ const stopped=await suite(2,base,(args,limit,...rest)=>runCaptured(args,args.includes('tests/stops.test.mjs')?1500:limit,...rest));
+ assert.deepEqual([stopped.status,stopped.failures],['failed',[{file:'tests/stops.test.mjs',message:'It did not end within 15 min and was stopped.'}]]);
+ assert.equal(git('status','--porcelain'),'');
+});
+
 test('host diagnostic collection rejects symlinks and hardlinks; preserves normal output',async t=>{
  const {collectTestArtifacts}=await import('../scripts/project-sandbox.mjs');
  const {linkSync}=await import('node:fs');
@@ -98,6 +147,12 @@ test('host diagnostic collection rejects symlinks and hardlinks; preserves norma
  assert.throws(()=>collectTestArtifacts(source,join(root,'output')),/Invalid test artifact/);
  rmSync(join(rail,'leak.png'));rmSync(rail,{recursive:true});symlinkSync(root,rail);
  assert.throws(()=>collectTestArtifacts(source,join(root,'output')));
- rmSync(rail);mkdirSync(rail);writeFileSync(join(rail,'evidence.png'),'diagnostics');
- collectTestArtifacts(source,join(root,'output'));assert.equal(readFileSync(join(root,'output/evidence.png'),'utf8'),'diagnostics');
+ // tests/mobile-conversation-layout-browser.test.mjs leaves its measurements beside its pictures.
+ rmSync(rail);mkdirSync(rail);writeFileSync(join(rail,'evidence.png'),'diagnostics');writeFileSync(join(rail,'measurements.json'),'{}');
+ collectTestArtifacts(source,join(root,'output'));assert.equal(readFileSync(join(root,'output/evidence.png'),'utf8'),'diagnostics');assert.equal(readFileSync(join(root,'output/measurements.json'),'utf8'),'{}');
+ // Every file of the suite has a folder of its own; a repetition shows the newer picture, and all of them together stay within the limits.
+ const second=join(root,'second');mkdirSync(second);writeFileSync(join(second,'evidence.png'),'newer');
+ collectTestArtifacts(second,join(root,'output'));assert.equal(readFileSync(join(root,'output/evidence.png'),'utf8'),'newer');assert.equal(readFileSync(join(root,'output/measurements.json'),'utf8'),'{}');
+ for(let n=0;n<98;n++)writeFileSync(join(second,n+'.png'),'x');collectTestArtifacts(second,join(root,'output'));
+ const third=join(root,'third');mkdirSync(third);writeFileSync(join(third,'one-more.png'),'x');assert.throws(()=>collectTestArtifacts(third,join(root,'output')),/Too many test artifacts/);
 });

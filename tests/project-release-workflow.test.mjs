@@ -10,6 +10,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {crc32} from 'node:zlib';
+import {PARTS} from '../scripts/ci/qualify.mjs';
 import {
   RELEASE_MIGRATION_WORKFLOW, RELEASE_QUALIFICATION_WORKFLOW, RELEASE_RECEIPT_ARTIFACT, RELEASE_RECEIPT_FILE, RELEASE_WORKFLOW, ReleaseRefusal,
   readReleaseState, recordReleaseRefusal, releaseBranch, writeReleaseState,
@@ -151,7 +152,7 @@ test('ci.yml can be dispatched for one exact commit and then plans the FULL qual
         const outputs = readFileSync(output, 'utf8');
         assert.match(outputs, /^full=true$/m);
         assert.match(outputs, /^reuse=$/m);
-        assert.match(outputs, /^matrix=\[0,1,2,3\]$/m);
+        assert.equal(/^matrix=(.*)$/m.exec(outputs)[1], JSON.stringify(Array.from({length: PARTS}, (_, part) => part)));
       } finally { rmSync(dir, {recursive: true, force: true}); }
     }
   }

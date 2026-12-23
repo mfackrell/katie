@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {task4aVerificationFirstTree} from './native-wip-recovery.mjs';
 import {takeNativeRound,emptyNativeRounds,validNativeRounds,nativeStopError} from './native-run-policy.mjs';
-import {verificationRepairText,verificationReviewText,verificationFailureIdentity,verificationInconclusive,verificationFacts} from './native-verification-summary.mjs';
+import {verificationRepairText,verificationReviewText,verificationFailureIdentity,verificationInconclusive,verificationOpenStages,verificationFacts} from './native-verification-summary.mjs';
 
 // Full text and visual proof remain in the authenticated diagnostics artifact.
 // Git checkpoint metadata binds them without repeating six-profile evidence.
@@ -96,7 +96,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
    if(!gate.allowed){publish();throw nativeStopError('run_time_exhausted','verification','verification needs '+gate.required+'s but '+Math.max(0,gate.remaining)+'s remain before the run deadline');}
   }
   const result=await verifyCandidate(head);
-  if(verificationInconclusive(result))throw nativeStopError('infrastructure','verification','deterministic verification was inconclusive (verifier infrastructure); nothing is concluded about the candidate');
+  if(verificationInconclusive(result,{anyOpenStage:!verifyFirst}))throw nativeStopError('infrastructure','verification','deterministic verification was inconclusive; nothing is concluded about the candidate. '+verificationOpenStages(result));
   return result;
  };
  const review=async phase=>{
