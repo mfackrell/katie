@@ -441,6 +441,8 @@ end $patch$;
 -- 12. Closure by the Project Director needs an accepted direct report without implementation authority whose evidence is the
 -- final independent review. That is what a quality directorate is; its area is not asked for any more. Authority passes down
 -- only from a node's own tools, so nobody below such a report can write code either.
+-- Work ordered from a worker whose agent was archived is refused with that reason. The scheduler ends such an order (7.), so a
+-- lead that gave it again and again would be asked in every pass.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_org_decide_hierarchy(uuid,uuid,jsonb)'::regprocedure);
  name constant text:='project_org_decide_hierarchy';
@@ -448,6 +450,11 @@ begin
  if position($done$qa.parent_id=n.id and not 'development'=any(qa.tools) and qa.status='accepted'$done$ in body)>0 then return; end if;
  body:=pg_temp.opening_replace(body,$old$
  or not exists(select 1 from project_organization_nodes where parent_id=n.id and kind='manager' and area in ('quality_assurance','independent_qa') and status='accepted')$old$,'',name);
+ body:=pg_temp.opening_replace(body,$old$ then raise exception 'Worker assignment outside delegated authority';end if;
+$old$,$new$ then raise exception 'Worker assignment outside delegated authority';end if;
+ if public.project_usage_metered(p.id) and exists(select 1 from managed_agents a where a.id=ch.agent_id and a.archived)
+ then raise exception 'The agent of this worker was archived. Order the work from another direct worker or appoint one.';end if;
+$new$,name);
  execute pg_temp.opening_replace(body,$old$qa.parent_id=n.id and qa.area in ('quality_assurance','independent_qa') and qa.kind='manager' and qa.status='accepted'$old$,
   $new$qa.parent_id=n.id and not 'development'=any(qa.tools) and qa.status='accepted'$new$,name);
 end $patch$;

@@ -212,7 +212,7 @@ test('a worker that is missing when the next version of a refused plan is due is
 test('the order of a worker that is gone ends, and the missing worker is appointed in the same pass', async () => {
   const late = "update public.project_organization_nodes set deadline=now()-interval '1 minute' where id=$1",
     archived = 'update public.managed_agents set archived=true where id=(select agent_id from public.project_organization_nodes where id=$1)';
-  for (const [gone, needed] of [[late, true], [archived, true], [late, false]]) {
+  for (const [gone, needed] of [[late, true], [archived, true], [late, false], [archived, false]]) {
     const {db, ids} = await created();
     await tick(db);
     const {reviewer_id: reviewer} = await one(db, 'select reviewer_id from public.project_org_staff($1)', [ids.project]);
@@ -224,7 +224,13 @@ test('the order of a worker that is gone ends, and the missing worker is appoint
     const pass = await tick(db);
     assert.deepEqual(await one(db, 'select status,mission_id from public.project_organization_work where project_id=$1', [ids.project]), {status: 'blocked', mission_id: null}, 'as an order that was replaced');
     // Nobody replaces a worker that no phase needs: its lead decides anew.
-    if (!needed) { assert.equal(pass.schedule?.nodeId, ids.root); continue; }
+    // The same order again is refused, so nobody is asked in every pass.
+    if (!needed) {
+      assert.equal(pass.schedule?.nodeId, ids.root);
+      await assert.rejects(decide(db, [{action: 'assign', nodeId: worker, capability: 'analysis', smart: smart('analysis')}, READY]),
+        gone === archived ? /The agent of this worker was archived/ : /Worker assignment outside delegated authority/);
+      continue;
+    }
     assert.deepEqual(pass, {claimed: true, schedule: null, action: 'lifecycle'}, 'the project goes on');
     assert.deepEqual((await events(db, ids.project, 'application_decision')).at(-1).data.actions, ['appoint', 'ready']);
     assert.notEqual((await one(db, 'select reviewer_id from public.project_org_staff($1)', [ids.project])).reviewer_id ?? reviewer, reviewer);

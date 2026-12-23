@@ -165,8 +165,8 @@ No model is called, the session says `decidedBy: application`, and the project e
 Work that a lead ordered goes on as its lead ordered it. The application gives no order and replaces none, and between the
 orders of one decision it decides nothing, as nobody is asked there (`project_org_orders_continue`). An order that waits for a
 worker whose time ended, or whose agent was archived, ends like one that was replaced, and its lead is flagged; it used to fail
-every pass, before anyone could be appointed. When a worker is missing as the next version of a refused plan is due, it is
-appointed first (`project_org_plan_step`).
+every pass, before anyone could be appointed. The same order again is refused, so its lead is not asked in every pass. When a
+worker is missing as the next version of a refused plan is due, it is appointed first (`project_org_plan_step`).
 
 The managers keep everything that needs judgment. The Director is asked after the research and may change its plan and its
 organization in any decision; its plan is part of the request of every phase that follows. What follows a specification needs no
