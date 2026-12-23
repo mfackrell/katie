@@ -30,7 +30,7 @@ test('actual worker archives raw draft and validation before failing, then reque
  const lead=randomUUID(),m={id:randomUUID(),project_id:randomUUID(),objective:'Create the original counter with all tests',status:'running',project_kind:'specification',project_evidence:{projectProfile:'game',specificationBudget:{version:2}},team:[{id:lead,config:{instructions:'Implement requirements only'}}]};
  const j={id:randomUUID(),mission_id:m.id,role:'compose',job_key:'compose',agent_id:lead,attempts:1,lease:randomUUID(),payload:{},result:null,dependencies:[],instruction:'Produce specification'};
  const calls=[];
- const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async()=>({mission:m,jobs:[j]}),rpc:async(name,args)=>{calls.push({name,args});return true;}}});
+ const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},'@/lib/missions/store':{readMission:async()=>({mission:m,jobs:[j]}),rpc:async(name,args)=>{calls.push({name,args});return true;}}});
  const worker=runtime('@/lib/missions/worker'),bad=compact();bad.summary='';const raw=JSON.stringify(bad);
  let failure;
  try{await worker.executeClaim({mission:m,job:j},async(_,instruction)=>{assert.match(instruction,/COMPACT SERIALIZATION/);return{text:raw};});}catch(e){failure=e;}

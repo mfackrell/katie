@@ -52,7 +52,7 @@ function harness(checkpoint=helper.selectSpecificationRecovery(fixture.jobs,fixt
   project_evidence:{projectProfile:'game',savedSpecificationCheckpoint:checkpoint,reviewedResearch:{text:fixture.reviewedResearch.result,reviewedMissionId:fixture.reviewedResearch.reviewedMissionId},
    specificationRecovery:{priorReviews:helper.selectSpecificationRecovery(fixture.jobs,fixture.project.objective).priorReviews}}};
  const jobs=[];
- const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{
+ const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},'@/lib/missions/store':{
   readMission:async(id)=>id===mission.id?({mission,jobs}):({mission:{project_id:mission.project_id,project_kind:'specification'},jobs:[latest]}),rpc:async(name,args)=>{assert.equal(name,'commit_mission_work');commits.push(args);return true;}
  }});
  const job=(role,key)=>({id:randomUUID(),mission_id:mission.id,job_key:key,role,agent_id:team[role==='review'?1:0].id,
@@ -263,7 +263,7 @@ test('actual project worker permits clarified recovery but blocks identical cand
 });
 test('checkpoint persistence failures retain their actual failure classification',async()=>{
  const r=helper.selectSpecificationRecovery(fixture.jobs,fixture.project.objective),h=harness(r.checkpoint);
- const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/store':{readMission:async()=>({mission:h.mission,jobs:[]}),rpc:async()=>{throw Error('Checkpoint persistence transport failed');}}});
+ const runtime=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},'@/lib/missions/store':{readMission:async()=>({mission:h.mission,jobs:[]}),rpc:async()=>{throw Error('Checkpoint persistence transport failed');}}});
  await assert.rejects(runtime('@/lib/missions/worker').executeClaim({mission:h.mission,job:h.job('compose','compose')},async()=>assert.fail('No generation')),/Checkpoint persistence transport failed/);
 });
 test('routing cannot spend the mandatory execution output or future-stage headroom',async()=>{

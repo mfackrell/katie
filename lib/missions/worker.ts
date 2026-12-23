@@ -6,7 +6,7 @@ import {executeManagementClaim,ManagementCommandRejection,directorRecoveryReleas
 import {ProviderAvailabilityError} from '@/lib/orchestration/routing';
 import {createHash} from 'node:crypto';
 import {EXECUTIVE_SOURCE_MARKER,sourceReportsForMission,executiveSourceGroups,executiveSourceManifest} from '@/lib/executive/source-handoff';
-import {repositoryInspection,workflowInspection,readOnlyRepositoryObjective} from './inspection';
+import {repositoryInspection,workflowInspection,readOnlyRepositoryObjective,INSPECTION_RECORD_CHARS} from './inspection';
 import {assessmentRequestEvidence,gameAssessmentCapacity} from '@/lib/projects/game-evidence';
 import {GAME_RULE_CATEGORIES} from '../../scripts/project-game-rules.mjs';
 import {COMPACT_GAME_INSTRUCTION,validateGameSpecificationResponse,compactValidatedGameSpecification,specificationTextHash} from '@/lib/projects/game-specification-transport';
@@ -30,7 +30,9 @@ import {applyMissionRevisionPatch,recoverMissionRevisionPatch,recoverMissionRevi
 import { ASSESSMENT_INSTRUCTION,REVIEW_INSTRUCTION } from './review-instructions';
 import { validateAssessment,validateAnswerReview,acceptanceIds } from '@/lib/collaboration/review-contract';
 import { researchRecoveryEvidence } from './research-evidence';
-import {retainedSpecificationRepairRequest,SPECIFICATION_PHASE_RULE,FINAL_DELIVERABLE_INSTRUCTION} from './specification-repair-request';
+import {retainedSpecificationRepairRequest,specificationPhaseRule,FINAL_DELIVERABLE_INSTRUCTION} from './specification-repair-request';
+import {withRepositoryReading} from './specification-reading';
+import {requestWithReading,type RepositoryReading} from './source-selection';
 import {initialResearchReviewRequest,staticResearchReviewEvidence,WORKER_BASE,RESEARCH_PHASE_RULE,REVIEW_TIMING} from './initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat,GAME_REVIEW_REPRESENTATION} from './initial-specification-review-request';
 import {specificationFollowupStage} from './specification-followup-request';
@@ -54,18 +56,30 @@ export async function executeClaim(claim:Claim,model=missionModel){
    const material=mission.project_id?await rpc<OrderMaterial|null>('project_ordered_work_material',{p_job:job.id,p_lease:job.lease}):null;
    const request=material?orderRequest(material,{instruction:job.instruction,evidence:mission.project_evidence},limit-(capability==='repository_review'?INSPECTION_ROOM:0))
     :{objective:mission.objective,instruction:job.instruction,evidence:mission.project_evidence};
-   const inspection=capability==='repository_review'?await repositoryInspection(mission,job.instruction,async input=>(await model(claim,BASE+' Select paths for read-only repository inspection.',input,'none')).text,18000):null;
+   // The files are chosen for the order with the texts it names. The excerpts take the room the request leaves; a second
+   // choice of files follows where usage is only recorded.
+   const inspection=capability==='repository_review'?await repositoryInspection(mission,material?JSON.stringify(request):job.instruction,async input=>(await model(claim,BASE+' Select paths for read-only repository inspection.',input,'none','source_selection')).text,
+    limit-JSON.stringify(request).length-INSPECTION_RECORD_CHARS,material?2:1):null;
    const response=await model(claim,BASE+'\nComplete only this manager-assigned work package. Do not delegate or change your authority.'+(material?ORDER_RULE:''),JSON.stringify({...request,inspection}),capability==='research'?'research':'none');
    await rpc('project_org_finish_work',{p_job:job.id,p_lease:job.lease,p_result:response});
    return;
  }
 
- const phaseRule=mission.project_kind==='specification'?SPECIFICATION_PHASE_RULE:mission.project_kind==='research'?RESEARCH_PHASE_RULE:mission.project_kind==='assessment'?'\nSERVER-ASSIGNED PROJECT PHASE: assessment. Independently assess the ENTIRE original user outcome using the supplied integrated source, immutable commit, test, review and deployed-browser evidence in projectEvidence. This is verification of prior implementation, not a new coding assignment. The lack of a repository write binding on this read-only assessment does not mean the project has no connected repository. Do not invent execution or waive any missing requirement, source evidence or actual deployed-browser proof. A partial milestone or a passing subset of scenarios is not whole-project completion.':'';
- const frame=BASE+phaseRule+(mission.project_kind==='specification'&&(mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game'?'\n'+GAME_SPECIFICATION_FORMAT:'');
  const saved=await readMission(mission.id);
  const agent=mission.team.find(a=>a.id===job.agent_id);
  if(!agent)throw Error('Saved worker definition missing');
  if(!['running','awaiting_approval'].includes(saved.mission.status))return;
+ // A specification is written and reviewed against the source of its repository, not against what research supposed.
+ const source=mission.project_kind==='specification'?await withRepositoryReading(claim,saved.jobs,model):null;
+ if(source)mission.project_evidence=source.mission.project_evidence;
+ const reading=(mission.project_evidence as {repositoryReading?:RepositoryReading}|null)?.repositoryReading;
+ const evidenceWith=(evidence:unknown,part:RepositoryReading|undefined)=>{
+  if(!reading)return evidence;
+  const rest={...(evidence as Record<string,unknown>)};delete rest.repositoryReading;
+  return part?{...rest,repositoryReading:part}:rest;
+ };
+ const phaseRule=mission.project_kind==='specification'?specificationPhaseRule(mission.project_evidence):mission.project_kind==='research'?RESEARCH_PHASE_RULE:mission.project_kind==='assessment'?'\nSERVER-ASSIGNED PROJECT PHASE: assessment. Independently assess the ENTIRE original user outcome using the supplied integrated source, immutable commit, test, review and deployed-browser evidence in projectEvidence. This is verification of prior implementation, not a new coding assignment. The lack of a repository write binding on this read-only assessment does not mean the project has no connected repository. Do not invent execution or waive any missing requirement, source evidence or actual deployed-browser proof. A partial milestone or a passing subset of scenarios is not whole-project completion.':'';
+ const frame=BASE+phaseRule+(mission.project_kind==='specification'&&(mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game'?'\n'+GAME_SPECIFICATION_FORMAT:'');
  // A worker's observations are point-in-time evidence. Reuse the fenced
  // checkpoint on retries; later reviewers must not silently replace it with a
  // different live state and call an earlier true observation false.
@@ -115,23 +129,23 @@ export async function executeClaim(claim:Claim,model=missionModel){
  // control-character encoding, without accepting a draft past word limits/review.
  const savedResearchDraft=job.role==='compose'&&mission.project_kind==='research'?recoverSavedResearchCompose(job.result?.rejectedDeliverableResponse):null;
  const savedResearchMeasure=savedResearchDraft?measureDeliverable(mission.objective,savedResearchDraft.deliverable):null;
- const context=()=>{
+ const context=(part?:RepositoryReading)=>{
   if(specificationPatchBase)return JSON.stringify({objective:mission.objective,assignment:job.instruction,candidate:{text:specificationPatchBase,sha256:specificationTextHash(specificationPatchBase)},validation:job.result?.specificationValidationFeedback,patchValidation:job.result?.specificationPatchFeedback,independentReviewFindings:priorReviews,instruction:'Return only exact before/after edits resolving these actual diagnostics. Preserve all other requirements, states and test steps. At most eight unique nonoverlapping edits, at most 6000 original characters and 35% of the original candidate. The complete patched candidate must pass unchanged validation and fresh independent review.'});
   if(patchContinuation?.unfinishedSpan)return JSON.stringify({objective:'Finish the one unfinished edit by shortening its actual source span, preserving every fact, source ID, qualification and coverage limitation. All preceding completed edits are already applied. Return only exact before/after edits within editableSpan; no other text can change.',measuredWholeCandidate:measureDeliverable(mission.objective,patchContinuation.text),remainingPatchCharacters:remainingPatchCharacters(),candidateHash:patchHash(),editableSpan:patchContinuation.unfinishedSpan,scope:'Only this remaining span is assigned to this editor. The entire candidate, all source artifacts and prior findings remain saved for full independent review.'});
   if(job.role==='revise'&&typeof job.payload.revisionPatchBaseHash==='string')return JSON.stringify({objective:mission.objective,assignment:patchContinuation?'Preserve the complete edits already recovered in this candidate. Resolve only remaining actual findings and the measured word excess with at most two small edits within remainingPatchCharacters. Do not repeat edits already applied.':job.instruction,completedEditRecovery:patchContinuation?{...patchContinuation.recoveredPatch,remainingPatchCharacters:remainingPatchCharacters()}:undefined,revisionPatchFeedback:job.result?.revisionPatchFeedback,measuredLength:measureDeliverable(mission.objective,String(patchBase()??'')),deliverableLengthFeedback:job.result?.deliverableLengthFeedback,rejectedRevisionPatch:job.result?.rejectedRevisionPatch,priorReviewFindings:revisionFindings,candidate:{text:patchBase(),sha256:patchHash()},scope:'Apply only factual/length corrections established by the actual saved review. The independent reviewer receives the complete original source artifacts and the complete patched candidate.'});
-  const data={objective:mission.objective,projectPhase:mission.project_kind,projectEvidence:rejectedDraft?undefined:(job.role==='compose'
+  const data={objective:mission.objective,projectPhase:mission.project_kind,projectEvidence:rejectedDraft?part&&{repositoryReading:part}:evidenceWith(job.role==='compose'
      ?researchRecoveryEvidence(requestEvidence,true)
      :(()=>{const raw=researchRecoveryEvidence(requestEvidence,false);
        if(!raw||typeof raw!=='object'||Array.isArray(raw))return raw;
        return Object.fromEntries(Object.entries(raw as Record<string,unknown>)
-         .filter(([key])=>!['savedSpecificationCheckpoint','specificationRecovery'].includes(key)));})()),assignedSourceGroup:typeof job.payload.executiveSourceGroup==='number'?sourceGroups[job.payload.executiveSourceGroup]:undefined,rejectedDraft,coverageRepair,
+         .filter(([key])=>!['savedSpecificationCheckpoint','specificationRecovery'].includes(key)));})(),part),assignedSourceGroup:typeof job.payload.executiveSourceGroup==='number'?sourceGroups[job.payload.executiveSourceGroup]:undefined,rejectedDraft,coverageRepair,
    assignment:gameDelivery&&job.role==='revise'?gameRevisionRequest(job.instruction,revisionFindings):job.instruction,
    ...(savedResearchDraft?{savedResearchComposition:{text:savedResearchDraft.deliverable,sourceSha256:savedResearchDraft.sourceSha256,measuredWords:savedResearchMeasure?.wordCount,wordLimit:savedResearchMeasure?.wordLimit,instruction:'This was generated and billed previously. Do not redo research. Preserve factual statements and references, correct the prior JSON format, reduce length if needed, and submit the complete deliverable for normal independent review.'}}:{}),
    deliverableLengthFeedback:job.result?.deliverableLengthFeedback,rejectedDeliverable:job.result?.rejectedDeliverable,revisionPatchFeedback:job.result?.revisionPatchFeedback,sourceDigestContractFeedback:job.result?.sourceDigestContractFeedback,specificationValidationFeedback:job.result?.specificationValidationFeedback,priorReviewFindings:job.role==='revise'?revisionFindings:undefined,evidence:completed.filter(j=>j.role!=='plan'&&j.role!=='review'&&(job.role!=='work'||job.dependencies.includes(j.job_key))).map(j=>({key:j.job_key,instruction:j.instruction,result:candidateEvidence(j.result)}))};
   // Keep the complete rejected draft in storage, never let it crowd the original
   // requirements out of a bounded repair request. Diagnostics remain actionable.
   const suffix='';
-  if(rejectedDraft&&JSON.stringify(data).length+suffix.length>missionInputLimit(claim)){
+  if(rejectedDraft&&!part&&JSON.stringify(data).length+suffix.length>missionInputLimit(claim)){
    const compact={...data,coverageRepair,rejectedDraft:{status:rejectedDraft.status,specificationOmitted:true,assessmentCapacity:rejectedDraft.assessmentCapacity,allowedRuleCategories:GAME_RULE_CATEGORIES,missingRuleCoverage:rejectedDraft.missingRuleCoverage,currentValidation:rejectedDraft.currentValidation.slice(0,600),uniqueCharacters:rejectedDraft.uniqueCharacters,uniqueCharacterLimit:40000,omissionReason:'The full rejected draft remains saved. Restore its existing scenarios rather than inventing coverage; use coverageRepair.requiredCoverage to produce genuine new assertions. Regenerate only if input limits prevent preserving the draft.'}};
    const compactText=JSON.stringify(compact);
    if(compactText.length+suffix.length>missionInputLimit(claim))throw new MissionModelFailure('Specification repair context exceeds the phase-specific bounded envelope even without the rejected draft; original requirements and saved draft retained for scope clarification.',{repairContextOverflow:true,specificationValidationFeedback:job.result?.specificationValidationFeedback,rejectedSpecification:job.result?.rejectedSpecification});
@@ -149,7 +163,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
     rejectedDeliverable:result,deliverableLengthFeedback:{...measured,instruction:'Preserve all factual corrections and required evidence. Remove repetition to fit the ENTIRE artifact, aiming below the limit with headroom. For a targeted patch, return a complete replacement edits array against the ORIGINAL candidate, incorporating the previous rejected edits; never patch an already edited span.'},
     ...(result.revisionPatch?{rejectedRevisionPatch:JSON.stringify({edits:(result.revisionPatch as {edits:unknown}).edits,composerNotes:''})}:{})});
   }
-  return rpc<boolean>('commit_mission_work',{p_id:job.id,p_lease:job.lease,p_result:{...result,...(operationalEvidence&&job.role!=='plan'?{operationalEvidence}: {})},p_children:children,p_status:status,p_mission_status:missionStatus,p_final:final});
+  return rpc<boolean>('commit_mission_work',{p_id:job.id,p_lease:job.lease,p_result:{...result,...(source?.unavailable?{repositoryReadingUnavailable:source.unavailable}:{}),...(operationalEvidence&&job.role!=='plan'?{operationalEvidence}: {})},p_children:children,p_status:status,p_mission_status:missionStatus,p_final:final});
  };
  if(savedResearchDraft&&savedResearchMeasure&&
     (savedResearchMeasure.wordLimit===null||savedResearchMeasure.wordCount<=savedResearchMeasure.wordLimit)){
@@ -353,9 +367,9 @@ export async function executeClaim(claim:Claim,model=missionModel){
   const reviewFrame=frame+'\n'+(projectReview?PROJECT_REVIEW_INSTRUCTION:REVIEW_INSTRUCTION)+(gameReview?GAME_REVIEW_REPRESENTATION:'')+
     (gameDelivery?'\nGive concise concrete evidence for each check. Aim for 250 characters per check or less when sufficient, including precise corrections for failures. Preserve every material finding and uncertainty.':'')+
     REVIEW_TIMING+(assessmentVisual?'\nINDEPENDENT DEPLOYED VISUAL ACCEPTANCE: The six attached, server-captured screenshots show this exact accepted candidate at mobile 390 and 430 pixels and desktop 1280 pixels, in both light and dark modes. Inspect EVERY image directly for legibility, contrast, clipped or overlapping content, visible controls, usable mobile layout and material failures of the approved interface requirements. A MATERIAL VISUAL FAILURE is one of these and nothing else: something the original requirements call for is missing from the view in which they expect it, is cut off, is covered by other content, or cannot be read or operated at this size (contrast, text size, control size); or the screenshot contradicts a placement, layout or appearance that the original requirements state. Position, alignment, spacing, empty space, proportions and styling that the requirements do not state are the choice of the implementer: they may be mentioned, but they never fail a profile and are never a reason to reject the work. A profile passes exactly when its screenshot shows no material visual failure. Deterministic measurements are evidence, not a substitute for your independent image inspection. Return the usual complete comparison plus visualReview:{headSha:the supplied exact candidate SHA,profiles:[{id:the supplied profile ID,passed:boolean,findings:concrete observed evidence of at most 1200 characters,comparison:null}]} in the exact supplied six-profile order. No prior screenshot baseline is supplied; do not invent a comparison. A material visual failure must also fail the corresponding original-outcome acceptance check. The candidate is provisional until this review passes; do not reject it merely because this required review was pending when it was composed. Do not rerun the accepted technical review or invent tests.':'');
-  const reviewInput='Independent assessment:\n'+JSON.stringify(assessment)+
+  const reviewInput=requestWithReading(reading,missionInputLimit(claim),part=>'Independent assessment:\n'+JSON.stringify(assessment)+
     '\nRequired acceptance IDs:\n'+JSON.stringify(projectReview?PROJECT_ACCEPTANCE_IDS:acceptanceIds(assessment))+
-    '\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence(encodeDevelopmentPackageEvidence(reviewPayload,mission.project_kind)));
+    '\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence(encodeDevelopmentPackageEvidence({...reviewPayload,projectEvidence:evidenceWith(reviewEvidence,part)},mission.project_kind))));
   // The mission runner's bounded input envelope excludes its system instruction.
   // Apply the same envelope here; count BOTH fields with the provider before
   // reservation. Do not confuse characters with tokens or delete acceptance.
@@ -395,7 +409,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const capability=job.payload.capability;
  const tools=job.role==='work'&&capability==='research'?'research':job.role==='work'&&capability==='analysis'?'calculate':'none';
  const retainedRepairRequest=specificationFollowupStage(mission,saved.jobs,job.id)?.request??retainedSpecificationRepairRequest(claim,saved.jobs);
- const result=await model(claim,retainedRepairRequest?.instruction??(persona+(specificationV2?specificationPatchBase?'\nTARGETED SPECIFICATION REPAIR: Return only JSON {edits:[{before,after}],composerNotes:""}. The server applies these exact edits to the supplied base. Do not return a complete specification.':COMPACT_GAME_INSTRUCTION:'')+(patchContinuation?'\nSTREAM RECOVERY: The supplied candidate already incorporates every fully returned edit from the prior actual response. Only a small measured word excess remains. Return at most TWO tiny edits touching no more than '+remainingPatchCharacters()+' original candidate characters. Do not rewrite paragraphs or repeat completed work. Keep composerNotes empty.':'')+'\n'+(specificationPatchBase?'Return only the bounded exact edits to the supplied specification candidate; no full regeneration.':targetedPatch?'Return only exact before/after edits for the compose candidate in the supplied evidence, resolving the latest independent factual findings. Use measuredLength and any deliverableLengthFeedback to keep the whole result below its word limit with headroom. Preserve prior factual corrections when retrying rejected edits against the original base. Preserve all other content verbatim; the server will apply your edits and send the complete artifact for independent review.':finalWork?FINAL_DELIVERABLE_INSTRUCTION:'Return only the assigned evidence or analysis, with explicit sources, calculations, and findings, in at most 600 words unless this assignment explicitly requires more.')),retainedRepairRequest?.input??context(),tools);
+ const result=await model(claim,retainedRepairRequest?.instruction??(persona+(specificationV2?specificationPatchBase?'\nTARGETED SPECIFICATION REPAIR: Return only JSON {edits:[{before,after}],composerNotes:""}. The server applies these exact edits to the supplied base. Do not return a complete specification.':COMPACT_GAME_INSTRUCTION:'')+(patchContinuation?'\nSTREAM RECOVERY: The supplied candidate already incorporates every fully returned edit from the prior actual response. Only a small measured word excess remains. Return at most TWO tiny edits touching no more than '+remainingPatchCharacters()+' original candidate characters. Do not rewrite paragraphs or repeat completed work. Keep composerNotes empty.':'')+'\n'+(specificationPatchBase?'Return only the bounded exact edits to the supplied specification candidate; no full regeneration.':targetedPatch?'Return only exact before/after edits for the compose candidate in the supplied evidence, resolving the latest independent factual findings. Use measuredLength and any deliverableLengthFeedback to keep the whole result below its word limit with headroom. Preserve prior factual corrections when retrying rejected edits against the original base. Preserve all other content verbatim; the server will apply your edits and send the complete artifact for independent review.':finalWork?FINAL_DELIVERABLE_INSTRUCTION:'Return only the assigned evidence or analysis, with explicit sources, calculations, and findings, in at most 600 words unless this assignment explicitly requires more.')),retainedRepairRequest?.input??requestWithReading(reading,missionInputLimit(claim),context),tools);
  if(targetedPatch){
   const base=patchBase();
   if(typeof base!=='string'||mission.project_id)throw Error('Targeted revision requires a saved ordinary mission candidate');

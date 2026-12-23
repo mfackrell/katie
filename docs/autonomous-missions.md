@@ -31,6 +31,10 @@ same-commit CI results. It cannot execute commands, modify files, create issues 
 PRs, or deploy. Explicitly read-only legacy audit assignments use this adapter too;
 ordinary development assignments retain their approval gate. Incomplete manifests,
 source excerpts and unavailable CI records remain visible coverage limitations.
+The list of files it chooses from covers every directory; names that do not fit are
+counted, the most relevant ones are kept. `docs/developer-orchestrator/general-delivery.md`
+("A plan is written against the repository") describes the selection, which the
+specification of a project uses as well.
 
 Executive operational audits receive bounded saved execution traces only from
 missions delegated by the same actor in the same conversation. They do not receive
