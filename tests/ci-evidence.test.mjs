@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { findEvidence } from "../scripts/ci/evidence.mjs";
+import { PARTS } from "../scripts/ci/shards.mjs";
 
 const key = "d".repeat(64);
 const [sha, base, head] = ["a", "b", "c"].map(x => x.repeat(40));
@@ -9,6 +11,14 @@ const path = ".github/workflows/ci.yml";
 const branch = "integration/change";
 const outcome = { status: "completed", conclusion: "success" };
 const page = (name, items) => ({ total_count: items.length, [name]: items });
+// The names under which GitHub lists the jobs of a run, read from the workflow itself: a job that is added,
+// renamed or divided differently there would otherwise end every reuse without a word.
+const jobNames = readFileSync(new URL("../" + path, import.meta.url), "utf8").split("\njobs:\n")[1]
+  .split(/^ {2}(?=[a-z][a-z-]*:$)/m).slice(1).flatMap(job => {
+    const id = job.split(":")[0], name = /^ {4}name: (.+)$/m.exec(job)?.[1] ?? id;
+    if (name.includes("matrix.shard")) return Array.from({ length: PARTS }, (_, part) => name.replace(/\$\{\{.*?\}\}/, part));
+    return id === "gate" ? id : name;
+  });
 
 function fixture() {
   const env = { GITHUB_REPOSITORY: repo.full_name, GITHUB_REPOSITORY_ID: String(repo.id),
@@ -20,9 +30,7 @@ function fixture() {
   const run = { id: 31, run_attempt: 2, run_number: 3, ...outcome, workflow_id: 200, path,
     event: "pull_request", repository: repo, head_repository: repo, head_branch: branch, head_sha: head,
     updated_at: "2026-04-01T11:01:00Z", pull_requests: [] };
-  const jobs = ["plan", "acceptance", "review-completion", "video-fallback",
-    "Native verifier PostgreSQL and historical visual rejection", "regression (0)",
-    "regression (1)", "regression (2)", "regression (3)", "gate"].map(name => ({
+  const jobs = jobNames.map(name => ({
     name, ...outcome, run_id: 31, run_attempt: 2, head_sha: head,
   }));
   const steps = [

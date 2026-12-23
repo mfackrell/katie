@@ -1,5 +1,10 @@
 // Each partition runs sequentially inside its own disposable runner. Timings
 // influence scheduling only. Discovery, never the timing table, defines coverage.
+
+// The regression runs in this many parts beside each other. Six even ones end with the
+// longest other job; more would only take runners from other work.
+export const PARTS = 6;
+
 function validateInventory(files, seen) {
   if (!Array.isArray(files) || !files.length) throw new Error("Empty test inventory");
   for (const file of files) {

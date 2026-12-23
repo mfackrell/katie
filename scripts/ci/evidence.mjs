@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { PARTS } from "./shards.mjs";
 
 const repository = "mfackrell/katie";
 const workflowPath = ".github/workflows/ci.yml";
 const requiredJobs = [
-  "plan", "regression (0)", "regression (1)", "regression (2)", "regression (3)",
+  "plan", ...Array.from({ length: PARTS }, (_, part) => `regression (${part})`),
   "acceptance", "review-completion", "video-fallback",
   "Native verifier PostgreSQL and historical visual rejection", "gate",
 ];

@@ -58,7 +58,7 @@ function VerifiedWorkspaceSession({children}:{children:React.ReactNode}){
   },[]);
   if(state==='loading')return <main role="status" className="flex min-h-dvh items-center justify-center bg-zinc-950 text-zinc-200">Opening Katie…</main>;
   if(state==='error')return <main role="alert" className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-zinc-950 px-6 text-zinc-100">
-    <p>{message}</p><button type="button" className="underline" onClick={()=>window.location.reload()}>Retry</button>
+    <p>{message}</p><button type="button" className="min-h-11 min-w-11 px-4 underline" onClick={()=>window.location.reload()}>Retry</button>
   </main>;
   return <>{children}</>;
 }

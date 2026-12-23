@@ -17,6 +17,16 @@ test('immutable re-verification workflow never launches coding or repair',()=>{
  assert.doesNotMatch(source, /Autonomous developer|Independent repair agent|git push|git commit|npm run build.*--prod/);
 });
 
+test('a repeated verification runs on the same system as the first one, with the database its tests need',()=>{
+ const jobs=['autonomous-development','project-reverify'].map(name=>readFileSync(`.github/workflows/${name}.yml`,'utf8').split(/^ {2}(?=[a-z][a-z-]*:$)/m).find(job=>job.startsWith('test:')));
+ const [first,repeated]=jobs.map(job=>/^ {4}runs-on: (.+)$/m.exec(job)[1]);
+ assert.equal(repeated,first);
+ for(const job of jobs){
+  assert.match(job,/project-ci\.mjs/);
+  assert.match(job,/if \[ ! -x \/usr\/lib\/postgresql\/16\/bin\/initdb \]; then\n {12}sudo apt-get update\n {12}sudo apt-get install -y postgresql-16\n/);
+ }
+});
+
 test('baseline installation errors are classified only by trusted verifier',()=>{
  const source=readFileSync('scripts/project-ci.mjs','utf8');
  assert.match(source,/project-verification-failure\.json/);

@@ -12,7 +12,7 @@ import {GAME_RULE_CATEGORIES} from '../../scripts/project-game-rules.mjs';
 import {COMPACT_GAME_INSTRUCTION,validateGameSpecificationResponse,compactValidatedGameSpecification,specificationTextHash} from '@/lib/projects/game-specification-transport';
 import {GAME_SPECIFICATION_FORMAT} from '@/lib/projects/game-specification-format';
 import {gameCoverageRepair} from '@/lib/projects/game-coverage-repair.mjs';
-import {validateProjectPlan,projectPlanSchema,specificationView,canonical,digest,type ProjectPlan} from '@/lib/projects/contract';
+import {validateProjectPlan,projectPlanSchema,specificationView,canonical,digest,singleIncrement,type ProjectPlan} from '@/lib/projects/contract';
 import {StartCapacityUnavailable,planCapacityOfProject,startCapacityDetail,startCapacityFeedback,START_CAPACITY_PREFIX,type StartCapacity} from '@/lib/projects/start-capacity';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {approvedPlan,getDevelopmentProjectContext,acceptanceBinding,projectRpc,projectRuns} from '@/lib/projects/store';
@@ -113,7 +113,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const validatedDraft=(draft:string)=>{
   const plan=specificationV2?validateGameSpecificationResponse(draft):validateProjectPlan(parseJSON(draft));
   if(gamePlan&&!plan.game)throw Error('Game specification requires source-grounded rules, a pure engine and registered acceptance');
-  return plan;
+  // The plan of a covered project has one increment. Its reviewer reads it in the form in which it is saved.
+  return lineage?singleIncrement(plan):plan;
  };
  // The starts a plan leads to, measured before it can advance. A mission without a project starts nothing from its plan.
  // An unknown size is no finding for the writer: the draft is kept and measured again.
@@ -639,9 +640,10 @@ export async function runMissionBatch(model=missionModel){
    const transientProvider=error instanceof MissionModelFailure&&['server_error','rate_limit_exceeded'].includes(String(error.partial.providerErrorCode));
    // HTTP clients may expose a transient status with only a generic message.
    // A real denial status must not become retryable because of response text.
+   // A refusal raised in PostgreSQL is an answer too, whatever words it quotes: only the way to it can fail.
    const transientTransport=diagnostic.httpStatus!==undefined
     ?[429,500,502,503,504].includes(diagnostic.httpStatus)
-    :/timeout|timed out|connection|fetch failed|429|rate limit|500|502|503|504/i.test(detail);
+    :!detail.startsWith('Mission state operation failed: {"code":"P0001"')&&/timeout|timed out|connection|fetch failed|429|rate limit|500|502|503|504/i.test(detail);
    const invalidSpecification=error instanceof MissionModelFailure&&!error.partial.repairContextOverflow&&typeof error.partial.specificationValidationFeedback==='string';
    const reconcileAcceptedDevelopment=claim.job.role==='development'&&claim.job.attempts<2;
    // A coding run that was accepted goes on by itself. In a covered project a failed look at it is no failed attempt: the

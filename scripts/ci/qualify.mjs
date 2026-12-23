@@ -5,17 +5,15 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inventory, runFiles } from "../run-tests.mjs";
 import { selectImpact } from "./impact.mjs";
-import { partition, reconcile } from "./shards.mjs";
+import { PARTS, partition, reconcile } from "./shards.mjs";
+
+export { PARTS };
 
 const env = process.env;
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const command = (cmd, ...args) => execFileSync(cmd, args, { encoding: "utf8" }).trim();
 const read = path => JSON.parse(readFileSync(path, "utf8"));
 const output = (name, value) => appendFileSync(env.GITHUB_OUTPUT, name + "=" + value + "\n");
-
-// The regression runs in this many parts beside each other. Six even ones end with the
-// longest other job; more would only take runners from other work.
-export const PARTS = 6;
 
 export function schedule(files, weights, full) {
   const ms = files.reduce((sum, path) => sum + (weights[path] ?? 30000), 0);

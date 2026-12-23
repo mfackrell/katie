@@ -61,5 +61,14 @@ export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.
     // A contract that equals finalContract is counted once, as every plan needs both.
     else { const characters = canonical(specificationView(p)).length; if (characters > SPECIFICATION_LIMIT)
         throw Error(`Specification needs ${characters.toLocaleString('en-US')} characters, maximum ${SPECIFICATION_LIMIT.toLocaleString('en-US')}; a milestone contract that equals finalContract is counted once. Preserve every requirement; state each one once, shorten the instructions and give a milestone contract only the steps that prove that milestone`); } return p; }
+// A Project Director orders one package that covers the whole approved contract (project_package_command). A valid plan in several
+// cumulative milestones becomes that one increment in a covered project, with every instruction in its order; the last milestone
+// already carries the final contract. Nothing is cut: instructions that are too long for one milestone go back to the writer.
+export function singleIncrement(p:ProjectPlan):ProjectPlan{
+ if(p.milestones.length===1)return p;
+ const instruction=p.milestones.map((m,i)=>`${i+1}. ${m.title}: ${m.instruction}`).join('\n');
+ if(instruction.length>3500)throw Error(`This project has one coding milestone. The instructions of these ${p.milestones.length} milestones have ${instruction.length.toLocaleString('en-US')} characters together, maximum 3,500. Write one milestone that delivers the complete outcome: state each instruction once and leave out what the requirements and the final contract say already`);
+ return {...p,milestones:[{title:p.name,contract:p.finalContract,instruction}]};
+}
 export function projectMessage(id: string, status: string, text: string) { return `<!-- katie-project-status:${id}:${status} -->\n\n${text}`; }
 export function projectId(request: string) { const h = createHash('sha256').update('katie-project:' + request).digest('hex'); return h.slice(0, 8) + '-' + h.slice(8, 12) + '-4' + h.slice(13, 16) + '-a' + h.slice(17, 20) + '-' + h.slice(20, 32); }

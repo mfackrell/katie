@@ -27,6 +27,12 @@ function expandSpecificationEvidence(view){
  });
  return expanded;
 }
+// Each case loads the modules anew, but their source stays the same: it is translated once for the whole file.
+const translated=new Map();
+function translate(path){
+ if(!translated.has(path))translated.set(path,ts.transpileModule(readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText);
+ return translated.get(path);
+}
 function modules(overrides={},globals={}){
  for(const [key,value] of Object.entries(overrides))if(key.startsWith('@/'))overrides[resolve(key.slice(2))]=value;
  const cache=new Map();
@@ -38,7 +44,7 @@ function modules(overrides={},globals={}){
   if(!path.endsWith('.ts'))path=existsSync(path+'.ts')?path+'.ts':resolve(path,'index.ts');
   if(cache.has(path))return cache.get(path);
   const exports={};cache.set(path,exports);
-  const code=ts.transpileModule(readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
+  const code=translate(path);
   // Preserve injected test globals while using Node's ordinary JSON realm.
   const bindings={exports,require:n=>n.startsWith('.')?load(resolve(dirname(path),n)):load(n),process,performance,structuredClone,Buffer,Date,JSON,console,Set,Map,URL,URLSearchParams,TextEncoder,TextDecoder,Request,Response,Headers,ReadableStream,AbortController,AbortSignal,File,Blob,fetch,crypto:webcrypto,setTimeout,clearTimeout,setInterval,clearInterval,...globals};
   vm.compileFunction(code,Object.keys(bindings),{filename:path})(...Object.values(bindings));
@@ -399,6 +405,10 @@ test('HTTP status retries retained management transport once without interpretin
   ...[400,401,402,403,404,422,501].map(status=>({error:{name:'HttpError',status,message:'502 rate limit'},retry:false})),
   {error:{name:'HttpError',status:'502',message:'Server Error'},retry:false},
   {error:Error('fetch failed'),retry:true},
+  // A refusal raised in PostgreSQL is an answer, whatever words it quotes; the way to the database can still fail.
+  {error:Error('Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"Opening incomplete, decision not saved: no direct report holds connection_timeout."}'),retry:false},
+  {error:Error('Mission state operation failed: {"code":"57014","details":null,"hint":null,"message":"canceling statement due to statement timeout"}'),retry:true},
+  {error:Error('Mission state operation failed: TypeError: fetch failed'),retry:true},
   {error:{name:'HttpError',status:502,message:'Server Error'},attempts:2,retry:false},
  ];
  for(const item of cases){
