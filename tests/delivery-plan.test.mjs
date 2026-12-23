@@ -224,6 +224,11 @@ test('a run that stopped early never makes the next plan smaller', () => {
   const heavy = deliveryPlan(amend(stopped(3), i => { i.history.native.peakReservedTokens = 90000; i.history.native.runs[1].peakReservedTokens = 90000; }));
   assert.equal(heavy.native.phases.implementation.maxCalls, first.native.phases.implementation.maxCalls);
   assert.ok(heavy.native.phases.implementation.maxTokens > first.native.phases.implementation.maxTokens);
+  // Quick calls do not shorten the time of the runs, slow ones extend it.
+  const paced = seconds => deliveryPlan(amend(resumed(), i => { for (const phase of i.history.phases) phase.seconds = seconds * phase.calls; }));
+  const runSeconds = policy.native.run.secondsPerCall;
+  assert.deepEqual([1, runSeconds, 4 * runSeconds].map(seconds => paced(seconds).basis.observed.native.secondsPerCall), [runSeconds, runSeconds, 4 * runSeconds]);
+  assert.ok(paced(4 * runSeconds).native.maxDispatches > paced(1).native.maxDispatches);
 });
 
 test('the prior of one call holds the longest reply of the worker beside its instructions', () => {

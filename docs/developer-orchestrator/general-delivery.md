@@ -29,7 +29,8 @@ amounts, fail closed) are unchanged.
   the policy's prior for its scope. A run that ended after a few calls shows what
   it used, not what the work needs. When the cap followed the observation alone,
   one run that wrote nothing gave the next one a fifth of the room, and that one
-  could not write anything either.
+  could not write anything either. The same holds for the seconds of a call, from
+  which the number of runs follows.
 - The plan states two different amounts and they must not be confused:
   the **maximum authorized exposure** (what every ledger is raised to cover,
   the worst case) and the **expected cost** (what the remaining work is

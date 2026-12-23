@@ -454,7 +454,8 @@ function assemble(context, contingencyRepairs, contingencyTurnLimit) {
 
   // Wall time: every native call plus one verification pass per resume, implementation and repair round.
   const timed = NATIVE_PHASES.reduce((sum, phase) => ({calls: sum.calls + observed.phases[phase].calls, seconds: sum.seconds + observed.phases[phase].seconds}), {calls: 0, seconds: 0});
-  const secondsPerCall = timed.calls > 0 && timed.seconds > 0 ? Math.max(1, ceilDiv(timed.seconds, timed.calls)) : policy.native.run.secondsPerCall;
+  // Faster calls than the prior do not shorten the time either: too few runs would end the plan before its work.
+  const secondsPerCall = Math.max(policy.native.run.secondsPerCall, timed.calls > 0 && timed.seconds > 0 ? ceilDiv(timed.seconds, timed.calls) : 0);
   const verificationSeconds = safe(policy.native.run.verificationBaseSeconds +
     times(times(scope.contract.scenarios, Math.max(1, scope.contract.profiles), 'scope.contract'), policy.native.run.verificationSecondsPerScenarioProfile, 'scope.contract') +
     times(scope.contract.modelScenarios, policy.native.run.verificationSecondsPerModelScenario, 'scope.contract'), 'scope.contract');
