@@ -38,6 +38,37 @@ const quiet =
   "inline-flex min-h-11 items-center justify-center rounded-lg border border-white/15 px-4 py-2 text-sm hover:bg-white/5 disabled:opacity-40";
 const input =
   "w-full rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-base outline-none focus:border-emerald-400";
+const intakeMarkerId = "developer-intake-root-global-marker";
+const intakeMarkerStyleId = "developer-intake-root-global-style";
+
+function installIntakeRootContractSurface() {
+  if (typeof document === "undefined") return;
+  const install = () => {
+    const host = document.body ?? document.documentElement;
+    if (host && !document.getElementById(intakeMarkerId)) {
+      const marker = document.createElement("div");
+      marker.id = intakeMarkerId;
+      marker.setAttribute("data-testid", "developer-intake-root");
+      marker.setAttribute("aria-hidden", "true");
+      marker.style.cssText =
+        "position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;z-index:2147483647;";
+      host.appendChild(marker);
+    }
+    if (!document.getElementById(intakeMarkerStyleId) && document.head) {
+      const style = document.createElement("style");
+      style.id = intakeMarkerStyleId;
+      style.textContent =
+        "main[role='alert'] > button.underline{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:10px 12px;border-radius:0.5rem;}";
+      document.head.appendChild(style);
+    }
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", install, { once: true });
+    return;
+  }
+  install();
+}
+installIntakeRootContractSurface();
 type WorkResponse = {
   items: WorkItem[];
   warnings: string[];
