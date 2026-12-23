@@ -79,7 +79,7 @@ function fixture({prior=null,receipt,grants=[],grantError=null,consumed=grants.l
  const task={id:randomUUID(),agent_id:randomUUID(),actor_id:randomUUID(),chat_id:randomUUID(),snapshot:{...config},definition_version:1,kind:'development',initial_input:'Saved task',input:'Saved task',
   request_id:'agent:request',status:'submitted',details:null,repository_id:randomUUID(),repository_full_name:'owner/repo',
   external:{attempted:true,issueNumber:7,issueUrl:'https://github.com/owner/repo/issues/7',...(approval?{developerApprovalId:approval,developerDispatchSince:'2026-01-01T00:00:00Z',developerReleaseSha:release}:{}),...(prior?{receipt:prior}:{})}};
- const diagnostics=JSON.stringify({taskId:task.id,runId:'99',completed:false,wipCheckpoint:{runId:'99',runAttempt:'1',checkpointSha:checkpoint,completedCheckpointSha:head},snapshots:[{label:'final',head}]});
+ const diagnostics=JSON.stringify({taskId:task.id,runId:'99',completed:false,wipCheckpoint:{runId:'99',runAttempt:'1',checkpointSha:checkpoint,completedCheckpointSha:head,phase:'implementation',lastCompleted:{checkpointSha:head}},snapshots:[{label:'final',head}]});
  const state={writes:0,evidence:[],rpc:[],requests:[],grantQueries:0,approvalQueries:0,grantError,approvalError,diagnostics,runUpdatedAt:'2026-01-02T00:00:00Z'};
  const db={
   from(table){const q={select:()=>q,eq:()=>q,
@@ -92,6 +92,8 @@ function fixture({prior=null,receipt,grants=[],grantError=null,consumed=grants.l
    if(name==='developer_checkpoint_evidence_read')return {data:state.evidence.find(row=>row.p_task===args.p_task&&row.p_run===args.p_run)?{status:'stored'}:null,error:null};
    if(name==='developer_checkpoint_evidence_store'){state.evidence.push(args);return {data:{stored:true,existing:false,status:args.p_status},error:null};}
    if(name==='developer_checkpoint_evidence_pending')return {data:pending,error:null};
+   // A grant of an older host names no run.
+   if(name==='developer_run_position')return {data:{latest:grants.length?{approvalId:approval,grantId:grants[0].id,runId:null,runAttempt:null,withoutRecord:false,startCheckpoint:null}:null,withoutRecord:[]},error:null};
    return {data:null,error:{message:'unexpected function '+name}};
   }};
  const run={id:99,status:'completed',conclusion:'failure',event:'workflow_dispatch',repository:{full_name:'owner/repo'},head_repository:{full_name:'owner/repo'},head_branch:'main',head_sha:release,run_attempt:1,
@@ -234,7 +236,7 @@ test('the server wires durable evidence into authentication, reconciliation and 
  const source=readFileSync('lib/agents/development.ts','utf8');
  const within=(start,end)=>{const from=source.indexOf(start);assert.ok(from>=0,start);const to=source.indexOf(end,from+start.length);assert.ok(to>from,end);return source.slice(from,to);};
  const authentication=within('export async function authenticatedLifecycleCheckpoint(','\n}\n');
- assert.match(authentication,/loadRecoveryDiagnostics\(\{task,repository:task\.repository_full_name,github:authenticatedReader,evidence:checkpointEvidenceStore\(db,\{write:true\}\)\}\)/);
+ assert.match(authentication,/loadRecoveryDiagnostics\(\{task:source,repository:task\.repository_full_name,github:authenticatedReader,evidence:checkpointEvidenceStore\(db,\{write:true\}\)\}\)/);
  const periodic=within('export async function dispatchOwnerRenewedNativeDevelopment() {','\n}\n');
  assert.match(periodic,/^export async function dispatchOwnerRenewedNativeDevelopment\(\) \{\n await storePendingCheckpointEvidence\(\)\.catch\(\(\)=>0\);\n/,'upkeep runs every pass and can never fail the dispatcher');
  const reconcile=within('export async function reconcileDevelopment(','\n}\n');

@@ -2,15 +2,15 @@ import {authenticateTask4aVerifierRelease} from '../../scripts/benchmark/task4a-
 import {task4aVerifierReader,validateTask4aVerifierCheckpoint} from '../../scripts/benchmark/task4a-verifier-recovery.mjs';
 import {authenticateTask4aFailedRun,loadTask4aLinkedDiagnostics} from '../../scripts/benchmark/task4a-failed-run-link.mjs';
 import {encodeDeveloperHandoff,readDeveloperHandoff,classifyDeveloperDispatchAuthority,type DeveloperDispatchPayload} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
-import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryContinued,FirstRunBaseline,DispatchStop} from '@/lib/projects/lifecycle-owner-types';
+import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryContinued,FirstRunBaseline,DispatchStop,GrantedRuns} from '@/lib/projects/lifecycle-owner-types';
 import deliveryPolicy from '@/config/delivery-policy.json';
-import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,fruitlessDispatchWait,samePosition,endsWithDeployment,RELEASE_UNQUALIFIED,recordLifecycleImpediment,recordDispatchRefusal,recordDispatchPause,type SavedPosition} from '@/lib/projects/delivery-impediments';
+import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,impedimentText,fruitlessDispatchWait,samePosition,movedPosition,endsWithDeployment,DISPATCH_PAUSE_EVENT,RUN_EVIDENCE_PENDING,RELEASE_UNQUALIFIED,recordLifecycleImpediment,recordDispatchRefusal,recordDispatchPause,type SavedPosition} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
 import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval} from '@/lib/projects/delivery-upkeep';
 import {awaitsDecision,commitOnStandingAuthorization,projectStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
-import {loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence} from '../../scripts/benchmark/native-wip-recovery.mjs';
+import {loadRecoveryDiagnostics,usableCompletedEvidence,validateRecoveryRecords,loadRetainedOrdinaryRecoveryDiagnostics,captureRecoveryEvidence,recordedRefs,unrecordedRunStart,artifactDigest} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {checkpointEvidenceStore} from '../../scripts/benchmark/native-checkpoint-evidence.mjs';
 import {NATIVE_RUN_POLICY,NATIVE_STOP_KINDS,nativeStopContinuable,nativeCapacityFunctionAbsent} from '../../scripts/benchmark/native-run-policy.mjs';
 import {lifecycleProposalFromSnapshot,deliveryProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
@@ -142,23 +142,33 @@ function github() {
 // refusal over as the REST layer's response body, so the code is read from that body as well.
 const databaseFunctionAbsent=(error:{message?:string}|null|undefined)=>nativeCapacityFunctionAbsent(error)||nativeCapacityFunctionAbsent({code:databaseCode(error)});
 
-// A task that never ran has no checkpoint of its own: its first plan starts from the commit its first run starts
-// from. The database attests that commit and that nothing of the task ran; the repository proves the commit exists
-// and that no run of the task left a durable checkpoint. Null when the database attests no first run.
-async function firstRunEvidence(task:AgentTask,context:NonNullable<Awaited<ReturnType<typeof getDevelopmentProjectContext>>>,project:Record<string,unknown>,snapshot:LifecycleSnapshot,client:ReturnType<typeof github>){
+// The granted runs of a task, and which of them left no usable record. Null for a database from before that knowledge:
+// every rule then stays as it was. An answer that cannot be read is an error, never "no such run".
+async function grantedRuns(taskId:string):Promise<GrantedRuns|null>{
+ const read=await getSupabaseAdminClient().rpc<GrantedRuns|null>('developer_run_position',{p_task:taskId});
+ if(read.error&&databaseFunctionAbsent(read.error))return null;
+ if(read.error)throw Error('Granted runs of the task unavailable');
+ return read.data;
+}
+
+// A task without a usable run has no checkpoint of its own: its first plan starts from the commit its first run starts
+// from. The database attests that commit and that no granted run of the task left a usable record; the repository proves
+// the commit exists and that no other run of the task left a durable checkpoint. Null when the database attests no
+// first run.
+async function firstRunEvidence(task:AgentTask,context:NonNullable<Awaited<ReturnType<typeof getDevelopmentProjectContext>>>,project:Record<string,unknown>,snapshot:LifecycleSnapshot,client:ReturnType<typeof github>,runs:GrantedRuns|null){
  const attested=await getSupabaseAdminClient().rpc<FirstRunBaseline|null>('developer_first_run_baseline',{p_task:task.id});
  // A database from before the first-run baseline: every task keeps exactly the rules it had.
  if(attested.error&&databaseFunctionAbsent(attested.error))return null;
  if(attested.error)throw Error('First-run baseline unavailable');
  const baseline=attested.data;
  if(!baseline)return null;
- // Only a task the database attests never ran is checked here; every other task keeps its existing checks.
+ // Only a task the database attests has no usable run is checked here; every other task keeps its existing checks.
  if(project.approved_hash!==context.scopeHash||project.approval_hash!==project.approved_hash)throw Error('Approved project scope is unavailable or changed');
  if(baseline.kind!=='first-run-baseline'||baseline.taskId!==task.id||baseline.projectId!==context.projectId||baseline.scopeHash!==context.scopeHash||
   baseline.checkpointSha!==context.baseSha||!/^[a-f0-9]{40}$/.test(baseline.checkpointSha)||baseline.runId!=='')throw Error('First-run baseline differs from the approved binding');
  const [owner,repo]=String(task.repository_full_name).split('/');
  const refs=await client.git.listMatchingRefs({owner,repo,ref:'tags/katie-wip/'+task.id+'/'});
- if(refs.data.length)throw Error('A durable checkpoint exists for a task the database attests never ran');
+ if(recordedRefs(refs.data,task.id,runs).length)throw Error('A durable checkpoint exists for a task the database attests never ran');
  const commit=await client.git.getCommit({owner,repo,commit_sha:baseline.checkpointSha});
  if(commit.data.sha!==baseline.checkpointSha)throw Error('First-run start commit unavailable');
  const record={taskId:task.id,projectId:context.projectId,originalBaselineSha:context.baselineSha,baseSha:context.baseSha,
@@ -187,8 +197,9 @@ export async function authenticatedLifecycleCheckpoint(taskId:string,approvedCon
  const snap=await db.rpc<LifecycleSnapshot>('benchmark_lifecycle_snapshot',{p_task:taskId});
  if(snap.error||!snap.data)throw Error('Authoritative lifecycle snapshot unavailable');
  if(approvedContinuation&&(snap.data.authorityKind!=='ordinary-developer'||snap.data.approvalId!==approvedContinuation))throw Error('Continuation approval changed');
+ const runs=!failedRunLink&&!failedVerifier&&snap.data.authorityKind==='ordinary-developer'?await grantedRuns(taskId):null;
  if(!failedRunLink&&!failedVerifier&&snap.data.authorityKind==='ordinary-developer'){
-  const first=await firstRunEvidence(task,context,project,snap.data,client);
+  const first=await firstRunEvidence(task,context,project,snap.data,client,runs);
   if(first)return first;
  }
  const unusedRenewal=!approvedContinuation&&task.status==='dispatching'?snap.data.expiredUnusedRenewal:null;
@@ -204,16 +215,28 @@ export async function authenticatedLifecycleCheckpoint(taskId:string,approvedCon
   return binary?Buffer.from(result.data as ArrayBuffer):result.data;
  };
  const authenticatedReader=failedVerifier?await task4aVerifierReader(reader):reader;
+ // When the latest granted run left no usable record, the task stands at the checkpoint that run started from. The
+ // record of the run that saved this checkpoint is then authenticated in its place, by the same rules.
+ const unrecorded=unrecordedRunStart(task,runs),source=unrecorded?.task??task;
  // The artifact is used while it exists and kept durably; once it expired the stored copy is verified instead.
- const {record,diagnostics}=await (failedRunLink?loadTask4aLinkedDiagnostics({task,evidence:failedRunLink,github:reader}):loadRecoveryDiagnostics({task,repository:task.repository_full_name,github:authenticatedReader,evidence:checkpointEvidenceStore(db,{write:true})}));
+ const {record,diagnostics,completedEvidence}=await (failedRunLink?loadTask4aLinkedDiagnostics({task,evidence:failedRunLink,github:reader}):loadRecoveryDiagnostics({task:source,repository:task.repository_full_name,github:authenticatedReader,evidence:checkpointEvidenceStore(db,{write:true})}))
+  .then(loaded=>({...loaded,completedEvidence:loaded.record&&usableCompletedEvidence(loaded.record,loaded.diagnostics)})).catch(error=>{
+   // What the latest granted run left cannot be used. Until the database has recorded that, the run may only be late.
+   if(!unrecorded&&runs?.latest?.runId&&runs.latest.recorded===false&&/^NATIVE_WIP_RECOVERY_DENIED: /.test(error instanceof Error?error.message:''))
+    throw new LifecycleImpediment(RUN_EVIDENCE_PENDING,{runId:runs.latest.runId});
+   throw error;
+  });
  if(!record)throw Error('Authenticated checkpoint required');
- await validateRecoveryRecords({record,completedEvidence:recoveryCompletedEvidence(record,diagnostics),task,context,project,
+ await validateRecoveryRecords({record,completedEvidence,task,context,project,
   trialId:snap.data.snapshot.approval.trial_id,authorityKind:snap.data.authorityKind,accountId:snap.data.accountId,
   readOne:async(table:string,column:string,value:string)=>{const r=await db.from(table).select('*').eq(column,value).maybeSingle<Record<string,unknown>>();if(r.error||!r.data)throw Error('Recovery provenance unavailable');return r.data;}});
  const [owner,repo]=task.repository_full_name.split('/');
- const refs=await client.git.listMatchingRefs({owner,repo,ref:'tags/katie-wip/'+taskId+'/'});
- if(!refs.data.length||refs.data.length>=1000)throw Error('Recovery checkpoint inventory unavailable');
- const ordered=refs.data.map(r=>{const suffix=r.ref.slice(('refs/tags/katie-wip/'+taskId+'/').length),m=suffix.match(/^(\d+)-(\d+)\/(\d+)$/);if(!m)throw Error('Invalid checkpoint reference');return {ref:r.ref,sha:r.object.sha,parts:m.slice(1).map(BigInt)};})
+ const listed=await client.git.listMatchingRefs({owner,repo,ref:'tags/katie-wip/'+taskId+'/'});
+ // Tags without a record prove nothing and are left out: those of a run without a record, and one that a failed save of
+ // the recorded run left behind. Every other tag counts.
+ const refs=recordedRefs(listed.data,taskId,runs,{record,diagnostics});
+ if(!refs.length||listed.data.length>=1000)throw Error('Recovery checkpoint inventory unavailable');
+ const ordered=refs.map(r=>{const suffix=r.ref.slice(('refs/tags/katie-wip/'+taskId+'/').length),m=suffix.match(/^(\d+)-(\d+)\/(\d+)$/);if(!m)throw Error('Invalid checkpoint reference');return {ref:r.ref,sha:r.object.sha,parts:m.slice(1).map(BigInt)};})
   .sort((a,b)=>{for(let i=0;i<3;i++)if(a.parts[i]!==b.parts[i])return a.parts[i]>b.parts[i]?-1:1;return 0;});
  if(ordered[0].sha!==record.checkpointSha||ordered[0].ref!==record.ref)throw Error('Latest durable checkpoint changed');
  const commit=await client.git.getCommit({owner,repo,commit_sha:record.checkpointSha});
@@ -221,6 +244,8 @@ export async function authenticatedLifecycleCheckpoint(taskId:string,approvedCon
  if(commit.data.tree.sha!==record.sourceTreeSha||commit.data.parents[0]?.sha!==record.completedCheckpointSha||
   digest(JSON.parse(commit.data.message))!==digest(metadata))throw Error('Checkpoint metadata differs');
  const checkpoint={...record,scopeHash:record.approvedScopeHash,runId:String(record.runId),releaseSha};
+ // The approval of the run without a record holds the checkpoint that run started from. It is exactly this one.
+ if(unrecorded&&digest(checkpoint)!==digest(unrecorded.start))throw Error('The checkpoint before the run without a record differs from its authenticated evidence');
  if(unusedRenewal){
   const authority=snap.data.snapshot.approval as {developer_authority?:{checkpoint?:unknown}};
   if(digest(checkpoint)!==digest(authority.developer_authority?.checkpoint))throw Error('Expired unused approval checkpoint differs from authenticated retained evidence');
@@ -270,6 +295,32 @@ function ungrantedDispatchStop(task:AgentTask,receipt:{stop?:string;continuable?
  return {kind:receipt.stop??'infrastructure',continuable:receipt.stop?receipt.continuable===true:true,phase:'dispatch',approvalId,
   claimedAt:String(task.external.developerDispatchSince),releaseSha:typeof task.external.developerReleaseSha==='string'?task.external.developerReleaseSha:null,
   detail:'Workflow run '+runId+' ended without an execution grant'+(receipt.stopDetail?.detail?': '+receipt.stopDetail.detail:'.')};
+}
+
+// The workflow run that took the execution grant of the dispatch a task's saved state names, or null while no run did.
+// Two runs can belong to one dispatch, so an unread answer ends the look: the receipt of the other run is never taken.
+async function grantedDispatchRun(task:AgentTask){
+ const claimed=claimedDispatchApproval(task.external);
+ if(claimed===null||task.external.verificationSince||task.external.providerExecutionRelease||task.external.checkpointRecoveryAuthorizationId)return null;
+ const latest=(await grantedRuns(task.id))?.latest;
+ return latest?.approvalId===claimed&&latest.runId!==null?Number(latest.runId):null;
+}
+// Whether a completed run has been over long enough for everything it left to be listed.
+const runSettled=(run:{updated_at:string})=>Date.now()-Date.parse(run.updated_at)>=NATIVE_RUN_POLICY.checkpointEvidence.unavailableAfterSeconds*1000;
+// The receipt of a granted run that is over and left none that can be read. It says only what the server observed: the
+// run ended. It names no check, no commit and no pull request, and its phase marks it as the server's observation.
+const unreportedRun=(repository:string,issue:number,run:{id:number;conclusion:string|null})=>({version:1,repository,run_id:run.id,issue_number:issue,pr_url:null,outcome:'BLOCKED',
+ checks:{build:'',test:'',review:'',repair:'',retest:'',final_review:''},stop:{kind:'infrastructure',phase:'server-observed',continuable:true,
+  detail:'The workflow run ended ('+(run.conclusion??'no conclusion')+') and left no completion receipt that can be read. The server observed this end; the run did not report it.'}});
+// A granted run that ended while nobody waited for it leaves its dispatch open. Its receipt is read now, or the end the
+// server observes is recorded (reconcileDevelopment). Only the row that was read is written.
+async function recoverEndedRun(task:AgentTask){
+ const seen=(task as AgentTask&{updated_at?:unknown}).updated_at,runId=['dispatching','submitted'].includes(task.status)?await grantedDispatchRun(task):null;
+ if(runId===null||typeof seen!=='string')return false;
+ const {owner,repo}=await repository(task),run=(await github().actions.getWorkflowRun({owner,repo,run_id:runId})).data;
+ if(run.status!=='completed'||!runSettled(run))return false;
+ const context=await getDevelopmentProjectContext(task.id);
+ return context!==null&&!['dispatching','submitted'].includes((await reconcileDevelopment(task,acceptanceBinding(context),undefined,seen)).status);
 }
 
 // A capacity-denied package can have paid, settled work but no changed source.
@@ -621,6 +672,12 @@ const DISPATCH_CLAIMS_READ=20;
 // The position an approval starts its run from, read from its recorded checkpoint without the rest of that record.
 const APPROVAL_POSITION=Object.entries({kind:'kind',version:'version',checkpointSha:'checkpointSha',completedSha:'completedCheckpointSha',treeSha:'sourceTreeSha',phase:'phase'})
  .map(([name,field])=>name+':developer_authority->checkpoint->>'+field).join(',')+',nextAction:developer_authority->checkpoint->lastCompleted->adaptiveRepair->>nextAction';
+// The position a stopped task goes on from, authenticated now and read like the next approval will record it.
+async function stoppedPosition(taskId:string):Promise<SavedPosition>{
+ const at=(await authenticatedLifecycleCheckpoint(taskId)).checkpoint as Record<string,unknown>,text=(value:unknown)=>value===undefined||value===null?null:String(value);
+ return {kind:text(at.kind),version:text(at.version),checkpointSha:text(at.checkpointSha),completedSha:text(at.completedCheckpointSha),treeSha:text(at.sourceTreeSha),phase:text(at.phase),
+  nextAction:text((at.lastCompleted as {adaptiveRepair?:{nextAction?:unknown}}|null|undefined)?.adaptiveRepair?.nextAction)};
+}
 
 // Whether nothing was granted for an approval: it is unconsumed and no execution grant names it. Null when that
 // cannot be read: a failed read is no answer, and no answer is never "nothing was granted".
@@ -640,6 +697,32 @@ async function planAwaitsClaim(task:AgentTask):Promise<boolean>{
  const approval=await getSupabaseAdminClient().from('benchmark_native_spending_approvals').select('deadline,consumed_at,revoked_at')
   .eq('id',String(task.external.developerApprovalId)).eq('task_id',task.id).maybeSingle<{deadline:string;consumed_at:string|null;revoked_at:string|null}>();
  return Boolean(approval.error)||Boolean(approval.data&&approval.data.consumed_at===null&&approval.data.revoked_at===null&&Date.parse(approval.data.deadline)>Date.now());
+}
+
+// Whether a coding task already goes on: its dispatch is on its way, or its newest approval can still be claimed. A step
+// that failed because another pass or the mission worker was faster is no impediment: nothing is owed to that task.
+async function goesOn(taskId:string):Promise<boolean>{
+ const task=await readTask(taskId).catch(()=>null);
+ return task!==null&&task.status!=='blocked'&&(task.status!=='dispatching'||claimedDispatchApproval(task.external)!==null||await planAwaitsClaim(task));
+}
+
+// Why the first plan of a task that never ran could not be made, as the upkeep recorded it since the task's first
+// approval; null when nothing is recorded or a plan is decided. In a covered project the task stops with that reason
+// like after a coding run. The upkeep goes on trying, and project_delivery_step_owed, which reads only stopped tasks,
+// says when the manager decides instead.
+async function firstPlanImpediment(task:AgentTask,projectId:string):Promise<{text:string|null;covered:boolean}|null>{
+ if(!firstRunCandidate(task.external)||awaitsDispatchClaim(task.external))return null;
+ const db=getSupabaseAdminClient();
+ try{
+  const newest=await db.from('benchmark_native_spending_approvals').select('owner_id,created_at,previous_developer_approval_id').eq('task_id',task.id).is('trial_id',null)
+   .order('created_at',{ascending:false}).limit(1).maybeSingle<{owner_id:string;created_at:string;previous_developer_approval_id:string|null}>();
+  if(newest.error)throw Error('The newest approval of the task is unavailable');
+  if(!newest.data||newest.data.previous_developer_approval_id!==null)return null;
+  const latest=await latestImpediment(projectId,task.id);
+  if(!latest||!(Date.parse(latest.created_at)>Date.parse(newest.data.created_at)))return null;
+  return {text:impedimentText(latest.data.reason,latest.data.detail??null),covered:await standingAuthorization(db as unknown as StandingDb,newest.data.owner_id,projectId)!==null};
+ // Not known in this look: the task and its text stay as they are.
+ }catch{return {text:task.details??null,covered:false};}
 }
 
 // The state of every development workflow run created between two instants (milliseconds), of every event.
@@ -772,6 +855,7 @@ export async function prepareLifecycleOwnerProposal(taskId:string):Promise<{stat
   }
  }catch(error){
   if(benchmarkArm)throw error;
+  if(await goesOn(taskId))return {state:'none',reasons:['The coding task went on while its proposal was prepared.']};
   const impediment=impedimentOf(error,'proposal_failed');
   if(!projectId)projectId=await getDevelopmentProjectContext(taskId).then(context=>context?.projectId??null,()=>null);
   await recordLifecycleImpediment({taskId,projectId,impediment,snapshotHash});
@@ -831,14 +915,21 @@ export async function maintainDeliveryAuthorizations(){
  };
  // Bounded per pass and rotated, so a dispatch that cannot be decided yet never keeps the others from being checked.
  const claims=(read.data??[]).filter(silent),first=Math.floor(Date.now()/60000);
- let checks=0;
- for(let index=0;index<claims.length&&checks<limits.maxActionsPerPass;index++){
+ let checks=0,looks=0;
+ for(let index=0;index<claims.length&&(checks<limits.maxActionsPerPass||looks<limits.maxActionsPerPass);index++){
   const task=claims[(first+index)%claims.length];
   // The approval the task names as claimed; only the dispatch of a delivery authorization is checked here.
   const named=await db.from('benchmark_native_spending_approvals').select('id,task_id,project_id,previous_developer_approval_id,developer_authority')
    .eq('id',String((task.external as {developerApprovalId?:unknown}).developerApprovalId)).eq('task_id',task.id).maybeSingle<DeliveryApproval>();
-  // The database answers first: a granted run in flight is left alone without any repository call.
-  if(named.error||!named.data||named.data.developer_authority?.deliveryAuthorization?.kind!=='delivery-authorization-v1'||!await dispatchUngranted(named.data.id))continue;
+  if(named.error||!named.data||named.data.developer_authority?.deliveryAuthorization?.kind!=='delivery-authorization-v1')continue;
+  // The database answers first. A granted run in flight costs one look at that run, under a bound of its own; a run that
+  // ended and was never reported is recorded now.
+  if(!await dispatchUngranted(named.data.id)){
+   if(looks++<limits.maxActionsPerPass)try{if(await recoverEndedRun(await readTask(task.id)))summary.acted++;}
+   catch(error){console.warn('[Delivery upkeep] Ended run check failed',error instanceof Error?error.message:'Unknown failure');}
+   continue;
+  }
+  if(checks>=limits.maxActionsPerPass)continue;
   checks++;summary.inspected++;
   try{if(await recoverLostDispatch(named.data,await readTask(task.id)))summary.acted++;}
   catch(error){console.warn('[Delivery upkeep] Lost dispatch check failed',error instanceof Error?error.message:'Unknown failure');}
@@ -861,10 +952,10 @@ export async function maintainDeliveryAuthorizations(){
  const dispatchPause=async(task:{id:string;external:unknown},projectId:string)=>{
   const history=(event:string)=>db.from('project_events').select('data,created_at').eq('project_id',projectId).eq('event',event)
    .eq('data->>taskId',task.id).order('created_at',{ascending:false}).limit(DISPATCH_CLAIMS_READ).returns<{data:{approvalId?:unknown;releaseSha?:unknown;runs?:unknown};created_at:string}>();
-  const [claims,losses]=await Promise.all([history('developer_native_dispatch_claimed'),history(DISPATCH_LOST_EVENT)]);
-  if(claims.error||losses.error){console.warn('[Delivery upkeep] Dispatch history could not be read');return Infinity;}
+  const [claims,losses,pauses]=await Promise.all([history('developer_native_dispatch_claimed'),history(DISPATCH_LOST_EVENT),history(DISPATCH_PAUSE_EVENT)]);
+  if(claims.error||losses.error||pauses.error){console.warn('[Delivery upkeep] Dispatch history could not be read');return Infinity;}
   const own=(approvals.data??[]).filter(approval=>approval.task_id===task.id);
-  return fruitlessDispatchWait((claims.data??[]).map(claim=>{
+  const row=(claims.data??[]).map(claim=>{
    // A claim whose approval was not read ends the row, like a run that brought the task forward.
    const index=own.findIndex(approval=>approval.id===claim.data.approvalId),approval=own[index],next=own[index-1];
    // A granted run is measured by the position the next approval starts from. What the latest one left behind is not
@@ -872,7 +963,13 @@ export async function maintainDeliveryAuthorizations(){
    const fruitless=Boolean(approval)&&(approval.consumed_at===null||(next?samePosition(next,approval):null));
    return {claimedAt:Date.parse(claim.created_at),releaseSha:typeof claim.data.releaseSha==='string'?claim.data.releaseSha:null,fruitless,
     ran:!(losses.data??[]).some(loss=>loss.data.approvalId===claim.data.approvalId&&loss.data.runs===0)};
-  }),process.env.VERCEL_GIT_COMMIT_SHA??null,Date.now());
+  }),wait=fruitlessDispatchWait(row,process.env.VERCEL_GIT_COMMIT_SHA??null,Date.now());
+  // Before a wait after a granted run begins, the position that run left is read once. When it is another one than the
+  // run started from, the run brought the task forward and nothing waits.
+  const latest=own.find(approval=>approval.id===claims.data?.[0]?.data.approvalId);
+  if(!(wait>0)||row[0].fruitless!==null||!latest||(pauses.data??[]).some(pause=>pause.data.approvalId===latest.id))return wait;
+  summary.acted++;
+  return movedPosition(latest,await stoppedPosition(task.id).catch(()=>null))?0:wait;
  };
  // The same impediment on an unchanged state waits for its retry delay. A missing deployment is no part of that state:
  // once production runs the head of main the step is made without waiting. Asked at most once per pass.
@@ -880,6 +977,8 @@ export async function maintainDeliveryAuthorizations(){
  const backsOff=async(authority:{project_id:string},taskId:string,snapshotHash:string|null)=>{
   const latest=await latestImpediment(authority.project_id,taskId);
   if(!impedimentBacksOff(latest,snapshotHash))return false;
+  // The wait for what an ended run left is over as soon as that is recorded.
+  if(latest!.data.reason===RUN_EVIDENCE_PENDING)return (await grantedRuns(taskId).catch(()=>null))?.latest?.recorded!==true;
   return !endsWithDeployment(latest!.data.reason)||!await(qualified??=qualifiedOrdinaryDevelopmentRelease().then(release=>release!==null,()=>false));
  };
  for(const task of tasks.data){
@@ -951,6 +1050,7 @@ export async function maintainDeliveryAuthorizations(){
     await commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,fresh.data);
    }
   }catch(error){
+   if(await goesOn(task.id))continue;
    const impediment=impedimentOf(error,'upkeep_failed');
    await recordLifecycleImpediment({taskId:task.id,projectId:authority.project_id,impediment,snapshotHash});
   }
@@ -963,11 +1063,17 @@ async function repository(task: AgentTask) {
   const [owner, repo] = data.repository_full_name.split("/");
   return { owner, repo, fullName: data.repository_full_name };
 }
-async function save(task: AgentTask, status: string, details: string | null, external = task.external, assignmentLease?:string) {
+async function save(task: AgentTask, status: string, details: string | null, external = task.external, assignmentLease?:string, seen?:string) {
   if(assignmentLease){
     const saved=await agentRpc<AgentTask | false>("save_project_development_dispatch",{p_id:task.id,p_lease:assignmentLease,p_status:status,p_detail:details,p_external:external});
     if(!saved)throw Error("Development dispatch worker lease is stale; saved execution evidence was not overwritten");
     return saved;
+  }
+  if(seen){
+    // Only the exact row that was read: any concurrent transition leaves it untouched.
+    const saved=await getSupabaseAdminClient().from("agent_tasks").eq("id",task.id).eq("request_id",task.request_id).eq("updated_at",seen).updateReturning<{id:string}>({status,details,external,updated_at:new Date().toISOString()},"id");
+    if(saved.error||saved.data?.length!==1)throw Error("The development task changed while its run was read; nothing was overwritten");
+    return { ...task, status, details, external };
   }
   const { error } = await getSupabaseAdminClient().from("agent_tasks").eq("id", task.id).eq("request_id", task.request_id).update({ status, details, external, updated_at: new Date().toISOString() });
   if (error) throw new Error("Unable to persist development status");
@@ -1079,6 +1185,8 @@ export async function dispatchDevelopment(task: AgentTask, project?: Context, as
           return persist(task,'dispatching','The authority of this coding task could not be prepared yet. Nothing was sent; it is prepared again automatically.');
         }
         if(delegated.error||delegated.data!==true)return persist(task,'blocked','Delegated native capacity or scope is unavailable; the responsible manager must resolve the exception.');
+        const impeded=await firstPlanImpediment(task,project.projectId);
+        if(impeded)return persist(task,impeded.covered?'blocked':'dispatching',impeded.text);
         return persist(task,'dispatching','Native task authority derived from the original owner envelope and management delegation. Awaiting trusted dispatch.');
       }
       return persist(task,'dispatching','Waiting for authenticated original Developer resource authority and trusted native dispatch. No external work has been submitted.');
@@ -2152,8 +2260,8 @@ async function markedIssue(client:ReturnType<typeof github>,binding:{owner:strin
   return issues.data.find(i => !i.pull_request && i.user?.login.toLowerCase() === binding.owner.toLowerCase() && i.title.startsWith("[agent]") && (i.body ?? "").length <= 65536 && i.body?.includes(marker(task)));
 }
 
-export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcceptanceBinding, assignmentLease?:string) {
-  const persist=(current:AgentTask,status:string,detail:string|null,external=current.external)=>save(current,status,detail,external,assignmentLease);
+export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcceptanceBinding, assignmentLease?:string, seen?:string) {
+  const persist=(current:AgentTask,status:string,detail:string|null,external=current.external)=>save(current,status,detail,external,assignmentLease,seen);
   if(!project&&typeof task.external.projectId==='string'){const binding=await getDevelopmentProjectContext(task.id);if(!binding||binding.projectId!==task.external.projectId)throw Error('Saved project binding unavailable');project=acceptanceBinding(binding);}
   if(task.external.developerApprovalId&&!task.external.developerDispatchSince)return persist(task,task.status,'Waiting for the authenticated ordinary resource dispatch; original checkpoint and receipt remain preserved.');
   const deadline = Date.now() + 60_000;
@@ -2186,10 +2294,17 @@ export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcc
   const verificationOnly=Number.isFinite(verificationSince);
   const workflowId=verificationOnly?'project-reverify.yml':'autonomous-development.yml';
   const workflowPath='.github/workflows/'+workflowId;
-  const runs = await client.actions.listWorkflowRuns({ owner: binding.owner, repo: binding.repo, workflow_id: workflowId, per_page: 20 });
-  for (const run of runs.data.workflow_runs) {
+  // Only the run that took the execution grant of this dispatch can report it. When the database knows that run, it is
+  // read by its number, however many runs came after it. Otherwise it is looked for among the latest runs.
+  const granted = await grantedDispatchRun(task);
+  const runs = granted !== null
+    ? [(await client.actions.getWorkflowRun({ owner: binding.owner, repo: binding.repo, run_id: granted })).data]
+    : (await client.actions.listWorkflowRuns({ owner: binding.owner, repo: binding.repo, workflow_id: workflowId, per_page: 20 })).data.workflow_runs;
+  for (const run of runs) {
     if (Date.now() > deadline - 15_000) return persist(task, task.status, "Refresh reached its bounded time window before finding a verified receipt. The existing mission worker will check again.");
-    if(typeof task.external.developerDispatchSince==='string'&&(new Date(run.created_at).getTime()<Date.parse(task.external.developerDispatchSince)||run.head_sha!==task.external.developerReleaseSha||(task.external.lifecycleProposalId&&(run.event!==(task.external.developerDispatchEvent==='workflow_dispatch'||task.external.receipt?'workflow_dispatch':'issues')||run.id===(task.external.receipt as {run_id?:number}|undefined)?.run_id))))continue;
+    // The saved receipt of a stopped or finished task already is the one of the granted run.
+    if(granted!==null&&['blocked','ready'].includes(task.status)&&(task.external.receipt as {run_id?:number}|undefined)?.run_id===run.id)return task;
+    if(granted===null&&typeof task.external.developerDispatchSince==='string'&&(new Date(run.created_at).getTime()<Date.parse(task.external.developerDispatchSince)||run.head_sha!==task.external.developerReleaseSha||(task.external.lifecycleProposalId&&(run.event!==(task.external.developerDispatchEvent==='workflow_dispatch'||task.external.receipt?'workflow_dispatch':'issues')||run.id===(task.external.receipt as {run_id?:number}|undefined)?.run_id))))continue;
     if(typeof task.external.providerExecutionRelease==='string'&&run.head_sha!==task.external.providerExecutionRelease)continue;
     if(task.external.checkpointRecoveryAuthorizationId&&(!task.external.checkpointRecoveryDispatchClaimedAt||run.event!=='workflow_dispatch'||Date.parse(run.created_at)<Date.parse(String(task.external.checkpointRecoveryDispatchClaimedAt))))continue;
     if(!task.external.ownerSuccessorConsentId&&typeof task.external.resourceAmendmentSince==='string'&&(new Date(run.created_at).getTime()<Date.parse(task.external.resourceAmendmentSince)||run.head_sha!==task.external.resourceAmendmentRelease||run.event!=='workflow_dispatch'))continue;
@@ -2200,13 +2315,20 @@ export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcc
     if (run.status !== "completed" || !["issues", "workflow_dispatch"].includes(run.event) || run.repository.full_name !== binding.fullName || run.head_branch !== "main" || run.head_repository?.full_name !== binding.fullName || run.path !== workflowPath || (verificationOnly && (run.event!=='workflow_dispatch'||new Date(run.created_at).getTime()<verificationSince))) continue;
     const artifacts = await client.actions.listWorkflowRunArtifacts({ owner: binding.owner, repo: binding.repo, run_id: run.id, per_page: 20 });
     const artifact = artifacts.data.artifacts.find(a => a.name === "agent-completion" && !a.expired && a.size_in_bytes <= 1_000_000);
-    if (!artifact) continue;
+    // Whether the granted run is over for long enough and its listing is complete: then a missing receipt never comes.
+    const silent = granted !== null && runSettled(run) && artifacts.data.total_count === artifacts.data.artifacts.length;
+    if (!artifact && !silent) continue;
     if (Date.now() > deadline - 15_000) return persist(task, task.status, "Refresh reached its bounded time window. No new completion status has been inferred.");
-    const download = await client.actions.downloadArtifact({ owner: binding.owner, repo: binding.repo, artifact_id: artifact.id, archive_format: "zip" });
-    const raw = completionJson(Buffer.from(download.data as ArrayBuffer));
+    let raw: unknown = null;
+    if (artifact) {
+      const bytes = Buffer.from((await client.actions.downloadArtifact({ owner: binding.owner, repo: binding.repo, artifact_id: artifact.id, archive_format: "zip" })).data as ArrayBuffer);
+      // Only the complete archive proves that the receipt in it cannot be read; anything else is read again.
+      try { raw = completionJson(bytes); } catch (error) { if (!silent || artifact.digest !== artifactDigest(bytes)) throw error; }
+    }
     const parsed = receiptSchema.safeParse(raw);
-    if (!parsed.success || parsed.data.issue_number !== issueNumber) continue;
-    const receipt = parseCompletionReceipt(raw, binding.fullName, issueNumber, run.id, run.conclusion, project);
+    const reported = parsed.success && parsed.data.issue_number === issueNumber;
+    if (!reported && !silent) continue;
+    const receipt = parseCompletionReceipt(reported ? raw : unreportedRun(binding.fullName, issueNumber, run), binding.fullName, issueNumber, run.id, run.conclusion, project);
     if(task.external.checkpointRecoveryAuthorizationId&&receipt.outcome==='READY'&&(receipt.tested_head_sha!==task.external.checkpointRecoveryCandidate||receipt.reviewed_head_sha!==task.external.checkpointRecoveryCandidate))throw Error('Recovered review did not retain the authorized original implementation');
     // Whether the run ever received its execution grant is the database's answer and not the receipt's.
     const approvalId=receipt.outcome!=='READY'&&typeof task.external.developerApprovalId==='string'?task.external.developerApprovalId:null;
@@ -2219,7 +2341,7 @@ export async function reconcileDevelopment(task: AgentTask, project?: ProjectAcc
     const updated=kept
       ? await persist(task,'blocked','The run stopped before any paid work ('+(receipt.stop??'no reason reported')+'). The preserved checkpoint and its receipt are unchanged.',
         {...task.external,ungrantedStop:{runId:run.id,runUrl:run.html_url,approvalId,stop:receipt.stop??null,continuable:receipt.continuable===true,detail:receipt.stopDetail?.detail??''},...dispatchStop})
-      : await persist(task, receipt.outcome === "READY" ? "ready" : "blocked", receipt.outcome === "READY" ? "Draft ready for owner approval. No merge or deployment." : "Independent workflow tests or review blocked completion.", { ...task.external, runUrl: run.html_url, prUrl: receipt.pr_url, receipt, ...dispatchStop });
+      : await persist(task, receipt.outcome === "READY" ? "ready" : "blocked", receipt.outcome === "READY" ? "Draft ready for owner approval. No merge or deployment." : reported ? "Independent workflow tests or review blocked completion." : receipt.stopDetail!.detail, { ...task.external, runUrl: run.html_url, prUrl: receipt.pr_url, receipt, ...dispatchStop });
     // Keep the blocked run's diagnostics before its artifact can expire (best effort; periodic upkeep repeats it).
     if(receipt.outcome!=='READY'&&!kept&&Date.now()<=deadline-20_000)await storeCheckpointEvidence(updated).catch(()=>null);
     if(receipt.outcome!=='READY'&&project&&!task.external.providerExecutionRelease&&!receipt.providerExecutionEvidence){

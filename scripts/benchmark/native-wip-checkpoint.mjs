@@ -1,7 +1,7 @@
 // Trusted host only. WIP tags preserve source, never execution authority or a
 // reviewed candidate. No checkout, real-index mutation, grant or ledger writes.
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,rmSync,openSync,closeSync,fstatSync,readSync,constants} from 'node:fs';
+import {mkdtempSync,rmSync,openSync,closeSync,fstatSync,lstatSync,readSync,constants} from 'node:fs';
 import {join} from 'node:path';
 import {protectedGitConfig} from './native-trust-boundary.mjs';
 import {sanitizeEvidence} from './native-execution-evidence.mjs';
@@ -28,7 +28,7 @@ function readSource(workspace,path){
 }
 
 export function createNativeWipCheckpointer({workspace,tempRoot,toolsRoot,requestFile,
- context,identity,secrets=[],expectedHead}){
+ context,identity,secrets=[],expectedHead,leaveOutRefused=false}){
  const deny=()=>{throw Error('NATIVE_WIP_CHECKPOINT_DENIED');};
  if(!context?.allowedPaths?.length||context.projectId!==identity.projectId||
     !/^[a-f0-9-]{36}$/.test(identity.taskId)||
@@ -39,6 +39,15 @@ export function createNativeWipCheckpointer({workspace,tempRoot,toolsRoot,reques
  const baseEnv={...process.env};
  // The trusted host, not a caller-supplied Git index, owns each snapshot.
  delete baseEnv.GIT_INDEX_FILE;
+ // Changes that can never be part of the candidate: symbolic links, and every path that the scope check refuses. With
+ // leaveOutRefused such a change does not end the run in the middle of a turn. It is left out of the saved work and is
+ // never read. The host puts it back when the turn ends. Everything else is checked as before.
+ const refused=changed=>{
+  if(!leaveOutRefused||!changed.length)return new Set();
+  const outside=execFileSync(process.execPath,[join(toolsRoot,'project-scope.mjs'),requestFile,'--refused'],{
+   cwd:workspace,env:baseEnv,input:changed.join('\0'),encoding:'utf8',timeout:20000,maxBuffer:8*1024*1024,stdio:['pipe','pipe','pipe']}).split('\0').filter(Boolean);
+  return new Set([...outside,...changed.filter(path=>lstatSync(join(workspace,path),{throwIfNoEntry:false})?.isSymbolicLink())]);
+ };
  return {save({phase,reviewFindings='',lastCompleted={},boundary=false}){
   if(!(boundary?['implementation','review','repair','final-review','do_completion']:['implementation','repair']).includes(phase))return null;
   const scratch=mkdtempSync(join(tempRoot,'wip-'));
@@ -47,7 +56,8 @@ export function createNativeWipCheckpointer({workspace,tempRoot,toolsRoot,reques
    const head=git(['rev-parse','HEAD'],env);
    if(head!==expectedHead())deny();
    git(['read-tree',head],env);
-   const paths=[...new Set(git(['ls-files','--modified','--deleted','--others','--exclude-standard','-z'],env).split('\0').filter(Boolean))];
+   const changed=[...new Set(git(['ls-files','--modified','--deleted','--others','--exclude-standard','-z'],env).split('\0').filter(Boolean))];
+   const left=refused(changed),paths=changed.filter(path=>!left.has(path));
    if(paths.length>200)deny();
    let bytes=0;
    for(const path of paths){

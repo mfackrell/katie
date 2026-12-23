@@ -86,7 +86,7 @@ test('actual native host requires an authentic replacement claim before selectin
    db:{rpc:async(name,args)=>{assert.equal(name,'task4a_replacement_authentic');assert.equal(args.p_release,'e'.repeat(40));return {data:ready,error:null};}},
    readOne:async(table,column,value)=>{assert.equal(table,'project_events');assert.equal(column,'id');assert.equal(value,'owner-receipt');
     return {event:'task4a_replacement_authorized',project_id:c.projectId,data:{proposal:{evidence}}};},
-   githubRecoveryReader:()=>reader(),loadTask4aLinkedDiagnostics,loadRecoveryDiagnostics,
+   githubRecoveryReader:()=>reader(),grantedRuns:null,loadTask4aLinkedDiagnostics,loadRecoveryDiagnostics,
    priorRefs:[{}],wipContext:{},};
   const result=await vm.runInNewContext('(async()=>{'+block+';return record;})()',context);
   return result;

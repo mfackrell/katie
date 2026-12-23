@@ -104,6 +104,8 @@ export function retryDelaySeconds(attempt:number):number{
 
 /** Production does not run the head of main yet: found before a continuation, or before a plan is decided. */
 export const RELEASE_UNQUALIFIED='release_unqualified',STANDING_RELEASE_UNQUALIFIED='standing_release_unqualified';
+/** The latest granted run is over and what it left is not recorded yet: its diagnostics cannot be used and the note that they never will be is not due. */
+export const RUN_EVIDENCE_PENDING='run_evidence_pending';
 /** Whether a deployment ends this impediment (pure). project_delivery_step_owed knows the same names. */
 export function endsWithDeployment(reason:string):boolean{return [RELEASE_UNQUALIFIED,STANDING_RELEASE_UNQUALIFIED].includes(reason);}
 
@@ -174,6 +176,11 @@ export function samePosition(a:SavedPosition|null|undefined,b:SavedPosition|null
  };
  const left=key(a);
  return left!==null&&left===key(b);
+}
+
+/** Whether a run that started from the first position saved another one (pure): it brought its task forward. Unknown positions show nothing. */
+export function movedPosition(from:SavedPosition|null|undefined,to:SavedPosition|null|undefined):boolean{
+ return samePosition(from,from)&&samePosition(to,to)&&!samePosition(from,to);
 }
 
 /**

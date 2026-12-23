@@ -1,9 +1,14 @@
 export type NativeRecoveryRecord={checkpointSha:string;ref:string;taskId:string;projectId:string;originalBaselineSha:string;approvedScopeHash:string;runId:string;sourceTreeSha:string;completedCheckpointSha:string;[key:string]:unknown};
 export function loadRecoveryDiagnostics(input:Record<string,unknown>):Promise<{record:NativeRecoveryRecord|null;diagnostics:{capacityObservations?:unknown[];[key:string]:unknown}}>;
 export function recoveryCompletedEvidence(record:NativeRecoveryRecord,diagnostics:unknown):unknown;
+export function usableCompletedEvidence(record:NativeRecoveryRecord,diagnostics:unknown):unknown;
 export function loadRetainedOrdinaryRecoveryDiagnostics(input:Record<string,unknown>):Promise<{record:NativeRecoveryRecord;diagnostics:Record<string,unknown>|null}>;
 export function validateRecoveryRecords(input:Record<string,unknown>):Promise<unknown>;
 export type RejectedRetainedCheckpointDiagnostic={kind:'rejected-retained-checkpoint-diagnostic';runId:string;runAttempt:number;releaseSha:string;artifactId:number;artifactSha256:string;diagnosticsDigest:string;retainedCheckpointSha:string;baselineSha:string;inventory:{status:string;path:string}[];unauthorized:{status:string;path:string}[]};
 export function loadRejectedRetainedCheckpointDiagnostics(input:Record<string,unknown>):Promise<RejectedRetainedCheckpointDiagnostic>;
 export function loadRetainedImplementationEvidence(input:Record<string,unknown>):Promise<{record:NativeRecoveryRecord;run:Record<string,unknown>;diagnostics:Record<string,unknown>|null;retainedDiagnosticsDigest:string}>;
 export function captureRecoveryEvidence(input:{task:unknown;repository:string;github:(path:string,binary?:boolean)=>Promise<unknown>;evidence:unknown;now?:number;policy?:unknown}):Promise<{status:'stored'|'existing'|'unavailable'|'skipped';reason?:string;digest?:string;existing?:boolean}>;
+export type RunsWithoutRecord={latest:{runId:string|null;withoutRecord:boolean;startCheckpoint:Record<string,unknown>|null}|null;withoutRecord:{runId:string;runAttempt:number}[]};
+export function artifactDigest(bytes:Uint8Array):string;
+export function recordedRefs<T extends {ref:string}>(refs:T[],taskId:string,runs:RunsWithoutRecord|null|undefined,saved?:{record:{ref:string}|null;diagnostics:Record<string,unknown>|null}|null):T[];
+export function unrecordedRunStart<T extends {external:Record<string,unknown>}>(task:T,runs:RunsWithoutRecord|null|undefined):{start:Record<string,unknown>;task:T}|null;
