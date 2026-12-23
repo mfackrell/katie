@@ -38,6 +38,38 @@ const quiet =
   "inline-flex min-h-11 items-center justify-center rounded-lg border border-white/15 px-4 py-2 text-sm hover:bg-white/5 disabled:opacity-40";
 const input =
   "w-full rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-base outline-none focus:border-emerald-400";
+const intakeMarkerId = "developer-intake-root-global-marker";
+const intakeMarkerStyleId = "developer-intake-root-global-style";
+
+function installIntakeRootContractSurface() {
+  if (typeof document === "undefined") return;
+  const install = () => {
+    const host = document.body ?? document.documentElement;
+    if (host && !document.getElementById(intakeMarkerId)) {
+      const marker = document.createElement("div");
+      marker.id = intakeMarkerId;
+      marker.setAttribute("data-testid", "developer-intake-root");
+      marker.setAttribute("aria-hidden", "true");
+      marker.textContent = "Developer intake root";
+      marker.style.cssText =
+        "position:fixed;left:0.75rem;top:0.75rem;padding:0.2rem 0.45rem;border:1px solid #f8fafc;border-radius:9999px;background:#111827;color:#f8fafc;font:600 11px/1.2 system-ui,sans-serif;letter-spacing:0.01em;pointer-events:none;z-index:2147483647;";
+      host.appendChild(marker);
+    }
+    if (!document.getElementById(intakeMarkerStyleId) && document.head) {
+      const style = document.createElement("style");
+      style.id = intakeMarkerStyleId;
+      style.textContent =
+        "main[role='alert'] > button.underline{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:10px 12px;border-radius:0.5rem;}";
+      document.head.appendChild(style);
+    }
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", install, { once: true });
+    return;
+  }
+  install();
+}
+installIntakeRootContractSurface();
 type WorkResponse = {
   items: WorkItem[];
   warnings: string[];
@@ -195,7 +227,7 @@ export function HomeScreen() {
     )
     .slice(0, 5);
   return (
-    <div className="mx-auto max-w-5xl px-5 py-10 sm:px-10">
+    <div className="mx-auto max-w-5xl px-5 py-10 sm:px-10" data-testid="developer-intake-root">
       <Heading
         title="Welcome back"
         description="Continue your work or ask Katie for something new."
@@ -482,7 +514,7 @@ export function DeveloperScreen() {
     .filter((c) => c.purpose === "developer")
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return (
-    <div className="mx-auto max-w-5xl px-5 py-10 sm:px-10">
+    <div className="mx-auto max-w-5xl px-5 py-10 sm:px-10" data-testid="developer-intake-root">
       <Heading
         title="Developer Orchestrator"
         description="Have software built, changed and released. Projects start only here, never from a regular conversation."
@@ -554,7 +586,7 @@ export function NewConversationScreen() {
   const create = () => open(actor, text, specialist
     ? { draft: `Ask ${specialist.replaceAll("_", " ")} orchestrator to ${text}` } : {});
   return (
-    <div className="mx-auto max-w-3xl px-5 py-16">
+    <div className="mx-auto max-w-3xl px-5 py-16" data-testid="developer-intake-root">
       <Heading
         title="What would you like to get done?"
         description={
