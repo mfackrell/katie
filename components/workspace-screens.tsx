@@ -50,8 +50,9 @@ function installIntakeRootContractSurface() {
       marker.id = intakeMarkerId;
       marker.setAttribute("data-testid", "developer-intake-root");
       marker.setAttribute("aria-hidden", "true");
+      marker.textContent = "Developer intake root";
       marker.style.cssText =
-        "position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;z-index:2147483647;";
+        "position:fixed;left:0.75rem;top:0.75rem;padding:0.2rem 0.45rem;border:1px solid #f8fafc;border-radius:9999px;background:#111827;color:#f8fafc;font:600 11px/1.2 system-ui,sans-serif;letter-spacing:0.01em;pointer-events:none;z-index:2147483647;";
       host.appendChild(marker);
     }
     if (!document.getElementById(intakeMarkerStyleId) && document.head) {
