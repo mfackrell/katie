@@ -167,13 +167,13 @@ superior has the exception and decides first, and the manager is asked again aft
 counted from its last refused session. The refusals are the ones the scheduler counts when it hands the matter to the
 superior: in development since the approval of the scope, and only those of the present leader. A lead whose own assigned
 work failed twice in a row waits the same way before it decides about it again, unless other work of the phase, a
-submission of a manager below it, an exception that the failed work did not raise or a package waits for its decision. A
-phase that this lead could have closed waits with it: it was asked after each failure and assigned the work again. The
-interval stays below the time after which a project without progress is stopped. A decision that changes something or work
-that is completed ends it, and so do a decision of the superior about the manager itself and a word of the owner. While one
-lead rests, another one whose last answer changed nothing does not stop the project. The root keeps the interval of the
-standing resume ("A management session that fails" below), and so does a project whose refused job lets it continue: when
-that job is not offered again, each further resume waits longer.
+submission of a manager below it, an exception that neither the failed work nor its own rejection of it raised, or a
+package waits for its decision. A phase that this lead could have closed waits with it: it was asked after each failure
+and assigned the work again. The interval stays below the time after which a project without progress is stopped. A
+decision that changes something or work that is completed ends it, and so do a decision of the superior about the
+manager itself and a word of the owner. While one lead rests, another one whose last answer changed nothing does not
+stop the project. The root keeps the interval of the standing resume ("A management session that fails" below), and so
+does a project whose refused job lets it continue: when that job is not offered again, each further resume waits longer.
 
 Leases, deadlines, statuses, scope, the reviewer's independence, verified models, the attempts of an assignment and a package
 and the repair cycles are no usage and apply as before. A coding run still follows its delivery plan ("The delivery plan"
@@ -270,11 +270,16 @@ of a lead holds (`20261222100255_orders_follow_the_lead.sql`):
 - An order replaces the one that its worker has from an earlier decision and that has not started. What was replaced is
   recorded (`organization_order_replaced`). One decision may give a worker several orders.
 - An order that still waits when its lead orders something else runs after the newer orders and gets their results
-  (`project_org_next_order`). A lead that orders only the failed work again can count on the waiting review of it.
+  (`project_org_next_order`). A lead that orders only the failed work again can count on the waiting review of it. Of
+  several leads the one whose next order has waited longest has its turn.
 - The orders of one decision run one after the other, and the lead is asked when all have ended or one has failed
-  (`project_org_orders_continue`). Where usage is a limit it is asked after each, as before.
-- A lead that names an ended order in `authorize_assignment` wants its work done again. The application makes a new order of
-  it, with the saved contract and what the lead changed.
+  (`project_org_orders_continue`). What the owner says in between comes first: the lead hears it before the next order runs.
+  What is left of a failed decision waits for the lead, also while the lead rests. Where usage is a limit it is asked after
+  each order, as before.
+- An order whose mission the owner's words have stopped has ended, and its worker can take the next one.
+- A lead that names an ended order in `authorize_assignment`, or one that has not started, wants its work done. The
+  application makes a new order of it, with the saved contract and what the lead changed. Of the orders that failed or were
+  replaced a lead sees only the newest one of each worker.
 - Only completed work resolves an exception. When a lead resolves one with failed or unfinished work and orders new work in
   the same decision, the exception stays open and the work goes on.
 - An order that no worker can take is refused with the reason and the workers that could take it.

@@ -549,7 +549,9 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
  const attempts=[...packageAttempts]
   .sort((a,b)=>String(a.package_id).localeCompare(String(b.package_id))||Number(b.attempt)-Number(a.attempt))
   .filter((a,i,all)=>all.findIndex(x=>x.package_id===a.package_id)===i);
- const currentWork=input.work.filter(w=>!['completed','accepted','cancelled','canceled','closed'].includes(String(w.status)));
+ // An order that failed or was replaced has ended. Only the newest order of a worker can still matter; the older ones are history, like completed work.
+ const currentWork=input.work.filter(w=>!['completed','accepted','cancelled','canceled','closed'].includes(String(w.status))
+  &&!(w.status==='blocked'&&input.work.some(later=>later.node_id===w.node_id&&Date.parse(String(later.created_at))>Date.parse(String(w.created_at)))));
  const activeWorkIds=new Set(currentWork.map(w=>String(w.id)));
  const currentContracts=sortedLatest(input.workerContracts.filter(c=>
    (!c.package_id&&!c.work_id&&(!c.target_assignment||chosen.has(String(c.target_assignment))))||activePackageIds.has(String(c.package_id))||activeWorkIds.has(String(c.work_id))))
