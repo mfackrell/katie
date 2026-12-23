@@ -1248,7 +1248,9 @@ taken in the order in which it became due
 (`20261222110950_due_work_takes_turns.sql`). The mission worker takes at most three
 pieces every minute, and it took the oldest assignment first: an open coding run is
 looked at again a minute after every look, for hours, so six of them left no place
-for the later steps of any other project.
+for the later steps of any other project. Work whose worker died is due again from
+then on, behind the work that became due before
+(`20261222110960_work_of_a_dead_worker_takes_its_turn.sql`).
 
 ### A negative outcome goes to its manager
 
