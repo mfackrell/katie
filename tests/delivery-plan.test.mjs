@@ -229,8 +229,8 @@ test('a run that stopped early never makes the next plan smaller', () => {
   // A phase that ended with a result shows what the work costs.
   assert.ok(expected(deliveryPlan(recorded(true))).nativeCalls < expected(first).nativeCalls);
   // A run that needed more than the prior still raises it, for its calls and for the size of one call.
-  const long = deliveryPlan(stopped(80));
-  assert.equal(long.native.phases.implementation.maxCalls, Math.ceil(80 * policy.native.margins.callsPercent / 100));
+  const more = first.native.phases.implementation.maxCalls + 10, long = deliveryPlan(stopped(more));
+  assert.equal(long.native.phases.implementation.maxCalls, Math.ceil(more * policy.native.margins.callsPercent / 100));
   const heavy = deliveryPlan(amend(stopped(3), i => { i.history.native.peakReservedTokens = 90000; i.history.native.runs[1].peakReservedTokens = 90000; }));
   assert.equal(heavy.native.phases.implementation.maxCalls, first.native.phases.implementation.maxCalls);
   assert.ok(heavy.native.phases.implementation.maxTokens > first.native.phases.implementation.maxTokens);

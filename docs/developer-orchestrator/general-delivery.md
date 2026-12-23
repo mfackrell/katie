@@ -720,11 +720,23 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
     session knows afterwards: for a conversation that is too long to be
     summarized the bridge answers with the provider's own error, so that the SDK
     leaves out the oldest part and asks again, and a summary that was cut off is
-    replaced by the sentence that tells a new session where the work is. The
-    approved request stands in the prompt only as long as a summary keeps the
-    prompt whole (`promptRequestBytes`); a longer one is read from its file. A
-    review is never summarized, because a summary keeps neither the screenshots
-    nor the differences it judges.
+    replaced by the sentence that tells a new session where the work is.
+  - *It keeps what it has read.* The SDK's own request for that summary wants it
+    concise. In the first real round that wrote code, four summaries kept a page or
+    less, once a single sentence, and the worker read the same sources again after
+    each of them: 43 of its 53 requests, and a third of the files written. The
+    platform asks for a handoff instead (`NATIVE_HANDOFF_REQUEST`): the state of each
+    file, the facts that were read with exact names and signatures, the rules, the
+    checks and the next steps. It never has less room than `handoffTokens`; from a
+    longer conversation the SDK leaves out the oldest part. The worker is told that its conversation keeps only
+    this handoff, that it finds the places it needs in a long file instead of reading
+    it from beginning to end, and that it writes one part before it reads for the
+    next. The rounds of `config/delivery-policy.json` hold the requests that this
+    reading takes; the time of the run bounds a round that does not end.
+  - *The approved request stays in view.* It stands in the prompt as long as a
+    summary keeps the prompt whole (`promptRequestBytes`); a longer one is read
+    from its file. A review is never summarized, because a summary keeps neither
+    the screenshots nor the differences it judges.
   - *It works alone and with text.* The SDK's sub-agents are switched off: it
     offers them with models that no grant covers. A picture that the worker opens
     with the SDK's own tool is replaced by a sentence (`NATIVE_PICTURE_NOTICE`),

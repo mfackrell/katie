@@ -20,7 +20,9 @@ export const NATIVE_WORKER=Object.freeze({
  replyTokens:32000,replySeconds:900,pauses:Object.freeze([5,20,60]),
  // What reaches the model of one command output (about four bytes a token), and the size of the conversation at which
  // the SDK replaces its older part by a summary. One gateway request holds at most 120,000 tokens, the reply included.
- commandOutputTokens:10000,compactTokens:72000,
+ // The summary is all that the session keeps: it never has less room than `handoffTokens`, its reasoning included. Two
+ // whole outputs of one more reply still fit beside it; before a longer conversation, its oldest part is left out.
+ commandOutputTokens:10000,compactTokens:80000,handoffTokens:12000,
  // Of all that a worker was told, the SDK's summary keeps 80,000 bytes and cuts the middle out of the rest. An owner request
  // that does not fit there with the platform's own instructions is read from its file instead of standing in the prompt.
  promptRequestBytes:70000,
@@ -28,6 +30,20 @@ export const NATIVE_WORKER=Object.freeze({
  continuations:6,unchangedTurns:3
 });
 export const NATIVE_COMMAND_OUTPUT_BYTES=NATIVE_WORKER.commandOutputTokens*4;
+// What a worker is asked for when its conversation is full. The SDK's own text wants the summary concise. In the first real
+// round that wrote code, four such summaries kept a page or less of what had been read, once a single sentence, and the
+// worker read the same sources again after each of them.
+export const NATIVE_HANDOFF_REQUEST=`Your conversation is full. Everything in it is removed now, except the instructions, the request and your answer to this message. Do not run a command. Write the handoff with which you finish the work without reading the same files again.
+
+Write down, with exact names:
+
+STATE: for each file of the work whether it is finished, begun (and what it still lacks) or not started.
+FACTS: for every source file that matters for the rest of the work its path, the exported names you will use with their complete signatures and types, how other code calls them, the short passages that your code has to match, and the line numbers at which longer passages stand.
+RULES: the conventions of this repository that apply, your decisions with their reasons, and what you tried without success.
+CHECKS: the commands that work here and what each of them reported last.
+NEXT: the remaining steps in their order. The first one writes a file or runs a check.
+
+Be complete rather than short: whatever is missing here has to be read again.`;
 // Fixed sentences that the gateway answers with itself. They end a turn like a last message; the worker's session
 // recognizes them (shared-native-phase.mjs).
 export const NATIVE_ROUND_END_NOTICE='Platform notice: this round has used all of its model requests, so no further command can run in it. The files changed so far are kept and are verified next.';
@@ -46,7 +62,8 @@ export function nativeCodexConfig(gateway=NATIVE_GATEWAY_URL,worker=null,phase='
   'model_provider = "contained_gateway"',
   'web_search = "disabled"',
   ...(worker?['tool_output_token_limit = '+worker.commandOutputTokens]:[]),
-  ...(worker&&!['review','final-review'].includes(phase)?['model_auto_compact_token_limit = '+worker.compactTokens]:[]),
+  // Every escape of a JSON string is one of a TOML string as well.
+  ...(worker&&!['review','final-review'].includes(phase)?['model_auto_compact_token_limit = '+worker.compactTokens,'compact_prompt = '+JSON.stringify(NATIVE_HANDOFF_REQUEST)]:[]),
   '[model_providers.contained_gateway]',
   'name = "Contained gateway"',
   'wire_api = "responses"',

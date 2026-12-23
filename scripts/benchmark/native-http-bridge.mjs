@@ -106,7 +106,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    const ask=()=>forwardAuthorizedModelRequest({
     db,grantToken,trialId,developerProjectId,task4a,executionEpoch,model:body.model,
     requestBody:body,upperTokens,successorEnvelope,upstream,providerNamespace,recordReceipt,reasoningProvenance,imageProvenance,
-    fullMission:typeof fullMission==='function'?fullMission():fullMission,requireInputCount,phaseBudget,replyTokens:worker?.replyTokens??null
+    fullMission:typeof fullMission==='function'?fullMission():fullMission,requireInputCount,phaseBudget,replyTokens:worker?.replyTokens??null,...(worker&&asksForSummary(body)?{smallestReply:worker.handoffTokens}:{})
    });
    let result=null;
    if(providerExecutionForward)result=await providerExecutionForward(body,reasoningProvenance);
