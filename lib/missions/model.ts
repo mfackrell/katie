@@ -219,7 +219,8 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
     // wall-clock window. Never rotate through providers with an identical cap.
     // Where usage is only recorded it has the whole room at once: a complete text can need more than twice a small limit.
     const room=await rpc<MissionCapacity|null>('mission_call_capacity',{p_id:claim.job.id,p_lease:claim.job.lease}).catch(()=>null);
-    expandedOutputTokens=room?.metered===true?Math.max(12000,cutAt):Math.min(12000,cutAt*2);
+    // Never less than the answer had.
+    expandedOutputTokens=Math.max(cutAt,room?.metered===true?12000:Math.min(12000,cutAt*2));
     result=await executeMissionModel(claim,instruction,input,effectiveTools,choice,executionDeadline,expandedOutputTokens,acceptanceInjection&&attemptedModels.length===1,reviewFormat,metered,ordinary,Boolean(continuation));
    }
    const complete={...result,requestedExecutionEffort:result.requestedExecutionEffort??(claim.job.role==='revise'&&typeof claim.job.payload.revisionPatchBaseHash==='string'?'low':['compose','revise'].includes(claim.job.role)&&claim.mission.project_kind!=='specification'?'medium':undefined),provider:choice.provider.name,routingReason:choice.reasoning,attemptedModels};
@@ -312,7 +313,9 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   const validCount=Boolean(counted&&Number.isSafeInteger(counted.input_tokens)&&counted.input_tokens>=0);
   const inputTokens=validCount?counted!.input_tokens+256:Buffer.byteLength(JSON.stringify(request),'utf8');
   if(!providerControlled)outputTokens=await specificationRetryOutputLimit(claim,inputTokens,outputTokens,expandedOutputTokens!==undefined);
-  const thought=thinkingRoom(thinking,namedCorrections?PATCH_THINKING_ROOM:THINKING_ROOM,inputTokens+outputTokens);
+  // The larger text of a repetition is an offer: beside a long input it takes what one call has left, and never less than the first one asked for.
+  if(thinking&&expandedOutputTokens!==undefined)outputTokens=Math.min(outputTokens,Math.max(missionOutputLimit(claim,input),thinking.remainingTokens-inputTokens));
+  let thought=thinkingRoom(thinking,namedCorrections?PATCH_THINKING_ROOM:THINKING_ROOM,inputTokens+outputTokens);
   if(!thought)delete request.reasoning;
   request.max_output_tokens=outputTokens+thought;
   let searchCalls=tools==='research'?4:0;
@@ -323,7 +326,7 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
    if('max_tool_calls' in request)request.max_tool_calls=searchCalls;
   }
   const reserve=inputTokens+outputTokens+thought+searchCalls*RESEARCH_TOOL_TOKENS_PER_CALL;
-  const inferenceTimeout=tools==='calculate'?Math.min(90_000,calculationDeadline-Date.now()-5000):missionAttemptTimeout(executionDeadline,outputTokens+thought);
+  const inferenceTimeout=tools==='calculate'?Math.min(90_000,calculationDeadline-Date.now()-5000):missionAttemptTimeout(executionDeadline,outputTokens,Date.now(),thought>0);
   if(inferenceTimeout<1000)throw Error('Mission execution time window exhausted before dispatch; saved work remains intact');
   if(!providerControlled){
    await assertSpecificationStageCapacity(claim,reserve);
@@ -356,18 +359,25 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
     // Admission/token counting may have taken the entire remaining window.
     // Recompute immediately before inference, not before asynchronous RPCs.
     const now=Date.now();
-    const timeout=Math.min(inferenceTimeout,missionAttemptTimeout(executionDeadline,outputTokens+thought,now),
+    const timeout=Math.min(inferenceTimeout,missionAttemptTimeout(executionDeadline,outputTokens,now,thought>0),
      tools==='calculate'?calculationDeadline-now-5000:Infinity,
      originalMission79DispatchRemainingMs(claim,executionDeadline,now));
     if(timeout<1000)throw new MissionBeforeProviderDispatchExpired();
     return client.responses.create(request,{timeout});
    };
-   const requestHash=createHash('sha256').update(JSON.stringify(request)).digest('hex');
+   const hash=()=>createHash('sha256').update(JSON.stringify(request)).digest('hex');
+   let requestHash=hash();
    const response=providerControlled?await trialProviderRequest(claim,'inference',requestHash,send,result=>{
     const refused=(result.output??[]).some(item=>item&&typeof item==='object'&&'content' in item&&Array.isArray(item.content)&&item.content.some(block=>block?.type==='refusal'));
     const definitive=result.status==='completed'||result.status==='incomplete'&&result.incomplete_details?.reason==='max_output_tokens';
     return definitive&&!refused&&!result.error&&typeof result.id==='string'&&result.id.length>0?result.id:null;
-   },executionDeadline,typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'?(result=>({text:result.output_text??'',status:result.status??'unknown',model:selectedModel,output:result.output??[],usage:result.usage??null,...(visual?{visualInput:{authorizationId:visual.authorizationId,manifestHash:visual.manifestHash,imageHashes:visual.imageHashes}}:{})})):undefined):await send();
+   },executionDeadline,typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'?(result=>({text:result.output_text??'',status:result.status??'unknown',model:selectedModel,output:result.output??[],usage:result.usage??null,...(visual?{visualInput:{authorizationId:visual.authorizationId,manifestHash:visual.manifestHash,imageHashes:visual.imageHashes}}:{})})):undefined):await send().catch(error=>{
+    // A model that does not take this setting refuses the request before it starts and uses nothing. It is asked without it.
+    const refused=error as {status?:unknown;param?:unknown;message?:unknown}|null;
+    if(!thought||refused?.status!==400||!/reasoning/i.test(String(refused.param??refused.message)))throw error;
+    thought=0;delete request.reasoning;requestHash=hash();
+    return send();
+   });
    if(providerControlled)console.info('[Trial model usage]',{jobId:claim.job.id,model:selectedModel,requestId:response.id,usage:response.usage});
    if((fullBenchmark||fenced)&&(response as {service_tier?:string}).service_tier!=='default')throw Error('Full provider service tier uncertain; reservation retained');
    let draftCheckpointFailed=false;

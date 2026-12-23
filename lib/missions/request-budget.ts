@@ -170,11 +170,13 @@ export function missionExecutionDeadline(claim:Claim,now=Date.now()){
  const mission=Date.parse(claim.mission.deadline??'');
  return Math.min(Number.isFinite(lease)?Math.min(lease-120_000,now+600_000):now+240_000,Number.isFinite(mission)?mission-5000:Infinity);
 }
-export function missionAttemptTimeout(deadline:number,outputTokens:number,now=Date.now()){
+export function missionAttemptTimeout(deadline:number,outputTokens:number,now=Date.now(),thinks=false){
  // Long structured drafts are not given the same timeout as a short classifier.
  // This does NOT extend the caller's overall runtime, lease, or project deadline.
- // Five minutes without a word are the most that one request of this runtime waits for its answer.
- return Math.min(outputTokens>=20000?290_000:outputTokens>=12000?180_000:90_000,deadline-now-5000);
+ // A request that thinks may use all of its room, and models write 60 to 120 tokens a second. An answer that ends at its
+ // limit is repeated with less thought; one whose request ends before it is lost, and its use stays unknown for an hour.
+ // So it has the most that one request of this runtime waits for its answer: five minutes without a word.
+ return Math.min(thinks?290_000:outputTokens>=12000?180_000:90_000,deadline-now-5000);
 }
 /** Room to think, on top of the room for the text: a model that reasons spends both out of one limit, the thought first. */
 export const THINKING_ROOM=12_000,PATCH_THINKING_ROOM=4_000;
