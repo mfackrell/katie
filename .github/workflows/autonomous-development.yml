@@ -362,7 +362,7 @@ jobs:
     # Above the trusted verifier's own stage limits (typecheck, repository gate,
     # fallback build, browser stages) plus installation, so the verifier reports
     # which stage ran out of time instead of the job being cancelled.
-    timeout-minutes: 90
+    timeout-minutes: 150
     outputs:
       passed: ${{ steps.check.outputs.passed }}
       head_sha: ${{ steps.check.outputs.head_sha }}

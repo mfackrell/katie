@@ -105,15 +105,15 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
 }
 // Named policy values. Each limit is the verifier's own time allowance for one
 // stage; a stage that runs out of it is inconclusive (infrastructure), never a
-// candidate failure. Defaults: typecheck 10 min; the repository gate 45 min
-// (the gate runs the whole regression suite on one runner: about 16 min was
-// measured for an older baseline and the suite keeps growing, so the limit is
-// several times a typical run rather than close to it); a fallback production
-// build 10 min. The callers' outer limits (the workflow's test job and the
-// native host's verification timeout) are kept above the sum of these limits
-// plus the browser stages, so the stage that ran out of time is what is
-// reported; raise those together with these.
-export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:2_700_000,buildMs:600_000});
+// candidate failure. Defaults: typecheck 10 min; the repository gate 100 min
+// (the gate runs the whole regression suite, one file after another, and the
+// suite grows with every release: once it needs longer than its limit, no
+// candidate can pass any more); a fallback production build 10 min. The
+// callers' outer limits (the workflow's test job and the native host's
+// verification timeout) are kept above the sum of these limits plus the browser
+// stages, so the stage that ran out of time is what is reported; raise those
+// together with these.
+export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:6_000_000,buildMs:600_000});
 const LIMIT_VARIABLES=Object.freeze({typecheckMs:'KATIE_VERIFIER_TYPECHECK_MS',gateMs:'KATIE_VERIFIER_GATE_MS',buildMs:'KATIE_VERIFIER_BUILD_MS'});
 export function verifierLimits(env=process.env){
  const limits={...VERIFIER_LIMITS};

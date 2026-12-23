@@ -18,7 +18,7 @@ export const NATIVE_RUN_POLICY=Object.freeze({
  // The value stays above the sum of the verifier's own stage limits (typecheck,
  // repository gate, fallback build) plus its browser stages, so that a slow
  // stage is reported by the verifier as inconclusive instead of being killed here.
- verificationTimeoutSeconds:4500,
+ verificationTimeoutSeconds:8100,
  verificationStartMarginSeconds:300,
  // A paid phase is not started with less remaining time than its floor. When the
  // same stage was measured before, the largest measurement times the margin is

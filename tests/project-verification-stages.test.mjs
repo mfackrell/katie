@@ -4,6 +4,7 @@ import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runVerificationStages,verifierLimits,VERIFIER_LIMITS} from '../scripts/project-ci.mjs';
+import {NATIVE_RUN_POLICY} from '../scripts/benchmark/native-run-policy.mjs';
 
 // Synthetic stage runners: no sandbox, no application. Each scenario decides
 // what every stage reports and the test checks the classification.
@@ -61,7 +62,7 @@ test('a failed gate still yields browser findings through a separate production 
 test('the verifier\'s own time limit or a broken sandbox is inconclusive, never a candidate failure',async t=>{
  const expired=await run(t,{npm:async task=>task==='ci:gate'?{status:null,signal:'SIGKILL',timedOut:true,tail:''}:ok});
  assert.deepEqual(statuses(expired.result),{'game-model':'passed',typecheck:'passed',gate:'inconclusive',browser:'passed',visual:'passed'});
- assert.deepEqual([expired.result.outcome,expired.result.exitCode],['inconclusive',3]);assert.match(expired.result.stages[2].detail,/45 min limit/);
+ assert.deepEqual([expired.result.outcome,expired.result.exitCode],['inconclusive',3]);assert.match(expired.result.stages[2].detail,/100 min limit/);
  const sandbox=await run(t,{preflight:async()=>({status:1,timedOut:false,tail:'bwrap: setting up uid map: Permission denied'})});
  assert.deepEqual(statuses(sandbox.result),{'game-model':'inconclusive',typecheck:'inconclusive',gate:'inconclusive',browser:'inconclusive',visual:'inconclusive'});
  assert.equal(sandbox.result.outcome,'inconclusive');assert.deepEqual(sandbox.calls,[]);
@@ -72,8 +73,19 @@ test('the verifier\'s own time limit or a broken sandbox is inconclusive, never 
  assert.deepEqual([statuses(mixed.result)['game-model'],mixed.result.outcome,mixed.result.exitCode],['inconclusive','failed',1]);
 });
 
+test('whoever runs the verifier waits longer than its own limits, so that the stage that ran out of time is reported',()=>{
+ const own=Object.values(VERIFIER_LIMITS).reduce((sum,ms)=>sum+ms/1000,0),browser=600;
+ assert.ok(NATIVE_RUN_POLICY.verificationTimeoutSeconds>=own+browser,`${NATIVE_RUN_POLICY.verificationTimeoutSeconds} s for limits of ${own} s and the browser stages`);
+ for(const workflow of ['autonomous-development','project-reverify']){
+  const job=readFileSync(`.github/workflows/${workflow}.yml`,'utf8').split(/^  (?=[a-z-]+:$)/m).find(part=>part.startsWith('test:'));
+  assert.match(job,/project-ci\.mjs/,workflow);
+  // The job also installs what the verifier needs.
+  assert.ok(Number(job.match(/^    timeout-minutes: (\d+)$/m)[1])*60>=NATIVE_RUN_POLICY.verificationTimeoutSeconds+600,workflow);
+ }
+});
+
 test('time limits are named settings with generous defaults and validated overrides',()=>{
- assert.deepEqual(verifierLimits({}),{typecheckMs:600_000,gateMs:2_700_000,buildMs:600_000});
+ assert.deepEqual(verifierLimits({}),{typecheckMs:600_000,gateMs:6_000_000,buildMs:600_000});
  assert.equal(verifierLimits({KATIE_VERIFIER_GATE_MS:'2400000'}).gateMs,2_400_000);
  for(const bad of ['10','abc','99999999'])assert.throws(()=>verifierLimits({KATIE_VERIFIER_GATE_MS:bad}),/KATIE_VERIFIER_GATE_MS/);
 });

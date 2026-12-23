@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {NATIVE_RUN_POLICY,NATIVE_PLAN_PHASES,NATIVE_STOP_KINDS,readNativeDeliveryPlan,emptyNativeRounds,validNativeRounds,takeNativeRound,
  createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopContinuable,nativeStopError,classifyNativeStop} from '../scripts/benchmark/native-run-policy.mjs';
 
@@ -20,6 +21,8 @@ test('all run tunables live in one frozen policy object',()=>{
   assert.ok(Number.isSafeInteger(NATIVE_RUN_POLICY[key])&&NATIVE_RUN_POLICY[key]>0,key);
  assert.deepEqual(Object.keys(NATIVE_RUN_POLICY.phaseStartFloorSeconds).sort(),Object.keys(NATIVE_PLAN_PHASES).sort());
  assert.ok(NATIVE_RUN_POLICY.jobTimeoutSeconds-NATIVE_RUN_POLICY.jobSetupAllowanceSeconds-NATIVE_RUN_POLICY.shutdownGraceSeconds>NATIVE_RUN_POLICY.verificationTimeoutSeconds,'a run can always hold at least one verification');
+ const run=JSON.parse(readFileSync('config/delivery-policy.json','utf8')).native.run.timeoutSeconds;
+ assert.ok(run>NATIVE_RUN_POLICY.phaseStartFloorSeconds.implementation+NATIVE_RUN_POLICY.verificationTimeoutSeconds+NATIVE_RUN_POLICY.verificationStartMarginSeconds,'the run of a plan holds a round and its verification');
 });
 
 test('the approved plan is read from the authority in either stored form; a legacy authority has none',()=>{
@@ -129,14 +132,14 @@ test('the phase budget admits a call only inside both caps and counts unsettled 
 
 test('the graceful deadline is the smaller of the plan and what the job allows; nothing starts that cannot finish',()=>{
  const policy=NATIVE_RUN_POLICY,ceiling=policy.jobTimeoutSeconds-policy.jobSetupAllowanceSeconds-policy.shutdownGraceSeconds;
+ const verification=policy.verificationTimeoutSeconds+policy.verificationStartMarginSeconds,seconds=verification+2400;
  let clock=1_000_000;const now=()=>clock;
- const planned=createNativeRunDeadline({startedAt:clock,timeoutSeconds:7200,now});
- assert.equal(planned.deadlineAt,clock+7200*1000);
+ const planned=createNativeRunDeadline({startedAt:clock,timeoutSeconds:seconds,now});
+ assert.equal(planned.deadlineAt,clock+seconds*1000);
  assert.equal(createNativeRunDeadline({startedAt:clock,timeoutSeconds:10**6,now}).deadlineAt,clock+ceiling*1000,'a plan can never outlast the job');
  assert.equal(createNativeRunDeadline({startedAt:clock,timeoutSeconds:7200,authorityEndsAt:clock+3600*1000,now}).deadlineAt,clock+(3600-policy.shutdownGraceSeconds)*1000,'authority that ends earlier ends the run earlier');
- const verification=policy.verificationTimeoutSeconds+policy.verificationStartMarginSeconds;
- assert.deepEqual(planned.canStart('verification'),{allowed:true,required:verification,remaining:7200});
- clock+=(7200-verification)*1000;assert.equal(planned.canStart('verification').allowed,true);
+ assert.deepEqual(planned.canStart('verification'),{allowed:true,required:verification,remaining:seconds});
+ clock+=(seconds-verification)*1000;assert.equal(planned.canStart('verification').allowed,true);
  clock+=1000;assert.deepEqual(planned.canStart('verification'),{allowed:false,required:verification,remaining:verification-1});
  assert.equal(planned.canStart('review').allowed,true);
  clock+=(verification-policy.phaseStartFloorSeconds.review)*1000;
