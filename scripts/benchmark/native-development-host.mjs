@@ -11,7 +11,8 @@ import {readNativeLifecycleCapacity} from './native-capacity-forecast.mjs';
 import {executeNativeDevelopmentLifecycle,compactNativeLifecycle} from './native-development-lifecycle.mjs';
 import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
 import {readVerificationResult,boundVerificationResult,verificationStopSummary,verificationLogTail} from './native-verification-summary.mjs';
-import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,loadRecoveryDiagnostics,loadRetainedOrdinaryRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,githubRecoveryReader} from './native-wip-recovery.mjs';
+import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,recordedRefs,unrecordedRunStart,loadRecoveryDiagnostics,loadRetainedOrdinaryRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,githubRecoveryReader} from './native-wip-recovery.mjs';
+import {checkpointEvidenceStore} from './native-checkpoint-evidence.mjs';
 import {restoreNativeVisualEvidence,stageNativeVisualRecovery} from './native-visual-recovery.mjs';
 import {createNativeWipCheckpointer} from './native-wip-checkpoint.mjs';
 import {sanitizeEvidence,worktreeEvidence,NATIVE_EXECUTION_EVIDENCE_VERSION} from './native-execution-evidence.mjs';
@@ -22,7 +23,7 @@ import {openNativeProductionRuntime} from './native-runtime-capsule.mjs';
 // Trusted GitHub Actions host. Never run this file from the candidate worktree.
 // For paid execution it requires a separate, previously owner-approved spending
 // record and an explicit privileged workflow switch; CI/synthetic jobs cannot pay.
-import {existsSync,cpSync,readFileSync,writeFileSync,mkdtempSync,mkdirSync,rmSync,statSync} from 'node:fs';
+import {existsSync,cpSync,readFileSync,writeFileSync,renameSync,mkdtempSync,mkdirSync,rmSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
@@ -200,7 +201,12 @@ if(project.organization_version===1){
 // Every verifier and checkpoint continues to receive the original signed file.
 const constrainedOrdinary=ordinary&&!task4a&&(project.organization_version===1||wipContext.allowedPaths.some(p=>!p.endsWith('/')));
 const workerRequestView=constrainedOrdinary?nativeWorkerRequestView(requestBody,wipContext):null;
-const priorRefs=recoveryRefs(boundary.root,task.id);
+// The database knows which granted runs of this task left no record that can be read. Tags of such a run prove nothing
+// and are left out. A database from before this fact answers with an absent function, and then every tag counts.
+const granted=ordinary?await db.rpc('developer_run_position',{p_task:task.id}):{data:null};
+if(granted.error&&!nativeCapacityFunctionAbsent(granted.error))denied('granted runs of the task unavailable');
+const grantedRuns=granted.error?null:granted.data;
+const pushedRefs=recoveryRefs(boundary.root,task.id),priorRefs=grantedRuns?recordedRefs(pushedRefs,task.id,grantedRuns):pushedRefs;
 let recoveryPlan=null,priorCapacityObservations=[],priorRepairIterations=[],priorLifecycleEvidence=null,priorVisualRecovery=null;
 // Only this exact owner-confirmed, pre-provider native-gate failure can start
 // from its unchanged baseline without a native WIP checkpoint. It had no
@@ -221,7 +227,7 @@ if(task4aHistory.pregrant){
 }
 
 // A run of a plan decided from the first-run baseline starts fresh from that commit: the database attests that
-// nothing of the task was ever granted, whatever its earlier dispatch attempts left behind, the attested commit is
+// no granted run of the task left a record, whatever its earlier dispatch attempts left behind, the attested commit is
 // the one this run starts from, and no run of the task left a checkpoint. A phase of it that is interrupted is not
 // started a second time inside the run: like every run of a plan it stops, keeps its position and continues in the
 // plan's next dispatch, in a round of its own.
@@ -240,7 +246,7 @@ if(ordinary&&approval.developer_authority?.checkpoint?.kind==='first-run-baselin
  }
 }
 // The existing signed startup recovery proves zero historical mission calls, and the attested first-run
-// baseline proves that nothing was granted. Other failed tasks require positive evidence even when their
+// baseline proves that no granted run left a record. Other failed tasks require positive evidence even when their
 // Git refs vanished.
 if(!providerExecution&&(priorRefs.length||(task.external?.receipt?.outcome==='BLOCKED'&&!proof.startupRecoveryId&&!task4aPregrant&&!firstRunStart))){
  let linkedEvidence=null;
@@ -268,11 +274,16 @@ if(!providerExecution&&(priorRefs.length||(task.external?.receipt?.outcome==='BL
    denied('pregrant transport was not claimed for this release');
   transport=receipt.data;
  }
+ // When the latest granted run left no usable record, this run continues from the checkpoint that run started from. The
+ // record of that checkpoint is loaded in place of the missing one, and it must be the checkpoint of this approval.
+ const ordinaryRuns=retainedCapacity||linkedEvidence?null:grantedRuns,unrecorded=ordinaryRuns?unrecordedRunStart(task,ordinaryRuns):null;
  const {record,diagnostics:priorDiagnostics,run:workflowRun}=retainedCapacity
   ?await loadRetainedOrdinaryRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:historicalReader,approval,project,context:wipContext,refs:priorRefs,proof,snapshot:ordinaryAuthority,readOne,transport})
   :linkedEvidence
    ?await loadTask4aLinkedDiagnostics({task,evidence:linkedEvidence,github:historicalReader})
-   :await loadRecoveryDiagnostics({task,repository:process.env.GITHUB_REPOSITORY,github:historicalReader,emptyBaselineSha:!priorRefs.length&&wipContext.baseSha===wipContext.baselineSha?wipContext.baselineSha:null});
+   :await loadRecoveryDiagnostics({task:unrecorded?.task??task,repository:process.env.GITHUB_REPOSITORY,github:historicalReader,evidence:grantedRuns?checkpointEvidenceStore(db):null,emptyBaselineSha:!priorRefs.length&&wipContext.baseSha===wipContext.baselineSha?wipContext.baselineSha:null});
+ if(unrecorded&&[record?.checkpointSha,approval.developer_authority?.checkpoint?.checkpointSha].some(sha=>sha!==unrecorded.start.checkpointSha))
+  denied('the checkpoint before the run without a record differs from its evidence');
  // Authenticated diagnostics may carry measured history even when the accepted
  // predecessor stopped at the clean baseline and has no source to restore.
  // Capacity adapters still validate every observation against settled receipts.
@@ -284,7 +295,8 @@ if(!providerExecution&&(priorRefs.length||(task.external?.receipt?.outcome==='BL
  priorVisualRecovery={record,run:workflowRun,repository:process.env.GITHUB_REPOSITORY,github:historicalReader};
  const completedEvidence=recoveryCompletedEvidence(record,priorDiagnostics);
  await validateRecoveryRecords({completedEvidence,record,task,context:wipContext,project,trialId:ordinary?null:proof.trialId,authorityKind:ordinary?'ordinary-developer':undefined,accountId:account.id,readOne});
- recoveryPlan=prepareRecovery({completedEvidence,workspace:boundary.root,tempRoot:process.env.RUNNER_TEMP,toolsRoot:join(process.env.RUNNER_TEMP,'project-tools'),requestFile,context:wipContext,record,refs:priorRefs});
+ recoveryPlan=prepareRecovery({completedEvidence,workspace:boundary.root,tempRoot:process.env.RUNNER_TEMP,toolsRoot:join(process.env.RUNNER_TEMP,'project-tools'),requestFile,context:wipContext,record,
+  refs:ordinaryRuns?recordedRefs(priorRefs,task.id,ordinaryRuns,{record,diagnostics:priorDiagnostics}):priorRefs});
  }
 }
 if(providerExecution&&proof.recovery){
@@ -319,7 +331,13 @@ let restoredVisualEvidence=null;
 if(['review','final-review','repair','verification'].includes(visualAction)&&
    (visualAction!=='verification'&&restoredVerification?.visualEvidence||previousVisualReview?.visualEvidence)){
  if(!priorVisualRecovery?.run)denied('authenticated screenshot workflow unavailable');
- restoredVisualEvidence=await restoreNativeVisualEvidence({...priorVisualRecovery,verification:restoredVerification,previousReview:previousVisualReview,temporaryRoot:process.env.RUNNER_TEMP});
+ try{restoredVisualEvidence=await restoreNativeVisualEvidence({...priorVisualRecovery,verification:restoredVerification,previousReview:previousVisualReview,temporaryRoot:process.env.RUNNER_TEMP});}
+ catch(error){
+  // A killed host never uploaded its pictures, and every picture expires. A run of a delivery plan verifies the restored
+  // candidate again before anything paid, and that takes new pictures. Only the comparison with an earlier candidate is lost.
+  if(!ordinary||task4a||approval.developer_authority?.delivery==null)throw error;
+  console.log('NATIVE_SCREENSHOTS_NOT_RESTORED='+JSON.stringify({reason:sanitizeEvidence(error.message,[],200)}));
+ }
 }
 const verificationFirstCapability=approval?.developer_authority?.task4aVerifierRecovery?createTask4aFailedVerifierCapability(recoveryPlan?.record,recovery):createTask4aVerificationFirstCapability(recoveryPlan?.record,recovery);
 if(approval?.developer_authority?.task4aFinalSuccessor&&!verificationFirstCapability)denied('Final successor requires exact verification-first restoration');
@@ -385,10 +403,17 @@ const assertProviderLive=async()=>{
  const {data,error}=await db.rpc('project_provider_dispatch_live',{p_task:providerRun.p_task,p_scope:providerRun.p_scope});
  if(error||data!==true)throw Error('GATEWAY_EXECUTION_STOPPED');
 };
+// The grant and the workflow run that receives it are recorded in one transaction, so the database knows from the first
+// moment which run it has to hear from. A database from before this record issues the grant as it always did.
+const issueOrdinaryGrant=async()=>{
+ const grant={p_approval:proof.approvalId,p_task:proof.taskId,p_digest:tokenDigest(grantToken),p_release:process.env.GITHUB_SHA};
+ const bound=await db.rpc('developer_issue_run_grant',{...grant,p_run:process.env.GITHUB_RUN_ID,p_attempt:Number(process.env.GITHUB_RUN_ATTEMPT||'1')});
+ return bound.error&&nativeCapacityFunctionAbsent(bound.error)?await db.rpc('developer_issue_execution_grant',grant):bound;
+};
 const {data:grantResult,error:issueError}=providerExecution
  ?await db.rpc('project_provider_dispatch_start',providerRun)
  :ordinary
- ?await db.rpc('developer_issue_execution_grant',{p_approval:proof.approvalId,p_task:proof.taskId,p_digest:tokenDigest(grantToken),p_release:process.env.GITHUB_SHA})
+ ?await issueOrdinaryGrant()
  :proof.resourceAmendmentId
  ?await db.rpc('benchmark_issue_development_amendment_grant',{p_amendment:proof.resourceAmendmentId,p_digest:tokenDigest(grantToken),p_approval:proof.approvalId,p_task:proof.taskId,p_release:process.env.GITHUB_SHA})
  :proof.paidSuccessorId
@@ -419,7 +444,12 @@ const diagnostics={version:NATIVE_EXECUTION_EVIDENCE_VERSION,runId:process.env.G
 if(workerRequestView)diagnostics.workerRequest=workerRequestView.metrics;
 const diagnosticSecrets=[providerKey,serviceKey,signingKey,grantToken,clientToken,process.env.GH_TOKEN];
 const snapshot=label=>diagnostics.snapshots.push({label,...worktreeEvidence(boundary.root,diagnosticSecrets)});
-const saveDiagnostics=()=>{if(evidencePath&&evidencePath.startsWith(process.env.RUNNER_TEMP+'/'))writeFileSync(evidencePath+'.diagnostics.json',JSON.stringify(diagnostics)+'\n',{mode:0o600});};
+// The complete file takes the place of the earlier one in one step, so a host that is killed here leaves one of the two.
+const saveDiagnostics=()=>{
+ if(!(evidencePath&&evidencePath.startsWith(process.env.RUNNER_TEMP+'/')))return;
+ const file=evidencePath+'.diagnostics.json';
+ writeFileSync(file+'.part',JSON.stringify(diagnostics)+'\n',{mode:0o600});renameSync(file+'.part',file);
+};
 snapshot('initial');saveDiagnostics();
 const git=(...args)=>execFileSync('git',[...protectedGitConfig,...args],{cwd:boundary.root,encoding:'utf8',timeout:20000}).trim();
 let trustedCheckpointSha=git('rev-parse','HEAD');
@@ -434,7 +464,7 @@ const wip=createNativeWipCheckpointer({workspace:boundary.root,tempRoot:root,
  identity:{taskId:proof.taskId,projectId:proof.projectId,trialId:ordinary||providerExecution?null:proof.trialId,...(providerExecution?{authorityKind:'provider-execution'}:ordinary?{authorityKind:'ordinary-developer'}:{}),
   ...(!providerExecution?{approvalId:proof.approvalId,grantId,executionEpoch}:{}),approvedScopeHash:project.approved_hash,
   runId:process.env.GITHUB_RUN_ID,runAttempt:process.env.GITHUB_RUN_ATTEMPT||'1'},
- secrets:diagnosticSecrets,expectedHead:()=>trustedCheckpointSha});
+ secrets:diagnosticSecrets,expectedHead:()=>trustedCheckpointSha,leaveOutRefused:planGated});
 const preserveWip=()=>{
  if(!activeWipPhase)return;
  try{
@@ -447,6 +477,22 @@ const preserveWip=()=>{
   saveDiagnostics();throw Error('NATIVE_WIP_CHECKPOINT_DENIED'+(diagnostics.wipFailureDetail?': metadata '+diagnostics.wipFailureDetail.bytes+' bytes exceeds '+diagnostics.wipFailureDetail.limit:'') );
  }
 };
+// A change outside the approved paths never leaves the runner. During a writing turn the checkpointer leaves it out of the
+// saved work. When the turn ends it is put back here, so one misplaced file does not cost the work of the whole turn. The
+// checkpointer and the scope tools still decide about what remains. When the discard itself fails, the scope tools
+// refuse the candidate, as before.
+let discarded=[];
+const discardRefused=phase=>{
+ try{
+  const paths=JSON.parse(execFileSync('node',[join(process.env.RUNNER_TEMP,'project-tools','project-scope.mjs'),requestFile,'--discard-refused'],{cwd:boundary.root,encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,stdio:['ignore','pipe','pipe']}));
+  if(!paths.length)return;
+  const names=paths.slice(0,40).map(path=>sanitizeEvidence(path,diagnosticSecrets,200));
+  discarded=[...new Set([...names,...discarded])].slice(0,40);
+  diagnostics.discarded=[...(diagnostics.discarded??[]),{phase,count:paths.length,paths:names}].slice(-12);
+  console.log('NATIVE_CHANGES_PUT_BACK='+JSON.stringify({phase,count:paths.length}));
+ }catch(error){diagnostics.discardFailure=sanitizeEvidence(error.stderr?.toString()||error.message,diagnosticSecrets,240);}
+};
+const discardNote=()=>discarded.length?'The host put back these changes because the paths are outside the approved scope or protected. They are not part of the candidate. Do not make them again; keep everything the work needs inside the approved paths: '+JSON.stringify(discarded)+'\n\n':'';
 // A granted run that ends unfinished always leaves a checkpoint of its own. A run that saved none, and whose
 // workspace still stands at the commit it started from, records the position it started from as a boundary: the
 // unchanged source, or the unfinished work it restored when no phase came to continue that work.
@@ -563,7 +609,7 @@ try{
  const runPhase=async(phase,findings='')=>{
   // All phases reuse the SAME server-side grant and per-request atomic meter.
   // A fresh Codex process/thread is required for independent reviews.
-  if(findings)writeFileSync(join(root,'review-findings.txt'),findings,{mode:0o600});
+  if(findings)writeFileSync(join(root,'review-findings.txt'),(phase==='repair'?discardNote():'')+findings,{mode:0o600});
   const reviewing=phase==='review'||phase==='final-review';
   const reviewedHeadSha=reviewing?git('rev-parse','HEAD'):null;
   const visual=reviewing&&retainedVisualEvidence?.evidence.manifest.headSha===reviewedHeadSha?retainedVisualEvidence:null;
@@ -607,7 +653,9 @@ try{
    child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));
   });
   activeVisualReview=null;
-  child=null;phaseEvidence.outcome=outcome;snapshot('after-'+phase);saveDiagnostics();
+  child=null;phaseEvidence.outcome=outcome;snapshot('after-'+phase);
+  if(planGated&&!reviewing)discardRefused(phase);
+  saveDiagnostics();
   preserveWip();
   if(outcome.code!==0||providerExecution&&gatewayFailure)throw Object.assign(new Error('NATIVE_HOST_DENIED: native '+phase+' failed; evidence retained'),{nativeChildOutcome:outcome});
   lastCompleted={...lastCompleted,phase};
