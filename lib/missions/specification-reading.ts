@@ -3,7 +3,7 @@ import {WORKER_BASE} from './initial-review-request';
 import {readRepositorySource} from './inspection';
 import type {missionModel} from './model';
 import {missionInputLimit} from './request-budget';
-import type {RepositoryReading} from './source-selection';
+import {piece,type RepositoryReading} from './source-selection';
 import {readMission,rpc} from './store';
 import {parseJSON,type Assignment,type Claim} from './types';
 
@@ -26,11 +26,11 @@ async function readingAssignment(claim:Claim,jobs:Assignment[],project:{objectiv
   ...(Array.isArray(row(evidence.priorVerifiedImplementation).changedFiles)?row(evidence.priorVerifiedImplementation).changedFiles as unknown[]:[]).flatMap(file=>strings(row(file).path))];
  const reviews=[...(Array.isArray(row(evidence.specificationRecovery).priorReviews)?row(evidence.specificationRecovery).priorReviews as unknown[]:[]),
   ...jobs.filter(j=>j.role==='review'&&j.status==='completed').map(j=>j.result)];
- const findings=[...new Set(reviews.flatMap(review=>{const found=strings(row(review).findings);return found.length?found:strings(row(review).summary);}))].map(finding=>finding.slice(0,700));
- return ['OUTCOME:\n'+[project.objective,project.clarifications].filter(Boolean).join('\n').slice(0,8000),
-  earlier.length?'FILES OF THE EARLIER WORK:\n'+[...new Set(earlier)].join('\n').slice(0,2000):'',
-  strings(plan.allowedPaths).length?'PLAN TO BE CHECKED OR REVISED:\n'+[...strings(plan.allowedPaths),...(Array.isArray(plan.milestones)?plan.milestones:[]).flatMap(m=>strings(row(m).instruction))].join('\n').slice(0,4000):'',
-  findings.length?'WHAT ITS REVIEWS FOUND:\n'+findings.join('\n').slice(0,6000):''].filter(Boolean).join('\n\n');
+ const findings=[...new Set(reviews.flatMap(review=>{const found=strings(row(review).findings);return found.length?found:strings(row(review).summary);}))].map(finding=>piece(finding,0,700));
+ return ['OUTCOME:\n'+piece([project.objective,project.clarifications].filter(Boolean).join('\n'),0,8000),
+  earlier.length?'FILES OF THE EARLIER WORK:\n'+piece([...new Set(earlier)].join('\n'),0,2000):'',
+  strings(plan.allowedPaths).length?'PLAN TO BE CHECKED OR REVISED:\n'+piece([...strings(plan.allowedPaths),...(Array.isArray(plan.milestones)?plan.milestones:[]).flatMap(m=>strings(row(m).instruction))].join('\n'),0,4000):'',
+  findings.length?'WHAT ITS REVIEWS FOUND:\n'+piece(findings.join('\n'),0,6000):''].filter(Boolean).join('\n\n');
 }
 
 async function savedReading(missionId:string):Promise<RepositoryReading|null>{

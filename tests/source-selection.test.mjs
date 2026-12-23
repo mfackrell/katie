@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 
 const source=stripTypeScriptTypes(readFileSync('lib/missions/source-selection.ts','utf8'),{mode:'strip'});
-const {closestPaths,sourceManifest,sourceExcerpt,sourceLayout,shares,size,requestWithReading}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+const {closestPaths,piece,sourceManifest,sourceExcerpt,sourceLayout,shares,size,requestWithReading}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
 const plain=value=>JSON.parse(JSON.stringify(value));
 
 // The shape that hid a whole product from its reviewers: hundreds of tests and migrations before and after the code.
@@ -77,6 +77,15 @@ test('one very long line shows the part around the wanted word',()=>{
  assert.match(excerpt,/^1: ….* needle .*…$/m);assert.ok(size(excerpt)<=1500);
  assert.doesNotMatch(excerpt,/start/);
 });
+test('a cut never splits a character, so that the reading can always be saved',()=>{
+ const line='😀'.repeat(900);
+ for(const lead of ['','x']){
+  const {excerpt}=sourceExcerpt(lead+line+'\n'+'w'.repeat(9000)+'\n'+'a needle '+line,{assignment:'',find:['needle']},4000);
+  assert.ok(excerpt.isWellFormed());assert.match(excerpt,/😀…/);
+ }
+ for(const [text,start,end] of [['😀😀',1,4],['😀😀',0,3],['a😀',0,2],['ab',0,9]])assert.ok(piece(text,start,end).isWellFormed(),text);
+ assert.equal(piece('a😀b',0,4),'a😀b');assert.equal(piece('a😀b',0,2),'a');
+});
 test('the layout names what lies beside the files that were read and counts the rest',()=>{
  const layout=sourceLayout(repository,['app/games/board/page.tsx','README.md'],2500);
  assert.equal(layout['app/games/board/'],'page.tsx styles.css');assert.equal(layout['./'],'README.md');
@@ -109,8 +118,11 @@ test('a request with less room gets a shorter reading, and its other evidence is
   assert.equal(long.excerpt.split('\n').filter(line=>/^\d+: /.test(line)).length,long.shownLines);
   assert.ok(reading.files[1].excerpt.startsWith(long.excerpt.replace(/…\n$/,'')),'whole lines from the top');
  }
- const names=JSON.parse(request(plan,5450));assert.equal(names.plan,plan);
- assert.ok(names.reading===undefined||names.reading.files.every(file=>file.path));
+ const names=JSON.parse(request(plan,5520));assert.equal(names.plan,plan);
+ assert.deepEqual(names.reading.files.map(file=>[file.path,file.shownLines,file.truncated]),[['lib/a.ts',0,true],['lib/b.ts',0,true]],'the names stay longest');
+ const wide={...reading,layout:Object.fromEntries(Array.from({length:90},(_,i)=>[`area-${i}/`,i]))};
+ const bare=JSON.parse(requestWithReading(wide,5600,part=>JSON.stringify({plan,...(part?{reading:part}:{})}))).reading;
+ assert.deepEqual([bare.sha,bare.files,bare.layout],[reading.sha,[],{}]);assert.match(bare.limitations.join(),/had no room/,'a request says that it could not show the source');
  assert.deepEqual(JSON.parse(request(plan,5100)),{plan},'without any room the request stands without the reading');
  assert.equal(JSON.parse(request(plan,100)).plan,plan,'a request that never fitted is not changed here');
 });

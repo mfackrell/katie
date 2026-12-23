@@ -18,6 +18,8 @@ export function closestPaths(paths:string[],text:string,count:number):string[]{
  const score=closeness(paths,text);
  return paths.map((path,index)=>({path,score:score[index]})).filter(p=>p.score>0).sort((a,b)=>b.score-a.score).slice(0,count).map(p=>p.path);
 }
+/** A piece of a text that never ends or starts within one character: half an emoji is no valid JSON text for PostgreSQL. */
+export const piece=(text:string,start:number,end:number)=>text.slice(start,end).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g,'');
 /** The characters a text takes inside a JSON string. */
 export const size=(text:string)=>JSON.stringify(text).length-2;
 const parent=(path:string)=>path.slice(0,path.lastIndexOf('/')+1)||'./';
@@ -72,7 +74,7 @@ export function sourceExcerpt(source:string,wanted:{assignment:string;find:strin
   const line=lines[index];if(line.length<=LINE)return line;
   const at=words.map(word=>line.indexOf(word)).filter(position=>position>=0).reduce((least,position)=>Math.min(least,position),Infinity);
   const start=Number.isFinite(at)?Math.max(0,Math.min(at-LINE/4,line.length-LINE)):0;
-  return `${start>0?'…':''}${line.slice(start,start+LINE)}${start+LINE<line.length?'…':''}`;
+  return `${start>0?'…':''}${piece(line,start,start+LINE)}${start+LINE<line.length?'…':''}`;
  };
  const kept=new Set<number>();let used=0;
  // The gap before a line and its number are counted with it.
@@ -129,6 +131,7 @@ export function requestWithReading(reading:RepositoryReading|undefined,limit:num
   })};
  };
  const excerpts=reading.files.reduce((sum,file)=>sum+size(file.excerpt??''),0);
- for(const candidate of [shorten(excerpts-(complete.length-limit)-200),shorten(0)]){const request=build(candidate);if(request.length<=limit)return request;}
+ const none={...reading,layout:{},files:[],limitations:['The excerpts and the layout had no room beside the other evidence of this request. What exists in the repository is unknown here.']};
+ for(const candidate of [shorten(excerpts-(complete.length-limit)-200),shorten(0),none]){const request=build(candidate);if(request.length<=limit)return request;}
  return build(undefined);
 }
