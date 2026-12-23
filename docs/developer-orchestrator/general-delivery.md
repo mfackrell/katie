@@ -1186,6 +1186,20 @@ This applies to every mission, covered by a standing authorization or not. It
 does not make the refused assignment run. Its project waits until the contract
 can admit it again or the progress watchdog stops the project.
 
+### A worker serves several projects
+
+A saved team allows each worker a number of active tasks, usually one, and the
+same worker often serves several projects. The count of its open work
+(`active_managed_work`) covered all of them, so a coding run of one project kept
+the plan and the code of every other project with that worker waiting for hours.
+
+The assignment of a covered project now counts the open work of its own project
+only (`20261222110800_worker_serves_every_project.sql`). Within one project a
+worker still does one thing at a time. Projects whose usage is limited, missions
+without a project and tasks started by hand are counted as before, over all work
+of the worker. Two coding runs never share anything they write: each has its own
+task, branch, grant and workflow group.
+
 ### A negative outcome goes to its manager
 
 A verified negative outcome used to stop an organization project, or to repeat
