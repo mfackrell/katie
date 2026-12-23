@@ -92,16 +92,15 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
   // The service reaches the database one request at a time, each in its own
   // transaction: a refused request never aborts the requests after it. A
   // scenario pinned to one open transaction gets the same isolation from a
-  // savepoint around each service request.
+  // savepoint around each service request. The scenario's own savepoint takes its
+  // turn among them: the page reads its status again whenever it likes.
   let pinned=Promise.resolve();
-  const isolated=(connection,args)=>{
-   const run=pinned.then(async()=>{
-    await connection.query('savepoint service_request');
-    try{const result=await connection.query(...args);await connection.query('release savepoint service_request');return result;}
-    catch(error){await connection.query('rollback to savepoint service_request');await connection.query('release savepoint service_request');throw error;}
-   });
-   pinned=run.then(()=>{},()=>{});return run;
-  };
+  const inTurn=work=>{const run=pinned.then(work);pinned=run.then(()=>{},()=>{});return run;};
+  const isolated=(connection,args)=>inTurn(async()=>{
+   await connection.query('savepoint service_request');
+   try{const result=await connection.query(...args);await connection.query('release savepoint service_request');return result;}
+   catch(error){await connection.query('rollback to savepoint service_request');await connection.query('release savepoint service_request');throw error;}
+  });
   const client=postgresClient({query:async(...args)=>{
    if(scenarioConnection)return isolated(scenarioConnection,args);
    let connection=turn++%2?db:rival;
@@ -316,9 +315,9 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
    assert.equal((await db.query("select count(*)::int n from benchmark_lifecycle_decisions where decision='approved' and proposal_id=$1",[pending.proposal.id])).rows[0].n,0);assert.deepEqual(await ledger(),historical);
    assert.deepEqual(await one('agent_tasks','id',ids.task),preservedTask);
    assert.deepEqual((await db.query('select checkpoint from benchmark_lifecycle_proposals where id=$1',[pending.proposal.id])).rows[0].checkpoint,preservedProposal);
-   await db.query('savepoint rejected_native');await denyNative();await db.query('rollback to savepoint rejected_native');
+   await inTurn(async()=>{await db.query('savepoint rejected_native');await denyNative();await db.query('rollback to savepoint rejected_native');});
    report.scenarios.push({id:9,pass:true,observed:'Ignored views and actual browser rejection created no authority, calls or checkpoint changes'});
-   await db.query('rollback');scenarioConnection=null;await page.reload();await page.getByRole('button',{name:'Approve exactly this amendment'}).waitFor();
+   await inTurn(async()=>{await db.query('rollback');scenarioConnection=null;});await page.reload();await page.getByRole('button',{name:'Approve exactly this amendment'}).waitFor();
    approvalRace={arrivals:0};approvalRace.ready=new Promise(resolve=>{approvalRace.release=resolve;});
    const click=page.getByRole('button',{name:'Approve exactly this amendment'}).click();
    const racing=route.POST(request('POST',decision));await click;const response=await racing;assert.equal(response.status,200,await response.clone().text());
