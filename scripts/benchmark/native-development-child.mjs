@@ -63,10 +63,12 @@ const allowance=Number.isSafeInteger(roundCalls)&&roundCalls>0?' REQUEST ALLOWAN
 const anchored=efficiency+turns+allowance+(reviewing?prompts[phase]+reviewStandard+' If /trusted/review-findings.txt is supplied, read its trusted deterministic verification results as evidence; independently assess the source and do not treat a passing test as proof of all requirements. Independently inspect the complete diff with git diff '+baseline+'...HEAD. Verify that commit HEAD contains all reviewed changes.'+visualInstruction:prompts[phase]+creationScope+testScope+editing+dependencies+finishing+(phase==='repair'?earlier:''));
 // The host decides whether a writing turn that left nothing to commit is followed up. "Nothing to commit" is the
 // lifecycle's own measure of a repair without progress. A tree that a run restored with unfinished work has something to
-// commit from the start: there, a turn that wrote nothing is told so once, in its own session.
+// commit from the start: there, a turn that wrote nothing is told so once, in its own session. Only the approved paths count:
+// what a check or a misplaced file left anywhere else is put back by the host after the turn, so it is no work.
 const followUp=!reviewing&&process.env.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1';
-const restored=followUp&&!worktreeMatchesHead(root)?worktreeState(root):null;
-const unchanged=followUp?()=>restored?worktreeState(root)===restored:worktreeMatchesHead(root):null;
+const writeScope=JSON.parse(process.env.KATIE_NATIVE_WRITE_SCOPE??'null');
+const restored=followUp&&!worktreeMatchesHead(root,writeScope)?worktreeState(root,writeScope):null;
+const unchanged=followUp?()=>restored?worktreeState(root,writeScope)===restored:worktreeMatchesHead(root,writeScope):null;
 const {reviewMessage}=await executeSharedNativePhase({
  Codex,arm,phase,gateway,bearer,model,home,state,root,prompt:anchored+nativePromptRequest(readFileSync('/trusted/AGENT_REQUEST.md','utf8'),worker),reviewImages,unchanged,worker:worker&&restored?{...worker,unchangedTurns:1}:worker,
  onEvent:event=>{const safe=summarizeNativeEvent(event,[bearer]);if(safe&&event.type==='item.completed'&&['command_execution','file_change'].includes(event.item?.type))safe.worktree=worktreeEvidence(root,[bearer]);if(safe)process.stdout.write('NATIVE_EXECUTION_EVENT='+JSON.stringify(safe)+'\n');}

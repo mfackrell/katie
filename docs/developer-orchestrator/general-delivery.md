@@ -784,7 +784,9 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   - A writing turn (implementation or repair) that leaves nothing to commit (no
     tracked change against the committed candidate and no untracked file) is told
     so in the same session, also against its own report
-    (`NATIVE_UNCHANGED_FOLLOW_UP`). When it changes nothing again, the round
+    (`NATIVE_UNCHANGED_FOLLOW_UP`). Only the approved paths count
+    (`KATIE_NATIVE_WRITE_SCOPE`), because the host puts back what a turn or one
+    of its checks left anywhere else. When it changes nothing again, the round
     starts anew in a new session, because the old one believes its report. After
     `unchangedTurns` of them the lifecycle stops the run for lack of progress. In
     a work tree that a run restored with unfinished work, a turn that changed
@@ -869,7 +871,8 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   is not answered, no call is made and the run stops as an interruption (`infrastructure`), so its plan goes on. Only an
   answer ends the authority: the grant is not live, or the reservation is refused (`scope_or_authority`). A reservation
   without an answer may exist. It stays counted, it is never asked for twice, and it is settled like every call whose
-  outcome stayed unknown (section 6).
+  outcome stayed unknown (section 6). The settlement of a reply is asked again after the pauses of the worker
+  (`NATIVE_WORKER.pauses`): the reply is paid for, and the same settlement always gives the same answer.
   Tests: `tests/benchmark-authenticated-native-gateway.test.mjs`.
 - A run that ends in order writes a typed stop to its completion receipt.
   Checkpoint evidence is stored durably (`developer_checkpoint_evidence`) so

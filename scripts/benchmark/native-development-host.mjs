@@ -593,10 +593,18 @@ const server=createNativeHttpBridge({
  providerNamespace:'openai-responses',upperTokens:perRequestCap,successorEnvelope:approval?.developer_authority?.task4aSuccessorEnvelope,providerExecutionForward,
  upstream,clientToken,fullMission:true,imageProvenance,
  recordReceipt:async({requestKey,operationId,namespace,providerRequestId,actualTokens,usage})=>{
-  const {data,error}=await db.rpc(task4a?'task4a_native_reconcile_provider_usage':'benchmark_reconcile_provider_usage',{
+  const settle=()=>db.rpc(task4a?'task4a_native_reconcile_provider_usage':'benchmark_reconcile_provider_usage',{
    p_call:requestKey,p_linked:true,
    p_provider_request:providerRequestId,p_usage:usage
   });
+  // The reply is there and paid for, and the same settlement gives the same answer however often it is asked. Under a delivery
+  // plan it is asked again when the database did not answer. Without any answer the call keeps its reservation.
+  let settled=await settle();
+  for(const pause of worker?.pauses??[]){
+   if(!settled.error||settled.status!==0&&!(settled.status>=500))break;
+   await new Promise(resolve=>setTimeout(resolve,pause*1000));settled=await settle();
+  }
+  const {data,error}=settled;
   if(error||!['settled','overrun'].includes(data))throw Error('NATIVE_LINKED_RECEIPT_NOT_RECONCILED');
   lastCompleted={...lastCompleted,modelCall:{requestKey,operationId,actualTokens,settlement:data}};
   if(capacityPhase&&data==='settled')capacityReceipts.push({operationId,inputTokens:usage?.input_tokens,outputTokens:usage?.output_tokens});
@@ -644,7 +652,7 @@ try{
     ,...(worker?['--setenv','KATIE_NATIVE_WORKER','1']:[])
     // Under a delivery plan, a writing turn that left nothing to commit is followed up (same phase
     // instance, same caps) before the lifecycle judges its progress.
-    ,...(planGated&&!forecastRules&&!reviewing?['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1']:[])
+    ,...(planGated&&!forecastRules&&!reviewing?['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1','--setenv','KATIE_NATIVE_WRITE_SCOPE',JSON.stringify(wipContext.allowedPaths)]:[])
     ,...(planGated&&!forecastRules&&Number.isSafeInteger(phaseBudget.snapshot()?.maxCalls)?['--setenv','KATIE_NATIVE_ROUND_CALLS',String(phaseBudget.snapshot().maxCalls)]:[])
    ]
   });
