@@ -9,6 +9,7 @@ on:
       - 'tests/native-visual-review.test.mjs'
       - 'tests/native-visual-admission.test.mjs'
       - 'scripts/project-postgres-fixture.mjs'
+      - 'scripts/project-regression.mjs'
       - 'tests/project-postgres-fixture.test.mjs'
       - 'tests/standalone-uncertain-continuation-postgres.test.mjs'
       - 'scripts/project-sandbox.mjs'

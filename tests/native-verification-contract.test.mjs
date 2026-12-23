@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {boundVerificationResult,verificationRepairText,verificationStopSummary,verificationFailureIdentity,verificationFacts} from '../scripts/benchmark/native-verification-summary.mjs';
 import {NATIVE_RUN_POLICY} from '../scripts/benchmark/native-run-policy.mjs';
+import {sanitizeEvidence} from '../scripts/benchmark/native-execution-evidence.mjs';
 
 // The trusted verifier (scripts/project-ci.mjs) and the reader of its result
 // (native-verification-summary.mjs) are separate programs. This suite pins the
@@ -54,4 +55,13 @@ test('a stage detail of the verifier\'s full length is kept whole; a stage witho
  // An explicit reason still wins, and control characters or secrets are removed by the caller's sanitizer.
  const sanitized=boundVerificationResult({...produced([['gate','failed','token=abc']]),stages:[{id:'gate',status:'failed',reason:'stated reason',detail:'ignored'}]},{sanitize:text=>text.replace('stated','clean')});
  assert.equal(sanitized.stages[0].reason,'clean reason');
+});
+
+test('the host removes secrets from the words of the verifier without shortening them',()=>{
+ const host=readFileSync(new URL('../scripts/benchmark/native-development-host.mjs',import.meta.url),'utf8');
+ assert.ok(host.includes('{sanitize:text=>sanitizeEvidence(text,diagnosticSecrets,NATIVE_RUN_POLICY.structuredSummaryLimit)}'));
+ const long='first '+'word '.repeat(238)+'last',message='m '.repeat(299)+'e';
+ const {stages:[stage]}=boundVerificationResult({...produced([['typecheck','failed',long]]),stages:[{id:'typecheck',status:'failed',detail:long,failures:[{file:'lib/a.ts',message}]}]},
+  {sanitize:text=>sanitizeEvidence(text,['hidden'],NATIVE_RUN_POLICY.structuredSummaryLimit)});
+ assert.equal(stage.reason,long);assert.equal(stage.failures[0].message,message);
 });

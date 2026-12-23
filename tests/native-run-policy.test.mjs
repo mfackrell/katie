@@ -18,18 +18,21 @@ const authority=(delivery,extra={})=>({version:'ordinary-developer-v1',delivery,
 
 test('all run tunables live in one frozen policy object',()=>{
  assert.equal(Object.isFrozen(NATIVE_RUN_POLICY),true);
- for(const key of ['jobTimeoutSeconds','jobSetupAllowanceSeconds','shutdownGraceSeconds','verificationTimeoutSeconds','verificationStartMarginSeconds','phaseObservedMarginPercent','phaseStartCeilingSeconds','stopDetailLimit','stopSummaryLimit','repairFindingsLimit','reviewFindingsLimit'])
+ for(const key of ['jobTimeoutSeconds','jobSetupAllowanceSeconds','shutdownGraceSeconds','verificationFloorSeconds','verificationTimeoutSeconds','verificationStartMarginSeconds','phaseObservedMarginPercent','phaseStartCeilingSeconds','stopDetailLimit','stopSummaryLimit','repairFindingsLimit','reviewFindingsLimit'])
   assert.ok(Number.isSafeInteger(NATIVE_RUN_POLICY[key])&&NATIVE_RUN_POLICY[key]>0,key);
  assert.deepEqual(Object.keys(NATIVE_RUN_POLICY.phaseStartFloorSeconds).sort(),Object.keys(NATIVE_PLAN_PHASES).sort());
  assert.ok(NATIVE_RUN_POLICY.jobTimeoutSeconds-NATIVE_RUN_POLICY.jobSetupAllowanceSeconds-NATIVE_RUN_POLICY.shutdownGraceSeconds>NATIVE_RUN_POLICY.verificationTimeoutSeconds,'a run can always hold at least one verification');
  // The verifier names the stage that did not end: its own limits and ten minutes for the browser stages end before the limits of its callers.
  const {timeoutSeconds}=JSON.parse(readFileSync('config/delivery-policy.json','utf8')).native.run,verification=NATIVE_RUN_POLICY.verificationTimeoutSeconds;
- const stages=Object.values(VERIFIER_LIMITS).reduce((sum,ms)=>sum+ms/1000,600);
+ // The gate runs as one command, or step by step: then its suite has suiteMs and each of its three other steps buildMs.
+ const {typecheckMs,gateMs,suiteMs,buildMs}=VERIFIER_LIMITS,stages=600+(typecheckMs+Math.max(gateMs+buildMs,suiteMs+3*buildMs))/1000;
  for(const workflow of ['autonomous-development','project-reverify']){
   const job=/\n  test:\n[^]*?\n    timeout-minutes: (\d+)\n/.exec(readFileSync('.github/workflows/'+workflow+'.yml','utf8'))[1]*60;
   assert.ok(stages<=verification&&verification<job,`stages ${stages} s, verification ${verification} s, job ${job} s of ${workflow}`);
  }
  assert.ok(verification+NATIVE_RUN_POLICY.verificationStartMarginSeconds<=timeoutSeconds,'a planned run holds at least one verification');
+ // After a repair there is time for another one, with the suite in several sandboxes.
+ assert.ok(NATIVE_RUN_POLICY.verificationFloorSeconds<verification&&3*(NATIVE_RUN_POLICY.verificationFloorSeconds+NATIVE_RUN_POLICY.verificationStartMarginSeconds)<timeoutSeconds,'a planned run holds several of them');
 });
 
 test('the approved plan is read from the authority in either stored form; a legacy authority has none',()=>{
@@ -139,7 +142,7 @@ test('the phase budget admits a call only inside both caps and counts unsettled 
 
 test('the graceful deadline is the smaller of the plan and what the job allows; nothing starts that cannot finish',()=>{
  const policy=NATIVE_RUN_POLICY,ceiling=policy.jobTimeoutSeconds-policy.jobSetupAllowanceSeconds-policy.shutdownGraceSeconds;
- const verification=policy.verificationTimeoutSeconds+policy.verificationStartMarginSeconds,run=verification+900;
+ const verification=policy.verificationFloorSeconds+policy.verificationStartMarginSeconds,run=verification+900;
  let clock=1_000_000;const now=()=>clock;
  const planned=createNativeRunDeadline({startedAt:clock,timeoutSeconds:run,now});
  assert.equal(planned.deadlineAt,clock+run*1000);
@@ -157,6 +160,8 @@ test('the graceful deadline is the smaller of the plan and what the job allows; 
  assert.equal(planned.requiredSeconds('review',observed),policy.phaseStartCeilingSeconds);
  assert.equal(planned.requiredSeconds('final-review',observed),policy.phaseStartFloorSeconds['final-review']);
  assert.equal(planned.requiredSeconds('implementation',observed),policy.phaseStartFloorSeconds.implementation);
+ // A verification never needs more than the time after which it is stopped.
+ assert.equal(createNativeRunDeadline({startedAt:clock,timeoutSeconds:run,policy:{...policy,verificationTimeoutSeconds:600},now}).requiredSeconds('verification'),600+policy.verificationStartMarginSeconds);
  assert.throws(()=>planned.requiredSeconds('deploy'),/NATIVE_PHASE_UNKNOWN/);
  assert.throws(()=>createNativeRunDeadline({startedAt:NaN,timeoutSeconds:60}),/NATIVE_RUN_DEADLINE_INVALID/);
  assert.throws(()=>createNativeRunDeadline({startedAt:1,timeoutSeconds:0}),/NATIVE_RUN_DEADLINE_INVALID/);
