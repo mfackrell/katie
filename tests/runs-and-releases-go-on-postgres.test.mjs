@@ -30,8 +30,8 @@ between(record, 'create table if not exists public.developer_granted_runs(', 'fo
 definition(record, 'developer_run_without_record'), definition(record, 'developer_task_without_record'), replacing(record, 'run_record_replace', 'project_delivery_step_owed'),
 ...['_worker_serves_every_project.sql', '_plan_pause_counts_repetitions.sql', '_covered_projects_open_themselves.sql', '_a_step_has_time_to_think.sql',
   '_every_stop_way_back.sql', '_release_way_back.sql'].map(file)];
-const CREATED = {project_result_unsettled: 'uuid'};
-const PATCHED = ['project_org_schedule', 'project_settle_unknown_calls'];
+const CREATED = {project_release_return: 'uuid', project_result_unsettled: 'uuid'};
+const PATCHED = ['project_org_schedule', 'project_release_way_back', 'project_settle_unknown_calls'];
 const LOST = 'The answer to one request of this work was lost on its way. The finished result is decided as soon as that is cleared up.';
 
 let release, was, now_, copies = 0;
@@ -59,7 +59,7 @@ const functions = db => scalar(db, `select jsonb_object_agg(oid::regprocedure::t
 test('the migration adds and changes the named functions, touches no record, runs twice and leaves anything unexpected alone', async () => {
   const {db} = await copy(was), old = await functions(db);
   assert.match(sql, /^begin;/); assert.match(sql, /^commit;\s*$/m);
-  assert.doesNotMatch(sql, /^\s*(insert|update|delete|drop table|truncate)\b/im, 'no record is changed');
+  assert.doesNotMatch(sql.replace(/\$\$[\s\S]*?\$\$/g, ''), /^\s*(insert|update|delete|drop table|truncate)\b/im, 'no record is changed');
   await db.query('alter default privileges in schema public grant execute on functions to anon, authenticated, service_role');
   await db.query(sql);
   const now = await functions(db), names = keys => keys.map(key => now[key][0]).sort();
@@ -159,4 +159,50 @@ test('a call that was answered without its usage is settled like one that was no
   await put(db, "update public.mission_calls set created_at=now()-interval '61 minutes' where id=$1", [early]);
   assert.deepEqual(await settled(db), [[early], []]);
   assert.equal(await scalar(db, 'select status from public.mission_calls where id=$1', [said]), 'uncertain');
+});
+
+// A finished project whose release has failed in its second try. `now` and `before` are what the two tries leave as evidence.
+const BASE = 'ba'.repeat(20), INTEGRATION = 'ce'.repeat(20), REFUSED = {failures: ['opens: Expected element is not visible']};
+async function refusedRelease({now = REFUSED, before = REFUSED, reason = 'preview_acceptance_failed', covered = true, template = now_, integrated = true} = {}) {
+  const {db} = await copy(template), ids = await seed(db, {shape: 'direct', covered, state: 'completed'}), release_ = await uuid(db);
+  await put(db, "update public.work_projects set status='completed',result='Delivered.',deadline=now()+interval '30 days',approval_hash=approved_hash where id=$1", [ids.project]);
+  await put(db, `insert into public.project_runs(project_id,mission_id,kind,ordinal,milestone_index,binding,outcome,created_at) values($1,gen_random_uuid(),'specification',0,0,'{}','{"specification_reviewed":true}',now()-interval '10 days')`, [ids.project]);
+  await put(db, `insert into public.project_releases(id,project_id,verified_sha,task_id,issue_number,repository,development_run_id,scope_prefixes,scope_hash,contract_hash,authorization_id,state,attempt,retries,failure_reason,failure_evidence,failed_at,base_sha,integration_sha)
+    select $2,id,verified_sha,$3,7,'example/project',8,'["lib/widgets/"]',approved_hash,repeat('c',64),gen_random_uuid(),'failed',2,1,$4,$5,now()-interval '1 day',$6,$7 from public.work_projects where id=$1`,
+  [ids.project, release_, ids.developmentJob, reason, JSON.stringify(now), integrated ? BASE : null, integrated ? INTEGRATION : null]);
+  if (before) await put(db, `insert into public.project_events(project_id,event,data,created_at) values($1,'project_release_retried',$2,now()-interval '2 days')`, [ids.project, JSON.stringify({releaseId: release_, failureEvidence: before})]);
+  const back = async () => { const {tried, failed} = await scalar(db, 'select public.project_release_way_back(900,21600) r'); return {returned: tried.filter(one => one.returned).map(one => one.releaseId), again: tried.length + failed.length > tried.filter(one => one.returned).length}; };
+  return {db, ids, release: release_, back, project: () => one(db, 'select status,phase,verified_sha verified,baseline_sha baseline,spec is null and approved_hash is null and approval_hash is null as open from public.work_projects where id=$1', [ids.project])};
+}
+
+test('a release that is refused for its product in two tries returns the plan, and the next version starts from the refused commit', async () => {
+  for (const [reason, finding] of [['preview_acceptance_failed', REFUSED], ['live_acceptance_failed', REFUSED], ['qualification_failed', {findings: ['The complete checks fail with the finished product.']}]]) {
+    const {db, ids, release: id, back, project} = await refusedRelease({reason, now: finding, before: finding});
+    assert.deepEqual(await back(), {returned: [id], again: false}, reason);
+    assert.deepEqual(await project(), {status: 'running', phase: 'specification', verified: INTEGRATION, baseline: BASE, open: true});
+    const [{data}] = await events(db, ids.project, 'plan_revision');
+    assert.deepEqual([data.reason, data.stop, data.findings[0]], ['plan_returned', 'release', Object.values(finding)[0][0]]);
+    assert.equal(await scalar(db, 'select state from public.project_releases where id=$1', [id]), 'failed', 'its record stays');
+    assert.deepEqual(await back(), {returned: [], again: false}, 'it is over');
+  }
+  // The commit of an earlier try is no base when the last one was refused before there was one.
+  const early = await refusedRelease({integrated: false}), {verified, baseline} = await early.project();
+  assert.deepEqual((await early.back()).returned, [early.release]);
+  assert.deepEqual(await early.project(), {status: 'running', phase: 'specification', verified, baseline, open: true});
+});
+
+test('any other failed release is only tried again', async () => {
+  const again = async (options, work = () => {}) => { const x = await refusedRelease(options); await work(x); const was_ = await x.project(), answer = await x.back(); assert.deepEqual(await x.project(), was_); assert.deepEqual(answer.returned, []); return answer.again; };
+  assert.equal(await again({before: null}), true, 'the first try');
+  assert.equal(await again({before: {url: 'https://example.com', failures: []}}), true, 'the try before failed for another reason');
+  assert.equal(await again({now: {findings: []}, reason: 'qualification_failed'}), true, 'the main branch fails too');
+  assert.equal(await again({now: {url: 'https://example.com'}, reason: 'preview_acceptance_infrastructure'}), true, 'the platform');
+  const later = (status, chat) => ({db, ids}) => put(db, `insert into public.work_projects select (jsonb_populate_record(p,jsonb_build_object('id',gen_random_uuid(),'request_id','later','status',$2::text,'created_at',now()+interval '1 minute','chat_id',case when $3 then p.chat_id else gen_random_uuid() end,'spec',null))).* from public.work_projects p where id=$1`, [ids.project, status, chat]);
+  assert.equal(await again({}, later('running', true)), true, 'its owner speaks to a newer project in this conversation');
+  assert.equal(await again({template: was}), true, 'before, the same product was only tried again');
+  // A person's word holds, and a project that is not covered keeps its order.
+  assert.equal(await again({}, ({db, ids}) => put(db, `insert into public.project_events(project_id,event,data) values($1,'stop','{"previous_status":"completed"}')`, [ids.project])), false);
+  assert.equal(await again({covered: false}), false);
+  const elsewhere = await refusedRelease(); await later('running', false)(elsewhere);
+  assert.deepEqual((await elsewhere.back()).returned, [elsewhere.release], 'a newer project of another conversation changes nothing');
 });

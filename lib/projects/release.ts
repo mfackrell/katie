@@ -91,7 +91,7 @@ type WorkflowRun = {id: number; status: string | null; conclusion: string | null
   head_branch: string | null; created_at: string; run_started_at?: string | null; html_url?: string; display_title?: string;
   repository?: {full_name?: string} | null; head_repository?: {full_name?: string} | null};
 type Deployment = {id: number; sha: string; environment: string; production_environment?: boolean; creator?: {login?: string} | null};
-type Job = {name: string; status: string | null; conclusion: string | null; head_sha?: string; run_id?: number};
+type Job = {name: string; status: string | null; conclusion: string | null; head_sha?: string; run_id?: number; steps?: {name: string; conclusion: string | null}[]};
 type DeploymentStatus = {id: number; state: string; environment?: string; environment_url?: string; creator?: {login?: string} | null};
 type Pull = {number: number; state: string; draft?: boolean; merged?: boolean; head: {sha: string; ref: string; repo?: {full_name?: string} | null};
   base: {ref: string}};
@@ -581,6 +581,21 @@ async function integrating(ctx: Ctx): Promise<number> {
   return 0;
 }
 
+// A failed qualification is a finding about the product only when the main branch it was integrated into passes the same checks without it.
+async function qualificationFindings(ctx: Ctx, run: WorkflowRun): Promise<string[]> {
+  const r = ctx.row;
+  if (run.conclusion !== 'failure') return [];
+  const {data: own} = await ctx.gh.actions.listWorkflowRuns({...ctx.repo, workflow_id: RELEASE_QUALIFICATION_WORKFLOW, head_sha: r.base_sha!, per_page: 50});
+  const main = own.workflow_runs.filter(candidate => candidate.head_sha === r.base_sha && candidate.path === workflowPath(RELEASE_QUALIFICATION_WORKFLOW)
+    && candidate.repository?.full_name === r.repository && (candidate.event === 'workflow_dispatch' || candidate.event === 'push' && candidate.head_branch === r.default_branch))
+    .sort((a, b) => b.id - a.id)[0];
+  if (main?.conclusion !== 'success') return [];
+  const {data: jobs} = await ctx.gh.actions.listJobsForWorkflowRun({...ctx.repo, run_id: run.id, per_page: 100, filter: 'latest'});
+  const failed = jobs.jobs.filter(job => job.conclusion === 'failure' && job.name !== QUALIFICATION_GATE_JOB)
+    .map(job => [job.name, ...(job.steps ?? []).filter(step => step.conclusion === 'failure').map(step => step.name)].join(': '));
+  return [`The complete checks of the repository pass on the newest main branch and fail with the finished product in it${failed.length ? ' (' + failed.join('; ').slice(0, 900) + ')' : ''}. The work goes on from that commit, where its own checks name the cause.`];
+}
+
 async function qualifying(ctx: Ctx): Promise<number> {
   const r = ctx.row;
   if (!r.qualification_run_id) {
@@ -596,7 +611,8 @@ async function qualifying(ctx: Ctx): Promise<number> {
     }
     if (run.status !== 'completed') return ctx.policy.pollSeconds.qualification;
     if (run.conclusion !== 'success')
-      return ctx.fail('qualification_failed', {runId: run.id, conclusion: run.conclusion, url: runUrl(r, run), integrationSha: r.integration_sha, prNumber: r.pr_number},
+      return ctx.fail('qualification_failed', {runId: run.id, conclusion: run.conclusion, url: runUrl(r, run), integrationSha: r.integration_sha, prNumber: r.pr_number,
+        findings: await qualificationFindings(ctx, run)},
         `Full qualification of the integration commit ${r.integration_sha} concluded ${run.conclusion ?? 'without success'}: ${runUrl(r, run)}`);
     // The run conclusion alone is not the qualification: the gate job of exactly this commit must have passed.
     const {data: jobs} = await ctx.gh.actions.listJobsForWorkflowRun({...ctx.repo, run_id: run.id, per_page: 100, filter: 'latest'});

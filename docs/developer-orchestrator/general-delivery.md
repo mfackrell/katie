@@ -1243,6 +1243,12 @@ it can use up the pass's time, and a project that raises is reported in `failed`
   Every other end gets its next run (section 3).
 - **A coding run at work is no standstill** (`project_coding_run_at_work`). The project waits for its end, however long its
   verification is, at most for twice the longest time of a run that its own approval states.
+- **A result waits for its last call** (`project_result_unsettled`,
+  `20261222120300_runs_and_releases_go_on.sql`). A finished coding result, and the whole project before its end, is accepted
+  only when every call of the work has a known outcome. As long as an answer is on its way or was lost, nobody is asked for
+  the decision: the project waits and says "The answer to one request of this work was lost on its way. The finished result
+  is decided as soon as that is cleared up." After an hour the call is settled at its reservation; the same holds for an
+  answer that came without its usage.
 - **What the owner reads.** At a stop: "The last step came to no usable result. The work goes on by itself after a short
   pause. Everything that is finished is kept."; the recorded reason stays in the impediment of the project, and nothing is
   asked of him. Then "The work on this project continues. Everything that is finished is kept.", and after a returned plan:
@@ -1994,6 +2000,13 @@ Every other project keeps every rule it has.
   minutes, twice as long after every further failure up to six hours (`RELEASE_POLICY.wayBack`, from the upkeep's pauses in
   the delivery policy), up to 99 times. Checks of the deployed product that could not be carried out are carried out
   again. The reason and the evidence of each failure stay in its event.
+- A product that is refused in two tries in a row is not tried a third time (`project_release_return`,
+  `20261222120300_runs_and_releases_go_on.sql`): the plan of its project goes back with the finding, like a deployed check
+  that is refused twice (`project_org_return_plan`), and the next version starts from the refused commit, the newest default
+  branch with the finished product in it. A finding is a failed check of the deployed product (`failures`) or complete checks
+  that fail with the product while the default branch passes them without it (`findings` of `qualification_failed`). Where the
+  default branch fails too, a check could not be carried out or a newer project exists in the same conversation, the release
+  is only tried again.
 - What a person decides holds. A cancelled release and a release pull request that was closed without a merge are a no, and
   so is "stop" or "pause" in the chat of a finished product that is not live yet (`project_release_word`); "resume" lets the
   release go on. Once it is being merged it cannot be stopped any more, and the answer says so. An older finished version is

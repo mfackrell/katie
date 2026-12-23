@@ -188,7 +188,7 @@ function world(options = {}) {
           production_unanswered_since: j.outcome === 'failed' && j.refusal === 'down' ? j.restart ? iso() : row().production_unanswered_since ?? iso() : null});
       }
     }
-    if (name === 'project_release_fail') return set({state: 'failed', failure_reason: a.p_reason, closed_at: iso()});
+    if (name === 'project_release_fail') return set({state: 'failed', failure_reason: a.p_reason, failure_evidence: a.p_evidence, closed_at: iso()});
     if (name === 'project_release_reintegrate') {
       if (row().attempt >= a.p_max_attempts) throw Error('PROJECT_RELEASE_ATTEMPTS_EXHAUSTED');
       return set({state: 'requested', attempt: row().attempt + 1, state_since: iso(), base_sha: null, integration_sha: null, integration_branch: null,
@@ -439,6 +439,23 @@ test('release: failed qualification or a missing gate job ends typed and never m
     assert.equal(w.dispatches.filter(d => d.phase === 'merge').length, 0);
     assert.equal(w.acceptanceCalls.length, 0);
   }
+});
+
+test('release: a failed qualification is a finding about the product only when the main branch passes the same checks without it', async () => {
+  const failing = [{name: 'regression (2)', conclusion: 'failure', steps: [{name: 'Checkout', conclusion: 'success'}, {name: 'Execute isolated partition', conclusion: 'failure'}]}, {name: 'acceptance', conclusion: 'success'}, {name: 'gate', conclusion: 'failure'}];
+  const found = async (own, conclusion = 'failure') => {
+    const w = world(); await w.until('qualifying');
+    w.qualification = {id: 4711, status: 'completed', conclusion}; w.runJobs.set(4711, failing); w.mainRuns[w.head] = {'ci.yml': own};
+    await w.tick();
+    assert.equal(w.row.failure_reason, 'qualification_failed');
+    return w.row.failure_evidence.findings;
+  };
+  const passed = {status: 'completed', conclusion: 'success'}, failed = {status: 'completed', conclusion: 'failure'};
+  const [finding, ...rest] = await found([passed]);
+  assert.match(finding, /pass on the newest main branch and fail with the finished product in it \(regression \(2\): Execute isolated partition\)/); assert.deepEqual(rest, []);
+  assert.equal((await found([failed, {...passed, event: 'workflow_dispatch', head_branch: 'release/earlier'}])).length, 1, 'a dispatched run of that commit counts, the newest one decides');
+  for (const own of [[], [failed], [passed, failed], [{status: 'in_progress', conclusion: null}], [{...passed, head_branch: 'work'}], [{...passed, event: 'pull_request'}], [{...passed, repo: 'someone/else'}]]) assert.deepEqual(await found(own), []);
+  assert.deepEqual(await found([passed], 'cancelled'), [], 'a run that nobody finished says nothing');
 });
 
 test('release: a failing Preview acceptance of the integration commit is bounded and never merges', async () => {
