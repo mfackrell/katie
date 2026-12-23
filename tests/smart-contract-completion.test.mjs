@@ -71,10 +71,19 @@ test('a complete contract stays exactly as its lead wrote it', () => {
   assert.equal(completeSmartCommands(commands, facts(), NOW)[0], commands[0]);
 });
 
-test('work a lead sizes itself goes back to be split; the application hides no oversized list', () => {
-  const [{smart}] = complete([{action: 'assign', nodeId: 'reviewer', capability: 'analysis', smart: contract({inventory: [{item: 'All sources', contextChars: 60000}]})}]);
-  assert.equal(smart.inventory[0].contextChars, 60000);
+test('a declared size refuses assigned work only where usage is a limit; elsewhere it is lowered to the room of one request', () => {
+  const command = {action: 'assign', nodeId: 'reviewer', capability: 'analysis', smart: contract({inventory: [{item: 'All sources', contextChars: 60000}, {item: 'The objective', contextChars: 30000}]})};
+  const [{smart}] = complete([command]);
+  assert.deepEqual(smart.inventory, command.smart.inventory, 'the application hides no oversized list from the lead that has to split it');
   assert.ok(smartAssignmentCapacityFields(smart, {contextChars: 48000, deadlines: []}, NOW).length);
+  const asked = [], [fitted] = complete([command], {assignedContextChars: worker => { asked.push(worker.id); return 48000; }});
+  const [first, second] = fitted.smart.inventory.map(x => x.contextChars);
+  assert.deepEqual([asked, fitted.smart.inventory.map(x => x.item)], [['reviewer'], ['All sources', 'The objective']]);
+  assert.ok(Math.abs(first / second - 2) < 0.01 && first + second > 40000);
+  assert.deepEqual(plain(smartAssignmentCapacityFields(fitted.smart, {contextChars: 48000, deadlines: []}, NOW)), []);
+  // A list that fits stays as its lead wrote it.
+  const small = {...command, smart: contract()};
+  assert.deepEqual(complete([small], {assignedContextChars: () => 48000}), plain([small]));
 });
 
 test('research reserves its search call, its answer and what it reads', () => {

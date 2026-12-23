@@ -27,6 +27,8 @@ export type SmartFacts={
  projectDeadline:unknown;
  workers:Row[];
  target:(assignmentId:unknown)=>SmartTarget|null;
+ /** What one request of directly assigned work holds, where usage is only recorded: a declared size refuses no such work there. */
+ assignedContextChars?:(worker:Row)=>number;
  /** What the project permits one coding package, whoever leads it and whatever milestone it is for. */
  packages:{
   maxAttempts:unknown;providerControlled:boolean;contextChars:(role:PackageRole,worker:Row)=>number;
@@ -63,7 +65,7 @@ type Known={
  parentObjective:unknown;deadline:string|null;capability?:string;readOnly:boolean;
  /** Exactly this many assignments, or at most this many of the lead's own number. */
  assignments:{exactly:number}|{atMost:number};
- /** What one request of this work holds; absent where the lead itself can choose smaller work. */
+ /** What one request of this work holds; absent where a longer list goes back to the lead to be split. */
  contextChars?:number;
 };
 function completedContract(given:unknown,known:Known):unknown{
@@ -141,10 +143,11 @@ export function completeSmartCommands(batch:Row[],facts:SmartFacts,now=Date.now(
   if(command.action==='assign'){
    const worker=facts.workers.find(w=>w.id===command.nodeId);
    if(!worker||!object(command.smart))return command;
-   // Assigned work is the lead's own to size: a list above one request's room goes back to be split. Whether it needs
-   // research is its own decision too: two different capabilities are refused, a missing one repeats the command's.
+   // Whether assigned work needs research is the lead's own decision: two different capabilities are refused, a missing
+   // one repeats the command's.
    return {...command,smart:completedContract(command.smart,{parentObjective:facts.principal?.objective,
     deadline:latestDeadline([worker.deadline,own,facts.projectDeadline],now),readOnly:true,assignments:{exactly:1},
+    ...(facts.assignedContextChars?{contextChars:facts.assignedContextChars(worker)}:{}),
     ...(command.smart.capability==null&&READ_ONLY_CAPABILITIES.includes(String(command.capability))?{capability:String(command.capability)}:{})})};
   }
   if(command.action!=='authorize_assignment')return command;
