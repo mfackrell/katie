@@ -113,7 +113,8 @@ export function endsWithDeployment(reason:string):boolean{return [RELEASE_UNQUAL
  * Whether the task goes to its responsible manager now because trying the same step again gives the same answer
  * (pure). The estimator answers from saved state alone, only its prices are renewed by themselves; the owner refused
  * these terms; or the saved record of the run was refused, and was refused again after a delay. Everything else may
- * end by itself: the database keeps the task for the upkeep for a bounded time (project_delivery_step_owed).
+ * end by itself: the database keeps the task for the upkeep for a bounded time (project_delivery_step_owed). It does so
+ * for every reason while the task holds no saved work, because another attempt then is the same step again.
  */
 export function managerDecides(reason:string,detail:ImpedimentDetail,attempt:number):boolean{
  if(reason==='owner_rejected_these_terms')return true;

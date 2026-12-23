@@ -305,7 +305,13 @@ plan refuses it too.
   again (`project_org_revive_reviewed_package`), and the terms are offered for
   it (`developer_delivery_terms`). A package that a manager accepted, rejected
   or sent to repair, or that has a newer attempt, keeps that decision; a plan
-  for it is refused (`work_package_not_running`).
+  for it is refused (`work_package_not_running`). One exception in a covered
+  project: a package that was rejected although its latest attempt holds no
+  saved work, because no coding run of it was ever granted or every granted
+  one left no record (`developer_task_without_record`). Nothing of it was
+  judged, so a plan that can be made goes on with it. Otherwise a plan that
+  could not be made for a long time would leave the project standing still
+  with its attempts used up.
 - A run that stops because its workers made no progress (`no_progress`) is
   final for the release that produced it: the same release never retries it,
   and the owner is asked. When the qualified production release is a different
@@ -384,9 +390,11 @@ granted run that left a record is never attested; it keeps the checkpoint rules 
   conflict.
 - When the first plan cannot be made, the upkeep records why (event `lifecycle_proposal_impediment`) and tries again
   after the recorded delay. In a covered project the worker stops the task with that reason
-  (`firstPlanImpediment` in lib/agents/development.ts). The upkeep plans the stopped task like before, and the rules
-  after a coding run say when its manager decides instead (section 6): at once when another attempt would give the
-  same answer, or after eight hours. In every other project the task waits as before and shows the recorded reason.
+  (`firstPlanImpediment` in lib/agents/development.ts), and the upkeep plans the stopped task like before. Its manager
+  could only order another attempt, which starts from the same commit and gets the same answer. So as long as the task
+  holds no saved work, the manager is not asked at once, only after eight hours of failures or two silent ones
+  (section 6). Whatever the manager decides then, the upkeep goes on trying with the latest attempt and continues it as
+  soon as a plan can be made (above). In every other project the task waits as before and shows the recorded reason.
 - The first dispatch of a task opens the task's first issue, as for every first run; the run that issue starts is the
   one the reconciliation accepts. A later plan from the same baseline is dispatched on the issue the task already has
   (the saved one, or the one found by the task marker). That issue must be the owner's, begin with the task marker and
@@ -483,7 +491,7 @@ the last work that can be authenticated: the work the run itself saved, or else 
   done again.
 - **A run whose workflow failed after the coding work was completed** left its finished candidate as its record. The
   report job states the stop `infrastructure` with the phase `completion`. The next run verifies the candidate again
-  before anything is paid.
+  before any model call.
 - **The fact is derived, never declared.** `developer_run_without_record` joins the two records. A run left no record
   when evidence of it is recorded and none of it names a checkpoint. The reason of a note does not matter, because the
   service never looks at that run again. A run about which nothing is recorded yet, and a grant that named no run, keep
@@ -515,11 +523,11 @@ the last work that can be authenticated: the work the run itself saved, or else 
   holds the grant brings the result. The server reads exactly that run, and when the database does not answer which one
   it is, the look ends without a result. A dispatch that is recorded as lost receives no grant any more, and a dispatch
   that received its grant is never recorded as lost.
-- **What it costs.** The work after the last authenticated save is gone. Its calls stay counted against the plan, and a
+- **What is lost.** The work after the last authenticated save is gone. Its calls stay counted against the plan, and a
   call that was never answered is settled at its full reservation ("A call whose outcome stayed unknown", section 6). A
   continuable stop goes on under the same decision with the next ordinal. A stop without a type, or a plan without a
-  further run, needs a new decision, which the standing authorization gives like any other. A run that leaves nothing
-  costs an hour before the next one can start. The second such run in a row is spaced like every dispatch that
+  further run, needs a new decision, which the standing authorization gives like any other. After a run that leaves
+  nothing it takes an hour before the next one can start. The second such run in a row is spaced like every dispatch that
   achieves nothing (previous section), and the number of runs of every plan is bounded.
 
 Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.test.mjs`,
@@ -619,7 +627,7 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
 - The screenshots of a saved candidate can be missing: a host that was killed
   never uploaded them, and every artifact expires. A run of a delivery plan
   then goes on without them and logs `NATIVE_SCREENSHOTS_NOT_RESTORED`. It
-  verifies the restored candidate again before anything is paid, and that
+  verifies the restored candidate again before any model call, and that
   takes new pictures. Only the comparison with an earlier candidate is lost.
   Every other kind of run still stops.
 - Two regimes, never mixed. A run of an ordinary development task is
@@ -675,7 +683,9 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   manager, who can do nothing about any of them. The wait ends, and the responsible manager decides, when one of these
   is true:
   - the upkeep recorded that only the manager can decide (`handOver` of the impediment; `managerDecides` in
-    lib/projects/delivery-impediments.ts names those answers: another attempt would give the same one);
+    lib/projects/delivery-impediments.ts names those answers: trying the same step again would give the same one). This
+    counts only for a task that holds saved work: without any, another attempt of the package is the same step again
+    (section 3);
   - the step failed for eight hours for another reason than a deployment that is not finished
     (`release_unqualified`, `standing_release_unqualified`). What was recorded before the newest approval was
     dispatched is over: that dispatch was the step it was about, and the time counts from there;

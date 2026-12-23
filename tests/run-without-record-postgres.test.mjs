@@ -9,8 +9,9 @@ import {startCluster} from './helpers/controller-hygiene-postgres.mjs';
 // The position of the task is then the checkpoint that run started from, and the first-run baseline is attested again
 // while every granted run left no record. A failed look at an accepted run is no failed attempt of the assignment that
 // waits for it, and a late look never reopens a stopped task. The time after which the manager decides about a stopped
-// task counts from its latest dispatch. The functions are loaded exactly as the migrations define them into an isolated
-// PostgreSQL with production's column lists. Synthetic rows only; no real identifiers.
+// task counts from its latest dispatch. A task without any saved work is not handed over at once, and an attempt that was
+// sent back without any goes on when its plan can be made. The functions are loaded exactly as the migrations define them
+// into an isolated PostgreSQL with production's column lists. Synthetic rows only; no real identifiers.
 const dir = 'supabase/migrations/', migration = '20261222100300_run_without_record.sql';
 const files = readdirSync(dir).filter(file => file.endsWith('.sql')).sort();
 const source = file => readFileSync(dir + file, 'utf8');
@@ -34,7 +35,8 @@ const baseline = {kind: 'first-run-baseline', version: 1, taskId: ids.task, proj
 const binding = {projectId: ids.project, baseSha: base, baselineSha: hex('9', 40)};
 const patched = ['developer_delivery_continuation_plan', 'developer_delivery_position_refusal', 'developer_first_run_baseline'];
 const claims = ['claim_mission_work_release', 'claim_mission_work_release_epoch'], store = 'developer_checkpoint_evidence_store', look = 'save_project_development_dispatch', nextStep = 'project_delivery_step_owed';
-const added = ['developer_issue_run_grant', 'developer_run_position', 'developer_run_without_record'];
+const packages = ['developer_delivery_state', 'project_org_revive_reviewed_package'], changed = [...patched, ...claims, store, look, nextStep, ...packages];
+const added = ['developer_issue_run_grant', 'developer_run_position', 'developer_run_without_record', 'developer_task_without_record'];
 
 let cluster, db;
 const value = async (sql, args = [], client = db) => Object.values((await client.query(sql, args)).rows[0] ?? {none: null})[0];
@@ -42,7 +44,7 @@ const within = async check => { await db.query('begin'); try { return await chec
 let parts = 0;
 const part = async check => { const name = `part${++parts}`; await db.query(`savepoint ${name}`); try { return await check(); } finally { await db.query(`rollback to savepoint ${name}`); } };
 const definitions = async client => (await client.query(`select p.proname name, md5(pg_get_functiondef(p.oid)) md5, coalesce(array_to_string(p.proacl,','),'') acl, p.prosecdef definer, p.proconfig config
-  from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname=any($1) order by 1`, [[...patched, ...claims, store, look, nextStep, ...added]])).rows;
+  from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname=any($1) order by 1`, [[...changed, ...added]])).rows;
 // The claim of the next assignment, reduced to the statement this migration changes. The statement is the one that
 // production runs in both functions.
 const claim = signature => `create function public.${signature} returns jsonb language plpgsql set search_path to 'public' as $function$
@@ -91,8 +93,9 @@ async function install(client) {
     create function project_org_native_ready(p_task uuid) returns text language sql stable as $$ select null::text $$;
     create function project_org_native_condition(p_task uuid, p_deadlines boolean) returns text language sql stable as $$ select null::text $$;
     create function developer_standing_authorization(p_owner uuid, p_project uuid) returns uuid language sql stable as $$ select p_owner $$;
-    create function project_call_abandoned(p_call uuid) returns boolean language sql stable as $$ select true $$;`);
-  for (const name of ['developer_issue_execution_grant', 'developer_lifecycle_continue', nextStep, ...patched]) await client.query(predecessor(name));
+    create function project_call_abandoned(p_call uuid) returns boolean language sql stable as $$ select true $$;
+    create function project_usage_metered(p_project uuid) returns boolean language sql stable as $$ select p_project is not null and p_project::text is distinct from current_setting('test.uncovered',true) $$;`);
+  for (const name of ['developer_issue_execution_grant', 'developer_lifecycle_continue', nextStep, ...packages, ...patched]) await client.query(predecessor(name));
   await client.query(claim('claim_mission_work_release(p_release text)')); await client.query(claim('claim_mission_work_release_epoch(p_release text,p_epoch bigint,p_deployment text)'));
   await client.query(save());
 }
@@ -151,7 +154,7 @@ test('the migration is one transaction, changes no data, keeps every right and c
   assert.match(sql, /^begin;/m); assert.match(sql, /^commit;\s*$/m);
   assert.deepEqual(sql.match(/^\s*grant\s.*$/gim).map(line => line.match(/public\.(\w+)/)[1]).sort(), added);
   const before = await definitions(db);
-  assert.deepEqual(before.map(row => row.name), [...patched, ...claims, store, look, nextStep, ...added].sort());
+  assert.deepEqual(before.map(row => row.name), [...changed, ...added].sort());
   for (const row of before) assert.deepEqual(row.config, [[...claims, look].includes(row.name) ? 'search_path=public' : 'search_path=public, pg_temp'], row.name);
   for (const row of before.filter(row => added.includes(row.name))) assert.deepEqual(row.acl.split(',').map(entry => entry.split('=')[0]).sort(), ['postgres', 'service_role'], row.name);
   await db.query(sql);
@@ -163,14 +166,17 @@ test('the migration is one transaction, changes no data, keeps every right and c
 test('a predecessor that differs at a patched line, or that is missing, refuses the whole migration', async () => {
   const other = await cluster.connect('otherpredecessor');
   await install(other);
-  // The first patch of the file and the last three: nothing of the migration stays in any case.
+  // The first patch of the file and the last five: nothing of the migration stays in any case.
   for (const [name, change] of [
     ['developer_first_run_baseline', body => body.replace(' or x.consumed_at is not null or x.revoked_at is not null', ' or x.revoked_at is not null or x.consumed_at is not null')],
     ['claim_mission_work_release_epoch', body => body.replace('when attempts<2 and', 'when attempts<3 and')],
     [look, body => body.replace('details=p_detail,external=p_external', 'external=p_external,details=p_detail')],
-    [nextStep, body => body.replace('select a.owner_id,a.created_at,a.revoked_at from', 'select a.owner_id,a.revoked_at,a.created_at from')]]) {
-    const current = await value('select pg_get_functiondef(p.oid) from pg_proc p where p.proname=$1', [name], other), changed = change(current);
-    assert.notEqual(changed, current); await other.query(changed);
+    [nextStep, body => body.replace('select a.owner_id,a.created_at,a.revoked_at from', 'select a.owner_id,a.revoked_at,a.created_at from')],
+    [nextStep, body => body.replace("noted.hand_over is distinct from 'true'::jsonb", "coalesce(noted.hand_over,'false'::jsonb)<>'true'::jsonb")],
+    ['project_org_revive_reviewed_package', body => body.replace("w.status='review'", "w.status in ('review')")],
+    ['developer_delivery_state', body => body.replace("'status',w.status,", "'status',(w.status),")]]) {
+    const current = await value('select pg_get_functiondef(p.oid) from pg_proc p where p.proname=$1', [name], other), drifted = change(current);
+    assert.notEqual(drifted, current); await other.query(drifted);
     const before = await definitions(other);
     await assert.rejects(other.query(source(migration)), new RegExp('Unexpected predecessor of (?:public\\.)?' + name));
     await other.query('rollback');
@@ -186,9 +192,10 @@ test('a predecessor that differs at a patched line, or that is missing, refuses 
 });
 
 test('a later migration that defines one of the changed functions again keeps the change', () => {
-  for (const file of files.filter(file => file > migration)) for (const name of [...patched, ...claims, store, look, nextStep]) {
+  for (const file of files.filter(file => file > migration)) for (const name of changed) {
     const later = definition(source(file), name);
-    if (later) assert.match(later, claims.includes(name) ? /accepted-run/ : name === look ? /stopped-task/ : name === nextStep ? /developer_native_dispatch_claimed/ : /run-without-record/, `${file} replaces ${name}`);
+    if (later) assert.match(later, claims.includes(name) ? /accepted-run/ : name === look ? /stopped-task/ : packages.includes(name) ? /developer_task_without_record/
+      : name === nextStep ? /developer_native_dispatch_claimed[\s\S]*developer_task_without_record/ : /run-without-record/, `${file} replaces ${name}`);
   }
 });
 
@@ -340,23 +347,45 @@ test('a worker that lost its look at a coding task does not fail the assignment'
   }
 });
 
+// The project of the task is one whose usage is a limit (project_usage_metered).
+const uncovered = () => db.query(`set local test.uncovered='${ids.project}'`);
+// The package of the task in its first attempt: the task stopped a moment ago, and the package has the given status.
+const pack = uuid('a7');
+const commissioned = status => db.query(`update agent_missions set project_kind='development' where id='${ids.mission}'; update agent_tasks set status='blocked',updated_at=now() where id='${ids.task}';
+  insert into project_work_packages(id,project_id,status) values ('${pack}','${ids.project}','${status}'); insert into project_work_package_attempts(package_id,attempt,mission_id) values ('${pack}',1,'${ids.mission}');`);
+
 test('the time after which the manager decides counts from the dispatch of the newest approval', async () => {
   const owed = () => value(`select ${nextStep}($1)`, [ids.project]);
+  const refused = {reason: 'plan_input_invalid', handOver: true};
   const failed = (hours, data = {}) => db.query(`insert into project_events(project_id,event,data,created_at) values ($1,'lifecycle_proposal_impediment',$2,now()-make_interval(hours=>$3))`, [ids.project, {taskId: ids.task, reason: 'proposal_failed', retryAfterSeconds: 900, ...data}, hours]);
+  const ran = (task = ids.task) => db.query('insert into benchmark_execution_grants(mission_assignment_id) values ($1)', [task]);
+  // A run that was dispatched five hours ago, died and left nothing.
+  const died = async run => {
+    await claimed(ids.plan); await db.query(`update project_events set created_at=now()-interval '5 hours' where event='developer_native_dispatch_claimed'`);
+    await grant(ids.plan, run); await ended(run); await note(run, 'diagnostics_missing');
+    await db.query('update agent_tasks set updated_at=now() where id=$1', [ids.task]);
+  };
   const dispatched = (hours, approval = ids.plan, project = ids.project) => db.query(`insert into project_events(project_id,event,data,created_at) values ($1,'developer_native_dispatch_claimed',$2,now()-make_interval(hours=>$3))`, [project, {approvalId: approval, taskId: ids.task, releaseSha: release}, hours]);
   await within(async () => {
     // The approval is thirty hours old, its task stopped a moment ago and its package still runs.
-    await db.query(`update agent_missions set project_kind='development' where id='${ids.mission}'; update agent_tasks set status='blocked',updated_at=now() where id='${ids.task}';
-      update benchmark_native_spending_approvals set created_at=now()-case when id='${ids.plan}' then interval '30 hours' else interval '40 hours' end;
-      insert into project_work_packages(id,project_id,status) values ('${uuid('a7')}','${ids.project}','running'); insert into project_work_package_attempts(package_id,attempt,mission_id) values ('${uuid('a7')}',1,'${ids.mission}');`);
+    await db.query(`update benchmark_native_spending_approvals set created_at=now()-case when id='${ids.plan}' then interval '30 hours' else interval '40 hours' end`);
+    await commissioned('running');
     assert.equal(await owed(), true, 'nothing failed yet');
     const cases = [
       ['failures of nine hours before any dispatch', [[failed, 9]], false],
-      ['the hand-over before any dispatch', [[failed, 1, {reason: 'plan_input_invalid', handOver: true}]], false],
       ['a dispatch since those failures', [[failed, 9], [failed, 7], [dispatched, 5]], true],
-      ['a dispatch since the hand-over', [[failed, 7, {reason: 'plan_input_invalid', handOver: true}], [dispatched, 5]], true],
+      ['a dispatch since the hand-over', [[ran], [failed, 7, refused], [dispatched, 5]], true],
       ['a dispatch before those failures', [[dispatched, 10], [failed, 9], [failed, 1]], false],
-      ['a dispatch before the hand-over', [[dispatched, 5], [failed, 1, {reason: 'plan_input_invalid', handOver: true}]], false],
+      ['a dispatch before the hand-over', [[ran], [dispatched, 5], [failed, 1, refused]], false],
+      // Another attempt of a task without saved work starts from the same commit and gets the same answer.
+      ['the hand-over of a task that ran', [[ran], [failed, 1, refused]], false],
+      ['the hand-over of a task that never ran', [[failed, 1, refused]], true],
+      ['the hand-over of a task whose dispatches were all lost', [[dispatched, 5], [failed, 1, refused]], true],
+      ['the hand-over of a task that never ran while another one ran', [[ran, uuid('c9')], [failed, 1, refused]], true],
+      ['the hand-over of a task whose run left no record', [[died, '501'], [failed, 1, refused]], true],
+      ['the hand-over of a task with another run that is not known to have left none', [[died, '501'], [ran], [failed, 1, refused]], false],
+      ['the hand-over of a task that never ran where usage is a limit', [[uncovered], [failed, 1, refused]], false],
+      ['eight hours of the same answer', [[failed, 9, refused], [failed, 1, refused]], false],
       ['failures on both sides of a dispatch count from it', [[failed, 20], [dispatched, 10], [failed, 7], [failed, 1]], true],
       ['a dispatch of the approval before it', [[failed, 9], [dispatched, 5, ids.root]], false],
       ['a dispatch in another project', [[failed, 9], [dispatched, 5, ids.plan, uuid('a9')]], false],
@@ -365,6 +394,42 @@ test('the time after which the manager decides counts from the dispatch of the n
       for (const [event, ...args] of events) await event(...args);
       assert.equal(await owed(), expected, what);
     });
+  });
+});
+
+test('an attempt that was sent back without any saved work goes on when its plan can be made', async () => {
+  // What the state reads besides the fixture, without anything in it.
+  const planned = async () => (await value('select developer_delivery_state($1)', [ids.task])).organization.package.status;
+  const revived = async () => { await value('select project_org_revive_reviewed_package($1)', [ids.mission]); return value('select status from project_work_packages where id=$1', [pack]); };
+  const ran = task => db.query('insert into benchmark_execution_grants(mission_assignment_id) values ($1)', [task]);
+  await within(async () => {
+    await db.query(`create table project_worker_admissions(contract_id uuid); create table benchmark_dollar_exposures(account_id uuid,exposure_microusd numeric); create table project_organization_decisions(id uuid,project_id uuid,node_id uuid,created_at timestamptz);
+      create table project_execution_windows(id uuid,project_id uuid,decision_id uuid,release_sha text,authorized_at timestamptz,prior_cutoff timestamptz);
+      create function developer_delivery_node_used(p uuid) returns bigint language sql as 'select 0::bigint'; create function developer_delivery_contract_used(p uuid) returns bigint language sql as 'select 0::bigint';
+      create function developer_delivery_organization_exposure(p uuid) returns numeric language sql as 'select 0::numeric'; create function project_package_usage(p uuid) returns jsonb language sql as $$ select '{"tokens":0,"cost":0}'::jsonb $$;`);
+    for (const [status, unused, used] of [['running', ['running', 'running'], ['running', 'running']], ['review', ['review', 'running'], ['review', 'running']], ['rejected', ['review', 'running'], ['rejected', 'rejected']],
+      ['repair', ['repair', 'repair'], ['repair', 'repair']], ['queued', ['queued', 'queued'], ['queued', 'queued']], ['accepted', ['accepted', 'accepted'], ['accepted', 'accepted']]]) await part(async () => {
+      await commissioned(status);
+      assert.deepEqual([await planned(), await part(revived)], unused, status + ' and no coding run');
+      await part(async () => { await uncovered(); assert.deepEqual([await planned(), await revived()], used, status + ' and no coding run where usage is a limit'); });
+      await part(async () => { await ran(uuid('c9')); assert.deepEqual([await planned(), await revived()], unused, status + ' and a coding run of another task'); });
+      await part(async () => {
+        await claimed(ids.plan); await grant(ids.plan, '501'); await ended('501');
+        assert.deepEqual([await planned(), await part(revived)], used, status + ' and a coding run nothing is recorded about yet');
+        await part(async () => { await note('501', 'diagnostics_missing'); assert.deepEqual([await planned(), await revived()], unused, status + ' and a coding run without a record'); });
+        await kept('501', saved);
+        assert.deepEqual([await planned(), await revived()], used, status + ' and a coding run that left its work: what was sent back then is decided by its manager');
+      });
+      await ran(ids.task);
+      assert.deepEqual([await planned(), await revived()], used, status + ' and a coding run that named no workflow run');
+    });
+    await commissioned('rejected');
+    await part(async () => {
+      await db.query(`insert into project_work_package_attempts(package_id,attempt,mission_id) values ('${pack}',2,'${uuid('b2')}')`);
+      assert.equal(await revived(), 'rejected', 'a later attempt exists');
+    });
+    await db.query(`update mission_assignments set role='work' where id='${ids.task}'`);
+    assert.equal(await revived(), 'rejected', 'the attempt has no coding task');
   });
 });
 

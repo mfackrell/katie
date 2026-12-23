@@ -91,6 +91,19 @@ $function$;
 revoke all on function public.developer_run_without_record(uuid) from public,anon,authenticated;
 grant execute on function public.developer_run_without_record(uuid) to service_role;
 
+-- Whether a coding task of a covered project holds no saved work and awaits none: no run of it was ever granted, or every
+-- granted one is a run without a record. Another attempt of its package would start from the same commit. For every other
+-- project the answer is no, and what was decided about its packages stands as before.
+create or replace function public.developer_task_without_record(p_task uuid)
+ returns boolean language sql stable security definer set search_path to 'public','pg_temp' as $function$
+ select exists(select 1 from mission_assignments j join agent_missions m on m.id=j.mission_id
+   where j.id=p_task and public.project_usage_metered(m.project_id))
+  and not exists(select 1 from benchmark_execution_grants g where g.mission_assignment_id=p_task
+   and public.developer_run_without_record(g.developer_approval_id) is null);
+$function$;
+revoke all on function public.developer_task_without_record(uuid) from public,anon,authenticated;
+grant execute on function public.developer_task_without_record(uuid) to service_role;
+
 -- What the service and the trusted host read about the granted runs of a task: the latest granted run of its approval
 -- chain with the checkpoint it started from and whether its evidence is recorded yet, and every run without a record.
 -- Null for a task without Developer authority.
@@ -311,16 +324,51 @@ end $patch$;
 
 -- What the upkeep recorded before the newest approval was dispatched is over: that dispatch was the step it was about.
 -- The time after which the manager decides counts from there, and so does the hand-over itself.
+-- A manager can only order another attempt. While the task holds no saved work, that attempt starts from the same commit
+-- and gets the same answer, so nothing is handed over at once: the upkeep tries again, and the time after which the
+-- manager decides goes for every cause.
 do $patch$
 declare body text:=pg_get_functiondef('public.project_delivery_step_owed(uuid)'::regprocedure);
 begin
  if position('developer_native_dispatch_claimed' in body)>0 then return; end if;
- execute pg_temp.run_record_replace(body,
+ body:=pg_temp.run_record_replace(body,
 $old$   select a.owner_id,a.created_at,a.revoked_at from benchmark_native_spending_approvals a$old$,
 $new$   select a.owner_id,a.revoked_at,greatest(a.created_at,(select max(e.created_at) from project_events e
      where e.project_id=p.id and e.event='developer_native_dispatch_claimed' and e.data->>'approvalId'=a.id::text)) created_at
     from benchmark_native_spending_approvals a$new$,
   'project_delivery_step_owed');
+ execute pg_temp.run_record_replace(body,
+$old$   and noted.hand_over is distinct from 'true'::jsonb$old$,
+$new$   and (noted.hand_over is distinct from 'true'::jsonb or public.developer_task_without_record(t.id))$new$,
+  'project_delivery_step_owed');
+end $patch$;
+
+-- The manager of a covered project may have sent back an attempt that holds no saved work: its plan could not be made for
+-- a long time. Nothing of that attempt was judged, because nothing of it exists. As long as no later attempt exists, a plan that can be made
+-- now goes on with it, exactly as with an attempt that still waits for its decision. Otherwise the project would stand
+-- still for good once its attempts are used up, although nothing hinders its work any more.
+do $patch$
+declare body text:=pg_get_functiondef('public.project_org_revive_reviewed_package(uuid)'::regprocedure);
+begin
+ if position('developer_task_without_record' in body)>0 then return; end if;
+ execute pg_temp.run_record_replace(body,
+$old$ where t.mission_id=p_mission and w.id=t.package_id and w.status='review'$old$,
+$new$ where t.mission_id=p_mission and w.id=t.package_id
+  -- Sent back without any saved work, it goes on like one that waits for its decision.
+  and (w.status='review' or (w.status='rejected' and (select bool_and(public.developer_task_without_record(j.id))
+   from mission_assignments j where j.mission_id=p_mission and j.role='development')))$new$,
+  'project_org_revive_reviewed_package');
+end $patch$;
+do $patch$
+declare body text:=pg_get_functiondef('public.developer_delivery_state(uuid)'::regprocedure);
+begin
+ if position('developer_task_without_record' in body)>0 then return; end if;
+ execute pg_temp.run_record_replace(body,
+$old$   'package',case when w.id is null then null else jsonb_build_object('id',w.id,'status',w.status,$old$,
+$new$   -- A package that was sent back without any saved work can be planned like one that waits for its decision.
+   'package',case when w.id is null then null else jsonb_build_object('id',w.id,'status',
+     case when w.status='rejected' and public.developer_task_without_record(p_task) then 'review' else w.status end,$new$,
+  'developer_delivery_state');
 end $patch$;
 
 revoke all on function public.developer_first_run_baseline(uuid) from public,anon,authenticated;
@@ -331,6 +379,8 @@ revoke all on function public.claim_mission_work_release(text) from public,anon,
 revoke all on function public.claim_mission_work_release_epoch(text,bigint,text) from public,anon,authenticated;
 revoke all on function public.save_project_development_dispatch(uuid,uuid,text,text,jsonb) from public,anon,authenticated;
 revoke all on function public.project_delivery_step_owed(uuid) from public,anon,authenticated;
+revoke all on function public.project_org_revive_reviewed_package(uuid) from public,anon,authenticated;
+revoke all on function public.developer_delivery_state(uuid) from public,anon,authenticated;
 
 -- The API layer reads the new functions.
 notify pgrst, 'reload schema';
