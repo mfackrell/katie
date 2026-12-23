@@ -36,6 +36,16 @@ function fixture(){
   exceptions:Array.from({length:26},(_,i)=>({id:'exception-'+i,reason:'routine',owner_id:'root',status:'open',detail:'Review was blocked'}))};
 }
 const stage=data=>deliveryDirectorStage(data,96000);
+// The independent review returned the report of a running attempt: its two saved jobs wait for a contract.
+function returnReport(data){
+ data.missions[0].status=data.packages[0].status='running';
+ data.jobs[2].result={verdict:'changes_requested',findings:['Explain keyboard checks']};
+ const queued={status:'queued',mission_id:'mission',attempts:0};
+ data.jobs.push({...queued,id:'r',job_key:'revision',role:'revise',agent_id:'alice',instruction:'Resolve findings',dependencies:['review']},
+  {...queued,id:'t',job_key:'review_again',role:'review',agent_id:'bob',instruction:'Review again',dependencies:['revision']});
+ data.bindings.push({assignment_id:'r',node_id:'coder'},{assignment_id:'t',node_id:'qa'});
+ return data;
+}
 test('simultaneous compose and implementation preserve original evidence only on the active attempt',()=>{
  const data=fixture();
  const selected=selectManagementEvidenceIds(data.bindings,data.jobs,['root','coder','qa']);
@@ -107,14 +117,7 @@ test('no implicit resolutions, acceptance, other-worker verdicts or stale eviden
  assert.throws(()=>stage(data),/proof is incomplete/);
 });
 test('a real requested correction binds both original queued jobs once and retains the independent re-review',()=>{
- const data=fixture();
- data.missions[0].status=data.packages[0].status='running';
- data.jobs[2].result={verdict:'changes_requested',findings:['Explain keyboard checks']};
- const queued={status:'queued',mission_id:'mission',attempts:0};
- data.jobs.push({...queued,id:'r',job_key:'revision',role:'revise',agent_id:'alice',instruction:'Resolve findings',dependencies:['review']},
-  {...queued,id:'t',job_key:'review_again',role:'review',agent_id:'bob',instruction:'Review again',dependencies:['revision']});
- data.bindings.push({assignment_id:'r',node_id:'coder'},{assignment_id:'t',node_id:'qa'});
- const current=stage(data);
+ const data=returnReport(fixture()),current=stage(data);
  assert.equal(current.phase,'revision');
  const commands=['r','t'].map(id=>({action:'authorize_assignment',assignmentId:id,smart:{objective:'Investigate '+id,
   deliverable:'Report '+id,acceptance:[{criterion:'Address finding',evidence:'Keyboard evidence'}]}}));
@@ -200,4 +203,36 @@ test('executeManagementClaim re-reads durable rows, never retries a failed call 
  assert.deepEqual(commits.map(c=>c.length),[13,13,1]);
  assert.equal(new Set(attempts.slice(1).flat()).size,26);
  assert.equal(commits.at(-1)[0].action,'evaluate_package');
+});
+
+test('a returned report without the approval of a trial goes to its manager like all saved work',async()=>{
+ for(const approved of [true,false]){
+  const data=returnReport(fixture()),asked=[],seen=[];
+  for(const n of data.nodes)n.project_id=data.project.id;
+  data.exceptions=[];
+  const rows={work_projects:[data.project],project_organization_nodes:data.nodes,project_organization_assignments:data.bindings,
+   mission_assignments:data.jobs,agent_missions:data.missions,project_work_packages:data.packages,project_work_package_attempts:data.attempts};
+  const db={from(table){
+   let values=rows[table]??[],single=false;
+   const q={select(){return q;},order(){return q;},eq(k,v){values=values.filter(r=>r[k]===v);return q;},
+    in(k,ids){values=values.filter(r=>ids.includes(r[k]));return q;},range(a,b){values=values.slice(a,b+1);return q;},
+    single(){single=true;return q;},then(ok){return Promise.resolve({data:single?values[0]:values,error:null}).then(ok);}};
+   return q;
+  }};
+  const {executeManagementClaim}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
+   '@/lib/missions/store':{rpc:async(name,args)=>{
+    asked.push(name);
+    if(name==='project_delivery_revision_pending'){assert.equal(args.p_mission,'mission');return approved;}
+    if(name==='project_org_package_native_capacity')return null;
+    assert.ok(['project_provider_mode','project_usage_metered'].includes(name),name);return false;
+   }},'@/lib/projects/initial-development-scope':{initialDevelopmentScopeCommand:async()=>null},
+   '@/lib/missions/inspection':{workflowInspection:async()=>null}})('@/lib/projects/organization');
+  await assert.rejects(executeManagementClaim({mission:{id:randomUUID(),project_id:data.project.id,project_kind:'management',calls:0,
+    project_evidence:{organizationNodeId:'root',previousMissionId:'mission'}},
+   job:{id:randomUUID(),agent_id:'director',role:'work',lease:randomUUID(),payload:{organizationNodeId:'root'}}},
+   async(_claim,instruction)=>{seen.push(instruction);throw Error('asked');}),/^Error: asked$/);
+  assert.ok(asked.includes('project_delivery_revision_pending'));
+  assert.equal(seen.length,1,'its manager is asked and the session is not refused');
+  assert.equal(seen[0].includes('Commission both existing queued follow-ups together'),approved);
+ }
 });

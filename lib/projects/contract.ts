@@ -61,5 +61,13 @@ export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.
     // A contract that equals finalContract is counted once, as every plan needs both.
     else { const characters = canonical(specificationView(p)).length; if (characters > SPECIFICATION_LIMIT)
         throw Error(`Specification needs ${characters.toLocaleString('en-US')} characters, maximum ${SPECIFICATION_LIMIT.toLocaleString('en-US')}; a milestone contract that equals finalContract is counted once. Preserve every requirement; state each one once, shorten the instructions and give a milestone contract only the steps that prove that milestone`); } return p; }
+// A Project Director orders one package that covers the whole approved contract (project_package_command). A valid plan in several
+// cumulative milestones is saved as that one increment; the last milestone already carries the final contract.
+export function singleIncrement(p:ProjectPlan):ProjectPlan{
+ if(p.milestones.length===1)return p;
+ const stages=p.milestones.map((m,i)=>`${i+1}. ${m.title}`),whole=p.milestones.map((m,i)=>`${stages[i]}: ${m.instruction}`).join('\n');
+ return {...p,milestones:[{title:p.name,contract:p.finalContract,
+  instruction:whole.length<=3500?whole:`Implement every approved requirement and pass the complete final contract, in this order: ${stages.join('; ')}.`}]};
+}
 export function projectMessage(id: string, status: string, text: string) { return `<!-- katie-project-status:${id}:${status} -->\n\n${text}`; }
 export function projectId(request: string) { const h = createHash('sha256').update('katie-project:' + request).digest('hex'); return h.slice(0, 8) + '-' + h.slice(8, 12) + '-4' + h.slice(13, 16) + '-a' + h.slice(17, 20) + '-' + h.slice(20, 32); }
