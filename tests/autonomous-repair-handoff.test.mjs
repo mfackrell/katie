@@ -27,7 +27,7 @@ function fixture(t) {
 function trustedTools(root){
   mkdirSync(join(root, 'scripts'));
   mkdirSync(join(root, 'temp', 'project-tools'), {recursive:true});
-  for(const name of ['project-game-rules.mjs','project-game-check.mjs','project-context.mjs','request-envelope.mjs','project-browser-check.mjs','project-sandbox.mjs','project-postgres-fixture.mjs','project-ci.mjs','project-scope.mjs','project-browser-engine.mjs','project-visual-check.mjs','project-perception.mjs','recovery-scope.mjs']){const source=new URL('../scripts/'+name,import.meta.url);copyFileSync(source,join(root,'scripts',name));copyFileSync(source,join(root,'temp','project-tools',name));}
+  for(const name of ['project-game-rules.mjs','project-game-check.mjs','project-game-probe.mjs','project-context.mjs','request-envelope.mjs','project-browser-check.mjs','project-sandbox.mjs','project-postgres-fixture.mjs','project-ci.mjs','project-scope.mjs','project-browser-engine.mjs','project-visual-check.mjs','project-perception.mjs','recovery-scope.mjs']){const source=new URL('../scripts/'+name,import.meta.url);copyFileSync(source,join(root,'scripts',name));copyFileSync(source,join(root,'temp','project-tools',name));}
   // The trusted workflow now executes this fail-closed gate even for ordinary
   // tasks with no project marker. The disposable checkout must retain its
   // exact trusted imports; no model-authored or project branch files are used.
@@ -218,6 +218,17 @@ test('cumulative project work starts at the approved immutable base and preserve
  writeFileSync(join(root,'original-task'),'[agent] Continue verified project\n<!-- katie-project: '+Buffer.from(JSON.stringify(marker)).toString('base64url')+' -->\nPreserve prior work.');
  writeFileSync(join(root,'bin','gh'),'#!/bin/bash\nif [[ "$*" == *".author.login"* ]]; then echo owner; elif [[ "$1" == pr ]]; then echo "[]"; elif [[ "$1" == issue ]]; then cat original-task; fi\n',{mode:0o755});
  const result=shell(step('build','Create isolated branch and task').run,root,'false',{PATH:`${join(root,'bin')}:${process.env.PATH}`,GITHUB_OUTPUT:join(root,'outputs'),GITHUB_REPOSITORY_OWNER:'owner',GITHUB_REPOSITORY:'owner/repo',ISSUE:'23',GITHUB_RUN_ID:'55',GITHUB_RUN_ATTEMPT:'1'});assert.equal(result.status,0,result.stderr);assert.equal(git('rev-parse','HEAD'),base);assert.equal(git('rev-parse',main),mainHead);assert.equal(readFileSync(join(root,'prior-increment.txt'),'utf8'),'Verified prior project work');assert.match(readFileSync(join(root,'outputs'),'utf8'),/project=true/);assert.equal(readFileSync(join(root,'temp','project-tools','project-context.mjs'),'utf8'),readFileSync(new URL('../scripts/project-context.mjs',import.meta.url),'utf8'));
+});
+
+test('every module that a trusted tool loads is captured together with it',()=>{
+ for(const file of ['autonomous-development.yml','project-reverify.yml']){
+  const text=readFileSync(new URL('../.github/workflows/'+file,import.meta.url),'utf8'),lists=[...text.matchAll(/^ *cp ((?:scripts\/[a-z-]+\.mjs )+)"\$RUNNER_TEMP\/project-tools\/"$/gm)].map(found=>found[1].trim().split(' '));
+  assert.equal(lists.length,1,file);const captured=lists[0].map(path=>path.replace('scripts/',''));
+  // Beside the captured tools lies nothing else of this repository, so a module that is missing here fails every check.
+  for(const tool of captured){const source=readFileSync(new URL('../scripts/'+tool,import.meta.url),'utf8');
+   for(const [,name] of source.matchAll(/(?:\bfrom|\bimport\()\s*['"]\.\/([\w./-]+)['"]/g))assert.ok(captured.includes(name),file+': '+tool+' loads '+name);}
+  for(const name of ['project-ci.mjs','project-game-check.mjs','project-game-probe.mjs','project-game-rules.mjs'])assert.ok(captured.includes(name),file+' captures '+name);
+ }
 });
 
 test('initial verification checkout retains the prior verified ancestor in a fresh clone',t=>{

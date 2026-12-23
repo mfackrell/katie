@@ -91,7 +91,14 @@ function expectedProof({record,verification,previousReview}){
  return{proof,headSha};
 }
 
-const captureNames=manifest=>['manifest.json',...VISUAL_PROFILES.flatMap(p=>[p.id+'.jpg',...(manifest.previousHeadSha?['previous-'+p.id+'.jpg','review-'+p.id+'.jpg']:[])])];
+// Which pictures exist is said by the manifest's own records. Where a picture lies is not: every record has one name it may
+// carry, so a name never leads out of the candidate's directory.
+const captureNames=manifest=>['manifest.json',...VISUAL_PROFILES.flatMap(({id},i)=>{
+ const p=manifest.profiles[i],panels=p?.panels??[];
+ if(!p?.screenshot||!Array.isArray(panels)||panels.length>3)fail('invalid screenshot records');
+ return[[p.screenshot,id+'.jpg'],[p.previousScreenshot,'previous-'+id+'.jpg'],[p.reviewScreenshot,'review-'+id+'.jpg'],...panels.map((panel,n)=>[panel??{},'panel-'+id+'-'+(n+1)+'.jpg'])]
+  .filter(([record])=>record).map(([record,name])=>{if(record.file!==name)fail('unexpected screenshot name');return name;});
+})];
 function validateProof(evidence,{proof,headSha},previousReview){
  const {manifest}=evidence;
  if(evidence.manifestHash!==proof.manifestHash)fail('restored manifest changed');
@@ -108,7 +115,8 @@ function validateProof(evidence,{proof,headSha},previousReview){
 }
 
 // Preserve the full historical artifact separately. This subset stays bounded
-// by one manifest plus six current/prior/comparison JPEGs regardless of repairs.
+// by one manifest plus the pictures of one candidate (for each of six profiles the current, the prior, the review image
+// and at most three panels) regardless of repairs.
 export function stageNativeVisualRecovery({record,verification,previousReview,temporaryRoot}){
  const output=join(temporaryRoot,'native-recovery-visual-evidence');
  // Never leave an earlier checkpoint's subset to be uploaded on selection error.

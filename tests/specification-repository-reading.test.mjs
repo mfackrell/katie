@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
-import {gameFixture} from './fixtures/game-project.mjs';
+import {currentGamePlan} from './fixtures/current-game-project.mjs';
 import {planRoom} from './helpers/plan-room.mjs';
 
 // A specification names files, selectors, texts and tests. Its writer and reviewers used to have the research only, which
@@ -15,12 +15,12 @@ const files={'app/board/page.tsx':board,'lib/sign-in.ts':"export async function 
  'tests/board/board.test.ts':"test('a taken square is refused', () => {});\n",...Object.fromEntries(Array.from({length:60},(_,i)=>[`lib/other/part-${i}.ts`,'export {};\n']))};
 
 function world({profile='software',covered=true,repository=true,answers,evidence={},objective='Upgrade the live board so that its opponent plans ahead.',sources=files,down=false,savedNull=false,readFails=false}={}){
- const id=randomUUID,writer=id(),reviewer=id(),game=gameFixture();
+ const id=randomUUID,writer=id(),reviewer=id();
  const mission={id:id(),project_id:id(),project_kind:'specification',objective,status:'running',deadline:new Date(Date.now()+3600000).toISOString(),max_calls:12,calls:0,token_allowance:120000,reserved_tokens:0,actual_tokens:0,repository_id:null,
   project_evidence:{...(profile==='game'?{projectProfile:'game'}:{}),specificationBudget:{version:1},reviewedResearch:{reviewedMissionId:id(),text:'Research about boards.'},...evidence},
   team:[writer,reviewer].map(agent=>({id:agent,version:1,archived:false,config:{instructions:'Preserve and independently verify every original requirement.',maxInputChars:16000}}))};
  const contract={path:'/board',scenarios:[{name:'Opponent plans',steps:[{action:'click',selector:'#move'},{action:'expectText',selector:'#state',value:'O'}]}]};
- const plan=profile==='game'?{name:'Counter',summary:'Controlled counter',requirements:['Increment and reject invalid actions'],allowedPaths:game.allowedPaths,milestones:[{title:'Complete counter',instruction:'Implement all original rules',contract:game.contract}],finalContract:game.contract,game:game.game}
+ const plan=profile==='game'?currentGamePlan()
   :{name:'Board',summary:'A planning opponent',requirements:['The opponent plans ahead'],allowedPaths:['app/board/'],milestones:[{title:'Opponent',instruction:'Change chooseOpponentMove so that it plans ahead',contract}],finalContract:contract};
  const make=(role,key,agent,dependencies)=>({id:id(),mission_id:mission.id,role,job_key:key,agent_id:agent,dependencies,instruction:'Complete only the assigned outcome.',payload:{},status:'queued',attempts:0,lease:null,lease_until:null,result:null});
  const jobs=[make('compose','compose',writer,[]),make('review','review',reviewer,['compose'])];
