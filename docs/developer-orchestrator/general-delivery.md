@@ -880,8 +880,12 @@ requirement is removed to make it fit.
 - **Refused paths and scenarios are named, all at once.** A writer has few drafts,
   and a rule that names no place is answered with the same mistake again. The
   refusal of a plan therefore lists every entry of `allowedPaths` and every
-  browser scenario that has to change, with the rule of each
-  (`validateProjectPlan`), and the writer reads both rules before its first draft.
+  browser scenario that has to change, quoted and with the rule of each
+  (`validateProjectPlan`). The writer reads 2,000 characters of a refusal: both
+  rules are always in them, and names that find no room are counted. Before its
+  first draft it hears both rules, whether or not the repository could be read
+  (`specificationPhaseRule`). Recovery does not take the names for a reason: a
+  scenario about a wrong password is no missing permission.
 - **When a size is measured.** The mission worker measures every draft of a
   plan before its review is paid for: a new draft, a saved draft and a
   composition that was taken over from an earlier mission. The project worker

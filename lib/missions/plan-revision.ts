@@ -1,6 +1,7 @@
 import {canonical,digest,specificationView,projectPlanSchema,validateProjectPlan,GAME_SPECIFICATION_LIMIT,SPECIFICATION_LIMIT} from '@/lib/projects/contract';
 import {savedPlanText,specificationFindings} from '@/lib/projects/specification-recovery';
 import {readMission} from './store';
+import {piece} from './text-room';
 import {parseJSON,type Assignment,type Mission} from './types';
 
 // The plan of a covered project is revised until its independent review approves it. The project worker hands the ids of the
@@ -42,7 +43,7 @@ export function planValidation(text:string,game:boolean){
   const plan=validateProjectPlan(parseJSON(text));
   if(game&&!plan.game)throw Error('Game specification requires source-grounded rules, a pure engine and registered acceptance');
   return null;
- }catch(error){return error instanceof Error?error.message.slice(0,2000):'Invalid JSON';}
+ }catch(error){return error instanceof Error?piece(error.message,0,2000):'Invalid JSON';}
 }
 /** A version of the plan, valid or not. An apology or a cut-off answer is none. */
 export const isPlanVersion=(text:unknown)=>{try{return Array.isArray((parseJSON(String(text)) as Row|null)?.milestones);}catch{return false;}};

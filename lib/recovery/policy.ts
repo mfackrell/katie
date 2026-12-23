@@ -51,8 +51,10 @@ export function diagnoseRecoveryFailure(input:{
  const trusted=(input.trustedLog??'').slice(-12000);
  const total=detail+'\n'+trusted;
  // Secrets/authorization/budgets never trigger automated source changes.
- if(permission.test(detail))return {category:'permissions',strategy:'owner_required',explanation:'Credential or permission decision requires the owner.',evidence:detail,allowedPaths:[]};
- if(budget.test(detail))return {category:'budget',strategy:'owner_required',explanation:'Original spending, deadline or capacity limit reached.',evidence:detail,allowedPaths:[]};
+ // A plan is refused with the names its writer gave to paths and scenarios. They are no reason: a scenario may be about a password.
+ const reason=/Invalid (?:project|game) specification: /.test(detail)?detail.replace(/ Refused: .*$/gm,''):detail;
+ if(permission.test(reason))return {category:'permissions',strategy:'owner_required',explanation:'Credential or permission decision requires the owner.',evidence:detail,allowedPaths:[]};
+ if(budget.test(reason))return {category:'budget',strategy:'owner_required',explanation:'Original spending, deadline or capacity limit reached.',evidence:detail,allowedPaths:[]};
  // Require a workflow log, not a freeform model guess, before considering a
  // shared-infrastructure source repair.
  if(trusted && (browser.test(trusted)||install.test(trusted))){
@@ -61,7 +63,7 @@ export function diagnoseRecoveryFailure(input:{
      explanation:browserFailure?'Trusted browser runner could not initialize.':'Trusted verification dependencies or cache failed.',
      evidence:trusted.slice(-3500),allowedPaths:allowedInfrastructurePaths(browserFailure?'browser':'dependency')};
  }
- if(input.sourceType==='mission'&&transient.test(detail))
+ if(input.sourceType==='mission'&&transient.test(reason))
    return {category:'provider_transient',strategy:'retry_original',explanation:'Transient model or network failure may be retried within the original lease, attempts and budget.',evidence:detail,allowedPaths:[]};
  if(input.previousVerification&&input.sourceType==='project')
    return {category:'verification_infrastructure',strategy:'reverify_existing',
@@ -70,6 +72,5 @@ export function diagnoseRecoveryFailure(input:{
    try {return {category:'implementation',strategy:'scoped_repair',explanation:'Implementation or acceptance needs a targeted repair in the existing approved scope.',evidence:detail,allowedPaths:narrowPaths(input.approvedProjectPaths)};}
    catch{/* never infer safe paths from user content */}
  }
- if(permission.test(detail)||budget.test(detail))return {category:'configuration',strategy:'owner_required',explanation:'A protected configuration change needs the owner.',evidence:detail,allowedPaths:[]};
  return {category:'unknown',strategy:'diagnose',explanation:'No authenticated, actionable recovery cause yet. Preserve partial results and request an independent diagnosis.',evidence:detail,allowedPaths:[]};
 }

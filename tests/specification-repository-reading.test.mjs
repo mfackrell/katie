@@ -91,6 +91,8 @@ const candidate=input=>JSON.parse(input.slice(input.indexOf('{',input.indexOf('E
 const before=process.env.GITHUB_TOKEN;process.env.GITHUB_TOKEN='fixture-only';
 test.after(()=>{if(before===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=before;});
 
+// What the form of a plan refuses is said before the first draft, whether or not the repository could be read.
+const FORM=/\nFORM OF THE PLAN: Each entry of allowedPaths names a file or a directory below app\/, .*never one of these directories itself, in letters, digits and _ \. - \[ \] only, with no \.env, \.github or node_modules in it\. Every scenario has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or \*\. /;
 test('one reading of the repository is made by the writer and seen by every later step of the mission',async()=>{
  const w=world(),compose=await w.run('compose');
  assert.equal(w.questions.length,2,'two choices, then the specification');assert.equal(w.calls.length,1);
@@ -105,14 +107,14 @@ test('one reading of the repository is made by the writer and seen by every late
  assert.equal(w.reading().layout['app/board/'],'page.tsx');assert.equal(w.reading().layout['lib/other/'],60);
  assert.deepEqual(Object.keys(w.reading().files[0]),['path','totalLines','shownLines','truncated','excerpt'],'a plan needs no transport hashes');
  // What can never pass must not be asked of the contract, and it stays a requirement.
- const rules=/REPOSITORY READING: [\s\S]*Each entry of allowedPaths names a file or a directory below app\/, .*never one of these directories itself, in letters, digits and _ \. - \[ \] only\.[\s\S]*BROWSER CONTRACT: .*sandbox without network, credentials, sign-in or stored data, and again on its deployment in a signed-out browser.*Every scenario has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or \*\..*stays a full requirement outside the contract/;
- assert.match(compose.call.instruction,rules);assert.doesNotMatch(compose.call.instruction,/do not claim to have inspected it/);
+ const rules=/REPOSITORY READING: .*and its files are inside allowedPaths\. Such a new name needs no evidence[\s\S]*BROWSER CONTRACT: .*sandbox without network, credentials, sign-in or stored data, and again on its deployment in a signed-out browser.*stays a full requirement outside the contract/;
+ assert.match(compose.call.instruction,rules);assert.match(compose.call.instruction,FORM);assert.doesNotMatch(compose.call.instruction,/do not claim to have inspected it/);
  assert.equal('repositoryReadingUnavailable' in compose.commit.p_result,false);
  for(const key of ['review','revision','review_again']){
   if(key==='review_again')w.setApprove(true);
   const {call}=await w.run(key);
   assert.deepEqual((key==='revision'?JSON.parse(call.input):candidate(call.input)).projectEvidence.repositoryReading,w.reading(),key);
-  assert.match(call.instruction,rules,key);
+  assert.match(call.instruction,rules,key);assert.match(call.instruction,FORM,key);
  }
  assert.equal(w.questions.length,2,'nobody reads another state of the repository');
  assert.equal(w.rpcs.filter(name=>name==='checkpoint_mission_repository_reading').length,1);
@@ -121,7 +123,7 @@ test('one reading of the repository is made by the writer and seen by every late
 test('a revision reads for the plan and its findings when the first writer could not read',async()=>{
  const w=world({down:true}),compose=await w.run('compose');
  assert.equal(compose.commit.p_result.repositoryReadingUnavailable,'Repository host unavailable','the reason is recorded');
- assert.match(compose.call.instruction,/do not claim to have inspected it/);assert.equal(JSON.parse(compose.call.input).projectEvidence.repositoryReading,undefined);
+ assert.match(compose.call.instruction,/do not claim to have inspected it/);assert.match(compose.call.instruction,FORM);assert.equal(JSON.parse(compose.call.input).projectEvidence.repositoryReading,undefined);
  const review=await w.run('review');assert.equal('repositoryReadingUnavailable' in review.commit.p_result,false,'a reviewer reads nothing itself');
  assert.equal(w.questions.length,0);
 });
@@ -189,7 +191,7 @@ test('a project whose usage is limited keeps its planned calls and requests',asy
   assert.equal(w.questions.length,0);assert.deepEqual(w.refs,[]);assert.equal(w.reading(),null);
   assert.equal('repositoryReadingUnavailable' in commit.p_result,false,'nothing was tried');
   assert.equal('repositoryReading' in JSON.parse(call.input).projectEvidence,false);
-  assert.match(call.instruction,/do not claim to have inspected it/);assert.doesNotMatch(call.instruction,/REPOSITORY READING|BROWSER CONTRACT/);
+  assert.match(call.instruction,/do not claim to have inspected it/);assert.match(call.instruction,FORM);assert.doesNotMatch(call.instruction,/REPOSITORY READING|BROWSER CONTRACT/);
   const review=await w.run('review');assert.equal('repositoryReading' in candidate(review.call.input).projectEvidence,false);
  }
 });

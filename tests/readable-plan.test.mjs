@@ -54,11 +54,11 @@ test('a readable plan is returned as it was, and the older rules keep their own 
   const silent = plan('software'), whole = plan('software');
   for (const c of [silent.milestones[1].contract, silent.finalContract]) c.scenarios[0].steps.splice(3);
   for (const c of [whole.milestones[1].contract, whole.finalContract]) c.scenarios[0].steps[3].selector = 'body';
-  for (const spec of [silent, whole]) assert.throws(() => validateProjectPlan(spec), /^Error: Scenarios require actual application assertions\. .* Refused: browser$/);
+  for (const spec of [silent, whole]) assert.throws(() => validateProjectPlan(spec), /^Error: Scenarios require actual application assertions\. .* Refused: "browser"$/);
 });
 test('a refused plan names every path and every scenario that has to change, with the rule of each', () => {
-  const PATHS = 'Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. Each path names a file or a directory below app/, apps/, components/, lib/, public/, tests/ or docs/, in letters, digits and _ . - [ ] only. Refused: ';
-  const SCENARIOS = 'Scenarios require actual application assertions. Each has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or *. Refused: ';
+  const PATHS = 'Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. Each entry of allowedPaths names a file or a directory below app/, apps/, components/, lib/, public/, tests/ or docs/, never one of these directories itself, in letters, digits and _ . - [ ] only, with no .env, .github or node_modules in it. Refused: ';
+  const SCENARIOS = 'Scenarios require actual application assertions. Every scenario has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or *. Refused: ';
   const returned = spec => { try { validateProjectPlan(spec); return null; } catch (error) { return error.message; } };
   const spec = plan('software'), good = structuredClone(contract().scenarios[0]), last = good.steps.length - 1;
   const at = (name, selector) => { const s = {...structuredClone(good), name}; s.steps[last] = {action: 'expectText', selector, value: 'Ready'}; return s; };
@@ -67,14 +67,27 @@ test('a refused plan names every path and every scenario that has to change, wit
   const scenarios = [at('the page', 'body'), good, at('the root', ':root'), silent, at('everything', '*')];
   for (const c of [spec.milestones[1].contract, spec.finalContract]) c.scenarios = structuredClone(scenarios);
   spec.allowedPaths = [...spec.allowedPaths, 'tests/', 'package.json', 'lib/../secrets/', '.github/workflows/ci.yml'];
-  assert.equal(returned(spec), PATHS + 'tests/; package.json; lib/../secrets/; .github/workflows/ci.yml\n' + SCENARIOS + 'the page; the root; says nothing; everything', 'each one once, though two contracts hold it');
+  assert.equal(returned(spec), PATHS + '"tests/"; "package.json"; "lib/../secrets/"; ".github/workflows/ci.yml"\n' + SCENARIOS + '"the page"; "the root"; "says nothing"; "everything"', 'each one once, though two contracts hold it');
   const paths = structuredClone(spec); for (const c of [paths.milestones[1].contract, paths.finalContract]) c.scenarios = [structuredClone(good)];
-  assert.equal(returned(paths), PATHS + 'tests/; package.json; lib/../secrets/; .github/workflows/ci.yml');
+  assert.equal(returned(paths), PATHS + '"tests/"; "package.json"; "lib/../secrets/"; ".github/workflows/ci.yml"');
   paths.allowedPaths = plan('software').allowedPaths; assert.equal(returned(paths), null);
-  // The writer reads at most 2,000 characters of a refusal. Both rules and the first names of each are always among them.
+  // A milestone that is not the last one has a contract of its own, and a path may lie at the right place with a wrong name.
+  const early = plan('software'); early.milestones[0].contract.scenarios.push(at('Move; then reload', 'HTML')); early.allowedPaths = [...early.allowedPaths, 'app/(games)/board/page.tsx', 'app/board/ ', 'docs/.env.example'];
+  assert.equal(returned(early), PATHS + '"app/(games)/board/page.tsx"; "app/board/ "; "docs/.env.example"\n' + SCENARIOS + '"Move; then reload"', 'a name is quoted, so that its end can be seen');
+  // The writer reads at most 2,000 characters of a refusal. Both rules and the first names of each are always among them, and what is missing is counted.
   const long = structuredClone(spec); long.allowedPaths = Array.from({length: 12}, (_, i) => 'tests/' + i + '\u{1F3B2}'.repeat(90));
   for (const c of [long.milestones[1].contract, long.finalContract]) c.scenarios = Array.from({length: 20}, (_, i) => at(i + '\u{1F3B2}'.repeat(90), 'body'));
-  const shown = returned(long).slice(0, 2000); assert.ok(shown.startsWith(PATHS + 'tests/0\u{1F3B2}')); assert.ok(shown.includes('\n' + SCENARIOS + '0\u{1F3B2}'), shown.length); assert.doesNotMatch(returned(long), /[\ud800-\udbff](?![\udc00-\udfff])/);
+  const shown = returned(long), [scope, silence] = shown.split('\n'), name = i => `"${i}${'\u{1F3B2}'.repeat((100 - String(i).length) / 2 | 0)}…"`;
+  assert.ok(shown.length <= 2000 && shown.length > 1800, String(shown.length)); assert.doesNotMatch(shown, /[\ud800-\udbff](?![\udc00-\udfff])/);
+  const listed = [scope.slice(PATHS.length), silence.slice(SCENARIOS.length)].map(text => text.split('; '));
+  assert.ok(scope.startsWith(PATHS) && silence.startsWith(SCENARIOS));
+  assert.deepEqual(listed.map(names => names.at(-1)), [`and ${12 - listed[0].length + 1} more`, `and ${20 - listed[1].length + 1} more`]);
+  assert.deepEqual(listed.map(names => names.slice(0, -1)), [listed[0].slice(0, -1).map((_, i) => name('tests/' + i)), listed[1].slice(0, -1).map((_, i) => name(i))]);
+  // A short list leaves its room to the other one, and names that only control characters make long are cut as they are shown.
+  const few = structuredClone(long); few.allowedPaths = [...plan('software').allowedPaths, 'tests/'];
+  assert.ok(returned(few).split('\n')[1].split('; ').length > listed[1].length && returned(few).startsWith(PATHS + '"tests/"\n'));
+  for (const c of [few.milestones[1].contract, few.finalContract]) c.scenarios = [at('\u0001'.repeat(200), 'body')];
+  assert.equal(returned(few), PATHS + '"tests/"\n' + SCENARIOS + `"${'\\u0001'.repeat(16)}…"`);
 });
 
 // ---------------------------------------------------------------------------

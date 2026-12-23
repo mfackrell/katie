@@ -43,6 +43,14 @@ d=diagnoseRecoveryFailure({sourceType:'project',detail:'browser_check: browser l
  d=diagnoseRecoveryFailure({sourceType:'mission',detail:'Mysterious content quality failure'});
  assert.equal(d.strategy,'diagnose');
 });
+test('the names in the refusal of a plan do not decide who has to act',()=>{
+ const refused='Invalid project specification: Scope requires isolated application/source/test paths. Refused: "docs/credential.md"\nScenarios require actual application assertions. Refused: "A wrong password shows 401"; "The monthly budget is shown"; "A timeout is shown"';
+ for(const detail of [refused,refused.replace('project','game')])for(const sourceType of ['mission','project'])
+  assert.equal(diagnoseRecoveryFailure({sourceType,detail}).category,'unknown',detail);
+ // The same words count when they are the reason, before the names or without any.
+ for(const [detail,category] of [['Invalid project specification: permission denied\nRefused: "A page"','permissions'],['A credential is missing. Refused: "A page"','permissions'],['Refused: 401','permissions'],['No remaining token allowance. Refused: x','budget']])
+  assert.equal(diagnoseRecoveryFailure({sourceType:'project',detail}).category,category,detail);
+});
 test('recovery paths reject traversal, broad system access and protected configuration',()=>{
  for(const bad of ['../../etc/passwd','lib/../secret','lib/.env.local','scripts/package.json','.github/workflows/ci.yml','scripts/recovery.yml','lib/','tests/../../x']){
   assert.equal(validRepairPath(bad),false,bad);
