@@ -35,7 +35,7 @@ jobs:
     # learns here whether the provider accepts its real requests.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 4
     permissions:
       contents: read
     steps:

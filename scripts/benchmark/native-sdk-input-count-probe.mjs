@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createResponsesProvider,patientFetch} from './native-provider-receipts.mjs';
 import {admitNativeRequest} from './native-request-admission.mjs';
-import {assertNativeRequestTools} from './shared-native-policy.mjs';
+import {assertNativeRequestTools,NATIVE_WORKER} from './shared-native-policy.mjs';
 const phases=['implementation','review','repair','final-review'];
 export async function qualifySdkInputCounts(raw,count){
  if(typeof raw!=='string'||Buffer.byteLength(raw)>2_000_000)throw Error('SDK_COUNT_FIXTURE_SIZE');
@@ -30,8 +30,8 @@ export async function qualifySdkInputCounts(raw,count){
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  if(!process.env.RUNNER_TEMP)throw Error('SDK_COUNT_FIXTURE_DIRECTORY');
  const raw=readFileSync(join(process.env.RUNNER_TEMP,'native-sdk-first-count-requests.json'),'utf8');
- // The way the host asks for the worker of a delivery plan.
- const provider=createResponsesProvider({apiKey:process.env.OPENAI_API_KEY,fetchImpl:patientFetch});
+ // The way the host asks for the worker of a delivery plan: a provider that is busy for a moment is asked again.
+ const provider=createResponsesProvider({apiKey:process.env.OPENAI_API_KEY,fetchImpl:patientFetch,pauses:NATIVE_WORKER.pauses});
  const results=await qualifySdkInputCounts(raw,body=>provider.countInputTokens(body));
  for(const result of results)console.log('ACTUAL_SDK_PROVIDER_INPUT_COUNT='+JSON.stringify(result));
 }

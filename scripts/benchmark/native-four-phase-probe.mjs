@@ -78,5 +78,6 @@ try{
  console.log('NATIVE_FOUR_PHASE_METERED_SYNTHETIC_PASS');
 }finally{
  await new Promise(resolve=>server.close(resolve));
- rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:200});
+ // The SDK still writes into its home after its last turn. `maxRetries` would repeat only the removal of a folder that has new files.
+ for(let left=40;left;left--)try{rmSync(root,{recursive:true,force:true});break;}catch{await new Promise(resolve=>setTimeout(resolve,250));}
 }

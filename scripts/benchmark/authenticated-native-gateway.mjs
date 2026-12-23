@@ -21,10 +21,13 @@ export async function forwardAuthorizedModelRequest({
   throw Error('GATEWAY_CONFIGURATION_INVALID');
  // Every actual attempt has its own operation identity. No SDK turn-level
  // accounting and no "attested=true" substitute for DB reservation.
- const live=await db.rpc(task4a?'task4a_native_live':developerProjectId?'developer_gateway_execution_live':'benchmark_gateway_execution_live',{
-  p_digest:tokenDigest(grantToken),...(developerProjectId?{p_project:developerProjectId}:{p_trial:trialId}),p_epoch:executionEpoch
- });
- if(live.error||live.data!==true)throw Error('GATEWAY_EXECUTION_STOPPED');
+ const assertLive=async()=>{
+  const live=await db.rpc(task4a?'task4a_native_live':developerProjectId?'developer_gateway_execution_live':'benchmark_gateway_execution_live',{
+   p_digest:tokenDigest(grantToken),...(developerProjectId?{p_project:developerProjectId}:{p_trial:trialId}),p_epoch:executionEpoch
+  });
+  if(live.error||live.data!==true)throw Error('GATEWAY_EXECUTION_STOPPED');
+ };
+ await assertLive();
  // Admission must cover the actual request, not an unrelated fixed allowance.
  // Conservatively bound text input by its UTF-8 byte count (a token cannot
  // span fewer than one byte), plus output and a protocol safety margin.
@@ -79,7 +82,8 @@ export async function forwardAuthorizedModelRequest({
  });
  if(error||typeof id!=='string'||!id){phaseBudget?.release(key);throw Error('GATEWAY_ADMISSION_DENIED');}
  try {
-  const response=await upstream(boundedBody);
+  // A refused request may be sent again after a pause: the grant must still be live then.
+  const response=await upstream(boundedBody,{beforeRepeat:assertLive});
   if(typeof response?.providerRequestId!=='string'||
      !Number.isSafeInteger(response?.actualTokens)||response.actualTokens<0)
    throw Error('GATEWAY_PROVIDER_RECEIPT_UNKNOWN');

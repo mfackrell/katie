@@ -10,6 +10,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createNativeHttpBridge} from '../scripts/benchmark/native-http-bridge.mjs';
+import {createNativePhaseBudget} from '../scripts/benchmark/native-run-policy.mjs';
 import {forwardAuthorizedModelRequest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
 import {createNativeReasoningProvenance} from '../scripts/benchmark/native-request-admission.mjs';
 import {createResponsesProvider,patientFetch} from '../scripts/benchmark/native-provider-receipts.mjs';
@@ -18,8 +19,9 @@ import {nativeCodexConfig,NATIVE_WORKER,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTI
 
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const scratchRoot=mkdtempSync(join(tmpdir(),'native-worker-room-'));
-// The SDK may still write into its home for a moment after its last turn.
-test.after(()=>rmSync(scratchRoot,{recursive:true,force:true,maxRetries:20,retryDelay:250}));
+// The SDK may still write into its home after its last turn (it downloads its list of plugins with git). `maxRetries` would
+// only repeat the removal of a folder that has new files, so every try starts anew; what stays is no failure of a test.
+test.after(async()=>{for(let left=40;left;left--)try{return rmSync(scratchRoot,{recursive:true,force:true});}catch{await new Promise(resolve=>setTimeout(resolve,250));}});
 const model='synthetic-model',token='synthetic-client-token';
 
 // ------------------------------------------------------------------ session ----
@@ -122,14 +124,14 @@ const stream=(output,usage,{id='resp_synthetic',cut=false}={})=>{
 };
 const digest=body=>createHash('sha256').update(JSON.stringify(body)).digest('hex');
 // The trusted side of a run with a counting provider: `count` says how large a request is, `answer` what comes back.
-async function gateway({worker=NATIVE_WORKER,count=()=>12000,answer=()=>({body:stream([message('synthetic reply')],usageOf(12000,20)),usage:usageOf(12000,20)}),upperTokens=120000}={}){
+async function gateway({worker=NATIVE_WORKER,count=()=>12000,answer=()=>({body:stream([message('synthetic reply')],usageOf(12000,20)),usage:usageOf(12000,20)}),upperTokens=120000,provider=null,live=()=>true,...rest}={}){
  const log={counted:[],asked:[],reserved:[],settled:[],failures:[]};
- const upstream=async body=>{log.asked.push(body);const reply=answer(log.asked.length,body);return {providerRequestId:'resp_synthetic',actualTokens:reply.usage.total_tokens,contentType:'text/event-stream',...reply};};
+ const upstream=async body=>{log.asked.push(body);if(provider)return provider(body);const reply=answer(log.asked.length,body);return {providerRequestId:'resp_synthetic',actualTokens:reply.usage.total_tokens,contentType:'text/event-stream',...reply};};
  upstream.countInputTokens=async body=>{log.counted.push(body);const inputTokens=count(log.counted.length,body);
   if(inputTokens>120000)throw Object.assign(Error('GATEWAY_INPUT_COUNT_INVALID'),{requestTooLarge:true});return {inputTokens,requestHash:digest(body)};};
- const db={rpc:async(name,args)=>{if(name==='benchmark_gateway_execution_live')return {data:true};log.reserved.push(args.p_tokens);return {data:'operation-'+log.reserved.length};}};
+ const db={rpc:async(name,args)=>{if(name==='benchmark_gateway_execution_live')return {data:live(log.asked.length)};log.reserved.push(args.p_tokens);return {data:'operation-'+log.reserved.length};}};
  const server=createNativeHttpBridge({db,grantToken:'x'.repeat(48),trialId:'trial',executionEpoch:1,providerNamespace:'openai-responses',upperTokens,upstream,recordReceipt:async receipt=>log.settled.push(receipt.actualTokens),
-  clientToken:token,requireInputCount:true,onFailure:kind=>log.failures.push(kind),...(worker?{worker}:{})});
+  clientToken:token,requireInputCount:true,onFailure:kind=>log.failures.push(kind),...(worker?{worker}:{}),...rest});
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
  const url='http://127.0.0.1:'+server.address().port+'/v1';
  return {log,url,close:()=>new Promise(resolve=>server.close(resolve)),
@@ -181,6 +183,11 @@ test('reasoning is recognized in the text of its own event, however the provider
    assert.equal(next.status,encrypted_content==='foreign'?403:200,encrypted_content);
   }finally{await run.close();}
  }
+ // Every other run keeps the rule it had: the item of the last event, as it was.
+ for(const [encrypted_content,status] of [['first-encryption',403],['second-encryption',200]]){
+  const plain=await gateway({worker:null,answer:()=>({body:twice,usage})});
+  try{await plain.post(request);assert.equal((await plain.post({...request,input:[...request.input,{...item,encrypted_content},message('step')]})).status,status,encrypted_content);}finally{await plain.close();}
+ }
 });
 
 test('without a provider count the reply shrinks by the size of the request itself',async()=>{
@@ -231,14 +238,18 @@ test('the provider says which reply was cut off and how large a request is; a re
  const counting=tokens=>createResponsesProvider({apiKey:key,fetchImpl:async()=>reply(JSON.stringify({object:'response.input_tokens',input_tokens:tokens}),'application/json')}).countInputTokens({model});
  assert.equal((await counting(120000)).inputTokens,120000);
  for(const [tokens,large] of [[120001,true],[-1,false]])await assert.rejects(counting(tokens),error=>error.message==='GATEWAY_INPUT_COUNT_INVALID'&&error.requestTooLarge===large);
- // A refusal for the moment is asked again, an answer that broke off is not, and nobody else waits.
+ // A refusal that generated nothing (429) is asked again. After a 5xx or an answer that broke off nobody knows what was
+ // used: neither is asked again. Counting generates nothing, and nobody else waits.
  const told=(list,options)=>{const asked=[];return {asked,provider:createResponsesProvider({apiKey:key,...options,fetchImpl:async url=>{asked.push(new URL(url).pathname);const next=list[asked.length-1];if(next instanceof Error)throw next;
   return typeof next==='number'?new Response('{}',{status:next}):reply(next,next.startsWith('{')?'application/json':undefined);}})};};
  const done=stream([message('x')],usageOf(3,2)),count='{"object":"response.input_tokens","input_tokens":7}',pauses=[0,0,0];
- const waited=told([429,503,500,done],{pauses});assert.match((await waited.provider({model})).body,/response\.completed/);assert.equal(waited.asked.length,4);
- for(const [list,options,calls,error] of [[[429,429,429,429,done],{pauses},4,/HTTP_429/],[[400,done],{pauses},1,/HTTP_400/],[[Error('reset'),done],{pauses},1,/reset/],[[429,done],{},1,/HTTP_429/]]){
+ const waited=told([429,429,429,done],{pauses});assert.match((await waited.provider({model})).body,/response\.completed/);assert.equal(waited.asked.length,4);
+ for(const [list,options,calls,error] of [[[429,429,429,429,done],{pauses},4,/HTTP_429/],[[400,done],{pauses},1,/HTTP_400/],[[500,done],{pauses},1,/HTTP_500/],[[503,done],{pauses},1,/HTTP_503/],[[429,504,done],{pauses},2,/HTTP_504/],[[Error('reset'),done],{pauses},1,/reset/],[[429,done],{},1,/HTTP_429/]]){
   const run=told(list,options);await assert.rejects(run.provider({model}),error);assert.equal(run.asked.length,calls);
  }
+ // Before every repeat the caller is asked, and a refusal of the caller ends the call.
+ const again=[],asked=told([429,429,done],{pauses});await asked.provider({model},{beforeRepeat:async()=>{again.push(asked.asked.length);}});assert.deepEqual(again,[1,2]);
+ const stopped=told([429,done],{pauses});await assert.rejects(stopped.provider({model},{beforeRepeat:async()=>{throw Error('GATEWAY_EXECUTION_STOPPED');}}),/GATEWAY_EXECUTION_STOPPED/);assert.equal(stopped.asked.length,1);
  const counted=told([Error('reset'),502,count],{pauses});assert.equal((await counted.provider.countInputTokens({model})).inputTokens,7);assert.equal(counted.asked.length,3);
  for(const [list,options,calls] of [[[Error('reset'),count],{},1],[[400,count],{pauses},1],[[503,503,503,503,count],{pauses},4]]){const run=told(list,options);await assert.rejects(run.provider.countInputTokens({model}),/GATEWAY_INPUT_COUNT_UNAVAILABLE/);assert.equal(run.asked.length,calls);}
  assert.ok(NATIVE_WORKER.pauses.length>=2&&NATIVE_WORKER.pauses.every((pause,i,all)=>pause>0&&(i===0||pause>all[i-1])));
@@ -249,6 +260,45 @@ test('the provider says which reply was cut off and how large a request is; a re
  assert.ok(NATIVE_WORKER.replySeconds>=600);
 });
 
+test('a request is sent again only while its grant is live, under the one reservation it has',async()=>{
+ for(const stopsAfter of [1,9]){
+  let sent=0;const reserved=[],settled=[],reply=(status,body='{}')=>new Response(body,{status,headers:{'content-type':body==='{}'?'application/json':'text/event-stream'}});
+  const upstream=createResponsesProvider({apiKey:'k'.repeat(40),pauses:[0,0,0],fetchImpl:async url=>String(url).endsWith('input_tokens')?reply(200,'{"object":"response.input_tokens","input_tokens":7}'):++sent<3?reply(429):reply(200,stream([message('x')],usageOf(3,2)))});
+  const call=forwardAuthorizedModelRequest({db:{rpc:async(name,args)=>{if(/live/.test(name))return {data:sent<stopsAfter};reserved.push(args.p_tokens);return {data:'op'};}},grantToken:'x'.repeat(48),developerProjectId:'p',executionEpoch:1,model,requestBody:request,upperTokens:120000,
+   upstream,providerNamespace:'openai-responses',recordReceipt:async receipt=>settled.push(receipt.actualTokens),requireInputCount:true,replyTokens:32000});
+  if(stopsAfter===1)await assert.rejects(call,error=>error.message==='GATEWAY_UPSTREAM_UNCERTAIN'&&error.cause.message==='GATEWAY_EXECUTION_STOPPED');else await call;
+  assert.deepEqual([sent,reserved.length,settled],stopsAfter===1?[1,1,[]]:[3,1,[5]]);
+ }
+});
+
+test('after a request that the provider did not answer the round goes on with a new one, which has its own reservation and place',async()=>{
+ const patient={...NATIVE_WORKER,pauses:[0,0,0]},event=(name,data)=>new Response('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n',{status:200,headers:{'content-type':'text/event-stream'}});
+ const done=()=>new Response(stream([message('done')],usageOf(3,2)),{status:200,headers:{'content-type':'text/event-stream'}}),status=code=>()=>new Response('{}',{status:code});
+ const broken=code=>()=>{throw Object.assign(Error('socket hang up'),{code});},late=()=>{throw new DOMException('The operation was aborted due to timeout','TimeoutError');};
+ const failed=()=>event('response.failed',{type:'response.failed',response:{id:'resp_failed',status:'failed',error:{code:'server_error',message:'synthetic'}}});
+ const provider=list=>{let n=0;return createResponsesProvider({apiKey:'k'.repeat(40),pauses:patient.pauses,fetchImpl:async()=>list[n++]()});};
+ const rounds=maxCalls=>{const budget=createNativePhaseBudget();budget.begin({phase:'implementation',budget:'implementation',caps:{maxCalls,maxTokens:2000000}});return budget;};
+ const run=async(list,options={})=>{
+  const phaseBudget=options.phaseBudget??rounds(20),g=await gateway({worker:patient,provider:provider(list),...options,phaseBudget});
+  try{const answer=await g.post(request);return {...g.log,status:answer.status,said:answer.status===200?finalResponse(answer.text).output[0].content[0].text:null,round:phaseBudget.snapshot()};}finally{await g.close();}
+ };
+ for(const [name,fail] of [['a server error',status(503)],['a failure inside the stream',failed],['a connection that broke',broken('ECONNRESET')],['a provider that cannot be reached',broken('EAI_AGAIN')]]){
+  const seen=await run([fail,fail,done]);
+  assert.deepEqual([seen.status,seen.said,seen.asked.length,seen.reserved.length,seen.settled,seen.failures],[200,'done',3,3,[5],[]],name);
+  // The unanswered requests stay reserved and counted: nobody knows what they used.
+  assert.deepEqual([seen.round.calls,seen.round.settledTokens,seen.round.heldTokens],[3,5,seen.reserved[0]*2],name);
+ }
+ // It ends: with the pauses, with the round, and with the grant.
+ const never=await run(Array(9).fill(status(500)));assert.deepEqual([never.status,never.asked.length,never.settled,never.failures],[403,4,[],['upstream-uncertain']]);
+ const last=await run([status(500),done],{phaseBudget:rounds(1),roundEnd:()=>true});assert.deepEqual([last.status,last.said,last.asked.length,last.failures],[200,NATIVE_ROUND_END_NOTICE,1,[]]);
+ const stopped=await run([status(500),done],{live:asked=>asked<1});assert.deepEqual([stopped.status,stopped.asked.length,stopped.failures],[403,1,['authorization']]);
+ // A reply that took too long, a request the provider does not want, and usage that could not be recorded are not asked anew,
+ // and a run without a delivery plan keeps the rule it had.
+ for(const [list,options] of [[[late,done],{}],[[status(400),done],{}],[[done,done],{recordReceipt:async()=>{throw Error('GATEWAY_LEDGER_RECEIPT_REJECTED');}}],[[status(503),done],{worker:null}]]){
+  const seen=await run(list,options);assert.deepEqual([seen.status,seen.asked.length,seen.failures],[403,1,['upstream-uncertain']]);
+ }
+});
+
 test('the call to the provider waits through silence, follows no redirect and ends with its signal',async()=>{
  const seen=[],server=createServer((req,res)=>{let raw='';req.on('data',part=>{raw+=part;});req.on('end',()=>{
   seen.push([req.method,req.url,req.headers.authorization,raw]);
@@ -257,6 +307,7 @@ test('the call to the provider waits through silence, follows no redirect and en
   if(req.url==='/never')return;
   res.writeHead(req.url==='/refused'?429:200,{'content-type':'text/event-stream'});res.write('event: „first“\n\n');setTimeout(()=>res.end('event: last 王\n\n'),200);
  });});
+ let connections=0;server.on('connection',()=>connections++);
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const {port}=server.address(),ask=(path,ms=5000,body='{"text":"Zähler 😀"}')=>patientFetch(new URL('http://127.0.0.1:'+port+path),{method:'POST',redirect:'error',headers:{authorization:'Bearer synthetic','content-type':'application/json'},body,signal:AbortSignal.timeout(ms)});
  try{
@@ -265,6 +316,7 @@ test('the call to the provider waits through silence, follows no redirect and en
   assert.deepEqual(seen[0],['POST','/v1/responses','Bearer synthetic','{"text":"Zähler 😀"}']);
   const refused=await ask('/refused');assert.deepEqual([refused.ok,refused.status],[false,429]);
   const moved=await ask('/moved');assert.deepEqual([moved.ok,moved.status],[false,307]);assert.equal(seen.at(-1)[1],'/moved','the credential goes nowhere else');
+  assert.equal(connections,seen.length,'no request goes over a connection that the provider may be closing');
   await assert.rejects(ask('/broken'),/aborted|reset|hang up/i);await assert.rejects(ask('/never',50),/abort|timeout/i);
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
  await assert.rejects(ask('/v1/responses'),/ECONNREFUSED/);

@@ -192,5 +192,9 @@ if(sdk)test('with the real SDK, a round at its cap finishes its turn: the comman
   assert.equal(run.provider.calls,3,'exactly the capped number of provider calls');
   assert.deepEqual(run.failures,[]);
   assert.equal(readFileSync(join(root,'notes.txt'),'utf8'),'step 1\nstep 2\nstep 3\n','every command the provider asked for within the cap ran');
- }finally{await run.close();rmSync(scratch,{recursive:true,force:true});}
+ }finally{
+  await run.close();
+  // The SDK still writes into its home after its last turn: every try starts anew, and what stays is no failure of the test.
+  for(let left=40;left;left--)try{rmSync(scratch,{recursive:true,force:true});break;}catch{await new Promise(resolve=>setTimeout(resolve,250));}
+ }
 });

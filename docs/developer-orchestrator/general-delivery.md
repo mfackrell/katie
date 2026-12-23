@@ -611,9 +611,12 @@ another commit than the claimed release, or the run stops before it receives its
     is added for reasoning that is handed back, because the count holds it
     already. A reply may take `replySeconds`; the host asks with `patientFetch`,
     because the built-in fetch gives up after five silent minutes.
-  - *A busy provider does not end it.* A request that the provider refuses for the
-    moment (429 or 5xx, nothing was generated) is sent again after `pauses`. An
-    answer that broke off is not asked for again, because its usage is unknown.
+  - *A busy provider does not end it.* A request that the provider refuses with 429
+    (nothing was generated) is sent again after `pauses`, while its grant is live.
+    After a 5xx or an answer that broke off it is not, because its usage is unknown:
+    it keeps its reservation, and after the same pauses the round goes on with a new
+    request, which has a reservation and a place in the round of its own. The free
+    count of a request is asked again after any failure of the moment.
   - *A command output reaches it.* 40,000 bytes instead of the SDK's 10,000 for
     an unknown model. When the conversation reaches `compactTokens`, the SDK
     replaces its older part by a summary, which costs one call.

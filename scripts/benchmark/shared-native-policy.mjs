@@ -28,8 +28,9 @@ export const NATIVE_COMMAND_OUTPUT_BYTES=NATIVE_WORKER.commandOutputTokens*4;
 // Fixed sentences that the gateway answers with itself. They end a turn like a last message; the worker's session
 // recognizes them (shared-native-phase.mjs).
 export const NATIVE_ROUND_END_NOTICE='Platform notice: this round has used all of its model requests, so no further command can run in it. The files changed so far are kept and are verified next.';
-export const NATIVE_REPLY_CUT_NOTICE='Platform notice: the last reply was longer than one reply can be. It was cut off and nothing of it was carried out.';
-export const NATIVE_CONVERSATION_FULL_NOTICE='Platform notice: this conversation has no room for another request. The files changed so far are kept.';
+// Where the SDK asked for the summary of a conversation, the notice stands in place of that conversation from then on.
+export const NATIVE_REPLY_CUT_NOTICE='Platform notice: the last reply was longer than one reply can be. It was cut off and nothing of it was carried out. The files changed before it are kept: `git status` and `git diff` show them.';
+export const NATIVE_CONVERSATION_FULL_NOTICE='Platform notice: this conversation has no room for another request. The files changed so far are kept: `git status` and `git diff` show them.';
 export function nativeCodexConfig(gateway=NATIVE_GATEWAY_URL,worker=null){
  if(gateway!==NATIVE_GATEWAY_URL)throw Error('NATIVE_GATEWAY_POLICY_MISMATCH');
  return [

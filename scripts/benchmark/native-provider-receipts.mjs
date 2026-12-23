@@ -7,9 +7,10 @@ import https from 'node:https';
 export const NATIVE_MONETARY_CONTROL_VERSION='atomic-exposure-v1';
 export const NATIVE_INPUT_COUNT_VERSION='provider-input-count-v1';
 // The built-in fetch gives a reply up after five minutes without a byte, and a model that reasons can be silent for longer.
-// This one waits as long as its signal lets it, and keeps the quiet connection alive. It follows no redirect.
+// This one waits as long as its signal lets it, and keeps the quiet connection alive. It follows no redirect. Every request
+// has its own connection: one that the provider closes while it is used again would lose a request that nobody may repeat.
 export const patientFetch=(target,{method,headers,body,signal})=>new Promise((resolve,reject)=>{
- const request=(target.protocol==='http:'?http:https).request(target,{method,headers:{...headers,'content-length':Buffer.byteLength(body)},signal},response=>{
+ const request=(target.protocol==='http:'?http:https).request(target,{agent:false,method,headers:{...headers,'content-length':Buffer.byteLength(body)},signal},response=>{
   const parts=[];response.on('data',part=>parts.push(part));response.on('error',reject);
   response.on('end',()=>resolve({ok:response.statusCode>=200&&response.statusCode<300,status:response.statusCode,
    headers:{get:name=>response.headers[name.toLowerCase()]??null},text:async()=>Buffer.concat(parts).toString('utf8')}));
@@ -17,29 +18,31 @@ export const patientFetch=(target,{method,headers,body,signal})=>new Promise((re
  request.on('socket',socket=>socket.setKeepAlive(true,30000));request.on('error',reject);request.end(body);
 });
 // `replySeconds`: how long one reply may take. `pauses`: the seconds after which a request is sent again that the provider
-// refused with 429 or 5xx, which generates nothing and costs nothing. An answer that broke off is never asked for again:
-// what it used is unknown.
+// refused with 429: only that refusal proves that nothing was generated. What a 5xx or an answer that broke off used is
+// unknown (rejectedBeforeInference in lib/orchestration/request-rejection.ts says the same), so neither is asked for again.
+// `beforeRepeat` of a call runs after every pause and ends the call when it throws.
 export function createResponsesProvider({apiKey,fetchImpl=fetch,baseUrl='https://api.openai.com',usageOptional=false,signal,replySeconds=120,pauses=[]}){
  if(typeof apiKey!=='string'||apiKey.length<20)throw Error('GATEWAY_PROVIDER_KEY_REQUIRED');
  const target=new URL('/v1/responses',baseUrl);
  if(target.origin!=='https://api.openai.com'||target.username||target.password)
    throw Error('GATEWAY_UNAPPROVED_PROVIDER_ORIGIN');
  const timeout=ms=>signal?AbortSignal.any([signal,AbortSignal.timeout(ms)]):AbortSignal.timeout(ms);
- const patiently=async ask=>{
+ const patiently=async(ask,refused,beforeRepeat=async()=>{})=>{
   for(let attempt=0;;attempt++){
    const response=await ask();
-   if(!(response.status===429||response.status>=500)||attempt>=pauses.length)return response;
+   if(!refused(response.status)||attempt>=pauses.length)return response;
    await new Promise(resolve=>setTimeout(resolve,pauses[attempt]*1000));
+   await beforeRepeat();
   }
  };
- const provider=async body=>{
+ const provider=async(body,{beforeRepeat}={})=>{
   if(body.service_tier!==undefined&&body.service_tier!=='default')throw Error('GATEWAY_SERVICE_TIER_DENIED');
   body={...body,service_tier:'default'};
   const resp=await patiently(()=>fetchImpl(target,{
    method:'POST',redirect:'error',
    headers:{authorization:'Bearer '+apiKey,'content-type':'application/json'},
    body:JSON.stringify(body),signal:timeout(replySeconds*1000)
-  }));
+  }),status=>status===429,beforeRepeat);
   if(!resp.ok)throw Error('GATEWAY_PROVIDER_HTTP_'+resp.status);
   const raw=await resp.text();
   if(raw.length>16_000_000)throw Error('GATEWAY_RESPONSE_TOO_LARGE');
@@ -77,12 +80,12 @@ export function createResponsesProvider({apiKey,fetchImpl=fetch,baseUrl='https:/
   const fields=['model','input','instructions','tools','tool_choice','parallel_tool_calls','reasoning','text','truncation'];
   const payload=Object.fromEntries(fields.filter(key=>body[key]!==undefined).map(key=>[key,body[key]]));
   let response;
-  // Counting generates nothing, so without an answer it is simply asked again.
+  // Counting generates nothing, so after a 5xx or without an answer it is simply asked again.
   const count=()=>fetchImpl(new URL('/v1/responses/input_tokens',target),{
    method:'POST',redirect:'error',headers:{authorization:'Bearer '+apiKey,'content-type':'application/json'},
    body:JSON.stringify(payload),signal:timeout(10000)
   });
-  try{response=await patiently(()=>pauses.length?count().catch(()=>({ok:false,status:503})):count());}catch{throw Error('GATEWAY_INPUT_COUNT_UNAVAILABLE');}
+  try{response=await patiently(()=>pauses.length?count().catch(()=>({ok:false,status:503})):count(),status=>status===429||status>=500);}catch{throw Error('GATEWAY_INPUT_COUNT_UNAVAILABLE');}
   if(!response.ok)throw Error('GATEWAY_INPUT_COUNT_UNAVAILABLE');
   let result;
   try{
