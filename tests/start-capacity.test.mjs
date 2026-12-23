@@ -43,6 +43,11 @@ test('the shared builders compose every start exactly as it was composed before'
     for (const prior of [null, {id: 'predecessor'}]) {
       assert.equal(capacity.researchObjective(p, source, Boolean(prior)), frozen.frozenResearch(p, source, prior), label);
       assert.equal(capacity.specificationObjective(p, source, Boolean(prior)), frozen.frozenSpecification(p, source, prior), label);
+      // One package carries the whole contract of a covered project: only what says how many milestones its plan has is different.
+      assert.equal(capacity.specificationObjective(p, source, Boolean(prior), true), frozen.frozenSpecification(p, source, prior)
+        .replace('Use the fewest necessary cumulative coding milestones (one to six); prefer one complete increment when sufficient.', 'Use exactly one coding milestone that delivers the complete outcome.')
+        .replace('Each milestone needs a phase-specific real browser contract for that increment; the final milestone contract MUST equal finalContract', 'Its contract MUST equal finalContract')
+        .replace(' Earlier contracts may test partial milestones; they never replace the final requirements.', ''), label);
     }
     // The findings were the detail of the project. They are a parameter now.
     for (const findings of [null, 'Fix “the reset”.\nThen the rest.']) {

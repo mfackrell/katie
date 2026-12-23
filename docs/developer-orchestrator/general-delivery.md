@@ -151,6 +151,77 @@ Before 20261222080000 only a Functional Director counted, although the Director 
 and the refusal named nothing: a Director that had staffed its areas with workers was refused in every session, and the
 work it had assigned never started.
 
+### The workers that carry the phases, and what the application decides itself
+
+Which team a project needs is no matter of judgment: one worker writes the code and the reports, another one that may not
+write code reviews them, and one of the two or a third one researches. `project_org_staff` is the one definition of these
+workers. It reads the direct workers of the Project Director: their tools, what their agents may do, their deadlines and
+dependencies, and whether the Director's own package names them; never a name, an area or a number of nodes. In a covered project
+(`project_usage_metered`) the opening rule, the teams of research, specification and assessment (`project_org_phase_team`), the
+first scope grant, the coding package and the roles offered for it follow it, and the evidence of that package and the closure ask
+only for this pair, whoever else reports to the Director. Independence follows from the tools: authority passes down only from a
+node's own tools, so nobody below a report without `development` can write code. A start is measured with the workers it runs with
+(`project_start_measure`), and the one repair of a refused research runs with them too (`recover_project_research`); its default
+team need not be appointed at all.
+
+For a covered project the application makes three administrative decisions itself
+(`20261222111200_covered_projects_open_themselves.sql`). It makes them in the scheduler's own transaction, in an ordinary
+management session and through `project_org_decide`, so every check, contract and record is the one of a manager's own answer.
+No model is called, the session says `decidedBy: application`, and the project event is `application_decision`.
+
+| Decision | When | What it contains |
+|---|---|---|
+| The opening | while `project_org_plan_gap` names something, from the first scheduling of the project on, and again when the request changed or a needed worker is gone | the saved plan, or a plain one when there is none; an appointment for each role that nobody can carry, first from the project's own team; `ready`. Every appointed worker stays |
+| The contract of saved work | when a research, specification or assessment assignment can run and has no contract, and once more when it came back to its manager; also for the correction of a coding report that its independent review returned | the saved instruction, worker, capability and time, with an estimate of at most half of the time that is left |
+| The word to go on | before the coding package is ordered, once the manager was heard about the present step: it had the result of its own organization work before it and ordered more, or its last answer about research or specification was refused. Work it ordered is done first, and what came up since is put to it first | `ready`; an open question put to the manager goes one level up first |
+
+Work that a lead ordered goes on as its lead ordered it. The application gives no order and replaces none, and between the
+orders of one decision it decides nothing, as nobody is asked there (`project_org_orders_continue`). An order that waits for a
+worker whose time ended, or whose agent was archived, ends like one that was replaced, and its lead is flagged; it used to fail
+every pass, before anyone could be appointed. The same order again is refused, so its lead is not asked in every pass. When a
+worker is missing as the next version of a refused plan is due, it is appointed first (`project_org_plan_step`).
+
+The managers keep everything that needs judgment. The Director is asked after the research and may change its plan and its
+organization in any decision; its plan is part of the request of every phase that follows. What follows a specification needs no
+manager: an approved plan is saved, and a refused one is revised. The coding package, its evaluation and repairs, and the closure
+of an organization with Functional Directors are never decided by the application. When the application appoints a worker or gives
+a contract while the manager is also to be asked, because of the result of its own analysis or of a question that came up since its
+last session, the manager is asked afterwards.
+When a project waits for its package and nobody was asked, the Director is asked, once, and again after each recovery interval;
+so a Director that never orders it is asked at that pace, not in every pass.
+
+Nobody above the Director of a covered project decides for it. Rule R7 of `project_org_supersede_exceptions` answers an exception
+that waits for the owner, one the Director raised for itself, and a routine one whose manager was asked about it. The answer
+grants nothing and weakens no security, privacy or review control; the Director reads it in its next session
+(`answeredExceptions`).
+
+A refused application decision changes nothing, leaves the session to its manager and is recorded as
+`application_decision_refused`. The application does not try the same decision again until the project was resumed, its owner said
+something or its work went on, so the manager's sessions keep their ordinary limits meanwhile.
+
+A covered project keeps workers that can do its work after work was ordered from them, too:
+
+- **A worker is lost:** its time ends, or its agent is archived. The next appointment gives the project another one, and the Project
+  Director's own coding package passes to the present workers while it is ordered, rejected or in repair
+  (`project_org_package_staff`), with its contracts and files and with a deadline inside their time; the event is
+  `package_worker_replaced`. A coding mission that waits for the lost worker ends first, and the Director judges that attempt. A
+  package under review keeps the workers its evidence names. An accepted one stays the evidence, and the present workers make the
+  final assessment: the closure accepts it from a direct worker that may write code and another one that may not and did not write
+  this code. A defect that this assessment finds opens the package again, for the present workers. The team of a research,
+  specification or assessment mission is fixed when it starts. When the time of one of them ends before the mission, the mission
+  ends and the phase starts again with the present workers (`project_org_phase_restart`, event `phase_started_again`); a plan goes
+  on from its saved drafts. An archived agent finishes the mission it is in.
+- **An agent is edited:** a contract names the version of its agent, and work of an older version is refused at its start. The
+  contracts of work that has not ended take the present version, and the room of a request is that of the phase, not of the agent.
+- **A worker was accepted** by its lead before the coding ended. The coding admits active workers only, so the two workers of the
+  package are active again until the package is accepted (`organization_reporting_line_reactivated` with the reason `coding_package`).
+
+What a project that is not covered gets stays as it was: its manager's decisions, the opening rule, the team of each phase, the
+rules for its package and its closure. Three corrections reach every project, because each only ends an error that nobody could
+answer: an archived agent at the first place of the project's team no longer ends every pass (`project_org_session_agent`), the
+owner's resume of a project whose coding mission is active no longer ends with an internal error, and a refusal raised inside
+PostgreSQL is never taken for a failed connection (`lib/missions/worker.ts`).
+
 ### Usage of a covered project is a record
 
 A lead sizes the work it hands out before anyone has done it. Those figures (the tokens of a contract, a worker, a package,
@@ -1156,6 +1227,15 @@ requirement is removed to make it fit.
   decision are too large, or name files that no coding run accepts, one refusal
   names each with the number of its command.
   Every start is measured once more directly before it is made.
+- **One increment.** One package carries the whole approved contract of a
+  project with a management organization, so its plan has one coding milestone.
+  The writer is told so. A valid plan in several cumulative milestones is saved
+  as that one increment (`singleIncrement`): their instructions in their order,
+  and the final contract, which the last milestone carries anyway. When the
+  instructions together are longer than one instruction may be, nothing is
+  dropped: the plan goes back to its writer with the size and the limit. A plan
+  is measured in the form in which it is saved. A project that is not covered
+  keeps its milestones.
 - **Room for what comes later.** A plan is measured with room for what its
   starts gain after the approval: the package with its instruction and paths,
   the findings of a repair and the receipts of the finished work
@@ -1361,7 +1441,7 @@ named here and below bound only a project whose usage is not merely recorded:
 | A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state; where usage is a record, also once by itself when only a recorded figure had refused the job |
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
 | A package's coding task that cannot be prepared or sent, in a covered project (another one stops and tells its owner what is missing): its preparation failed for a reason that does not pass, or its saved input, identity or authority does not match (`development_dispatch_recovery_blocked` with `managerDecides`) | the manager of the package, while the project runs, its scope is approved and the manager is active | the package's own decisions: its next attempt, or a report of what prevents it | the rule above for a package without a bounded repair | the manager's decision. For every other mission the project stops as before |
-| Lifecycle work whose assignment no deadline within its reporting line (its worker, its manager and every node above them, a node past its own deadline included) and the project can hold | nobody: it is offered to no manager, work yet to run is not claimed, and its line is not reactivated | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
+| Lifecycle work whose assignment no deadline within its reporting line (its worker, its manager and every node above them, a node past its own deadline included) and the project can hold | nobody: it is offered to no manager, work yet to run is not claimed, and its line is not reactivated. When it is the time of a worker of a covered project, the phase starts again with the present workers instead (`phase_started_again`) | none | named stop `window_unavailable`, before any session | a change of the recorded project state |
 | A contracted job refused for its SMART authority | the manager of the contract | the existing contract correction | the refusal stays as before | the manager's next session |
 | A lifecycle outcome above that a manager decides, while a node of the work's reporting line (its worker, its manager or a node above them) was already accepted | that manager, once the scheduler reactivates the line within the work's deadlines (`organization_reporting_line_reactivated`) | as for an active line | as for an active line | as for an active line |
 | Contracted lifecycle work yet to run, while a node of its reporting line was already accepted | nobody: its claim reactivates the line before admitting it (`organization_reporting_line_reactivated`, reason `claimed_assignment`), and the work runs within its contract | its contract | named stop `window_unavailable` when no deadline can hold it; while its manager's sessions have failed twice and the parent the release escalated to is active with its decision open, the claim waits for that decision | a change of the recorded project state; the parent's decision |
@@ -1503,6 +1583,10 @@ named here and below bound only a project whose usage is not merely recorded:
     release would admit the claim of an accepted worker and then refuse every
     call of the work with nothing remaining, and the job would stop the
     project with `lifecycle_job_failed`.
+
+  The two workers of a covered project's own coding package are active again in
+  the same way, with the reason `coding_package`, until that package is accepted
+  ("The workers that carry the phases" above).
 
   Each parent above accepts its component again only after a new submission,
   and whether it does is its own decision. In the direct shape the line is the

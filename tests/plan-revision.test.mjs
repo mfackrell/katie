@@ -326,6 +326,26 @@ test('the writer learns every path and every scenario that its form refuses, by 
  assert.ok(validateProjectPlan(plan(4,{allowedPaths:['tests/board/']})));
  for(const selector of ['*','HTML',':root'])assert.throws(()=>validateProjectPlan(plan(5,{finalContract:{...contract,scenarios:[{name:'Whole page',steps:[{action:'expectVisible',selector}]}]}})),/Refused: "Whole page"$/);
 });
+// One package carries the whole contract of a covered project, so its plan has one increment.
+const inSteps=(...lengths)=>JSON.stringify(plan(1,{milestones:lengths.map((n,i)=>({title:'Step '+(i+1),instruction:String.fromCharCode(97+i).repeat(n),
+ contract:i<lengths.length-1?{...contract,scenarios:[{...contract.scenarios[0],name:'A part of it'}]}:contract}))}));
+const whole=[{title:'Token board',contract,instruction:'1. Step 1: '+'a'.repeat(400)+'\n2. Step 2: '+'b'.repeat(500)}];
+// Two instructions that fill the one instruction exactly, and one character more.
+const FULL=[1000,3500-1000-'1. Step 1: \n2. Step 2: '.length],OVER=[FULL[0],FULL[1]+1],ONE_MILESTONE=/This project has one coding milestone\. The instructions of these 2 milestones have 3,501 characters together, maximum 3,500\. Write one milestone that delivers the complete outcome/;
+test('the steps of a covered project become one increment with every instruction before the review reads them, and too long ones go back to their writer',async()=>{
+ const h=mission(),{commit}=await h.run('compose','compose',inSteps(400,500));
+ assert.deepEqual(JSON.parse(commit.p_result.text).milestones,whole);
+ await h.run('review','review',review('approve'),{dependencies:['compose']});
+ assert.match(h.inputs[1].input,/1\. Step 1: a{400}\\+n2\. Step 2: b{500}/);
+ const full=JSON.parse((await mission().run('compose','compose',inSteps(...FULL))).commit.p_result.text).milestones;
+ assert.deepEqual([full.length,full[0].instruction.length,full[0].instruction.split('b').length-1],[1,3500,FULL[1]]);
+ const long=mission(),first=await long.run('compose','compose',inSteps(...OVER));
+ assert.match(first.error,/^Invalid project specification: This project has one coding milestone/);assert.match(first.saved.specificationValidationFeedback,ONE_MILESTONE);
+ assert.equal(first.saved.rejectedSpecification,inSteps(...OVER),'its text is kept as it was written');
+ assert.ok((await long.run('compose','compose',text(2),{result:first.saved})).commit);
+ assert.match(long.inputs[1].shown.specificationValidationFeedback,ONE_MILESTONE);
+ for(const steps of [[400,500],OVER])assert.equal((await mission({covered:false}).run('compose','compose',inSteps(...steps))).commit.p_result.text,inSteps(...steps),'another project keeps its milestones');
+});
 test('a saved plan is only read from the same project',async()=>{
  const h=mission({history:written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]])});
  h.m.project_id=randomUUID();
@@ -434,6 +454,28 @@ test('a plan that passed its review without a valid form goes back to its writer
  const valid={id:randomUUID(),project_kind:'specification',status:'completed',result:text(1)},c=coordinator({project:{repository_id:null},mission:valid,runs:[research(),{kind:'specification',mission_id:valid.id,ordinal:2,milestone_index:0,outcome:null}]});
  await c.pass();
  assert.equal(c.named('project_org_revise_plan').length,0);assert.equal(c.named('finish_work_project')[0].args.p_action,'spec');
+});
+
+test('a reviewed plan in several steps is saved as one increment in a covered project, and never with less than its writer wrote',async()=>{
+ const pass=async(result,covered,revised=covered)=>{
+  const mission={id:randomUUID(),project_kind:'specification',status:'completed',result},c=coordinator({project:{repository_id:null},mission,runs:[research(),currentRun(mission.id)],answers:{project_usage_metered:covered,project_org_revise_plan:revised}});
+  await c.pass();
+  return [c.named('finish_work_project').map(x=>[x.args.p_action,x.args.p_data.spec?.milestones]),c.named('project_org_revise_plan').map(x=>x.args.p_invalid)];
+ };
+ const steps=(...lengths)=>JSON.parse(inSteps(...lengths)).milestones;
+ assert.deepEqual(await pass(inSteps(400,500),true),[[['spec',whole]],[]]);
+ for(const lengths of [[400,500],OVER])assert.deepEqual(await pass(inSteps(...lengths),false),[[['spec',steps(...lengths)]],[]],'another project keeps its milestones');
+ assert.deepEqual(await pass(text(1),true),[[['spec',plan(1).milestones]],[]],'one milestone stays as it was reviewed');
+ const [ended,[reason]]=await pass(inSteps(...OVER),true);
+ assert.deepEqual(ended,[]);assert.match(reason,ONE_MILESTONE);
+});
+
+test('a covered project asks for one milestone, every other one for the fewest that are necessary',async()=>{
+ for(const covered of [true,false]){
+  const c=coordinator({runs:[research()],answers:{project_usage_metered:covered}});await c.pass();
+  const {kind,objective}=c.started();assert.equal(kind,'specification');
+  assert.deepEqual([/Use exactly one coding milestone that delivers the complete outcome\./.test(objective),/Use the fewest necessary cumulative coding milestones \(one to six\)/.test(objective)],[covered,!covered]);
+ }
 });
 
 test('a reviewed plan that is too large for a start goes back to its writer in a covered project; another project stops with the numbers',async()=>{
