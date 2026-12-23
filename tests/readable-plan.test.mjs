@@ -57,7 +57,7 @@ test('a readable plan is returned as it was, and the older rules keep their own 
   for (const spec of [silent, whole]) assert.throws(() => validateProjectPlan(spec), /^Error: Scenarios require actual application assertions\. .* Refused: browser$/);
 });
 test('a refused plan names every path and every scenario that has to change, with the rule of each', () => {
-  const PATHS = 'Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. Each path names a file or a directory below app/, apps/, components/, lib/, public/, tests/ or docs/. Refused: ';
+  const PATHS = 'Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. Each path names a file or a directory below app/, apps/, components/, lib/, public/, tests/ or docs/, in letters, digits and _ . - [ ] only. Refused: ';
   const SCENARIOS = 'Scenarios require actual application assertions. Each has an expectVisible or expectText step, and the selector of such a step names an element of the application, never html, body, :root or *. Refused: ';
   const returned = spec => { try { validateProjectPlan(spec); return null; } catch (error) { return error.message; } };
   const spec = plan('software'), good = structuredClone(contract().scenarios[0]), last = good.steps.length - 1;
@@ -71,10 +71,10 @@ test('a refused plan names every path and every scenario that has to change, wit
   const paths = structuredClone(spec); for (const c of [paths.milestones[1].contract, paths.finalContract]) c.scenarios = [structuredClone(good)];
   assert.equal(returned(paths), PATHS + 'tests/; package.json; lib/../secrets/; .github/workflows/ci.yml');
   paths.allowedPaths = plan('software').allowedPaths; assert.equal(returned(paths), null);
-  // The writer reads at most 2,000 characters of a refusal: both rules are always among them.
+  // The writer reads at most 2,000 characters of a refusal. Both rules and the first names of each are always among them.
   const long = structuredClone(spec); long.allowedPaths = Array.from({length: 12}, (_, i) => 'tests/' + i + '\u{1F3B2}'.repeat(90));
   for (const c of [long.milestones[1].contract, long.finalContract]) c.scenarios = Array.from({length: 20}, (_, i) => at(i + '\u{1F3B2}'.repeat(90), 'body'));
-  const shown = returned(long).slice(0, 2000); assert.ok(shown.startsWith(PATHS)); assert.doesNotMatch(returned(long), /[\ud800-\udbff](?![\udc00-\udfff])/);
+  const shown = returned(long).slice(0, 2000); assert.ok(shown.startsWith(PATHS + 'tests/0\u{1F3B2}')); assert.ok(shown.includes('\n' + SCENARIOS + '0\u{1F3B2}'), shown.length); assert.doesNotMatch(returned(long), /[\ud800-\udbff](?![\udc00-\udfff])/);
 });
 
 // ---------------------------------------------------------------------------

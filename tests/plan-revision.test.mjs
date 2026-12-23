@@ -284,6 +284,21 @@ test('a writer that starts from a valid version without room gets its measured n
  const waiting=await unknown.run('compose','compose',()=>assert.fail('No request'));
  assert.equal(waiting.saved.startCapacityUnavailable,true);assert.equal(waiting.saved.rejectedSpecification,text(2));
 });
+// The names of a refused plan are its writer's. PostgreSQL refuses a text that ends in half an emoji, and the answer with it.
+test('a refusal that names long names with emoji is saved whole, wherever it is cut',async()=>{
+ const step={action:'expectText',selector:'body',value:'Moved'};
+ for(const shift of [0,1]){
+  const names=Array.from({length:12},(_,i)=>'x'.repeat(shift)+String.fromCharCode(97+i)+'\u{1F3B2}'.repeat(60)),wrong={...contract,scenarios:names.map(name=>({name,steps:[step]}))};
+  const h=mission(),job={id:randomUUID(),mission_id:h.m.id,job_key:'compose',role:'compose',agent_id:h.m.team[0].id,instruction:'Write it.',status:'running',payload:{},result:null,dependencies:[],attempts:1,lease:randomUUID()},commits=[];let free=true;
+  h.jobs.push(job);
+  const {runMissionBatch}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},...room,'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},'@/lib/missions/store':{readMission:async()=>({mission:h.m,jobs:h.jobs}),
+   rpc:async(name,args)=>{if(name==='commit_mission_work'){commits.push(args);return true;}if(!name.startsWith('claim_mission_work')||!free)return null;free=false;return {mission:h.m,job};}}})('@/lib/missions/worker');
+  await runMissionBatch(async()=>({text:JSON.stringify(plan(2,{milestones:[{title:'Board',instruction:'Build it.',contract:wrong}],finalContract:wrong})),model:'fixture'}));
+  const saved=commits[0].p_result;assert.match(saved.detail,/^Invalid project specification: Scenarios require/);
+  assert.deepEqual([saved.detail.length>=599,saved.specificationValidationFeedback.length>=900],[true,true]);
+  assert.doesNotMatch(JSON.stringify(commits),/\\ud[89a-f][0-9a-f]{2}/i,'no half of a character');
+ }
+});
 
 // A writer repeated both mistakes in six answers: the message named the rule, but neither the path nor the scenario.
 test('the writer learns every path and every scenario that its form refuses, by name and at once',async()=>{
@@ -294,7 +309,7 @@ test('the writer learns every path and every scenario that its form refuses, by 
  assert.ok((await h.run('compose','compose',text(3),{result:first.saved})).commit);
  const told=h.inputs[1].shown.specificationValidationFeedback.split('\n');
  assert.equal(told.length,2);
- assert.match(told[0],/below app\/, apps\/, components\/, lib\/, public\/, tests\/ or docs\/\. Refused: tests\/; \.env$/);
+ assert.match(told[0],/below app\/, apps\/, components\/, lib\/, public\/, tests\/ or docs\/, in letters, digits and _ \. - \[ \] only\. Refused: tests\/; \.env$/);
  assert.match(told[1],/never html, body, :root or \*\. Refused: Reset the board; Reload$/);
  // The rules themselves are what they were: one name for a directory below the root, one element for a text.
  assert.ok(validateProjectPlan(plan(4,{allowedPaths:['tests/board/']})));

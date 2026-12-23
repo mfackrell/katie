@@ -147,7 +147,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const recoveredReviews=lineage?.reviews??(mission.project_evidence as {specificationRecovery?:{priorReviews?:Array<Record<string,unknown>>}}|null)?.specificationRecovery?.priorReviews??[];
  const priorReviews=completed.filter(j=>j.role==='review').map(j=>({recovered:false,key:j.job_key,verdict:j.result?.verdict,findings:j.result?.findings??j.result?.summary,checks:j.result?.checks,clarification:j.result?.clarification})).concat(recoveredReviews.map(r=>({recovered:true,key:String(r.sourceJobId),verdict:r.verdict,findings:r.findings??r.summary,...(r.findings&&r.summary?{summary:r.summary}:{}),checks:r.failedChecks,clarification:r.clarification})));
  const revisionFindings=priorReviews.map(({checks,...rest})=>({...rest,checkCount:Array.isArray(checks)?checks.length:0,
-   failedChecks:gameDelivery||lineage?gameFailedChecks(checks,rest.findings):Array.isArray(checks)?checks.filter((c:Record<string,unknown>)=>c.passed===false).map((c:Record<string,unknown>)=>({id:c.id,evidence:typeof c.evidence==='string'?c.evidence.slice(0,500):undefined})):[]}));
+   failedChecks:gameDelivery||lineage?gameFailedChecks(checks,rest.findings):Array.isArray(checks)?checks.filter((c:Record<string,unknown>)=>c.passed===false).map((c:Record<string,unknown>)=>({id:c.id,evidence:typeof c.evidence==='string'?piece(c.evidence,0,500):undefined})):[]}));
  const candidateEvidence=(result:Record<string,unknown>|null|undefined)=>{
   if(mission.project_kind!=='specification'||(mission.project_evidence as {projectProfile?:string}|null)?.projectProfile!=='game'||typeof result?.text!=='string'){
    if(!result)return result;
@@ -200,8 +200,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
   const suffix='';
   if(rejectedDraft&&!part&&(lineage?encoded(data):JSON.stringify(data)).length+suffix.length>missionInputLimit(claim)){
    // Without its draft a plan of another profile is written again, so its request returns to the reviewed research.
-   const compact=!gamePlan?{...data,projectEvidence:phaseEvidence(),rejectedDraft:{status:rejectedDraft.status,specificationOmitted:true,currentValidation:rejectedDraft.currentValidation.slice(0,600),omissionReason:'The full rejected draft remains saved. It does not fit this request beside the original requirements. Write the complete specification again and resolve the validation feedback.'}}
-    :{...data,coverageRepair,rejectedDraft:{status:rejectedDraft.status,specificationOmitted:true,assessmentCapacity:rejectedDraft.assessmentCapacity,allowedRuleCategories:GAME_RULE_CATEGORIES,missingRuleCoverage:rejectedDraft.missingRuleCoverage,currentValidation:rejectedDraft.currentValidation.slice(0,600),uniqueCharacters:rejectedDraft.uniqueCharacters,uniqueCharacterLimit:40000,omissionReason:'The full rejected draft remains saved. Restore its existing scenarios rather than inventing coverage; use coverageRepair.requiredCoverage to produce genuine new assertions. Regenerate only if input limits prevent preserving the draft.'}};
+   const compact=!gamePlan?{...data,projectEvidence:phaseEvidence(),rejectedDraft:{status:rejectedDraft.status,specificationOmitted:true,currentValidation:piece(rejectedDraft.currentValidation,0,600),omissionReason:'The full rejected draft remains saved. It does not fit this request beside the original requirements. Write the complete specification again and resolve the validation feedback.'}}
+    :{...data,coverageRepair,rejectedDraft:{status:rejectedDraft.status,specificationOmitted:true,assessmentCapacity:rejectedDraft.assessmentCapacity,allowedRuleCategories:GAME_RULE_CATEGORIES,missingRuleCoverage:rejectedDraft.missingRuleCoverage,currentValidation:piece(rejectedDraft.currentValidation,0,600),uniqueCharacters:rejectedDraft.uniqueCharacters,uniqueCharacterLimit:40000,omissionReason:'The full rejected draft remains saved. Restore its existing scenarios rather than inventing coverage; use coverageRepair.requiredCoverage to produce genuine new assertions. Regenerate only if input limits prevent preserving the draft.'}};
    const compactText=JSON.stringify(compact);
    if(compactText.length+suffix.length>missionInputLimit(claim))throw new MissionModelFailure('Specification repair context exceeds the phase-specific bounded envelope even without the rejected draft; original requirements and saved draft retained for scope clarification.',{repairContextOverflow:true,specificationValidationFeedback:job.result?.specificationValidationFeedback,rejectedSpecification:job.result?.rejectedSpecification});
    return compactText;
@@ -381,7 +381,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   if(checks.length<sourceGroups.length){
    try{
     const response=await model(claim,frame+'\nIndependently compare the candidate with EVERY original source fragment in this group. Check material omissions, contradictory findings, invented claims and changed uncertainty. This is verification against source evidence, not permission to redefine the user outcome. Return JSON only: {"verdict":"pass"|"changes_requested"|"blocked","findings":["specific source-cited finding"],"summary":"coverage and evidence checked"}. At most three findings of 600 characters each; summary at most 600 characters. Use pass only if this candidate faithfully accounts for the material evidence in the complete group.',JSON.stringify({objective:mission.objective,candidate,sourceGroup:sourceGroups[checks.length]}),'none','source');
-    let checked;try{checked=reviewSchema.parse(parseJSON(response.text));if(checked.findings.length>3||checked.findings.some(f=>f.length>600)||checked.summary.length>600)throw Error('Source check exceeds its bounded findings contract');}catch(error){throw new MissionModelFailure('Invalid source verification contract',{sourceCheckContractFeedback:error instanceof Error?error.message.slice(0,600):'Invalid JSON'});}
+    let checked;try{checked=reviewSchema.parse(parseJSON(response.text));if(checked.findings.length>3||checked.findings.some(f=>f.length>600)||checked.summary.length>600)throw Error('Source check exceeds its bounded findings contract');}catch(error){throw new MissionModelFailure('Invalid source verification contract',{sourceCheckContractFeedback:error instanceof Error?piece(error.message,0,600):'Invalid JSON'});}
     await commit({sourceChecks:{key,checks:[...checks,{...checked,model:response.model,provider:response.provider,groupIndex:checks.length}]}},[],'waiting_external');return;
    }catch(error){throw new MissionModelFailure(error instanceof Error?error.message:'Source verification failed',{...(error instanceof MissionModelFailure?error.partial:{}),sourceChecks:{key,checks}});}
   }
@@ -389,14 +389,14 @@ export async function executeClaim(claim:Claim,model=missionModel){
  if(job.role==='review'){
   // First pass is draft-blind: objective and acceptance contract only.
   const turns=[{id:'turn-1',text:'Saved lead responsibilities: '+mission.team[0].config.instructions},{id:'latest-user',text:mission.objective}];
-  const feedback=typeof job.result?.reviewContractFeedback==='string'?job.result.reviewContractFeedback.slice(0,600):null;
+  const feedback=typeof job.result?.reviewContractFeedback==='string'?piece(job.result.reviewContractFeedback,0,600):null;
   const projectReview=Boolean(mission.project_id && mission.project_kind);
   const blind=projectReview
    ? {text:JSON.stringify(projectReviewAssessment(mission.objective,mission.project_kind!))}
    : await model(claim,frame+'\n'+ASSESSMENT_INSTRUCTION+'\nOnly the supplied source-turn IDs may appear in taskContract requirement or conflict citations. Use an empty conflicts array when no explicit source conflict exists. Validator feedback is formatting/provenance feedback, not a new user requirement or fact.', 'AUTHORITATIVE_USER_TURNS:\n'+JSON.stringify(turns)+(feedback?'\nCONTRACT_VALIDATOR_FEEDBACK (rebuild from the original sources; no draft has been supplied):\n'+JSON.stringify({error:feedback,allowedSourceIds:turns.map(t=>t.id)}):''),'none','assessment');
   let assessment:ReturnType<typeof validateAssessment>;
   try{assessment=validateAssessment(parseJSON(blind.text),turns);}
-  catch(error){const detail=error&&typeof error==='object'&&'message' in error&&typeof error.message==='string'?error.message:'Invalid independent assessment';throw new MissionModelFailure('Independent assessment contract validation failed: '+detail,{reviewPhase:'assessment',reviewContractFeedback:detail.slice(0,600)});}
+  catch(error){const detail=error&&typeof error==='object'&&'message' in error&&typeof error.message==='string'?error.message:'Invalid independent assessment';throw new MissionModelFailure('Independent assessment contract validation failed: '+detail,{reviewPhase:'assessment',reviewContractFeedback:piece(detail,0,600)});}
   const target=completed.find(x=>x.job_key===(job.job_key==='review_again'?'revision':'compose'));
   if(!target?.result)throw Error('Review candidate missing');
   const measured=measureResult(mission,String(target.result.text??target.result.output??''));
@@ -463,7 +463,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
    if(!lineage)throw error;
    // This plan is not judged yet: its reviewer is asked once more and told why the answer could not be used.
    const detail=error instanceof Error?error.message:'Invalid review';
-   throw new MissionModelFailure('The answer of the independent review could not be used: '+detail,{reviewPhase:'comparison',reviewContractFeedback:detail.slice(0,600)});
+   throw new MissionModelFailure('The answer of the independent review could not be used: '+detail,{reviewPhase:'comparison',reviewContractFeedback:piece(detail,0,600)});
   }
   let visualReview:ReturnType<typeof bindVisualReview>|undefined;
   if(assessmentVisual){
@@ -509,13 +509,13 @@ export async function executeClaim(claim:Claim,model=missionModel){
    if(specificationPatchBase){try{appliedPatch=applyMissionRevisionPatch(specificationPatchBase,specificationTextHash(specificationPatchBase),rawResponse);candidate=appliedPatch.text;}catch(error){patchFailed=true;candidate=specificationPatchBase;throw error;}}
    validated=validatedDraft(candidate);
    if(lineage?.stillRefused.has(digest(validated)))throw Error(IDENTICAL_PLAN);
-  }catch(error){validation=error&&typeof error==='object'&&'message' in error&&typeof error.message==='string'?error.message.slice(0,2000):'Invalid JSON';}
+  }catch(error){validation=error&&typeof error==='object'&&'message' in error&&typeof error.message==='string'?piece(error.message,0,2000):'Invalid JSON';}
   if(specificationV2){
    let checkpointSaved=false;
    try{checkpointSaved=await rpc<boolean>('checkpoint_mission_specification_draft',{p_id:job.id,p_lease:job.lease,p_response:rawResponse,p_validation:validation,p_candidate:candidate});}catch{/* The terminal failure commit below still preserves the response. */}
    if(!checkpointSaved)throw new MissionModelFailure('Specification draft checkpoint was not saved; no result can advance',{checkpointFailed:true,partialText:rawResponse,rejectedSpecification:candidate,specificationCharacters:candidate.length,...(validation?{specificationValidationFeedback:validation}:{})});
   }
-  if(validation)throw new MissionModelFailure((gamePlan?'Invalid game specification: ':'Invalid project specification: ')+validation.slice(0,600),{specificationValidationFeedback:patchFailed?job.result?.specificationValidationFeedback:validation,...(patchFailed?{specificationPatchFeedback:validation}:{}),rejectedSpecification:candidate,specificationCharacters:candidate.length});
+  if(validation)throw new MissionModelFailure((gamePlan?'Invalid game specification: ':'Invalid project specification: ')+piece(validation,0,600),{specificationValidationFeedback:patchFailed?job.result?.specificationValidationFeedback:validation,...(patchFailed?{specificationPatchFeedback:validation}:{}),rejectedSpecification:candidate,specificationCharacters:candidate.length});
   const capacity=await draftCapacity(candidate,validated!);
   if(capacity&&!capacity.fits)throw oversizedDraft(candidate,capacity);
   Object.assign(result,acceptedDraft(candidate,validated!));
@@ -599,7 +599,7 @@ export async function runMissionBatch(model=missionModel){
    // A paid response may be retried only after native code independently proves
    // its immutable captured command invalid and consumes an authenticated slot.
    if(release&&claim.mission.project_kind==='management'&&typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'){
-    const retryArgs={p_job:claim.job.id,p_lease:claim.job.lease,p_release:release,p_generation:observedReleaseGeneration,p_deployment:process.env.VERCEL_DEPLOYMENT_ID??'',p_detail:(error instanceof Error?error.message:String(error)).slice(0,600)};
+    const retryArgs={p_job:claim.job.id,p_lease:claim.job.lease,p_release:release,p_generation:observedReleaseGeneration,p_deployment:process.env.VERCEL_DEPLOYMENT_ID??'',p_detail:piece(error instanceof Error?error.message:String(error),0,600)};
     const queue=()=>rpc<boolean>('project_org_package_retry_invalid_response',retryArgs);
     if(await queue().catch(()=>queue()).catch(()=>false))return {jobId:claim.job.id,status:'retrying_invalid_response'};
    }
@@ -615,7 +615,8 @@ export async function runMissionBatch(model=missionModel){
    }
    const raw=error as {message?:unknown;name?:unknown;status?:unknown;code?:unknown;response?:{status?:unknown}}|null;
    const candidate=error instanceof Error?error.message:typeof raw?.message==='string'?raw.message:typeof error==='string'?error:'';
-   const detail=(candidate&&candidate!=='Unknown error: {}'?candidate:'Unclassified development integration failure') .slice(0,600);
+   // A text that ends within one character is refused by the database, and the whole answer with it.
+   const detail=piece(candidate&&candidate!=='Unknown error: {}'?candidate:'Unclassified development integration failure',0,600);
    const diagnostic={...(error instanceof ProviderAvailabilityError?{providerAvailability:error.failures}:{}),stage:claim.job.role,errorType:error instanceof Error?error.name:typeof error,code:typeof raw?.code==='string'?raw.code:undefined,httpStatus:typeof raw?.status==='number'?raw.status:typeof raw?.response?.status==='number'?raw.response.status:undefined,acceptedIssue:claim.job.role==='development'&&claim.job.payload?.approved===true};
    console.error('[Missions] Assignment failed',{jobId:claim.job.id,detail,diagnostic});
    let specificationCheckpointError:string|undefined;
@@ -656,7 +657,7 @@ export async function runMissionBatch(model=missionModel){
    // The last saved draft lacks only room. The stop names that first, with its numbers, and another cause after them. The
    // next version of a covered project's plan starts from that draft, whichever of the two ended this attempt.
    const capacity=status==='failed'?saved.startCapacity as StartCapacity|undefined:undefined,stopped=capacity!==undefined&&!capacity.fits;
-   const stopDetail=stopped?(startCapacityDetail(capacity)+(partial.startCapacity===undefined?' Last attempt: '+detail:'')).slice(0,600):detail;
+   const stopDetail=stopped?piece(startCapacityDetail(capacity)+(partial.startCapacity===undefined?' Last attempt: '+detail:''),0,600):detail;
    await rpc('commit_mission_work',{p_id:claim.job.id,p_lease:claim.job.lease,p_result:{...saved,detail:stopDetail,diagnostic},p_children:[],p_status:status,p_mission_status:status==='failed'?'blocked':null,p_final:null});
    return {jobId:claim.job.id,status:status==='queued'?'retrying':status==='failed'?'blocked':'waiting'};}
  }));
