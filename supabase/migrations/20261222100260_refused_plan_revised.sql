@@ -184,4 +184,5 @@ begin
  execute pg_temp.plan_replace(body,$old$if seq>p.max_missions then$old$,$new$if seq>p.max_missions and not public.project_usage_metered(p.id) then$new$,'finish_work_project_lifecycle');
 end $patch$;
 
+notify pgrst, 'reload schema';
 commit;
