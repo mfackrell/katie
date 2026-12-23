@@ -23,7 +23,10 @@ export type Snapshot = {
   trial: null | { id: string; state: TrialState; revision: string; configSha256: string; config: TrialConfig;
     approvedBudgetMicrousd: number | null; postedMicrousd: number; reservedMicrousd: number;
     unresolvedMicrousd: number; budgetDebitedMicrousd?: number; invoicePendingCount?: number; remainingMicrousd: number; activeSessionId: string | null;
-    activePersonalityVersionId: string | null; };
+    activePersonalityVersionId: string | null; } & (
+      { actualSpendOnly?: never } |
+      { actualSpendOnly: true; unknownChargeCount: number; supplementalScheduledAt: string[] }
+    );
 };
 export type RecordEntry = { id: string; observedAt: string; title: string; status?: string; detail?: string; content?: string; };
 export type RecordsPage = { version: 1; section: RecordSection; entries: RecordEntry[]; nextCursor: string | null };
@@ -44,6 +47,9 @@ function validSchedule(value: unknown): value is string[] {
     value.every((v, i) => i === 0 || Date.parse(v) > Date.parse(value[i - 1]));
 }
 export function validConfig(v: unknown): v is TrialConfig {
+  return validConfigForStep(v,55);
+}
+function validConfigForStep(v: unknown, stepCeiling: 55 | 300): v is TrialConfig {
   if (!obj(v) || !exact(v, ["startsAt","expiresAt","scheduledAt","budgetMicrousd","sessionBudgetMicrousd","maxDurationSeconds","maxScheduledSessions","maxTrialTokens","maxSessionTokens","maxSessionToolCalls","maxArtifactBytes","maxContextBytes","maxStepSeconds"])) return false;
   if (!instant(v.startsAt) || !instant(v.expiresAt) || !validSchedule(v.scheduledAt) || v.scheduledAt.length < 1) return false;
   const start = Date.parse(v.startsAt), end = Date.parse(v.expiresAt);
@@ -51,7 +57,7 @@ export function validConfig(v: unknown): v is TrialConfig {
   if (!integer(v.budgetMicrousd, 1,100000000) || !integer(v.sessionBudgetMicrousd, 1, v.budgetMicrousd) ||
       !integer(v.maxDurationSeconds, 1, 3600) || !integer(v.maxScheduledSessions,1,12) || v.scheduledAt.length > v.maxScheduledSessions ||
       !integer(v.maxTrialTokens,1,1000000000) || !integer(v.maxSessionTokens, 1,v.maxTrialTokens) || !integer(v.maxSessionToolCalls, 1,250) ||
-      !integer(v.maxArtifactBytes, 1,50000000) || !integer(v.maxContextBytes,8192,262144) || !integer(v.maxStepSeconds,1,55)) return false;
+      !integer(v.maxArtifactBytes, 1,50000000) || !integer(v.maxContextBytes,8192,262144) || !integer(v.maxStepSeconds,1,Math.min(stepCeiling,v.maxDurationSeconds))) return false;
   const durationMillis = v.maxDurationSeconds * 1000;
   const buckets = [0,0,0,0];
   for(const time of v.scheduledAt){ const week=Math.floor((Date.parse(time)-start)/(7*86400000)); if(week<0 || week>3 || ++buckets[week]>3) return false; }
@@ -145,12 +151,37 @@ export function parseSnapshot(v: unknown): Snapshot | null {
   const t = v.trial;
   if (!obj(t)) return null;
   const baseKeys=["id","state","revision","configSha256","config","approvedBudgetMicrousd","postedMicrousd","reservedMicrousd","unresolvedMicrousd","remainingMicrousd","activeSessionId","activePersonalityVersionId"];
+  const actualOnly=t.actualSpendOnly===true;
+  if(actualOnly)baseKeys.push("actualSpendOnly","unknownChargeCount","supplementalScheduledAt");
   const debitPresent=Object.hasOwn(t,"budgetDebitedMicrousd"),countPresent=Object.hasOwn(t,"invoicePendingCount");
   if (debitPresent!==countPresent || !exact(t,debitPresent?[...baseKeys,"budgetDebitedMicrousd","invoicePendingCount"]:baseKeys) ||
-      !uuid(t.id) || typeof t.state !== "string" || !states.includes(t.state) || !id(t.revision) || !sha256(t.configSha256) || !validConfig(t.config)) return null;
+      !uuid(t.id) || typeof t.state !== "string" || !states.includes(t.state) || !id(t.revision) || !sha256(t.configSha256) || !validConfigForStep(t.config,t.state === "draft" ? 55 : 300)) return null;
   if (!(t.approvedBudgetMicrousd === null || integer(t.approvedBudgetMicrousd,1,t.config.budgetMicrousd))) return null;
   if (!integer(t.postedMicrousd,0) || !integer(t.reservedMicrousd,0) || !integer(t.unresolvedMicrousd,0) || !integer(t.remainingMicrousd,0) ||
       !(t.activeSessionId === null || uuid(t.activeSessionId)) || !(t.activePersonalityVersionId === null || uuid(t.activePersonalityVersionId))) return null;
+  if(actualOnly){
+    const slots=t.supplementalScheduledAt;
+    if(t.id!=="0c72c356-c70d-4aad-af16-48d6a1399f08"||t.state==="draft"||!debitPresent||
+       !integer(t.unknownChargeCount,0)||!integer(t.invoicePendingCount,0,t.unknownChargeCount)||
+       t.reservedMicrousd!==0||t.unresolvedMicrousd!==0||t.budgetDebitedMicrousd!==0||t.remainingMicrousd!==0||
+       !Array.isArray(slots)||slots.length!==47||!slots.every(instant)||t.config.scheduledAt.length!==12)return null;
+    // Keep the initial 12 authorized weekly slots in their original config.
+    // The four completed one-offs precede 16 additional afternoon and 27 evening slots.
+    // The first evening was a one-off. Recurring evenings began the next day.
+    const first=Date.parse("2026-12-22T20:00:00.000Z");
+    const regular=[0,2,4,7,9,11,14,16,18,21,23,25];
+    const extras=[Date.parse("2026-12-22T22:00:00.000Z"),Date.parse("2026-12-23T00:35:00.000Z"),Date.parse("2026-12-23T00:45:00.000Z"),Date.parse("2026-12-23T01:00:00.000Z")];
+    for(let day=1;day<28;day++){
+      const afternoon=first+day*86400000;
+      if(!regular.includes(day))extras.push(afternoon);
+      extras.push(afternoon+5*3600000);
+    }
+    if(Date.parse(t.config.startsAt)!==first||Date.parse(t.config.expiresAt)!==first+28*86400000||
+       t.config.maxDurationSeconds!==3600||t.config.maxStepSeconds!==300||
+       t.config.scheduledAt.some((s,i)=>Date.parse(s)!==first+regular[i]*86400000)||
+       slots.some((s,i)=>Date.parse(s)!==extras[i]))return null;
+    return v as unknown as Snapshot;
+  }
   // New authoritative debit and pending-count values are a strict pair. The
   // old snapshot can be displayed, but only a new pair represents this rail.
   if (debitPresent) {

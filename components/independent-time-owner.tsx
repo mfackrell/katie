@@ -242,12 +242,21 @@ export function IndependentTimeOwner({mutationsEnabled=false,activationEnabled=f
         </div>
         <dl className="grid grid-cols-2 gap-3 lg:grid-cols-3">
           {[
-            ["Configured budget",money(trial.config.budgetMicrousd)],["Owner-approved budget",trial.approvedBudgetMicrousd===null?"Not authorized":money(trial.approvedBudgetMicrousd)],
-            ["Posted charges (actual receipts)",money(trial.postedMicrousd)],["Reserved",money(trial.reservedMicrousd)],["Unresolved",money(trial.unresolvedMicrousd)],
-            ["Conservative sandbox debit",trial.budgetDebitedMicrousd===undefined?"Not available":money(trial.budgetDebitedMicrousd)],
-            ["Sandbox invoices pending",trial.invoicePendingCount===undefined?"Not available":String(trial.invoicePendingCount)],
-            ["Remaining",activationAccountingReady?money(trial.remainingMicrousd):"Not available (legacy accounting)"],
-            ["Starts",stamp(trial.config.startsAt)],["Expires",stamp(trial.config.expiresAt)],["Scheduled sessions",String(trial.config.scheduledAt.length)+" of "+trial.config.maxScheduledSessions],["Per-session ceiling",money(trial.config.sessionBudgetMicrousd)],
+            ...(trial.actualSpendOnly ? [
+              ["Confirmed charges",money(trial.postedMicrousd)],
+              ["Charges with unknown amounts",String(trial.unknownChargeCount)],
+              ["Sandbox invoices pending",String(trial.invoicePendingCount)]
+            ] : [
+              ["Configured budget",money(trial.config.budgetMicrousd)],["Owner-approved budget",trial.approvedBudgetMicrousd===null?"Not authorized":money(trial.approvedBudgetMicrousd)],
+              ["Posted charges (actual receipts)",money(trial.postedMicrousd)],["Reserved",money(trial.reservedMicrousd)],["Unresolved",money(trial.unresolvedMicrousd)],
+              ["Conservative sandbox debit",trial.budgetDebitedMicrousd===undefined?"Not available":money(trial.budgetDebitedMicrousd)],
+              ["Sandbox invoices pending",trial.invoicePendingCount===undefined?"Not available":String(trial.invoicePendingCount)],
+              ["Remaining",activationAccountingReady?money(trial.remainingMicrousd):"Not available (legacy accounting)"],
+            ]),
+            ["Starts",stamp(trial.config.startsAt)],["Expires",stamp(trial.config.expiresAt)],
+            ...(trial.actualSpendOnly
+              ? [["Recurring sessions",String(trial.config.scheduledAt.length+trial.supplementalScheduledAt.length-4)],["Past one-time sessions","4"]]
+              : [["Scheduled sessions",String(trial.config.scheduledAt.length)+" of "+trial.config.maxScheduledSessions],["Per-session ceiling",money(trial.config.sessionBudgetMicrousd)]]),
             ["Session duration",trial.config.maxDurationSeconds+" sec"],["Trial tokens",String(trial.config.maxTrialTokens)],["Session tokens",String(trial.config.maxSessionTokens)],
             ["Tool calls/session",String(trial.config.maxSessionToolCalls)],["Artifact storage ceiling",trial.config.maxArtifactBytes+" bytes"],
             ["Restored context ceiling",trial.config.maxContextBytes+" bytes"],["Maximum execution step",trial.config.maxStepSeconds+" sec"],
@@ -274,9 +283,19 @@ export function IndependentTimeOwner({mutationsEnabled=false,activationEnabled=f
         </div></>}
       </section>
       <section className="rounded-xl border border-white/15 p-5 space-y-3">
-        <h2 className="text-lg font-medium">Scheduled sessions</h2><p className="text-sm text-zinc-400">Existing draft slots are retained for audit; add future slots before activation. Changing an approved schedule requires renewed authorization.</p>
-        <label className={label}>UTC timestamps<textarea className={field} rows={6} value={schedule} onChange={e=>setSchedule(e.target.value)} readOnly={!mutationsEnabled} disabled={blocked||trial.state!=="draft"}/></label>
-        {mutationsEnabled&&<button className={control} disabled={blocked||trial.state!=="draft"} onClick={()=>void submit({action:"schedule",commandId:crypto.randomUUID(),trialId:trial.id,expectedRevision:trial.revision,scheduledAt:scheduleValues(schedule)})}>Apply schedule</button>}
+        {trial.actualSpendOnly ? <>
+          <h2 className="text-lg font-medium">Daily schedule</h2>
+          <p className="text-sm text-zinc-400">Optional one-hour sessions at 2 PM and 7 PM Central each day, starting December 23.</p>
+          <label className={label}>Daily start times (UTC)<textarea className={field} rows={6} readOnly value={[...trial.config.scheduledAt,...trial.supplementalScheduledAt.slice(4)].sort().join("\n")}/></label>
+          <details className="text-sm text-zinc-400">
+            <summary>Past one-time sessions (UTC)</summary>
+            <ul>{trial.supplementalScheduledAt.slice(0,4).map(time=><li key={time}>{time}</li>)}</ul>
+          </details>
+        </> : <>
+          <h2 className="text-lg font-medium">Scheduled sessions</h2><p className="text-sm text-zinc-400">Existing draft slots are retained for audit; add future slots before activation. Changing an approved schedule requires renewed authorization.</p>
+          <label className={label}>UTC timestamps<textarea className={field} rows={6} value={schedule} onChange={e=>setSchedule(e.target.value)} readOnly={!mutationsEnabled} disabled={blocked||trial.state!=="draft"}/></label>
+          {mutationsEnabled&&<button className={control} disabled={blocked||trial.state!=="draft"} onClick={()=>void submit({action:"schedule",commandId:crypto.randomUUID(),trialId:trial.id,expectedRevision:trial.revision,scheduledAt:scheduleValues(schedule)})}>Apply schedule</button>}
+        </>}
       </section>
       <section className="space-y-4">
         <h2 className="text-lg font-medium">Trial records</h2>
