@@ -519,8 +519,8 @@ test('the detail names every check over its limit with its numbers, and nothing 
 test('the numbers of all six checks survive the shortest channel they pass', () => {
   const detail = capacity.startCapacityDetail(over);
   // The mission worker saves this much of the text that says why a job stopped.
-  const cuts = [...readFileSync('lib/missions/worker.ts', 'utf8').matchAll(/^\s*const (?:detail|stopDetail)=.*\.slice\(0,(\d+)\)/gm)].map(found => Number(found[1])), mission = Math.min(...cuts);
-  assert.ok(cuts.length > 0);
+  const cuts = [...readFileSync('lib/missions/worker.ts', 'utf8').matchAll(/^\s*const (?:detail|stopDetail)=.*storable\(.*,(\d+)\)/gm)].map(found => Number(found[1])), mission = Math.min(...cuts);
+  assert.equal(cuts.length, 2);
   assert.equal(detail.slice(0, mission), detail, `${detail.length} characters`);
   for (const check of over.checks) assert.ok(detail.slice(0, mission).includes(`${check.name} ${check.chars.toLocaleString('en-US')} of ${check.limit.toLocaleString('en-US')} `), check.name);
   assert.ok(capacity.startCapacityFeedback(over).startsWith(detail + ' '), 'the writer reads the numbers first');

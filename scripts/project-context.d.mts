@@ -1,4 +1,7 @@
 export const GAME_PROJECT_CONTEXT_VERSION:1;
+export const FIRST_SCREEN_VERSION:1;
+/** An element that must be visible without scrolling; `cells` is the grid it holds as [columns, rows]. */
+export type FirstScreenEntry={selector:string;cells?:[number,number]};
 export const PROJECT_MARKER_MAX_ENCODED:number;
 export const PROJECT_MARKER_MAX_BYTES:number;
 export const PROJECT_MARKER_MAX_JSON:number;

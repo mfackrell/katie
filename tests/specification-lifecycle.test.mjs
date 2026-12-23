@@ -5,6 +5,8 @@ import {randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {planRoom} from './helpers/plan-room.mjs';
 import {measuring} from './helpers/start-measure.mjs';
+import {gameFixture} from './fixtures/game-project.mjs';
+import {currentGamePlan} from './fixtures/current-game-project.mjs';
 const fixture=JSON.parse(readFileSync('tests/fixtures/take-eleven-specification-696.json','utf8'));
 const load=modules(),helper=load('@/lib/projects/specification-recovery');
 const old=fixture.jobs.find(j=>j.id==='31853738-0216-499c-b708-196b84781e30');
@@ -325,4 +327,248 @@ test('separately authorized continuation uses 90K stages and bounded 3K patch ou
  await assert.rejects(budget.specificationRetryOutputLimit(claim,12000,3000),/cannot fit/);
  claim.mission.project_evidence.specificationBudget.version=1;delete claim.job.payload.specificationPatchBaseHash;
  assert.equal(budget.missionOutputLimit(claim,''),16000,'original mission allocation remains unchanged');
+});
+
+// ---- Which new plans are admitted, and what a contract says about the first screen ----
+const contractRules=load('@/lib/projects/contract'),admissionTexts=load('@/lib/projects/specification-admission');
+const wordFormat=load('@/lib/projects/game-specification-format').GAME_SPECIFICATION_FORMAT;
+const OLD_FORMAT='game.acceptance must have schemaVersion 2, with opponent and positions as the registration format describes';
+const NO_FIRST_SCREEN='finalContract.firstscreen must list what has to be visible at once without scrolling, as the registration format describes';
+const BELOW_HEADER="firstscreen: #board with cells [8,8] needs 352x352 px; at 844x390 this route leaves 844x334 px below Katie's header. Routes under /project-pilots/ are rendered without the header and sidebar (844x390). Use such a route for the page; when the brief names another route, keep that route leading to the page and say so in the summary.";
+const TOO_LARGE='firstscreen: #board with cells [10,10] needs 440x440 px; an iPhone in landscape shows 844x390 px on any route. List the container in which the grid scrolls, without cells, and state the conflict with the brief in the summary.';
+// The complete and the compact text of a plan, for the two ways a writer returns it.
+const written={1:plan=>JSON.stringify(plan),2:plan=>{
+ const {contract,...milestone}=plan.milestones[0],{path,firstscreen}=plan.finalContract;assert.deepEqual(contract,plan.finalContract);
+ return JSON.stringify({...plan,specificationFormat:'registered-game-v1',finalContract:{path,...(firstscreen?{firstscreen}:{})},milestones:[milestone]});
+}};
+const earlierPlan=(more={})=>{const f=gameFixture();return {name:'Counter',summary:'A controlled counter',requirements:['Increment and reject invalid actions'],allowedPaths:f.allowedPaths,milestones:[{title:'Complete game',instruction:'Build every approved rule',contract:f.contract}],finalContract:f.contract,game:f.game,...more};};
+// The current plan with its page on this route and a board of these cells.
+const boardOn=(route,cells)=>{
+ const plan=JSON.parse(JSON.stringify(currentGamePlan()).replaceAll('/project-pilots/count-race?','ROUTE?').replaceAll('"path":"/project-pilots/count-race"','"path":"'+route+'"').replaceAll('ROUTE?',route+'?'));
+ for(const contract of [plan.finalContract,plan.milestones[0].contract])contract.firstscreen[0].cells=cells;
+ return plan;
+};
+const withoutFirstScreen=plan=>{for(const contract of [plan.finalContract,...plan.milestones.map(m=>m.contract)])delete contract.firstscreen;return plan;};
+// One mission worker serves these tests; its stubs read the state of the current test. The queue is kept as the database keeps it.
+let current;
+const missionWorker=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},'@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},...planRoom(load),
+ '@/lib/missions/store':{readMission:async()=>({mission:current.mission,jobs:current.jobs}),rpc:async(name,args)=>current.rpc(name,args)}})('@/lib/missions/worker');
+function begin({budget=1,role='compose',profile='game',evidence={},saved=null,attempts=0,reviewed}={}){
+ const team=['Write the plan.','Review the plan.'].map(instructions=>({id:randomUUID(),config:{instructions}}));
+ const mission={id:randomUUID(),project_id:randomUUID(),project_kind:'specification',objective:'ORIGINAL USER OUTCOME: a small game against the computer.',status:'running',team,project_evidence:{projectProfile:profile,specificationBudget:{version:budget},...evidence}};
+ const make=(role,key,over)=>({id:randomUUID(),mission_id:mission.id,job_key:key,role,agent_id:team[role==='review'?1:0].id,instruction:'Write the complete plan.',status:'completed',payload:{},result:null,detail:null,dependencies:[],attempts:1,lease:randomUUID(),...over});
+ const job=make(role,role==='revise'?'revision':'compose',{status:'queued',attempts,result:saved});
+ const jobs=role==='revise'?[make('compose','compose',{result:{text:JSON.stringify(reviewed)}}),make('review','review',{result:{verdict:'changes_requested',findings:['State the reload behaviour.'],checks:[]}}),job]:[job];
+ const run={mission,job,jobs,commits:[],requests:[],async rpc(name,args){
+  if(name==='claim_mission_work'){if(job.status!=='queued')return null;job.attempts++;job.status='running';job.lease=randomUUID();return structuredClone({mission,job});}
+  if(name==='commit_mission_work'){run.commits.push(args);job.status=args.p_status;job.result=JSON.parse(JSON.stringify(args.p_result));job.detail=args.p_result.detail??null;if(args.p_mission_status)mission.status=args.p_mission_status;}
+  return true;
+ },
+ /** One pass of the worker. `write` answers the request of the writer; without it no model may be called. */
+ async pass(write){
+  current=run;const before=run.commits.length,log=console.error;console.error=()=>{};
+  try{await missionWorker.runMissionBatch(async(claim,instruction,input)=>{run.requests.push({instruction,input});assert.ok(write,'No model call may be made');return {text:write(claim,input),model:'fixture',sources:[],calculations:[]};});}finally{console.error=log;}
+  assert.equal(run.commits.length,before+1,'One pass commits one outcome');return run.commits.at(-1);
+ }};
+ return run;
+}
+const edits=(...list)=>JSON.stringify({edits:list.map(([before,after])=>({before,after})),composerNotes:''});
+const patched=claim=>Boolean(claim.job.payload.specificationPatchBaseHash);
+const accepted=(done,plan)=>{assert.equal(done.p_status,'completed',done.p_result.detail);assert.equal(done.p_mission_status,null,'An admitted plan still needs its independent review');assert.deepEqual(JSON.parse(done.p_result.text),plan);};
+const refused=(done,feedback)=>{assert.equal(done.p_status,'queued');assert.equal(done.p_mission_status,null);assert.deepEqual(done.p_children,[]);assert.equal(done.p_final,null);assert.equal(done.p_result.text,undefined);assert.equal(done.p_result.specificationValidationFeedback,feedback);assert.equal(done.p_result.detail,'Invalid game specification: '+feedback.slice(0,600));};
+
+test('a new game draft in the earlier format is refused with all it lacks in one message, and its writer reads that',async()=>{
+ for(const budget of [1,2]){
+  // The finding of the validator stands beside those of the admission.
+  const outside=earlierPlan({allowedPaths:['config/']}),scope='Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision';
+  const run=begin({budget}),feedback=[OLD_FORMAT,NO_FIRST_SCREEN,scope].join('; ');
+  refused(await run.pass(()=>written[budget](outside)),feedback);
+  const second=await run.pass(claim=>patched(claim)?edits(['"config/"',JSON.stringify(earlierPlan().allowedPaths[0])]):written[budget](currentGamePlan()));
+  const data=JSON.parse(run.requests[1].input);
+  assert.equal(data.validation??data.rejectedDraft.currentValidation,feedback);assert.equal(data.validation??data.specificationValidationFeedback,feedback);
+  if(budget===1)accepted(second,currentGamePlan());
+  else refused(second,OLD_FORMAT+'; '+NO_FIRST_SCREEN); // An edit that leaves the format as it is answers one finding of three.
+ }
+ // A draft in the current format that lacks only its first screen is complete with one edit.
+ const run=begin({budget:2}),plan=currentGamePlan(),{path,firstscreen}=plan.finalContract;
+ refused(await run.pass(()=>written[2](withoutFirstScreen(currentGamePlan()))),NO_FIRST_SCREEN);
+ accepted(await run.pass(()=>edits(['"finalContract":'+JSON.stringify({path}),'"finalContract":'+JSON.stringify({path,firstscreen})])),plan);
+ // An empty list says as little as none.
+ for(const list of [[],null]){const empty=currentGamePlan();for(const c of [empty.finalContract,empty.milestones[0].contract])c.firstscreen=list;const done=await begin().pass(()=>written[1](empty));assert.ok(done.p_result.specificationValidationFeedback.startsWith(NO_FIRST_SCREEN+'; '));}
+});
+test('a first screen that no layout can fit is refused at each of three attempts with its numbers and the way out; the job then fails without a question',async()=>{
+ let run;
+ for(const budget of [1,2]){
+  run=begin({budget});const plan=boardOn('/count-race',[8,8]);
+  for(const attempt of [1,2,3]){
+   const done=await run.pass(claim=>patched(claim)?edits(['"summary":"','"summary":"Again. ']):written[budget]({...plan,summary:plan.summary+' '+attempt}));
+   assert.equal(run.job.attempts,attempt);assert.equal(run.requests.length,attempt);
+   assert.equal(done.p_result.specificationValidationFeedback,BELOW_HEADER,'The same text every time');assert.equal(done.p_result.detail,'Invalid game specification: '+BELOW_HEADER);
+   assert.equal(done.p_status,attempt<3?'queued':'failed');assert.equal(done.p_mission_status,attempt<3?null:'blocked');assert.deepEqual(done.p_children,[]);assert.equal(done.p_result.clarification,undefined);
+  }
+  accepted(await begin({budget}).pass(()=>written[budget](boardOn('/project-pilots/count-race',[8,8]))),boardOn('/project-pilots/count-race',[8,8]));
+  refused(await begin({budget}).pass(()=>written[budget](boardOn('/project-pilots/count-race',[10,10]))),TOO_LARGE);
+  refused(await begin({budget}).pass(()=>written[budget]({...boardOn('/count-race',[8,8]),allowedPaths:['config/']})),BELOW_HEADER+'; Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision');
+ }
+ // The project reads the failed job as it reads any refused plan: it blocks with the text and asks its owner nothing.
+ const calls=[],p={...fixture.project,profile:'game',active_mission_id:run.mission.id,status:'running',lease:randomUUID(),milestone_index:0,spec:null,approved_hash:null,approval_hash:null};
+ const project=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>measuring({from:()=>assert.fail('Nothing else is read')},p)},'@/lib/projects/specialist-dispatch':{runSpecialistResourceBatch:async()=>{}},'@/lib/projects/recovery-budget':{announceBlockedRecoveryResources:async()=>{}},
+  '@/lib/missions/store':{readMission:async()=>({mission:run.mission,jobs:run.jobs}),rpc:async()=>null},
+  '@/lib/projects/store':{projectRpc:async(name,args)=>{if(name==='claim_work_project')return p;if(name==='project_dispatch_recovery_candidates')return [];calls.push({name,args});return name==='finish_work_project'?true:null;},projectRuns:async()=>[],milestoneEvidence:async()=>[]}})('@/lib/projects/worker');
+ assert.equal(p.phase,'specification');await project.runProjectBatch();
+ const ends=calls.filter(c=>c.name==='finish_work_project');assert.deepEqual(ends.map(c=>c.args.p_action),['block']);assert.ok(ends[0].args.p_data.detail.includes('Invalid game specification: '+BELOW_HEADER));
+});
+test('what refuses a draft can always be saved, also when it quotes half an emoji or is cut inside one',async()=>{
+ const listing=selectors=>{const plan=currentGamePlan();for(const c of [plan.finalContract,plan.milestones[0].contract])c.firstscreen=selectors.map(selector=>({selector,cells:[30,30]}));return plan;};
+ // The two cuts, after 600 and after 2,000 characters, both fall into the emojis; one of the two lengths halves an emoji.
+ const dice=[1,2,3,4].map(i=>'#e'+i+'\u{1f3b2}'.repeat(200));
+ for(const plan of [listing(['#half\ud83d']),...[100,101].map(n=>listing(['#'+'x'.repeat(n),...dice]))]){
+  const {p_result:{detail,specificationValidationFeedback:finding}}=await begin().pass(()=>JSON.stringify(plan));
+  assert.ok(finding.startsWith('firstscreen: '+plan.finalContract.firstscreen[0].selector.toWellFormed()+' with cells [30,30] needs 1320x1320 px'));assert.ok(detail.startsWith('Invalid game specification: firstscreen: '));
+  if(plan.finalContract.firstscreen.length>1){assert.deepEqual([detail.length,finding.length],[600,2000]);for(const text of [detail,finding])assert.match(text,/[\u{1f3b2}\ufffd]$/u,'the cut falls into the emojis');}
+  for(const text of [detail,finding])assert.equal(text.isWellFormed(),true,'PostgreSQL stores no half character');
+ }
+});
+test('a saved composition in the earlier format is still committed; a saved rejected draft in it is written again',async()=>{
+ const text=written[1](earlierPlan());
+ for(const budget of [1,2]){
+  const composition=begin({budget,evidence:{savedSpecificationCheckpoint:{status:'unreviewed',text}}}),done=await composition.pass();
+  accepted(done,earlierPlan());assert.equal(done.p_result.recovery.kind,'saved_composition_checkpoint');
+  const draft=begin({budget,attempts:1,saved:{rejectedSpecification:written[budget](earlierPlan()),specificationValidationFeedback:'An older finding'}});
+  const back=await draft.pass(claim=>patched(claim)?edits(['"name":"Counter"','"name":"Second counter"']):written[1](currentGamePlan())),data=JSON.parse(draft.requests[0].input);
+  assert.equal(data.validation??data.rejectedDraft.currentValidation,OLD_FORMAT+'; '+NO_FIRST_SCREEN,'The request names what refuses the draft now');
+  if(budget===1)accepted(back,currentGamePlan());else refused(back,OLD_FORMAT+'; '+NO_FIRST_SCREEN);
+ }
+ // A refusal of any length reaches the writer of an edit cut at the place where it is cut when it is saved.
+ const wordy=currentGamePlan();wordy.requirements=Array.from({length:30},(_,i)=>(i+' ').padEnd(501,'x'));
+ const draft=begin({budget:2}),saved=(await draft.pass(()=>JSON.stringify(wordy))).p_result.specificationValidationFeedback;assert.equal(saved.length,2000);
+ await draft.pass(()=>edits(['"name":"Count race"','"name":"Second race"']));assert.equal(JSON.parse(draft.requests[1].input).validation,saved);
+});
+test('a plan that carries on a version 1 plan may keep that version, and no other game plan may',async()=>{
+ // The evidence of a follow-up is built as the project worker builds it, from the retained source of the project before.
+ const {projectFollowupPlanningEvidence}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>assert.fail('Nothing is read')}})('@/lib/projects/followup');
+ const after=spec=>({priorProject:projectFollowupPlanningEvidence({sourceProjectId:randomUUID(),requestedChange:'Add an export',acceptedOriginal:true,verifiedSource:true,source:{status:'completed',objective:'A small game',clarifications:'',spec,verifiedSha:'a'.repeat(40)}})});
+ for(const budget of [1,2]){
+  const write=written[budget],kept=earlierPlan({summary:'The counter with an export'});
+  accepted(await begin({budget,evidence:after(earlierPlan())}).pass(()=>write(kept)),kept);
+  refused(await begin({budget,evidence:after(currentGamePlan())}).pass(()=>write(kept)),OLD_FORMAT+'; '+NO_FIRST_SCREEN);
+  refused(await begin({budget,evidence:after(null)}).pass(()=>write(kept)),OLD_FORMAT+'; '+NO_FIRST_SCREEN);
+  // A plan in the current format is complete, whatever it follows, and no plan lists a first screen that cannot exist.
+  accepted(await begin({budget,evidence:after(earlierPlan())}).pass(()=>write(currentGamePlan())),currentGamePlan());
+  refused(await begin({budget,evidence:after(earlierPlan())}).pass(()=>write(withoutFirstScreen(currentGamePlan()))),NO_FIRST_SCREEN);
+  const listed=cells=>{const plan=earlierPlan();plan.finalContract.firstscreen=[{selector:'#count',cells}];return plan;};
+  accepted(await begin({budget,evidence:after(earlierPlan())}).pass(()=>write(listed([3,3]))),listed([3,3]));
+  refused(await begin({budget,evidence:after(earlierPlan())}).pass(()=>write(listed([8,8]))),BELOW_HEADER.replace('#board','#count'));
+  // A revision repairs the plan it was given, in the format that plan has.
+  const revised=earlierPlan({summary:'A controlled counter that reloads'}),answer=claim=>patched(claim)?edits(['A controlled counter','A controlled counter that reloads']):write(revised);
+  accepted(await begin({budget,role:'revise',reviewed:earlierPlan()}).pass(answer),revised);
+  if(budget===1)refused(await begin({budget,role:'revise',reviewed:currentGamePlan()}).pass(answer),OLD_FORMAT+'; '+NO_FIRST_SCREEN);
+ }
+});
+test('a contract asserts every element of its first screen, and the last milestone carries that of the final contract',()=>{
+ const {validateProjectPlan}=contractRules,contracts=plan=>[plan.finalContract,...plan.milestones.map(m=>m.contract)];
+ const unasserted=selector=>`firstscreen selector ${selector} is not asserted: add an expectVisible or expectText step with exactly this selector`,differs="the last milestone's contract must carry the same firstscreen as finalContract";
+ assert.deepEqual(validateProjectPlan(currentGamePlan()),currentGamePlan());
+ const change=(edit,message)=>{const plan=currentGamePlan();edit(plan);assert.throws(()=>validateProjectPlan(plan),{message});};
+ change(plan=>contracts(plan).forEach(c=>c.firstscreen.push({selector:'#status'})),unasserted('#status'));
+ // A click names an element and asserts nothing, and another spelling of a selector is another selector.
+ change(plan=>contracts(plan).forEach(c=>c.firstscreen.push({selector:'#add-one'},{selector:'div#board'})),unasserted('#add-one')+'; '+unasserted('div#board'));
+ change(plan=>{delete plan.milestones[0].contract.firstscreen;},differs);
+ change(plan=>{plan.milestones[0].contract.firstscreen[0].cells=[5,2];},differs);
+ change(plan=>{delete plan.finalContract.firstscreen;},differs);
+ // Contracts that differ in their steps, too, are refused as before, and every finding stands in the one message.
+ const other=/^Final milestone must execute the entire final acceptance contract$/;
+ change(plan=>{delete plan.milestones[0].contract.firstscreen;plan.milestones[0].contract.scenarios.pop();},other);
+ change(plan=>{contracts(plan).forEach(c=>c.firstscreen.push({selector:'#status'}));plan.allowedPaths=['config/'];},new RegExp('^'+unasserted('#status')+'; Scope requires isolated'));
+ // Half an emoji is said alone: a finding that quotes it could not be stored either.
+ change(plan=>contracts(plan).forEach(c=>c.firstscreen.push({selector:'#half\ud83d'})),/^Specification contains a null character or half of a surrogate pair \(a broken emoji\), which no database can store; remove it$/);
+ // An earlier milestone needs no first screen. If it names one, the same rule holds for it.
+ const staged=currentGamePlan(),first={title:'Board',instruction:'Build the board',contract:{path:'/project-pilots/count-race',scenarios:[{name:'shown',steps:[{action:'expectVisible',selector:'#board'}]}]}};
+ staged.milestones.unshift(first);assert.equal(validateProjectPlan(staged).milestones.length,2);
+ first.contract.firstscreen=[{selector:'#count'}];assert.throws(()=>validateProjectPlan(staged),{message:unasserted('#count')});
+ first.contract.firstscreen=[{selector:'#board'}];assert.equal(validateProjectPlan(staged).milestones[0].contract.firstscreen.length,1);
+});
+test('both validators of a contract accept and refuse the same first screens',async()=>{
+ const {validateContract}=await import('../scripts/project-context.mjs');
+ const valid=check=>{try{check();return true;}catch{return false;}},entries=n=>Array.from({length:n},(_,i)=>({selector:'#e'+i}));
+ const cases=[[undefined,true],[entries(1),true],[entries(8),true],[[{selector:'#a',cells:[1,1]}],true],[[{selector:'#a',cells:[40,40]}],true],[[{selector:'a'.repeat(500)}],true],[[{selector:'body main'}],true],
+  [[],false],[null,false],[{},false],['#a',false],[entries(9),false],[[...entries(2),...entries(1)],false],[[{selector:''}],false],[[{selector:'  '}],false],[[{selector:'#a\n'}],false],[[{selector:'a'.repeat(501)}],false],[[{}],false],[['#a'],false],[[{selector:'#a',name:'Board'}],false],
+  ...['*','html','body',':root','HTML',' body '].map(selector=>[[{selector}],false]),
+  ...[null,[],[8],[8,8,8],[0,8],[8,41],[1.5,2],['8',8],'8x8',{columns:8,rows:8}].map(cells=>[[{selector:'#a',cells}],false])];
+ for(const [firstscreen,expected] of cases){
+  const contract={path:'/page',scenarios:[{name:'a',steps:[{action:'expectVisible',selector:'#a'}]}],...(firstscreen===undefined?{}:{firstscreen})},shown=JSON.stringify(firstscreen);
+  assert.equal(valid(()=>validateContract(contract)),expected,'verifier: '+shown);assert.equal(contractRules.browserContract.safeParse(contract).success,expected,'plan: '+shown);
+ }
+});
+test('the refusal of a first screen is right for every grid: its worst window is a phone, and the named way out exists',async()=>{
+ const {MATRIX_PROFILES,firstScreenFeasibility,firstScreenArea}=await import('../scripts/project-visual-check.mjs');
+ const findings=(path,cells)=>admissionTexts.draftFindings(JSON.stringify({finalContract:{path,firstscreen:[{selector:'#grid',cells}]}}),{game:false,follows:[]});
+ let framed=0,none=0;
+ for(let columns=1;columns<=40;columns++)for(let rows=1;rows<=40;rows++)for(const path of ['/grid','/project-pilots/grid']){
+  const [misfit]=firstScreenFeasibility({path,firstscreen:[{selector:'#grid',cells:[columns,rows]}]});if(!misfit)continue;
+  const profile=MATRIX_PROFILES.find(p=>p.id===misfit.profile);assert.equal(profile.isMobile,true);assert.deepEqual(misfit.viewport,firstScreenArea('/project-pilots/grid',profile));
+  if(misfit.frameFreeFits){framed++;assert.equal(path,'/grid');assert.ok(profile.width>profile.height);assert.equal(misfit.available.width,profile.width,'Only the header is in the way');assert.deepEqual(findings('/project-pilots/grid',[columns,rows]),[]);}
+  else none++;
+  if(columns%8===0&&rows%4===0){const [text]=findings(path,[columns,rows]);assert.match(text,misfit.frameFreeFits?/below Katie's header\. Routes under \/project-pilots\//:profile.width>profile.height?/an iPhone in landscape shows/:/an iPhone held upright shows/);}
+ }
+ assert.ok(framed>0&&none>0);
+ // Several grids are named together, each once, and the way out is told once.
+ const contract={path:'/grid',firstscreen:[{selector:'#board',cells:[8,8]},{selector:'#hand',cells:[8,8]},{selector:'#status'}]};
+ const both=admissionTexts.draftFindings(JSON.stringify({finalContract:contract,milestones:[{contract},{contract}]}),{game:false,follows:[]});
+ assert.deepEqual(both,[BELOW_HEADER,"firstscreen: #hand with cells [8,8] needs 352x352 px; at 844x390 this route leaves 844x334 px below Katie's header."]);
+ // An earlier milestone is coded and judged with its own first screen, also when that of the final contract fits.
+ assert.deepEqual(admissionTexts.draftFindings(JSON.stringify({finalContract:{path:'/grid',firstscreen:[{selector:'#status'}]},milestones:[{contract:{path:'/grid',firstscreen:[{selector:'#board',cells:[8,8]}]}},{contract:{path:'/grid',firstscreen:[{selector:'#status'}]}}]}),{game:false,follows:[]}),[BELOW_HEADER]);
+ assert.deepEqual(admissionTexts.draftFindings('{"name":',{game:true,follows:[]}),[],'A text that cannot be read is left to the validator');
+});
+test('a plan that is no game may list a first screen, and the format of its writer does not demand one',async()=>{
+ const contract={path:'/notes',scenarios:[{name:'add',steps:[{action:'expectVisible',selector:'#board'}]}],firstscreen:[{selector:'#board',cells:[3,3]}]};
+ const plan={name:'Notes',summary:'A notes page',requirements:['Add a note'],allowedPaths:['app/notes/'],milestones:[{title:'Notes',instruction:'Build the notes page',contract}],finalContract:contract};
+ accepted(await begin({profile:'software'}).pass(()=>JSON.stringify(plan)),plan);
+ contract.firstscreen[0].cells=[8,8];const done=await begin({profile:'software'}).pass(()=>JSON.stringify(plan));
+ assert.equal(done.p_status,'queued');assert.equal(done.p_result.detail,'Invalid project specification: '+BELOW_HEADER);
+ const {zodTextFormat}=await import('openai/helpers/zod'),format=zodTextFormat(contractRules.projectPlanOutput,'project_specification');
+ assert.doesNotMatch(JSON.stringify(format),/firstscreen/);
+ const objects=node=>node&&typeof node==='object'?[...(node.properties?[node]:[]),...Object.values(node).flatMap(objects)]:[];
+ assert.ok(objects(format.schema).length>5);for(const object of objects(format.schema))assert.deepEqual([...object.required].sort(),Object.keys(object.properties).sort());
+ // This is the format its writer is sent.
+ const sent=[],client={post:async()=>({input_tokens:900}),responses:{create:async request=>{sent.push(request);return {id:'response',status:'completed',output_text:JSON.stringify(plan),output:[],usage:{total_tokens:1000}};}}};
+ const {missionModel}=modules({'@/lib/orchestration/bounded-provider':{boundedProvider:()=>client,boundedModelSupported:()=>true},'@/lib/orchestration/routing':{orchestrationChoices:async()=>[{provider:{name:'openai'},modelId:'fixture',reasoning:'Only choice'}],orchestrationFailure:async()=>'request'},
+  '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>assert.fail('There is no project to read')},'@/lib/missions/store':{rpc:async()=>true}})('@/lib/missions/model');
+ const writer={id:randomUUID(),config:{instructions:'Write the plan.'}},mission={id:randomUUID(),project_id:null,project_kind:'specification',project_evidence:{projectProfile:'software'},objective:'A notes page',team:[writer],deadline:new Date(Date.now()+3600000).toISOString()};
+ const written=await missionModel({mission,job:{id:randomUUID(),mission_id:mission.id,agent_id:writer.id,role:'compose',instruction:'Write the plan.',lease:randomUUID(),lease_until:new Date(Date.now()+600000).toISOString(),payload:{}}},'Write the plan.','{}');
+ assert.deepEqual(JSON.parse(written.text),plan);assert.deepEqual(sent.map(request=>JSON.stringify(request.text.format)),[JSON.stringify(format)]);
+});
+test('a stored version 1 plan is read, hashed and shown as before',()=>{
+ for(const [job,hash,characters] of [[old,'764c4f98233c25e818524c3f6b13f4d76e0ae59058b200e9740db092e15135dc',18625],[latest,'857f718d9e989582dcd193c36b8c2eea4b99a1c1d404adfed6906ebb250a0b94',18164]]){
+  const plan=contractRules.validateProjectPlan(JSON.parse(job.result.text));
+  assert.deepEqual(plan,JSON.parse(job.result.text));assert.equal(contractRules.digest(plan),hash);assert.equal(contractRules.canonical(contractRules.specificationView(plan)).length,characters);
+ }
+});
+test('the texts for the writer and the reviewer state what the checks demand',async()=>{
+ const {firstScreenArea,MATRIX_PROFILES}=await import('../scripts/project-visual-check.mjs'),{PERCEPTION}=await import('../scripts/project-perception.mjs');
+ const sideways=MATRIX_PROFILES.filter(p=>p.isMobile&&p.width>p.height).sort((a,b)=>a.height-b.height)[0],{width,height}=firstScreenArea('/any',sideways),side=PERCEPTION.targetSize.mobile;
+ assert.ok(wordFormat.includes(`one cell needs ${side}x${side} px on a phone. A phone held sideways shows ${sideways.width}x${sideways.height} px, below Katie's header ${width}x${height} px; routes under /project-pilots/ need no sign-in, which the verifier never has, and have no header or sidebar.`));
+ const shape=/^acceptance = (\{.*\})\.$/m.exec(wordFormat)[1],keys=value=>Object.keys(value).sort(),{acceptance}=currentGamePlan().game;
+ for(const key of [...keys(acceptance),...keys(acceptance.opponent),...keys(acceptance.opponent.levels[1]),...keys(acceptance.positions[0]),...keys(acceptance.scenarios[1])])assert.match(shape,new RegExp('\\b'+key+'\\??:|\\b'+key+'\\b'),key);
+ for(const text of ['schemaVersion:2','legalActions(state)','status(state)','chooseAction(state,level)','goto path "/local-route?position=<id>"','projectEvidence.priorProject.savedSpecification','firstscreen included'])assert.ok(wordFormat.includes(text),text);
+ // Every number in the text is the bound of a validator: it is accepted, and the next one is refused.
+ const told=pattern=>Number(pattern.exec(wordFormat)[1]),admitted=change=>{const plan=currentGamePlan();change(plan.game.acceptance);try{contractRules.validateProjectPlan(plan);return true;}catch{return false;}};
+ const fill=(list,count,entry)=>{while(list.length<count)list.push(entry(list.length));list.length=count;};
+ for(const [pattern,set] of [
+  [/Positions \(1 to (\d+)\)/,(a,n)=>fill(a.positions,n,i=>({id:'late-'+i,state:{count:3}}))],
+  [/levels: 1 to (\d+)\./,(a,n)=>fill(a.opponent.levels,n,i=>({id:'level-'+i,sound:false}))],
+  [/at most (\d+) games in all/,(a,n)=>{a.opponent.levels[1].beats=['random',1,n];}],
+  [/movems \(50 to (\d+) ms/,(a,n)=>{a.opponent.movems=n;}],
+  [/positions and levels: at most (\d+) characters/,(a,n)=>{a.positions.push({id:'p'.repeat(n),state:{count:3}});}],
+  [/positions and levels: at most (\d+) characters/,(a,n)=>{a.opponent.levels.push({id:'l'.repeat(n),sound:false});}],
+ ]){const most=told(pattern);assert.equal(admitted(a=>set(a,most)),true,String(pattern));assert.equal(admitted(a=>set(a,most+1)),false,String(pattern));}
+ assert.equal(admitted(a=>{a.opponent.movems=told(/movems \((\d+) to/);}),true);assert.equal(admitted(a=>{a.opponent.movems=told(/movems \((\d+) to/)-1;}),false);
+ const elements=told(/names 1 to (\d+) elements/),listOf=n=>Array.from({length:n},(_,i)=>({selector:'#e'+i}));
+ assert.deepEqual([elements,elements+1].map(n=>contractRules.browserContract.safeParse({...currentGamePlan().finalContract,firstscreen:listOf(n)}).success),[true,false]);
+ // Both read the same format, and the reviewer also gets the questions that no program can answer.
+ const h=harness(),compose=h.job('compose','compose');h.jobs.push(compose);await h.execute({mission:h.mission,job:compose},async()=>assert.fail('Saved'));
+ compose.status='completed';compose.result=h.commits.at(-1).p_result;const review=h.job('review','review');h.jobs.push(review);let instruction;
+ await h.execute({mission:h.mission,job:review},async(_,text)=>{instruction=text;return {text:JSON.stringify({verdict:'approve',findings:'Checked.',checks:h.ids.map(id=>({id,passed:true,evidence:'Checked.'}))}),model:'offline'};});
+ assert.ok(instruction.includes(wordFormat));
+ for(const question of [/Compare finalContract\.firstscreen and game\.acceptance\.opponent with the brief/,/every registered position is a state the game can be in, that a finished game is among them and that a browser scenario opens it/,/a route the brief names still leads to the page/,/A candidate with acceptance schemaVersion 1 was admitted in the earlier format/])assert.match(instruction,question);
 });
