@@ -3,7 +3,7 @@ import {digest,type ProjectPlan} from './contract';
 import {databaseMessage} from './delivery-impediments';
 import {gameAssessmentCapacity,storedGameEvidence} from './game-evidence';
 import type {Project} from './store';
-import {PROJECT_MARKER_MAX_BYTES,projectMarkerBytes} from '../../scripts/project-context.mjs';
+import {PROJECT_MARKER_MAX_BYTES,projectMarkerBytes,validateProjectContext} from '../../scripts/project-context.mjs';
 
 // The size of a phase start. A start is composed here and measured by the
 // database function the enforcing functions share their expressions with, so a
@@ -209,8 +209,18 @@ export async function planCapacityOfProject(db:StartDb,projectId:string,spec:Pro
  return planCapacity(db,await savedProject(projectId),spec);
 }
 
-/** The coding start a proposed package would make, and the same start without the package. */
-export async function packageStartCapacity(db:StartDb,p:Project,command:Record<string,unknown>,strategy?:ProjectStrategy):Promise<{proposed:StartCapacity;without:StartCapacity}>{
+// What a coding run says about the marker of this start, whatever its size. Its own reader is asked.
+function markerError(p:Project,packagePaths:string[]|null):string|null{
+ const context=projectMarkerContext(developmentBinding({...p,baseline_sha:VERIFIED_HEAD,verified_sha:VERIFIED_HEAD},packagePaths),{codingModel:'gpt-5-codex',reviewModel:'gpt-5-codex'});
+ try{validateProjectContext(JSON.parse(JSON.stringify(context)));return null;}catch(error){return (error as Error).message;}
+}
+/** Why no coding run could start with the files of a package. Only the files are the manager's to correct, so a marker that is refused without them as well is no reason. */
+function packageFilesReason(p:Project,files:string[]|null):string|null{
+ const error=markerError(p,files),engine=p.spec?.game?.enginePath;
+ return error&&!markerError(p,null)?`No coding run can start with the files of this package: ${error}. tasks.development.paths names 1 to 12 exact files, written only with letters, digits and . _ / [ ] -${engine?`, and the registered engine file ${engine} is one of them`:''}.`:null;
+}
+/** The coding start a proposed package would make, the same start without the package, and why no run could start with its files. */
+export async function packageStartCapacity(db:StartDb,p:Project,command:Record<string,unknown>,strategy?:ProjectStrategy):Promise<{proposed:StartCapacity;without:StartCapacity;files:string|null}>{
  const at={...p,milestone_index:Number(command.milestoneIndex)};
  const start=developmentStart(at,await sourceOf(db,p,strategy),'x'.repeat(START_RESERVE.findings));
  const row=await measured(db,p,'development',start.objective,start.evidence,{command});
@@ -221,6 +231,7 @@ export async function packageStartCapacity(db:StartDb,p:Project,command:Record<s
    {name:'development.input',chars:row.input.chars,limit:row.input.limit},{name:'development.marker',chars:markerBytes(at,row.packagePaths,start.objective),limit:PROJECT_MARKER_MAX_BYTES}])),
   without:capacity(ofMilestone(at,[{name:'development.objective',chars:composed,limit:row.objective.limit},evidence,
    {name:'development.input',chars:row.input.fixedChars+INSTRUCTION_HEADING+composed,limit:row.input.limit},{name:'development.marker',chars:markerBytes(at,null,start.objective),limit:PROJECT_MARKER_MAX_BYTES}])),
+  files:packageFilesReason(at,row.packagePaths),
  };
 }
 

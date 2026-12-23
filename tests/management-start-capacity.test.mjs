@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {measuredStart} from './helpers/start-measure.mjs';
+import {gameFixture} from './fixtures/game-project.mjs';
 
 // A management command whose text makes a later start too large is refused in the session that can still shorten it,
 // with the numbers and the text that causes them. A size that is not known refuses nothing. Synthetic identifiers only.
@@ -35,12 +36,12 @@ const client = {
     return current.answer ? current.answer(sized, current.calls.length) : {data: sized, error: null};
   },
 };
-const {assertStartsFit} = modules({'@/lib/data/supabase/admin': {getSupabaseAdminClient: () => client}})('@/lib/projects/organization');
+const {assertStartsFit, MANAGEMENT_INSTRUCTION} = modules({'@/lib/data/supabase/admin': {getSupabaseAdminClient: () => client}})('@/lib/projects/organization');
 /** `saved` is the plan row of the Project Director, `components` its accepted components, `answer` replaces the measurement. */
 function session(p, given = {}) {
   const s = {p, saved: strategy(), components: [], limits: {}, answer: null, calls: [], reads: [], warnings: [], ...given};
   s.check = async (principal, batch) => { const warn = console.warn; current = s; console.warn = (...args) => s.warnings.push(args); try { return await assertStartsFit(p.id, principal, batch, 'proposal'); } finally { console.warn = warn; } };
-  s.refused = async (principal, batch) => { try { await s.check(principal, batch); } catch (error) { assert.equal(error.name, 'ManagementCommandRejection', error.stack); return error; } assert.fail('The commands were accepted'); };
+  s.refused = async (principal, batch) => { try { await s.check(principal, batch); } catch (error) { assert.equal(error.name, 'ManagementCommandRejection', error.stack); return error; } assert.fail('The commands were accepted: ' + JSON.stringify(batch).slice(0, 300)); };
   return s;
 }
 const refusal = (error, position, action) => assert.deepEqual([error.evidence.code, error.evidence.position, error.evidence.action, error.evidence.proposalHash, error.evidence.reason], ['smart_contract_capacity', position, action, 'proposal', error.message]);
@@ -125,6 +126,41 @@ test('a size that is not known refuses nothing, says so, and is measured once mo
   for (const given of [{saved: Error('timeout')}, {p: Error('timeout')}]) { const unread = session(project(), given); await unread.check(manager, [large]); assert.equal(unread.warnings.length, 1); assert.deepEqual(unread.calls, []); }
   // A command the database will refuse for another reason is left to the database.
   for (const command of [commission({milestoneIndex: 7}), commission({milestoneIndex: null})]) await session(project()).check(manager, [command]);
+});
+// The coding workflow reads the files of a package with rules of its own. What it would refuse stopped the project after
+// the package was commissioned; now the manager corrects it in the same session.
+test('a package whose files no coding run accepts is refused with the rule and the file that is missing', async () => {
+  const files = (count, first = []) => [...first, ...Array.from({length: count - first.length}, (_, i) => `app/pilot/part-${i}.tsx`)];
+  const of = paths => commission({paths, tasks: {development: {instruction: 'Write it.', paths}}}), {game, contract: played, allowedPaths} = gameFixture(), engine = game.enginePath;
+  const software = project(), playedPlan = {...plan(), allowedPaths: [...allowedPaths, 'app/pilot/'], milestones: [{title: 'Final', instruction: 'Finish it', contract: played}], finalContract: played, game}, gameProject = project({profile: 'game', spec: playedPlan});
+  for (const [p, accepted, refused] of [
+    [software, [files(1), files(12), ['app/pilot/[id]/page.tsx']], {'13 files': files(13), 'no file': [], 'a route group': files(3, ['app/pilot/(board)/page.tsx']), 'a slot': files(2, ['app/pilot/@panel/page.tsx']), 'a file with a space': ['app/pilot/my page.tsx'], 'a file outside the plan': files(2, ['app/other/page.tsx']), 'a path with ..': ['app/pilot/../other/page.tsx']}],
+    [gameProject, [files(5, [engine]), files(12, [engine])], {'13 files': files(13, [engine]), 'the engine file missing': files(4), 'another file beside it': files(4, [engine.replace('.ts', '.test.ts')])}]]) {
+    for (const paths of accepted) for (const principal of [manager, director]) await session(p).check(principal, [{action: 'ready'}, of(paths)]);
+    for (const [name, paths] of Object.entries(refused)) {
+      const s = session(p), error = await s.refused(manager, [{action: 'ready'}, of(paths)]);
+      assert.deepEqual([error.evidence.code, error.evidence.position, error.evidence.action, error.evidence.proposalHash, error.evidence.reason, error.evidence.smartFields, error.evidence.capacityFields], ['smart_contract_scope', 2, 'commission_package', 'proposal', error.message, ['tasks.development.paths'], undefined], name);
+      assert.match(error.message, /^No coding run can start with the files of this package: .+\. tasks\.development\.paths names 1 to 12 exact files, written only with letters, digits and \. _ \/ \[ \] -/, name);
+      assert.equal(error.message.includes(`the registered engine file ${engine} is one of them`), p === gameProject);
+      assert.deepEqual(s.warnings, []);
+    }
+  }
+  // The files are named before the size, because a shorter package with the same files would still not start.
+  const both = of(files(13)); both.deliverables = ['d'.repeat(11000)];
+  assert.equal((await session(software).refused(manager, [both])).evidence.code, 'smart_contract_scope');
+  // The instruction states the rule that is enforced.
+  const line = MANAGEMENT_INSTRUCTION.split('\n').find(text => text.startsWith('commission_package: '));
+  assert.ok(line.includes('tasks.development.paths names every file the coding run may write: 1 to 12 exact files, written only with letters, digits and . _ / [ ] -, for a game with its registered engine file (game.enginePath of the approved specification) among them.'));
+});
+test('files are not blamed for a plan that no coding run accepts, and are not judged without a measurement', async () => {
+  const unreadable = plan(); unreadable.milestones[0].contract = {...contract, scenarios: [{...contract.scenarios[0], name: 'Move\nit'}]};
+  const thirteen = Array.from({length: 13}, (_, i) => `app/pilot/part-${i}.tsx`), command = commission({paths: thirteen, tasks: {development: {instruction: 'Write it.', paths: thirteen}}});
+  await session(project({spec: unreadable})).check(manager, [command]);
+  const s = session(project(), {answer: () => ({data: null, error: {message: 'timeout'}})});
+  await s.check(manager, [command]);
+  assert.equal(s.warnings.length, 1);
+  // Paths that are no list at all are left to the database, which refuses them with its own reason.
+  for (const paths of [undefined, 'app/pilot/page.tsx', null]) await session(project()).check(manager, [commission({tasks: {development: {instruction: 'Write it.', paths}}})]);
 });
 test('commands that start nothing are not measured', async () => {
   const s = session(project());

@@ -89,7 +89,7 @@ amend_delegation: {action:"amend_delegation",nodeId:directChildUUID,expectedTool
 grant_scope: {action:"grant_scope",nodeId:directChildUUID,paths:["approved/path/"]}. After scope approval, delegate only the current parent scope grant to each organization. Managers propagate it to workers; initial empty paths never authorize coding.
 authorize_assignment: {action:"authorize_assignment",assignmentId:directWorkerAssignmentUUID,smart:SingleWorkerContract,expectedContractHash?:currentContractHash}. Commission a queued research, specification, assessment or revision job after inspecting its actual direct worker, role and dependencies. The scheduler returns uncommissioned work to its immediate management owner, including the Project Director for direct workers. Read pendingWorkerMissions for the bound mission phase, objective and complete source/history evidence; the assignment instruction alone is not its objective. Research, specification and assessment are read-only lifecycle work and may use paths:[] before coding scope approval. An empty writable scope is not a reason to grant scope, request coding approval or block read-only work. Measure the saved evidence and all dispatched request components, not only the short objective. Preserve existing scope, financial, token, deadline and attempt limits. Worker-generated suggestions never authorize execution.
 assign: {action:"assign",nodeId:directWorkerUUID,capability:"analysis"|"research"|"writing"|"repository_review",smart:SingleWorkerContract}. Delegate technical research/design work to your direct worker through the existing mission worker. Assigned work carries this contract and starts by itself once the Project Director's opening is complete; it needs no authorize_assignment. Commission coding packages bound to existing approved milestones. A Project Director may directly commission only a single package whose milestone contract covers the full approved final contract; use justified subordinate management for multiple packages. Managers never execute the delegated technical work themselves.
-commission_package: {action:"commission_package",workerId:directWorkerUUID,writerId:directWorkerUUID,reviewerId:distinctDirectWorkerUUID,milestoneIndex:integer,objective,deliverables:["artifact"],interfaces:["interface"],acceptance:["measurable criterion"],dependencies:[earlierPackageUUID],paths:["delegated/path/"],tokens:integer,ceilingMicrousd:integer,deadline:ISO8601,maxAttempts:integer,tasks:{development:SingleWorkerContract,compose:SingleWorkerContract,review:SingleWorkerContract}}. Immediate management owner only. Choose your own workers; technical composition and review also belong to workers. Packages execute approved milestones in cumulative order; scope and resources must fit the original envelope and your delegation. Preserve protected lifecycle reserves. Package budgets cover all attempts, not a fresh allowance per repair.
+commission_package: {action:"commission_package",workerId:directWorkerUUID,writerId:directWorkerUUID,reviewerId:distinctDirectWorkerUUID,milestoneIndex:integer,objective,deliverables:["artifact"],interfaces:["interface"],acceptance:["measurable criterion"],dependencies:[earlierPackageUUID],paths:["delegated/path/"],tokens:integer,ceilingMicrousd:integer,deadline:ISO8601,maxAttempts:integer,tasks:{development:SingleWorkerContract,compose:SingleWorkerContract,review:SingleWorkerContract}}. Immediate management owner only. tasks.development.paths names every file the coding run may write: 1 to 12 exact files, written only with letters, digits and . _ / [ ] -, for a game with its registered engine file (game.enginePath of the approved specification) among them. Choose your own workers; technical composition and review also belong to workers. Packages execute approved milestones in cumulative order; scope and resources must fit the original envelope and your delegation. Preserve protected lifecycle reserves. Package budgets cover all attempts, not a fresh allowance per repair.
 evaluate_package: {action:"evaluate_package",packageId,assignmentId,accepted:boolean,checks:[{criterion:"exact package criterion",passed:true,assignmentId,evaluation}],findings:["actionable defect"]}. Only the responsible manager evaluates the latest terminal attempt against the original package. Rejection preserves artifacts and charges. Acceptance permits milestone progression, not component or project closure.
 repair_package: {action:"repair_package",packageId,capacity?:{"role":{expectedContractHash,deadline}}}. Commission a bounded correction of your rejected package, retaining its original contract, scope, worker, financial usage and attempt history. Its role contracts admit the repair assignment within the package's own attempt limit; when a role's window cannot hold one more assignment, capacity sets a later deadline for that role contract, no later than the package, worker, manager and project deadlines. Tokens, cost and attempts are never raised. A final package reopened by a failed assessment or deployed browser check is repaired the same way. Routine corrections stay local.
 dependency: {action:"dependency",nodeId:directChildUUID,dependsOn:directChildUUID}.
@@ -1472,8 +1472,9 @@ export function assertManagementEvidenceCommands(principal:ReportingNode,nodes:R
 }
 
 /**
- * Refuses a command whose text makes a later start too large, in the session that can still shorten it. Every start
- * repeats the plan command of the Project Director, and a coding start carries its package.
+ * Refuses a command that makes a later start too large, or a package whose files no coding run accepts, in the session
+ * that can still correct it. Every start repeats the plan command of the Project Director, and a coding start carries its
+ * package.
  *
  * A size that cannot be measured refuses nothing and proves nothing. The paid response of a management session is saved
  * once, so the session cannot wait or be repeated: the command goes to the database, and the project worker measures
@@ -1497,6 +1498,10 @@ export async function assertStartsFit(projectId:string,principal:{kind:string},b
   rejected.evidence.capacityFields=capacity.checks.filter(c=>c.chars>c.limit).map(c=>({field:c.name,actual:c.chars,limit:c.limit}));
   rejected.evidence.proposalHash=proposalHash;throw rejected;
  };
+ const refuseFiles=(position:number,reason:string)=>{
+  const rejected=new ManagementCommandRejection(reason,'smart_contract_scope',position,'commission_package');
+  rejected.evidence.smartFields=['tasks.development.paths'];rejected.evidence.proposalHash=proposalHash;throw rejected;
+ };
  const db=getSupabaseAdminClient() as unknown as StartDb;
  const strategy=plan&&(({purpose,direction,outcomes,milestones,organizations})=>({purpose,direction,outcomes,milestones,organizations}))(plan.command) as ProjectStrategy|undefined;
  if(plan&&strategy){
@@ -1505,6 +1510,7 @@ export async function assertStartsFit(projectId:string,principal:{kind:string},b
  }
  for(const {command,position} of packages){
   const size=await measure(position,async()=>packageStartCapacity(db,await savedProject(projectId),command,strategy));
+  if(size?.files)refuseFiles(position,size.files);
   if(size&&!size.proposed.fits)refuse(position,'commission_package',packageCapacityReason(size),size.without.fits?size.proposed:size.without);
  }
 }

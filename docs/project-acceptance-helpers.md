@@ -14,7 +14,7 @@ Writes exactly one JSON value to stdout: `null` when there is no marker, otherwi
 <!-- katie-project: BASE64URL_JSON -->
 ```
 
-A context whose JSON is longer than 32,000 bytes is written as `BASE64URL_GZIP_JSON`: its canonical JSON, compressed with gzip. A compressed marker is accepted only for such a context and only with exactly that JSON, of at most 262,144 bytes.
+A context whose JSON is longer than 32,000 bytes (`PROJECT_MARKER_PLAIN_MAX`) is written as `BASE64URL_ZLIB_JSON`: its canonical JSON, compressed in the zlib format. A compressed marker is accepted only for such a context and only with exactly that JSON, of at most 262,144 bytes. Stored issues are read for ever: this number and the canonical form never change, and the largest JSON is never lowered.
 
 The decoded object has exactly `version`, `projectId`, `baseSha`, `contractHash`, `contract`. Version is 1; projectId is a UUID; baseSha is 40 lowercase hex characters; contractHash is 64 lowercase hex characters. `contractHash(contract)` uses SHA-256 over recursively key-sorted canonical JSON (arrays retain order, JSON string/number encoding). `projectMarker(context)` validates and encodes a context. These and `parseProjectContext`, `validateContract`, `canonicalJSON`, and `internalPath` are exported.
 

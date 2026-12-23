@@ -3,7 +3,7 @@ import {validateProjectGame} from './project-game-rules.mjs';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 export const GAME_PROJECT_CONTEXT_VERSION = 1;
 // The fixed sizes of a project marker: the characters of its encoded form, the bytes it holds, and the bytes of the JSON
 // that a compressed one unpacks to. No approved plan reaches the last one: a specification has at most 40,000 characters
@@ -11,6 +11,10 @@ export const GAME_PROJECT_CONTEXT_VERSION = 1;
 export const PROJECT_MARKER_MAX_ENCODED = 42667;
 export const PROJECT_MARKER_MAX_BYTES = 32000;
 export const PROJECT_MARKER_MAX_JSON = 262144;
+// The form of a marker follows from its JSON alone: up to this many bytes it is written as it is, a longer one compressed, and
+// a reader refuses the other form. Stored issues are read for ever, so this number is part of the form and never changes, not
+// even with a limit above.
+export const PROJECT_MARKER_PLAIN_MAX = 32000;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function exact(value, keys) {
@@ -39,27 +43,27 @@ export function canonicalJSON(value) {
   return JSON.stringify(value);
 }
 export function contractHash(contract) { return createHash('sha256').update(canonicalJSON(contract)).digest('hex'); }
-// What a marker holds for a context: its JSON, and only where that is longer than a marker may hold its canonical JSON
-// compressed with gzip. The canonical form gives a context one size, whatever order its keys come in.
+// What a marker holds for a context: its JSON, and only where that is longer than a plain marker its canonical JSON
+// compressed with zlib. The canonical form gives a context one size, whatever order its keys come in.
 function markerBytes(context) {
   const json = Buffer.from(JSON.stringify(context));
-  return json.length > PROJECT_MARKER_MAX_BYTES && json.length <= PROJECT_MARKER_MAX_JSON ? gzipSync(canonicalJSON(JSON.parse(json))) : json;
+  return json.length > PROJECT_MARKER_PLAIN_MAX && json.length <= PROJECT_MARKER_MAX_JSON ? deflateSync(canonicalJSON(JSON.parse(json))) : json;
 }
 export function projectMarkerBytes(context) { return markerBytes(context).length; }
-// The value of an encoded marker, not yet validated. Gzip begins with the bytes 1f 8b, which no JSON text begins with.
+// The value of an encoded marker, not yet validated. Compressed data begins with the byte 0x78, the letter x, and no JSON text does.
 export function decodeProjectMarker(encoded) {
   if (encoded.length > PROJECT_MARKER_MAX_ENCODED) throw Error('Project marker exceeds bounds');
   const bytes = Buffer.from(encoded, 'base64url');
   if (bytes.length > PROJECT_MARKER_MAX_BYTES || bytes.toString('base64url') !== encoded) throw Error('Invalid project encoding');
   const parse = json => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(json));
-  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return parse(bytes);
+  if (bytes[0] !== 0x78) return parse(bytes);
   let unpacked;
-  try { unpacked = gunzipSync(bytes, { maxOutputLength: PROJECT_MARKER_MAX_JSON, info: true }); } catch { throw Error('Invalid compressed project encoding'); }
-  // Gunzip ignores whatever follows a zero byte after the end of the data. A marker has nothing there.
+  try { unpacked = inflateSync(bytes, { maxOutputLength: PROJECT_MARKER_MAX_JSON, info: true }); } catch { throw Error('Invalid compressed project encoding'); }
+  // Inflate ignores whatever follows the end of the data. A marker has nothing there.
   if (unpacked.engine.bytesWritten !== bytes.length) throw Error('Invalid compressed project encoding');
   const json = unpacked.buffer, context = parse(json);
   // One content has one text: compressed only where the plain JSON does not fit, and then exactly the canonical JSON.
-  if (json.length <= PROJECT_MARKER_MAX_BYTES || !json.equals(Buffer.from(canonicalJSON(context)))) throw Error('Compressed project marker without need or not canonical');
+  if (json.length <= PROJECT_MARKER_PLAIN_MAX || !json.equals(Buffer.from(canonicalJSON(context)))) throw Error('Compressed project marker without need or not canonical');
   return context;
 }
 export function validateContract(contract) {

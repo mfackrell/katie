@@ -41,26 +41,32 @@ test('a start repeats its game up to the exact limit of a copy, and cites a larg
   assert.equal(size(evidenceOf(large)), size(evidenceOf(projectOf(200))));
 });
 
-test('a cited game opens to the evidence that a copy gives; everything else stays as it is, without any read', async () => {
+test('a cited game opens to the evidence that a copy gives; a copy and evidence without a game stay as they are, without any read', async () => {
   for (const boards of [120, 200]) {
     const p = projectOf(boards), stored = clone(evidenceOf(p, 'A finding.')), reads = [];
     const opened = await developmentRequestEvidence(stored, p.id, async id => { reads.push(id); return clone(p.spec.game); });
     assert.equal(JSON.stringify(opened), JSON.stringify({...stored, gameContract: p.spec.game}));
     assert.deepEqual([reads, stored.gameContract.source], [[p.id], 'server-owned work_projects.spec.game'], 'one read, and the stored evidence is not changed');
   }
-  for (const other of [evidenceOf(projectOf(2)), null, undefined, {}, 'text', {priorProject: {}}, {gameContract: null}, {gameContract: 'x'}, {gameContract: {rules: {source: 1}}}]) assert.equal(await developmentRequestEvidence(other, 'p', never), other);
+  for (const other of [evidenceOf(projectOf(2)), null, undefined, {}, 'text', {priorProject: {}}, {gameContract: null}]) assert.equal(await developmentRequestEvidence(other, 'p', never), other);
 });
 
 test('a citation that is not exactly the one of the approved game stops', async () => {
   const p = projectOf(120), stored = clone(evidenceOf(p)), open = (evidence, game = p.spec.game, id = p.id) => developmentRequestEvidence(evidence, id, async () => clone(game)), refused = /not its approved one/;
   for (const [name, change] of Object.entries({
     'another hash': cited => { cited.sha256 = '0'.repeat(64); }, 'no hash': cited => { delete cited.sha256; }, 'another source': cited => { cited.source = 'project_runs'; }, 'an empty source': cited => { cited.source = null; },
-    'an added key': cited => { cited.note = ''; }, 'a copy beside the citation': cited => { Object.assign(cited, clone(p.spec.game)); }, 'a citation in the citation': cited => { cited.sha256 = clone(cited); }})) {
+    'an added key': cited => { cited.note = ''; }, 'a citation in the citation': cited => { cited.sha256 = clone(cited); }})) {
     const evidence = clone(stored); change(evidence.gameContract); await assert.rejects(open(evidence), refused, name);
   }
   for (const [name, change] of Object.entries({'a changed rule': game => { game.rules.rules[0].description += '.'; }, 'one changed cell': game => { game.acceptance.scenarios.at(-1).steps[0].expectedState.board[0] = '........'; }, 'one scenario less': game => { game.acceptance.scenarios.pop(); }})) {
     const game = clone(p.spec.game); change(game); await assert.rejects(open(clone(stored), game), refused, name);
   }
+  // Nothing writes another form. If a later release did and this one ran again, the request stops instead of judging without the game.
+  const {source, sha256} = stored.gameContract, {enginePath, rules, acceptance} = p.spec.game;
+  for (const [name, gameContract] of Object.entries({'a text': source, 'a number': 1, 'a list': [stored.gameContract], 'an empty object': {}, 'only the hash': {sha256}, 'another reference': {ref: source, sha256}, 'another spelling': {Source: source, sha256},
+    'a game without its engine': {rules, acceptance}, 'a game without its rules': {enginePath, acceptance}, 'a game without its scenarios': {enginePath, rules}})) await assert.rejects(open({...stored, gameContract}), refused, name);
+  // A game to which a later release adds a key is still the complete game.
+  const more = {...stored, gameContract: {...p.spec.game, version: 2}}; assert.equal(await developmentRequestEvidence(more, p.id, never), more);
   await assert.rejects(open(clone(stored), null), refused, 'a project without a game');
   for (const id of [null, undefined, '']) await assert.rejects(developmentRequestEvidence(clone(stored), id, never), refused, 'a mission without a project');
   await assert.rejects(developmentRequestEvidence(clone(stored), p.id, async () => { throw Error('fetch failed'); }), /fetch failed/);

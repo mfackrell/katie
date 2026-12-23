@@ -2,6 +2,7 @@ export const GAME_PROJECT_CONTEXT_VERSION:1;
 export const PROJECT_MARKER_MAX_ENCODED:number;
 export const PROJECT_MARKER_MAX_BYTES:number;
 export const PROJECT_MARKER_MAX_JSON:number;
+export const PROJECT_MARKER_PLAIN_MAX:number;
 export function projectMarkerBytes(context:Record<string,unknown>):number;
 export function decodeProjectMarker(encoded:string):unknown;
 export function internalPath(value:unknown):string;

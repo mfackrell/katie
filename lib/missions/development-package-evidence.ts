@@ -121,13 +121,14 @@ function namedMilestoneEvidence<T extends Record<string,unknown>>(input:T,named:
 }
 
 // A large game can exceed the request for the report on its own. Only then that request shows the game without the steps of
-// its scenarios, and where even that does not fit, its citation. The independent review always shows the complete game.
-const SHORTER_GAME='This request has no room for the complete approved game, so gameContract leaves out the steps of its scenarios, or everything but its hash. The receipts in evidence state what was executed and verified against the complete game, and the independent reviewer reads all of it.';
+// its engine scenarios, where that does not fit without those of its browser scenarios as well, and at last only its
+// citation. The independent review always shows the complete game.
+const SHORTER_GAME='This request has no room for the complete approved game, so gameContract leaves out steps of its scenarios, or everything but its hash. The receipts in evidence state what was executed and verified against the complete game, and the independent reviewer reads all of it.';
 function shorterGames(project:Record<string,unknown>|null):Record<string,unknown>[]{
  const game=row(project?.gameContract),acceptance=row(game?.acceptance),scenarios=acceptance?.scenarios;
  if(!Array.isArray(scenarios)||!scenarios.every(scenario=>Array.isArray(row(scenario)?.steps)))return [];
- const counted=scenarios.map(scenario=>({...scenario,steps:scenario.steps.length+' steps, not shown'}));
- return [{...game,acceptance:{...acceptance,scenarios:counted}},citedGame(game)].map(gameContract=>({...project,gameContract,gameContractNote:SHORTER_GAME}));
+ const without=(kinds:string[])=>({...game,acceptance:{...acceptance,scenarios:scenarios.map(scenario=>kinds.includes(scenario.kind)?{...scenario,steps:scenario.steps.length+' steps, not shown'}:scenario)}});
+ return [without(['model']),without(['model','browser']),citedGame(game)].map(gameContract=>({...project,gameContract,gameContractNote:SHORTER_GAME}));
 }
 /** The evidence of a development request. A writer's request that does not fit its limit is built again with a shorter game. */
 export function encodeDevelopmentPackageEvidence<T extends Record<string,unknown>>(input:T,phase:string|null|undefined,writerLimit?:number):T|Record<string,unknown>{

@@ -1,21 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {copyFileSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import vm from 'node:vm';
-import {gzipSync,gunzipSync} from 'node:zlib';
+import {deflateSync,gzipSync,inflateSync} from 'node:zlib';
 import ts from 'typescript';
-import {PROJECT_MARKER_MAX_BYTES,PROJECT_MARKER_MAX_ENCODED,PROJECT_MARKER_MAX_JSON,canonicalJSON,decodeProjectMarker,parseProjectContext,projectMarker,projectMarkerBytes} from '../scripts/project-context.mjs';
+import {PROJECT_MARKER_MAX_BYTES,PROJECT_MARKER_MAX_ENCODED,PROJECT_MARKER_MAX_JSON,PROJECT_MARKER_PLAIN_MAX,canonicalJSON,decodeProjectMarker,parseProjectContext,projectMarker,projectMarkerBytes} from '../scripts/project-context.mjs';
 import {packDevelopmentRequest,unpackDevelopmentRequest} from '../scripts/request-envelope.mjs';
 import {encodeDeveloperHandoff} from '../scripts/benchmark/developer-dispatch-contract.mjs';
 import {nativeWorkerRequestView} from '../scripts/benchmark/native-worker-request.mjs';
 import {modules} from './helpers/load-project-modules.mjs';
 const capacity=modules({'@/lib/projects/organization':{organizationProjectEvidence:async()=>({})}})('@/lib/projects/start-capacity');
 
-// A project marker holds its JSON, or its canonical JSON compressed where the JSON is longer than a marker may hold. A real
+// A project marker holds its JSON, or its canonical JSON compressed where the JSON is longer than a plain marker. A real
 // stored game (without the benchmark it was part of) is the small plan; the same game with more registered plays the large one.
 const {benchmarkContractHash:_,...stored}=parseProjectContext(unpackDevelopmentRequest(readFileSync('tests/fixtures/take-eleven-frozen-development-request.md','utf8')));
 const size=context=>Buffer.byteLength(JSON.stringify(context));
@@ -23,7 +23,7 @@ const larger=(limit=40000)=>{const context=structuredClone(stored),scenarios=con
  for(let i=0;size(context)<=limit;i++)scenarios.push({...structuredClone(model),id:'more-'+i});return context;};
 const large=larger();
 const wrap=bytes=>'<!-- katie-project: '+Buffer.from(bytes).toString('base64url')+' -->';
-const plain=context=>wrap(JSON.stringify(context)),packed=context=>gzipSync(canonicalJSON(context));
+const plain=context=>wrap(JSON.stringify(context)),packed=context=>deflateSync(canonicalJSON(context));
 const held=marker=>Buffer.from(/: ([A-Za-z0-9_-]+) -->/.exec(marker)[1],'base64url');
 // The same context with a JSON of exactly this many bytes.
 const sized=bytes=>{const context=structuredClone(stored);context.game.rules.note='';context.game.rules.note='x'.repeat(bytes-size(context));assert.equal(size(context),bytes);return context;};
@@ -34,19 +34,20 @@ test('a context that fits keeps the marker it always had; a longer one is compre
  assert.equal(projectMarker(sized(32000)),plain(sized(32000)));
  for(const context of [sized(32001),large,sized(PROJECT_MARKER_MAX_JSON)]){
   const marker=projectMarker(context);
-  assert.deepEqual([...held(marker).subarray(0,2)],[0x1f,0x8b]);
+  assert.equal(held(marker)[0],0x78);
   assert.ok(held(marker).length<=32000&&marker.length<42667);
   assert.equal(projectMarkerBytes(context),held(marker).length,'the measured size is the size of the marker');
   assert.equal(JSON.stringify(parseProjectContext('before\n'+marker+'\nafter')),canonicalJSON(context));
   assert.deepEqual(parseProjectContext(marker),context);
   // The order of the keys is no content: one context has one text and one size.
   assert.equal(projectMarkerBytes(reversed(context)),projectMarkerBytes(context));
-  assert.equal(gunzipSync(held(projectMarker(reversed(context)))).toString(),canonicalJSON(context));
+  assert.equal(inflateSync(held(projectMarker(reversed(context)))).toString(),canonicalJSON(context));
  }
 });
 
 test('a context no marker can hold is refused by its size, and measured as too large',()=>{
  assert.deepEqual([PROJECT_MARKER_MAX_ENCODED,PROJECT_MARKER_MAX_BYTES,PROJECT_MARKER_MAX_JSON],[42667,32000,262144],'no limit of a marker is raised by accident');
+ assert.equal(PROJECT_MARKER_PLAIN_MAX,32000,'part of the form: another number makes stored markers unreadable');
  assert.throws(()=>decodeProjectMarker('A'.repeat(42668)),/Project marker exceeds bounds/);
  const beyond=sized(PROJECT_MARKER_MAX_JSON+1);
  assert.equal(projectMarkerBytes(beyond),PROJECT_MARKER_MAX_JSON+1);
@@ -63,24 +64,28 @@ test('a damaged, padded, endless, nested, needless or reordered compressed marke
  const good=held(projectMarker(large)),flipped=at=>{const bytes=Buffer.from(good);bytes.writeUInt8(bytes.at(at)^1,at<0?bytes.length+at:at);return bytes;};
  const twice=canonicalJSON(large).replace('"version":1','"version":1,"version":1');
  for(const [name,bytes,reason] of [
-  ['endless',gzipSync(Buffer.alloc(32_000_000,32)),/Invalid compressed project encoding/],
-  ['one byte too long',gzipSync(Buffer.alloc(PROJECT_MARKER_MAX_JSON+1,32)),/Invalid compressed project encoding/],
+  ['endless',deflateSync(Buffer.alloc(32_000_000,32)),/Invalid compressed project encoding/],
+  ['one byte too long',deflateSync(Buffer.alloc(PROJECT_MARKER_MAX_JSON+1,32)),/Invalid compressed project encoding/],
   ['cut off',good.subarray(0,-9),/Invalid compressed project encoding/],
   ['changed data',flipped(200),/Invalid compressed project encoding|JSON|Invalid|mismatch|canonical/],
   ['changed checksum',flipped(-7),/Invalid compressed project encoding/],
   ['bytes after the end',Buffer.concat([good,Buffer.from('x')]),/Invalid compressed project encoding/],
   ['a zero byte after the end',Buffer.concat([good,Buffer.alloc(1)]),/Invalid compressed project encoding/],
   ['text behind a zero byte',Buffer.concat([good,Buffer.alloc(1),Buffer.from('{}')]),/Invalid compressed project encoding/],
-  ['two parts',Buffer.concat([good,good]),/JSON/],
-  ['compressed twice',gzipSync(good),/JSON|utf-8/i],
+  ['the rest of the room behind the end',Buffer.concat([good,Buffer.alloc(32000-good.length,65)]),/Invalid compressed project encoding/],
+  ['two parts',Buffer.concat([good,good]),/Invalid compressed project encoding/],
+  ['an empty part behind the end',Buffer.concat([good,deflateSync('')]),/Invalid compressed project encoding/],
+  ['an empty part before it',Buffer.concat([deflateSync(''),good]),/Invalid compressed project encoding|JSON/],
+  ['another container',gzipSync(canonicalJSON(large)),/utf-8/i],
+  ['compressed twice',deflateSync(good),/JSON|utf-8/i],
   ['a context that fits',packed(stored),/without need/],
-  ['the keys in another order',gzipSync(JSON.stringify(reversed(large))),/not canonical/],
-  ['spaces between the keys',gzipSync(JSON.stringify(large,null,1)),/not canonical/],
-  ['spaces after the end',gzipSync(canonicalJSON(large)+' '),/not canonical/],
-  ['one key twice',gzipSync(twice),/not canonical/],
-  ['a byte-order mark',gzipSync('\ufeff'+canonicalJSON(large)),/not canonical/],
-  ['another spelling of a number',gzipSync(canonicalJSON(large).replace('"version":1','"version":1.0')),/not canonical/],
-  ['no UTF-8',gzipSync(Buffer.concat([Buffer.from('{"a":"'),Buffer.from([0xff]),Buffer.from('"}'+' '.repeat(40000))])),/utf-8/i],
+  ['the keys in another order',deflateSync(JSON.stringify(reversed(large))),/not canonical/],
+  ['spaces between the keys',deflateSync(JSON.stringify(large,null,1)),/not canonical/],
+  ['spaces after the end',deflateSync(canonicalJSON(large)+' '),/not canonical/],
+  ['one key twice',deflateSync(twice),/not canonical/],
+  ['a byte-order mark',deflateSync('\ufeff'+canonicalJSON(large)),/not canonical/],
+  ['another spelling of a number',deflateSync(canonicalJSON(large).replace('"version":1','"version":1.0')),/not canonical/],
+  ['no UTF-8',deflateSync(Buffer.concat([Buffer.from('{"a":"'),Buffer.from([0xff]),Buffer.from('"}'+' '.repeat(40000))])),/utf-8/i],
   ['no context',packed({version:1,note:'x'.repeat(40000)}),/Invalid project metadata fields/],
   ['an unknown key',packed({...large,extra:1}),/Invalid project metadata fields/],
   ['an unknown game key',packed({...large,game:{...large.game,encoding:'x'}}),/Game contract invalid/],
@@ -96,8 +101,19 @@ test('a damaged, padded, endless, nested, needless or reordered compressed marke
 });
 
 // A marker written by this form stays readable whatever a later writer does: issues are read again long after they were written.
-test('a stored compressed marker is read for ever',()=>{
- assert.deepEqual(parseProjectContext(readFileSync('tests/fixtures/project-marker-compressed.txt','utf8').trim()),large);
+// The first stored marker holds the shortest JSON that is compressed. A later release may also raise the limits of a marker.
+test('a stored compressed marker is read for ever, also after a limit was raised',async()=>{
+ const saved=readFileSync('tests/fixtures/project-marker-compressed.txt','utf8').trim().split('\n'),contexts=[sized(32001),large];
+ assert.deepEqual(saved.map(parseProjectContext),contexts);
+ const directory=mkdtempSync(join(tmpdir(),'marker-')),source=readFileSync('scripts/project-context.mjs','utf8');
+ try{
+  const raised=source.replace('PROJECT_MARKER_MAX_BYTES = 32000;','PROJECT_MARKER_MAX_BYTES = 42000;').replace('PROJECT_MARKER_MAX_ENCODED = 42667;','PROJECT_MARKER_MAX_ENCODED = 56000;');
+  assert.equal(raised.split('= 42000;').length+raised.split('= 56000;').length,4,'both limits are raised');
+  copyFileSync('scripts/project-game-rules.mjs',join(directory,'project-game-rules.mjs'));writeFileSync(join(directory,'project-context.mjs'),raised);
+  const later=await import(pathToFileURL(join(directory,'project-context.mjs')).href);
+  assert.deepEqual(saved.map(later.parseProjectContext),contexts);
+  for(const context of [stored,sized(32000),...contexts])assert.equal(later.projectMarker(context),projectMarker(context),'and written as before');
+ }finally{rmSync(directory,{recursive:true,force:true});}
 });
 
 const KEY='synthetic-only-handoff-key-for-marker-tests';
@@ -111,7 +127,7 @@ test('the dispatch check reads both forms, compares them with the signed handoff
   for(const context of [stored,large]){assert.equal(verify(request(context,projectMarker(context))).status,0);assert.equal(JSON.parse(readFileSync(out,'utf8')).contractHash,context.contractHash);}
   const other=structuredClone(large);other.baselineSha='c'.repeat(40);
   assert.match(verify(request(large,projectMarker(other))).stderr,/NATIVE_HANDOFF_PROJECT_MISMATCH/);
-  for(const bytes of [gzipSync(Buffer.alloc(32_000_000,32)),held(projectMarker(large)).subarray(0,-9),gzipSync(JSON.stringify(reversed(large)))])assert.match(verify(request(large,wrap(bytes))).stderr,/NATIVE_PROJECT_BINDING_INVALID/);
+  for(const bytes of [deflateSync(Buffer.alloc(32_000_000,32)),held(projectMarker(large)).subarray(0,-9),deflateSync(JSON.stringify(reversed(large)))])assert.match(verify(request(large,wrap(bytes))).stderr,/NATIVE_PROJECT_BINDING_INVALID/);
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
 

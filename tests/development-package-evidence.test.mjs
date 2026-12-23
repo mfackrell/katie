@@ -274,17 +274,17 @@ test('a coding assignment sends no request, so it reads no game',async()=>{
 test('only a report whose request has no room for the game is written from a shorter one, and it says so',()=>{
  const input=playedFixture(50),before=clone(input),game=input.projectEvidence.gameContract,size=value=>JSON.stringify(value).length,complete=encode(input,'development');
  // Both source excerpts as references are the least that the complete game needs.
- const {changedFiles}=input.evidence[0].result.verification,least=encode(input,'development',size(complete)-4000);
+ const least=encode(input,'development',size(complete)-4000);
  assert.ok(least.evidence[0].result.verification.changedFiles.every(file=>file.patchRef));
  assert.equal(JSON.stringify(encode(input,'development',size(least))),JSON.stringify(least),'as long as the complete game fits, nothing else changes');
- const counted=encode(input,'development',size(least)-1),shown=counted.projectEvidence;
- assert.ok(size(counted)<size(least));assert.match(shown.gameContractNote,/leaves out the steps of its scenarios, or everything but its hash.*the independent reviewer reads all of it/);
- assert.deepEqual(shown.gameContract,{...game,acceptance:{...game.acceptance,scenarios:game.acceptance.scenarios.map(scenario=>({...scenario,steps:scenario.steps.length+' steps, not shown'}))}});
- const small=encode(input,'development',size(counted)-changedFiles.reduce((n,file)=>n+file.patch.length,0)).projectEvidence;
- assert.deepEqual(small,{...before.projectEvidence,gameContract:cited(game),gameContractNote:shown.gameContractNote});
- // Everything beside the game is complete in every form.
- for(const view of [counted.projectEvidence,small]){const {gameContract:_,gameContractNote:__,...others}=view,{gameContract:___,...saved}=before.projectEvidence;assert.deepEqual(others,saved);}
- assert.equal(counted.objective,input.objective);
+ // With less and less room the steps of the engine's scenarios are left out first, then those of the browser's as well, then
+ // everything but the hash.
+ const without=kinds=>({...game,acceptance:{...game.acceptance,scenarios:game.acceptance.scenarios.map(scenario=>kinds.includes(scenario.kind)?{...scenario,steps:scenario.steps.length+' steps, not shown'}:scenario)}});
+ const views=[least];for(let next;size(next=encode(input,'development',size(views.at(-1))-1))<size(views.at(-1));)views.push(next);
+ const forms=views.map(view=>JSON.stringify(view.projectEvidence)).filter((form,index,all)=>form!==all[index-1]).map(form=>JSON.parse(form)),note=forms[1].gameContractNote;
+ assert.match(note,/leaves out steps of its scenarios, or everything but its hash.*the independent reviewer reads all of it/);
+ assert.deepEqual(forms,[{},{gameContract:without(['model']),gameContractNote:note},{gameContract:without(['model','browser']),gameContractNote:note},{gameContract:cited(game),gameContractNote:note}].map(form=>clone({...before.projectEvidence,...form})),'everything beside the game stays complete');
+ assert.ok(views.every(view=>view.objective===input.objective));
  // No form fits: the request stays complete, and the model boundary refuses it.
  assert.deepEqual(encode(input,'development',2000),complete);
  assert.equal(encode(input,'assessment',2000),input);assert.deepEqual(input,before,'saved data is never changed');

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {validateGameAssessmentCapacity} from './game-evidence';
 import {validateProjectGame,type ProjectGame} from '../../scripts/project-game-rules.mjs';
+import {validateContract} from '../../scripts/project-context.mjs';
 const path = z.string().min(1).max(300).refine(s => s.startsWith('/') && !s.startsWith('//') && !/[\\\s#%]/.test(s) && !s.split('/').some(p => p === '.' || p === '..'), 'Internal application route required');
 const step = z.discriminatedUnion('action', [
     z.object({ action: z.literal('goto'), path }).strict(), z.object({ action: z.literal('click'), selector: z.string().min(1).max(500) }).strict(), z.object({ action: z.literal('fill'), selector: z.string().min(1).max(500), value: z.string().min(1).max(2000) }).strict(), z.object({ action: z.literal('expectVisible'), selector: z.string().min(1).max(500) }).strict(), z.object({ action: z.literal('expectText'), selector: z.string().min(1).max(500), value: z.string().max(2000) }).strict(),
@@ -35,6 +36,12 @@ export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.
     for (const s of c.scenarios)
         if (!s.steps.some(s => s.action === 'expectText' || s.action === 'expectVisible') || s.steps.some(s => s.action.startsWith('expect') && 'selector' in s && /^(?:\*|html|body|:root)$/i.test(s.selector)))
             throw Error('Scenarios require actual application assertions');
+    // A coding run reads its contract with these rules. What it would refuse goes back to the writer of the plan instead.
+    const refused = (contract: unknown) => { try { validateContract(contract); return null; } catch (error) { return (error as Error).message; } }, reason = refused(c);
+    if (reason) {
+        const s = c.scenarios.find(s => refused({ path: '/', scenarios: [s] }));
+        throw Error(`No coding run can read ${s ? `scenario ${JSON.stringify(s.name)} of ` : ''}the browser contract ${c.path}: ${reason}. Every path, name, selector, filled value and expected text is one line without control characters and has a visible character; only an expected text may be empty.`);
+    }
 } if (digest(p.milestones.at(-1)!.contract) !== digest(p.finalContract))
     throw Error('Final milestone must execute the entire final acceptance contract'); if(p.game){validateProjectGame(p.game,p.allowedPaths,p.finalContract);validateGameAssessmentCapacity(p);if(canonical(gameSpecificationView(p)).length>40000)throw Error('Specification exceeds the 40,000-character lossless game approval/evidence package; preserve requirements and remove duplicate explanatory material');} return p; }
 export function projectMessage(id: string, status: string, text: string) { return `<!-- katie-project-status:${id}:${status} -->\n\n${text}`; }

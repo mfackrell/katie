@@ -751,12 +751,13 @@ limit is raised, no text is cut and no requirement is removed.
   copy of the approved game contract while the whole evidence has at most 29,000
   characters. A larger one names the source of the contract and its hash
   (`storedGameEvidence`). Every request that is built from it reads the approved
-  contract and compares the hash (`developmentRequestEvidence`); a difference
-  fails the assignment. The reviewer always reads the complete contract. The
-  request of the writer has a smaller limit. Where the complete contract does
-  not fit, it states the number of the steps of each scenario instead of the
-  steps, and where that does not fit either, only the hash. It says so in
-  `gameContractNote`.
+  contract and compares the hash (`developmentRequestEvidence`); a difference,
+  or any other form of the contract, fails the assignment. The reviewer always
+  reads the complete contract. The request of the writer has a smaller limit.
+  Where the complete contract does not fit, it states the number of the steps
+  instead of the steps: first for the scenarios of the engine, then for those of
+  the browser as well, and where that does not fit either, only the hash. It
+  says so in `gameContractNote`.
 - **One marker.** Both dispatches write the project marker of the coding
   request with `projectMarkerContext`, and the plan is measured with the same
   function, so the measured size is the size of the marker. The dispatch of an
@@ -764,6 +765,16 @@ limit is raised, no text is cut and no requirement is removed.
   bytes (`scripts/project-context.mjs`); a smaller one stays as it was. A project
   without an organization and a provider trial keep the plain form, because
   their coding agent reads the request itself, and are measured with it.
+- **What a coding run accepts is accepted.** A coding run reads the marker with
+  rules of its own. The plan is checked with the same rules for its browser
+  contracts (`validateProjectPlan`), and the files of a package with the same
+  rules for its paths (`packageStartCapacity`), so a text or a file list that no
+  run could start with goes back to its writer or its manager at once.
+- **The coding agent gets its complete request.** The coding tool shows its model
+  only the first and the last 5,000 bytes of a longer command output. The prompt
+  of every worker and reviewer therefore ends with the request itself
+  (`nativePromptRequest`). A request that still holds its encoded marker is read
+  from its file.
 
 ### An assignment that is refused does not stop the queue
 
