@@ -1,17 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { createRequire } from 'node:module';
 
 const nativeRequire=createRequire(import.meta.url);
+// The limits a module sets for its requests. Here they pass a hundred times faster.
+const limits=[],clock={timeout:ms=>{limits.push(ms);return AbortSignal.timeout(ms/100);}};
 function loadModule(path, resolve) {
  const code=ts.transpileModule(readFileSync(path,'utf8'),{
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}
  }).outputText;
  const exports={};
- vm.runInNewContext(code,{exports,require:name=>resolve(name),console,Buffer,Date,setTimeout,clearTimeout,process:{env:{...process.env,GITHUB_TOKEN:'synthetic-e2e-no-network'}},URL},{
+ vm.runInNewContext(code,{exports,require:name=>resolve(name),console,fetch,AbortSignal:clock,Buffer,Date,setTimeout,clearTimeout,process:{env:{...process.env,GITHUB_TOKEN:'synthetic-e2e-no-network'}},URL},{
   filename:path,timeout:3000
  });
  return exports;
@@ -177,7 +180,7 @@ function controlledEnvironment({reviewPass=true,productionVerified=true,scopeApp
   }
   throw Error('Unexpected recovery RPC '+name);
  }
- const fakeClass=class Octokit {constructor(){return api;}};
+ const clients=[],fakeClass=class Octokit {constructor(options){clients.push(options);return api;}};
  const realPolicy=policy;
  const worker=loadModule('lib/recovery/worker.ts',name=>{
   if(name==='@/lib/data/supabase/admin')return{getSupabaseAdminClient:()=>db};
@@ -199,7 +202,7 @@ function controlledEnvironment({reviewPass=true,productionVerified=true,scopeApp
   if(name==='@octokit/rest')return{Octokit:fakeClass};
   return nativeRequire(name);
  });
- return{worker,simulated,api,tables,repairPr,dispatched,events,changeLog,missionSnapshot,db};
+ return{worker,clients,simulated,api,tables,repairPr,dispatched,events,changeLog,missionSnapshot,db};
 }
 test('controlled E2E: recoverable failure -> diagnosis -> repair delegation -> independent review -> owner release -> original resume -> completion',async()=>{
  const h=controlledEnvironment();
@@ -277,4 +280,14 @@ test('controlled E2E does not delegate new work when the project approval is sta
  assert.equal(h.changeLog.includes('repair-delegated'),false);
  assert.equal(h.tables.work_projects[0].status,'blocked');
  assert.equal(h.dispatched.length,0);
+});
+test('a request to GitHub that gets no answer ends long before the four minutes that the recovery pass has for its case',async t=>{
+ const silent=createServer(()=>{});await new Promise(resolve=>silent.listen(0,'127.0.0.1',resolve));
+ t.after(()=>{silent.closeAllConnections();silent.close();});
+ const h=controlledEnvironment();await h.worker.runRecoveryBatch();
+ // The real client with the options of the pass: it knows no time limit of its own.
+ const {Octokit}=nativeRequire('@octokit/rest'),quiet=()=>{};
+ const client=new Octokit({...h.clients[0],auth:undefined,baseUrl:'http://127.0.0.1:'+silent.address().port,log:{debug:quiet,info:quiet,warn:quiet,error:quiet}});
+ const end=await Promise.race([client.repos.get({owner:'owner',repo:'repo'}).then(()=>'answered',()=>'given up'),new Promise(resolve=>setTimeout(resolve,3000,'still waiting').unref())]);
+ assert.equal(end,'given up');assert.deepEqual(limits,[15000]);
 });

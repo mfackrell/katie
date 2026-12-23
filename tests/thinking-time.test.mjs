@@ -33,13 +33,13 @@ function modules(overrides){
 }
 const MINUTE=60000,limited={authorized:true,remainingTokens:120000,callsRemaining:9,routingCallsRemaining:9},recorded={...limited,metered:true};
 /** One step of a mission, with a provider that only notes what it is asked. `cut`: the texts of the answers that end at their limit. */
-function step({kind='management',role='work',capacity=recorded,provider='openai',model='gpt-5.3-codex',counted=10000,payload={},evidence={},minutes=12,bound=false,cut=[],answer='{"commands":[]}'}={}){
+function step({kind='management',role='work',capacity=recorded,provider='openai',model='gpt-5.3-codex',counted=10000,payload={},evidence={},minutes=12,bound=false,cut=[],refuses=false,answer='{"commands":[]}'}={}){
  const seen={counts:[],requests:[],reserved:[]},now=Date.now();
  const claim={mission:{id:'mission',project_id:'project',project_kind:kind,project_evidence:{projectProfile:'software',specificationBudget:{version:1},...evidence},objective:'Deliver the outcome',team:[{id:'agent',config:{research:true}}],deadline:new Date(now+120*MINUTE).toISOString()},
   job:{id:'job',job_key:role,agent_id:'agent',role,instruction:'Do the work',lease:'lease',lease_until:new Date(now+minutes*MINUTE).toISOString(),payload}};
  class OpenAI{
   async post(_path,{body}){seen.counts.push(body);if(!counted)throw Error('Count unavailable');return {input_tokens:counted};}
-  responses={create:async(body,{timeout})=>{seen.requests.push({...body,timeout});const short=cut[seen.requests.length-1];
+  responses={create:async(body,{timeout})=>{seen.requests.push({...body,timeout});if(refuses&&body.reasoning)throw Object.assign(Error("400 Unsupported parameter: 'reasoning.effort' is not supported with this model."),{status:400,code:'unsupported_parameter',param:'reasoning.effort'});const short=cut[seen.requests.length-1];
    return {id:'resp',_request_id:'req',service_tier:'default',output:[],usage:{total_tokens:30,input_tokens:20,output_tokens:10},
     ...(short===undefined?{status:'completed',output_text:answer}:{status:'incomplete',incomplete_details:{reason:'max_output_tokens'},output_text:short})};}};
  }
@@ -48,7 +48,7 @@ function step({kind='management',role='work',capacity=recorded,provider='openai'
   '@/lib/providers':{getAvailableProviders:()=>[]},'@/lib/projects/organization':{executiveChoices:async choices=>choices},'@/lib/projects/contract':{projectPlanSchema:{omit:()=>({})}},
   '@/lib/orchestration/routing':{orchestrationChoices:async()=>[{provider:{name:provider},modelId:model,reasoning:'Task-ranked selection'}],orchestrationFailure:async()=>'provider'},
   '@/lib/missions/store':{rpc:async(name,args)=>{
-   if(name==='mission_call_capacity'||name==='specification_call_capacity'){if(capacity instanceof Error)throw capacity;return name==='mission_call_capacity'?capacity:{...capacity,stageRemainingTokens:capacity.remainingTokens};}
+   if(name==='mission_call_capacity'||name==='specification_call_capacity'){const room=typeof capacity==='function'?capacity(seen.requests.length,name):capacity;if(room instanceof Error)throw room;return name==='mission_call_capacity'?room:{...room,stageRemainingTokens:room.remainingTokens};}
    if(name==='reserve_mission_call'||name==='benchmark_reserve_mission_call'&&!args.p_routing)seen.reserved.push(args.p_tokens);
    return name==='project_provider_mode'?false:name==='developer_bound_mission_authority'?bound?{bound:true,live:true,model}:null:true;}}});
  const own={OPENAI_API_KEY:'fixture-only',XAI_API_KEY:'fixture-only',KATIE_NATIVE_BENCHMARK_DISPATCH:'enabled'},keys=Object.fromEntries(Object.keys(own).map(key=>[key,process.env[key]]));
@@ -56,25 +56,37 @@ function step({kind='management',role='work',capacity=recorded,provider='openai'
   Object.assign(process.env,own);let result;
   try{result=await load('@/lib/missions/model').missionModel(claim,'Answer in JSON',input,'none',format);}
   finally{for(const [key,value] of Object.entries(keys))if(value===undefined)delete process.env[key];else process.env[key]=value;}
-  assert.equal(seen.requests.length,cut.length+1);
+  assert.equal(seen.requests.length,cut.length+1+Number(refuses));
   const asked=seen.requests.map((request,index)=>({effort:request.reasoning?.effort??null,output:request.max_output_tokens,reserved:seen.reserved[index],seconds:Math.round(request.timeout/1000),counted:seen.counts[index]?.reasoning?.effort??null}));
   if(asked.at(-1).effort)assert.equal(result.requestedExecutionEffort,asked.at(-1).effort,'the result says how much it was thought through');
-  return cut.length?asked:asked[0];
+  return cut.length||refuses?asked:asked[0];
  }};
 }
 
 test('a decision, a plan, a review and a report are thought through, with the room and the time that takes',async()=>{
  const think=(effort,output,seconds)=>({effort,output,reserved:10256+output,seconds,counted:effort});
- assert.deepEqual(await step().run(),think('medium',3000+12000,180),'the decision of a lead');
- assert.deepEqual(await step({kind:'organization_work'}).run(),think('medium',3000+12000,180),'work that a lead ordered');
+ assert.deepEqual(await step().run(),think('medium',3000+12000,290),'the decision of a lead');
+ assert.deepEqual(await step({kind:'organization_work'}).run(),think('medium',3000+12000,290),'work that a lead ordered');
  for(const role of ['compose','revise'])assert.deepEqual(await step({kind:'specification',role}).run(),think('medium',12000+12000,290),role+' of a plan');
  assert.deepEqual(await step({kind:'specification',role:'compose',evidence:{projectProfile:'game'}}).run(),think('medium',16000+12000,290),'the plan of a game');
- assert.deepEqual(await step({kind:'specification',role:'review'}).run('assessment'),think('medium',5000+12000,180),'a review');
- assert.deepEqual(await step({kind:'specification',role:'revise',payload:{revisionPatchBaseHash:'saved'}}).run(),think('low',3000+4000,90),'a few named corrections');
+ assert.deepEqual(await step({kind:'specification',role:'review'}).run('assessment'),think('medium',5000+12000,290),'a review');
+ assert.deepEqual(await step({kind:'specification',role:'revise',payload:{revisionPatchBaseHash:'saved'}}).run(),think('low',3000+4000,290),'a few named corrections');
  for(const model of ['gpt-6.2-sol','gpt-6-astra','gpt-10-sol'])assert.equal((await step({model}).run()).effort,'medium',model);
  // The report about a coded package, its review and the final assessment have their own ledger and one fixed model.
  for(const kind of ['development','assessment'])for(const [role,format,text] of [['compose',undefined,6000],['review','comparison',5000]])
-  assert.deepEqual(await step({kind,role,bound:true,answer:'{"deliverable":"The report","composerNotes":""}'}).run(format),think('medium',text+12000,180),kind+' '+role);
+  assert.deepEqual(await step({kind,role,bound:true,answer:'{"deliverable":"The report","composerNotes":""}'}).run(format),think('medium',text+12000,290),kind+' '+role);
+});
+
+test('an answer that uses its whole room is back before its request ends, so that it is repeated and not lost',async()=>{
+ // Measured: gpt-6.2-sol writes 60 to 77 tokens a second, gpt-5.3-codex 95 to 124. A plan is the longest text.
+ const seconds=async(options,format,speed)=>{const asked=await step(options).run(format);assert.ok(asked.output/speed<asked.seconds,`${JSON.stringify(options)}: ${asked.output} tokens take ${Math.round(asked.output/speed)} s, the request ends after ${asked.seconds}`);};
+ const report='{"deliverable":"The report","composerNotes":""}';
+ await seconds({model:'gpt-6.2-sol'},undefined,65);await seconds({kind:'organization_work',model:'gpt-6.2-sol'},undefined,65);
+ await seconds({kind:'specification',role:'review',model:'gpt-6.2-sol'},'comparison',65);
+ await seconds({kind:'research',role:'compose',model:'gpt-6.2-sol',answer:report},undefined,65);
+ await seconds({kind:'specification',role:'revise',model:'gpt-6.2-sol',payload:{specificationPatchBaseHash:'saved'}},undefined,65);
+ for(const kind of ['development','assessment'])for(const [role,format] of [['compose',undefined],['review','comparison']])await seconds({kind,role,bound:true,answer:report},format,65);
+ await seconds({kind:'specification',role:'compose'},undefined,100);await seconds({kind:'specification',role:'compose',evidence:{projectProfile:'game'}},undefined,100);
 });
 
 test('an answer that was cut off is repeated once with the same room and less thought',async()=>{
@@ -86,6 +98,24 @@ test('an answer that was cut off is repeated once with the same room and less th
  await assert.rejects(asked({kind:'specification',role:'compose',cut:['{"name":"Pl','{"name":"Pla']}),/incomplete/,'a second cut is not repeated again');
  // Without a thought the repetition of a text that had the whole room would end at the same place.
  await assert.rejects(asked({kind:'specification',role:'compose',capacity:limited,evidence:{projectProfile:'game',specificationBudget:{version:0}},cut:['{"name":"Pl']}),/incomplete/);
+});
+
+test('the repetition never has less room for its text than the answer had, and asks for no more than the call can hold',async()=>{
+ const silent=before=>(asked,name)=>asked<before||name==='specification_call_capacity'?recorded:Error('Mission state operation failed');
+ const again=async(options,input)=>{const [,second]=await step(options).run(undefined,input);return second;};
+ assert.equal((await again({kind:'specification',role:'compose',evidence:{projectProfile:'game'},cut:['{"name":"Pl'],capacity:silent(1)})).output,16000,'the plan of a game, and nobody says any more how much room there is');
+ assert.equal((await again({cut:['{"comm'],capacity:silent(1)})).output,6000,'a decision');
+ // Without a count of the provider every byte is taken for a token. The first request found room for its thought.
+ const evidence={organizationNodeId:'node'},payload={organizationNodeId:'node'},input='é'.repeat(54000);
+ const long=await again({cut:[''],counted:0,evidence,payload},input);
+ assert.ok(long.reserved<=120000&&long.output>=3000,JSON.stringify(long));
+});
+
+test('a model that does not take the setting is asked without it, in the same call',async()=>{
+ for(const options of [{},{bound:true,kind:'development',role:'compose',answer:'{"deliverable":"The report","composerNotes":""}'}]){
+  const other=step({...options,refuses:true}),asked=await other.run();
+  assert.deepEqual(asked.map(({effort})=>effort),['medium',null]);assert.equal(other.seen.reserved.length,1);
+ }
 });
 
 test('no other request changes, and a question that is not answered changes none either',async()=>{
@@ -112,8 +142,9 @@ test('the lease says how long a step may take, the route lives as long, and a se
  assert.deepEqual([6,12,60,null].map(minutes=>(budget.missionExecutionDeadline(claim(minutes),now)-now)/MINUTE),[4,10,10,4]);
  assert.equal(budget.missionExecutionDeadline(claim(12),now+5*MINUTE),now+10*MINUTE);
  assert.equal(budget.missionExecutionDeadline({...claim(12),mission:{deadline:new Date(now+3*MINUTE).toISOString()}},now),now+3*MINUTE-5000);
- assert.deepEqual([3000,11999,12000,19999,20000,28000].map(tokens=>budget.missionAttemptTimeout(now+10*MINUTE,tokens,now)/1000),[90,90,180,180,290,290]);
- assert.equal(budget.missionAttemptTimeout(now+MINUTE,28000,now),55000);
+ assert.deepEqual([3000,11999,12000,16000].map(tokens=>budget.missionAttemptTimeout(now+10*MINUTE,tokens,now)/1000),[90,90,180,180]);
+ assert.deepEqual([3000,16000].map(tokens=>budget.missionAttemptTimeout(now+10*MINUTE,tokens,now,true)/1000),[290,290]);
+ assert.equal(budget.missionAttemptTimeout(now+MINUTE,3000,now,true),55000);
  const seconds=Number(readFileSync('app/api/internal/missions/run/route.ts','utf8').match(/^export const maxDuration=(\d+);$/m)[1]);
  const leases=[...sql.matchAll(/interval '(\d+) minutes'/g)].map(m=>Number(m[1])*60);
  assert.equal(seconds,Math.max(...leases),'no step is ended by the route before its lease, and none outlives it');
@@ -125,7 +156,7 @@ test('a step that thinks is leased for twelve minutes; every other one and a cod
  assert.equal(own.length,1);
  const bin=process.env.KATIE_TEST_PG_BIN||['/usr/lib/postgresql/16/bin','/usr/lib/postgresql/17/bin','/tmp/katie-pg-bin'].find(path=>existsSync(join(path,'initdb')));
  assert.ok(bin,'isolated native PostgreSQL is required (KATIE_TEST_PG_BIN)');
- const dir=mkdtempSync(join(tmpdir(),'thinking-time-pg-')),data=join(dir,'data'),port=55619;
+ const dir=mkdtempSync(join(tmpdir(),'thinking-time-pg-')),data=join(dir,'data'),port=Number(process.env.KATIE_TEST_PG_PORT??55619);
  const run=(name,args)=>{const result=spawnSync(join(bin,name),args,{encoding:'utf8',timeout:60000});assert.equal(result.status,0,(result.stderr||'')+(existsSync(join(dir,'log'))?readFileSync(join(dir,'log'),'utf8'):''));};
  let started=false,db=null;
  try{
