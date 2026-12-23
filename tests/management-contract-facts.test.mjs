@@ -101,6 +101,14 @@ test('a package that got only facts wrong is stored with the facts, whichever mi
   assert.match(s.instruction(), /USAGE OF THIS PROJECT IS RECORDED, NOT LIMITED/);
 });
 
+test('a package of a game is stored with the files in which its approved plan places the rules and the computer player', async () => {
+  const s = session({phase: 'development'}), registered = ['lib/game/engine.mjs', 'lib/game/player.mjs'], given = packageCommand();
+  s.rows.work_projects[0].spec.game = {enginePath: registered[0], rules: {}, acceptance: {opponent: {path: registered[1]}}};
+  const [stored] = await s.decide([given]);
+  assert.deepEqual([stored.tasks.development.paths, stored.paths], [[...given.tasks.development.paths, ...registered], [...given.paths, ...registered]]);
+  assert.deepEqual([stored.tasks.compose.paths, stored.tasks.review.paths], [[], []]);
+});
+
 test('a package without a ceiling of its own is refused by name where the ceiling is a limit or cannot be read', async () => {
   const task = contract({tokens: 20000});
   // Only the answer true makes usage a record; without one, or without the recorded ceiling, the lead is asked for the figure.

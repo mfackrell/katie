@@ -14,6 +14,8 @@ import {MAX_CONTRACT_TOKENS,positive,smartJsonbChars} from './smart-diagnostics'
 type Row=Record<string,unknown>;
 type PackageRole='development'|'compose'|'review';
 const object=(v:unknown):v is Row=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+// A coding run names at most this many files (validateProjectContext).
+const RUN_FILES=12;
 // What a package keeps for its composition and review, whatever their contracts say (project_org_initial_native_package_limits).
 const PACKAGE_COMPLETION_TOKENS=60_000;
 // Each role of a package and the field of the command that names its worker.
@@ -38,6 +40,8 @@ export type SmartFacts={
   metered?:boolean;
   /** The recorded ceiling a package without one of its own is written down with, where usage is only recorded. */
   ceilingMicrousd?:unknown;
+  /** The files in which the approved plan places the rules of its game and its computer player. */
+  registeredFiles?:readonly string[];
  };
 };
 
@@ -121,10 +125,16 @@ function completedPackage(command:Row,facts:SmartFacts,now:number):Row{
  const deadline=latestDeadline([...workers.map(w=>w?.deadline),facts.principal?.deadline,facts.projectDeadline],now);
  if(!object(command.tasks)||!deadline||!Number.isFinite(attempts))return command;
  const tasks:Row={...command.tasks};
- // The coding worker's exact files are the lead's decision; composition and review write nothing.
+ // Where the rules of a game and its computer player stand is decided by the approved plan, and no run of it starts without
+ // these files. The other files of the coding worker are the lead's decision; composition and review write nothing.
+ const files=object(tasks.development)&&Array.isArray(tasks.development.paths)?tasks.development.paths as unknown[]:[];
+ const missing=(facts.packages.registeredFiles??[]).filter(file=>!files.includes(file)),added=files.length>0&&files.length+missing.length<=RUN_FILES?missing:[];
+ if(added.length)tasks.development={...tasks.development as Row,paths:[...files,...added]};
  PACKAGE_WORKERS.forEach(([role],i)=>{tasks[role]=completedContract(tasks[role],{parentObjective:facts.principal?.objective,deadline,
   readOnly:role!=='development',assignments:{atMost:attempts},contextChars:contextChars(role,workers[i]!,command.milestoneIndex)});});
  const completed:Row={...command,tasks,deadline,maxAttempts:attempts};
+ const scope=Array.isArray(command.paths)?command.paths.map(String):[],outside=added.filter(file=>!scope.some(path=>path===file||path.endsWith('/')&&file.startsWith(path)));
+ if(scope.length&&outside.length)completed.paths=[...command.paths as unknown[],...outside];
  if(providerControlled)return completed;
  const [development,compose,review]=PACKAGE_WORKERS.map(([role])=>object(tasks[role])?positive((tasks[role] as Row).tokens):NaN);
  const needed=development+Math.max(PACKAGE_COMPLETION_TOKENS,compose+review);
