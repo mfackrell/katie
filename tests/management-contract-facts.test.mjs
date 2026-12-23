@@ -116,6 +116,8 @@ const packaged = (over = {}, task = {}) => ({action: 'commission_package', miles
 test('a package for a later milestone states the room its workers have until that milestone is current', async () => {
   // PostgreSQL gives the room of the assembled evidence only to the package of the current milestone.
   const s = session({phase: 'development', milestone: 0, reviewerInput: 12000});
+  // The reviewer was appointed later and is not in the team the project started with. Its own limit counts.
+  s.rows.work_projects[0].team = [agent.director, agent.developer];
   const [now, later] = await s.decide([packaged({milestoneIndex: 0}, {inventory: [{item: 'Rules', contextChars: 40000}]}), packaged({}, {inventory: [{item: 'Rules', contextChars: 40000}]})]);
   for (const [role, room] of [['compose', 16000], ['review', 12000]]) {
     assert.equal(now.tasks[role].inventory[0].contextChars, 40000, role);
