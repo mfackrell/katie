@@ -117,7 +117,11 @@ export function selectManagementEvidenceIds(bindings:AssignmentBinding[],statuse
    required(typeof status==='string'&&status.length>0,'missing assignment status');
    if(!terminal.has(status))selected.add(b.assignment_id);
   }
-  const latestComplete=history.find(b=>byStatus.get(b.assignment_id)?.status==='completed');
+  // The assignments of one mission are created at one moment, so which of them is the latest is chance. A lead decides about
+  // coded work by its coding assignment, and a finished planning step is not the result when the worker finished more of it.
+  const complete=history.filter(b=>byStatus.get(b.assignment_id)?.status==='completed'),key=(b:AssignmentBinding)=>byStatus.get(b.assignment_id)?.job_key;
+  const missionId=complete[0]&&byStatus.get(complete[0].assignment_id)?.mission_id,same=complete.filter(b=>missionId&&byStatus.get(b.assignment_id)?.mission_id===missionId);
+  const latestComplete=same.find(b=>key(b)==='implement')??same.find(b=>key(b)!=='plan')??complete[0];
   const latestFailure=history.find(b=>['failed','blocked','stopped'].includes(byStatus.get(b.assignment_id)?.status??''));
   // Completed management decisions are already in the durable decision ledger.
   // A ready/replacement decision does not cure the previous failure. Retain

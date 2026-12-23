@@ -483,7 +483,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   const composer=saved.jobs.find(x=>x.job_key==='compose')!;
   const revision={key:'revision',role:'revise',agent_id:composer.agent_id,instruction:'Resolve these substantive independent findings: '+review.findings.join('\n'),dependencies:['review']};
   // A saved instruction holds 5,000 characters. The request of a revision carries the complete findings in any case.
-  if((lineage||reading)&&revision.instruction.length>5000)revision.instruction=lineage?'Resolve every substantive finding of the independent review. They are listed complete in priorReviewFindings.':piece(revision.instruction,0,5000);
+  if(revision.instruction.length>5000)revision.instruction=lineage?'Resolve every substantive finding of the independent review. They are listed complete in priorReviewFindings.':piece(revision.instruction,0,5000);
   await commit({...review,blindCriteria:blind.text},[
    revision,
    {key:'review_again',role:'review',agent_id:job.agent_id,instruction:job.instruction,dependencies:['revision']},
