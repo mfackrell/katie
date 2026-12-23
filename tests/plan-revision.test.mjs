@@ -370,7 +370,7 @@ test('the writer learns every path and every scenario that its form refuses, by 
  assert.ok((await h.run('compose','compose',text(3),{result:first.saved})).commit);
  const told=h.inputs[1].shown.specificationValidationFeedback.split('\n');
  assert.equal(told.length,2);
- assert.match(told[0],/below app\/, apps\/, components\/, lib\/, public\/, tests\/ or docs\/, never one of these directories itself, in letters, digits and _ \. - \[ \] only, with no \.env, \.github or node_modules in it\. Refused: "tests\/"; "\.env"$/);
+ assert.match(told[0],/below app\/, apps\/, components\/, lib\/, public\/, tests\/ or docs\/, never one of these directories itself, in letters, digits and _ \. - \[ \] only, with no \.env, \.git, \.github, node_modules, package\.json, lock file, \.npmrc, vercel\.json or next\.config in it\. Refused: "tests\/"; "\.env"$/);
  assert.match(told[1],/never html, body, :root or \*\. Refused: "Reset the board"; "Reload"$/);
  // The rules themselves are what they were: one name for a directory below the root, one element for a text.
  assert.ok(validateProjectPlan(plan(4,{allowedPaths:['tests/board/']})));

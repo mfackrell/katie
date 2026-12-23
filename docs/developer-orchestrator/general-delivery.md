@@ -1293,6 +1293,10 @@ requirement is removed to make it fit.
   first draft it hears both rules, whether or not the repository could be read
   (`specificationPhaseRule`). Recovery does not take the names for a reason: a
   scenario about a wrong password is no missing permission.
+  A path is named once, a directory with its closing slash, and never one that a
+  release refuses (`releasePathDenied`): no package fits a path that is named
+  twice, a name without the slash allows one file, and a change of a protected
+  file is put back. Each of them stopped the project after its approval.
 - **When a size is measured.** The mission worker measures every draft of a
   plan before its review is paid for: a new draft, a saved draft and a
   composition that was taken over from an earlier mission. The project worker
