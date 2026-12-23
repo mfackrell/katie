@@ -638,9 +638,10 @@ export async function runMissionBatch(model=missionModel){
    const transientProvider=error instanceof MissionModelFailure&&['server_error','rate_limit_exceeded'].includes(String(error.partial.providerErrorCode));
    // HTTP clients may expose a transient status with only a generic message.
    // A real denial status must not become retryable because of response text.
+   // A refusal raised in PostgreSQL is an answer too, whatever words it quotes: only the way to it can fail.
    const transientTransport=diagnostic.httpStatus!==undefined
     ?[429,500,502,503,504].includes(diagnostic.httpStatus)
-    :/timeout|timed out|connection|fetch failed|429|rate limit|500|502|503|504/i.test(detail);
+    :!detail.startsWith('Mission state operation failed: {"code":"P0001"')&&/timeout|timed out|connection|fetch failed|429|rate limit|500|502|503|504/i.test(detail);
    const invalidSpecification=error instanceof MissionModelFailure&&!error.partial.repairContextOverflow&&typeof error.partial.specificationValidationFeedback==='string';
    const reconcileAcceptedDevelopment=claim.job.role==='development'&&claim.job.attempts<2;
    const unresolvedProvider=error instanceof MissionModelFailure&&error.partial.providerOutcomeUnresolved===true;
