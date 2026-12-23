@@ -19,7 +19,7 @@ import {runSpecialistResourceBatch} from './specialist-dispatch';
 import {announceBlockedRecoveryResources} from './recovery-budget';
 import {recoverSpecificationRoute} from './specification-route-recovery';
 import { projectRpc, projectRuns, milestoneEvidence, acceptanceBinding, getDevelopmentProjectContext, type Project, type Run } from './store';
-import {FINDINGS_ROOM,StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
+import {FINDINGS_ROOM,StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,planCapacityOfProject,planToSave,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
 import { projectClosure, projectImpediment, assertProjectAssessmentBinding } from './completion';
 import {runProjectRelease} from './release';
 import {resumeStandingProjects,type StandingDb,type StandingStart} from './standing-authorization';
@@ -295,7 +295,7 @@ async function advance(p: Project) {
             // The same text fails at every pass. A covered project gives it back to its writer with the reason; for any other one nothing changes.
             const revise=(reason:string)=>projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease,p_invalid:reason}).catch(()=>false);
             try {
-                spec = validateProjectPlan(parseJSON(m.result ?? ''));
+                spec = planToSave(p,source,validateProjectPlan(parseJSON(m.result ?? '')));
                 if(game&&!spec.game)throw Error('Game specification requires source-grounded rules and registered model/browser acceptance');
             } catch (error) {
                 if (await revise(error instanceof Error?error.message:'The reviewed plan is not a valid specification.')) return;
@@ -617,7 +617,7 @@ async function measureStoppedStart(request: {projectId:string;phase:string}): Pr
     if(mission.status!=='completed')return {};
     let spec: ReturnType<typeof validateProjectPlan>;
     try{spec=validateProjectPlan(parseJSON(mission.result??''));}catch{return {};}
-    return {server:await planCapacity(startDb(),p,spec,{projectText:0})};
+    return {server:await planCapacityOfProject(startDb(),p.id,spec,{projectText:0})};
 }
 async function reconcileParkedDispatch() {
     if(await dispatchOwnerRenewedNativeDevelopment())return true;

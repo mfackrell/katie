@@ -139,6 +139,52 @@ Before 20261222080000 only a Functional Director counted, although the Director 
 and the refusal named nothing: a Director that had staffed its areas with workers was refused in every session, and the
 work it had assigned never started.
 
+### The workers that carry the phases, and what the application decides itself
+
+Which team a project needs is no matter of judgment: one worker writes the code and the reports, another one that may not
+write code reviews them, and one of the two or a third one researches. `project_org_staff` is the one definition of these
+workers. It reads the direct workers of the Project Director: their tools, what their agents may do, their deadlines and
+dependencies, and whether the Director's own package names them; never a name, an area or a number of nodes. The opening rule,
+the teams of research, specification and assessment (`project_org_phase_team`), the first scope grant and the roles offered for
+the coding package follow it, and the direct package, its evidence and the closure ask only for this pair, whoever else reports
+to the Director. Independence follows from the tools: authority passes down only from a node's own tools, so nobody below a
+report without `development` can write code. A start is measured with the workers it runs with (`project_start_measure`), and the
+one repair of a refused research runs with them too (`recover_project_research`); its default team need not be appointed at all.
+
+For a covered project (`project_usage_metered`) the application makes three administrative decisions itself
+(`20261222111000_covered_projects_open_themselves.sql`). It makes them in the scheduler's own transaction, in an ordinary
+management session and through `project_org_decide`, so every check, contract and record is the one of a manager's own answer.
+No model is called, the session says `decidedBy: application`, and the project event is `application_decision`.
+
+| Decision | When | What it contains |
+|---|---|---|
+| The opening | while `project_org_plan_gap` names something, from the first scheduling of the project on, and again when the request changed or a needed worker is gone | the saved plan, or a plain one when there is none; an appointment for each role that nobody can carry, first from the project's own team; `ready`. Every appointed worker stays |
+| The contract of saved work | when a research, specification or assessment assignment can run and has no contract, and once more when it came back to its manager | the saved instruction, worker, capability and time |
+| The word to go on | before the coding package is ordered, once the manager was heard about the present step: it had the result of its own organization work before it and ordered more, or its last answer about research or specification was refused. Work it ordered is done first, and what came up since is put to it first | `ready`; an open question put to the manager goes one level up first |
+
+Work that a lead ordered goes on as its lead ordered it. The application gives no order and replaces none, and between the
+orders of one decision it decides nothing, as nobody is asked there (`project_org_orders_continue`). An order that waits for a
+worker whose time ended, or whose agent was archived, ends like one that was replaced, and its lead is flagged; it used to fail
+every pass, before anyone could be appointed. The same order again is refused, so its lead is not asked in every pass. When a
+worker is missing as the next version of a refused plan is due, it is appointed first (`project_org_plan_step`).
+
+The managers keep everything that needs judgment. The Director is asked after the research and may change its plan and its
+organization in any decision; its plan is part of the request of every phase that follows. What follows a specification needs no
+manager: an approved plan is saved, and a refused one is revised. The coding package, its evaluation and repairs, and the closure
+of an organization with Functional Directors are never decided by the application.
+When a project waits for its package and nobody was asked, the Director is asked, once, and again after each recovery interval;
+so a Director that never orders it is asked at that pace, not in every pass.
+
+Nobody above the Director of a covered project decides for it. Rule R7 of `project_org_supersede_exceptions` answers an exception
+that waits for the owner, one the Director raised for itself, and a routine one whose manager was asked about it. The answer
+grants nothing and weakens no security, privacy or review control; the Director reads it in its next session
+(`answeredExceptions`).
+
+A refused application decision changes nothing, leaves the session to its manager and is recorded as
+`application_decision_refused`. The application does not try the same decision again until the project was resumed, its owner said
+something or its work went on, so the manager's sessions keep their ordinary limits meanwhile. A project that is not covered
+keeps its manager's decisions and today's rule for the opening.
+
 ### Usage of a covered project is a record
 
 A lead sizes the work it hands out before anyone has done it. Those figures (the tokens of a contract, a worker, a package,
@@ -831,6 +877,13 @@ requirement is removed to make it fit.
   start too large is refused with the numbers. When several packages of one
   decision are too large, the refusal names each with the number of its command.
   Every start is measured once more directly before it is made.
+- **One increment.** One package carries the whole approved contract of a
+  project with a management organization, so its plan has one coding milestone.
+  The writer is told so. A valid plan in several cumulative milestones is saved
+  as that one increment (`singleIncrement`): their instructions in their order,
+  and the final contract, which the last milestone carries anyway. A plan is
+  measured in the form in which it is saved (`planToSave`). A provider trial and
+  a project without a management organization keep their milestones.
 - **Room for what comes later.** A plan is measured with room for what its
   starts gain after the approval: the package with its instruction and paths,
   the findings of a repair and the receipts of the finished work

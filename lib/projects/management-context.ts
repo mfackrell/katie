@@ -528,6 +528,10 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   (relevant.has(String(e.owner_id))||relevant.has(String(e.origin_id))))
   .map(e=>({id:e.id,origin_id:e.origin_id,owner_id:e.owner_id,reason:e.reason,detail:e.detail,status:e.status,
    created_at:e.created_at,...(e.resolution!=null?{resolution:e.resolution}:{})}));
+ // The latest answers given in the owner's place (project_org_supersede_exceptions, rule R7): what the manager goes on with.
+ const answered=sortedLatest(input.exceptions.filter(e=>e.status==='resolved'&&String(e.resolution??'').startsWith('answered:')
+  &&(e.owner_id===principalId||e.origin_id===principalId))).slice(0,3)
+  .map(e=>({id:e.id,reason:e.reason,detail:String(e.detail??'').slice(0,400),answer:e.resolution}));
  const externalDependencies=input.dependencies.filter(d=>!scope.contextIds.includes(String(d.depends_on)))
   .map(d=>{const node=topology.find(n=>n.id===d.depends_on);
    required(node,'unknown dependency target '+String(d.depends_on));
@@ -610,7 +614,7 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    development:(a.config as ManagementRow|null)?.development,
    reviewMode:(a.config as ManagementRow|null)?.reviewMode})),
   plans:input.plans,dependencies:input.dependencies,externalDependencyStatuses:externalDependencies,
-  scopeGrants:input.scopeGrants,exceptions,
+  scopeGrants:input.scopeGrants,exceptions,...(answered.length?{answeredExceptions:answered}:{}),
   recentDecisions:decisions.map(decisionReference),
   latestReplacementDecisions:scope.directIds.flatMap(id=>sortedLatest((input.decisions??[]).filter(d=>
    d.node_id===principalId&&Array.isArray(d.decision)&&d.decision.some(c=>c.action==='replace_leader'&&c.nodeId===id))).slice(0,1))
