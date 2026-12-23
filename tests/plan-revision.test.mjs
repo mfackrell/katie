@@ -89,10 +89,12 @@ let desk;
 // room: what the starts of a plan need, for the texts it is given for; every other plan has room.
 const room=planRoom(load),TOO_LARGE={version:1,fits:false,checks:[{name:'development.objective',chars:12640,limit:12000,milestone:1}]};
 const {executeClaim}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},...room,
+ '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:table=>({select:()=>({in:async(_column,ids)=>{assert.equal(table,'project_runs');
+  return desk.shown===null?{data:null,error:{message:'unavailable'}}:{data:ids.map(mission_id=>({mission_id,outcome:desk.shown?.[mission_id]??null})),error:null};}})})})},
  '@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},
  '@/lib/projects/start-capacity':{...room['@/lib/projects/start-capacity'],planCapacityOfProject:async(_db,_project,measured)=>desk.large?.has(digest(measured))?TOO_LARGE:{version:1,fits:true,checks:[]}},'@/lib/missions/store':{readMission:async id=>desk.missions.get(id),
  rpc:async(name,args)=>{assert.equal(name,'commit_mission_work');desk.commits.push(args);return true;}}})('@/lib/missions/worker');
-function mission({history=[],covered=true,profile=null,research='Reviewed research: the board needs no server.',evidence={},objective=OBJECTIVE,large}={}){
+function mission({history=[],covered=true,profile=null,research='Reviewed research: the board needs no server.',evidence={},objective=OBJECTIVE,large,shown}={}){
  const project=randomUUID(),recovery=selectPlanRevision(history),missions=new Map(),commits=[],inputs=[];
  for(const id of new Set(history.map(j=>j.mission_id)))missions.set(id,{mission:{id,project_id:project,project_kind:'specification',objective:OBJECTIVE,project_evidence:{}},jobs:history.filter(j=>j.mission_id===id)});
  const {text:_text,...reference}=recovery.checkpoint??{};
@@ -104,7 +106,7 @@ function mission({history=[],covered=true,profile=null,research='Reviewed resear
  // Runs one job. answer: what the model returns, or a function of what it is shown.
  const run=async(role,key,answer,{result=null,instruction='Produce the assigned specification.',dependencies=[]}={})=>{
   const job={id:randomUUID(),mission_id:m.id,job_key:key,role,agent_id:m.team[role==='review'?1:0].id,instruction,status:'running',payload:{},result,dependencies,attempts:1,lease:randomUUID()};
-  jobs.push(job);desk={missions,commits,large};
+  jobs.push(job);desk={missions,commits,large,shown};
   const model=async(claim,instructions,input)=>{
    const shown=JSON.parse(input.split('\nEvidence and candidate:\n').at(-1));inputs.push({key,instructions,input,shown});
    return {text:typeof answer==='function'?answer(shown):answer,model:'fixture'};
@@ -401,6 +403,22 @@ test('findings of any size reach the writer: a long instruction points to them, 
  }
 });
 
+test('what building and checking the product has shown stands where the approval of the plan stood',async()=>{
+ const history=written([[{text:text(1)},refusal(1)],[{text:text(2)},passed]]),ended=history[0].mission_id,finding='main-path: step 2 click "#move": the state still shows "Ready".';
+ const h=mission({history,shown:{[ended]:{superseded:true,reason:'plan_returned',findings:[finding]}}});
+ assert.match((await h.run('compose','compose',text(2))).error,/identical to one that the independent review refused/,'the approved text itself is no next version');
+ const {shown}=h.inputs[0];
+ assert.deepEqual(shown.previousPlan.specification,seen(text(2)));assert.equal(shown.priorReviewFindings[0].findings[0],finding);assert.match(shown.priorReviewFindings[0].summary,/had passed its review/);
+ assert.equal(shown.priorReviewFindings[1].findings[0],'Open point 1: the reset has no scenario.');
+ // A plan nothing was found about keeps its approval, and a plan is never written while the findings cannot be read.
+ // Without a verified commit nothing of the plan is in the repository; with one, the finished part is.
+ assert.match(shown.priorReviewFindings[0].summary,/nothing of it is in the repository/);
+ const built=mission({history,shown:{[ended]:{superseded:true,reason:'plan_returned',verifiedSha:'c'.repeat(40),findings:[finding]}}});await built.run('compose','compose',text(3));
+ assert.match(built.inputs[0].shown.priorReviewFindings[0].summary,/What is already built stays in the repository/);
+ const quiet=mission({history});await quiet.run('compose','compose',text(3));assert.equal(quiet.inputs[0].shown.priorReviewFindings.some(r=>r.findings.includes(finding)),false);
+ assert.match((await mission({history,shown:null}).run('compose','compose',text(3))).error,/could not be read/);
+});
+
 test('what a request leaves out has an order: the oldest reviews, the end of the research, the old text, and never the requirements',()=>{
  const request={objective:'o'.repeat(2000),projectEvidence:{reviewedResearch:{text:'r'.repeat(9000)}},previousPlan:{status:'EARLIER',specification:{body:'p'.repeat(9000)}},priorReviewFindings:[4,3,2,1].map(n=>({key:String(n),findings:[String(n).repeat(3000)]}))};
  const at=limit=>fittedPlanRequest(request,r=>JSON.stringify(r).length<=limit);
@@ -421,7 +439,7 @@ test('what a request leaves out has an order: the oldest reviews, the end of the
 // The real project worker on a recording store. answers: what the database says to a call; saved: rows of mission_assignments.
 const organization={'@/lib/projects/organization':{organizationProjectEvidence:async()=>desk.organization}},fitting=async()=>({version:1,fits:true,checks:[]});
 const {runProjectBatch}=modules({
- '@/lib/projects/start-capacity':{...modules(organization)('@/lib/projects/start-capacity'),measureStart:fitting,planCapacity:async()=>desk.capacity??fitting()},
+ '@/lib/projects/start-capacity':{...modules(organization)('@/lib/projects/start-capacity'),measureStart:async(_db,_project,_kind,_objective,evidence)=>({...await fitting(),fits:desk.fits?.(evidence)??true}),planCapacity:async()=>desk.capacity??fitting()},
  '@/lib/projects/store':{projectRpc:(...args)=>desk.projectRpc(...args),projectRuns:async()=>desk.runs,acceptanceBinding:c=>c,milestoneEvidence:async list=>desk.evidence(list)},
  '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>({from:table=>rows(table==='mission_assignments'?desk.saved:[])})},
  '@/lib/missions/store':{readMission:async id=>desk.missions.get(id)},'@/lib/agents/store':{readTask:async id=>({id})},
@@ -433,13 +451,13 @@ function rows(data){
  const q=Object.fromEntries(['select','update','eq','neq','not','in','is','lt','gt','order','range'].map(k=>[k,()=>q])),none=async()=>({data:null,error:null}),all=async()=>({data,error:null});
  return Object.assign(q,{limit:async()=>({data:[],error:null}),maybeSingle:none,single:none,returns:all,then:ok=>all().then(ok)});
 }
-function coordinator({project={},mission=null,runs=[],saved=[],answers={},organization={},capacity}){
- const calls=[],missions=new Map(runs.map(r=>[r.mission_id,{mission:{id:r.mission_id,project_id:null,status:r.outcome?.superseded?'blocked':'completed',result:r.kind==='research'?'Reviewed research: the board needs no server.':null},jobs:[]}]));
+function coordinator({project={},mission=null,runs=[],saved=[],answers={},organization={},capacity,fits}){
+ const calls=[],missions=new Map(runs.map(r=>[r.mission_id,{mission:{id:r.mission_id,project_id:null,status:r.status??(r.outcome?.superseded?'blocked':'completed'),result:r.kind==='research'?'Reviewed research: the board needs no server.':null},jobs:[]}]));
  const p={id:randomUUID(),actor_id:randomUUID(),chat_id:randomUUID(),objective:'Create a token board with a reset.',clarifications:'',repository_id:randomUUID(),repository_full_name:'example/board',status:'running',phase:'specification',
   spec:null,approval_hash:null,approved_hash:null,baseline_sha:'a'.repeat(40),verified_sha:null,preview:null,milestone_index:0,cycles:0,max_cycles:8,max_missions:64,token_allowance:600000,team:[],profile:'software',
   deadline:new Date(Date.now()+3600000).toISOString(),active_mission_id:mission?.id??null,lease:randomUUID(),detail:null,result:null,organization_version:1,...project};
  if(mission)missions.set(mission.id,{mission:{project_id:p.id,...mission},jobs:[]});
- const own={runs,saved,missions,organization,capacity,
+ const own={runs,saved,missions,organization,capacity,fits,
   evidence:list=>(own.milestones=list).map(r=>({phase:r.kind,missionStatus:r.outcome?.superseded?'blocked':'completed',result:missions.get(r.mission_id).mission.result,evidence:r.outcome??{}})),
   projectRpc:async(name,args)=>{
    calls.push({name,args:structuredClone(args)});
@@ -467,6 +485,16 @@ test('the project worker starts the next version from the newest saved plan, how
  // Another project keeps its bounds: the same refused plan does not start again without a figure that allows it.
  const other=coordinator({runs,saved:versions.flat(),answers:{project_usage_metered:false},project:{token_allowance:1000,max_missions:1}});await other.pass();
  assert.equal(other.started(),undefined);
+});
+
+test('attempts that ended without a result end no covered project, and the next research learns why the last one ended',async()=>{
+ const ended=(ordinal,detail)=>({kind:'research',mission_id:randomUUID(),ordinal,milestone_index:0,status:'blocked',outcome:detail?{superseded:true,reason:'mission_replaced',detail}:null}),three=[1,2,3].map(n=>ended(n));
+ const start=async(covered,runs,fits)=>{const c=coordinator({runs,project:{phase:'research',token_allowance:600000},answers:{project_usage_metered:covered},fits});await c.pass();return c;};
+ const goesOn=(await start(true,three)).started();assert.equal(goesOn.kind,'research');assert.equal('previousAttempt' in goesOn.evidence,false);
+ const other=await start(false,three);assert.equal(other.started(),undefined);assert.match(other.named('finish_work_project')[0].args.p_data.detail,/^Progress watchdog: three consecutive failed research attempts/);
+ const replaced=[ended(1,'The provider did not answer.'),ended(2,'The review refused: no source names the rules.')],told=(await start(true,replaced)).started();
+ assert.equal(told.evidence.previousAttempt.detail,'The review refused: no source names the rules.');assert.match(told.evidence.previousAttempt.note,/ended without a usable result, for this reason/);
+ assert.equal('previousAttempt' in (await start(true,replaced,evidence=>!evidence?.previousAttempt)).started().evidence,false,'without room for the reason the research starts without it');
 });
 
 test('a plan that passed its review without a valid form goes back to its writer in a covered project, and nothing changes in another one',async()=>{

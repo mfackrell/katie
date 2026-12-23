@@ -856,7 +856,7 @@ try{
  // Every blocked end carries one typed stop: kind, phase, whether the system may continue it, and the verifier summary.
  try{
   diagnostics.stop=nativeStop({kind:classifyNativeStop({error,gatewayFailure}),phase:error?.nativeStop?.phase??stopPhase,detail:diagnostics.failure,
-   verification:verificationStopSummary(diagnostics.lifecycleEvidence?.verification)});
+   verification:verificationStopSummary(diagnostics.lifecycleEvidence?.verification,NATIVE_RUN_POLICY,diagnostics.lifecycleEvidence?.review)});
   saveDiagnostics();
   console.log('NATIVE_RUN_STOP='+JSON.stringify({kind:diagnostics.stop.kind,phase:diagnostics.stop.phase,continuable:diagnostics.stop.continuable}));
   if(diagnostics.lifecycleEvidence?.verification&&diagnostics.stop.verification)console.log('NATIVE_VERIFICATION_SUMMARY_TAIL\n'+verificationLogTail(diagnostics.lifecycleEvidence.verification));

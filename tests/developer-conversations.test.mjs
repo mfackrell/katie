@@ -38,9 +38,10 @@ const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.Com
 const NEW=message=>({executionKind:'software_build',executionSourceQuote:message.slice(0,60).trim(),action:'new',sourceQuote:message.slice(0,60).trim()});
 const TALK=()=>({executionKind:'conversation',action:'same'});
 
-function fixture({purpose='developer',saved=null,answer=NEW,history=[],repos=[{id:repo,repository_full_name:'owner/inventory'}],guest=false}={}){
- const calls=[],prompts=[];
- const rpc=async(name,args)=>{calls.push({name,args:plain(args)});
+function fixture({purpose='developer',saved=null,answer=NEW,history=[],repos=[{id:repo,repository_full_name:'owner/inventory'}],guest=false,release=null}={}){
+ const calls=[],prompts=[],words=[];
+ // Null: no release of this project waits for his word.
+ const rpc=async(name,args)=>{if(name==='project_release_word'){words.push(plain(args));return release;}calls.push({name,args:plain(args)});
   const status=args.p_action==='stop'?'stopped':args.p_action==='pause'?'paused':'running';
   return {...(saved??project()),id:args.p_id,status,detail:args.p_action?`Project ${status}.`:'Researching.'};};
  const db={from:table=>({select(){return this;},eq(){return this;},order(){return this;},limit:async()=>({data:repos,error:null}),
@@ -65,7 +66,7 @@ function fixture({purpose='developer',saved=null,answer=NEW,history=[],repos=[{i
    resolveProjectTransition:router.resolveProjectTransition,savedDraftReply:null,effectiveRepoId:null,process:{env:{}},console:{...console,info(){},warn(){},error(){}},Map,Set,
   }));
  }
- return {run,calls,prompts,controls};
+ return {run,calls,prompts,controls,words};
 }
 
 test('an ordinary conversation starts, changes and resumes no project, whatever its text or its classification says',async()=>{
@@ -174,6 +175,18 @@ test('a wish to continue answers plainly when there is nothing to continue',asyn
   const f=fixture({saved:project(status),answer}),out=await f.run('ok go on with it');assert.match(out.projectReply,expected);assert.equal(f.calls.length,0,status);
  }
  const failed=fixture({saved:project('failed'),answer});await failed.run('ok go on with it');assert.deepEqual(failed.calls.map(c=>c.args.p_action),['resume']);
+});
+
+test('his word to a finished product that is not live yet decides about its release',async()=>{
+ const release='The release is stopped. The finished work is kept. Say "resume" to release it.';
+ for(const [control,message] of [['stop','call it off'],['pause','leave it for now'],['resume','ok go on with it']]){
+  const f=fixture({saved:project('completed'),release,answer:()=>({control,action:'same',executionKind:'conversation'})}),out=await f.run(message);
+  assert.ok(out.projectReply.includes(release),control);assert.equal(f.calls.length,0);
+  assert.deepEqual(f.words,[{p_project:id,p_actor:actor,p_chat:chat,p_word:control}]);
+ }
+ // A project at work is stopped as before; nobody asks about a release.
+ const working=fixture({saved:project(),release,answer:()=>({control:'stop',action:'same',executionKind:'conversation'})});
+ await working.run('call it off');assert.deepEqual([working.words,working.calls.map(c=>c.args.p_action)],[[],['stop']]);
 });
 
 test('status and requirement changes are read by meaning in the saved project',async()=>{

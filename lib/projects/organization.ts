@@ -610,7 +610,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const project=projectRecord.data as {objective:string;team:string[];approved_hash?:string|null;phase?:string|null;milestone_index?:number;cycles?:number;max_cycles?:number};
  // Fetch direct-report contracts and active decision inputs; older assignments
  // remain in PostgreSQL. Complete, ordered pages avoid PostgREST row truncation.
- const [focused,bindings,team,grants,plans,dependencies,ownedExceptions,originExceptions,packages,workerContracts,work,decisions]=await Promise.all([
+ const [focused,bindings,team,grants,plans,dependencies,ownedExceptions,originExceptions,savedPackages,workerContracts,work,decisions]=await Promise.all([
   managementRowsByIds<ManagementNode>(scope.contextIds,ids=>db.from('project_organization_nodes').select('*').in('id',ids),'id'),
   completeManagementRows<AssignmentBinding>(()=>db.from('project_organization_assignments').select('assignment_id,node_id,created_at').in('node_id',scope.decisionIds),'assignment_id'),
   managementRowsByIds<ManagementRow>(project.team??[],ids=>db.from('managed_agents').select('id,config,archived').in('id',ids),'id'),
@@ -624,6 +624,8 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   completeManagementRows<ManagementRow>(()=>db.from('project_organization_work').select('*').eq('project_id',claim.mission.project_id).in('node_id',scope.decisionIds),'id'),
   completeManagementRows<ManagementRow>(()=>db.from('project_organization_decisions').select('id,node_id,assignment_id,decision,created_at').eq('project_id',claim.mission.project_id).in('node_id',scope.decisionIds),'id'),
  ]);
+ // A package belongs to the plan it was commissioned for; the packages of an earlier plan are history.
+ const packages=savedPackages.filter(p=>p.scope_hash===project.approved_hash);
  const statuses=await managementRowsByIds<AssignmentStatus>(bindings.map(b=>b.assignment_id),
   ids=>db.from('mission_assignments').select('id,status,updated_at,mission_id,job_key').in('id',ids),'id');
  const previousMissionId=(claim.mission.project_evidence as ManagementRow|null)?.previousMissionId;
@@ -653,7 +655,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  const milestonePackages=project.phase==='development'&&project.approved_hash&&typeof project.milestone_index==='number'
   ?await completeManagementRows<ManagementRow>(()=>db.from('project_work_packages')
    .select('id,manager_id,milestone_index').eq('project_id',claim.mission.project_id)
-   .eq('milestone_index',project.milestone_index!),'id'):[];
+   .eq('scope_hash',project.approved_hash!).eq('milestone_index',project.milestone_index!),'id'):[];
  // The receipt's original roster has no development worker. A direct coder
  // that exists now is therefore a committed new worker, not an appointment
  // proposed in this model response. Keep this restriction local to the signed

@@ -1,6 +1,8 @@
 // Policy values of the general project release phase. They are configuration,
 // not logic: every wait, retry bound and timeout of lib/projects/release.ts is
 // named here once. None of them belongs to one particular project.
+import deliveryPolicy from '@/config/delivery-policy.json';
+
 export type ReleasePolicy = {
   /** Lease of one release row for one scheduler tick (seconds). */
   leaseSeconds: number;
@@ -10,7 +12,7 @@ export type ReleasePolicy = {
   dispatchGraceSeconds: number;
   /** Dispatches of one phase of one attempt before the release fails typed (the database refuses more than 5). */
   maxDispatches: number;
-  /** Integration attempts (a moved default branch starts a new one) before the release fails typed (the database refuses more than 10). */
+  /** Integration attempts (a moved default branch starts a new one) before the release fails typed (the database refuses more than 10, of a covered project more than 99). */
   maxAttempts: number;
   /** Deployed acceptance runs per deployment before a failing acceptance is final. */
   maxAcceptanceAttempts: number;
@@ -37,6 +39,8 @@ export type ReleasePolicy = {
     checkGraceSeconds: number };
   /** Closing the issue of a released project: after this long the release closes with the typed impediment instead (seconds). */
   closureTimeoutSeconds: number;
+  /** A failed release of a covered project is tried again after this long, twice as long after every further failure up to the longest pause (seconds). */
+  wayBack: { firstSeconds: number; mostSeconds: number };
 };
 
 export const RELEASE_POLICY: ReleasePolicy = Object.freeze({
@@ -55,4 +59,5 @@ export const RELEASE_POLICY: ReleasePolicy = Object.freeze({
   production: Object.freeze({ noticeSeconds: 6 * 3600, slowAfterSeconds: 24 * 3600, timeoutSeconds: 14 * 24 * 3600,
     requestRetrySeconds: 15 * 60, requestRetryMaxSeconds: 2 * 3600, requestLimit: 500, checkGraceSeconds: 15 * 60 }),
   closureTimeoutSeconds: 6 * 3600,
+  wayBack: Object.freeze({ firstSeconds: deliveryPolicy.upkeep.proposalRetrySeconds, mostSeconds: deliveryPolicy.upkeep.proposalRetryMaxSeconds }),
 });

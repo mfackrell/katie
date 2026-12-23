@@ -143,6 +143,11 @@ export async function handleProjectChat(input: {
     const live = !!p && !['completed', 'stopped', 'failed'].includes(p.status);
     if (!spoken && !pasted && live && meant === 'unclear')
         return reply(p!, 'Do you want me to stop this project, pause it, or leave it as it is? Nothing has changed yet.');
+    // A finished product that is not live yet: his word decides about its release.
+    if (p?.status === 'completed' && (command === 'stop' || command === 'pause' || command === 'resume')) {
+        const told = await projectRpc<string | null>('project_release_word', { p_project: p.id, p_actor: input.actorId, p_chat: input.chatId, p_word: command });
+        if (told) return reply(p, told);
+    }
     if (!live && (command === 'stop' || command === 'pause'))
         return 'No project is running in this conversation, so there is nothing to stop.';
     if (command === 'resume' && !spoken && p && (p.status === 'completed' || p.status === 'stopped'))

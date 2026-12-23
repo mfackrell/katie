@@ -1051,6 +1051,10 @@ export async function maintainDeliveryAuthorizations(){
    }
    // The same impediment on an unchanged state waits for its retry delay; any change of state is retried at once.
    if(await backsOff(authority,task.id,snapshotHash))continue;
+   // A run that ended with what an earlier one had started with gets no further run under the same plan of the project: the plan settles it first.
+   const settled=await db.rpc<boolean>('project_coding_plan_ended',{p_task:task.id});
+   if(settled.error)console.error('[Developer] An ended coding run could not be compared with the one before it',databaseMessage(settled.error).slice(0,300));
+   if(settled.data===true)continue;
    if(typeof action==='object')throw new LifecycleImpediment(action.impediment);
    summary.acted++;
    if(action==='continue'){

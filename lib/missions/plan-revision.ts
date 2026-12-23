@@ -1,5 +1,6 @@
 import {canonical,digest,specificationView,projectPlanSchema,validateProjectPlan,GAME_SPECIFICATION_LIMIT,SPECIFICATION_LIMIT} from '@/lib/projects/contract';
 import {savedPlanText,specificationFindings} from '@/lib/projects/specification-recovery';
+import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {readMission} from './store';
 import {parseJSON,type Assignment,type Mission} from './types';
 
@@ -11,6 +12,9 @@ type Handover={savedSpecificationCheckpoint?:{status?:string;sourceMissionId?:st
  specificationRecovery?:{priorReviews?:Row[];diagnostics?:Array<{detail?:string}>}}|null;
 const contentHash=(text:unknown)=>{try{return digest(parseJSON(String(text)));}catch{return null;}};
 
+const SHOWN_LATER='This version had passed its review. Building and checking the product has then shown these points, which the next version has to settle. ',
+ BUILT='What is already built stays in the repository, so a milestone that needs no further change is left out.',
+ NOT_BUILT='No part of it was finished, so nothing of it is in the repository: the next version again describes the complete work.';
 /** The reviews of the earlier versions, the text the next version starts from, and every text that a review refused. The ones that were
  * refused for what the owner asks now are in stillRefused: new words of the owner can make an unchanged text right. */
 export async function planLineage(mission:Mission,current:Assignment[]){
@@ -18,7 +22,13 @@ export async function planLineage(mission:Mission,current:Assignment[]){
  const ids=[...new Set([...references.map(r=>r.sourceMissionId),checkpoint?.sourceMissionId].filter((id):id is string=>typeof id==='string'))];
  const sources=await Promise.all(ids.map(id=>readMission(id)));
  if(sources.some(s=>s.mission.project_id!==mission.project_id||s.mission.project_kind!=='specification'))throw Error('A saved plan does not belong to this project');
- const jobs=sources.flatMap(s=>s.jobs),source=checkpoint?.status==='revise'?jobs.find(j=>j.id===checkpoint.sourceJobId):undefined;
+ // What building and checking the product has shown about an approved plan (project_org_return_plan) stands where its approval stood.
+ const ended=ids.length?await getSupabaseAdminClient().from('project_runs').select('mission_id,outcome').in('mission_id',ids):null;
+ if(ended?.error)throw Error('The findings about an approved plan could not be read');
+ const shown=new Map(((ended?.data??[]) as {mission_id:string;outcome:{findings?:unknown;verifiedSha?:string|null}|null}[]).filter(r=>Array.isArray(r.outcome?.findings)).map(r=>[r.mission_id,r.outcome!]));
+ const jobs=sources.flatMap(s=>s.jobs).map((j):Assignment=>j.role==='review'&&j.result?.verdict==='pass'&&shown.has(j.mission_id)
+  ?{...j,result:{...j.result,verdict:'changes_requested',summary:SHOWN_LATER+(shown.get(j.mission_id)!.verifiedSha?BUILT:NOT_BUILT),findings:shown.get(j.mission_id)!.findings}}:j);
+ const source=checkpoint?.status==='revise'?jobs.find(j=>j.id===checkpoint.sourceJobId):undefined;
  // What the owner asks for, without what the organization adds to the objective.
  const asked=(m:Mission)=>JSON.stringify([m.objective.split('\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE')[0],(m.project_evidence as {ownerClarifications?:unknown}|null)?.ownerClarifications??null]);
  const sameWords=new Set([mission.id,...sources.filter(s=>asked(s.mission)===asked(mission)).map(s=>s.mission.id)]);

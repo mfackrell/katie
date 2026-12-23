@@ -32,6 +32,7 @@ function load(entry, {realAdmin = false} = {}) {
     let path = name.startsWith('@/') ? resolve(name.slice(2)) : resolve(name);
     if (path in overrides) return overrides[path];
     if (path.endsWith('.mjs')) return native(path);
+    if (path.endsWith('.json')) return JSON.parse(readFileSync(path, 'utf8'));
     if (!path.endsWith('.ts')) path = existsSync(path + '.ts') ? path + '.ts' : resolve(path, 'index.ts');
     if (cache.has(path)) return cache.get(path);
     const exports = {}; cache.set(path, exports);
@@ -110,6 +111,7 @@ function world(options = {}) {
   // What the database raises for a call it refuses.
   const refuse = (code = 'PROJECT_RELEASE_EVIDENCE_INVALID') => Object.assign(Error(code), {refusal: true});
   const store = async (name, a) => {
+    if (name === 'project_release_way_back') return {tried: [], failed: []};
     w.events.push(name + (a.p_to ? ':' + a.p_to : a.p_kind ? ':' + a.p_kind : ''));
     if (name === 'project_release_claim') return row().closed_at || row().state === 'failed' ? null : set({lease: randomUUID()});
     if (name === 'project_release_yield') return true;
@@ -509,6 +511,46 @@ test('release: a moved default branch before the merge re-integrates, bounded by
   await x.tick();
   assert.equal(x.row.state, 'failed');
   assert.equal(x.row.failure_reason, 'base_moved');
+});
+
+test('release: a release pull request that a person closed ends the release as his no, whatever else has changed', async () => {
+  const at = async (state, pull, head = BASE) => {
+    const w = world(), {get} = w.gh.pulls, end = change => {
+      w.gh.pulls.get = async a => ({data: {...(await get(a)).data, ...change}});
+      w.head = head;
+    };
+    if (state === 'integrating') { await w.until('integrating'); end(pull); }
+    else {
+      await w.until('qualifying');
+      w.qualification = {status: 'completed', conclusion: 'success'};
+      await w.until('preview_verified');
+      end(pull);
+    }
+    for (let i = 0; i < 4 && w.row.state === state; i++) await w.tick();
+    return [w.row.state, w.row.failure_reason, w.dispatches.filter(d => d.phase === 'merge').length];
+  };
+  const closed = {state: 'closed', merged: false};
+  assert.deepEqual(await at('integrating', closed), ['failed', 'pull_request_not_open', 0]);
+  assert.deepEqual(await at('preview_verified', closed), ['failed', 'pull_request_not_open', 0]);
+  assert.deepEqual(await at('preview_verified', closed, MOVED), ['failed', 'pull_request_not_open', 0]);
+  // A merge by hand closes it too and moves the default branch: the release goes on from the newest state.
+  assert.deepEqual(await at('preview_verified', {state: 'closed', merged: true}, MOVED), ['requested', null, 0]);
+});
+
+test('release: a release that its owner holds and an older version end before the next step, and a failed look at the way back stops nothing', async () => {
+  for (const [code, reason, text] of [['PROJECT_RELEASE_STOPPED', 'stopped_by_owner', /It goes on when its owner says "resume"/],
+    ['PROJECT_RELEASE_SUPERSEDED', 'superseded', /A newer finished version uses the same files/]]) {
+    const w = world(), {rpc} = w;
+    w.rpc = async (name, a) => { if (name === 'project_release_transition') throw Error(code); return rpc(name, a); };
+    await w.tick();
+    assert.deepEqual([w.row.state, w.row.failure_reason], ['failed', reason]);
+    assert.match(w.published.at(-1), text);
+  }
+  const w = world(), {rpc} = w, asked = [];
+  w.rpc = async (name, a) => { if (name === 'project_release_way_back') { asked.push(a); throw Error('unavailable'); } return rpc(name, a); };
+  await w.tick();
+  assert.equal(w.row.state, 'integrating');
+  assert.deepEqual(asked, [{p_first: RELEASE_POLICY.wayBack.firstSeconds, p_most: RELEASE_POLICY.wayBack.mostSeconds}]);
 });
 
 test('release: an expired handoff is dispatched again under a new ticket, a bounded number of times', async () => {

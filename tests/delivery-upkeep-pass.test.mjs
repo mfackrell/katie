@@ -38,9 +38,10 @@ const needsOwner={state:'none',stale:false,capacity:null,snapshotHash:'h'.repeat
 // of a task (by task id; an Error is a failed read). pauses: the recorded waits of a task, like claims. saved: the
 // position a stopped task goes on from (by task id; an Error is a failed read). refused: the error a
 // continuation meets; goingOn: the tasks that went on in the meantime.
-// plans: the plan the newest approval of a task holds (by task id).
-function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],runs={},limits=policy,now=NOW,live={},plans={},claims={},losses={},pauses={},saved={},refused=null,goingOn=[],impediment={},qualified=null,release='c'.repeat(40)}){
- const seen={savedReads:[],pauseReads:[],statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],runLooks:[],grantReads:[],impediments:[],named:[],claimReads:[],lossReads:[],paused:[],committed:[],releaseAsked:0};
+// plans: the plan the newest approval of a task holds (by task id). refuted: the tasks whose last run the plan of the
+// project settles, or null when that cannot be read.
+function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],runs={},limits=policy,now=NOW,live={},plans={},claims={},losses={},pauses={},saved={},refused=null,goingOn=[],impediment={},qualified=null,release='c'.repeat(40),refuted=[]}){
+ const seen={compared:[],savedReads:[],pauseReads:[],statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],runLooks:[],grantReads:[],impediments:[],named:[],claimReads:[],lossReads:[],paused:[],committed:[],releaseAsked:0};
  const answer=(table,calls)=>{
   const where=(kind,column)=>calls.find(call=>call[0]===kind&&call[1]===column)?.[2];
   if(table==='work_projects')return {data:[{id:'project',active_mission_id:'mission'}],error:null};
@@ -74,6 +75,7 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],ru
    returns:async()=>shaped(answer(table,calls),calls),maybeSingle:async()=>{const rows=shaped(answer(table,calls),calls);return {data:rows.data[0]??null,error:null};}};return q;},
   rpc:async(name,args)=>{
    if(name==='developer_delivery_capacity')return {data:{plan:plans[args.p_task]??null},error:null};
+   if(name==='project_coding_plan_ended'){seen.compared.push(args.p_task);return refuted===null?{data:null,error:{message:'unavailable'}}:{data:refuted.includes(args.p_task),error:null};}
    assert.equal(name,'benchmark_lifecycle_live');seen.live.push(args.p_task);return {data:live[args.p_task]??needsOwner,error:null};}};
  const context={Date:clock(now),process:{env:{KATIE_NATIVE_BENCHMARK_DISPATCH:'enabled',VERCEL_ENV:'production',VERCEL_GIT_COMMIT_SHA:release}},console:{warn(){},error(){},info(){}},
   getSupabaseAdminClient:()=>db,deliveryPolicy:{upkeep:limits},...upkeepHelpers,
@@ -151,6 +153,15 @@ test('the tasks the pass always read keep their gates',async()=>{
  const gate=loop.indexOf("if(task.status==='dispatching'&&!firstRunCandidate(task.external)&&(authority.revoked_at!==null||Date.parse(authority.deadline)>Date.now()||await coverage(authority)!==true))continue;");
  assert.ok(gate>0&&gate<loop.indexOf('summary.inspected++;')&&gate<loop.indexOf("'benchmark_lifecycle_live'"));
  assert.equal(upkeep.split('standingAuthorization(').length-1,1);
+});
+
+test('a run that ended with what an earlier one had started with gets no further run under the same plan of the project',async()=>{
+ const blocked=id=>({id,status:'blocked',repository_full_name:'owner/repo',external:{developerApprovalId:'a-'+id,developerDispatchSince:old,attempted:true,receipt:{outcome:'BLOCKED',run_id:5,stop:'no_progress',continuable:false}}});
+ const tasks=[blocked('t-ended'),blocked('t-open')],approvals=[approval('a-t-ended','t-ended'),approval('a-t-open','t-open')];
+ const h=pass({tasks,approvals,refuted:['t-ended']}),summary=await h.summary;
+ assert.deepEqual([h.seen.compared,h.seen.proposed,h.seen.impediments,summary.acted],[['t-ended','t-open'],['t-open'],[],1]);
+ const unread=pass({tasks,approvals,refuted:null});await unread.summary;
+ assert.deepEqual(unread.seen.proposed,['t-ended','t-open'],'an answer that cannot be read changes nothing');
 });
 
 test('a claimed dispatch that stayed silent is checked by the pass, dispatching or submitted, lapsed or not',async()=>{

@@ -561,6 +561,8 @@ async function integrating(ctx: Ctx): Promise<number> {
   if (commit.data.parents.length !== 1 || commit.data.parents[0].sha !== base)
     return invalid('integration_invalid', 'The integration commit is not a single commit on the reported base.');
   const p = pull.data;
+  // Closed without a merge: a person said no. That holds, whatever else has changed.
+  if (p.state === 'closed' && !p.merged) return invalid('pull_request_not_open', 'The release pull request was closed.');
   if (p.state !== 'open' || p.draft || p.head.sha !== integration || p.head.ref !== branch || p.head.repo?.full_name !== r.repository || p.base.ref !== defaultBranch)
     return invalid('pull_request_invalid', 'The release pull request does not present the integration commit to the default branch.');
   if (head.data.object.sha !== base) return ctx.reintegrate('base_moved', {baseSha: base, observedBase: head.data.object.sha, integrationSha: integration, prNumber: pr});
@@ -622,7 +624,7 @@ async function previewVerified(ctx: Ctx): Promise<number> {
     'The default branch of the repository changed during the release.');
   const [head, pull] = await Promise.all([ctx.gh.git.getRef({...ctx.repo, ref: 'heads/' + defaultBranch}),
     ctx.gh.pulls.get({...ctx.repo, pull_number: r.pr_number!})]);
-  if (head.data.object.sha !== r.base_sha)
+  if (head.data.object.sha !== r.base_sha && (pull.data.state === 'open' || pull.data.merged))
     return ctx.reintegrate('base_moved', {baseSha: r.base_sha, observedBase: head.data.object.sha, integrationSha: r.integration_sha, prNumber: r.pr_number});
   if (pull.data.state !== 'open' || pull.data.draft || pull.data.head.sha !== r.integration_sha)
     return ctx.fail(pull.data.head.sha !== r.integration_sha ? 'integration_head_changed' : 'pull_request_not_open',
@@ -1182,6 +1184,10 @@ function timeoutReason(row: ReleaseRow): string {
 export async function advanceProjectRelease(deps: ReleaseDeps): Promise<ReleaseTick> {
   // Only the production runtime drives releases; any other runtime leaves the shared state alone.
   if (deps.env.VERCEL_ENV !== 'production') return {claimed: 0, reason: 'not_production_runtime'};
+  // A failed release of a covered project is tried again after a growing pause. A fault here never stops the other releases.
+  await deps.rpc<{failed?: unknown[]} | null>('project_release_way_back', {p_first: deps.policy.wayBack.firstSeconds, p_most: deps.policy.wayBack.mostSeconds})
+    .then(answer => { for (const one of answer?.failed ?? []) console.warn('[Projects] A failed release could not be tried again', one); })
+    .catch(error => console.error('[Projects] Failed releases could not be tried again', {detail: short(error)}));
   const claimed = await deps.rpc<ReleaseRow | null>('project_release_claim', {p_lease_seconds: deps.policy.leaseSeconds});
   if (!claimed || typeof claimed !== 'object' || typeof claimed.id !== 'string' || typeof claimed.lease !== 'string'
     || !(claimed.state in steps)) return {claimed: 0};
@@ -1203,6 +1209,10 @@ export async function advanceProjectRelease(deps: ReleaseDeps): Promise<ReleaseT
       if (code === 'PROJECT_RELEASE_LEASE_LOST' || code === 'PROJECT_RELEASE_TERMINAL') action = 'superseded';
       else if (code === 'PROJECT_RELEASE_NOT_AUTHORIZED')
         await ctx.fail('release_not_authorized', {state}, 'The committed owner authorization of this project does not (or no longer) cover release to production.');
+      else if (code === 'PROJECT_RELEASE_SUPERSEDED')
+        await ctx.fail('superseded', {state}, 'A newer finished version uses the same files. This one stays as it is, so that the newer work is not undone.');
+      else if (code === 'PROJECT_RELEASE_STOPPED')
+        await ctx.fail('stopped_by_owner', {state}, 'The release was stopped. It goes on when its owner says "resume".');
       else if (code === 'PROJECT_RELEASE_PROJECT_CHANGED')
         await ctx.fail('project_changed', {state}, 'The project is no longer the completed project with the verified head and acceptance contract this release was requested for.');
       else {

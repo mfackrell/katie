@@ -231,11 +231,14 @@ export function verificationReviewText(verification,policy=NATIVE_RUN_POLICY){
  return clip(lines.join('\n'),policy.reviewFindingsLimit);
 }
 
-// Bounded verification part of a typed stop.
-export function verificationStopSummary(verification,policy=NATIVE_RUN_POLICY){
+// Bounded verification part of a typed stop. When every check passes and the review of this candidate still refuses, what
+// the review demands is what the run has shown.
+export function verificationStopSummary(verification,policy=NATIVE_RUN_POLICY,review=null){
  if(!verification||typeof verification.passed!=='boolean'||verification.pending===true)return undefined;
  const structured=structuredOf(verification),facts=structured?verificationFacts(structured):{};
- const summary=structured?(structured.summary||'Stages: '+stageList(structured)):String(verification.detail??'').slice(-policy.stopSummaryLimit);
+ const refused=verification.passed&&review?.verdict==='changes_requested'&&review.reviewedHeadSha===verification.head;
+ const seen=(review?.visualEvidence?.profiles??[]).filter(profile=>!profile.passed).map(profile=>'Visual '+profile.id+': '+profile.findings);
+ const summary=refused?['Independent review: '+review.findings,...seen].join('\n'):structured?(structured.summary||'Stages: '+stageList(structured)):String(verification.detail??'').slice(-policy.stopSummaryLimit);
  return {head:verification.head??null,passed:verification.passed,failedStages:facts.failedStages??verification.failedStages??[],
   failures:facts.failures??verification.failures??0,summary};
 }

@@ -170,6 +170,10 @@ test('the standing resume is one database call per pass; the database alone deci
   await assert.rejects(resumeStandingProjects(db({data: null, error: {message: '{"message":"permission denied for function project_standing_resume_due"}'}})), /Standing management retry unavailable: permission denied/);
   for (const data of [null, {}, {resumed: 'yes'}])
     await assert.rejects(resumeStandingProjects(db({data, error: null})), /Standing management retry returned no result/);
+  // A project whose retry raised is named with its reason, and the others go on.
+  const told = [], failed = [{projectId: standing, reason: 'broken'}];
+  assert.deepEqual(await resumeStandingProjects(db({data: {resumed: [round], failed}, error: null}), undefined, (message, detail) => told.push([message, detail])), [round]);
+  assert.deepEqual(told, [['Standing retry of one project failed', failed[0]]]);
 });
 
 test('the evidence stop is lifted only on a measurement that fits, passed back to the database for that one project', async () => {
@@ -260,13 +264,12 @@ test('a start that did not fit is measured by this server, and only the database
   assert.deepEqual((await run({attest: [evidence, asked], start: async () => composed})).sent.map(([, args]) => args.p_project), [project]);
 });
 
-test('every scheduler pass offers the standing resume, after the delivery upkeep, and a failure never stops the batch', () => {
+test('every scheduler pass offers the standing resume first, and a failure never stops the batch', () => {
   const worker = readFileSync(new URL('../lib/projects/worker.ts', import.meta.url), 'utf8');
   const batch = worker.slice(worker.indexOf('export async function runProjectBatch()'));
   const maintenance = batch.slice(batch.indexOf('const maintenance=(async()=>{'), batch.indexOf('})();try {'));
-  const upkeep = maintenance.indexOf('await Promise.resolve().then(maintainDeliveryAuthorizations)');
   const resume = maintenance.indexOf('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,');
-  assert.ok(upkeep > 0 && resume > upkeep, 'the resume follows the delivery upkeep inside the maintenance sequence');
+  assert.ok(resume > 0 && resume === maintenance.indexOf('await '), 'nothing comes before the resume: a request without an answer would use up the time of the pass');
   assert.ok(maintenance.slice(resume).replace(/\s+/g, ' ').startsWith('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb, ' +
     'request=>preflightManagementContext(request.projectId,request.managerId,false,false,undefined,request.assignmentId), '),
     'the measurement is the production evidence assembler for the failed assignment of that manager: no model call, no chosen limit');

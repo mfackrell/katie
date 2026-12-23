@@ -493,7 +493,7 @@ async function advance(p: Project) {
     // expensive child mission. Superseded scope revisions are not failed work.
     const attempts = runs.filter(r => r.kind === p.phase && r.milestone_index === p.milestone_index &&
         !r.outcome?.superseded);
-    if (attempts.length >= 3 && !p.active_mission_id && !recovery?.checkpoint&&!continuation) {
+    if (!covered && attempts.length >= 3 && !p.active_mission_id && !recovery?.checkpoint&&!continuation) {
         // A checkpoint recovery is a one-time, explicitly budget-fenced
         // exception to the historical failures watchdog. It authorizes ONE
         // new specification child, not infinite repeats of a failing phase.
@@ -613,6 +613,13 @@ async function advance(p: Project) {
         if(size.fits){objective=stated;capacity=size;}
     }
     capacity??=await measure(objective);
+    // The next research learns why the last one ended, when its start still has room for the reason.
+    const ended=covered&&p.phase==='research'?[...runs].reverse().find(r=>r.kind==='research'&&r.outcome?.reason==='mission_replaced')?.outcome:undefined;
+    if(ended&&capacity.fits){
+        const plain=startEvidence;startEvidence={...plain,previousAttempt:{detail:ended.detail,note:'The last attempt at this research ended without a usable result, for this reason.'}};
+        const told=await measure(objective);
+        if(told.fits)capacity=told;else startEvidence=plain;
+    }
     if(!capacity.fits){await tooLarge(capacity);return;}
     await finish('child', { kind: p.phase, objective, evidence: startEvidence });
 }
@@ -768,6 +775,14 @@ export async function runProjectBatch() {
  // Limit maintenance fan-out to two DB-using operations at a time; retain
  // independent mission execution and run all maintenance even after failures.
  const maintenance=(async()=>{
+    // First, because everything after it can use up the time of the pass: a covered project that a stop blocked returns
+    // to running after its retry delay. Two stops are lifted only on this server's own measurement, without a model
+    // call: a manager's evidence and a start that did not fit.
+    await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,
+        request=>preflightManagementContext(request.projectId,request.managerId,false,false,undefined,request.assignmentId),
+        (message,detail)=>console.warn('[Projects] '+message,detail),measureStoppedStart))
+      .then(rounds=>{for(const round of rounds)console.info('[Projects] Standing retry started',{project:round.projectId,kind:round.kind,manager:round.managerId,round:round.round});})
+      .catch(error=>{console.error('[Projects] Standing management retry failed',error instanceof Error?error.message:'Unknown failure');});
     await Promise.all([
       runSpecialistResourceBatch().catch(error=>{console.error('[Projects] Specialist forecast execution failed',error instanceof Error?error.message:'Unknown failure');}),
       reconcileParkedDispatch().catch(error=>{console.error('[Projects] Parked dispatch recovery failed',error instanceof Error?error.message:'Unknown failure');})
@@ -784,13 +799,6 @@ export async function runProjectBatch() {
     // Every blocked native development task is continued under its owner decision or has one live owner
     // proposal. Deferred through then(): a failure, or a build without this upkeep, never stops the batch.
     await Promise.resolve().then(maintainDeliveryAuthorizations).catch(error=>{console.error('[Projects] Delivery authorization upkeep failed',error instanceof Error?error.message:'Unknown failure');});
-    // A covered project that a named stop blocked returns to running after its retry delay. Two stops are lifted only
-    // on this server's own measurement, without a model call: a manager's evidence and a start that did not fit.
-    await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,
-        request=>preflightManagementContext(request.projectId,request.managerId,false,false,undefined,request.assignmentId),
-        (message,detail)=>console.warn('[Projects] '+message,detail),measureStoppedStart))
-      .then(rounds=>{for(const round of rounds)console.info('[Projects] Standing retry started',{project:round.projectId,kind:round.kind,manager:round.managerId,round:round.round});})
-      .catch(error=>{console.error('[Projects] Standing management retry failed',error instanceof Error?error.message:'Unknown failure');});
  })();try { const p = await projectRpc<Project | null>('claim_work_project'); if (!p)
     return { claimed: 0 }; try {
     await advance(p);
