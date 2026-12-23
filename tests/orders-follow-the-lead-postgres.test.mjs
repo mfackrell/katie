@@ -12,6 +12,8 @@ const read = file => readFileSync(new URL(file, dir), 'utf8');
 const files = readdirSync(dir).filter(file => file.endsWith('.sql')).sort();
 const defining = name => files.map(read).filter(text => text.includes('create or replace function public.' + name + '('));
 const [migration] = defining('project_org_orders_continue'), before_ = defining('project_ordered_work_material');
+// Later migrations that correct it in place.
+const corrected = files.map(read).filter(text => text.includes("'public.project_org_orders_continue(uuid)'::regprocedure"));
 const ledger = readFileSync(new URL('./fixtures/usage-never-stops-release.sql', import.meta.url), 'utf8');
 
 let release;
@@ -20,11 +22,13 @@ after(async () => { await release?.stop(); });
 
 async function scenario({changed = true, covered = true, shape = 'managed'} = {}) {
   const db = await release.fresh();
-  for (const text of [ledger, ...defining('project_org_management_resting'), ...before_, ...(changed ? [migration] : [])]) await db.query(text);
+  for (const text of [ledger, ...defining('project_org_management_resting'), ...before_, ...(changed ? [migration, ...corrected] : [])]) await db.query(text);
   const ids = await seed(db, {shape, covered, state: null});
-  await stored(db, 'update public.project_organization_nodes set decision_needed=(id=$1) where project_id=$2 and kind<>\'worker\'', [ids.manager, ids.project]);
+  await flagLead(db, ids);
   return {db, ids};
 }
+// Only this lead has something to decide.
+const flagLead = (db, ids) => stored(db, "update public.project_organization_nodes set decision_needed=(id=$1) where project_id=$2 and kind<>'worker'", [ids.manager, ids.project]);
 const later = hours => new Date(Date.now() + hours * 3600e3).toISOString();
 const order = (ids, name, instruction, over = {}) => ({action: 'assign', nodeId: ids[name], capability: 'analysis', smart: {objective: 'Compare the plan with the rules', deliverable: 'One comparison',
   instruction, parentObjective: ids.managerObjective, capability: 'analysis', acceptance: [{criterion: 'Every rule is compared', evidence: 'One line for each rule'}],
@@ -43,13 +47,31 @@ async function next(db, ids) {
 const orders = async (db, ids) => (await db.query(`select w.instruction,w.status,w.mission_id is not null started,n.id=$2 reviewer from public.project_organization_work w
   join public.project_organization_nodes n on n.id=w.node_id where w.project_id=$1 order by w.created_at,public.project_org_order_position(w.id),w.instruction`, [ids.project, ids.reviewer])).rows.map(r => [r.instruction, r.status, r.started]);
 
+// The lead rests, and none of its orders runs meanwhile.
+async function rests(db) {
+  await tick(db);
+  assert.match((await tick(db)).schedule.detail, /asked again after a growing interval/);
+  assert.equal(await claimAssignment(db), null);
+}
+async function sixMinutesPass(db) {
+  for (const table of ['agent_missions', 'project_organization_work', 'project_organization_decisions', 'project_organization_exceptions', 'project_events'])
+    await stored(db, `update public.${table} set created_at=created_at-interval '6 minutes'` + (table === 'agent_missions' ? ",updated_at=updated_at-interval '6 minutes'" : ''));
+}
+// The owner's words as control_work_project saves them. Words that change the objective also stop the active mission, at the same moment.
+const says = (db, ids, event, text) => stored(db, `with p as (select id,active_mission_id from public.work_projects where id=$1),
+  said as (insert into public.project_events(project_id,event,data) select id,$2,$3 from p),
+  jobs as (update public.mission_assignments j set status='stopped',lease=null,lease_until=null from p where $2='amend' and j.mission_id=p.active_mission_id and j.status in ('queued','running')),
+  stopped as (update public.agent_missions m set status='stopped',updated_at=now() from p where $2='amend' and m.id=p.active_mission_id)
+  update public.work_projects set active_mission_id=null,lease=null,lease_until=null,status='running' where $2='amend' and id=$1`, [ids.project, event, {text}]);
+
+const definitionsOf = db => scalar(db, `select jsonb_object_agg(oid::regprocedure::text,jsonb_build_array(pg_get_functiondef(oid),proacl::text)) from pg_proc where pronamespace='public'::regnamespace and prokind='f'`);
+
 test('the migration adds two functions, changes six, runs twice, opens nothing and writes nothing', async () => {
   assert.equal(defining('project_org_orders_continue').length, 1);
   assert.match(migration, /^begin;/m); assert.match(migration, /^commit;\s*$/m);
   assert.doesNotMatch(migration, /^\s*(insert|update|delete|alter|drop|truncate|create table)\b.*;\s*$/im, 'no record and no other object is changed');
   const {db} = await scenario({changed: false});
-  const definitions = () => scalar(db, `select jsonb_object_agg(oid::regprocedure::text,jsonb_build_array(pg_get_functiondef(oid),proacl::text)) from pg_proc where pronamespace='public'::regnamespace and prokind='f'`);
-  const old = await definitions();
+  const definitions = () => definitionsOf(db), old = await definitions();
   await db.query('alter default privileges in schema public grant execute on functions to anon, authenticated, service_role');
   await db.query(migration);
   const now = await definitions();
@@ -70,6 +92,22 @@ test('the migration adds two functions, changes six, runs twice, opens nothing a
     await other.query('rollback');
     assert.equal(await scalar(other, "select to_regprocedure('public.project_org_orders_continue(uuid)')::text"), null);
   }
+});
+
+test('its correction changes three functions, runs twice, opens nothing and writes nothing', async () => {
+  const [correction, ...more] = corrected;
+  assert.equal(more.length, 0);
+  assert.match(correction, /^begin;/m); assert.match(correction, /^commit;\s*$/m);
+  assert.doesNotMatch(correction, /^\s*(insert|update|delete|alter|drop|truncate|grant|create table)\b.*;\s*$/im);
+  const {db} = await scenario({changed: false});
+  await db.query(migration);
+  const old = await definitionsOf(db);
+  await db.query(correction);
+  const now = await definitionsOf(db);
+  await db.query(correction);
+  assert.deepEqual(await definitionsOf(db), now, 'a second run changes nothing');
+  assert.deepEqual(Object.keys(now).filter(key => old[key]?.[0] !== now[key][0]).sort(), ['project_org_management_resting(uuid,uuid,uuid)', 'project_org_next_order(uuid)', 'project_org_orders_continue(uuid)']);
+  assert.deepEqual(Object.keys(now).filter(key => old[key]?.[1] !== now[key][1]), [], 'every right stays as it is');
 });
 
 test('a lead whose first order failed can decide the same work again, and the order that never started gives way', async () => {
@@ -223,12 +261,8 @@ test('what waits behind a failed order waits for its lead, also while the lead r
       if (round === 1) assert.equal((await next(db, ids)).asked, true);
     }
     // The second failure in a row: the lead is asked after a pause, and until then no review runs without its text.
-    await tick(db);
-    const {schedule} = await tick(db);
-    assert.match(schedule.detail, /asked again after a growing interval/);
-    assert.equal(await claimAssignment(db), null);
-    for (const table of ['agent_missions', 'project_organization_work', 'project_organization_decisions', 'project_organization_exceptions', 'project_events'])
-      await stored(db, `update public.${table} set created_at=created_at-interval '6 minutes'` + (table === 'agent_missions' ? ",updated_at=updated_at-interval '6 minutes'" : ''));
+    await rests(db);
+    await sixMinutesPass(db);
     assert.equal((await next(db, ids)).asked, true);
     assert.deepEqual((await orders(db, ids)).at(-1), ['Review 2.', 'queued', false]);
   }
@@ -258,14 +292,43 @@ test('a replaced order is no failure, and an order gets no older result that it 
   assert.deepEqual((await scalar(db, 'select public.project_ordered_work_material($1,$2) m', [claim.job.id, claim.job.lease])).results, []);
 });
 
-// The owner's words as control_work_project saves them. Words that change the objective also stop the active mission.
-async function says(db, ids, event, text) {
-  await stored(db, 'insert into public.project_events(project_id,event,data) values($1,$2,$3)', [ids.project, event, {text}]);
-  if (event !== 'amend') return;
-  await stored(db, "update public.mission_assignments set status='stopped',lease=null,lease_until=null where mission_id=(select active_mission_id from public.work_projects where id=$1) and status in ('queued','running')", [ids.project]);
-  await stored(db, "update public.agent_missions set status='stopped' where id=(select active_mission_id from public.work_projects where id=$1)", [ids.project]);
-  await stored(db, "update public.work_projects set active_mission_id=null,lease=null,lease_until=null,status='running' where id=$1", [ids.project]);
-}
+test('an order left from an earlier decision waits for its lead when a newer one failed, and gets what the newer ones completed', async () => {
+  const {db, ids} = await scenario();
+  await next(db, ids);
+  await decide(db, [order(ids, 'developer', 'Write.'), order(ids, 'reviewer', 'Review.')]);
+  await completeJob(db, (await next(db, ids)).claim, {text: 'Done.'});
+  // Before the review runs, the owner speaks and the lead orders more texts. The first is completed, the others fail.
+  await says(db, ids, 'note', 'Name the sources.');
+  assert.equal((await next(db, ids)).asked, true);
+  await decide(db, [order(ids, 'developer', 'Name the sources.'), order(ids, 'developer', 'Sum up.')]);
+  await completeJob(db, (await next(db, ids)).claim, {text: 'Done.'});
+  const fails = async text => {
+    const {claim, text: runs} = await next(db, ids);
+    assert.equal(runs, text);
+    await failJob(db, claim.job.id, claim.mission.id, 'Model output incomplete');
+  };
+  await fails('Sum up.');
+  assert.equal((await next(db, ids)).asked, true, 'its lead decides about the failure before the old review runs');
+  await decide(db, [order(ids, 'developer', 'Sum up again.')]);
+  await fails('Sum up again.');
+  await rests(db);
+  await sixMinutesPass(db);
+  assert.equal((await next(db, ids)).asked, true);
+  await stored(db, "update public.project_organization_exceptions set status='resolved',resolution='Fixture' where project_id=$1", [ids.project]);
+  await decide(db, [{action: 'ready'}]);
+  const {claim, text} = await next(db, ids);
+  assert.equal(text, 'Review.');
+  const given = await scalar(db, 'select public.project_ordered_work_material($1,$2) m', [claim.job.id, claim.job.lease]);
+  assert.deepEqual([given.results.map(r => r.step), given.missing], [['Write.', 'Name the sources.'], []], 'first its own decision; a newer order that failed was never promised to it');
+});
+
+test('an order whose worker waits for another part of the work does not hold the others up', async () => {
+  const {db, ids} = await scenario();
+  await next(db, ids);
+  await decide(db, [order(ids, 'reviewer', 'Review.'), order(ids, 'developer', 'Write.')]);
+  await stored(db, 'insert into public.project_organization_dependencies(project_id,node_id,depends_on) values($1,$2,$3)', [ids.project, ids.reviewer, ids.developer]);
+  assert.equal((await next(db, ids)).text, 'Write.');
+});
 
 test('what the owner says comes before the next order of a decision', async () => {
   const {db, ids} = await scenario();
@@ -285,17 +348,38 @@ test('what the owner says comes before the next order of a decision', async () =
 });
 
 test('an order that the owner stopped has ended, and its worker takes the next one', async () => {
-  const {db, ids} = await scenario();
-  await next(db, ids);
-  await decide(db, [order(ids, 'developer', 'Plan it.')]);
-  assert.equal((await next(db, ids)).text, 'Plan it.');
-  await says(db, ids, 'amend', 'Use a darker board.');
-  assert.deepEqual(await orders(db, ids), [['Plan it.', 'running', true]], 'its mission is stopped, its row is not');
-  await stored(db, 'update public.project_organization_nodes set decision_needed=(id=$1) where project_id=$2 and kind<>\'worker\'', [ids.manager, ids.project]);
-  assert.equal((await next(db, ids)).asked, true);
-  assert.deepEqual(await orders(db, ids), [['Plan it.', 'blocked', true]]);
-  await decide(db, [order(ids, 'developer', 'Plan the darker one.')]);
-  assert.equal((await next(db, ids)).text, 'Plan the darker one.');
+  for (const covered of [true, false]) {
+    const {db, ids} = await scenario({covered});
+    await next(db, ids);
+    await decide(db, [order(ids, 'developer', 'Plan it.')]);
+    assert.equal((await next(db, ids)).text, 'Plan it.');
+    await says(db, ids, 'amend', 'Use a darker board.');
+    assert.deepEqual(await orders(db, ids), [['Plan it.', 'running', true]], 'its mission is stopped, its row is not');
+    await flagLead(db, ids);
+    assert.equal((await next(db, ids)).asked, true);
+    assert.deepEqual(await orders(db, ids), [['Plan it.', covered ? 'blocked' : 'running', true]]);
+    if (!covered) { await assert.rejects(decide(db, [order(ids, 'developer', 'Plan the darker one.')]), /Worker already has outstanding work/); continue; }
+    await decide(db, [order(ids, 'developer', 'Plan the darker one.')]);
+    assert.equal((await next(db, ids)).text, 'Plan the darker one.');
+  }
+});
+
+test('what the owner says while an order runs reaches a lead that would rest, once', async () => {
+  // A note leaves the order running, and it fails later. Words that change the objective stop the order themselves.
+  for (const action of ['note', 'amend']) {
+    const {db, ids} = await scenario();
+    for (const round of [1, 2, 3]) {
+      assert.equal((await next(db, ids)).asked, true, action + ' ' + round);
+      await decide(db, [order(ids, 'developer', 'Write ' + round + '.')]);
+      const {claim} = await next(db, ids);
+      if (round === 2) await says(db, ids, action, 'Use a darker board.');
+      if (round === 2 && action === 'amend') { await flagLead(db, ids); continue; }
+      await failJob(db, claim.job.id, claim.mission.id, 'Model output incomplete');
+      await stored(db, 'update public.agent_missions set updated_at=clock_timestamp() where id=$1', [claim.mission.id]);
+    }
+    // The lead has heard the owner: the next failure is followed by a pause again.
+    await rests(db);
+  }
 });
 
 test('the lead whose order waits longest has the turn, also while another lead gives new ones', async () => {
@@ -320,15 +404,18 @@ test('the lead whose order waits longest has the turn, also while another lead g
     }
     throw new Error('Nobody works');
   };
-  const ran = [], given = new Set();
-  let count = 0;
-  for (let pass = 0; pass < 16 && !ran.includes('Second work.'); pass++) {
+  const ran = [], ready = [{action: 'ready'}];
+  let count = 0, given = false, review = null;
+  for (let pass = 0; pass < 24 && !review; pass++) {
     const turn = await turnOf();
     if (turn.asked === other.manager) {
-      await decide(db, given.has(other.manager) ? [{action: 'ready'}] : [{...order(ids, 'developer', 'Second work.'), nodeId: other.worker, smart: {...order(ids, 'developer', 'Second work.').smart, parentObjective: 'Deliver the second area: manager'}}]);
-      given.add(other.manager);
-    } else if (turn.asked) await decide(db, [order(ids, 'developer', 'Write ' + ++count + '.'), ...(count === 1 ? [order(ids, 'reviewer', 'Review it.')] : [])]);
+      await decide(db, given ? ready : [{...order(ids, 'developer', 'Second work.'), nodeId: other.worker, smart: {...order(ids, 'developer', 'Second work.').smart, parentObjective: 'Deliver the second area: manager'}}]);
+      given = true;
+    } else if (turn.asked) await decide(db, ran.includes('Second work.') ? ready : [order(ids, 'developer', 'Write ' + ++count + '.'), ...(count === 1 ? [order(ids, 'reviewer', 'Review it.')] : [])]);
+    else if (turn.text === 'Review it.') review = turn.claim;
     else { ran.push(turn.text); await (turn.text === 'Write 1.' ? failJob(db, turn.claim.job.id, turn.claim.mission.id, 'Model output incomplete') : completeJob(db, turn.claim, {text: 'Done.'})); }
   }
   assert.ok(ran.includes('Second work.'), 'the second lead gets its turn: ' + ran.join(' '));
+  const {results} = await scalar(db, 'select public.project_ordered_work_material($1,$2) m', [review.job.id, review.job.lease]);
+  assert.deepEqual(results.map(r => r.step), ran.filter(text => /^Write [^1]/.test(text)), 'an order gets the newer results of its own lead only');
 });
