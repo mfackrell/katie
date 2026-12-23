@@ -94,11 +94,7 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
   if(!regression)console.log('The regression suite of this tree runs as one command');
   result=await runVerificationStages({context,headSha,output,limits:verifierLimits(),regression,
    preflight:()=>runSandboxed([...sandboxArgs(root,{dependencies}),process.execPath,'-e','0'],60_000),
-   gameModel:()=>{
-    const model=checkGameModel(context,root,dependencies);
-    if(model)writeFileSync(resolve(dirname(output),'project-game-model.json'),JSON.stringify({version:1,projectId:context.projectId,headSha,checkedAt:new Date().toISOString(),...model},null,2));
-    return model;
-   },
+   gameModel:()=>checkedGameModel({context,root,dependencies,headSha,output}),
    npm:(task,limit)=>runSandboxed(npmTask(task),limit),
    unchanged:()=>execFileSync('git',['-c','core.fsmonitor=false','diff','--no-ext-diff','--exit-code','HEAD','--',...OWN_FILES],{cwd:root,timeout:10000}),
    unbuild:()=>rmSync(resolve(root,'.next'),{recursive:true,force:true}),
@@ -118,6 +114,12 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
  if(result.outcome!=='passed')throw Object.assign(Error(result.message),{exitCode:result.exitCode});
  return result.browser;
 }
+// The registered game, checked and its receipt written next to the other results. A failed check can have a receipt too: it
+// says how much was looked at and how often each thing failed.
+export function checkedGameModel({context,root,dependencies,headSha,output}){
+ const keep=model=>{if(model)writeFileSync(resolve(dirname(output),'project-game-model.json'),JSON.stringify({version:1,projectId:context.projectId,headSha,checkedAt:new Date().toISOString(),...model},null,2));return model;};
+ try{return keep(checkGameModel(context,root,dependencies));}catch(error){keep(error.receipt);throw error;}
+}
 // Named policy values. Each limit is far above what its stage needs, so a stage
 // that does not end within it is stopped and has failed: what runs there is the
 // candidate's own program, and a page that never ends its first rendering keeps
@@ -127,14 +129,16 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
 // command, one file after the other; the suite in several sandboxes
 // (project-regression.mjs) 90 min, where every file has a time limit of
 // its own, so that the end of this one says nothing about the candidate; a
-// production build with what belongs to it 10 min. The suite keeps growing: a test
-// in tests/project-verification-stages.test.mjs says when these limits, or the suite, have
+// production build with what belongs to it 10 min; the checks of a game by its own
+// interface 7 min, which leaves room above the processor time they may use
+// (PROBE_LIMITS). The suite keeps growing: a test in
+// tests/project-verification-stages.test.mjs says when these limits, or the suite, have
 // to change. The callers' outer limits (the workflow's test job and the native
 // host's verification timeout) are kept above the sum of these limits plus the
 // browser stages, so the stage that ran out of time is what is reported; raise
 // those together with these.
-export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:8_100_000,suiteMs:5_400_000,buildMs:600_000});
-const LIMIT_VARIABLES=Object.freeze({typecheckMs:'KATIE_VERIFIER_TYPECHECK_MS',gateMs:'KATIE_VERIFIER_GATE_MS',suiteMs:'KATIE_VERIFIER_SUITE_MS',buildMs:'KATIE_VERIFIER_BUILD_MS'});
+export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:8_100_000,suiteMs:5_400_000,buildMs:600_000,gameMs:420_000});
+const LIMIT_VARIABLES=Object.freeze({typecheckMs:'KATIE_VERIFIER_TYPECHECK_MS',gateMs:'KATIE_VERIFIER_GATE_MS',suiteMs:'KATIE_VERIFIER_SUITE_MS',buildMs:'KATIE_VERIFIER_BUILD_MS',gameMs:'KATIE_VERIFIER_GAME_MS'});
 export function verifierLimits(env=process.env){
  const limits={...VERIFIER_LIMITS};
  for(const [key,name] of Object.entries(LIMIT_VARIABLES)){
@@ -242,7 +246,11 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  else{
   const {error,seconds}=await timed(gameModel);
   if(!error)record('game-model','passed',seconds,'Registered game model conformance passed.');
-  else record('game-model',/spawnSync bwrap (?!ETIMEDOUT)|ENOENT/.test(error.message)?'inconclusive':'failed',seconds,error.message);
+  else{
+   // An error that carries findings is about the candidate, whatever words those findings contain.
+   const undecided=error.inconclusive===true||!error.failures&&/spawnSync bwrap (?!ETIMEDOUT)|ENOENT/.test(error.message);
+   record('game-model',undecided?'inconclusive':'failed',seconds,error.message,undecided?[]:error.failures);
+  }
  }
  // typecheck, then the repository gate (which repeats it, so it is skipped
  // when typecheck failed: it would fail identically).

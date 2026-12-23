@@ -6,7 +6,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createServer as createNetServer} from 'node:net';
-import {acceptanceUnits,runAcceptanceUnits,classifyInfrastructure} from '../scripts/project-browser-engine.mjs';
+import {acceptanceUnits,runAcceptanceUnits,classifyInfrastructure,ACCEPTANCE_ENGINE_VERSION} from '../scripts/project-browser-engine.mjs';
+import {validateContract} from '../scripts/project-context.mjs';
 import {VISUAL_PROFILES} from '../scripts/project-visual-check.mjs';
 
 const PROFILES=['mobile-390-dark','desktop-dark'].map(id=>VISUAL_PROFILES.find(p=>p.id===id));
@@ -42,6 +43,26 @@ test('classification signals: infrastructure reasons are typed and product outco
  assert.equal(classifyInfrastructure({message:'Rendered text does not equal approved expected value'}),null);
  assert.equal(classifyInfrastructure({message:'locator.waitFor: Timeout 20000ms exceeded.'}),null,'an element that never appears is the application\'s');
  assert.equal(classifyInfrastructure({message:null,serverErrors:[]}),null);
+});
+
+test('a first screen in the contract changes no unit id and no engine version, and every unit runs a valid contract',()=>{
+ // Progress is kept by these ids and this version: a check that is under way goes on after a release.
+ const plain={path:'/project',scenarios:['Count once','Count twice'].map(name=>({...contract().scenarios[0],name}))},listed={...plain,firstscreen:[{selector:'#count'},{selector:'#add',cells:[2,1]}]};
+ assert.equal(ACCEPTANCE_ENGINE_VERSION,'acceptance-units-1');
+ assert.deepEqual(acceptanceUnits(listed),acceptanceUnits(plain));
+ assert.deepEqual(acceptanceUnits(listed,{profiles:[PROFILES[0]]}).map(unit=>unit.id),['control:mobile-390-dark','scenario-matrix:mobile-390-dark:0','scenario-matrix:mobile-390-dark:1','visual:mobile-390-dark']);
+ for(const unit of acceptanceUnits(listed).filter(unit=>unit.kind==='scenario-matrix')){const slice={...listed,scenarios:[listed.scenarios[unit.scenario]]};assert.deepEqual(validateContract(slice),slice);}
+});
+
+test('a scenario unit judges the first screen, with and without pixel measurement',{timeout:240_000},async()=>{
+ // On the phone the text above the button leaves no room for it; on the desktop it does.
+ const listed={...contract(),firstscreen:[{selector:'#count'},{selector:'#add'}]},tall=project().replace('<button','<div style="height:670px;background:#222"></div><button');
+ for(const perception of [false,true])await withApp({content:tall},async origin=>{
+  const r=await units(listed,origin,{perception}),[phone,desktop]=PROFILES.map(p=>r.get('scenario-matrix:'+p.id+':0'));
+  assert.deepEqual([phone.status,phone.result.check.passed,desktop.status,desktop.result.check.passed],['complete',false,'complete',true],JSON.stringify([phone,desktop]).slice(0,900));
+  assert.deepEqual(phone.result.record.issues.map(issue=>[issue.code,issue.element]),[['first-screen','#add']]);
+  assert.equal(r.get('visual:'+PROFILES[0].id).result.passed,true,'the capture shows the page and does not judge its first screen');
+ });
 });
 
 test('all units pass; a host-chrome finding reproduced on the control render is excused (perception on)',{timeout:240_000},async()=>{

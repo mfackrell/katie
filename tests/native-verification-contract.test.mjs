@@ -43,6 +43,22 @@ test('why a stage failed or was skipped reaches the repair worker, the stop summ
  assert.notEqual(verificationFailureIdentity(verification),verificationFailureIdentity({head,passed:false,structured:other}));
 });
 
+// The checks of a game measure times. They are shown, but a repair that changed nothing must still be recognised.
+test('what was measured is shown and never makes the same failure another one',()=>{
+ const failure=(change={})=>({code:'opponent-too-slow',element:'level hard',scenario:'position late, playout 1',step:0,action:'{"type":"place"}',detail:'The move takes more processor time than the declared movems of 1000.',evidence:'processor time of three runs: 1204, 1188, 1190 ms',...change});
+ const verification=(...failures)=>({head,passed:false,structured:boundVerificationResult({...produced([]),stages:[{id:'game-model',status:'failed',seconds:9,detail:'Registered game checks failed: opponent-too-slow.',failureCount:failures.length,failures}]})});
+ const first=verification(failure()),later=verification(failure({evidence:'processor time of three runs: 1301, 1299, 1310 ms'}));
+ assert.equal(first.structured.stages[0].failures[0].evidence,'processor time of three runs: 1204, 1188, 1190 ms');
+ assert.equal(verificationFailureIdentity(first),verificationFailureIdentity(later));
+ for(const change of [{detail:'Another sentence.'},{step:1},{action:'{"type":"pass"}'},{element:'level medium'}])assert.notEqual(verificationFailureIdentity(first),verificationFailureIdentity(verification(failure(change))),JSON.stringify(change));
+ // An older result without the field keeps the identity it had.
+ const {evidence,...plain}=failure();assert.ok(evidence);assert.equal(verificationFailureIdentity(verification(plain)),verificationFailureIdentity(first));
+ // Findings that differ only in what was measured are one line, and that line ends with the first measurement.
+ const lines=verificationRepairText(verification(failure({profiles:['a']}),failure({profiles:['b'],evidence:'processor time of three runs: 1301, 1299, 1310 ms'}),failure({detail:'Another sentence.'}))).split('\n').filter(line=>line.startsWith(' - '));
+ assert.equal(lines.length,2);
+ assert.ok(lines[0].endsWith('The move takes more processor time than the declared movems of 1000. — (profiles: a, b) — evidence: processor time of three runs: 1204, 1188, 1190 ms'),lines[0]);
+});
+
 test('a stage detail of the verifier\'s full length is kept whole; a stage without any description says so',()=>{
  const limit=Number(producer.match(/const DETAIL_LIMIT=(\d+)/)[1]);
  const long='x'.repeat(limit);

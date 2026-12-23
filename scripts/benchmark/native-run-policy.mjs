@@ -18,11 +18,11 @@ export const NATIVE_RUN_POLICY=Object.freeze({
  // plus the margin are left: that is above what one takes whose suite runs in
  // several sandboxes. One that needs longer ends with the run, and the next run
  // starts with it and has all of its time.
- // The value stays above the sum of the verifier's own stage limits (typecheck,
- // repository gate, fallback build) plus its browser stages, so that a stage that
- // does not end is named by the verifier instead of being killed here.
+ // The value stays above the sum of the verifier's own stage limits (game model,
+ // typecheck, repository gate, fallback build) plus its browser stages, so that a
+ // stage that does not end is named by the verifier instead of being killed here.
  verificationFloorSeconds:3600,
- verificationTimeoutSeconds:11400,
+ verificationTimeoutSeconds:11700,
  verificationStartMarginSeconds:300,
  // A paid phase is not started with less remaining time than its floor. When the
  // same stage was measured before, the largest measurement times the margin is

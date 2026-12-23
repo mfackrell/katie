@@ -4,6 +4,9 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {nativeWorkerRequestView} from '../scripts/benchmark/native-worker-request.mjs';
 import {canonicalJSON,contractHash,parseProjectContext,projectMarker} from '../scripts/project-context.mjs';
+import {PROBE_LIMITS} from '../scripts/project-game-probe.mjs';
+import {gameFixture} from './fixtures/game-project.mjs';
+import {contractOf,rowGame} from './fixtures/played-games.mjs';
 
 const contract={path:'/example',scenarios:[{name:'submit',steps:[{action:'goto',path:'/example'},{action:'click',selector:'#submit'},{action:'expectText',selector:'#status',value:'Saved'}]}]};
 const context={version:1,projectId:'00000000-0000-4000-8000-000000000001',baseSha:'a'.repeat(40),baselineSha:'b'.repeat(40),allowedPaths:['app/example/page.tsx'],cumulativePaths:['app/example/'],contractHash:contractHash(contract),contract};
@@ -114,4 +117,45 @@ test('final game workers see the exact registered state and model actions before
  assert.deepEqual(parseView(result.text).context.game,game);
  assert.ok(parseView(result.text).body.includes('Owner brief.'));
  assert.doesNotMatch(nativeWorkerRequestView(source(context),context).text,/REGISTERED GAME MODEL/);
+});
+
+const viewOf=(game,extra={})=>{
+ const shown={...contractOf(game),...extra},ctx={...context,contract:shown,contractHash:contractHash(shown),game,gameFinal:true,allowedPaths:['lib/row/'],cumulativePaths:['lib/row/']};
+ const text=nativeWorkerRequestView(source(ctx)+'Owner brief.',ctx).text;
+ return {text,note:text.slice(0,text.indexOf('\n\n')),registered:JSON.parse(text.trimEnd().split('\n').at(-1)).projectContext};
+};
+test('the whole text that the coder of a version 1 game reads is what it was before version 2',()=>{
+ const {game,contract:shown,allowedPaths}=gameFixture();
+ const ctx={...context,projectId:'00000000-0000-4000-8000-000000000001',baseSha:'a'.repeat(40),baselineSha:'b'.repeat(40),allowedPaths,cumulativePaths:allowedPaths,contractHash:contractHash(shown),contract:shown,game,gameFinal:true};
+ const {text}=nativeWorkerRequestView('<!-- katie-native-developer:c3ludGhldGlj.c2lnbmF0dXJl -->\n'+projectMarker(ctx)+'\nOwner brief.',ctx);
+ assert.deepEqual([text.length,createHash('sha256').update(text).digest('hex')],[5053,'be263b44addee5f385b245efd08ebae7e520af5551709bca390536246fc3bdf2']);
+});
+test('the coder of a version 2 game is told its interface, its computer player and the command that checks both',()=>{
+ const {game}=rowGame(),{note,registered}=viewOf(game,{firstscreen:[{selector:'#board',cells:[3,3]}]});
+ for(const part of ['GAME INTERFACE (acceptance version 2)','legalActions(state) and status(state)','returns the state unchanged for an action that is not legal','an empty list exactly when the game is over','never lists an action of the page such as a reset',
+  '{over, toMove, winner}','no computer player, no page mode, no level','chance comes only from a seed in the state, and an outcome such as a throw is never a field of an action, an entry of legalActions or a side in toMove',
+  'For an action with free text it lists a few fixed examples, each wherever it is legal','No function changes its arguments, and a state is plain JSON without undefined fields','the initial state with the fields of the position replaced','/row?position=<id>',"the page's searchParams or from window.location.search after mount",
+  'lib/row/player.mjs exports chooseAction(state, level)','answers for whichever side acts','Import only the engine.','The clock is not available','Math.random is allowed and the verifier seeds it','Levels: easy, hard (sound).','takes an action that wins at once whenever there is one','takes no action that loses at once, or after which another side can win at once, while another action avoids that',
+  'hard wins at least 6 of 10 games against easy','A move may take 1000 ms; move time is processor time on the verifier: leave a margin.',
+  'FIRST SCREEN: every element in projectContext.contract.firstscreen must be entirely visible at once, without scrolling','44 by 44 CSS pixels',
+  'node scripts/project-game-probe.mjs --local /trusted/AGENT_REQUEST.md','npx tsc --noEmit'])assert.ok(note.includes(part),part);
+ // The scenarios of this version start where they say, and nobody replays them by hand any more.
+ assert.doesNotMatch(note,/from initialState|fresh structuredClone of rules\.stateModel\.initialState|throwaway script/);
+ assert.ok(note.includes('all games together have '+PROBE_LIMITS.gamesMs/1000+' s of processor time'),'the note gives the allowance of the checks');
+ // The whole registration stays in the last line, where the local command reads it.
+ assert.deepEqual(registered.game.acceptance.positions,game.acceptance.positions);assert.deepEqual(registered.game.acceptance.opponent,game.acceptance.opponent);
+ assert.deepEqual(registered.game.acceptance.scenarios.map(({from})=>from),[undefined,'win-now','one-left',undefined]);
+ assert.deepEqual(expand(registered,registered.contract).game,game);
+});
+test('the note leaves out what a game does not have',()=>{
+ const {note}=viewOf(rowGame({opponent:null}).game);
+ assert.match(note,/GAME INTERFACE/);assert.doesNotMatch(note,/COMPUTER PLAYER|chooseAction|FIRST SCREEN/);
+ const plain=rowGame({opponent:{path:'lib/row/player.mjs',levels:[{id:'strong',sound:true,beats:['random',7,10]}]}});
+ const other=viewOf(plain.game).note;assert.match(other,/strong wins at least 7 of 10 games against random play/);assert.doesNotMatch(other,/A move may take/);
+});
+test('a first screen is explained to every coder whose contract has one, and to no other',()=>{
+ const shown={...contract,firstscreen:[{selector:'#status'}]},ctx={...context,contract:shown,contractHash:contractHash(shown)};
+ const note=nativeWorkerRequestView(source(ctx)+'task',ctx).text;
+ assert.match(note,/projectContext\.\n?.* FIRST SCREEN: every element in projectContext\.contract\.firstscreen/);
+ assert.doesNotMatch(nativeWorkerRequestView(source(context)+'task',context).text,/FIRST SCREEN/);
 });

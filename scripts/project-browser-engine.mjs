@@ -2,8 +2,8 @@ import {chromium as playwright} from 'playwright-core';
 import chromium from '@sparticuz/chromium';
 import {accessSync,constants} from 'node:fs';
 import {randomBytes} from 'node:crypto';
-import {VISUAL_PROFILES,MATRIX_PROFILES,inspectVisualPage,gatherVisualPage} from './project-visual-check.mjs';
-import {MEASURE_ATTEMPTS,PixelProbe,describeTarget,gatherTarget,unstableTarget,attributeIssues,validatePlatformFindings,platformReference,groupFindings,foldFindings,boundedJoin,profileSetLabel,describeProfiles} from './project-perception.mjs';
+import {VISUAL_PROFILES,MATRIX_PROFILES,SHEET,sheetLayout,sheetLabel,inspectVisualPage,gatherVisualPage} from './project-visual-check.mjs';
+import {PERCEPTION,measureFirstScreen,keepPaused,judgeFirstScreen,sameFirstScreen,unsettledFirstScreen,MEASURE_ATTEMPTS,PixelProbe,describeTarget,gatherTarget,unstableTarget,attributeIssues,validatePlatformFindings,platformReference,groupFindings,foldFindings,boundedJoin,profileSetLabel,describeProfiles} from './project-perception.mjs';
 // Only the trusted parent of the browser namespace calls this. The extracted
 // binary and its fonts are prepared on the CI runner before UID mapping;
 // unprivileged child processes must never invoke tar/chown for /tmp/fonts.
@@ -35,20 +35,32 @@ export function acceptanceBudget(contract,{profiles=MATRIX_PROFILES}={}){
 const DETAIL_LIMIT=1900;
 const budgetExceeded=what=>`budget-exceeded: the time allowed for rendered acceptance ran out ${what}; no result was assumed`;
 const sameIssue=(a,b)=>a.code===b.code&&a.element===b.element&&a.detail===b.detail;
+// The time an operation may take: its own limit, or what the budget has left when that is less. A timeout under such a cut
+// limit says nothing about the page. It is an expired budget, also when it fires a few milliseconds before the clock
+// reaches the deadline; a timeout under the full limit stays the page's own failure.
+const allowance=(limit,deadline)=>{const left=deadline-Date.now();return{timeout:Math.max(1,Math.min(limit,left)),cut:left<limit};};
+const timedOut=error=>error?.name==='TimeoutError';
+const LAUNCH_MS=20_000;
+// Tells the caller, who sees only the error, that the budget ended the run: by a cut limit or by closing the browser.
+const markExpired=(error,cut,ended=false)=>ended||(cut&&timedOut(error))?Object.assign(error,{expired:true}):error;
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// A measurement of the first screen counts when the same page gives it again this much later: several drawn frames, so a
+// layout that a script is still moving is not mistaken for one at rest.
+const FIRST_SCREEN_PAUSE=100;
 
 // Chromium can exit before opening any context (observed during the isolated
 // visual-capture matrix). Retry only that startup failure, within the original
 // deadline and with identical launch options. Never replay a rendered assertion,
 // navigation, click, screenshot or a deployed application's browser session.
 export async function launchLocalChromium(launch,deadline){
- const remaining=()=>Math.min(20_000,Math.max(1,deadline-Date.now()));
- try{return await launch(remaining());}
+ const start=async()=>{const {timeout,cut}=allowance(LAUNCH_MS,deadline);try{return await launch(timeout);}catch(error){throw markExpired(error,cut);}};
+ try{return await start();}
  catch(error){
   if(!/^browserType\.launch: Target page, context or browser has been closed(?:\n|$)/.test(String(error?.message??''))||deadline-Date.now()<1500)throw error;
   console.warn('Local Chromium exited during startup; one bounded fresh launch');
   await new Promise(resolve=>setTimeout(resolve,250));
   if(deadline-Date.now()<1000)throw error;
-  return launch(remaining());
+  return start();
  }
 }
 export function localRequestAllowed(raw, origin, method = 'GET') {
@@ -79,26 +91,39 @@ export function protectedPreviewHeaders(url, origin, original, cookies) {
  return {...headers,cookie:[...appCookies,'_vercel_jwt='+cookie.value].join('; '),
   'x-vercel-skip-toolbar':'1'};
 }
-export async function runScenarios(contract, origin, { executablePath, timeout = TOTAL_MS - 15_000, deployed = false, cookies = [], proxy, visualProfile, profile, perception = !deployed, excused, observe, cache = new Map(), control = false, browser: shared, signals } = {}) {
+// The scenarios whose last screen the reviewer is shown, at most one for each review sheet: first those that open a
+// registered position, because they reach the late states of a game, then in contract order.
+const framedScenarios=contract=>{
+ const late=({steps})=>{const first=steps.find(step=>step.action==='goto');return Boolean(first)&&new URL(first.path,'http://127.0.0.1').searchParams.has('position');};
+ const order=contract.scenarios.map((scenario,index)=>index);
+ return[...order.filter(i=>late(contract.scenarios[i])),...order.filter(i=>!late(contract.scenarios[i]))].slice(0,VISUAL_PROFILES.length);
+};
+const samePage=(first,second)=>new URL(first,'http://127.0.0.1').pathname===new URL(second,'http://127.0.0.1').pathname;
+export async function runScenarios(contract, origin, { executablePath, timeout = TOTAL_MS - 15_000, deployed = false, cookies = [], proxy, visualProfile, profile, perception = !deployed, excused, observe, cache = new Map(), control = false, browser: shared, signals, frames } = {}) {
   validateContract(contract);
   const platform = validatePlatformFindings(excused);
   const parsed = new URL(origin);
   if ((!deployed && (parsed.hostname !== '127.0.0.1' || parsed.protocol !== 'http:')) || (deployed && (parsed.protocol!=='https:' || !/^[a-z0-9-]+\.vercel\.app$/i.test(parsed.hostname))) || parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.username || parsed.password) throw Error('Local browser origin required');
   let browser, timer;
   const checks = [];
-  const deadline = Date.now() + timeout;
+  const deadline = Date.now() + timeout, STEP_MS = deployed ? 20_000 : 10_000;
+  // Whether the limit of the operation now running was cut by the deadline, and whether the deadline closed the browser.
+  let limited = false, ended = false;
+  const limit = most => { const { timeout: allowed, cut } = allowance(most, deadline); limited = cut; return allowed; };
   // Contract targets are measured on rendered pixels in every matrix profile.
   // The deployed Preview path runs these same functions; pixel measurement is
   // off there by default only because its serverless time limit cannot hold
   // it (measured on a real contract: about 17-22 s per profile). Perceivability
   // is enforced by the isolated CI acceptance of the very same head commit.
   const measuring = Boolean(profile) && perception;
+  // The elements the contract wants on the first screen, and those of them this profile already waited for in vain.
+  const listed = profile && !visualProfile ? contract.firstscreen ?? [] : [], absent = new Set();
   try {
     // Keep the multi-process browser for isolated local CI. The Lambda-tuned
     // Chromium executable needs its packaged --single-process argument when
     // running inside Vercel. In that mode use a fresh browser per scenario:
     // recycling its contexts can terminate the entire serverless browser.
-    const launch = async (launchTimeout=Math.min(20_000, Math.max(1,deadline-Date.now()))) => playwright.launch({
+    const launch = async (launchTimeout=limit(LAUNCH_MS)) => playwright.launch({
       executablePath: executablePath ?? await chromium.executablePath(),
       args: deployed ? chromium.args : chromium.args.filter(arg=>arg!=='--single-process'),
       ...(proxy?{proxy}:{}), headless: true,
@@ -109,7 +134,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
     let context;
     if (shared) browser = shared;
     else if (!deployed) browser = await launchLocalChromium(launch,deadline);
-    timer = setTimeout(() => { void (shared ? context?.close() : browser?.close())?.catch(() => {}); }, Math.max(1, deadline - Date.now()));
+    timer = setTimeout(() => { ended = true; void (shared ? context?.close() : browser?.close())?.catch(() => {}); }, Math.max(1, deadline - Date.now()));
     for (const [scenarioIndex, scenario] of (visualProfile?[{name:'Rendered visual inspection',steps:[]}]:contract.scenarios).entries()) {
     if(deployed && !shared) browser = await launch();
     // Scenarios are independent test cases. Navigation within a scenario keeps
@@ -117,7 +142,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
     const viewportProfile=visualProfile??profile;
     context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false,...(viewportProfile?{viewport:{width:viewportProfile.width,height:viewportProfile.height},screen:{width:viewportProfile.width,height:viewportProfile.height},colorScheme:viewportProfile.colorScheme,isMobile:viewportProfile.isMobile,hasTouch:viewportProfile.isMobile,deviceScaleFactor:1}:{}),...(deployed?{extraHTTPHeaders:{'x-vercel-skip-toolbar':'1'}}:{}) });
     if(deployed && (cookies.length!==1||cookies[0]?.url!==origin+'/'))throw Error('Exact-origin Preview authorization required');
-    let denied = [];
+    let denied = [], starved = false;
     // Document responses with a server error status: an unhealthy deployment,
     // reported to unit execution as an infrastructure signal.
     const serverErrors = [];
@@ -134,8 +159,9 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
         // continue() lets Chromium follow redirects without another route hook.
         // Fetch one hop in Playwright, then fulfill it so the browser's next
         // request is independently checked before any bytes leave the process.
+        const { timeout: allowed, cut } = allowance(STEP_MS, deadline);
         try {
-          const response = await route.fetch({ ...(deployed?{headers:protectedPreviewHeaders(request.url(),origin,request.headers(),cookies)}:{}),maxRedirects: 0, timeout: Math.max(1, Math.min(deployed?20_000:10_000, deadline - Date.now())) });
+          const response = await route.fetch({ ...(deployed?{headers:protectedPreviewHeaders(request.url(),origin,request.headers(),cookies)}:{}),maxRedirects: 0, timeout: allowed });
           if (response.status() >= 500 && request.isNavigationRequest()) serverErrors.push(response.status());
           const location = response.headers().location;
           if (location && response.status() >= 300 && response.status() < 400 &&
@@ -143,8 +169,8 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
             denied.push('External redirect blocked');
             await route.abort('blockedbyclient');
           } else await route.fulfill({ response });
-        } catch {
-          denied.push('Local request failed');
+        } catch (error) {
+          if (cut && timedOut(error)) starved = true; else denied.push('Local request failed');
           await route.abort('failed').catch(() => {});
         }
       }
@@ -152,9 +178,13 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
     // WebSockets are unnecessary for acceptance and could bypass HTTP routing.
     await context.routeWebSocket('**/*', socket => { denied.push('WebSocket blocked'); socket.close(); });
       const page = await context.newPage();
+      // The first screen is looked at between the pictures of the page.
+      if (listed.length) { const shoot = page.screenshot.bind(page); page.screenshot = options => keepPaused(page, () => shoot(options)); }
       page.on('popup', popup => { denied.push('Unexpected popup blocked'); void popup.close(); });
       page.on('download', download => { denied.push('Unexpected download blocked'); void download.cancel(); });
-      const stepTimeout = () => Math.max(1, Math.min(deployed?20_000:10_000, deadline - Date.now()));
+      const stepTimeout = () => limit(STEP_MS);
+      // A request that the budget cut off leaves a page nobody can judge.
+      const assertServed = () => { if (starved && !denied.length) throw Error(budgetExceeded('while the page was loading')); };
       let assertions = 0, current = null;
       // Audit findings the candidate answers for, findings on its contract
       // targets (never excusable), and findings the platform reference excuses.
@@ -165,7 +195,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
         for(const issue of attributed.platform)if(platformIssues.length<64&&!platformIssues.some(old=>sameIssue(old,issue)))platformIssues.push(issue);
       };
       const audit=async()=>{if(profile)record(await inspectVisualPage(page,profile,{pixels:perception,cache,complete:true,deadline:Date.now()+stepTimeout()}));};
-      const noteTarget=(issues,step)=>{for(const issue of issues)if(targetIssues.length<24&&!targetIssues.some(old=>old.code===issue.code&&old.element===issue.element))targetIssues.push({...issue,action:step.action,selector:step.selector});};
+      const noteTarget=(issues,step)=>{for(const issue of issues)if(targetIssues.length<24&&!targetIssues.some(old=>old.code===issue.code&&old.element===issue.element))targetIssues.push(step?{...issue,action:step.action,selector:step.selector}:issue);};
       // Measures the asserted or operated target in the state the step sees.
       // An assertion does not change the page, so its target and the page audit
       // of that same state share one set of pictures. Returns whether the
@@ -190,6 +220,44 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
           record(observed);return true;
         }
       };
+      // Judges the contract's first screen in a state the contract itself defines: the page as opened, a passed assertion,
+      // the end. Never right after a click or a fill, also not when it is the last step: the page may be on its way to the
+      // next state, and the verdict would depend on how far it got.
+      let accepted=null;
+      const firstScreen=async(opening=false)=>{
+        if(!listed.length)return;
+        const selectors=listed.map(entry=>entry.selector),minimum=PERCEPTION.targetSize[profile.isMobile?'mobile':'desktop'];
+        // A page that navigates in the middle of a measurement was not measured: one more change of its state.
+        const measure=()=>measureFirstScreen(page,selectors).catch(error=>{if(/Execution context was destroyed|only in the context they were created/.test(String(error?.message)))return null;throw error;});
+        if(opening){
+          // Waits once, within the limit of one step, for fonts and for elements that a script adds after loading. What did
+          // not appear in that time is not waited for again in the other scenarios of this profile.
+          const until=Date.now()+stepTimeout(),short=limited,missing=facts=>selectors.filter((selector,i)=>!facts?.[i].displayed&&!absent.has(selector));
+          // The scripts of the page have run: before that the window shows the markup of the server.
+          await page.waitForLoadState('networkidle',{timeout:Math.max(1,until-Date.now())}).catch(()=>{});
+          await page.evaluate(ms=>Promise.race([document.fonts.ready,new Promise(done=>setTimeout(done,ms))]).then(()=>{}),until-Date.now()).catch(()=>{});
+          for(let left;(left=missing(await measure())).length;await pause(FIRST_SCREEN_PAUSE)){
+            if(Date.now()<until)continue;
+            if(short)throw Error(budgetExceeded('while the first screen was loading'));
+            for(const selector of left)absent.add(selector);
+          }
+        }
+        for(let attempt=0,last=null;;attempt++){
+          const facts=await measure(),{records,findings}=facts?judgeFirstScreen(listed,facts,{minimum,opening}):{records:null};
+          if(records&&(sameFirstScreen(records,accepted)||sameFirstScreen(records,last))){accepted=records;noteTarget(findings);return;}
+          if(attempt>=MEASURE_ATTEMPTS){noteTarget(selectors.filter((_,i)=>!sameFirstScreen([records?.[i]],[last?.[i]])||!records).map(unsettledFirstScreen));return;}
+          last=records;await pause(FIRST_SCREEN_PAUSE);
+        }
+      };
+      // One picture of the window for the reviewer. A picture that cannot be taken fails nothing.
+      const picture=animations=>page.screenshot({type:'jpeg',quality:75,animations,timeout:stepTimeout()}).catch(()=>null);
+      // Operating a control scrolls it into view. The last screen is shown from its beginning again, because a page that is
+      // cut off at the top looks like a defect; what the page scrolled by itself stays as it is.
+      const lastScreen=async()=>{
+        for(const selector of new Set(scenario.steps.filter(step=>step.action==='click'||step.action==='fill').map(step=>step.selector)))
+          await page.locator(selector).evaluateAll(operated=>{for(const element of operated)for(let a=element;a;a=a.parentElement??a.getRootNode().host)if(a.scrollLeft||a.scrollTop)a.scrollTo({left:0,top:0,behavior:'instant'});}).catch(()=>{});
+        return picture('disabled');
+      };
       const report=(passed,detail,failure)=>{
         checks.push({ name: scenario.name, passed, detail });
         observe?.({scenario:scenario.name,index:scenarioIndex,profile:profile?.id??null,passed,detail,failure:failure??null,
@@ -208,6 +276,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
           await page.waitForLoadState('networkidle',{timeout:stepTimeout()});
           await page.evaluate(()=>document.fonts.ready);
           const {allIssues,...observed}=await inspectVisualPage(page,visualProfile,{pixels:perception,cache,complete:true,deadline:Date.now()+stepTimeout()});
+          assertServed();
           if(control){
             // The platform reference: every finding of a render that contains no
             // project content. Only the application's own not-found response qualifies.
@@ -224,23 +293,28 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
           continue;
         }
         await audit();
+        await firstScreen(true);
+        // Never with animations at rest: that ends them, and the page is told, before the first step.
+        if (frames && scenarioIndex === 0) frames.opening = await picture('allow');
         for (const [stepIndex, step] of scenario.steps.entries()) {
           current = {step:stepIndex+1,action:step.action,selector:step.action==='goto'?step.path:step.selector};
           if (Date.now() >= deadline) throw Error(budgetExceeded('before this step'));
           let audited = false;
+          const expecting = step.action === 'expectVisible' || step.action === 'expectText';
           if (step.action === 'goto') await page.goto(origin + step.path, { waitUntil: navigationReady, timeout: stepTimeout() });
           else {
             const target = page.locator(step.selector);
-            const expecting = step.action === 'expectVisible' || step.action === 'expectText';
             // Operated targets are measured before the action, so they too
             // must first be visible (the action itself waits for the same).
             if (expecting || measuring) await target.waitFor({ state: 'visible', timeout: stepTimeout() });
             if (step.action === 'expectText') {
               // Retry actual rendered text without executing model-supplied JS.
-              const until = Date.now() + stepTimeout();
+              const until = Date.now() + stepTimeout(), short = limited;
               while ((await target.innerText({ timeout: stepTimeout() })).trim() !== step.value && Date.now() < until) await new Promise(r => setTimeout(r, 50));
-              if ((await target.innerText({ timeout: stepTimeout() })).trim() !== step.value) throw Error('Rendered text does not equal approved expected value');
+              if ((await target.innerText({ timeout: stepTimeout() })).trim() !== step.value) throw Object.assign(Error('Rendered text does not equal approved expected value'), { expired: short });
             }
+            // Judged in the state that satisfied the assertion, before the pixel measurement, which takes its time.
+            if (expecting) await firstScreen();
             if (measuring) audited = await perceive(target, step, expecting);
             if (step.action === 'click') await target.click({ timeout: stepTimeout() });
             if (step.action === 'fill') await target.fill(step.value, { timeout: stepTimeout() });
@@ -248,21 +322,29 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
           }
           if (!localRequestAllowed(page.url(), origin)) throw Error('Navigation escaped local origin');
           if (!audited) await audit();
+          if (step.action === 'goto' && samePage(step.path, contract.path)) await firstScreen(true);
         }
         current = null;
+        assertServed();
         if (!assertions || denied.length) throw Error(denied[0] ?? 'No assertions executed');
+        if (!['click', 'fill'].includes(scenario.steps.at(-1).action)) await firstScreen();
         const visual=[...targetIssues,...stateIssues.filter(issue=>!targetIssues.some(old=>sameIssue(old,issue)))];
         if(visual.length)throw Object.assign(Error('Rendered visual acceptance failed: '+visual.map(i=>i.element+': '+i.detail).join('; ')),{visual:true});
         report(true, `${assertions} rendered application assertion(s) passed`);
         signal(null);
+        if (frames?.scenarios.includes(scenarioIndex)) {
+          const image = await lastScreen();
+          if (image) frames.ends.push({ scenario: scenarioIndex, name: scenario.name, image });
+        }
       } catch (error) {
-        signal(String(error?.message ?? error), !error?.visual && Date.now() >= deadline);
+        // Running out of time is its own, explicit failure: nothing that was
+        // not measured is assumed to have passed.
+        const original = String(error?.message ?? error), spent = original.startsWith('budget-exceeded');
+        const expired = !error?.visual && (spent || ended || Date.now() >= deadline || error?.expired === true || (limited && timedOut(error)));
+        signal(original, expired);
         if(visualProfile){let image;try{image=await page.screenshot({type:'jpeg',quality:75,timeout:stepTimeout()});}catch{}checks.push({...visualProfile,passed:false,issues:[{code:'browser-visual-check',element:'page',detail:String(error.message).slice(0,600)}],controlsInspected:0,image});}
         else {
-          // Running out of time is its own, explicit failure: nothing that was
-          // not measured is assumed to have passed.
-          const expired = !error.visual && Date.now() >= deadline, original = String(error.message);
-          const message = (expired && !original.startsWith('budget-exceeded') ? budgetExceeded('during this scenario') + ' (' + original.slice(0, 300) + ')' : original).slice(0, 600);
+          const message = (expired && !spent ? budgetExceeded('during this scenario') + ' (' + original.slice(0, 300) + ')' : original).slice(0, 600);
           report(false, message, error.visual ? null : {...(current ?? {step:null,action:null,selector:null}), message});
         }
       }
@@ -271,6 +353,8 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
         if(deployed && !shared) { await browser?.close().catch(()=>{}); browser=undefined; }
       }
     }
+  } catch (error) {
+    throw markExpired(error, limited, ended);
   } finally {
     clearTimeout(timer);
     if (!shared) await browser?.close().catch(() => {});
@@ -322,21 +406,24 @@ export async function runControlAudit(origin,options={}){
 // of the matrix profile list (data; a superset of the capture profiles).
 // The historical ordered scenario receipt shape is preserved: exactly one
 // {name, passed, detail} per approved scenario. The report adds the same
-// outcome in structured form.
+// outcome in structured form and, when `frames` is asked for, per profile the
+// page as opened and the last screen of the passed scenarios chosen for review.
 export async function runScenarioMatrixReport(contract,origin,options={}){
  validateContract(contract);
  const profiles=options.profiles??(options.deployed?VISUAL_PROFILES:MATRIX_PROFILES);
- const allowed=options.timeout??acceptanceBudget(contract,{profiles}).matrixMs,started=Date.now(),deadline=started+allowed,results=[],cache=options.cache??new Map();
+ const allowed=options.timeout??acceptanceBudget(contract,{profiles}).matrixMs,started=Date.now(),deadline=started+allowed,results=[],frames=[],cache=options.cache??new Map();
  for(const profile of profiles){
-  let checks;const records=[];
-  try{if(Date.now()>=deadline)throw Error(budgetExceeded('before this profile started'));checks=await runScenarios(contract,origin,{...options,profiles:undefined,control:false,cache,timeout:Math.max(1,deadline-Date.now()),profile,observe:record=>records.push(record)});}
+  let checks;const records=[],taken=options.frames?{profile:profile.id,scenarios:framedScenarios(contract),opening:null,ends:[]}:undefined;
+  try{if(Date.now()>=deadline)throw Error(budgetExceeded('before this profile started'));checks=await runScenarios(contract,origin,{...options,profiles:undefined,control:false,cache,timeout:Math.max(1,deadline-Date.now()),profile,frames:taken,observe:record=>records.push(record)});}
   catch(error){
-   const original=String(error.message),message=(Date.now()>=deadline&&!original.startsWith('budget-exceeded')?budgetExceeded('in this profile')+' ('+original.slice(0,300)+')':original).slice(0,600);
-   checks=contract.scenarios.map(s=>({name:s.name,passed:false,detail:message}));records.length=0;
+   const original=String(error.message),message=((error?.expired===true||Date.now()>=deadline)&&!original.startsWith('budget-exceeded')?budgetExceeded('in this profile')+' ('+original.slice(0,300)+')':original).slice(0,600);
+   checks=contract.scenarios.map(s=>({name:s.name,passed:false,detail:message}));records.length=0;if(taken)taken.ends=[];
   }
   results.push({profile,checks,records});
+  if(taken)frames.push({...taken,ends:taken.scenarios.flatMap(i=>taken.ends.filter(end=>end.scenario===i))});
  }
- return assembleMatrixReport(contract,profiles,results,{budgetMs:allowed,seconds:Math.round((Date.now()-started)/100)/10});
+ const report=assembleMatrixReport(contract,profiles,results,{budgetMs:allowed,seconds:Math.round((Date.now()-started)/100)/10});
+ return options.frames?{...report,frames}:report;
 }
 // Folds per-profile scenario results ({profile, checks, records}, in profile
 // order; records as observed by runScenarios) into the matrix report. Shared by
@@ -383,6 +470,68 @@ export function assembleMatrixReport(contract,profiles,results,{budgetMs,seconds
 }
 export async function runScenarioMatrix(contract,origin,options={}){
  return(await runScenarioMatrixReport(contract,origin,options)).checks;
+}
+
+// ---------------------------------------------------------------------------
+// Review sheets. The reviewer gets one picture per capture profile. A sheet
+// puts in that one picture what the matrix saw and the capture does not show:
+// the last screen of a scenario and, for a phone, the phone held sideways.
+// ---------------------------------------------------------------------------
+// Which candidate each of the six sheets shows: six candidates are each seen
+// once, three are each seen in a light and a dark profile, and two reach the
+// phones and the desktop.
+const SHEET_CANDIDATE=[0,3,1,4,2,5];
+// `frames` as returned by the matrix, `captures` as returned by runVisualChecks.
+// Returns per capture {image, panels:[{label,width,height,image}]} or null when
+// the capture alone is reviewed; `skipped` names every sheet that should exist
+// and does not, with the reason. Never throws.
+export async function composeReviewSheets(executablePath,frames,captures,{deadline=Date.now()+60_000}={}){
+ const sheets=captures.map(()=>null),skipped=[],frameOf=id=>frames.find(frame=>frame.profile===id);
+ const plans=captures.map((capture,i)=>{
+  const {width,height}=capture,own=frameOf(capture.id),turned=frameOf(capture.id+'-landscape');
+  // A scenario that ends where the page opened shows the reviewer nothing new.
+  const candidates=(own?.ends??[]).filter(end=>!own.opening?.equals(end.image)),end=candidates[SHEET_CANDIDATE[i]%candidates.length];
+  const last=end&&`last screen of "${[...end.name.replace(/\p{C}/gu,' ')].slice(0,120).join('')}"`,sideways={width:height,height:width};
+  // `leaves`: the order in which panels leave a sheet that is too large.
+  return[
+   {label:last,width,height,image:end?.image,leaves:1},
+   {label:'landscape, as opened',...sideways,image:turned?.opening,leaves:3},
+   {label:'landscape, '+last,...sideways,image:end&&turned?.ends.find(other=>other.scenario===end.scenario)?.image,leaves:2}
+  ].filter(panel=>{
+   if(!panel.image||!capture.image)return false;
+   if(panel.image.length>SHEET.maxPanelBytes)skipped.push({profile:capture.id,reason:`a panel is larger than ${SHEET.maxPanelBytes} bytes`});
+   return panel.image.length<=SHEET.maxPanelBytes;
+  });
+ });
+ let browser;
+ try{
+  if(plans.some(panels=>panels.length)){
+   const limit=()=>{if(Date.now()>=deadline)throw Error('the time allowed for the sheets ran out');return allowance(10_000,deadline).timeout;};
+   limit();
+   browser=await launchLocalChromium(timeout=>playwright.launch({executablePath,args:chromium.args.filter(arg=>arg!=='--single-process'),headless:true,timeout}),deadline);
+   // The sheet is a picture of trusted pictures: no script and no network.
+   const page=await(await browser.newContext({javaScriptEnabled:false,offline:true,deviceScaleFactor:1})).newPage();
+   for(const [i,capture]of captures.entries()){
+    const compose=async(panels,quality)=>{
+     const layout=sheetLayout(capture,[{label:capture.id+', as opened',width:capture.width,height:capture.height,image:capture.image},...panels]);
+     await page.setViewportSize({width:layout.width,height:layout.height});
+     await page.setContent(`<!doctype html><style>body{margin:0;background:#fff;color:#000;font:14px/${SHEET.label}px sans-serif}p,img{position:absolute;margin:0}p{box-sizing:border-box;padding:0 8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}</style>`+layout.panels.map(panel=>`<p style="left:${panel.left}px;top:${panel.labelTop}px;width:${panel.width}px">${sheetLabel(panel.label)}</p><img alt="" style="left:${panel.left}px;top:${panel.top}px;width:${panel.width}px;height:${panel.height}px" src="data:image/jpeg;base64,${panel.image.toString('base64')}">`).join(''),{waitUntil:'load',timeout:limit()});
+     return page.screenshot({type:'jpeg',quality,timeout:limit()});
+    };
+    let panels=plans[i],image=null;
+    try{
+     while(panels.length&&!image){
+      for(const quality of SHEET.qualities){image=await compose(panels,quality);if(image.length<=SHEET.maxBytes)break;image=null;}
+      if(!image){const first=Math.min(...panels.map(panel=>panel.leaves));panels=panels.filter(panel=>panel.leaves!==first);}
+     }
+     if(image)sheets[i]={image,panels:panels.map(({label,width,height,image})=>({label,width,height,image}))};
+     else if(plans[i].length)skipped.push({profile:capture.id,reason:`larger than ${SHEET.maxBytes} bytes`});
+    }catch(error){skipped.push({profile:capture.id,reason:String(error?.message??error).split('\n')[0].slice(0,200)});}
+   }
+  }
+ }catch(error){captures.forEach((capture,i)=>{if(plans[i].length&&!sheets[i])skipped.push({profile:capture.id,reason:String(error?.message??error).split('\n')[0].slice(0,200)});});}
+ finally{await browser?.close().catch(()=>{});}
+ return{sheets,skipped};
 }
 
 // ---------------------------------------------------------------------------
@@ -471,7 +620,7 @@ export async function runAcceptanceUnits(contract,origin,units,{deadline,minStar
    if(isolate&&browser){await browser.close().catch(()=>{});browser=null;}
    if(!browser?.isConnected()){
     try{browser=await launchBrowser(options,deadline);}
-    catch(error){browser=null;await done({unit,status:'inconclusive',started:true,seconds:seconds(),reason:Date.now()>=deadline?'deadline':'browser',detail:String(error?.message??error).slice(0,300)});continue;}
+    catch(error){browser=null;await done({unit,status:'inconclusive',started:true,seconds:seconds(),reason:error?.expired===true||Date.now()>=deadline?'deadline':'browser',detail:String(error?.message??error).slice(0,300)});continue;}
    }
    const signals=[],common={...options,browser,cache,signals,perception,observe:undefined,profiles:undefined,timeout:Math.max(1,deadline-Date.now())};
    let result,escaped=null;
@@ -493,7 +642,7 @@ export async function runAcceptanceUnits(contract,origin,units,{deadline,minStar
      if(!capture)throw Error('Target page, context or browser has been closed before the capture reported');
      result=capture;
     }
-   }catch(error){escaped={message:String(error?.message??error),expired:Date.now()>=deadline};}
+   }catch(error){escaped={message:String(error?.message??error),expired:error?.expired===true||Date.now()>=deadline};}
    const infrastructure=firstInfrastructure(signals)??(escaped?{reason:classifyInfrastructure(escaped)??'browser',detail:String(escaped.message).slice(0,300)}:null);
    if(infrastructure){await done({unit,status:'inconclusive',started:true,seconds:seconds(),...infrastructure});continue;}
    if(unit.kind==='control')known[unit.profile]=result;

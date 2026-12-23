@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import {boundVerificationResult,readVerificationResult,verificationRepairText} from '../scripts/benchmark/native-verification-summary.mjs';
 import {contractHash,projectMarker} from '../scripts/project-context.mjs';
-import {runVerificationStages,verifierLimits,VERIFIER_LIMITS} from '../scripts/project-ci.mjs';
+import {checkedGameModel,runVerificationStages,verifierLimits,VERIFIER_LIMITS} from '../scripts/project-ci.mjs';
 import {inventory} from '../scripts/run-tests.mjs';
+import {gameFixture} from './fixtures/game-project.mjs';
+import {rowGame} from './fixtures/played-games.mjs';
 
 // Synthetic stage runners: no sandbox, no application. Each scenario decides
 // what every stage reports and the test checks the classification.
@@ -115,9 +117,89 @@ test('a browser that did not start says nothing about the page, and what it foun
 });
 
 test('time limits are named settings with generous defaults and validated overrides',()=>{
- assert.deepEqual(verifierLimits({}),{typecheckMs:600_000,gateMs:8_100_000,suiteMs:5_400_000,buildMs:600_000});
- assert.deepEqual(verifierLimits({KATIE_VERIFIER_GATE_MS:'2400000',KATIE_VERIFIER_SUITE_MS:'1200000'}),{...VERIFIER_LIMITS,gateMs:2_400_000,suiteMs:1_200_000});
- for(const bad of ['10','abc','99999999'])for(const name of ['KATIE_VERIFIER_GATE_MS','KATIE_VERIFIER_SUITE_MS'])assert.throws(()=>verifierLimits({[name]:bad}),new RegExp(name));
+ assert.deepEqual(verifierLimits({}),{typecheckMs:600_000,gateMs:8_100_000,suiteMs:5_400_000,buildMs:600_000,gameMs:420_000});
+ assert.deepEqual(verifierLimits({KATIE_VERIFIER_GATE_MS:'2400000',KATIE_VERIFIER_SUITE_MS:'1200000',KATIE_VERIFIER_GAME_MS:'300000'}),{...VERIFIER_LIMITS,gateMs:2_400_000,suiteMs:1_200_000,gameMs:300_000});
+ for(const bad of ['10','abc','99999999'])for(const name of ['KATIE_VERIFIER_GATE_MS','KATIE_VERIFIER_SUITE_MS','KATIE_VERIFIER_GAME_MS'])assert.throws(()=>verifierLimits({[name]:bad}),new RegExp(name));
+});
+
+const gameError=(failures,receipt)=>Object.assign(Error('Registered game checks failed: opponent-missed-win.'),{failures,receipt});
+test('a failed game and a failed browser stage carry what failed, for the repair',async t=>{
+ const missed={code:'opponent-missed-win',element:'level hard',scenario:'position win-now, playout 1',step:0,action:'{"type":"place","cell":8}',detail:'The level passed over a win.',evidence:'slowest move 3 ms',state:'{"cells":[]}'};
+ const late={code:'model-scenario',scenario:'win-ends-play',step:1,difference:{path:'$.over',expected:'true',actual:'false'},detail:'The engine does not reach the registered state after this step.'};
+ const matrix={seconds:4,failures:[{scenario:'opens',profiles:['mobile-390-dark'],step:2,action:'click',selector:'#new-game',message:'locator.click: Timeout 5000ms exceeded.'},{scenario:'opens',profiles:['desktop-1440-dark'],step:null,action:null,selector:null,message:'budget-exceeded: the time allowed for rendered acceptance ran out during this scenario'}],
+  issues:[{code:'first-screen',element:'#board',detail:'Not entirely on the first screen: bottom edge 34 px outside the visible area of 844x334 px.',profiles:['mobile-landscape-light','mobile-landscape-dark'],attribution:'project',source:'target',action:'expectVisible',selector:'#board',scenarios:['opens','plays']},{code:'an-unknown-code',element:'#x',detail:'Something else.',profiles:['mobile-390-light'],scenarios:['opens']}]};
+ const failing={report:browserReport(false,'mobile-390-dark: step 2 click "#new-game": Timeout'),details:{matrix,visual:{seconds:1},platformFindings:[],notes:[]},visual:visual(true)};
+ const {result,written,line,file}=await run(t,{gameModel:()=>{throw gameError([missed,late]);},browser:async()=>failing});
+ const [game,,,browser,captures]=written.stages;
+ assert.deepEqual([game.status,game.detail,game.failureCount],['failed','Registered game checks failed: opponent-missed-win.',2]);
+ // Only fields a reader knows: the state itself stays with the receipt and the local output.
+ const {state,...known}=missed;assert.deepEqual(game.failures,[known,late]);assert.ok(state);
+ assert.deepEqual([browser.status,browser.failureCount],['failed',3]);
+ assert.deepEqual(browser.failures[0],{scenario:'opens',step:2,action:'click',selector:'#new-game',message:'locator.click: Timeout 5000ms exceeded.',profiles:['mobile-390-dark']});
+ const {detail,...finding}=browser.failures[1];assert.deepEqual(finding,{scenario:'opens, plays',selector:'#board',code:'first-screen',element:'#board',profiles:['mobile-landscape-light','mobile-landscape-dark']});
+ assert.match(detail,/^Not entirely on the first screen: bottom edge 34 px outside .* Remedy: size and arrange the page/);
+ assert.equal(browser.failures[2].detail,'Something else.');
+ assert.deepEqual(Object.keys(captures),['id','status','seconds','detail'],'a stage without failures keeps its four fields');
+ // The line in the log says how many there are; the reader takes them from the file, and the repair text shows them.
+ assert.doesNotMatch(line,/"failures"/);assert.match(line,/"id":"game-model"[^}]*"failureCount":2/);assert.equal(result.stages[0].failures.length,2);
+ const structured=boundVerificationResult(readVerificationResult({files:[file],headSha:'b'.repeat(40)})),text=verificationRepairText({passed:false,head:'b'.repeat(40),structured});
+ for(const part of ['[opponent-missed-win] — scenario "position win-now, playout 1" — step 0','element level hard','at $.over expected true but actual false','[first-screen]','evidence: slowest move 3 ms'])assert.ok(text.includes(part),part+' in '+text);
+});
+
+test('forty long failures of a game and of its page stay inside the bounds of the printed line, of a stage and of the file',async t=>{
+ const long='€'.repeat(3000),failures=Array.from({length:60},(_,i)=>({code:'opponent-allowed-loss',element:'level '+i,scenario:long,step:i,action:long,detail:long,evidence:long,difference:{path:long,expected:long,actual:long}}));
+ const issues=Array.from({length:40},(_,i)=>({code:'first-screen',element:'#e'+i,detail:long,profiles:['mobile-390-dark'],scenarios:[long]})),failed=Array.from({length:40},(_,i)=>({scenario:long,profiles:['mobile-390-dark'],step:i+1,action:'click',selector:long,message:long}));
+ const {written,bytes,line}=await run(t,{gameModel:()=>{throw gameError(failures);},browser:async()=>({report:browserReport(false,long),details:{matrix:{seconds:1,failures:failed,issues},visual:{seconds:1},platformFindings:[],notes:[]},visual:visual(true)})});
+ assert.ok(line.length<8000,String(line.length));assert.ok(bytes<=200_000,String(bytes));
+ const [game,,,browser]=written.stages;
+ assert.deepEqual([game.failureCount,browser.failureCount],[60,80]);
+ for(const {failures:kept} of [game,browser]){assert.ok(kept.length>5&&kept.length<=40,String(kept.length));for(const failure of kept)for(const text of [failure.scenario,failure.detail??failure.message,failure.evidence??'',failure.difference?.expected??''])assert.ok(text.length<=600);}
+ assert.equal(game.failures[0].step,0);assert.equal(game.failures[0].scenario,'€'.repeat(599)+'…');
+ // Short failures are all kept, up to forty.
+ const short=await run(t,{gameModel:()=>{throw gameError(failures.map(({element,step})=>({code:'opponent-allowed-loss',element,step,detail:'d'})));}});
+ assert.deepEqual([short.written.stages[0].failures.length,short.written.stages[0].failureCount],[40,60]);
+});
+
+test('checks of a game that did not come to an end are inconclusive; findings are not, whatever they say',async t=>{
+ // What such checks saw before they stopped is no verdict: nobody may repair a game because of it.
+ const stopped=await run(t,{gameModel:()=>{throw Object.assign(Error('The game checks did not end within 420 s of wall time.'),{inconclusive:true,failures:[{code:'opponent-too-slow',detail:'seen before the end'}]});}});
+ assert.deepEqual([statuses(stopped.result)['game-model'],stopped.result.outcome,stopped.result.exitCode],['inconclusive','inconclusive',3]);
+ assert.deepEqual(Object.keys(stopped.written.stages[0]),['id','status','seconds','detail']);
+ // An engine can throw an error with any text; that is no trouble of the machine.
+ const thrown=await run(t,{gameModel:()=>{throw Object.assign(Error('Registered game checks failed: engine-threw. spawnSync bwrap ENOENT ETIMEDOUT'),{failures:[{code:'engine-threw',detail:'transition threw: Error: ENOENT'}]});}});
+ assert.deepEqual([statuses(thrown.result)['game-model'],thrown.result.exitCode],['failed',1]);
+ assert.equal(thrown.result.message,'Registered game checks failed: engine-threw. spawnSync bwrap ENOENT ETIMEDOUT');
+});
+
+test('a game registered in version 1 has the stage it always had',async t=>{
+ const text='Registered game model acceptance failed: scenario model: Model disagreed with expected state at step 0 at $.count: expected 1, actual 99';
+ const {written,line}=await run(t,{gameModel:()=>{throw Error(text);}});
+ assert.deepEqual({...written.stages[0],seconds:0},{id:'game-model',status:'failed',seconds:0,detail:text});
+ assert.match(line,/^PROJECT_VERIFICATION_RESULT \{"outcome":"failed","exitCode":1,"stages":\[\{"id":"game-model","status":"failed","seconds":[\d.]+,"detail":"Registered game model acceptance failed: /);
+});
+
+test('the receipt of a game is written next to the results when its checks pass and when they fail',t=>{
+ const probe=spawnSync('bwrap',['--unshare-user','--ro-bind','/','/','true'],{encoding:'utf8',timeout:5000});
+ if(probe.status!==0&&!process.env.CI){console.log('Model execution unavailable locally: '+String(probe.stderr||probe.error?.message||'namespace unavailable').trim());return;}
+ const root=mkdtempSync(join(tmpdir(),'game-receipt-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const dependencies=resolve('node_modules'),output=join(root,'project-acceptance.json'),file=join(root,'project-game-model.json');
+ const checked=(game,files)=>{const workspace=mkdtempSync(join(root,'work-'));mkdirSync(join(workspace,'node_modules'));rmSync(file,{force:true});
+  for(const [path,text] of Object.entries(files)){mkdirSync(dirname(join(workspace,path)),{recursive:true});writeFileSync(join(workspace,path),text);}
+  const printed=[],log=console.log;console.log=line=>{printed.push(String(line));};
+  let error=null;try{checkedGameModel({context:{...context,game,gameFinal:true},root:workspace,dependencies,headSha:'b'.repeat(40),output});}catch(thrown){error=thrown;}finally{console.log=log;}
+  return {error,receipt:existsSync(file)?JSON.parse(readFileSync(file,'utf8')):null,printed:printed.flatMap(line=>line.startsWith('REGISTERED_GAME_MODEL_RECEIPT ')?[JSON.parse(line.slice(30))]:[])};};
+ const {game,files}=rowGame(),engine='lib/row/row-engine.mjs';
+ const passed=checked(game,files);assert.equal(passed.error,null);assert.deepEqual([passed.receipt.version,passed.receipt.projectId,passed.receipt.headSha,passed.receipt.passed,passed.receipt.acceptanceVersion],[1,context.projectId,'b'.repeat(40),true,2]);assert.equal(passed.receipt.levels.length,2);
+ // The log of the run shows what was looked at, too, as it does for version 1.
+ assert.deepEqual(passed.printed.map(({passed:held,levels})=>[held,levels]),[[true,passed.receipt.levels]]);
+ const failed=checked(game,{...files,[engine]:files[engine].replace('return run>=need;','return run>need;')});
+ assert.equal(failed.error.message,'Registered game checks failed: model-scenario, opponent-beats-not-met.');assert.equal(failed.error.inconclusive,undefined);
+ assert.equal(failed.receipt.passed,false);assert.deepEqual(failed.printed,[]);assert.equal(failed.receipt.findings['opponent-beats-not-met level hard'],1);
+ // Version 1 keeps a receipt of a passed check only, with the fields it always had.
+ const old=gameFixture().game,counter='export function transition(state,action){return action.type === "increment" ? {count:state.count+1} : state;}';
+ const first=checked(old,{[old.enginePath]:counter});
+ assert.deepEqual(Object.keys(first.receipt),['version','projectId','headSha','checkedAt','gameId','passed','modelChecks','browserChecks','readyToRelease','pendingAmbiguities']);assert.deepEqual(first.printed.map(({passed:held})=>held),[true]);
+ const wrong=checked(old,{[old.enginePath]:counter.replace('+1','+2')});assert.match(wrong.error.message,/^Registered game model acceptance failed: scenario model: /);assert.equal(wrong.receipt,null);
 });
 
 // The gate of this repository runs step by step, its suite in several sandboxes (scripts/project-regression.mjs).

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtempSync,writeFileSync,rmSync,cpSync} from 'node:fs';
+import {mkdtempSync,readFileSync,readdirSync,renameSync,symlinkSync,writeFileSync,rmSync,cpSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import sharp from 'sharp';
@@ -9,7 +9,7 @@ import {chromium as playwright} from 'playwright-core';
 import chromium from '@sparticuz/chromium';
 import {modules} from './helpers/load-project-modules.mjs';
 import {runScenarios,runScenarioMatrix,runVisualChecks,launchLocalChromium} from '../scripts/project-browser-engine.mjs';
-import {VISUAL_PROFILES,inspectVisualPage,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview} from '../scripts/project-visual-check.mjs';
+import {VISUAL_PROFILES,MATRIX_PROFILES,SHEET,firstScreenArea,firstScreenFeasibility,sheetLayout,sheetLabel,inspectVisualPage,visualManifest,saveVisualEvidence,readVisualEvidence,createVisualComparison,bindVisualReview} from '../scripts/project-visual-check.mjs';
 const contract={path:'/',scenarios:[{name:'Board is rendered',steps:[{action:'expectVisible',selector:'#board'}]}]};
 const identity={projectId:'12345678-1234-4234-8234-123456789abc',headSha:'a'.repeat(40),contractHash:'b'.repeat(64)};
 const document=(paint,extra='')=>`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
@@ -104,4 +104,159 @@ test('local Chromium retries only the observed pre-context startup exit, bounded
  const different=new Error('browserType.launch: executable does not exist');
  await assert.rejects(launchLocalChromium(async()=>{calls++;throw different},Date.now()+5000),e=>e===different);
  assert.equal(calls,1,'Other setup failures remain terminal');
+});
+
+// ---- review sheets as evidence ----
+// The pictures here are plain colours, one for each thing a sheet shows, so that every place of a composed sheet can be read
+// back. `phoneNoise` makes those of the phones large. Composing the sheets of a first review in a browser is tested in its own file.
+const COLOUR={prior:[190,40,40],opened:[40,160,40],end:[40,60,190],turned:[190,160,40],turnedEnd:[160,40,160]};
+const paint=(width,height,[r,g,b],noise=0)=>sharp({create:noise?{width,height,channels:3,background:'#fff',noise:{type:'gaussian',mean:128,sigma:noise}}:{width,height,channels:3,background:{r,g,b}}}).jpeg({quality:75}).toBuffer();
+const captured=(opened,{sheets=true,phoneNoise=0}={})=>Promise.all(VISUAL_PROFILES.map(async profile=>{
+ const {width,height}=profile,noise=profile.isMobile?phoneNoise:0,capture={...profile,passed:true,issues:[],controlsInspected:9,image:await paint(width,height,opened,noise)};
+ if(!sheets)return capture;
+ const last='last screen of "Red & <green>\u0007"',panels=[{label:last,width,height,image:await paint(width,height,COLOUR.end,noise)}];
+ if(profile.isMobile)panels.push({label:'landscape, as opened',width:height,height:width,image:await paint(height,width,COLOUR.turned,noise)},{label:'landscape, '+last,width:height,height:width,image:await paint(height,width,COLOUR.turnedEnd,noise)});
+ const layout=sheetLayout(profile,[{width,height},...panels]);
+ return{...capture,sheet:{image:await paint(layout.width,layout.height,[255,255,255]),panels}};
+}));
+async function evidenceIn(t,name,candidate,captures){const directory=join(t.root??=mkdtempSync(join(tmpdir(),'review-sheets-')),name);t.after(()=>rmSync(t.root,{recursive:true,force:true}));saveVisualEvidence(directory,visualManifest(candidate,captures),captures);return directory;}
+const project=()=>{const {digest}=modules()('@/lib/projects/contract');return{id:identity.projectId,verified_sha:identity.headSha,spec:{finalContract:contract},hash:digest(contract)};};
+const decided=(comparison=null)=>({verdict:'pass',visualReview:{headSha:identity.headSha,profiles:VISUAL_PROFILES.map(p=>({id:p.id,passed:true,findings:'Every panel shows a legible board.',comparison}))}});
+
+test('a listed grid that fits no layout is named with the numbers of the window it misses by most',()=>{
+ const upright={width:390,height:844},sideways={width:844,height:390},desktop={width:1280,height:900};
+ // The header is above the page in a narrow window, the sidebar beside it in a wide one, and neither on a frame-free route.
+ assert.deepEqual([upright,sideways,desktop].map(window=>firstScreenArea('/game',window)),[{width:390,height:788},{width:844,height:334},{width:1040,height:900}]);
+ assert.deepEqual([upright,sideways,desktop].map(window=>firstScreenArea('/project-pilots/game',window)),[upright,sideways,desktop]);
+ assert.deepEqual(firstScreenArea('/project-pilot/project-pilots',sideways),{width:844,height:334});
+ const judge=(path,...cells)=>firstScreenFeasibility({path,firstscreen:cells.map((grid,i)=>({selector:'#grid-'+i,...(grid?{cells:grid}:{})}))}).map(({selector,cells,profile,viewport,needed,available,frameFreeFits})=>[selector,cells.join('x'),profile.replace(/-(?:light|dark)/,''),viewport,needed,available,frameFreeFits]);
+ assert.deepEqual(judge('/game',[3,3],undefined,[8,8],[7,7]),[['#grid-2','8x8','mobile-390-landscape',sideways,{width:352,height:352},{width:844,height:334},true]]);
+ assert.deepEqual(judge('/project-pilots/game',[8,8]),[]);
+ // Too high for any phone held sideways, and too wide for any phone held upright: no route helps.
+ assert.deepEqual(judge('/game',[10,10]),[['#grid-0','10x10','mobile-390-landscape',sideways,{width:440,height:440},{width:844,height:334},false]]);
+ assert.deepEqual(judge('/project-pilots/game',[9,1]),[['#grid-0','9x1','mobile-390',upright,{width:396,height:44},upright,false]]);
+ // A route without the frame must fit in every window, not only in the one the framed route misses by most.
+ assert.deepEqual(judge('/game',[9,8]).map(entry=>[entry[2],entry.at(-1)]),[['mobile-390-landscape',false]]);
+ assert.deepEqual([firstScreenFeasibility({path:'/game'}),judge('/game',undefined)],[[],[]]);
+ assert.equal(MATRIX_PROFILES.length,10);
+});
+test('a sheet fits what the reviewer can take, whatever is on it',()=>{
+ for(const profile of VISUAL_PROFILES){
+  const {width,height,isMobile}=profile,own={width,height},turned={width:height,height:width};
+  const first=isMobile?[own,own,turned,turned]:[own,own],later=isMobile?[own,own,own,turned,turned]:[own,own];
+  for(const panels of [first,later])for(let count=1;count<=panels.length;count++){
+   const layout=sheetLayout(profile,panels.slice(0,count));
+   assert.ok(layout.width<=2048&&layout.height<=2048&&layout.blocks<=2500,JSON.stringify(layout));
+   assert.equal(layout.blocks,Math.ceil(layout.width/32)*Math.ceil(layout.height/32));
+   // Every panel has its label right above it, lies on the sheet, and covers no other panel and no other label.
+   const boxes=layout.panels.map(p=>({left:p.left,right:p.left+p.width,top:p.labelTop,bottom:p.top+p.height}));
+   for(const [i,a] of boxes.entries()){
+    assert.equal(layout.panels[i].top-a.top,SHEET.label);assert.ok(a.left>=0&&a.right<=layout.width&&a.bottom<=layout.height);
+    for(const b of boxes.slice(i+1))assert.ok(a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top);
+   }
+  }
+ }
+ const sizes=(id,panels)=>{const profile=VISUAL_PROFILES.find(p=>p.id===id),{width,height}=profile,own={width,height},{blocks,...layout}=sheetLayout(profile,panels.map(kind=>kind==='own'?own:{width:height,height:width}));return[layout.width,layout.height,blocks];};
+ assert.deepEqual(sizes('mobile-390-light',['own','own','turned','turned']),[844,1708,1458]);assert.deepEqual(sizes('mobile-430-dark',['own','own','turned','turned']),[932,1876,1770]);
+ assert.deepEqual(sizes('mobile-390-light',['own','own','own','turned','turned']),[1170,1708,1998]);assert.deepEqual(sizes('mobile-430-dark',['own','own','own','turned','turned']),[1290,1876,2419]);
+ assert.deepEqual(sizes('desktop-dark',['own','own']),[1280,1856,2320]);
+ // Six sheets travel in one request body of 2,000,000 bytes.
+ assert.ok(6*Math.ceil(SHEET.maxBytes/3)*4<=1_700_000);
+ assert.equal(sheetLabel('A "b" <c> & \u0007\u202e'),'A &#34;b&#34; &#60;c&#62; &#38;   ');
+});
+
+test('a first review looks at the sheets, and its receipt is accepted by the unchanged rule of the server',async t=>{
+ const p=project(),candidate={...identity,contractHash:p.hash},captures=await captured(COLOUR.opened),directory=await evidenceIn(t,'first',candidate,captures);
+ const {manifest,images,manifestHash}=readVisualEvidence(directory,candidate);
+ for(const [i,profile] of manifest.profiles.entries()){
+  assert.ok(images[i].path.endsWith('/review-'+profile.id+'.jpg'));assert.deepEqual(readFileSync(images[i].path),captures[i].sheet.image);
+  assert.deepEqual(readFileSync(join(directory,profile.screenshot.file)),captures[i].image,'the capture keeps its place');
+  assert.deepEqual(profile.panels.map(panel=>[panel.file,panel.label,panel.width,panel.height]),captures[i].sheet.panels.map((panel,n)=>[`panel-${profile.id}-${n+1}.jpg`,panel.label,panel.width,panel.height]));
+  for(const [n,panel] of profile.panels.entries())assert.deepEqual(readFileSync(join(directory,panel.file)),captures[i].sheet.panels[n].image);
+ }
+ assert.equal(readdirSync(directory).length,1+6+6+4*3+2);
+ // The sheets have to be transmitted; the plain captures behind them do not count.
+ assert.throws(()=>bindVisualReview({manifest,images,manifestHash},decided(),new Set(manifest.profiles.map(profile=>profile.screenshot.sha256))),/NOT_TRANSMITTED/);
+ const receipt=bindVisualReview({manifest,images,manifestHash},decided(),new Set(images.map(image=>image.sha256))),{boundVisualReview}=modules()('@/lib/projects/visual-acceptance');
+ assert.deepEqual(receipt.profiles.map(profile=>[profile.screenshotSha256,profile.reviewImageSha256]),manifest.profiles.map((profile,i)=>[profile.screenshot.sha256,images[i].sha256]));
+ assert.equal(boundVisualReview(p,receipt),true);assert.equal(boundVisualReview(p,{...receipt,headSha:'c'.repeat(40)}),false);
+});
+
+test('sheets and panels that do not belong to the evidence, or were altered, are refused',async t=>{
+ const directory=await evidenceIn(t,'altered',identity,await captured(COLOUR.opened)),file=join(directory,'manifest.json'),original=readFileSync(file,'utf8'),phone=VISUAL_PROFILES[0].id;
+ const refused=(change,reason)=>{const manifest=JSON.parse(original);change(manifest.profiles[0],manifest);writeFileSync(file,JSON.stringify(manifest));assert.throws(()=>readVisualEvidence(directory,identity),reason,String(change));};
+ // Without panels a review image is the comparison with a prior candidate, and there is none.
+ refused(p=>{delete p.panels;},/comparison baseline missing/);refused(p=>{p.previousScreenshot=p.screenshot;},/comparison baseline missing/);
+ for(const change of [p=>{p.panels=[];},p=>{p.panels.push(p.panels[0]);},p=>{p.panels={};},p=>{p.panels=null;},p=>{delete p.reviewScreenshot;},p=>{p.panels[0].label=7;},p=>{p.panels[1].width=390;},p=>{p.panels[0].height=100;},p=>{p.panels[0]=null;}])refused(change,/review panels invalid/);
+ refused(p=>{p.panels.reverse();},/profile mismatch/);refused(p=>{p.panels[0].file='../panel.jpg';},/profile mismatch/);refused(p=>{p.panels[0].mimeType='image/png';},/profile mismatch/);
+ refused(p=>{p.panels[0].sha256='0'.repeat(64);},/integrity failure/);refused(p=>{p.panels[0].bytes+=1;},/integrity failure/);
+ writeFileSync(file,original);readVisualEvidence(directory,identity);
+ for(const name of ['panel-'+phone+'-2.jpg','review-'+phone+'.jpg']){
+  const path=join(directory,name),bytes=readFileSync(path),changed=Buffer.from(bytes);changed[changed.length-9]^=1;
+  writeFileSync(path,changed);assert.throws(()=>readVisualEvidence(directory,identity),/integrity failure/,name);
+  writeFileSync(path+'.other',bytes);rmSync(path);symlinkSync(path+'.other',path);assert.throws(()=>readVisualEvidence(directory,identity),/path invalid/,name);
+  rmSync(path);assert.throws(()=>readVisualEvidence(directory,identity),/ENOENT/,name);renameSync(path+'.other',path);
+ }
+ readVisualEvidence(directory,identity);
+});
+
+const next={...identity,headSha:'c'.repeat(40)};
+// The colour in the middle of every panel, and the size of the picture.
+const seen=async(path,panels)=>{const {data,info}=await sharp(path).raw().toBuffer({resolveWithObject:true});return{size:[info.width,info.height],colours:panels.map(({left,top,width,height})=>{const at=(Math.round(top+height/2)*info.width+Math.round(left+width/2))*info.channels;return Object.entries(COLOUR).find(([,rgb])=>rgb.every((value,i)=>Math.abs(value-data[at+i])<12))?.[0]??'none';})};};
+test('a later review shows on one sheet the prior candidate beside everything the current one shows',async t=>{
+ const prior=await evidenceIn(t,'prior',identity,await captured(COLOUR.prior)),captures=await captured(COLOUR.opened),current=await evidenceIn(t,'current',next,captures);
+ const {manifest,images}=await createVisualComparison(current,prior);
+ assert.equal(manifest.previousHeadSha,identity.headSha);
+ for(const [i,profile] of VISUAL_PROFILES.entries()){
+  const {width,height,isMobile}=profile,own={width,height},turned={width:height,height:width},record=manifest.profiles[i];
+  if(isMobile){
+   const layout=sheetLayout(profile,[own,own,own,turned,turned]),{size,colours}=await seen(images[i].path,layout.panels);
+   assert.deepEqual(size,[layout.width,layout.height]);assert.deepEqual(colours,['prior','opened','end','turned','turnedEnd'],profile.id);
+   assert.ok(images[i].bytes<=SHEET.maxBytes);assert.deepEqual(record.panels.map(panel=>panel.label),captures[i].sheet.panels.map(panel=>panel.label));
+  }else{
+   // The largest picture the reviewer can take holds two desktop windows: the pair, as ever.
+   const {size,colours}=await seen(images[i].path,[{left:0,top:28,...own},{left:0,top:height+56,...own}]);
+   assert.deepEqual(size,[width,height*2+56]);assert.deepEqual(colours,['prior','opened']);assert.equal(record.panels,undefined);
+  }
+  assert.equal(readdirSync(current).filter(file=>file.startsWith('panel-'+profile.id)).length,isMobile?3:0,'panels stay while a picture shows them');
+ }
+ assert.deepEqual(readVisualEvidence(current,next).manifest,manifest);
+ const accepted=new Set(images.map(image=>image.sha256)),decision=decided({regression:false,findings:'Same board, new colour.'});decision.visualReview.headSha=next.headSha;
+ const receipt=bindVisualReview({manifest,images,manifestHash:'f'.repeat(64)},decision,accepted);assert.equal(receipt.passed,true);assert.equal(receipt.profiles[0].previousScreenshotSha256,manifest.profiles[0].previousScreenshot.sha256);
+});
+
+test('a later sheet names the commit of the prior candidate and that of the current one',async t=>{
+ const [phone]=VISUAL_PROFILES,{width,height}=phone,own={width,height},turned={width:height,height:width},layout=sheetLayout(phone,[own,own,own,turned,turned]),sheets=[];
+ const [before,now]=[await captured(COLOUR.prior),await captured(COLOUR.opened)],at=letter=>({...identity,headSha:letter.repeat(40)});
+ for(const [i,[prior,current]] of [['b','c'],['d','c'],['b','e']].entries()){
+  const {images}=await createVisualComparison(await evidenceIn(t,'named-'+i,at(current),now),await evidenceIn(t,'named-prior-'+i,at(prior),before));
+  sheets.push(await Promise.all(layout.panels.map(({left,labelTop,width})=>sharp(images[0].path).extract({left,top:labelTop,width,height:SHEET.label}).raw().toBuffer())));
+ }
+ const same=other=>sheets[0].map((strip,i)=>strip.equals(sheets[other][i]));
+ assert.deepEqual(same(1),[false,true,true,true,true],'the prior commit stands above its picture only');
+ assert.deepEqual(same(2),[true,false,true,true,true],'the current commit stands above its picture');
+});
+
+test('a candidate without panels, prior or current, is compared as a pair as before',async t=>{
+ for(const [name,older,newer] of [['prior',false,true],['current',true,false],['both',false,false]]){
+  const prior=await evidenceIn(t,name+'-prior',identity,await captured(COLOUR.prior,{sheets:older})),current=await evidenceIn(t,name+'-current',next,await captured(COLOUR.opened,{sheets:newer}));
+  const {manifest,images}=await createVisualComparison(current,prior);
+  for(const [i,{width,height,id}] of VISUAL_PROFILES.entries()){
+   const {size,colours}=await seen(images[i].path,[{left:0,top:28,width,height},{left:0,top:height+56,width,height}]);
+   assert.deepEqual([size,colours],[[width,height*2+56],['prior','opened']],name+' '+id);assert.equal('panels' in manifest.profiles[i],false);
+  }
+  assert.deepEqual(readdirSync(current).filter(file=>file.startsWith('panel-')),[]);assert.equal(readdirSync(current).length,19);
+ }
+});
+
+test('a comparison sheet that stays too large at the lower quality gives way to the pair; one that fits is kept',async t=>{
+ for(const [phoneNoise,sheet] of [[12,true],[24,false]]){
+  const prior=await evidenceIn(t,'prior-'+phoneNoise,identity,await captured(COLOUR.prior,{phoneNoise})),current=await evidenceIn(t,'current-'+phoneNoise,next,await captured(COLOUR.opened,{phoneNoise}));
+  const {manifest,images}=await createVisualComparison(current,prior);
+  for(const [i,profile] of VISUAL_PROFILES.entries())if(profile.isMobile){
+   const {width}=await sharp(images[i].path).metadata();
+   assert.deepEqual([width===profile.width*3,Boolean(manifest.profiles[i].panels)],[sheet,sheet],phoneNoise+' '+profile.id+' '+images[i].bytes);
+   assert.ok(images[i].bytes<=(sheet?SHEET.maxBytes:250_000));
+  }
+ }
 });
