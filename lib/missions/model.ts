@@ -213,7 +213,9 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
     if(!(error instanceof MissionModelFailure)||error.partial.incompleteReason!=='max_output_tokens'||!String(error.partial.partialText??'').trim()||expandedOutputTokens||Number(error.partial.outputTokenLimit)>=12000)throw error;
     // One capacity correction on the selected model, within the same ledger and
     // wall-clock window. Never rotate through providers with an identical cap.
-    expandedOutputTokens=Math.min(12000,Number(error.partial.outputTokenLimit)*2);
+    // Where usage is only recorded it has the whole room at once: a complete text can need more than twice a small limit.
+    const room=await rpc<MissionCapacity|null>('mission_call_capacity',{p_id:claim.job.id,p_lease:claim.job.lease}).catch(()=>null);
+    expandedOutputTokens=room?.metered===true?12000:Math.min(12000,Number(error.partial.outputTokenLimit)*2);
     result=await executeMissionModel(claim,instruction,input,effectiveTools,choice,executionDeadline,expandedOutputTokens,acceptanceInjection&&attemptedModels.length===1,reviewFormat,metered,ordinary,Boolean(continuation));
    }
    const complete={...result,requestedExecutionEffort:claim.job.role==='revise'&&typeof claim.job.payload.revisionPatchBaseHash==='string'?'low':['compose','revise'].includes(claim.job.role)&&claim.mission.project_kind!=='specification'?'medium':undefined,provider:choice.provider.name,routingReason:choice.reasoning,attemptedModels};

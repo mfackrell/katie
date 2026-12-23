@@ -1,15 +1,15 @@
 import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
-import {startRelease, seed, stored, tick, decide, claimAssignment, completeJob, one, scalar} from './helpers/negative-outcomes-lifecycle.mjs';
+import {startRelease, seed, stored, tick, decide, claimAssignment, completeJob, failJob, one, scalar} from './helpers/negative-outcomes-lifecycle.mjs';
 
 // What a lead's direct order gives its worker, and in which order the orders of one decision run. The suite runs the
-// release's own definitions with the migration exactly as written. Synthetic projects only; no real identifiers.
+// release's own definitions with the migrations exactly as written. Synthetic projects only; no real identifiers.
 const dir = new URL('../supabase/migrations/', import.meta.url);
-const files = readdirSync(dir).filter(file => file.endsWith('.sql')).sort();
-const defining = name => files.filter(file => readFileSync(new URL(file, dir), 'utf8').includes('create or replace function public.' + name + '(')).at(-1);
-const read = file => file ? readFileSync(new URL(file, dir), 'utf8') : '';
-const migration = read(defining('project_ordered_work_material'));
+const read = file => readFileSync(new URL(file, dir), 'utf8');
+const defining = name => readdirSync(dir).filter(file => file.endsWith('.sql')).sort().map(read).filter(text => text.includes('create or replace function public.' + name + '('));
+// The migration that brought the function, then its corrections.
+const migrations = defining('project_ordered_work_material');
 const ledger = readFileSync(new URL('./fixtures/usage-never-stops-release.sql', import.meta.url), 'utf8');
 
 let release;
@@ -19,8 +19,8 @@ after(async () => { await release?.stop(); });
 async function scenario({changed = true, ...given} = {}) {
   const db = await release.fresh();
   await db.query(ledger);
-  await db.query(read(defining('project_usage_metered')));
-  if (changed) await db.query(migration);
+  await db.query(defining('project_usage_metered').at(-1));
+  if (changed) for (const migration of migrations) await db.query(migration);
   return {db, ids: await seed(db, {shape: 'managed', covered: true, state: null, ...given})};
 }
 const uuid = n => `${String(n).padStart(8, '0')}-0000-4000-8000-00000000abcd`;
@@ -58,15 +58,23 @@ async function saved(db, n, {project, kind = 'specification', role = 'compose', 
   return uuid(n);
 }
 
-test('the migration adds two functions, changes only the order of the orders, runs twice and opens nothing', async () => {
-  assert.match(migration, /^begin;/m); assert.match(migration, /^commit;\s*$/m);
-  assert.doesNotMatch(migration, /^\s*(insert|update|delete|alter|drop|truncate|create table)\b/im, 'no record and no other object is changed');
+test('the migrations add two functions, change only the order of the orders, run twice and open nothing', async () => {
+  for (const migration of migrations) {
+    assert.match(migration, /^begin;/m); assert.match(migration, /^commit;\s*$/m);
+    assert.doesNotMatch(migration, /^\s*(insert|update|delete|alter|drop|truncate|create table)\b/im, 'no record and no other object is changed');
+  }
   const {db} = await scenario({changed: false});
   const definitions = () => scalar(db, `select jsonb_object_agg(oid::regprocedure::text,jsonb_build_array(pg_get_functiondef(oid),proacl::text)) from pg_proc where pronamespace='public'::regnamespace and prokind='f'`);
   const old = await definitions();
   await db.query('alter default privileges in schema public grant execute on functions to anon, authenticated, service_role');
-  await db.query(migration);
-  const first = await definitions();
+  const released = [];
+  for (const migration of migrations) {
+    await db.query(migration);
+    released.push(await definitions());
+    await db.query(migration);
+    assert.deepEqual(await definitions(), released.at(-1), 'a second run changes nothing');
+  }
+  const first = released.at(-1);
   assert.deepEqual(Object.keys(first).filter(key => !old[key]).sort(), ['project_ordered_work_material(uuid,uuid)', 'project_org_order_position(uuid)']);
   assert.deepEqual(Object.keys(old).filter(key => old[key][0] !== first[key][0] || old[key][1] !== first[key][1]), ['project_org_schedule_hierarchy(uuid,uuid)']);
   assert.equal(first['project_org_schedule_hierarchy(uuid,uuid)'][1], old['project_org_schedule_hierarchy(uuid,uuid)'][1]);
@@ -74,12 +82,20 @@ test('the migration adds two functions, changes only the order of the orders, ru
     assert.equal(await scalar(db, "select has_function_privilege($1,'public.project_ordered_work_material(uuid,uuid)','execute') p", [role]), role === 'service_role', role);
     if (role !== 'service_role') assert.equal(await scalar(db, "select has_function_privilege($1,'public.project_org_order_position(uuid)','execute') p", [role]), false, role);
   }
-  await db.query(migration);
-  assert.deepEqual(await definitions(), first, 'a second run changes nothing');
+  // The corrections replace one function, and only the released one.
+  assert.deepEqual(Object.keys(first).filter(key => String(released[0][key]) !== String(first[key])), ['project_ordered_work_material(uuid,uuid)']);
+  const definition = (on, name) => scalar(on, 'select pg_get_functiondef($1::regprocedure) d', [name]);
+  const refused = async (on, migration, name) => {
+    await assert.rejects(on.query(migration), new RegExp('Unexpected predecessor of ' + name));
+    await on.query('rollback');
+  };
+  await db.query((await definition(db, 'public.project_ordered_work_material(uuid,uuid)')).replace('Its result is not there', 'Changed in between'));
+  await refused(db, migrations.at(-1), 'project_ordered_work_material');
+  assert.match(await definition(db, 'public.project_ordered_work_material(uuid,uuid)'), /Changed in between/);
   const other = (await scenario({changed: false})).db;
-  await other.query((await scalar(other, "select pg_get_functiondef('public.project_org_schedule_hierarchy(uuid,uuid)'::regprocedure) d")).replace('order by created_at,id limit 1;', 'order by id limit 1;'));
-  await assert.rejects(other.query(migration), /Unexpected predecessor of project_org_schedule_hierarchy/);
-  await other.query('rollback');
+  await refused(other, migrations.at(-1), 'project_ordered_work_material');
+  await other.query((await definition(other, 'public.project_org_schedule_hierarchy(uuid,uuid)')).replace('order by created_at,id limit 1;', 'order by id limit 1;'));
+  await refused(other, migrations[0], 'project_org_schedule_hierarchy');
   assert.equal(await scalar(other, "select to_regprocedure('public.project_ordered_work_material(uuid,uuid)')::text"), null);
 });
 
@@ -117,7 +133,8 @@ test('an order carries the results it names, in its order, and says which names 
   await saved(db, 5, {project, agent, kind: 'management', result: {text: '[{"action":"ready"}]'}});
   await ordered(db, ids, [order(ids, ids.reviewer, {
     inventory: [{item: 'The review of assignment ' + uuid(2), contextChars: 10}, {item: 'The plan (assignment ' + uuid(1).toUpperCase() + ')', contextChars: 10}, {item: uuid(3) + ' and ' + uuid(4), contextChars: 0}],
-    instruction: `Compare ${uuid(1)} with ${uuid(5)}, and ${uuid(6)}; 1${uuid(7)}2 is no name.`})]);
+    // The second name comes again at the end: the first mention decides the order.
+    instruction: `Compare ${uuid(1)} with ${uuid(5)}, and ${uuid(6)}; 1${uuid(7)}2 is no name. Begin with ${uuid(2)}.`})]);
   const claim = await running(db, ids);
   await stored(db, "update public.work_projects set clarifications='For one player.' where id=$1", [project]);
   const given = await material(db, claim);
@@ -130,6 +147,37 @@ test('an order carries the results it names, in its order, and says which names 
   const record = await one(db, 'select objective,phase from public.work_projects where id=$1', [project]);
   assert.deepEqual(given.project, {...record, clarifications: 'For one player.'});
   assert.equal(given.contract.deliverable, 'One comparison');
+});
+
+test('an order gets what its objective or its deliverable names, then the earlier orders of its own decision, and nothing of an older decision', async () => {
+  const {db, ids} = await scenario();
+  const {project} = ids, agent = ids.agents.developer;
+  await ordered(db, ids, [order(ids, ids.reviewer)]);
+  await completeJob(db, await running(db, ids), {text: 'Of an older decision'});
+  await tick(db);
+  await saved(db, 1, {project, agent}); await saved(db, 2, {project, agent});
+  await ordered(db, ids, [order(ids, ids.developer), order(ids, ids.reviewer, {objective: 'Compare the plan ' + uuid(1), deliverable: 'One comparison with ' + uuid(2)})]);
+  const first = await running(db, ids);
+  assert.deepEqual((await material(db, first)).results, []);
+  await completeJob(db, first, {text: 'Of this decision'});
+  const second = await running(db, ids), given = await material(db, second);
+  assert.equal(await worker(db, second), ids.reviewer);
+  assert.deepEqual([given.results.map(r => r.assignmentId), given.missing], [[uuid(1), uuid(2), first.job.id], []]);
+});
+
+test('an earlier order is known by its text and the end of its work, and is said to be missing when it has no result', async () => {
+  const {db, ids} = await scenario(), text = 'Write the text of the plan.' + ' Keep every rule.'.repeat(20);
+  await ordered(db, ids, [order(ids, ids.developer, {instruction: text}), order(ids, ids.reviewer, {instruction: 'Review the text of the first order. ' + uuid(1)})]);
+  const first = await running(db, ids);
+  await failJob(db, first.job.id, first.mission.id, 'The answer was cut');
+  const second = await running(db, ids), without = await material(db, second);
+  assert.deepEqual([without.results, without.missing], [[], [{id: uuid(1), reason: 'No work result of this project has this id.'},
+    {id: first.job.id, reason: `The earlier order "${text.slice(0, 200)}" of this decision has no result: its assignment is failed.`}]]);
+  await stored(db, `update public.mission_assignments set status='completed',result='{"text":"The plan"}',updated_at='2030-01-01T00:00:00Z' where id=$1`, [first.job.id]);
+  await stored(db, "update public.agent_missions set updated_at='2030-01-01T00:00:40Z' where id=$1", [first.mission.id]);
+  const given = await material(db, second);
+  assert.deepEqual(given.results.map(r => [r.step, new Date(r.finishedAt).toISOString(), r.result]), [[text.slice(0, 200), '2030-01-01T00:00:40.000Z', {text: 'The plan'}]]);
+  assert.deepEqual(given.missing.map(m => m.id), [uuid(1)]);
 });
 
 test('only the worker that holds the order gets it, and only where usage is never a limit', async () => {
