@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import {tick, project, events, one, scalar} from './helpers/negative-outcomes-lifecycle.mjs';
 import {definition} from './helpers/migration-source.mjs';
 import {file, startWaysBack, put, apart, uuid, functions, rules, records} from './helpers/ways-back-lifecycle.mjs';
+import {modules} from './helpers/load-project-modules.mjs';
 
-// What an owner writes while his project is being built, what of the work belongs to no phase any more, and the first
-// review of a later version. The migration runs exactly as written over the release's own definitions and the ways back
+// What an owner writes while his project is being built, what of the work belongs to no phase any more, the first review
+// of a later version, and the model that is asked after what did not bring the project further. The migration runs exactly as written over the release's own definitions and the ways back
 // of every stop, through the calls of the service. Synthetic projects only; no real identifiers.
 const sql = file('_remaining_ways_back.sql');
-const CREATED = {project_saved_words: 'uuid', project_take_saved_words: '', project_version_under_way: 'uuid'};
-const PATCHED = ['claim_work_project', 'control_work_project', 'project_org_review_token_plan', 'project_org_schedule_hierarchy'];
+const CREATED = {project_last_step: 'uuid', project_model_turn: 'uuid', project_saved_words: 'uuid', project_take_saved_words: '', project_version_under_way: 'uuid'};
+const PATCHED = ['claim_work_project', 'control_work_project', 'project_org_review_token_plan', 'project_org_schedule_hierarchy', 'project_standing_resume'];
 const WAITS = 'Your words are saved. The version that is being built is finished first, so that nothing of it is lost. Then the plan is revised with your words.';
 const REVISED = 'Your words are saved. The plan is revised with them, and then the work goes on. Everything that is finished is kept.';
 const STAYS = ' The project stays paused until you say "resume".';
@@ -40,6 +41,14 @@ async function workerStep(db, ids, action, data) {
   assert.equal(await scalar(db, 'select public.finish_work_project($1,$2,$3,$4)', [claim.id, claim.lease, action, JSON.stringify(data)]), true, action);
   return project(db, ids.project);
 }
+// The manager of the reviewer decides now, about the given mission.
+async function askedLead(db, ids, about) {
+  const session = await opened(db, ids, 'management', {jobs: ['running']}), lease = await uuid(db);
+  await put(db, "update public.agent_missions set project_evidence=jsonb_build_object('previousMissionId',$2::text) where id=$1", [session, about]);
+  await put(db, `update public.mission_assignments j set agent_id=n.agent_id,payload=jsonb_build_object('organizationNodeId',n.id),lease=$3,lease_until=now()+interval '5 minutes'
+    from public.project_organization_nodes w join public.project_organization_nodes n on n.id=w.parent_id where j.mission_id=$1 and w.id=$2`, [session, ids.reviewer, lease]);
+  return {session, lease, job: (await one(db, 'select id from public.mission_assignments where mission_id=$1', [session])).id};
+}
 // The version is still being built: its package is accepted later in the case, with the evidence that it has here.
 async function building(db, ids) {
   await set(db, ids, `phase='development',milestone_index=0,verified_sha=null,preview=null,active_mission_id='${ids.developmentMission}'`);
@@ -57,7 +66,7 @@ async function opened(db, ids, kind, {status = 'running', jobs: made = ['complet
   return id;
 }
 
-test('the migration adds three functions, changes four, touches no record, runs twice and leaves anything unexpected alone', async () => {
+test('the migration adds five functions, changes five, touches no record, runs twice and leaves anything unexpected alone', async () => {
   const {db} = await ways.planned({template: 'was'}), before = {functions: await functions(db), rules: await rules(db)}, kept = await records(db);
   await db.query('alter default privileges in schema public grant execute on functions to anon, authenticated, service_role');
   assert.match(sql, /^begin;/); assert.match(sql, /^commit;\s*$/m);
@@ -270,10 +279,7 @@ test('the first review of a later version is commissioned like that of the first
     await put(db, `insert into public.project_worker_admissions(assignment_id,contract_id,fingerprint) select $1,c.id,public.project_smart_fingerprint(j)
       from public.project_worker_contracts c,public.mission_assignments j where c.package_id=$2 and c.role='development' and j.id=$1`, [made.compose, ids.package]);
     // The reviewer's manager is asked about it.
-    const session = await opened(db, ids, 'management', {jobs: ['running']}), lease = await uuid(db);
-    await put(db, "update public.agent_missions set project_evidence=jsonb_build_object('previousMissionId',$2::text) where id=$1", [session, made.mission]);
-    await put(db, `update public.mission_assignments j set agent_id=n.agent_id,payload=jsonb_build_object('organizationNodeId',n.id),lease=$3,lease_until=now()+interval '5 minutes'
-      from public.project_organization_nodes w join public.project_organization_nodes n on n.id=w.parent_id where j.mission_id=$1 and w.id=$2`, [session, ids.reviewer, lease]);
+    const {session, lease} = await askedLead(db, ids, made.mission);
     await set(db, ids, `active_mission_id='${session}'`);
     const plan = async () => scalar(db, 'select public.project_org_review_token_plan(j.id,$2,$3,20000) p from public.mission_assignments j where j.mission_id=$1', [session, lease, ids.reviewer]);
     assert.equal(await scalar(db, 'select count(*)::integer n from public.benchmark_budget_accounts where developer_project_id=$1', [ids.project]), 1, 'its first version was coded');
@@ -281,6 +287,73 @@ test('the first review of a later version is commissioned like that of the first
     await put(db, 'delete from public.benchmark_budget_accounts');
     assert.ok(await plan(), 'nothing else stands in the way');
   }
+});
+
+test('a lead is told exactly what may stand beside a decision about a package', async () => {
+  const {MANAGEMENT_INSTRUCTION} = modules()('@/lib/projects/organization'), {db, ids} = await ways.planned({phase: 'development'}), {session, lease, job} = await askedLead(db, ids, ids.developmentMission);
+  await set(db, ids, `active_mission_id='${session}'`);
+  const actions = [...MANAGEMENT_INSTRUCTION.matchAll(/^(\w+): \{action:"\1"/gm)].map(found => found[1]), [, first, last] = /^(.+) and (\w+) are decided alone: only ready may stand beside them, and any other command in the same decision, also an assign or a plan, refuses all of it\./m.exec(MANAGEMENT_INSTRUCTION);
+  const alone = [...first.split(', '), last], together = commands => apart(db, () => db.query('select public.project_org_decide_before_director_recovery($1,$2,$3)', [job, lease, JSON.stringify(commands.map(action => ({action})))]).then(() => '', error => error.message));
+  assert.ok(actions.length > 15 && ['ready', 'plan', 'assign', ...alone].every(action => actions.includes(action)), actions.join(' '));
+  for (const one of actions) for (const other of actions) {
+    const separate = one !== other && [one, other].some(action => alone.includes(action)) && ![one, other].every(action => action === 'ready' || alone.includes(action));
+    assert.equal(/Package decisions require a separate management turn/.test(await together([one, other])), separate, one + ' beside ' + other);
+  }
+});
+
+// The events that are a step forward for a project. A new version of its plan alone is none, unless the approved plan went back.
+const STEPS = ['spec', 'approve', 'advance', 'preview', 'browser', 'retry', 'complete', 'resume', 'plan_returned'], NONE = ['child', 'block', 'note', 'amend', 'plan_refused', 'plan_interrupted'];
+const happened = (db, ids, event, minutesAgo = 0) => put(db, 'insert into public.project_events(project_id,event,data,created_at) values($1,$2,$3,clock_timestamp()-make_interval(mins=>$4))',
+  [ids.project, event.startsWith('plan_') ? 'plan_revision' : event, JSON.stringify(event.startsWith('plan_') ? {reason: event} : {}), minutesAgo]);
+test('after what did not bring the project further an assignment looks for its model at the next place of its ranking', async () => {
+  const {db, ids} = await ways.planned({phase: 'assessment'}), {ids: other} = await ways.planned({inside: db}), cycles = 3, places = [];
+  await set(db, ids, 'max_cycles=' + cycles);
+  const job = async (kind, role, of = ids) => { const id = await uuid(db); await put(db, "insert into public.mission_assignments(id,mission_id,job_key,role,agent_id,instruction,status) values($1,$2,'asked',$3,$4,'Do it.','running')", [id, await opened(db, of, kind, {jobs: []}), role, of.agents.developer]); return id; };
+  for (const [kind, role] of [['management', 'work'], ['organization_work', 'work'], ['research', 'work'], ['research', 'compose'], ['specification', 'compose'], ['specification', 'revise']]) places.push([kind, await job(kind, role)]);
+  const reviews = [await job('research', 'review'), await job('specification', 'review'), await job('assessment', 'review')], turn = id => scalar(db, 'select public.project_model_turn($1)', [id]);
+  const all = async (lead, writer, why, reviewers = []) => { for (const [kind, id] of places) assert.deepEqual(await turn(id), kind === 'management' ? {turn: lead, reviewers: []} : {turn: writer, reviewers}, `${why}: ${kind}`);
+    for (const id of reviews) assert.equal(await turn(id), null, why + ': a review keeps its model'); };
+  await happened(db, ids, 'approve', 1);
+  await all(0, 0, 'at first');
+  let rounds = 0, versions = 0;
+  for (const event of ['standing_project_retry', 'plan_refused', 'standing_management_retry', 'plan_interrupted', 'plan_invalid', 'standing_project_retry', 'child', 'block']) {
+    await happened(db, ids, event);
+    if (event.startsWith('standing_')) rounds++; else if (event.startsWith('plan_')) versions++;
+    await all(rounds, Math.floor((rounds + versions) / cycles), `${rounds} rounds, ${versions} versions`);
+  }
+  assert.deepEqual([rounds, versions], [3, 3]);
+  for (const event of STEPS) await apart(db, async () => { await happened(db, ids, event); await all(0, 0, event); });
+  for (const event of ['child', 'block', 'note', 'amend']) await apart(db, async () => { await happened(db, ids, event); await all(3, 2, event); });
+  await apart(db, async () => { await happened(db, other, 'advance'); await all(3, 2, 'a step of another project'); });
+
+  // Who reviews research and plans of this project: the models of the answers, not of the calls that only chose a model, and not those of other reviews.
+  const call = async (id, model, operation) => put(db, 'insert into public.mission_calls(id,job_id,lease,model,reserved_tokens,status,provider_receipt) values(gen_random_uuid(),$1,gen_random_uuid(),$2,1,$3,$4)',
+    [id, model, operation ? 'completed' : 'reserved', operation && JSON.stringify({receipt: {operation}})]);
+  for (const model of ['a:one', 'b:two']) for (let i = 0; i < 2; i++) await call(reviews[model === 'a:one' ? 0 : 1], model, 'execution');
+  await call(reviews[0], 'c:chooses', 'routing'); await call(reviews[1], 'd:open', null); await call(reviews[2], 'e:assesses', 'execution'); await call(places[4][1], 'f:writes', 'execution');
+  await call(await job('specification', 'review', other), 'g:elsewhere', 'execution');
+  await all(3, 2, 'reviewed', ['a:one', 'b:two']);
+  const {db: free, ids: uncovered} = await ways.planned({covered: false}), id = await uuid(free);
+  await happened(free, uncovered, 'standing_project_retry');
+  await put(free, "insert into public.mission_assignments(id,mission_id,job_key,role,agent_id,instruction,status) values($1,$2,'asked','work',$3,'Do it.','running')", [id, await opened(free, uncovered, 'management', {jobs: []}), uncovered.agents.developer]);
+  assert.equal(await scalar(free, 'select public.project_model_turn($1)', [id]), null, 'a project that is not covered');
+});
+
+test('the rounds of a stopped project and their pauses are counted as before', async () => {
+  const {ids, name} = await ways.planned({template: 'was', phase: 'assessment'}), found = [];
+  for (const migrated of [false, true]) {
+    const {db: own} = await ways.copy(name), answers = [];
+    if (migrated) await own.query(sql);
+    for (const event of [...STEPS, ...NONE]) answers.push(await apart(own, async () => {
+      await set(own, ids, "status='blocked',detail='Project coordination error: a service did not answer.',active_mission_id=null");
+      for (const [what, ago] of [['standing_project_retry', 9], ['standing_management_retry', 8], [event, 7], ['standing_project_retry', 6], ['block', 5]]) await happened(own, ids, what, ago);
+      const answer = await scalar(own, 'select public.project_standing_resume($1,null)', [ids.project]);
+      return [event, answer.waiting, answer.round, answer.until && Math.round((Date.parse(answer.until) - Date.now()) / 60000)];
+    }));
+    found.push(answers);
+  }
+  assert.deepEqual(found[1], found[0]);
+  assert.deepEqual(found[1], [...STEPS.map(event => [event, true, 2, 5]), ...NONE.map(event => [event, true, 4, 35])]);
 });
 
 // What a call answers, and every record that it adds, changes or removes. New ids and times differ from run to run.

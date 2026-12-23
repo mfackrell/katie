@@ -196,6 +196,12 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
   planning:claim.job.role==='plan'||(claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)),
   synthesis:['compose','revise'].includes(claim.job.role)});
  if(claim.mission.project_kind==='management')choices=await executiveChoices(choices);
+ // What did not bring a project further is asked of the next model of the ranking, and after the last one of the first again. Who reviews a text does not write it.
+ const next=claim.mission.project_id&&!metered&&!continuation?await rpc<{turn:number;reviewers:string[]}|null>('project_model_turn',{p_job:claim.job.id}).catch(()=>null):null;
+ if(next?.turn){
+  const reviews=(c:OrchestrationChoice)=>next.reviewers.includes(c.provider.name+':'+c.modelId),others=choices.filter(c=>!reviews(c)),first=next.turn%(others.length||1);
+  choices=[...others.slice(first),...others.slice(0,first),...choices.filter(reviews)];
+ }
  const acceptanceInjection=Boolean(process.env.KATIE_ACCEPTANCE_MISSION_ID&&process.env.KATIE_ACCEPTANCE_MISSION_ID===claim.mission.id&&claim.job.role==='work'&&claim.mission.objective.startsWith('[SYNTHETIC PROVIDER FAILOVER ACCEPTANCE]')&&(claim.mission.project_evidence as {syntheticFaultAcceptance?:boolean}|null)?.syntheticFaultAcceptance===true);
  const attemptedModels:string[]=[];
  const failedProviders=new Set<string>();

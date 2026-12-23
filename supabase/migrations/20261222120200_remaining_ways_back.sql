@@ -113,6 +113,36 @@ $old$,
 $new$  OR NOT metered AND EXISTS(SELECT 1 FROM benchmark_budget_accounts WHERE developer_project_id=p.id)
 $new$);
 
-revoke all on function public.project_version_under_way(uuid),public.project_saved_words(uuid),public.project_take_saved_words() from public,anon,authenticated;
-grant execute on function public.project_version_under_way(uuid),public.project_saved_words(uuid),public.project_take_saved_words() to service_role;
+-- 3. What did not bring the project further is not asked of the same model without end.
+-- The last step forward of a project. A new start alone is none.
+create or replace function public.project_last_step(p_project uuid) returns timestamptz
+language sql stable security definer set search_path to 'public','pg_temp' as $$
+ select coalesce(max(s.created_at),'-infinity'::timestamptz) from public.project_events s where s.project_id=p_project
+  and (s.event in ('spec','approve','advance','preview','browser','retry','complete','resume') or s.event='plan_revision' and s.data->>'reason'='plan_returned')
+$$;
+select pg_temp.patch('public.project_standing_resume(uuid,jsonb)',
+$old$   and e.created_at>(select coalesce(max(s.created_at),'-infinity'::timestamptz) from public.project_events s where s.project_id=p.id
+    and (s.event in ('spec','approve','advance','preview','browser','retry','complete','resume') or s.event='plan_revision' and s.data->>'reason'='plan_returned'));
+$old$,
+$new$   and e.created_at>public.project_last_step(p.id);
+$new$);
+-- How many places further in its ranking an assignment looks for its model. A manager changes after every round without a step forward. A text goes back to its
+-- writer with what was found, so he changes only after as many rounds and versions as the plan has coding cycles, and never to a model that reviews such texts of
+-- the project. A review keeps its model.
+create or replace function public.project_model_turn(p_job uuid) returns jsonb
+language sql stable security definer set search_path to 'public','pg_temp' as $$
+ select case when m.project_kind='management' then jsonb_build_object('turn',tried.rounds,'reviewers','[]'::jsonb)
+   else jsonb_build_object('turn',(tried.rounds+tried.versions)/greatest(p.max_cycles,1),'reviewers',(select coalesce(jsonb_agg(distinct c.model),'[]'::jsonb)
+    from public.agent_missions x join public.mission_assignments r on r.mission_id=x.id and r.role='review' join public.mission_calls c on c.job_id=r.id
+    where x.project_id=p.id and x.project_kind in ('research','specification') and c.provider_receipt#>>'{receipt,operation}'='execution')) end
+ from public.mission_assignments j join public.agent_missions m on m.id=j.mission_id join public.work_projects p on p.id=m.project_id
+  cross join lateral (select count(*) filter (where e.event<>'plan_revision')::integer rounds,count(*) filter (where e.event='plan_revision')::integer versions from public.project_events e
+   where e.project_id=p.id and e.event in ('standing_project_retry','standing_management_retry','plan_revision') and e.created_at>public.project_last_step(p.id)) tried
+ where j.id=p_job and j.role<>'review' and public.project_usage_metered(p.id)
+$$;
+
+revoke all on function public.project_version_under_way(uuid),public.project_saved_words(uuid),public.project_take_saved_words(),
+ public.project_last_step(uuid),public.project_model_turn(uuid) from public,anon,authenticated;
+grant execute on function public.project_version_under_way(uuid),public.project_saved_words(uuid),public.project_take_saved_words(),
+ public.project_last_step(uuid),public.project_model_turn(uuid) to service_role;
 commit;
