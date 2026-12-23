@@ -127,7 +127,7 @@ export type StandingMeasurement={projectId:string;managerId:string;assignmentId:
  */
 export type StandingMeasure=(request:StandingMeasurement)=>Promise<{chars:number;inputLimit:number}>;
 /** What this server measured of a start that did not fit its limits. Without anything to measure only its build stands for the attempt. */
-export type StandingStart={server?:unknown;objective?:string;evidence?:Record<string,unknown>;draftJobId?:string};
+export type StandingStart={server?:unknown;objective?:string;evidence?:Record<string,unknown>};
 /** Composes and measures the stopped start of a project in this phase, without a model call. Rejects when that is not possible now. */
 export type StandingStartMeasure=(request:{projectId:string;phase:string})=>Promise<StandingStart>;
 type Report=(message:string,detail:Record<string,unknown>)=>void;
@@ -161,7 +161,8 @@ async function resumeStart(db:StandingDb,asked:Record<string,unknown>,measure:St
  *
  * Two stops are deterministic, and the database asks for a measurement first (`attest`). For a management session
  * whose evidence did not fit its input limit only a measurement that fits is passed back; when it does not fit, or
- * cannot be measured, nothing is changed. For a phase start that did not fit its limits see `resumeStart`.
+ * cannot be measured, nothing is changed. For a phase start that did not fit its limits see `resumeStart`. The writer of
+ * a plan that did not fit goes on without a measurement: the mission worker measures its saved draft.
  */
 export async function resumeStandingProjects(db:StandingDb,measure?:StandingMeasure,report:Report=()=>{},
  start?:StandingStartMeasure,build=process.env.VERCEL_GIT_COMMIT_SHA):Promise<StandingRound[]>{

@@ -4,9 +4,9 @@ import type { ProjectPlan } from './contract';
 export type BrowserContract = ProjectPlan['finalContract'];
 export type Context = {
     organizationVersion?:number;
-    /** Authoritative owner-authored game outcome, not model-generated expansion. */
+    /** Authoritative owner-authored outcome, not model-generated expansion. */
     originalUserOutcome?: string;
-    approvedMilestone?: {title:string;instruction:string;requirements:unknown;allowedPaths:string[]};
+    approvedMilestone?: {title:string;summary?:string;instruction:string;requirements:unknown;allowedPaths:string[];unresolvedFindings?:string};
     game?: ProjectPlan['game'];
     gameFinal?: boolean;
     version: 1;
@@ -74,9 +74,12 @@ export async function projectForChat(actor: string, chat: string) { const { data
     throw Error('Project history unavailable'); return (data?.[0] ?? null) as Project | null; }
 export async function projectRuns(id: string) { const { data, error } = await getSupabaseAdminClient().from('project_runs').select('*').eq('project_id', id).order('ordinal', { ascending: true }); if (error)
     throw Error('Project milestones unavailable'); return (data ?? []) as Run[]; }
-/** The approved game of a project, for a development that cites it. The cause stays in the text: it decides about a retry. */
-export async function approvedGame(id: string): Promise<unknown> { const { data, error } = await getSupabaseAdminClient().from('work_projects').select('spec').eq('id', id).maybeSingle<{ spec: ProjectPlan | null }>(); if (error)
-    throw Error('Approved game unavailable: ' + error.message); return data?.spec?.game ?? null; }
+/** The approved plan of a project, for a development that cites it. The cause stays in the text: it decides about a retry. */
+export async function approvedPlan(id: string): Promise<ProjectPlan | null> { const { data, error } = await getSupabaseAdminClient().from('work_projects').select('spec').eq('id', id).maybeSingle<{ spec: ProjectPlan | null }>(); if (error)
+    throw Error('Approved plan unavailable: ' + error.message); return data?.spec ?? null; }
+/** The findings a repair started with. */
+async function unresolvedFindings(missionId: string): Promise<string | null> { const { data, error } = await getSupabaseAdminClient().from('agent_missions').select('project_evidence').eq('id', missionId).maybeSingle<{ project_evidence: { approvedMilestone?: { unresolvedFindings?: unknown } } | null }>(); if (error)
+    throw Error('Saved development evidence unavailable'); const findings = data?.project_evidence?.approvedMilestone?.unresolvedFindings; return typeof findings === 'string' && findings ? findings : null; }
 export async function getDevelopmentProjectContext(jobId: string, forDispatch = false): Promise<Context | null> { const db = getSupabaseAdminClient(); const { data: j, error: e } = await db.from('mission_assignments').select('mission_id').eq('id', jobId).maybeSingle<{
     mission_id: string;
 }>(); if (e)
@@ -86,7 +89,9 @@ export async function getDevelopmentProjectContext(jobId: string, forDispatch = 
     return null; const { data: p, error: pe } = await db.from('work_projects').select('*').eq('id', r.binding.projectId).maybeSingle<Project>(); if (pe || !p || forDispatch && (!p.approved_hash || p.approved_hash !== p.approval_hash || p.approved_hash !== r.binding.scopeHash || p.status !== 'running' || p.active_mission_id !== r.mission_id))
     throw Error('Approved project scope is unavailable or changed');
     if(forDispatch&&p.profile==='game'&&!await projectRpc<boolean>('game_project_specialist_valid',{p_id:p.id}))throw Error('Pinned game specialist changed before dispatch');
-    return {...r.binding,...(p.organization_version===1?{organizationVersion:1}:{}),...(p.profile==='game'&&p.spec?.game&&p.approved_hash===p.approval_hash&&r.milestone_index>=0&&r.milestone_index<p.spec.milestones.length?{originalUserOutcome:`ORIGINAL USER OUTCOME (authoritative):\n${p.objective}\n${p.clarifications}`,approvedMilestone:{title:p.spec.milestones[r.milestone_index].title,instruction:p.spec.milestones[r.milestone_index].instruction,requirements:p.spec.requirements,allowedPaths:p.spec.allowedPaths}}:{}),...(p?.profile==='game'&&p.spec?.game?{game:p.spec.game,gameFinal:r.milestone_index===p.spec.milestones.length-1}:{})}; }
+    // The objective of a coding assignment names the approved milestone and the findings of a repair. The coder reads both here.
+    const spec=p.spec,stage=spec&&p.approved_hash===p.approval_hash?spec.milestones[r.milestone_index]:undefined,findings=stage?await unresolvedFindings(j.mission_id):null;
+    return {...r.binding,...(p.organization_version===1?{organizationVersion:1}:{}),...(spec&&stage?{originalUserOutcome:`ORIGINAL USER OUTCOME (authoritative):\n${p.objective}\n${p.clarifications}`,approvedMilestone:{title:stage.title,...(spec.game?{}:{summary:spec.summary}),instruction:stage.instruction,requirements:spec.requirements,allowedPaths:spec.allowedPaths,...(findings?{unresolvedFindings:findings}:{})}}:{}),...(p.profile==='game'&&spec?.game?{game:spec.game,gameFinal:r.milestone_index===spec.milestones.length-1}:{})}; }
 export const acceptanceBinding = (c: Context) => ({ projectId: c.projectId, contractHash: c.contractHash, scenarioNames: c.contract.scenarios.map(s => s.name),...(c.cumulativePaths?{packageScope:{baseSha:c.baseSha,paths:c.allowedPaths}}:{}) });
 export async function milestoneEvidence(runs: Run[]) { const result = []; for (const r of runs.filter(r => r.outcome)) {
     const { mission } = await readMission(r.mission_id);

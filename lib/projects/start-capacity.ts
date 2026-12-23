@@ -32,7 +32,7 @@ export class StartCapacityUnavailable extends Error{
 // What a plan does not contain yet when it is admitted. A package adds its own
 // section, instruction and paths; a repair adds findings; the strategy of the
 // project and its accepted components can grow after approval.
-export const START_RESERVE={packageSection:2400,instruction:1600,findings:600,projectText:1000,packagePaths:600,assessmentReceipts:500,previewReceipt:3200} as const;
+export const START_RESERVE={packageSection:2400,instruction:1600,findings:600,projectText:1000,packagePaths:600,assessmentReceipts:500} as const;
 // Stands in a marker for text that is not known yet. A large marker is compressed, and this text hardly gets shorter.
 const filler=(name:string,length:number)=>{let text='';for(let i=0;text.length<length;i++)text+=Buffer.from(digest(name+i),'hex').toString('base64url');return text.slice(0,length);};
 const APPROVED_SCOPE='0'.repeat(64),VERIFIED_HEAD='0'.repeat(40);
@@ -59,20 +59,20 @@ export function specificationObjective(p:Project,source:string,followup:boolean)
  return `${source}\n\nPRIOR PROJECT: ${followup?'projectEvidence.priorProject retains exact source, all prior requirements and any approved game rules. Preserve them unless this current request explicitly changes them. This new scope requires its own approval.':'No source-bound predecessor.'}\n\nREVIEWED RESEARCH: The complete independently reviewed research is supplied in projectEvidence.reviewedResearch; use it without repeating it in the instruction.\n\n${planning(p)} Produce ONLY the requested project specification JSON, not code. Preserve every original requirement. Use the fewest necessary cumulative coding milestones (one to six); prefer one complete increment when sufficient. Optional enhancements are not acceptance requirements. Each milestone needs a phase-specific real browser contract for that increment; the final milestone contract MUST equal finalContract and cover the entire integrated original goal, including all required AI, human play, persistence and backend behavior. Earlier contracts may test partial milestones; they never replace the final requirements. Use isolated app/source/test paths, no dependencies/secrets/production resources. Include concrete DOM selectors and expected exact rendered states, interaction sequences, invalid-action boundaries and reload behavior as appropriate. Each scenario must assert actual application state. Each scenario starts in a fresh browser context with empty application storage; navigation within the same scenario preserves localStorage, so test persistence with multiple steps in that one scenario. Output {name,summary,requirements,allowedPaths,milestones:[{title,instruction,contract:{path,scenarios:[{name,steps:[{action,selector?,value?,path?}]}]}}],finalContract}. Actions: goto(path), click(selector), fill(selector,value), expectVisible(selector), expectText(selector,value). At most 100 steps per contract, 20 scenarios, each scenario at least one assertion. All navigation local paths only. allowedPaths must be narrow filenames or isolated directory prefixes ending in /. Do not scope the entire Katie application. ${p.profile==='game'?'Include game:{enginePath,rules,acceptance} validated by the server. Implement a pure transition(state,action) engine in a self-contained .ts or .mjs file without imports or side effects. Register full rules, sources, unknowns, invariants, state model and model/browser acceptance; every approved rule needs scenario coverage. Browser acceptance scenarios must exactly match finalContract.scenarios with full steps. Do not guess blocking mechanics, omit required assertions, or use unresolved questions as substitutes for requirements.':''} Return a complete specification satisfying the original user outcome; ambiguities require clarification rather than guessed gameplay.`;
 }
 
-export function developmentStart(p:Project,source:string,findings:string|null):{objective:string;evidence:Record<string,unknown>|undefined}{
+export function developmentStart(p:Project,source:string,findings:string|null):{objective:string;evidence:Record<string,unknown>}{
  if(!p.spec||!p.approved_hash||p.approved_hash!==p.approval_hash)throw Error('Project scope not approved');
- const stage=p.spec.milestones[p.milestone_index];
+ const stage=p.spec.milestones[p.milestone_index],game=p.profile==='game';
  if(!stage)throw Error('Approved milestone missing');
- if(p.profile==='game'){
-  // The approved game and browser contract already have durable, server-validated
-  // homes. The objective never repeats the browser step matrix: native coding
-  // loads the exact approved contract from project_runs.binding.
-  return {evidence:storedGameEvidence({
-   gameContract:p.spec.game,
+ // The approved plan has durable, server-validated homes. The objective names them and repeats nothing: native coding
+ // loads the exact approved contract from project_runs.binding, and the requests for the report and its review read the
+ // plan itself (developmentRequestEvidence). So the size of a start does not grow with the plan.
+ return {evidence:storedGameEvidence({
+   ...(game?{gameContract:p.spec.game}:{}),
    approvedMilestone:{
     index:p.milestone_index,
     total:p.spec.milestones.length,
     title:stage.title,
+    ...(game?{}:{summary:p.spec.summary}),
     instruction:stage.instruction,
     requirements:p.spec.requirements,
     allowedPaths:p.spec.allowedPaths,
@@ -83,13 +83,11 @@ export function developmentStart(p:Project,source:string,findings:string|null):{
     unresolvedFindings:findings??null
    },
    approvedScopeHash:p.approved_hash
-  }),objective:`${source}\n\nAPPROVED DEVELOPMENT MILESTONE ${p.milestone_index+1}/${p.spec.milestones.length}. The complete approved requirements, implementation instructions, narrow paths, verified base SHA, original game rules, and scenario names are saved in projectEvidence.approvedMilestone and projectEvidence.gameContract. The EXACT approved phase-specific browser contract, including every expected assertion and step, is bound by the trusted controller at project_runs.binding.contract for this development job. Follow these authoritative saved records; do not invent rules, skip scenarios, or take a previous mission as proof of this milestone.\nDo not merge, publish production, change dependencies/secrets/services, or touch files outside approved paths. Deliver a tested, independently reviewed draft PR with immutable commit and bound browser/model verification. Do not claim later stages are complete.`};
- }
- return {evidence:undefined,objective:`${source}\n\nAPPROVED SPECIFICATION:\n${JSON.stringify({ summary: p.spec.summary, requirements: p.spec.requirements, allowedPaths: p.spec.allowedPaths })}\n\nCURRENT CODING MILESTONE ${p.milestone_index + 1}/${p.spec.milestones.length}:\n${stage.title}\n${stage.instruction}\n\nAPPROVED BROWSER CONTRACT:\n${JSON.stringify(stage.contract)}\n\nPREVIOUS VERIFIED HEAD: ${p.verified_sha ?? p.baseline_sha}. The server supplies the exact immutable starting commit. Preserve previous increments and implement this stage completely.\n\nUnresolved findings: ${findings ?? 'None.'}\nDo not merge, publish production, change dependencies/secrets/services, or touch files outside the approved paths. Deliver a draft PR through the existing independent test/review/browser pipeline. This is milestone completion, not a claim that later stages are done.`};
+  }),objective:`${source}\n\nAPPROVED DEVELOPMENT MILESTONE ${p.milestone_index+1}/${p.spec.milestones.length}. The complete approved requirements, implementation instructions, narrow paths, verified base SHA${game?', original game rules, and scenario names are saved in projectEvidence.approvedMilestone and projectEvidence.gameContract':' and scenario names are saved in projectEvidence.approvedMilestone'}. The EXACT approved phase-specific browser contract, including every expected assertion and step, is bound by the trusted controller at project_runs.binding.contract for this development job. Follow these authoritative saved records; do not invent ${game?'rules':'requirements'}, skip scenarios, or take a previous mission as proof of this milestone.\nDo not merge, publish production, change dependencies/secrets/services, or touch files outside approved paths. Deliver a tested, independently reviewed draft PR with immutable commit and bound browser/model verification. Do not claim later stages are complete.`};
 }
 
 export function assessmentObjective(p:Project,source:string):string{
- return `${source}\n\nFINAL WHOLE-PROJECT DELIVERY: Independently check the ENTIRE original user outcome against all approved requirements and actual integrated evidence. A partial phase report, architecture document or loading page is not sufficient. Missing material evidence must remain blocked; do not invent test outcomes. Do not add features or checks beyond this contract unless actual evidence establishes a material failure of an existing requirement. If the complete outcome is supported, state completion, usable preview and actual verification briefly. Optional improvements belong only in optionalSuggestions, never prerequisites, unsolicited next steps or offers to continue.\nAPPROVED REQUIREMENTS:${JSON.stringify(p.spec!.requirements)}\nVERIFIED PREVIEW:${p.profile==='game'?'See the full source-bound Preview receipt in projectEvidence.':JSON.stringify(p.preview)}\nActual head-bound milestone and final browser evidence are provided in projectEvidence.`;
+ return `${source}\n\nFINAL WHOLE-PROJECT DELIVERY: Independently check the ENTIRE original user outcome against all approved requirements and actual integrated evidence. A partial phase report, architecture document or loading page is not sufficient. Missing material evidence must remain blocked; do not invent test outcomes. Do not add features or checks beyond this contract unless actual evidence establishes a material failure of an existing requirement. If the complete outcome is supported, state completion, usable preview and actual verification briefly. Optional improvements belong only in optionalSuggestions, never prerequisites, unsolicited next steps or offers to continue.\nAPPROVED REQUIREMENTS:${JSON.stringify(p.spec!.requirements)}\nVERIFIED PREVIEW:See the full source-bound Preview receipt in projectEvidence.\nActual head-bound milestone and final browser evidence are provided in projectEvidence.`;
 }
 
 // The project marker of a coding request. One field order for every dispatch.
@@ -188,9 +186,7 @@ export async function planCapacity(db:StartDb,p:Project,spec:ProjectPlan,given:P
  // One check per name: the milestone that comes closest to its limit, or exceeds it most.
  const development=starts[0].map((_check,column)=>starts.map(checks=>checks[column]).reduce((worst,check)=>check.chars-check.limit>worst.chars-worst.limit?check:worst));
  const last=spec.milestones.length;
- // The verified preview of a project without a game stands in the objective itself, with one receipt per final scenario.
- const preview={receipt:'x'.repeat(START_RESERVE.previewReceipt),checks:spec.finalContract.scenarios.map(s=>({name:s.name,passed:true,detail:'x'.repeat(100)}))} as unknown as Project['preview'];
- const row=await measured(db,p,'assessment',assessmentObjective({...approved,preview},source),{});
+ const row=await measured(db,p,'assessment',assessmentObjective(approved,source),{});
  const receipts=gameAssessmentCapacity(spec.game?spec:{...spec,game:{enginePath:'',rules:null,acceptance:null}})!;
  return capacity([...development,
   {name:'assessment.objective',chars:row.objective.composedChars+growth,limit:row.objective.limit,milestone:last},
@@ -251,27 +247,32 @@ async function strategyCapacity(db:StartDb,p:Project,strategy:ProjectStrategy):P
 // ---------------------------------------------------------------------------
 // The findings of a repair.
 // ---------------------------------------------------------------------------
-// The longest text of findings in the start of a game. With a cited game the evidence has room for more, but the request for
-// the report has not: 48,000 characters hold the objective, the milestone, this text and the receipts of the finished work.
-const GAME_FINDINGS=6000;
+// The longest text of findings in a coding start. The evidence often has room for more, but the request for the report has
+// not: 48,000 characters hold the objective, the milestone, this text and the receipts of the finished work.
+export const FINDINGS_ROOM=6000;
 /**
- * Packs the findings of a repair, whole and in their order, into the room that
- * a start with an empty findings text leaves. What does not fit is counted in
- * the text. When none fits, the shortest one is returned: a repair that names
- * no finding is no repair, so the start is measured with it and stops by name.
+ * Packs the findings of a repair, whole and in their order, into the room their start leaves. `widest` is that start,
+ * measured with a findings text of FINDINGS_ROOM characters, so a game is cited in it when it has to be; what exceeds the
+ * limit there is taken from the room. The text counts what it does not show. When no finding fits whole, it shows the
+ * beginning of the shortest one: a repair that names no finding is no repair.
  */
-export function packFindings(p:Project,findings:string[],empty:StartCapacity):string{
- const left=(name:StartCheck['name'])=>{const check=empty.checks.find(c=>c.name===name);return check?check.limit-check.chars:Infinity;};
- // The findings of a game stand in its evidence, as JSON; otherwise in the objective, which the coding input repeats.
- const game=p.profile==='game',room=game?Math.min(GAME_FINDINGS,left('development.evidence')):Math.min(left('development.objective'),left('development.input'));
- const size=(text:string)=>game?[...JSON.stringify(text)].length-2:[...text].length;
- const text=(shown:string[])=>`TARGETED REPAIR ONLY. Preserve the approved scope and the verified prior milestones. Fix these findings:\n${shown.join('\n')}`
-  +(shown.length<findings.length?`\n${findings.length-shown.length} of ${findings.length} findings are not shown, because this start has no room for them. The complete list is saved with the repair.`:'');
+export function packFindings(findings:string[],widest:StartCapacity):string{
+ // The findings stand in the evidence of the start, as JSON.
+ const evidence=widest.checks.find(c=>c.name==='development.evidence'),room=FINDINGS_ROOM-(evidence?Math.max(0,evidence.chars-evidence.limit):0);
+ const size=(text:string)=>[...JSON.stringify(text)].length-2,rest='The complete list is saved with the repair.';
+ const head='TARGETED REPAIR ONLY. Preserve the approved scope and the verified prior milestones. Fix these findings:\n';
+ const text=(shown:string[])=>head+shown.join('\n')
+  +(shown.length<findings.length?`\n${findings.length-shown.length} of ${findings.length} findings are not shown, because this start has no room for them. ${rest}`:'');
  const numbered=findings.map((finding,index)=>`${index+1}. ${finding}`),shown:string[]=[];
  // A shorter list also names what is missing, so it can need more room than the complete one.
  if(size(text(numbered))<=room)return text(numbered);
  for(const finding of numbered)if(size(text([...shown,finding]))<=room)shown.push(finding);
- return text(shown.length?shown:[numbered.reduce((shortest,finding)=>size(finding)<size(shortest)?finding:shortest)]);
+ if(shown.length)return text(shown);
+ const shortest=[...numbered.reduce((least,finding)=>size(finding)<size(least)?finding:least)];
+ const cut=(length:number)=>`${head}${shortest.slice(0,length).join('')}…\nThis is the beginning of one of ${findings.length} findings, because this start has no room for more. ${rest}`;
+ let length=0;
+ for(let step=2**Math.ceil(Math.log2(shortest.length+1));step>=1;step/=2)if(length+step<=shortest.length&&size(cut(length+step))<=room)length+=step;
+ return cut(length);
 }
 
 // ---------------------------------------------------------------------------
@@ -291,7 +292,7 @@ export function startCapacityFeedback(capacity:StartCapacity):string{
 export function startCapacityStatement(profile:string):string{
  return profile==='game'
   ?`\n\nSIZE OF THE PLAN: The server measures the plan before it can be approved, and returns a plan that does not fit with the measured numbers. The game rules, the final browser contract and the receipts of the finished work travel together in 24,000 characters. State each rule, source and requirement once, in one short sentence. Use short scenario names and state field names. Write a board as one string per row, with '.' for an empty square, never as one entry per square.`
-  :`\n\nSIZE OF THE PLAN: The server measures the plan before it can be approved, and returns a plan that does not fit with the measured numbers. The original user outcome, the summary, all requirements, the paths and the title, instruction and browser contract of one milestone travel together in 12,000 characters. State each requirement once, in one short sentence. Give the browser contract of a milestone only the steps that prove that milestone.`;
+  :`\n\nSIZE OF THE PLAN: The server measures the plan before it can be approved, and returns a plan that does not fit with the measured numbers. The complete plan takes at most 20,000 characters, where a milestone contract that equals finalContract counts once. The final browser contract and the receipts of the finished work travel together in 24,000 characters, and the original user outcome, the direction of the project and all requirements in 12,000. State each requirement once, in one short sentence. Give the browser contract of a milestone only the steps that prove that milestone.`;
 }
 /** Why a management command is refused: the numbers, the text that causes them and who can shorten it. */
 export function packageCapacityReason(measured:{proposed:StartCapacity;without:StartCapacity}):string{

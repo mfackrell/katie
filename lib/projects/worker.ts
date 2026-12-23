@@ -20,7 +20,7 @@ import {runSpecialistResourceBatch} from './specialist-dispatch';
 import {announceBlockedRecoveryResources} from './recovery-budget';
 import {recoverSpecificationRoute} from './specification-route-recovery';
 import { projectRpc, projectRuns, milestoneEvidence, acceptanceBinding, getDevelopmentProjectContext, type Project, type Run } from './store';
-import {StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
+import {FINDINGS_ROOM,StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
 import { projectClosure, projectImpediment, assertProjectAssessmentBinding } from './completion';
 import {runProjectRelease} from './release';
 import {resumeStandingProjects,type StandingDb,type StandingStart} from './standing-authorization';
@@ -94,12 +94,12 @@ async function pendingFindings(p: Project, runs: Run[]): Promise<string[] | null
     return findings.length?findings:null;
 }
 // The coding start the project waits for, complete and measured. Its findings
-// are packed into the room that the same start without findings leaves.
+// are packed into the room that the same start leaves for them.
 async function pendingDevelopmentStart(p: Project, runs: Run[], source: string, continuation: Continuation | null) {
     const compose=(findings:string|null)=>{const start=developmentStart(p,source,findings);return {objective:start.objective,evidence:{...start.evidence,...continuationEvidence(continuation)}};};
     const measure=(start:ReturnType<typeof compose>)=>measureStart(startDb(),p,'development',start.objective,start.evidence);
     const findings=await pendingFindings(p,runs);
-    const start=compose(findings?packFindings(p,findings,await measure(compose(''))):null);
+    const start=compose(findings?packFindings(findings,await measure(compose('x'.repeat(FINDINGS_ROOM)))):null);
     return {...start,capacity:await measure(start)};
 }
 
@@ -272,8 +272,9 @@ async function advance(p: Project) {
         if (p.phase === 'specification') {
             const spec = validateProjectPlan(parseJSON(m.result ?? ''));
             if(game&&!spec.game)throw Error('Game specification requires source-grounded rules and registered model/browser acceptance');
-            // Every start of the plan is measured while the plan can still change.
-            const capacity = await planCapacity(startDb(),p,spec,{source});
+            // Every start of the plan is measured while the plan can still change. The room that a draft keeps for a
+            // longer project text was there to be used: the reviewed plan is measured with the text as it is.
+            const capacity = await planCapacity(startDb(),p,spec,{source,projectText:0});
             if(!capacity.fits){await tooLarge(capacity);return;}
             const base = await baseline(p,providerControlled);
             if(providerControlled){
@@ -380,7 +381,7 @@ async function advance(p: Project) {
         }
     }
     if (p.phase === 'approval' && p.spec) {
-        const capacity = await planCapacity(startDb(),p,p.spec,{source});
+        const capacity = await planCapacity(startDb(),p,p.spec,{source,projectText:0});
         if(!capacity.fits){await tooLarge(capacity);return;}
         await finish('spec', { spec: p.spec, baseline: await baseline(p), capacity, detail: 'Specification and repository are ready for scope approval.' });
         return;
@@ -563,29 +564,25 @@ async function advance(p: Project) {
     await finish('child', { kind: p.phase, objective, evidence: startEvidence });
 }
 // What this server can measure of a start that stopped for its size: the coding
-// start that is due, the reviewed plan, the saved draft of a writer that ran out
-// of attempts, or the plan that waits for its approval. Every other start, and a
-// plan that is not valid, is left to the pass that would start it.
+// start that is due, the reviewed plan, or the plan that waits for its approval.
+// Every other start, and a plan that is not valid, is left to the pass that would
+// start it. A complete plan needs no room for a longer project text any more: it
+// is measured with the text it has.
 async function measureStoppedStart(request: {projectId:string;phase:string}): Promise<StandingStart> {
     const p=await savedProject(request.projectId);
     if(p.phase!==request.phase)throw Error('The project left the phase of this stop');
-    if(p.phase==='approval'&&p.spec)return {server:await planCapacity(startDb(),p,p.spec)};
+    if(p.phase==='approval'&&p.spec)return {server:await planCapacity(startDb(),p,p.spec,{projectText:0})};
     if(p.phase==='development'&&!p.active_mission_id){
         const providerControlled=p.organization_version===1&&await projectRpc<boolean>('project_provider_mode',{p_project:p.id});
         const {capacity,...start}=await pendingDevelopmentStart(p,await projectRuns(p.id),await projectSource(p,providerControlled),await activeContinuation(p,providerControlled));
         return {server:capacity,...start};
     }
     if(p.phase!=='specification'||!p.active_mission_id)return {};
-    const {mission,jobs}=await readMission(p.active_mission_id);
-    const saved=(text:string)=>{try{return p.profile==='game'?validateGameSpecificationResponse(text):validateProjectPlan(parseJSON(text));}catch{return null;}};
-    if(mission.status==='completed'){
-        const spec=saved(mission.result??'');
-        return spec?{server:await planCapacity(startDb(),p,spec)}:{};
-    }
-    const failed=jobs.filter(j=>j.status==='failed'),draft=failed[0]?.result?.rejectedSpecification;
-    if(mission.status!=='blocked'||failed.length!==1||!['compose','revise'].includes(failed[0].role)||typeof draft!=='string')return {};
-    const spec=saved(draft);
-    return spec?{server:await planCapacity(startDb(),p,spec),draftJobId:failed[0].id}:{};
+    const {mission}=await readMission(p.active_mission_id);
+    if(mission.status!=='completed')return {};
+    let spec: ReturnType<typeof validateProjectPlan>;
+    try{spec=validateProjectPlan(parseJSON(mission.result??''));}catch{return {};}
+    return {server:await planCapacity(startDb(),p,spec,{projectText:0})};
 }
 async function reconcileParkedDispatch() {
     if(await dispatchOwnerRenewedNativeDevelopment())return true;

@@ -12,10 +12,10 @@ import {GAME_RULE_CATEGORIES} from '../../scripts/project-game-rules.mjs';
 import {COMPACT_GAME_INSTRUCTION,validateGameSpecificationResponse,compactValidatedGameSpecification,specificationTextHash} from '@/lib/projects/game-specification-transport';
 import {GAME_SPECIFICATION_FORMAT} from '@/lib/projects/game-specification-format';
 import {gameCoverageRepair} from '@/lib/projects/game-coverage-repair.mjs';
-import {validateProjectPlan,projectPlanSchema,gameSpecificationView,canonical,digest,type ProjectPlan} from '@/lib/projects/contract';
+import {validateProjectPlan,projectPlanSchema,specificationView,canonical,digest,type ProjectPlan} from '@/lib/projects/contract';
 import {StartCapacityUnavailable,planCapacityOfProject,startCapacityDetail,startCapacityFeedback,START_CAPACITY_PREFIX,type StartCapacity} from '@/lib/projects/start-capacity';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
-import {approvedGame,getDevelopmentProjectContext,acceptanceBinding,projectRpc,projectRuns} from '@/lib/projects/store';
+import {approvedPlan,getDevelopmentProjectContext,acceptanceBinding,projectRpc,projectRuns} from '@/lib/projects/store';
 import {projectId} from '@/lib/projects/contract';
 import {gameProjectIntent} from '@/lib/projects/chat';
 import { agentRpc } from '@/lib/agents/store';
@@ -75,7 +75,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const requestEvidence=mission.project_kind==='assessment'
   ?await assessmentRequestEvidence(mission.project_evidence,mission.project_id,projectRuns)
   :mission.project_kind==='development'&&job.role!=='development'
-   ?await developmentRequestEvidence(mission.project_evidence,mission.project_id,approvedGame):mission.project_evidence;
+   ?await developmentRequestEvidence(mission.project_evidence,mission.project_id,approvedPlan):mission.project_evidence;
  const gameDelivery=Boolean(mission.project_id)&&((mission.project_kind==='development'&&Boolean((requestEvidence as {gameContract?:unknown}|null)?.gameContract))||
    (mission.project_kind==='assessment'&&Boolean((requestEvidence as {gameRules?:unknown}|null)?.gameRules)));
  const completed=saved.jobs.filter(j=>j.status==='completed');
@@ -95,9 +95,9 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const repair=()=>{
   if(mission.project_kind!=='specification'||typeof job.result?.rejectedSpecification!=='string')return undefined;
   try{const plan=projectPlanSchema.parse(parseJSON(job.result.rejectedSpecification));let currentValidation='';try{validateProjectPlan(plan);}catch(error){currentValidation=error instanceof Error?error.message:String(error);}
-   if(!gameSpecification)return {currentValidation,status:'REJECTED, not approved evidence',specification:plan,instruction:'Repair this saved draft against validation feedback and the original requirements. Return the complete corrected specification JSON.'};
+   if(!gameSpecification)return {currentValidation,status:'REJECTED, not approved evidence',specification:specificationView(plan),instruction:'Repair this saved draft against validation feedback and the original requirements. Return the complete corrected specification JSON. A contractRef in this draft stands for the identical finalContract; write every contract out.'};
    const covered=new Set(plan.game?.acceptance?.scenarios?.flatMap((s:Record<string,unknown>)=>Array.isArray(s.ruleIds)?s.ruleIds:[])??[]);const missingRuleCoverage=plan.game?.rules?.rules?.filter((r:Record<string,unknown>)=>r.status!=='unresolved'&&!covered.has(r.id)).map((r:Record<string,unknown>)=>r.id)??[];
-   return {currentValidation,assessmentCapacity:gameAssessmentCapacity(plan),allowedRuleCategories:GAME_RULE_CATEGORIES,missingRuleCoverage,uniqueCharacters:canonical(gameSpecificationView(plan)).length,uniqueCharacterLimit:40000,status:'REJECTED, not approved evidence',specification:gameSpecificationView(plan),instruction:'Repair this saved draft against validation feedback and the original requirements. Server-generated contractRef/stepsRef resolve to the identical finalContract content. Return fully expanded JSON, never references. Prefer one complete milestone when the original brief permits it. Keep at most 100 total browser steps per contract; consolidate repeated setup while retaining all requirements. Also keep unique specification content below 40,000 characters.'};}catch{return undefined;}
+   return {currentValidation,assessmentCapacity:gameAssessmentCapacity(plan),allowedRuleCategories:GAME_RULE_CATEGORIES,missingRuleCoverage,uniqueCharacters:canonical(specificationView(plan)).length,uniqueCharacterLimit:40000,status:'REJECTED, not approved evidence',specification:specificationView(plan),instruction:'Repair this saved draft against validation feedback and the original requirements. Server-generated contractRef/stepsRef resolve to the identical finalContract content. Return fully expanded JSON, never references. Prefer one complete milestone when the original brief permits it. Keep at most 100 total browser steps per contract; consolidate repeated setup while retaining all requirements. Also keep unique specification content below 40,000 characters.'};}catch{return undefined;}
  };
  const specificationV2=mission.project_kind==='specification'&&(mission.project_evidence as {specificationBudget?:{version?:number};projectProfile?:string}|null)?.specificationBudget?.version===2&&(mission.project_evidence as {projectProfile?:string})?.projectProfile==='game';
  const priorSpecification=completed.find(j=>j.job_key==='compose')?.result?.text;
@@ -113,15 +113,15 @@ export async function executeClaim(claim:Claim,model=missionModel){
  };
  // The starts a plan leads to, measured before it can advance. A mission without a project starts nothing from its plan.
  // An unknown size is no finding for the writer: the draft is kept and measured again.
- const draftCapacity=async(draft:string,plan:ProjectPlan,stopped=false):Promise<StartCapacity|null>=>{
+ const draftCapacity=async(draft:string,plan:ProjectPlan):Promise<StartCapacity|null>=>{
   if(!mission.project_id)return null;
   try{return await planCapacityOfProject(getSupabaseAdminClient(),mission.project_id,plan);}
   catch(error){
    throw new MissionModelFailure((error instanceof StartCapacityUnavailable?error:new StartCapacityUnavailable(error)).message,{
-    rejectedSpecification:draft,specificationCharacters:draft.length,startCapacityUnavailable:true,startCapacityStopped:stopped});
+    rejectedSpecification:draft,specificationCharacters:draft.length,startCapacityUnavailable:true});
   }
  };
- // A draft that lacks only room is returned with its numbers. A stopped job gets no further draft.
+ // A draft that lacks only room is returned with its numbers.
  const oversizedDraft=(draft:string,capacity:StartCapacity,more:Record<string,unknown>={})=>new MissionModelFailure(
   'Specification draft does not fit its start: '+startCapacityDetail(capacity).slice(START_CAPACITY_PREFIX.length),{
    specificationValidationFeedback:startCapacityFeedback(capacity),startCapacity:capacity,rejectedSpecification:draft,specificationCharacters:draft.length,
@@ -237,13 +237,11 @@ export async function executeClaim(claim:Claim,model=missionModel){
   // A revision that still equals the reviewed draft answers none of its findings.
   let unrevised=false;try{unrevised=job.role==='revise'&&plan!==undefined&&digest(plan)===digest(parseJSON(String(priorSpecification)));}catch{/* The reviewed draft was no plan. */}
   if(plan&&!unrevised){
-   // The job was stopped for its size. A requeue that keeps the text of the stop asks for a new measurement and pays
-   // for no further draft. An explicit retry replaces the text.
-   const stopped=job.result.startCapacityStopped===true&&(job.detail===job.result.detail||String(job.detail).startsWith('Worker lease expired'));
-   const capacity=await draftCapacity(draft,plan,stopped);
+   const capacity=await draftCapacity(draft,plan);
    if(!capacity||capacity.fits){await commit({...acceptedDraft(draft,plan),sources:[],calculations:[],recovery:{kind:'revalidated_saved_specification',previousFailure:job.result.specificationValidationFeedback}});return;}
    // A draft without findings was saved while its size was unknown. It counts as one of the bounded drafts now.
-   if(stopped||typeof job.result.specificationValidationFeedback!=='string')throw oversizedDraft(draft,capacity,stopped?{startCapacityStopped:true}:{});
+   if(typeof job.result.specificationValidationFeedback!=='string')throw oversizedDraft(draft,capacity);
+   // Otherwise its writer gets it back with the numbers of now for one more draft.
    job.result={...job.result,startCapacity:capacity,specificationValidationFeedback:startCapacityFeedback(capacity)};
   }
  }
@@ -591,16 +589,17 @@ export async function runMissionBatch(model=missionModel){
    const reconcileAcceptedDevelopment=claim.job.role==='development'&&claim.job.attempts<2;
    const unresolvedProvider=error instanceof MissionModelFailure&&error.partial.providerOutcomeUnresolved===true;
    const partial=error instanceof MissionModelFailure?error.partial:{};
-   const retry=typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId!=='string'&&claim.mission.id!=='b7c2e557-83e1-41cb-b174-bdb0d77d12e5'&&!directorRecoveryRelease(claim)&&!checkpointFailed&&!unresolvedProvider&&partial.startCapacityStopped!==true&&(reconcileAcceptedDevelopment||(invalidSpecification&&claim.job.attempts<3)||(claim.job.attempts<2&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||transientTransport)));
+   const retry=typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId!=='string'&&claim.mission.id!=='b7c2e557-83e1-41cb-b174-bdb0d77d12e5'&&!directorRecoveryRelease(claim)&&!checkpointFailed&&!unresolvedProvider&&(reconcileAcceptedDevelopment||(invalidSpecification&&claim.job.attempts<3)||(claim.job.attempts<(claim.job.result?.startCapacity?3:2)&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||transientTransport)));
    // Nothing is decided while the size of a saved draft is unknown. The assignment waits without using an attempt.
    const status=partial.startCapacityUnavailable===true?'waiting_external':retry?'queued':'failed';
    // Findings and numbers belong to the draft they were made for. Another draft does not inherit them, and a draft that waits keeps all of its record.
    const sameDraft=partial.rejectedSpecification===undefined||partial.rejectedSpecification===claim.job.result?.rejectedSpecification;
    const saved:Record<string,unknown>={...(sameDraft&&claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?Object.fromEntries(Object.entries(claim.job.result??{}).filter(([key])=>status==='waiting_external'||['rejectedSpecification','specificationValidationFeedback','specificationCharacters','startCapacity'].includes(key))):{}),...(claim.job.role==='review'&&claim.job.result?.sourceChecks?{sourceChecks:claim.job.result.sourceChecks}:{}),...(claim.job.result?.savedCompositionReturned===true?{savedCompositionReturned:true}:{}),...partial,...(checkpointFailed?{checkpointFailed:true,specificationCheckpointError:specificationCheckpointError??'Provider response archival failed before settlement'}:{})};
-   // The last saved draft lacks only room. The stop names that first, with its numbers, and another cause after them.
+   // The last saved draft lacks only room. The stop names that first, with its numbers, and another cause after them. Its
+   // writer goes on with that draft later, whichever of the two ended this attempt (project_standing_resume).
    const capacity=status==='failed'?saved.startCapacity as StartCapacity|undefined:undefined,stopped=capacity!==undefined&&!capacity.fits;
    const stopDetail=stopped?(startCapacityDetail(capacity)+(partial.startCapacity===undefined?' Last attempt: '+detail:'')).slice(0,600):detail;
-   await rpc('commit_mission_work',{p_id:claim.job.id,p_lease:claim.job.lease,p_result:{...saved,...(stopped?{startCapacityStopped:true}:{}),detail:stopDetail,diagnostic},p_children:[],p_status:status,p_mission_status:status==='failed'?'blocked':null,p_final:null});
+   await rpc('commit_mission_work',{p_id:claim.job.id,p_lease:claim.job.lease,p_result:{...saved,detail:stopDetail,diagnostic},p_children:[],p_status:status,p_mission_status:status==='failed'?'blocked':null,p_final:null});
    return {jobId:claim.job.id,status:status==='queued'?'retrying':status==='failed'?'blocked':'waiting'};}
  }));
  return{claimed:claims.length,outcomes,...(releaseFence?{releaseFence}:{})};

@@ -14,19 +14,22 @@ export function canonical(value: unknown): string { if (Array.isArray(value))
     return '[' + value.map(canonical).join(',') + ']'; if (value && typeof value === 'object')
     return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonical((value as Record<string, unknown>)[k])).join(',') + '}'; return JSON.stringify(value); }
 export const digest = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
-// Lossless view of a validated game plan. Only canonically identical contracts are
+// Lossless view of a validated plan. Only canonically identical contracts are
 // referenced; the complete expanded specification remains stored and hashed.
-export function gameSpecificationView(p:ProjectPlan){
- if(!p.game)return p;
- return {...p,milestones:p.milestones.map(({contract,...m})=>digest(contract)===digest(p.finalContract)?{...m,contractRef:'finalContract'}:{...m,contract}),
-  game:{...p.game,acceptance:{...p.game.acceptance,scenarios:p.game.acceptance.scenarios.map((s:Record<string,unknown>)=>{
+export function specificationView(p:ProjectPlan){
+ const view={...p,milestones:p.milestones.map(({contract,...m})=>digest(contract)===digest(p.finalContract)?{...m,contractRef:'finalContract'}:{...m,contract})};
+ return p.game?{...view,game:{...p.game,acceptance:{...p.game.acceptance,scenarios:p.game.acceptance.scenarios.map((s:Record<string,unknown>)=>{
    const final=p.finalContract.scenarios.find(b=>b.name===s.id);
    if(s.kind==='browser'&&final&&digest(final.steps)===digest(s.steps)){const metadata={...s};delete metadata.steps;return{...metadata,stepsRef:`finalContract.scenarios[name=${String(s.id)}].steps`};}
    return s;
-  })}}};
+  })}}}:view;
 }
-export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.parse(raw); if (!p.game && canonical(p).length > 20000)
-    throw Error('Specification exceeds the bounded approval/evidence package; simplify the milestones without dropping requirements'); for (const prefix of p.allowedPaths)
+/** What a writer may return: the complete text of a plan without a game, and every part of a game plan once. */
+export const SPECIFICATION_LIMIT=20000,GAME_SPECIFICATION_LIMIT=40000;
+// PostgreSQL stores neither of them, so a plan that holds one could never be measured or saved.
+const unstorable = (value: unknown): boolean => typeof value === 'string' ? /[\0\p{Cs}]/u.test(value) : Array.isArray(value) ? value.some(unstorable) : Boolean(value) && typeof value === 'object' && Object.entries(value as object).some(entry => entry.some(unstorable));
+export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.parse(raw); if (unstorable(p))
+    throw Error('Specification contains a null character or half of a surrogate pair (a broken emoji), which no database can store; remove it'); for (const prefix of p.allowedPaths)
     if (!/^(?:app|apps|components|lib|public|tests|docs)\/[a-zA-Z0-9_./[\]-]+\/?$/.test(prefix) || prefix.split('/').some(s => s === '.' || s === '..') || /\.env|\.github|node_modules/.test(prefix))
         throw Error('Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision'); for (const c of [...p.milestones.map(m => m.contract), p.finalContract]) {
     if (new Set(c.scenarios.map(s => s.name)).size !== c.scenarios.length)
@@ -43,6 +46,9 @@ export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.
         throw Error(`No coding run can read ${s ? `scenario ${JSON.stringify(s.name)} of ` : ''}the browser contract ${c.path}: ${reason}. Every path, name, selector, filled value and expected text is one line without control characters and has a visible character; only an expected text may be empty.`);
     }
 } if (digest(p.milestones.at(-1)!.contract) !== digest(p.finalContract))
-    throw Error('Final milestone must execute the entire final acceptance contract'); if(p.game){validateProjectGame(p.game,p.allowedPaths,p.finalContract);validateGameAssessmentCapacity(p);if(canonical(gameSpecificationView(p)).length>40000)throw Error('Specification exceeds the 40,000-character lossless game approval/evidence package; preserve requirements and remove duplicate explanatory material');} return p; }
+    throw Error('Final milestone must execute the entire final acceptance contract'); if(p.game){validateProjectGame(p.game,p.allowedPaths,p.finalContract);validateGameAssessmentCapacity(p);if(canonical(specificationView(p)).length>GAME_SPECIFICATION_LIMIT)throw Error('Specification exceeds the 40,000-character lossless game approval/evidence package; preserve requirements and remove duplicate explanatory material');}
+    // A contract that equals finalContract is counted once, as every plan needs both.
+    else { const characters = canonical(specificationView(p)).length; if (characters > SPECIFICATION_LIMIT)
+        throw Error(`Specification needs ${characters.toLocaleString('en-US')} characters, maximum ${SPECIFICATION_LIMIT.toLocaleString('en-US')}; a milestone contract that equals finalContract is counted once. Preserve every requirement; state each one once, shorten the instructions and give a milestone contract only the steps that prove that milestone`); } return p; }
 export function projectMessage(id: string, status: string, text: string) { return `<!-- katie-project-status:${id}:${status} -->\n\n${text}`; }
 export function projectId(request: string) { const h = createHash('sha256').update('katie-project:' + request).digest('hex'); return h.slice(0, 8) + '-' + h.slice(8, 12) + '-4' + h.slice(13, 16) + '-a' + h.slice(17, 20) + '-' + h.slice(20, 32); }

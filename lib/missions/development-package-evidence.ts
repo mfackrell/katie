@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {browserContract,digest,gameSpecificationView,type ProjectPlan} from '@/lib/projects/contract';
+import {browserContract,digest,specificationView,type ProjectPlan} from '@/lib/projects/contract';
 import {citedGame} from '@/lib/projects/game-evidence';
 
 const PACKAGE_MARKER='\nDIRECTOR WORK PACKAGE (within approved milestone):\n';
@@ -120,20 +120,26 @@ function namedMilestoneEvidence<T extends Record<string,unknown>>(input:T,named:
  return JSON.stringify(view).length<JSON.stringify(input).length?view:input;
 }
 
-// A large game can exceed the request for the report on its own. Only then that request shows the game without the steps of
+// A large plan can exceed the request for the report on its own. Only then that request shows the game without the steps of
 // its engine scenarios, where that does not fit without those of its browser scenarios as well, and at last only its
-// citation. The independent review always shows the complete game.
+// citation. A project without a game leaves out the steps of its browser contract. The independent review always shows the
+// complete plan.
 const SHORTER_GAME='This request has no room for the complete approved game, so gameContract leaves out steps of its scenarios, or everything but its hash. The receipts in evidence state what was executed and verified against the complete game, and the independent reviewer reads all of it.';
-function shorterGames(project:Record<string,unknown>|null):Record<string,unknown>[]{
+const SHORTER_CONTRACT='This request has no room for the complete browser contract, so it leaves out the steps of its scenarios. The receipts in evidence state what was executed and verified against the complete contract, and the independent reviewer reads all of it.';
+const stepsNotShown=(scenario:{steps:unknown[]})=>({...scenario,steps:scenario.steps.length+' steps, not shown'});
+const withSteps=(scenarios:unknown):scenarios is Array<{kind?:string;steps:unknown[]}>=>Array.isArray(scenarios)&&scenarios.every(scenario=>Array.isArray(row(scenario)?.steps));
+function shorterPlans(project:Record<string,unknown>|null):Record<string,unknown>[]{
+ const milestone=row(project?.approvedMilestone),contract=row(milestone?.browserContract);
+ if(contract&&withSteps(contract.scenarios))return [{...project,approvedMilestone:{...milestone,browserContract:{...contract,scenarios:contract.scenarios.map(stepsNotShown)},browserContractNote:SHORTER_CONTRACT}}];
  const game=row(project?.gameContract),acceptance=row(game?.acceptance),scenarios=acceptance?.scenarios;
- if(!Array.isArray(scenarios)||!scenarios.every(scenario=>Array.isArray(row(scenario)?.steps)))return [];
- const without=(kinds:string[])=>({...game,acceptance:{...acceptance,scenarios:scenarios.map(scenario=>kinds.includes(scenario.kind)?{...scenario,steps:scenario.steps.length+' steps, not shown'}:scenario)}});
+ if(!withSteps(scenarios))return [];
+ const without=(kinds:string[])=>({...game,acceptance:{...acceptance,scenarios:scenarios.map(scenario=>kinds.includes(String(scenario.kind))?stepsNotShown(scenario):scenario)}});
  return [without(['model']),without(['model','browser']),citedGame(game)].map(gameContract=>({...project,gameContract,gameContractNote:SHORTER_GAME}));
 }
-/** The evidence of a development request. A writer's request that does not fit its limit is built again with a shorter game. */
+/** The evidence of a development request. A writer's request that does not fit its limit is built again with a shorter plan. */
 export function encodeDevelopmentPackageEvidence<T extends Record<string,unknown>>(input:T,phase:string|null|undefined,writerLimit?:number):T|Record<string,unknown>{
  const fits=(view:unknown)=>writerLimit===undefined||JSON.stringify(view).length<=writerLimit,complete=packageEvidenceView(input,phase,writerLimit);
- if(phase==='development'&&!fits(complete))for(const projectEvidence of shorterGames(row(input.projectEvidence))){
+ if(phase==='development'&&!fits(complete))for(const projectEvidence of shorterPlans(row(input.projectEvidence))){
   const shorter=packageEvidenceView({...input,projectEvidence},phase,writerLimit);
   if(fits(shorter))return shorter;
  }
@@ -142,12 +148,13 @@ export function encodeDevelopmentPackageEvidence<T extends Record<string,unknown
 
 /** Unpack the native JSON string once and reference only identical browser
  * steps. The complete model contract, current receipts and unique findings stay
- * intact. Saved objectives/evidence are never changed by this request view. */
+ * intact. Saved objectives/evidence are never changed by this request view.
+ * A project without a game has no steps in its evidence but those of the milestone. */
 function packageEvidenceView<T extends Record<string,unknown>>(input:T,phase:string|null|undefined,writerLimit?:number):T|Record<string,unknown>{
  if(phase!=='development'||typeof input.objective!=='string'||Object.hasOwn(input,'developmentEvidenceEncoding'))return input;
  const objective=input.objective,at=objective.lastIndexOf(PACKAGE_MARKER);
  const evidence=row(input.projectEvidence),game=row(evidence?.gameContract),milestone=row(evidence?.approvedMilestone);
- if(at<0||!evidence||!game||!milestone||typeof evidence.approvedScopeHash!=='string')return input;
+ if(at<0||!evidence||!milestone||typeof evidence.approvedScopeHash!=='string')return input;
  const sourceText=objective.slice(0,at+PACKAGE_MARKER.length),raw=objective.slice(sourceText.length);
  let workPackage:Record<string,unknown>,contract:ProjectPlan['finalContract'];
  try{
@@ -159,14 +166,14 @@ function packageEvidenceView<T extends Record<string,unknown>>(input:T,phase:str
   contract=browserContract.parse(named?.contract);
   if(digest(contract)!==milestone.browserContractHash)return input;
  }catch{return input;}
- const acceptance=row(game.acceptance);
- if(!Array.isArray(acceptance?.scenarios))return input;
+ const acceptance=row(game?.acceptance);
+ if(!game||!Array.isArray(acceptance?.scenarios))return input;
  const originalScenarios=acceptance.scenarios;
  if(originalScenarios.some(s=>{const scenario=row(s);return scenario&&Object.hasOwn(scenario,'stepsRef');}))return input;
  // Reuse the approved specification's exact-equality rule. Only the browser
  // anchor location differs; all model steps and unmatched browser steps remain.
  let projectedGame:ProjectPlan['game'];
- try{projectedGame=gameSpecificationView({game,finalContract:contract,milestones:[]} as unknown as ProjectPlan).game;}
+ try{projectedGame=specificationView({game,finalContract:contract,milestones:[]} as unknown as ProjectPlan).game;}
  catch{return input;}
  if(!projectedGame)return input;
  const scenarios=projectedGame.acceptance.scenarios.map((scenario:Record<string,unknown>,index:number)=>{

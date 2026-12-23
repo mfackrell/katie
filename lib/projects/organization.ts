@@ -1053,19 +1053,20 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    ?['development','compose','review'].map(role=>({contract:(c.tasks as ManagementRow|undefined)?.[role],path:'tasks.'+role,role,worker:focused.find(n=>n.id===c[role==='development'?'workerId':role==='compose'?'writerId':'reviewerId'])}))
    :['assign','authorize_assignment'].includes(String(c.action))?[{contract:c.smart,path:'smart',role:c.action==='assign'?'work':undefined,worker:focused.find(n=>n.id===c.nodeId)}]:[];
   const wrong=contracts.flatMap(({contract,path,role,worker})=>smartContractFields(contract,focused.find(n=>n.id===principalId)?.objective,project.objective,role,worker).map(field=>path+'.'+field));
-  // A package is completed from its three workers. One that cannot do the work is the reason why those facts are
-  // missing: it is named, not the fields a lead was told to leave out.
-  const unusable=c.action==='commission_package'&&wrong.length?['workerId','writerId','reviewerId'].filter(field=>{
-   const worker=directWorkers.find(n=>n.id===c[field]);return !worker||!(Date.parse(String(worker.deadline))>Date.now());}):[];
+  // A package is completed from its three workers. One that cannot do the work, by the rule of project_package_command,
+  // is named: it is the reason why those facts are missing, and only another worker supplies them.
+  const unusable=c.action==='commission_package'?([['workerId','development'],['writerId','analysis'],['reviewerId','analysis']] as const).filter(([field,tool])=>{
+   const worker=directWorkers.find(n=>n.id===c[field]);
+   return !worker||!['active','accepted'].includes(String(worker.status))||!(worker.tools as string[]|undefined)?.includes(tool)||!(Date.parse(String(worker.deadline))>Date.now());}):[];
   // Assigned work names its capability twice; two different ones are the lead's to settle.
   const assigned=c.action==='assign'?(c.smart as ManagementRow|null|undefined)?.capability:undefined;
-  const fields=[...unusable,...(unusable.length?wrong.filter(f=>!/\.(parentObjective|estimate\.basis|maxAssignments|deadline)$/.test(f)):wrong),
+  const fields=[...unusable.map(([field])=>field),...(unusable.length?wrong.filter(f=>!/^tasks\.\w+\.(parentObjective|estimate\.basis|maxAssignments|deadline|tokens|capability)$/.test(f)):wrong),
    ...(assigned!=null&&c.capability!=null&&assigned!==c.capability?['smart.capability']:[]),
    // A package states what it may use beside its contracts: more than its composition and review keep, and a ceiling.
-   ...(c.action==='commission_package'&&!providerControlled?[...(positive(c.tokens)>60000?[]:['tokens']),...(Number(c.ceilingMicrousd)>0?[]:['ceilingMicrousd'])]:[])].slice(0,32);
+   ...(c.action==='commission_package'&&!providerControlled&&!unusable.length?[...(positive(c.tokens)>60000?[]:['tokens']),...(Number(c.ceilingMicrousd)>0?[]:['ceilingMicrousd'])]:[])].slice(0,32);
   if(fields.length){
    const rejected=new ManagementCommandRejection('Correct SMART fields against the contract schema: '+fields.join(', ')
-    +(unusable.length?'. '+unusable.join(', ')+': name active direct workers of yours whose deadline has not passed':''),'smart_contract_fields',index+1,c.action);
+    +(unusable.length?'. '+unusable.map(([field,tool])=>field+' ('+tool+')').join(', ')+': name active direct workers of yours that have the tool in brackets and whose deadline has not passed':''),'smart_contract_fields',index+1,c.action);
    rejected.evidence.smartFields=fields;rejected.evidence.proposalHash=proposalHash;throw rejected;
   }
  }
@@ -1109,17 +1110,28 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
   // A correction the application computed keeps PostgreSQL's own answer: the owner's resume of a project without a
   // standing authorization recognises exactly that record (project_recover_commissioned_research).
   if(!diagnostic||deterministic&&diagnostic.code==='resource_amendment')throw error;
-  const candidates=batch.map((c,index)=>({c,index})).filter(({c})=>['assign','authorize_assignment','commission_package'].includes(String(c.action)));
+  const candidates=batch.map((c,index)=>({c,index})).filter(({c})=>(diagnostic.code==='package_resources'?['commission_package']:['assign','authorize_assignment','commission_package']).includes(String(c.action)));
   // PostgreSQL names the rule, not the number that broke it, nor the command. The same quantities are measured here for
   // every contract it may have meant, so that the next decision can correct exactly what was over.
+  const own=focused.find(n=>n.id===principalId);
   let allocated=packages.filter(p=>p.manager_id===principalId).reduce((total,p)=>total+(Number(p.token_limit)||0),0);
+  // Where usage is a limit, the contracts of a worker share the tokens it was appointed with, in the order of the commands.
+  const contracted=new Map<string,number>();
+  const measuredContract=(smart:unknown,worker:ManagementNode|undefined,limits:{contextChars?:number;deadlines:unknown[]})=>{
+   const committed=worker?contracted.get(worker.id)??workerContracts.filter(x=>x.worker_id===worker.id).reduce((total,x)=>total+(Number(x.token_limit)||0),0):0;
+   const fields=smartAssignmentCapacityFields(smart,{...limits,...(worker&&!metered&&!providerControlled?{remainingTokens:Number(worker.token_limit)-committed}:{})});
+   if(worker&&!fields.length)contracted.set(worker.id,committed+(Number((smart as ManagementRow|undefined)?.tokens)||0));
+   return fields;
+  };
   const authorityCeiling=diagnostic.code==='package_resources'&&!metered
    ?(await db.from('project_organization_authority').select('ceiling_microusd').eq('project_id',claim.mission.project_id!).maybeSingle<{ceiling_microusd:unknown}>()).data?.ceiling_microusd:undefined;
   const measured=(c:ManagementRow):SmartCapacityDiagnostic[]=>{
-   const ends=[node.deadline,(projectRecord.data as ManagementRow).deadline];
+   const ends=[own?.deadline,(projectRecord.data as ManagementRow).deadline];
    if(diagnostic.code==='package_resources'&&c.action==='commission_package'){
-    const remainingTokens=Number(node.token_limit)-allocated;allocated+=Number(c.tokens)||0;
-    return packageAuthorityFields(c,{remainingTokens,ceilingMicrousd:authorityCeiling,maxAttempts:project.max_cycles,deadlines:ends,metered});
+    const fields=packageAuthorityFields(c,{remainingTokens:Number(own?.token_limit)-allocated,ceilingMicrousd:authorityCeiling,maxAttempts:project.max_cycles,deadlines:ends,metered});
+    // A package that is over takes nothing from the ones after it.
+    if(!fields.length)allocated+=Number(c.tokens)||0;
+    return fields;
    }
    if(diagnostic.code!=='smart_contract_capacity')return [];
    if(c.action==='commission_package'){
@@ -1128,14 +1140,14 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
     const tasks=c.tasks as ManagementRow|undefined;
     return ([['development','workerId'],['compose','writerId'],['review','reviewerId']] as const).flatMap(([role,field])=>{
      const worker=directWorkers.find(n=>n.id===c[field]);
-     return smartAssignmentCapacityFields(tasks?.[role],{contextChars:packageContextChars(role,workerContextChars(worker),projectRecord.data as ManagementRow,providerControlled,c.milestoneIndex),
+     return measuredContract(tasks?.[role],worker,{contextChars:packageContextChars(role,workerContextChars(worker),projectRecord.data as ManagementRow,providerControlled,c.milestoneIndex),
       deadlines:[worker?.deadline,...ends,c.deadline]}).map(f=>({...f,field:f.field.replace(/^smart/,'tasks.'+role)}));
     });
    }
    const target=c.action==='authorize_assignment'?evidence.find(e=>e.id===c.assignmentId):undefined;
    const worker=c.action==='assign'?focused.find(n=>n.id===c.nodeId)
     :focused.find(n=>bindings.some(b=>b.assignment_id===target?.id&&b.node_id===n.id));
-   return smartAssignmentCapacityFields(c.smart,{contextChars:contractContextChars(worker,c.action==='authorize_assignment'?target??{}:undefined),
+   return measuredContract(c.smart,worker,{contextChars:contractContextChars(worker,c.action==='authorize_assignment'?target??{}:undefined),
     deadlines:[worker?.deadline,...ends]});
   };
   const over=candidates.map(x=>({...x,fields:measured(x.c)})).filter(x=>x.fields.length);
@@ -1493,9 +1505,10 @@ export async function assertStartsFit(projectId:string,principal:{kind:string},b
    return null;
   }
  };
- const refuse=(position:number,action:unknown,reason:string,capacity:StartCapacity)=>{
-  const rejected=new ManagementCommandRejection(reason,'smart_contract_capacity',position,action);
-  rejected.evidence.capacityFields=capacity.checks.filter(c=>c.chars>c.limit).map(c=>({field:c.name,actual:c.chars,limit:c.limit}));
+ const refuse=(over:Array<{position:number;reason:string;capacity:StartCapacity}>,action:unknown)=>{
+  const named=(position:number,text:string)=>over.length>1?'command '+position+' '+text:text;
+  const rejected=new ManagementCommandRejection(over.map(x=>named(x.position,x.reason)).join(' '),'smart_contract_capacity',over.length===1?over[0].position:null,action);
+  rejected.evidence.capacityFields=over.flatMap(x=>x.capacity.checks.filter(c=>c.chars>c.limit).map(c=>({field:named(x.position,c.name),actual:c.chars,limit:c.limit})));
   rejected.evidence.proposalHash=proposalHash;throw rejected;
  };
  const refuseFiles=(position:number,reason:string)=>{
@@ -1506,13 +1519,16 @@ export async function assertStartsFit(projectId:string,principal:{kind:string},b
  const strategy=plan&&(({purpose,direction,outcomes,milestones,organizations})=>({purpose,direction,outcomes,milestones,organizations}))(plan.command) as ProjectStrategy|undefined;
  if(plan&&strategy){
   const excess=await measure(plan.position,async()=>strategyExcess(db,await savedProject(projectId),strategy));
-  if(excess)refuse(plan.position,'plan',strategyCapacityReason(excess),excess);
+  if(excess)refuse([{position:plan.position,reason:strategyCapacityReason(excess),capacity:excess}],'plan');
  }
+ // Every package is measured before one is refused, so that one answer names all that has to change.
+ const over:Parameters<typeof refuse>[0]=[];
  for(const {command,position} of packages){
   const size=await measure(position,async()=>packageStartCapacity(db,await savedProject(projectId),command,strategy));
   if(size?.files)refuseFiles(position,size.files);
-  if(size&&!size.proposed.fits)refuse(position,'commission_package',packageCapacityReason(size),size.without.fits?size.proposed:size.without);
+  if(size&&!size.proposed.fits)over.push({position,reason:packageCapacityReason(size),capacity:size.without.fits?size.proposed:size.without});
  }
+ if(over.length)refuse(over,'commission_package');
 }
 
 // Pass the director's strategy and accepted organization outputs into the
