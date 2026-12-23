@@ -7,7 +7,8 @@ import { assertCronAuth } from '@/lib/runpod/durable-results';
 import { runMissionBatch } from '@/lib/missions/worker';
 import { runOneSavedImageReplay } from '@/lib/chat/one-time-image-replay';
 export const dynamic='force-dynamic';
-export const maxDuration=240;
+// As long as the longest lease of a step (claim_mission_work_release_epoch). A step ends two minutes before its lease.
+export const maxDuration=720;
 export async function GET(request:NextRequest){
  if(!assertCronAuth(request))return NextResponse.json({error:'unauthorized'},{status:401});
  try{const [projects,missions,recovery]=await Promise.all([runProjectBatch(),runMissionBatch(),
