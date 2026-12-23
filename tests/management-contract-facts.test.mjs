@@ -146,7 +146,10 @@ test('an order is not refused for a size its lead could only guess, and its lead
   assert.ok(smartJsonbChars(stored.smart) + sizes[0] + sizes[1] <= 48000 && sizes[0] + sizes[1] > 46000, sizes.join());
   assert.deepEqual([stored.smart.inventory.map(x => x.item), stored.smart.instruction, stored.smart.parentObjective], [order.smart.inventory.map(x => x.item), order.smart.instruction, LEAD]);
   assert.match(s.instruction(), /name the assignment ids it needs and write every other fact into the instruction/);
+  assert.match(s.instruction(), /by its full id \(a shortened id names nothing\)/);
+  assert.match(s.instruction(), /they are no reason to split work, whatever a general rule above says/);
   assert.match(s.instruction(), /run one after the other as you list them/);
+  assert.match(s.instruction(), /at most one in a decision.*ready alone lets the rest run/);
   // Where usage is a limit the lead splits the list itself, and is told so, as before.
   const limited = session({metered: false});
   const [unchanged] = await limited.decide([order]);

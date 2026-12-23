@@ -29,11 +29,11 @@ function modules(overrides={},globals={}){
 const config={research:true,instructions:'Use evidence',development:false};
 const claim=(role='work')=>({mission:{id:'mission',objective:'Assess the liquidity implications of industrial inventory',team:[{id:'agent',config}],deadline:new Date(Date.now()+600000).toISOString()},job:{id:'job',agent_id:'agent',role,instruction:'Analyze working capital',lease:'lease',lease_until:new Date(Date.now()+600000).toISOString()}});
 const choice=(provider,model)=>({provider:{name:provider},modelId:model,reasoning:'Best capability for the actual assignment'});
-function harness(choices,replies,reserve=true){
+function harness(choices,replies,reserve=true,capacity=()=>true){
  const calls=[],ledger=[];
  const load=modules({
   '@/lib/orchestration/routing':{orchestrationChoices:async()=>choices,orchestrationFailure:async(_,e)=>/429|credits/i.test(e.message)?'provider':'model'},
-  '@/lib/missions/store':{rpc:async(name,args)=>{ledger.push({name,...args});return name==='reserve_mission_call'?reserve:true;}}
+  '@/lib/missions/store':{rpc:async(name,args)=>{ledger.push({name,...args});return name==='reserve_mission_call'?reserve:name==='mission_call_capacity'?capacity():true;}}
  },{fetch:async(url,request)=>{
   if(url.endsWith('/count_tokens'))return new Response(JSON.stringify({input_tokens:200}),{status:200});
   if(url.endsWith(':countTokens'))return new Response(JSON.stringify({totalTokens:200}),{status:200});
@@ -244,6 +244,14 @@ test('truncated native generation corrects capacity once without cycling through
  assert.deepEqual(h.calls.map(c=>c.body.max_tokens),[3000,6000]);
  assert.equal(h.ledger.filter(x=>x.name==='reserve_mission_call').length,2);
  assert.equal(h.ledger.filter(x=>x.name==='finish_mission_call'&&x.p_tokens===30).length,2);
+});
+test('where usage is only recorded, the one repetition of a cut answer has the whole room at once',async()=>{
+ const limited=()=>({metered:false});
+ for(const [role,first,capacity,second] of [['work',3000,()=>({metered:true}),12000],['work',3000,limited,6000],['work',3000,()=>{throw Error('Unavailable');},6000],['review',10000,limited,12000]]){
+  const h=harness([choice('anthropic','deep-reasoner')],[anthropic('Cut',{stop_reason:'max_tokens'}),anthropic('Cut again',{stop_reason:'max_tokens'})],true,capacity);
+  await assert.rejects(h.run(claim(role),'Write','Independent assessment:\nEvidence'),error=>{assert.deepEqual([error.partial.partialText,error.partial.outputTokenLimit],['Cut again',second]);return true;});
+  assert.deepEqual(h.calls.map(c=>c.body.max_tokens),[first,second]);
+ }
 });
 test('a second output truncation preserves partial evidence and blocks without another provider charge',async()=>{
  const h=harness([choice('anthropic','deep-reasoner'),choice('google','compatible-reasoner')],[anthropic('First partial',{stop_reason:'max_tokens'}),anthropic('Second partial',{stop_reason:'max_tokens'})]);

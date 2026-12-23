@@ -227,16 +227,23 @@ ordered analyses ended this way. For a project whose usage is a record, `project
 - the owner's objective and answers;
 - the completed result of every assignment of this project whose identifier the inventory, instruction, objective or
   deliverable of the contract names, in the order of the names, and after them the results of the earlier orders of the same
-  decision. The sessions of managers are decisions and are never passed on;
-- the names that stand for no such result, with the reason. An identifier of another project is only such a name.
+  decision. The result of an order comes with the beginning of that order's text and the time its work ended. The sessions of
+  managers are decisions and are never passed on;
+- the names that stand for no such result, and the earlier orders of the decision that ended without one, with the reason
+  (`20261222100250_ordered_work_corrections.sql`). An identifier of another project is only such a name.
 
 `lib/missions/ordered-work.ts` lays this out in the room of one request: the order is always whole, short texts are too, and
 long ones share what is left and say that they are shortened. A repository review keeps the room of its source files. The
-instruction of the leads says what a worker receives, so that an order names the assignments it needs and writes every other
-fact into its text.
+instruction of the leads says what a worker receives, so that an order names the assignments it needs by their full
+identifiers and writes every other fact into its text.
+
+An answer that is cut at its limit is repeated once, on the same model. Where usage is a record the repetition has the whole
+room of an answer (12,000 tokens) at once; elsewhere it has twice the first limit, at most the same. An order for a complete
+corrected plan used to fail when the plan needed more than twice the small limit of ordered work.
 
 The orders of one decision are saved at the same moment and used to run in a random order: a review could run before the
 text it was to review was written. They now run as their lead listed them (`project_org_order_position`), in every project.
+The lead is asked again after each of them while the others wait; its `ready` lets the next one run.
 
 A lead can only guess how long the named texts are, and most decisions that these projects had refused were refused for a
 guess slightly above the room of one request. The size of a direct order therefore refuses nothing where usage is a record.
