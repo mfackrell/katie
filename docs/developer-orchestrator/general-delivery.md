@@ -712,7 +712,7 @@ resolve exceptions, commission the next step). When one ends without a decision:
   |---|---|---|
   | `management_retry_bound` | a management session failed inside its retry bound | returns the project to running; the scheduler retries inside the same bound |
   | `management_evidence` | the manager's evidence did not fit its input limit | asks the server for a measurement first (below) |
-  | `start_capacity` | the text of a start, or of the plan it comes from, was longer than a fixed limit | gives the writer of a plan its saved draft back; asks the server for a measurement before any other start ("A plan or a start that is too large" below) |
+  | `start_capacity` | the text of a start, or of the plan it comes from, was longer than a fixed limit | asks the server for a measurement first ("A plan or a start that is too large" below) |
   | `coordination_error` | the project worker recorded a coordination error | returns the project to running |
   | `no_progress` | the progress watchdog | returns the project to running; the watchdog starts again |
   | `plan_refused` | whatever stopped a project whose plan mission ended without an approval, or that waits for the next version of its plan | returns the project to running; the next version follows ("A plan that its review refuses" below) |
@@ -828,30 +828,17 @@ requirement is removed to make it fit.
   request has no room for the saved draft, it still carries the numbers.
 - **When no draft is left.** The assignment fails with a text that starts with
   `Start capacity exceeded: ` and the sizes. When its last attempt ended for
-  another cause, that cause follows the sizes (`Last attempt: `). Its manager
-  can give it one rerun, as for every failed lifecycle job.
-- **The stop.** All of this is one named stop, `start_capacity`: a plan, a saved
-  draft or a start that does not fit. A provider that did not answer the writer,
-  and a worker that ended, do not change its name while the saved draft lacks
-  only room. A project without a standing authorization stays blocked for its
-  owner. A covered project goes on by itself, as the next two points say.
-- **The writer goes on.** A stopped writer needs no measurement by the server.
-  The resume queues its assignment again with the saved draft in every round:
-  after 5, 10, 20 and 40 minutes and then once an hour, whatever the size of the
-  draft. It names the assignment in the retry event (`requeuedAssignmentId`),
-  and gives the contract of the writer and the window of the mission the time
-  that one more draft needs, within the deadlines of the reporting line and of
-  the project. The mission worker measures the draft first: it goes to its review
-  without a model call when it fits, and otherwise back to the writer with the
-  numbers for one more draft. When the deadlines leave no time for a draft, or
-  the mission holds another failed assignment, the project is held and the
-  reason is recorded once an hour (`standing_project_hold`). An answer that is
-  no valid plan is not a draft that lacks room: that stop is
-  `lifecycle_job_failed`. Two older recoveries of a game plan
-  (`recover_game_specification_checkpoint`, `recover_game_revision_timeout`)
-  start again from the composition that its review sent back. They leave this
-  stop of a covered project alone, so a revision keeps its last draft too.
-- **Every other start is measured first.** The database asks for a measurement,
+  another cause, that cause follows the sizes (`Last attempt: `). In a covered
+  project the next version of the plan follows, and its writer gets the last
+  draft with its sizes ("A plan that its review refuses is revised" below). In
+  every other project its manager can give it one rerun, as for every failed
+  lifecycle job.
+- **The stop.** A start that does not fit is one named stop, `start_capacity`,
+  and so is a reviewed plan that no longer fits when it is stored. A project
+  without a standing authorization stays blocked for its owner. A covered
+  project goes on by itself: such a plan gets its next version, and a start
+  goes on as the next point says.
+- **A start is measured first.** The database asks for a measurement,
   at most once an hour while the project is held. The server composes the plan
   or the start again and measures it, and the database measures its own part.
   The project returns to running when everything fits. Otherwise it stays held,
@@ -978,7 +965,6 @@ named here and below bound only a project whose usage is not merely recorded:
 | The deployed browser check of the verified head fails | the same manager | the same | the same | the same |
 | A targeted repair leaves the same findings | nobody: no identical repair is started | none | named stop `repair_identical_findings` once the manager's repair decision is recorded (covered projects; a failure otherwise); a reopened final package stops with `repair_unavailable` before any session | a change of the recorded project state |
 | A failed research, specification or assessment job with every call settled | the manager of its contract, once | one rerun through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state |
-| A specification job that ended while its saved draft lacked only room | the manager of its contract, once | one rerun, as for every failed lifecycle job | named stop `start_capacity`, before any session | the writer goes on with its saved draft in every round ("A plan or a start that is too large" above) |
 | A failed lifecycle job that its own resources stopped: a model request refused at admission with its measured shortfall, or a research job stopped by its own SMART token authority or an unverified management model before any call | the manager of its contract | the existing resource correction through the governed resource amendment | named stop `lifecycle_job_failed`, before any session | a change of the recorded project state; where usage is a record, also once by itself when only a recorded figure had refused the job |
 | A lifecycle mission stopped only by its own window | the manager of its unexecuted work | governed commissioning, which reopens the mission | the stop stays as before | the manager's next session |
 | A package's coding task that cannot be prepared or sent, in a covered project (another one stops and tells its owner what is missing): its preparation failed for a reason that does not pass, or its saved input, identity or authority does not match (`development_dispatch_recovery_blocked` with `managerDecides`) | the manager of the package, while the project runs, its scope is approved and the manager is active | the package's own decisions: its next attempt, or a report of what prevents it | the rule above for a package without a bounded repair | the manager's decision. For every other mission the project stops as before |
@@ -1045,8 +1031,7 @@ named here and below bound only a project whose usage is not merely recorded:
   rerun is used, or the job can be neither rerun nor corrected, the scheduler
   stops the project before any management session, in every shape, with
   `lifecycle_job_failed` ("The <phase> worker failed before its result could be
-  verified: ..."), or with `start_capacity` where the saved draft of a plan
-  lacks only room; the routine exception the failure opened stays with its
+  verified: ..."); the routine exception the failure opened stays with its
   manager.
 - **A correction of the job's own resources.** A failed contracted lifecycle
   job that the existing resource correction repairs is not a rerun and not a
