@@ -103,24 +103,27 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
  if(result.outcome!=='passed')throw Object.assign(Error(result.message),{exitCode:result.exitCode});
  return result.browser;
 }
-// Named policy values. Each limit is the verifier's own time allowance for one
-// stage; a stage that runs out of it is inconclusive (infrastructure), never a
-// candidate failure. Defaults: typecheck 10 min; the repository gate 100 min
-// (the gate runs the whole regression suite, one file after another, and the
-// suite grows with every release: once it needs longer than its limit, no
-// candidate can pass any more); a fallback production build 10 min. The
-// callers' outer limits (the workflow's test job and the native host's
-// verification timeout) are kept above the sum of these limits plus the browser
-// stages, so the stage that ran out of time is what is reported; raise those
-// together with these.
-export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:6_000_000,buildMs:600_000});
+// Named policy values. Each limit is far above what its stage needs, so a stage
+// that does not end within it is stopped and has failed: what runs there is the
+// candidate's own program, and a page that never ends its first rendering keeps
+// the production build busy for ever. Called a fault of the platform, it would be
+// repeated on every run and the coder would never learn of it. Defaults:
+// typecheck 10 min; the repository gate 150 min (it runs the whole regression
+// suite of the start commit on one runner, one file after the other: 87 min for
+// the 666 files of 2026-12-23. The suite keeps growing: a test in
+// tests/project-verification-stages.test.mjs says when this limit, or the suite,
+// has to change); a fallback production build 10 min. The callers' outer limits
+// (the workflow's test job and the native host's verification timeout) are kept
+// above the sum of these limits plus the browser stages, so the stage that ran out
+// of time is what is reported; raise those together with these.
+export const VERIFIER_LIMITS=Object.freeze({typecheckMs:600_000,gateMs:9_000_000,buildMs:600_000});
 const LIMIT_VARIABLES=Object.freeze({typecheckMs:'KATIE_VERIFIER_TYPECHECK_MS',gateMs:'KATIE_VERIFIER_GATE_MS',buildMs:'KATIE_VERIFIER_BUILD_MS'});
 export function verifierLimits(env=process.env){
  const limits={...VERIFIER_LIMITS};
  for(const [key,name] of Object.entries(LIMIT_VARIABLES)){
   if(env[name]===undefined)continue;
   const value=Number(env[name]);
-  if(!Number.isInteger(value)||value<60_000||value>7_200_000)throw Error(name+' must be an integer number of milliseconds between 60000 and 7200000');
+  if(!Number.isInteger(value)||value<60_000||value>10_800_000)throw Error(name+' must be an integer number of milliseconds between 60000 and 10800000');
   limits[key]=value;
  }
  return limits;
@@ -142,8 +145,9 @@ export function runSandboxed(args,limit){
 const DETAIL_LIMIT=1200,STAGE_IDS=Object.freeze(['game-model','typecheck','gate','browser','visual']);
 const bounded=(value,limit=DETAIL_LIMIT)=>{const text=String(value??'').replace(/\u001b\[[0-9;]*m/g,'').trim();return text.length>limit?'…'+text.slice(-(limit-1)):text;};
 // Runs every stage that does not depend on a failed one and classifies each:
-// passed | failed (the candidate) | inconclusive (the verifier's own time limit
-// or sandbox/toolchain) | skipped (with the reason). Overall outcome:
+// passed | failed (the candidate, also when it does not end in its time) |
+// inconclusive (sandbox, toolchain, or no report of the browser) | skipped
+// (with the reason). Overall outcome:
 // passed (exit 0) | failed (exit 1, any stage failed) | inconclusive (exit 3,
 // nothing failed but something could not be decided). Writes
 // project-verification.json next to the acceptance output and prints one
@@ -154,7 +158,7 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  const commandStage=async(id,task,limit,{after}={})=>{
   const {value:run,error,seconds}=await timed(()=>npm(task,limit));
   if(error||run.toolchain)return record(id,'inconclusive',seconds,'Sandbox or toolchain failure: '+(error?.message??run.toolchain)),'inconclusive';
-  if(run.timedOut)return record(id,'inconclusive',seconds,`The verifier's ${Math.round(limit/60000)} min limit for this stage expired.`),'inconclusive';
+  if(run.timedOut)return record(id,'failed',seconds,`npm run ${task} did not end within ${Math.round(limit/60000)} min and was stopped. Last output: ${run.tail}`),'failed';
   if(run.status!==0)return record(id,'failed',seconds,`npm run ${task} exited with ${run.status??run.signal}. Last output: ${run.tail}`),'failed';
   if(after){try{after();}catch{return record(id,'failed',seconds,'The candidate\'s checks modified tracked files.'),'failed';}}
   return record(id,'passed',seconds,`npm run ${task} passed.`),'passed';
@@ -168,7 +172,7 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  else{
   const {error,seconds}=await timed(gameModel);
   if(!error)record('game-model','passed',seconds,'Registered game model conformance passed.');
-  else record('game-model',/ETIMEDOUT|spawnSync bwrap|ENOENT/.test(error.message)?'inconclusive':'failed',seconds,error.message);
+  else record('game-model',/spawnSync bwrap (?!ETIMEDOUT)|ENOENT/.test(error.message)?'inconclusive':'failed',seconds,error.message);
  }
  // typecheck, then the repository gate (which repeats it, so it is skipped
  // when typecheck failed: it would fail identically).
@@ -199,10 +203,12 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
    platformFindings=Array.isArray(details.platformFindings)?details.platformFindings.slice(0,32):[];notes=Array.isArray(details.notes)?details.notes.slice(0,8):[];
    const failures=details.matrix?.failures??[],issues=details.matrix?.issues??[],runner=value.report.checks.find(check=>check.name==='browser runner'&&!check.passed);
    const expired=details.expired===true||failures.some(f=>/^budget-exceeded/.test(f.message));
-   const own=issues.length>0||failures.some(f=>!/^budget-exceeded/.test(f.message));
+   // A page that answers slowly uses up the time of the approved scenarios, on every run again.
+   const own=issues.length>0||failures.some(f=>!/^budget-exceeded/.test(f.message)),slow=!own&&expired&&details.expired!==true;
    const matrixSeconds=details.matrix?.seconds??seconds,first=value.report.checks.find(check=>!check.passed);
    if(runner)record('browser',details.expired?'inconclusive':'failed',matrixSeconds,runner.detail);
-   else if(own)record('browser','failed',matrixSeconds,(value.report.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail)).join(' | '));
+   else if(own||slow)record('browser','failed',matrixSeconds,(value.report.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail)).join(' | ')+
+    (slow?' | No step failed by itself, but the approved scenarios did not end in the time they have'+(details.matrix.budgetMs?' ('+Math.round(details.matrix.budgetMs/1000)+' s for all profiles together)':'')+'. The page has to answer faster.':''));
    else if(expired)record('browser','inconclusive',matrixSeconds,'The verifier\'s time limit for rendered acceptance expired: '+(failures[0]?.message??''));
    else if(details.matrix)record('browser','passed',matrixSeconds,'All approved scenarios passed in every matrix profile.');
    else record('browser',value.report.passed?'passed':'failed',seconds,first?first.detail:'Browser acceptance passed.');
