@@ -22,8 +22,9 @@ const contract = (over = {}) => ({objective: 'Compare the approved rules', deliv
   tokens: 100, deadline: at(24 * 700), ...over});
 
 // A project in the given phase: one Project Director with a developer and an independent reviewer.
-// `refusal` is what PostgreSQL answers to every decision; `correction` is the resource correction it computed for a failed job.
-function session({phase = 'research', job = null, saved = null, metered = true, evidence = {}, attention = [], share = 100000, milestone = 0, provider = false, refusal = null, correction = null, committed = [], reviewerDeadline = at(20)} = {}) {
+// `refusal` is what PostgreSQL answers to every decision; `correction` is the resource correction it computed for a failed job;
+// `unread` is a table that answers with an error.
+function session({phase = 'research', job = null, saved = null, metered = true, evidence = {}, attention = [], share = 100000, milestone = 0, provider = false, refusal = null, correction = null, committed = [], reviewerDeadline = at(20), reviewerInput = 16000, unread = null} = {}) {
   const worker = (nodeId, name, agentId, tools) => ({id: nodeId, project_id: project, parent_id: root, agent_id: agentId, kind: 'worker', management_level: 'worker', name, area: name, depth: 1,
     status: 'active', decision_needed: false, objective: name + ' work', acceptance: ['The work is complete'], tools, token_limit: share, deadline: nodeId === reviewer ? reviewerDeadline : at(30), created_at: at(-9)});
   const rows = {
@@ -32,7 +33,7 @@ function session({phase = 'research', job = null, saved = null, metered = true, 
     project_organization_nodes: [{id: root, project_id: project, parent_id: null, agent_id: agent.director, kind: 'project_director', management_level: 'project_director', name: 'Project Director', area: 'general', depth: 0,
       status: 'active', decision_needed: true, objective: LEAD, acceptance: ['The game is delivered'], tools: ['manage', 'analysis', 'research', 'development'], token_limit: 900000, deadline: at(40), created_at: at(-10)},
     worker(developer, 'Developer', agent.developer, ['development', 'analysis', 'research']), worker(reviewer, 'Reviewer', agent.reviewer, ['analysis', 'research'])],
-    managed_agents: Object.values(agent).map(agentId => ({id: agentId, archived: false, config: {maxInputChars: 16000}})),
+    managed_agents: Object.values(agent).map(agentId => ({id: agentId, archived: false, config: {maxInputChars: agentId === agent.reviewer ? reviewerInput : 16000}})),
     project_organization_authority: [{project_id: project, ceiling_microusd: 750}],
     project_work_packages: committed,
     agent_missions: [{id: lifecycle, project_id: project, project_kind: phase, status: 'running', objective: PROJECT, project_evidence: evidence, deadline: at(100),
@@ -47,7 +48,7 @@ function session({phase = 'research', job = null, saved = null, metered = true, 
     let values = structuredClone(rows[table] ?? []), single = false;
     const q = {select: () => q, order: () => q, eq(key, value) { values = values.filter(r => r[key] === value); return q; }, in(key, ids) { values = values.filter(r => ids.includes(r[key])); return q; },
       range(a, b) { values = values.slice(a, b + 1); return q; }, single() { single = true; return q; }, maybeSingle() { single = true; return q; },
-      then: ok => Promise.resolve({data: single ? values[0] ?? null : values, error: null}).then(ok)};
+      then: ok => Promise.resolve(table === unread ? {data: null, error: {message: 'connection lost'}} : {data: single ? values[0] ?? null : values, error: null}).then(ok)};
     return q;
   }};
   const answers = {project_provider_mode: provider, project_usage_metered: metered, project_org_attention: attention, project_worker_request_correction: correction, project_org_mission_reopenable: false, project_org_decide: true};
@@ -94,15 +95,18 @@ test('a package that got only facts wrong is stored with the facts, whichever mi
   assert.match(s.instruction(), /USAGE OF THIS PROJECT IS RECORDED, NOT LIMITED/);
 });
 
-test('a package without a ceiling of its own is refused by name where the ceiling is a limit', async () => {
-  const s = session({phase: 'development', milestone: 1, metered: false});
+test('a package without a ceiling of its own is refused by name where the ceiling is a limit or cannot be read', async () => {
   const task = contract({tokens: 20000});
-  await assert.rejects(s.decide([{action: 'commission_package', milestoneIndex: 1, workerId: developer, writerId: developer, reviewerId: reviewer, objective: 'Build the second part', deliverables: ['The second part'], interfaces: [],
-    acceptance: ['It works'], paths: ['app/game/'], dependencies: [], tasks: {development: {...task, capability: 'development', paths: ['app/game/page.tsx']}, compose: task, review: task}}]), error => {
-    assert.deepEqual(plain(error.evidence.smartFields), ['ceilingMicrousd']); return true;
-  });
-  assert.equal(decided(s), 0);
-  assert.doesNotMatch(s.instruction(), /USAGE OF THIS PROJECT IS RECORDED/);
+  // Only the answer true makes usage a record; without one, or without the recorded ceiling, the lead is asked for the figure.
+  for (const [options, told] of [[{metered: false}, false], [{metered: null}, false], [{metered: true, unread: 'project_organization_authority'}, true]]) {
+    const s = session({phase: 'development', milestone: 1, ...options});
+    await assert.rejects(s.decide([{action: 'commission_package', milestoneIndex: 1, workerId: developer, writerId: developer, reviewerId: reviewer, objective: 'Build the second part', deliverables: ['The second part'], interfaces: [],
+      acceptance: ['It works'], paths: ['app/game/'], dependencies: [], tasks: {development: {...task, capability: 'development', paths: ['app/game/page.tsx']}, compose: task, review: task}}]), error => {
+      assert.deepEqual(plain(error.evidence?.smartFields), ['ceilingMicrousd'], JSON.stringify(options) + ' ' + error.message); return true;
+    });
+    assert.equal(decided(s), 0);
+    assert.equal(/USAGE OF THIS PROJECT IS RECORDED/.test(s.instruction()), told);
+  }
 });
 
 const packaged = (over = {}, task = {}) => ({action: 'commission_package', milestoneIndex: 1, workerId: developer, writerId: developer, reviewerId: reviewer, objective: 'Build the part', deliverables: ['The part'], interfaces: [],
@@ -111,12 +115,12 @@ const packaged = (over = {}, task = {}) => ({action: 'commission_package', miles
 
 test('a package for a later milestone states the room its workers have until that milestone is current', async () => {
   // PostgreSQL gives the room of the assembled evidence only to the package of the current milestone.
-  const s = session({phase: 'development', milestone: 0});
+  const s = session({phase: 'development', milestone: 0, reviewerInput: 12000});
   const [now, later] = await s.decide([packaged({milestoneIndex: 0}, {inventory: [{item: 'Rules', contextChars: 40000}]}), packaged({}, {inventory: [{item: 'Rules', contextChars: 40000}]})]);
-  for (const role of ['compose', 'review']) {
+  for (const [role, room] of [['compose', 16000], ['review', 12000]]) {
     assert.equal(now.tasks[role].inventory[0].contextChars, 40000, role);
-    const smart = later.tasks[role];
-    assert.ok(smart.inventory[0].contextChars > 13000 && smartJsonbChars(smart) + smart.inventory[0].contextChars <= 16000, role);
+    const smart = later.tasks[role], used = smartJsonbChars(smart) + smart.inventory[0].contextChars;
+    assert.ok(used <= room && used > room - 100, role + ' holds ' + used);
   }
 });
 
