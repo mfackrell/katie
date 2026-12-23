@@ -204,9 +204,11 @@ export function positionState(spec,acceptance,id) {
   const initial=structuredClone(spec.stateModel.initialState);
   return id===undefined?initial:{...initial,...structuredClone(acceptance.positions.find(p=>p.id===id).state)};
 }
-// The first JSON path at which two states differ, with both values (bounded).
-const ABSENT=Symbol('absent');
-export function firstDifference(expected,actual,path='$'){
+// The first JSON path at which two states differ, with both values (bounded). `near` shows only the characters around the
+// first difference of two long texts: a board kept as one text looks the same at its beginning, and in a repair request a
+// text without a gap is taken for encoded data and left out.
+const ABSENT=Symbol('absent'),NEAR=40;
+export function firstDifference(expected,actual,path='$',near=false){
   const show=value=>value===ABSENT?'(absent)':(JSON.stringify(value)??String(value)).slice(0,120);
   if(isDeepStrictEqual(expected,actual))return null;
   const container=value=>value!==null&&typeof value==='object';
@@ -214,9 +216,14 @@ export function firstDifference(expected,actual,path='$'){
     const keys=Array.isArray(expected)?[...Array(Math.max(expected.length,actual.length)).keys()]:[...new Set([...Object.keys(expected),...Object.keys(actual)])].sort();
     for(const key of keys){
       const has=(value,k)=>Object.prototype.hasOwnProperty.call(value,k);
-      const child=firstDifference(has(expected,key)?expected[key]:ABSENT,has(actual,key)?actual[key]:ABSENT,Array.isArray(expected)?path+'['+key+']':/^[A-Za-z_$][\w$]*$/.test(key)?path+'.'+key:path+'['+JSON.stringify(key)+']');
+      const child=firstDifference(has(expected,key)?expected[key]:ABSENT,has(actual,key)?actual[key]:ABSENT,Array.isArray(expected)?path+'['+key+']':/^[A-Za-z_$][\w$]*$/.test(key)?path+'.'+key:path+'['+JSON.stringify(key)+']',near);
       if(child)return child;
     }
+  }
+  if(near && typeof expected==='string' && typeof actual==='string' && Math.max(expected.length,actual.length)>NEAR){
+    let at=0;while(expected[at]===actual[at])at++;
+    const from=Math.max(0,at-NEAR/2),part=text=>JSON.stringify(text.slice(from,from+NEAR));
+    return{path:path+' character '+(at+1),expected:part(expected),actual:part(actual)};
   }
   return{path,expected:show(expected),actual:show(actual)};
 }
@@ -232,7 +239,7 @@ export function runGameModelAcceptance(spec,acceptance,applyAction){
         ok(isDeepStrictEqual(state,before),'action '+i+' mutated previous state');
         ok(json(next),'action '+i+' returned unserializable state');
         if(!isDeepStrictEqual(next,step.expectedState)){
-          const difference=firstDifference(step.expectedState,next);
+          const difference=firstDifference(step.expectedState,next,'$',acceptance.schemaVersion===2);
           throw Object.assign(Error(`action ${i} ${(JSON.stringify(step.action)??'').slice(0,120)} disagreed with expected state at ${difference.path}: expected ${difference.expected}, actual ${difference.actual}`),{step:i,difference});
         }
         state=next;

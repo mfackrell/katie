@@ -335,7 +335,8 @@ const wordFormat=load('@/lib/projects/game-specification-format').GAME_SPECIFICA
 const OLD_FORMAT='game.acceptance must have schemaVersion 2, with opponent and positions as the registration format describes';
 const NO_FIRST_SCREEN='finalContract.firstscreen must list what has to be visible at once without scrolling, as the registration format describes';
 const BELOW_HEADER="firstscreen: #board with cells [8,8] needs 352x352 px; at 844x390 this route leaves 844x334 px below Katie's header. Routes under /project-pilots/ are rendered without the header and sidebar (844x390). Use such a route for the page; when the brief names another route, keep that route leading to the page and say so in the summary.";
-const TOO_LARGE='firstscreen: #board with cells [10,10] needs 440x440 px; an iPhone in landscape shows 844x390 px on any route. List the container in which the grid scrolls, without cells, and state the conflict with the brief in the summary.';
+const TOO_LARGE='firstscreen: #board with cells [10,10] needs 440x440 px; an iPhone in landscape shows 844x390 px on any route. List the container in which the grid scrolls, without cells, and state the conflict with the brief in the summary; or choose another grid, when the brief names none.';
+const OUTSIDE='Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. '+contractRules.PLAN_PATH_RULE+' Refused: "config/"';
 // The complete and the compact text of a plan, for the two ways a writer returns it.
 const written={1:plan=>JSON.stringify(plan),2:plan=>{
  const {contract,...milestone}=plan.milestones[0],{path,firstscreen}=plan.finalContract;assert.deepEqual(contract,plan.finalContract);
@@ -375,13 +376,13 @@ function begin({budget=1,role='compose',profile='game',evidence={},saved=null,at
 const edits=(...list)=>JSON.stringify({edits:list.map(([before,after])=>({before,after})),composerNotes:''});
 const patched=claim=>Boolean(claim.job.payload.specificationPatchBaseHash);
 const accepted=(done,plan)=>{assert.equal(done.p_status,'completed',done.p_result.detail);assert.equal(done.p_mission_status,null,'An admitted plan still needs its independent review');assert.deepEqual(JSON.parse(done.p_result.text),plan);};
-const refused=(done,feedback)=>{assert.equal(done.p_status,'queued');assert.equal(done.p_mission_status,null);assert.deepEqual(done.p_children,[]);assert.equal(done.p_final,null);assert.equal(done.p_result.text,undefined);assert.equal(done.p_result.specificationValidationFeedback,feedback);assert.equal(done.p_result.detail,'Invalid game specification: '+feedback.slice(0,600));};
+const refused=(done,feedback)=>{assert.equal(done.p_status,'queued');assert.equal(done.p_mission_status,null);assert.deepEqual(done.p_children,[]);assert.equal(done.p_final,null);assert.equal(done.p_result.text,undefined);assert.equal(done.p_result.specificationValidationFeedback,feedback);assert.equal(done.p_result.detail,('Invalid game specification: '+feedback).slice(0,600));};
 
 test('a new game draft in the earlier format is refused with all it lacks in one message, and its writer reads that',async()=>{
  for(const budget of [1,2]){
   // The finding of the validator stands beside those of the admission.
-  const outside=earlierPlan({allowedPaths:['config/']}),scope='Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision';
-  const run=begin({budget}),feedback=[OLD_FORMAT,NO_FIRST_SCREEN,scope].join('; ');
+  const outside=earlierPlan({allowedPaths:['config/']});
+  const run=begin({budget}),feedback=[OLD_FORMAT,NO_FIRST_SCREEN,OUTSIDE].join('; ');
   refused(await run.pass(()=>written[budget](outside)),feedback);
   const second=await run.pass(claim=>patched(claim)?edits(['"config/"',JSON.stringify(earlierPlan().allowedPaths[0])]):written[budget](currentGamePlan()));
   const data=JSON.parse(run.requests[1].input);
@@ -408,7 +409,7 @@ test('a first screen that no layout can fit is refused at each of three attempts
   }
   accepted(await begin({budget}).pass(()=>written[budget](boardOn('/project-pilots/count-race',[8,8]))),boardOn('/project-pilots/count-race',[8,8]));
   refused(await begin({budget}).pass(()=>written[budget](boardOn('/project-pilots/count-race',[10,10]))),TOO_LARGE);
-  refused(await begin({budget}).pass(()=>written[budget]({...boardOn('/count-race',[8,8]),allowedPaths:['config/']})),BELOW_HEADER+'; Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision');
+  refused(await begin({budget}).pass(()=>written[budget]({...boardOn('/count-race',[8,8]),allowedPaths:['config/']})),BELOW_HEADER+'; '+OUTSIDE);
  }
  // The project reads the failed job as it reads any refused plan: it blocks with the text and asks its owner nothing.
  const calls=[],p={...fixture.project,profile:'game',active_mission_id:run.mission.id,status:'running',lease:randomUUID(),milestone_index:0,spec:null,approved_hash:null,approval_hash:null};
@@ -418,16 +419,27 @@ test('a first screen that no layout can fit is refused at each of three attempts
  assert.equal(p.phase,'specification');await project.runProjectBatch();
  const ends=calls.filter(c=>c.name==='finish_work_project');assert.deepEqual(ends.map(c=>c.args.p_action),['block']);assert.ok(ends[0].args.p_data.detail.includes('Invalid game specification: '+BELOW_HEADER));
 });
+test('a position is opened at the page of the final contract, because no other route is known to pass it on',async()=>{
+ const HOME='/project-pilots/race',moved=(...paths)=>{const plan=currentGamePlan();for(const c of [plan.finalContract,plan.milestones[0].contract]){c.path=HOME;c.scenarios[1].steps.splice(0,1,...paths.map(path=>({action:'goto',path})));}plan.game.acceptance.scenarios[3].steps=plan.finalContract.scenarios[1].steps;return plan;};
+ const told=paths=>'scenario browser-over opens a position at '+paths+'; only the page at finalContract.path, '+HOME+', starts in one: open it there';
+ for(const budget of [1,2]){
+  refused(await begin({budget}).pass(()=>written[budget](moved('/project-pilots/count-race?position=over','/count-race?position=over','/project-pilots/count-race?position=over'))),told('/project-pilots/count-race, /count-race'));
+  // Another route may lead to the page, and the page itself may be written in another way.
+  for(const paths of [[HOME+'?position=over'],['/count-race',HOME+'/?position=over'],['/count-race?sound=off',HOME+'?sound=off&position=over']]){const plan=moved(...paths);accepted(await begin({budget}).pass(()=>written[budget](plan)),plan);}
+ }
+});
 test('what refuses a draft can always be saved, also when it quotes half an emoji or is cut inside one',async()=>{
  const listing=selectors=>{const plan=currentGamePlan();for(const c of [plan.finalContract,plan.milestones[0].contract])c.firstscreen=selectors.map(selector=>({selector,cells:[30,30]}));return plan;};
- // The two cuts, after 600 and after 2,000 characters, both fall into the emojis; one of the two lengths halves an emoji.
- const dice=[1,2,3,4].map(i=>'#e'+i+'\u{1f3b2}'.repeat(200));
+ // The two cuts, after 600 and after 2,000 characters, both fall into the emojis. One of the two lengths would halve an emoji,
+ // which is then left out.
+ const cuts=[],dice=[1,2,3,4].map(i=>'#e'+i+'\u{1f3b2}'.repeat(200));
  for(const plan of [listing(['#half\ud83d']),...[100,101].map(n=>listing(['#'+'x'.repeat(n),...dice]))]){
   const {p_result:{detail,specificationValidationFeedback:finding}}=await begin().pass(()=>JSON.stringify(plan));
   assert.ok(finding.startsWith('firstscreen: '+plan.finalContract.firstscreen[0].selector.toWellFormed()+' with cells [30,30] needs 1320x1320 px'));assert.ok(detail.startsWith('Invalid game specification: firstscreen: '));
-  if(plan.finalContract.firstscreen.length>1){assert.deepEqual([detail.length,finding.length],[600,2000]);for(const text of [detail,finding])assert.match(text,/[\u{1f3b2}\ufffd]$/u,'the cut falls into the emojis');}
+  if(plan.finalContract.firstscreen.length>1){cuts.push([detail.length,finding.length]);for(const text of [detail,finding])assert.match(text,/\u{1f3b2}$/u,'the cut falls into the emojis');}
   for(const text of [detail,finding])assert.equal(text.isWellFormed(),true,'PostgreSQL stores no half character');
  }
+ assert.deepEqual([0,1].map(i=>cuts.map(lengths=>lengths[i]).sort()),[[599,600],[1999,2000]]);
 });
 test('a saved composition in the earlier format is still committed; a saved rejected draft in it is written again',async()=>{
  const text=written[1](earlierPlan());
@@ -447,18 +459,22 @@ test('a saved composition in the earlier format is still committed; a saved reje
 test('a plan that carries on a version 1 plan may keep that version, and no other game plan may',async()=>{
  // The evidence of a follow-up is built as the project worker builds it, from the retained source of the project before.
  const {projectFollowupPlanningEvidence}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>assert.fail('Nothing is read')}})('@/lib/projects/followup');
- const after=spec=>({priorProject:projectFollowupPlanningEvidence({sourceProjectId:randomUUID(),requestedChange:'Add an export',acceptedOriginal:true,verifiedSource:true,source:{status:'completed',objective:'A small game',clarifications:'',spec,verifiedSha:'a'.repeat(40)}})});
+ // The worker takes the longest form that has room, so every one of them has to name the version.
+ const after=spec=>projectFollowupPlanningEvidence({sourceProjectId:randomUUID(),requestedChange:'Add an export',acceptedOriginal:true,verifiedSource:true,source:{status:'completed',objective:'A small game',clarifications:'',spec,verifiedSha:'a'.repeat(40)}},'Another wording.').map(priorProject=>({priorProject}));
+ assert.ok(after(earlierPlan()).length>2);
  for(const budget of [1,2]){
   const write=written[budget],kept=earlierPlan({summary:'The counter with an export'});
-  accepted(await begin({budget,evidence:after(earlierPlan())}).pass(()=>write(kept)),kept);
-  refused(await begin({budget,evidence:after(currentGamePlan())}).pass(()=>write(kept)),OLD_FORMAT+'; '+NO_FIRST_SCREEN);
-  refused(await begin({budget,evidence:after(null)}).pass(()=>write(kept)),OLD_FORMAT+'; '+NO_FIRST_SCREEN);
+  for(const evidence of after(earlierPlan()))accepted(await begin({budget,evidence}).pass(()=>write(kept)),kept);
+  for(const evidence of [...after(currentGamePlan()),...after(null)])refused(await begin({budget,evidence}).pass(()=>write(kept)),OLD_FORMAT+'; '+NO_FIRST_SCREEN);
+  const [evidence]=after(earlierPlan());
   // A plan in the current format is complete, whatever it follows, and no plan lists a first screen that cannot exist.
-  accepted(await begin({budget,evidence:after(earlierPlan())}).pass(()=>write(currentGamePlan())),currentGamePlan());
-  refused(await begin({budget,evidence:after(earlierPlan())}).pass(()=>write(withoutFirstScreen(currentGamePlan()))),NO_FIRST_SCREEN);
+  accepted(await begin({budget,evidence}).pass(()=>write(currentGamePlan())),currentGamePlan());
+  refused(await begin({budget,evidence}).pass(()=>write(withoutFirstScreen(currentGamePlan()))),NO_FIRST_SCREEN);
   const listed=cells=>{const plan=earlierPlan();plan.finalContract.firstscreen=[{selector:'#count',cells}];return plan;};
-  accepted(await begin({budget,evidence:after(earlierPlan())}).pass(()=>write(listed([3,3]))),listed([3,3]));
-  refused(await begin({budget,evidence:after(earlierPlan())}).pass(()=>write(listed([8,8]))),BELOW_HEADER.replace('#board','#count'));
+  accepted(await begin({budget,evidence}).pass(()=>write(listed([3,3]))),listed([3,3]));
+  // Version 1 has no positions: there the word is a query like any other.
+  const other=earlierPlan();other.game.acceptance.scenarios[1].steps.unshift({action:'goto',path:'/elsewhere?position=1'});accepted(await begin({budget,evidence}).pass(()=>write(other)),other);
+  refused(await begin({budget,evidence}).pass(()=>write(listed([8,8]))),BELOW_HEADER.replace('#board','#count'));
   // A revision repairs the plan it was given, in the format that plan has.
   const revised=earlierPlan({summary:'A controlled counter that reloads'}),answer=claim=>patched(claim)?edits(['A controlled counter','A controlled counter that reloads']):write(revised);
   accepted(await begin({budget,role:'revise',reviewed:earlierPlan()}).pass(answer),revised);
@@ -550,7 +566,11 @@ test('the texts for the writer and the reviewer state what the checks demand',as
  assert.ok(wordFormat.includes(`one cell needs ${side}x${side} px on a phone. A phone held sideways shows ${sideways.width}x${sideways.height} px, below Katie's header ${width}x${height} px; routes under /project-pilots/ need no sign-in, which the verifier never has, and have no header or sidebar.`));
  const shape=/^acceptance = (\{.*\})\.$/m.exec(wordFormat)[1],keys=value=>Object.keys(value).sort(),{acceptance}=currentGamePlan().game;
  for(const key of [...keys(acceptance),...keys(acceptance.opponent),...keys(acceptance.opponent.levels[1]),...keys(acceptance.positions[0]),...keys(acceptance.scenarios[1])])assert.match(shape,new RegExp('\\b'+key+'\\??:|\\b'+key+'\\b'),key);
- for(const text of ['schemaVersion:2','legalActions(state)','status(state)','chooseAction(state,level)','goto path "/local-route?position=<id>"','projectEvidence.priorProject.savedSpecification','firstscreen included'])assert.ok(wordFormat.includes(text),text);
+ for(const text of ['schemaVersion:2','legalActions(state)','status(state)','chooseAction(state,level)','empty exactly when the game is over','goto path "<finalContract.path>?position=<id>"',
+  'Chance comes only from a seed in the state: an outcome such as a throw is never a field of an action, never an entry of legalActions and never a side in toMove.','Register a finished game too.',
+  'sound:true means the level takes an immediate win and prevents an immediate loss; false only for a level the brief wants weak or random, and for every level where the state holds something a level must not know (throws to come from a seed, hidden cards or ships).',
+  'register a position in which the side to act can win at once and one in which it must prevent a loss','only where the brief states them','the first two actions are random, the sides change, and a draw is no win','Where the brief gives no number, leave room for luck: at most 7 of 10 in a game that good play draws or that has chance, and no beats between two strong levels there.',
+  'projectEvidence.priorProject.savedSpecification','firstscreen included'])assert.ok(wordFormat.includes(text),text);
  // Every number in the text is the bound of a validator: it is accepted, and the next one is refused.
  const told=pattern=>Number(pattern.exec(wordFormat)[1]),admitted=change=>{const plan=currentGamePlan();change(plan.game.acceptance);try{contractRules.validateProjectPlan(plan);return true;}catch{return false;}};
  const fill=(list,count,entry)=>{while(list.length<count)list.push(entry(list.length));list.length=count;};
@@ -570,5 +590,5 @@ test('the texts for the writer and the reviewer state what the checks demand',as
  compose.status='completed';compose.result=h.commits.at(-1).p_result;const review=h.job('review','review');h.jobs.push(review);let instruction;
  await h.execute({mission:h.mission,job:review},async(_,text)=>{instruction=text;return {text:JSON.stringify({verdict:'approve',findings:'Checked.',checks:h.ids.map(id=>({id,passed:true,evidence:'Checked.'}))}),model:'offline'};});
  assert.ok(instruction.includes(wordFormat));
- for(const question of [/Compare finalContract\.firstscreen and game\.acceptance\.opponent with the brief/,/every registered position is a state the game can be in, that a finished game is among them and that a browser scenario opens it/,/a route the brief names still leads to the page/,/A candidate with acceptance schemaVersion 1 was admitted in the earlier format/])assert.match(instruction,question);
+ for(const question of [/Compare finalContract\.firstscreen and game\.acceptance\.opponent with the brief/,/every registered position is a state the game can be in, that a finished game is among them and that a browser scenario opens it/,/a route the brief names still leads to the page/,/No finding: sound:false for every level where the state holds something a level must not know/,/chance that comes only from a seed in the state/,/a beats that leaves room for luck/,/for a sound level that the positions hold one in which the side to act can win at once and one in which it must prevent a loss/,/A candidate with acceptance schemaVersion 1 was admitted in the earlier format/])assert.match(instruction,question);
 });

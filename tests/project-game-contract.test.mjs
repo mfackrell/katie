@@ -6,8 +6,9 @@ import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {gameFixture} from './fixtures/game-project.mjs';
 import {contractOf,rowGame} from './fixtures/played-games.mjs';
-import {GAME_ACCEPTANCE_VERSIONS,GAME_RULE_CATEGORIES,positionState,runGameModelAcceptance,validateGameAcceptance,validateProjectGame} from '../scripts/project-game-rules.mjs';
+import {GAME_ACCEPTANCE_VERSIONS,GAME_RULE_CATEGORIES,firstDifference,positionState,runGameModelAcceptance,validateGameAcceptance,validateProjectGame} from '../scripts/project-game-rules.mjs';
 import {checkGameModel} from '../scripts/project-game-check.mjs';
+import {sanitizeEvidence} from '../scripts/benchmark/native-execution-evidence.mjs';
 import {projectMarker,parseProjectContext,contractHash} from '../scripts/project-context.mjs';
 test('registration preserves complete rules and exact browser scenarios in the immutable owner context',()=>{
  const f=gameFixture();assert.equal(validateProjectGame(f.game,f.allowedPaths,f.contract),f.game);
@@ -151,6 +152,18 @@ test('a writer reads all violations of a draft in one bounded message',()=>{
  assert.equal(named.length+Number(rest),60);assert.equal(many.match(/start one from a position/g).length,1);
  // A draft that is malformed throughout is refused with a text, not with an error of the validator.
  for(const change of [a=>{a.scenarios=null;},a=>{a.positions={};a.scenarios=[null,1];},a=>{a.opponent={levels:[null]};},(a,r)=>{r.rules=null;},(a,r,g)=>{g.rules=null;},(a,r)=>{r.stateModel=null;},(a,r)=>{r.stateModel.initialState=[1];}])assert.match(refusal(change),/^Game contract invalid: /,change.toString());
+});
+test('two long texts are shown around the character that differs, and the repair can read them; version 1 keeps its texts',()=>{
+ const board='-'.repeat(64),wrong=board.slice(0,36)+'x'+board.slice(37),around='"'+'-'.repeat(40)+'"',told=({rules,acceptance})=>{acceptance.scenarios[0].steps=[{action:{type:'play'},expectedState:{board}}];return runGameModelAcceptance(rules,acceptance,()=>({board:wrong})).modelChecks[0];};
+ const {difference,reason}=told(rowGame().game);assert.deepEqual(difference,{path:'$.board character 37',expected:around,actual:'"'+'-'.repeat(20)+'x'+'-'.repeat(19)+'"'});
+ assert.equal(sanitizeEvidence(reason),reason);assert.ok(sanitizeEvidence('"'+board+'"').includes('REDACTED'),'a board without a gap is taken for encoded data');
+ assert.deepEqual(told(gameFixture().game).difference,{path:'$.board',expected:JSON.stringify(board),actual:JSON.stringify(wrong)});
+ // One text may end before the other, and short texts and other values are shown whole.
+ const near=(expected,actual)=>Object.values(firstDifference({value:expected},{value:actual},'$',true));
+ assert.deepEqual(near('a'.repeat(45),'a'.repeat(41)),['$.value character 42','"'+'a'.repeat(24)+'"','"'+'a'.repeat(20)+'"']);
+ assert.deepEqual(near('a'.repeat(45),'a'.repeat(9)),['$.value character 10','"'+'a'.repeat(40)+'"','"'+'a'.repeat(9)+'"']);
+ assert.deepEqual(near('b'+'a'.repeat(60),'a'.repeat(60)),['$.value character 1','"b'+'a'.repeat(39)+'"','"'+'a'.repeat(40)+'"']);
+ assert.deepEqual(near('a'.repeat(40),'b'.repeat(40)),['$.value','"'+'a'.repeat(40)+'"','"'+'b'.repeat(40)+'"']);assert.deepEqual(near(board,null),['$.value',JSON.stringify(board),'null']);
 });
 test('a scenario that names a position starts there, and the plan itself stays as it is',()=>{
  const {game}=rowGame(),{rules,acceptance}=game,before=structuredClone(game),initial=rules.stateModel.initialState;

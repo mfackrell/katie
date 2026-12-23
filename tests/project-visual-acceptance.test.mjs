@@ -225,6 +225,18 @@ test('a later review shows on one sheet the prior candidate beside everything th
  const receipt=bindVisualReview({manifest,images,manifestHash:'f'.repeat(64)},decision,accepted);assert.equal(receipt.passed,true);assert.equal(receipt.profiles[0].previousScreenshotSha256,manifest.profiles[0].previousScreenshot.sha256);
 });
 
+test('a later sheet names the commit of the prior candidate and that of the current one',async t=>{
+ const [phone]=VISUAL_PROFILES,{width,height}=phone,own={width,height},turned={width:height,height:width},layout=sheetLayout(phone,[own,own,own,turned,turned]),sheets=[];
+ const [before,now]=[await captured(COLOUR.prior),await captured(COLOUR.opened)],at=letter=>({...identity,headSha:letter.repeat(40)});
+ for(const [i,[prior,current]] of [['b','c'],['d','c'],['b','e']].entries()){
+  const {images}=await createVisualComparison(await evidenceIn(t,'named-'+i,at(current),now),await evidenceIn(t,'named-prior-'+i,at(prior),before));
+  sheets.push(await Promise.all(layout.panels.map(({left,labelTop,width})=>sharp(images[0].path).extract({left,top:labelTop,width,height:SHEET.label}).raw().toBuffer())));
+ }
+ const same=other=>sheets[0].map((strip,i)=>strip.equals(sheets[other][i]));
+ assert.deepEqual(same(1),[false,true,true,true,true],'the prior commit stands above its picture only');
+ assert.deepEqual(same(2),[true,false,true,true,true],'the current commit stands above its picture');
+});
+
 test('a candidate without panels, prior or current, is compared as a pair as before',async t=>{
  for(const [name,older,newer] of [['prior',false,true],['current',true,false],['both',false,false]]){
   const prior=await evidenceIn(t,name+'-prior',identity,await captured(COLOUR.prior,{sheets:older})),current=await evidenceIn(t,name+'-current',next,await captured(COLOUR.opened,{sheets:newer}));

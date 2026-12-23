@@ -32,9 +32,12 @@ const set=(colour,text)=>{document.getElementById('block').style.background=colo
 document.getElementById('green').onclick=()=>set('${css(GREEN)}','Green');document.getElementById('purple').onclick=()=>{set('${css(PURPLE)}','Purple');document.getElementById('log').scrollTop=400;};
 document.getElementById('outside').onclick=()=>{new Image().src='https://outside.invalid/x.png';};
 const position=new URLSearchParams(location.search).get('position');if(position==='blue')set('${css(BLUE)}','Blue');if(position==='log'){set('${css(GOLD)}','Log');document.getElementById('log').scrollTop=400;}</script></body></html>`;
+// A bar that takes ten minutes. The page is told when it is through.
+const BAR=`<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fixture</title><style>#bar{width:100px;height:10px;background:#111;transition:width 600s linear}#bar.on{width:0}</style></head><body>
+<div id="bar"></div><p id="state">Running</p><script>const bar=document.getElementById('bar');bar.getBoundingClientRect();bar.className='on';bar.addEventListener('transitionend',()=>{document.getElementById('state').textContent='Time is up';});</script></body></html>`;
 let server,origin,executablePath;
 before(async()=>{
- server=createServer((request,response)=>{response.setHeader('content-type','text/html');response.end(PAGE);});await new Promise(done=>server.listen(0,'127.0.0.1',done));origin='http://127.0.0.1:'+server.address().port;
+ server=createServer((request,response)=>{response.setHeader('content-type','text/html');response.end(request.url==='/bar'?BAR:PAGE);});await new Promise(done=>server.listen(0,'127.0.0.1',done));origin='http://127.0.0.1:'+server.address().port;
  executablePath=await chromium.executablePath();
 });
 after(async()=>{server.closeAllConnections();await new Promise(done=>server.close(done));});
@@ -58,7 +61,7 @@ test('the matrix hands over the page as opened and the last screens of at most s
    const {size,at}=await pixels(image);assert.deepEqual(size,[width,height]);
    // The window from the top of the page, also after a control far below was pressed; animations at rest.
    states.push(nameOf(at(80,70)));assert.equal(nameOf(at(width-20,10)),'RED');
-   assert.equal(nameOf(at(80,20+100+52+60+20)),'GREEN','the endless animation is not in the picture');
+   if(image!==opening)assert.equal(nameOf(at(80,20+100+52+60+20)),'GREEN','the endless animation is not in the picture');
   }
   assert.deepEqual(states,['GREY','BLUE','GOLD','GREY','GREEN','PURPLE']);
   // What the page scrolled by itself is part of its last screen, with a control pressed far below or without one.
@@ -78,6 +81,25 @@ test('a profile in which the browser breaks off shows no last screens, because n
   const report=await runScenarioMatrixReport(contract,origin,{browser:breaking,profiles:pick('desktop-light'),perception:false,frames:true});
   assert.deepEqual(report.checks.map(check=>check.passed),[false,false]);
   assert.deepEqual([Boolean(report.frames[0].opening),report.frames[0].ends],[true,[]]);
+ }finally{await browser.close();}
+});
+
+test('a picture for the reviewer changes nothing for the page and decides nothing',{timeout:120_000},async()=>{
+ const browser=await playwright.launch({executablePath,args:chromium.args.filter(arg=>arg!=='--single-process'),headless:true});
+ const report=(contract,{change=()=>{},frames=true}={})=>runScenarioMatrixReport(contract,origin,{profiles:pick('desktop-light'),perception:false,frames,browser:{newContext:async options=>{
+  const context=await browser.newContext(options),newPage=context.newPage.bind(context);context.newPage=async()=>{const page=await newPage();change(page);return page;};return context;}}});
+ try{
+  // A picture with the animations at rest would end the bar, and the page would go on to its next state.
+  const bar={path:'/bar',scenarios:[{name:'Runs',steps:[{action:'expectText',selector:'#state',value:'Running'}]}]},{checks}=await report(bar);
+  assert.deepEqual([checks,checks[0].passed],[(await report(bar,{frames:undefined})).checks,true],checks[0].detail);
+  // The page as opened is taken once, the last screen once for each scenario. What cannot be taken is left out.
+  const two={path:'/',scenarios:['First','Second'].map(name=>({name,steps:[{action:'click',selector:'#purple'},{action:'expectText',selector:'#state',value:'Purple'}]}))};let shots=0;
+  const counted=broken=>report(two,{change:page=>{const shoot=page.screenshot.bind(page);page.screenshot=async options=>{shots++;if(broken)throw Error('page.screenshot: Timeout');return shoot(options);};}});
+  const good=await counted(false);assert.deepEqual([good.checks.map(check=>check.passed),shots,Boolean(good.frames[0].opening),good.frames[0].ends.length],[[true,true],3,true,2]);
+  const bad=await counted(true);assert.deepEqual([bad.checks,bad.frames[0].opening,bad.frames[0].ends],[good.checks,null,[]]);
+  // A page that goes elsewhere while it is scrolled back for its last screen keeps its verdict.
+  const left=await report(two,{change:page=>{const locator=page.locator.bind(page);page.locator=(...args)=>{const found=locator(...args),all=found.evaluateAll.bind(found);found.evaluateAll=(run,...rest)=>String(run).includes('scrollTo')?Promise.reject(Error('Execution context was destroyed')):all(run,...rest);return found;};}});
+  assert.deepEqual([left.checks,left.frames[0].ends.length],[good.checks,2]);
  }finally{await browser.close();}
 });
 
@@ -125,6 +147,13 @@ test('scenario names are shown as text, bounded and without control characters',
  assert.deepEqual(skipped,[]);
  const label=sheets[0].panels[0].label;assert.ok(label.startsWith('last screen of "</p><i style=')&&!/\p{C}/u.test(label));assert.equal([...label].length,'last screen of ""'.length+120);
  for(const [i,profile] of VISUAL_PROFILES.entries())assert.ok(near((await shown(profile,sheets[i]))[1],GREEN),profile.id);
+});
+
+test('the first label of a sheet names its profile',{timeout:60_000},async()=>{
+ const {captures:[capture],frames}=await pictures({ends:[GREEN]}),frame=frames.find(({profile})=>profile===capture.id),ids=['first','second'];
+ const {sheets}=await composeReviewSheets(executablePath,ids.map(profile=>({...frame,profile})),ids.map(id=>({...capture,id})));
+ const [one,other]=await Promise.all(sheets.map(({image,panels})=>Promise.all(rows(capture,panels).panels.map(({left,labelTop,width})=>sharp(image).extract({left,top:labelTop,width,height:SHEET.label}).raw().toBuffer()))));
+ assert.deepEqual(one.map((strip,i)=>strip.equals(other[i])),[false,true]);
 });
 
 test('a sheet that is too large is made smaller step by step, and is given up only at the end',{timeout:240_000},async()=>{

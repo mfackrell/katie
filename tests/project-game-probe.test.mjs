@@ -60,7 +60,7 @@ check('correct games with two and three sides pass, and the receipt says how muc
   assert.deepEqual([playouts.planned,playouts.played,playouts.cut],[24+6*starts,24+6*starts,false],name);
   assert.ok(playouts.ended>playouts.planned/2);assert.ok(states.judged>50&&states.sampled<=PROBE_LIMITS.positions);assert.equal(states.cut,false);
   for(const {sound,judged,winAvailable,lossToAvoid,slowestMoveMs} of levels){assert.equal(typeof sound,'boolean');assert.equal(judged,states.judged);assert.ok(winAvailable>5&&lossToAvoid>5,name);assert.ok(slowestMoveMs>=0);}
-  const {games}=levels.at(-1);assert.equal(games.won,games.needed);assert.equal(games.won+games.lost+games.drawn+games.cut+games.broken,games.played);assert.ok(games.played<=games.of);
+  const {games}=levels.at(-1);assert.equal(games.against,made.game.acceptance.opponent.levels.at(-1).beats[0]);assert.equal(games.won,games.needed);assert.equal(games.won+games.lost+games.drawn+games.cut+games.broken,games.played);assert.ok(games.played<=games.of);
   assert.ok(receipt.processorMs>0&&receipt.wallMs>0);
  }
 });
@@ -78,7 +78,7 @@ const ENGINE_DEFECTS=[
  ['engine-threw',engine('export function status',"throw new Error('not ready');export function status"),/^Loading the engine file failed: Error: not ready$/],
  ['engine-threw, model-scenario',engine(ILLEGAL,ILLEGAL.replace('return state;',"throw new Error('illegal move');")),/^transition threw: Error: illegal move\. For an action that is not legal it returns the state unchanged\.$/],
  ['engine-uses-chance-or-clock, model-scenario',engine(NEXT,NEXT+'if(Math.random()<2)next.cells[8]="";'),/^transition used Math\.random\. The engine has no chance and no clock/],
- ['engine-uses-chance-or-clock',engine('export function status','const started=Date.now();export function status'),/^Loading the engine file used Date\.now\./],
+ ['engine-uses-chance-or-clock',engine('export function status','const started=Date.now();export function status'),/^Loading the engine file used Date\.now\. The engine has no chance and no clock: chance comes only from a seed in the state\.$/],
  ['model-scenario, input-mutated',engine(NEXT,'const next=state;'),/^transition changed the state it was given/],
  ['model-scenario, input-mutated',engine(NEXT,NEXT+'action.done=true;'),/^transition changed the action it was given; it must return a new value and leave its arguments alone\.$/],
  ['not-deterministic',engine('export function status(state){','let calls=0;\nexport function status(state){',STATUS,STATUS.replace('};',',calls:++calls};')),/^The same call of status gave two different results\.$/],
@@ -202,7 +202,7 @@ check('a clock that is read behind a caught error is still reported, whichever c
   assert.equal(codes,'opponent-reads-clock',name);assert.equal(failures[0].detail,`chooseAction used ${name}. The clock is not available to the computer player.`);
  }
  const {failures,codes}=play(engine(NEXT,NEXT+"try{new Intl.DateTimeFormat('en').format()}catch{}"));
- assert.equal(codes,'engine-uses-chance-or-clock');assert.equal(failures[0].detail,'transition used Intl.DateTimeFormat. The engine has no chance and no clock: chance comes in the action or from a seed in the state.');
+ assert.equal(codes,'engine-uses-chance-or-clock');assert.equal(failures[0].detail,'transition used Intl.DateTimeFormat. The engine has no chance and no clock: chance comes only from a seed in the state.');
 });
 
 check('a computer player that changes its copy of the engine changes nothing for the judge',()=>{
@@ -254,6 +254,21 @@ check('a word for a draw in the place of the winner is nobody\'s win',()=>{
  assert.deepEqual([...new Set(lost.map(({code})=>code))],['opponent-allowed-loss']);assert.equal(lost[0].detail,'After this action another side wins at once with {"type":"go","name":"win"}; {"type":"go","name":"X"} avoids that.');
 });
 
+check('a loss is what the next move of another side brings and what the own action ends in, as long as another action avoids it',()=>{
+ const opponent={path:'lib/graph/player.mjs',levels:[{id:'only',sound:true}]},GO=name=>`{"type":"go","name":"${name}"}`,B={winner:'b',to:{}},S1={side:'b',to:{win:'B',wait:'S0'}},S2={side:'b',to:{wait:'S0'}},D={to:{}};
+ const chosen=(id,to,more={})=>{const {failures,receipt:{levels:[level]}}=play(registered(id,{P:{side:'b',to:{on:'S0'}},S0:{side:'a',to},S1,S2,B,D,...more},{over:{at:'B'}},opponent));return [[...new Set(failures.map(({code,detail})=>code+': '+detail))],level];};
+ // The level always takes the first action, X.
+ const lets='opponent-allowed-loss: After this action another side wins at once with '+GO('win')+'; '+GO('Z')+' avoids that.';
+ for(const [id,to,found] of [
+  ['own-loss',{X:'B',Z:'S2'},['opponent-allowed-loss: This action ends the game at once with another side as winner; '+GO('Z')+' avoids that.']],
+  ['draw-saves',{X:'S1',Z:'D'},[lets]],
+  // Every action loses, one of them at once by itself: then none is a mistake.
+  ['all-lose',{X:'S1',Z:'B'},[]],['gives-up',{X:'B',Z:'S1'},[]]]){
+  const [told,{lossToAvoid}]=chosen(id,to);assert.deepEqual(told,found,id);assert.equal(lossToAvoid>0,found.length>0,id);}
+ // Where a win is at hand there is no loss to keep clear of.
+ const [,level]=chosen('win-at-hand',{X:'A',Z:'S1',Y:'S2'},{A:{winner:'a',to:{}}});assert.ok(level.winAvailable>0);assert.equal(level.lossToAvoid,0);
+});
+
 const endless=()=>registered('endless',Object.fromEntries(Array.from({length:6},(_,i)=>['S'+i,{side:i%2?'b':'a',to:{on:'S'+(i+1)%6,back:'S'+(i+3)%6}}])),
  {later:{at:'S3'}},{path:'lib/graph/player.mjs',levels:[{id:'only',sound:true,beats:['random',1,2]}]});
 check('a game without an end is cut and not won, and games that run out of time say so',()=>{
@@ -271,6 +286,25 @@ check('a sample that is cut by its allowance says so and makes no finding of a c
  const few=play(rowGame(),{positionMs:0});assert.deepEqual([few.receipt.states.cut,few.receipt.states.judged,few.receipt.playouts.cut],[true,0,false]);assert.deepEqual(few.failures,[]);
  // The registered positions are in every sample, however small.
  const positions=play(rowGame(),{...SMALL,positions:3}).receipt.states;assert.ok(positions.sampled>=4);
+});
+
+check('a slow player is asked first where a win or a loss hangs on its answer',()=>{
+ const {failures,receipt:{states,levels:[level]}}=play(changed(playedBy({levels:[{id:'hard',sound:true}],movems:undefined}),PLAYER,DECIDE,DECIDE+busy(200)),{positionMs:3000});
+ assert.deepEqual(failures,[]);assert.ok(states.cut&&states.judged>2&&states.judged<states.sampled/2,JSON.stringify(states));assert.equal(level.winAvailable,states.judged);
+ // A loss that the own action brings counts as much. The only state with one is the last of the registered ones.
+ const ring=Object.fromEntries(Array.from({length:10},(_,i)=>['S'+i,{side:i%2?'b':'a',to:{on:'S'+(i+1)%10}}])),names=[...Object.keys(ring).slice(1),'K'];
+ const late=registered('late',{...ring,K:{side:'a',to:{X:'B',Z:'S1'}},B:{winner:'b',to:{}}},Object.fromEntries(names.map(at=>[at.toLowerCase(),{at}])),{path:'lib/graph/player.mjs',levels:[{id:'only',sound:true}]});
+ const seen=play(changed(late,'lib/graph/player.mjs','state=>legalActions(state)[0]','state=>{'+busy(200)+'return legalActions(state)[0];}'),{...SMALL,positionMs:800});
+ assert.equal(seen.codes,'opponent-allowed-loss');assert.ok(seen.receipt.states.cut&&seen.receipt.states.judged<names.length,JSON.stringify(seen.receipt.states));
+});
+check('what a level does wrong only in a state of its games is told as well',()=>{
+ for(const [work,code] of [['try{Date.now();}catch{}','opponent-reads-clock'],[busy(140),'opponent-too-slow']]){
+  const {failures,codes}=play(changed(playedBy({movems:50}),PLAYER,DECIDE,DECIDE+`if(level==='hard'&&actions.length===4)${work}`),{initialPlayouts:1,positionPlayouts:1,positions:1});
+  assert.equal(codes,code);assert.ok(failures.some(({scenario})=>/^game \d+ against easy$/.test(scenario)),JSON.stringify(failures.map(({scenario})=>scenario)));}
+});
+check('the registered scenarios lead the findings of an engine with several defects',()=>{
+ const {failures,codes}=play(engine('return run>=need;','return run>need;','toMove:state.over?null:state.toMove','toMove:state.toMove'));
+ assert.equal(codes,'model-scenario, status-inconsistent');assert.equal(failures[0].code,'model-scenario');
 });
 
 check('a position that breaks the rules of the engine by itself is named as data of the plan',()=>{
@@ -299,6 +333,9 @@ check('code that uses too much memory is reported as such',()=>{
  for(const [made,code,call] of [[engine(NEXT,NEXT+`if(state.cells.filter(Boolean).length===5)${grow}`),'engine-threw','transition'],[player(DECIDE,DECIDE+`if(level==='hard')${grow}`),'opponent-threw','chooseAction']]){
   const {failures,codes}=play(made,limits);assert.equal(codes,code);assert.equal(failures[0].detail,call+' used more than the 64 MB of memory that game code may take.');
   assert.deepEqual(play(made).failures,[]);}
+ // A single step that asks for far too much ends the whole process of the checks and not only the thread of the game.
+ const [found,...rest]=play(player(DECIDE,DECIDE+"if(level==='hard')for(let line=[1];;)line=[...line,...line];"),{...SMALL,memoryMb:256}).failures;
+ assert.deepEqual([rest,found.code,found.element,found.detail],[[],'opponent-threw','level hard','chooseAction used more than the 256 MB of memory that game code may take.']);assert.match(found.scenario,/^(initial state|position [a-z-]+), playout \d+$/);
 });
 
 // ---- a machine that is busy, or stops
@@ -379,6 +416,17 @@ check('the wall limit of all checks leaves them unfinished, and so does a sandbo
  assert.throws(()=>checkGameModel({game:half.game,gameFinal:true},place,dependencies),error=>error.inconclusive===true&&error.failures===undefined&&/^The game checks ended early: [^]*TypeError: /.test(error.message));
 });
 
+check('a process that ends by itself is held against the game only when the limit of its memory was reached',()=>{
+ // Stands in for the sandbox and says what V8 says when it gives up, with the addresses that follow.
+ const bin=join(directory,'bin'),path=process.env.PATH,ended=(reason,...said)=>{writeFileSync(join(bin,'bwrap'),`#!/bin/sh\ncat >/dev/null\n{ ${said.map(line=>`echo '${line}'; `).join('')}echo; echo 'FATAL ERROR: ${reason}'; seq 1000; } >&2\nexit 134\n`,{mode:0o755});process.env.PATH=bin+':'+path;try{return play(rowGame());}finally{process.env.PATH=path;}};
+ mkdirSync(bin);const LIMIT='Reached heap limit Allocation failed - JavaScript heap out of memory',MACHINE='Committing semi space failed. Allocation failed - JavaScript heap out of memory';
+ assert.deepEqual(ended(LIMIT).failures,[{code:'engine-threw',detail:'The game code used more than the 1024 MB of memory that game code may take.'}]);
+ // The call that was named last is the one that ran.
+ const calls=[{call:'status',scenario:'initial state, playout 1',step:3},{call:'chooseAction',scenario:'position win-now, playout 2',step:0,action:'"hard"'}].map(call=>'running '+JSON.stringify(call));
+ assert.deepEqual(ended(LIMIT,...calls).failures,[{code:'opponent-threw',element:'level hard',scenario:'position win-now, playout 2',step:0,detail:'chooseAction used more than the 1024 MB of memory that game code may take.'}]);
+ assert.throws(()=>ended(MACHINE),error=>error.inconclusive===true&&error.message==='The game checks could not run: exit 134. FATAL ERROR: '+MACHINE);
+});
+
 check('the command for the coder finds what the sandbox finds, from the request as the coder has it',()=>{
  const weak=player('if(winning.length)return one(winning);',''),root=localWorkspace(weak),{view,signed}=requestOf(weak);
  // The verifier reads the registration out of the signed request, too.
@@ -407,6 +455,10 @@ test('the verifier and the checks agree on the wall limit, and the allowances fi
 });
 
 // ---- how the samples are drawn
+check('a finding shows a long text where it differs',()=>{
+ const {failures}=play(engine(NEXT,NEXT+"next.note='-'.repeat(64);",ILLEGAL,ILLEGAL.replace('return state;',"return state.note?{...state,note:state.note.slice(0,36)+'x'+state.note.slice(37)}:state;")));
+ assert.deepEqual(failures.find(({code})=>code==='unlisted-action-accepted').difference,{path:'$.note character 37',expected:'"'+'-'.repeat(40)+'"',actual:'"'+'-'.repeat(20)+'x'+'-'.repeat(19)+'"'});
+});
 check('a move of another state that only names a listed move with other details is that move',()=>{
  // Every action also names its side, and the engine takes the side from the state: the same cell, named by the other side.
  const made=engine("[{type:'place',cell:index}]:[]","[{type:'place',cell:index,by:state.toMove}]:[]");

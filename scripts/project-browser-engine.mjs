@@ -3,7 +3,7 @@ import chromium from '@sparticuz/chromium';
 import {accessSync,constants} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {VISUAL_PROFILES,MATRIX_PROFILES,SHEET,sheetLayout,sheetLabel,inspectVisualPage,gatherVisualPage} from './project-visual-check.mjs';
-import {PERCEPTION,measureFirstScreen,judgeFirstScreen,sameFirstScreen,unsettledFirstScreen,MEASURE_ATTEMPTS,PixelProbe,describeTarget,gatherTarget,unstableTarget,attributeIssues,validatePlatformFindings,platformReference,groupFindings,foldFindings,boundedJoin,profileSetLabel,describeProfiles} from './project-perception.mjs';
+import {PERCEPTION,measureFirstScreen,keepPaused,judgeFirstScreen,sameFirstScreen,unsettledFirstScreen,MEASURE_ATTEMPTS,PixelProbe,describeTarget,gatherTarget,unstableTarget,attributeIssues,validatePlatformFindings,platformReference,groupFindings,foldFindings,boundedJoin,profileSetLabel,describeProfiles} from './project-perception.mjs';
 // Only the trusted parent of the browser namespace calls this. The extracted
 // binary and its fonts are prepared on the CI runner before UID mapping;
 // unprivileged child processes must never invoke tar/chown for /tmp/fonts.
@@ -178,6 +178,8 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
     // WebSockets are unnecessary for acceptance and could bypass HTTP routing.
     await context.routeWebSocket('**/*', socket => { denied.push('WebSocket blocked'); socket.close(); });
       const page = await context.newPage();
+      // The first screen is looked at between the pictures of the page.
+      if (listed.length) { const shoot = page.screenshot.bind(page); page.screenshot = options => keepPaused(page, () => shoot(options)); }
       page.on('popup', popup => { denied.push('Unexpected popup blocked'); void popup.close(); });
       page.on('download', download => { denied.push('Unexpected download blocked'); void download.cancel(); });
       const stepTimeout = () => limit(STEP_MS);
@@ -226,11 +228,13 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
         if(!listed.length)return;
         const selectors=listed.map(entry=>entry.selector),minimum=PERCEPTION.targetSize[profile.isMobile?'mobile':'desktop'];
         // A page that navigates in the middle of a measurement was not measured: one more change of its state.
-        const measure=()=>measureFirstScreen(page,selectors).catch(error=>{if(/Execution context was destroyed/.test(String(error?.message)))return null;throw error;});
+        const measure=()=>measureFirstScreen(page,selectors).catch(error=>{if(/Execution context was destroyed|only in the context they were created/.test(String(error?.message)))return null;throw error;});
         if(opening){
           // Waits once, within the limit of one step, for fonts and for elements that a script adds after loading. What did
           // not appear in that time is not waited for again in the other scenarios of this profile.
           const until=Date.now()+stepTimeout(),short=limited,missing=facts=>selectors.filter((selector,i)=>!facts?.[i].displayed&&!absent.has(selector));
+          // The scripts of the page have run: before that the window shows the markup of the server.
+          await page.waitForLoadState('networkidle',{timeout:Math.max(1,until-Date.now())}).catch(()=>{});
           await page.evaluate(ms=>Promise.race([document.fonts.ready,new Promise(done=>setTimeout(done,ms))]).then(()=>{}),until-Date.now()).catch(()=>{});
           for(let left;(left=missing(await measure())).length;await pause(FIRST_SCREEN_PAUSE)){
             if(Date.now()<until)continue;
@@ -245,14 +249,14 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
           last=records;await pause(FIRST_SCREEN_PAUSE);
         }
       };
-      // One picture of the window for the reviewer, with animations at rest. A picture that cannot be taken fails nothing.
-      const picture=()=>page.screenshot({type:'jpeg',quality:75,animations:'disabled',timeout:stepTimeout()}).catch(()=>null);
+      // One picture of the window for the reviewer. A picture that cannot be taken fails nothing.
+      const picture=animations=>page.screenshot({type:'jpeg',quality:75,animations,timeout:stepTimeout()}).catch(()=>null);
       // Operating a control scrolls it into view. The last screen is shown from its beginning again, because a page that is
       // cut off at the top looks like a defect; what the page scrolled by itself stays as it is.
       const lastScreen=async()=>{
         for(const selector of new Set(scenario.steps.filter(step=>step.action==='click'||step.action==='fill').map(step=>step.selector)))
           await page.locator(selector).evaluateAll(operated=>{for(const element of operated)for(let a=element;a;a=a.parentElement??a.getRootNode().host)if(a.scrollLeft||a.scrollTop)a.scrollTo({left:0,top:0,behavior:'instant'});}).catch(()=>{});
-        return picture();
+        return picture('disabled');
       };
       const report=(passed,detail,failure)=>{
         checks.push({ name: scenario.name, passed, detail });
@@ -290,7 +294,8 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
         }
         await audit();
         await firstScreen(true);
-        if (frames && scenarioIndex === 0) frames.opening = await picture();
+        // Never with animations at rest: that ends them, and the page is told, before the first step.
+        if (frames && scenarioIndex === 0) frames.opening = await picture('allow');
         for (const [stepIndex, step] of scenario.steps.entries()) {
           current = {step:stepIndex+1,action:step.action,selector:step.action==='goto'?step.path:step.selector};
           if (Date.now() >= deadline) throw Error(budgetExceeded('before this step'));

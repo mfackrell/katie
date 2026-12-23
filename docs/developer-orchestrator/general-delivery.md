@@ -923,10 +923,11 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   six capture profiles and with the four phones turned sideways. `cells`
   (`[columns, rows]`) is the grid inside the element: each cell needs the
   smallest target size, 44 pixels on a phone and 24 on a desktop. This is
-  judged when the page has opened, after every passed assertion and at the end
-  of a scenario, never directly after a click or an input, when the page may be
-  on its way to the next state. Animations are measured at rest, and the page
-  keeps its state. The finding `first-screen` names the element, the edges or
+  judged when the page has opened and loads nothing more, after every passed
+  assertion and at the end of a scenario, never directly after a click or an
+  input, when the page may be on its way to the next state. Animations are
+  measured at rest, a paused one where the page paused it, and the page keeps
+  its state. The finding `first-screen` names the element, the edges or
   sizes that miss and the remedy. A contract without the key is checked as
   before.
 - What the reviewer sees: the picture of a phone profile is a sheet of labelled
@@ -960,7 +961,9 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   strict format of its answer (`projectPlanOutput`) would turn an optional key
   into a required one.
 - **The current format of a game.** A new draft needs acceptance `schemaVersion`
-  2 and a `firstscreen` in `finalContract`. This is checked where the mission
+  2 and a `firstscreen` in `finalContract`, and it opens its positions at the
+  path of `finalContract`, the only page that is asked to know them. This is
+  checked where the mission
   worker receives a draft or takes up a saved one that was refused
   (`lib/projects/specification-admission.ts`). Everything that is wrong goes back
   to the writer in one message, together with what the plan validator finds, and
