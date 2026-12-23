@@ -8,7 +8,7 @@ import {initialSpecificationReviewFormat,GAME_REVIEW_REPRESENTATION} from './ini
 import {WORKER_BASE,REVIEW_TIMING} from './initial-review-request';
 import {SPECIFICATION_PHASE_RULE,FINAL_DELIVERABLE_INSTRUCTION} from './specification-repair-request';
 import {encodeOperationalEvidence} from './operational-evidence';
-import {researchRecoveryEvidence} from './research-evidence';
+import {researchRecoveryEvidence,movedPlanningEvidence} from './research-evidence';
 import {measureDeliverable} from './review-length';
 import {missionOutputLimit,fitsMissionEnvelope,missionInputLimit} from './request-budget';
 import type {Assignment,Mission} from './types';
@@ -48,7 +48,7 @@ export function specificationFollowupStage(mission:Mission,jobs:Assignment[],exe
  const recovery=persisted.recoveryCoverage as {sourceMissionId?:string;findings?:string}|undefined;
  const projectEvidence={projectProfile:'game',reviewedResearch:persisted.reviewedResearch,reviewedResearchMissionId:research?.reviewedMissionId,
   recoverySourceMissionId:recovery?.sourceMissionId,recoveryValidationFindings:recovery?.findings,
-  originalEvidence:'The full reviewed research is included; earlier drafts remain in durable mission records'};
+  originalEvidence:'The full reviewed research is included; earlier drafts remain in durable mission records',...movedPlanningEvidence(persisted)};
  const priorFindings=[{key:review.job_key,verdict:review.result.verdict,findings:review.result.findings,
   checks:review.result.checks,clarification:review.result.clarification}];
  const candidateEvidence={key:candidate.job_key,result:specificationCandidateEvidence(candidate.result!)};
