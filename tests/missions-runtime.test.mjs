@@ -27,6 +27,12 @@ function expandSpecificationEvidence(view){
  });
  return expanded;
 }
+// Each case loads the modules anew, but their source stays the same: it is translated once for the whole file.
+const translated=new Map();
+function translate(path){
+ if(!translated.has(path))translated.set(path,ts.transpileModule(readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText);
+ return translated.get(path);
+}
 function modules(overrides={},globals={}){
  for(const [key,value] of Object.entries(overrides))if(key.startsWith('@/'))overrides[resolve(key.slice(2))]=value;
  const cache=new Map();
@@ -38,7 +44,7 @@ function modules(overrides={},globals={}){
   if(!path.endsWith('.ts'))path=existsSync(path+'.ts')?path+'.ts':resolve(path,'index.ts');
   if(cache.has(path))return cache.get(path);
   const exports={};cache.set(path,exports);
-  const code=ts.transpileModule(readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
+  const code=translate(path);
   // Preserve injected test globals while using Node's ordinary JSON realm.
   const bindings={exports,require:n=>n.startsWith('.')?load(resolve(dirname(path),n)):load(n),process,performance,structuredClone,Buffer,Date,JSON,console,Set,Map,URL,URLSearchParams,TextEncoder,TextDecoder,Request,Response,Headers,ReadableStream,AbortController,AbortSignal,File,Blob,fetch,crypto:webcrypto,setTimeout,clearTimeout,setInterval,clearInterval,...globals};
   vm.compileFunction(code,Object.keys(bindings),{filename:path})(...Object.values(bindings));
