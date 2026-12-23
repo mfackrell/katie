@@ -6,8 +6,9 @@ const fields=(value:EvidenceRow,keys:string[])=>Object.fromEntries(keys.filter(k
 
 // A follow-up's research needs the historical source identity and its actual
 // acceptance boundary, not the old workflow's stdout or repeated review essay.
-// The complete receipt remains in the saved mission; this is only transport.
-function priorTechnicalEvidence(evidence:EvidenceRow):EvidenceRow{
+// The complete receipt remains with the prior project; this is only transport,
+// and what a start stores that has no room for the receipt.
+export function priorTechnicalEvidence(evidence:EvidenceRow):EvidenceRow{
  const prior=row(evidence.priorProject),history=row(prior?.technicalHistory);
  const verification=row(history?.verification),acceptance=row(verification?.projectAcceptance);
  const review=row(history?.review),qualification=row(review?.qualification),workflow=row(history?.workflowReceipt);
@@ -36,7 +37,7 @@ function priorTechnicalEvidence(evidence:EvidenceRow):EvidenceRow{
   workflowReceipt:{...fields(workflow,['version','repository','issue_number','run_id','outcome','checks','pr_url','tested_head_sha','reviewed_head_sha']),
    ...(execution?{providerExecutionEvidence:fields(execution,['failure','candidateHead','responses','unknownUsage','observedTokens'])}:{})},
   transportSummary:{version:1,completeHistorySha256:createHash('sha256').update(JSON.stringify(history)).digest('hex'),
-   note:'Historical source receipt summary. Full stdout, snapshots and prior review prose remain in this mission’s saved project evidence. This summary does not establish current, visual or whole-project acceptance.'},
+   note:'Historical source receipt summary. Full stdout, snapshots and prior review prose remain in the saved records of the prior project. This summary does not establish current, visual or whole-project acceptance.'},
  };
  return {...evidence,priorProject:{...prior,technicalHistory:compact}};
 }

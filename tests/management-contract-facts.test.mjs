@@ -212,9 +212,13 @@ test('the deadline of a lead bounds its package and the contracts in it, and is 
 
 test('where usage is a limit, a contract over the share of its worker is named with what that share has left', async () => {
   const work = (tokens, over = {}) => ({action: 'assign', nodeId: reviewer, capability: 'analysis', smart: contract({tokens, ...over})}), limited = {metered: false, refusal: TOO_LARGE};
-  const field = (actual, limit, name = 'smart.tokens') => ({field: name, actual, limit});
+  const field = (actual, limit, name = 'smart.tokens') => ({field: name, actual, limit}), estimated = (actual, limit) => field(actual, limit, 'smart.estimate.tokens*maxAssignments');
   const single = await named(session(limited), [work(150000)]);
   assert.deepEqual([single.code, single.position, single.action, single.capacityFields], ['smart_contract_capacity', 1, 'assign', [field(150000, 100000)]]);
+  // The application raises the tokens to what a contract estimates. A lead that reads only the tokens lowers a number that comes back.
+  const estimate = tokens => ({estimate: {...contract().estimate, tokens}});
+  assert.deepEqual((await named(session(limited), [work(1000, estimate(150000))])).capacityFields, [estimated(150000, 100000), field(150000, 100000)]);
+  assert.equal((await named(session(limited), [work(1000, estimate(100000))])).capacityFields, undefined);
   // The command that was over is named beside the one with too much inventory. One was corrected and the other refused again.
   const {capacityFields} = await named(session(limited), [work(150000), work(30000, {inventory: [{item: 'Rules', contextChars: 90000}]})]);
   assert.deepEqual([capacityFields[0], capacityFields[1].field], [field(150000, 100000, 'command 1 smart.tokens'), 'command 2 smart.contextChars']);
@@ -222,9 +226,9 @@ test('where usage is a limit, a contract over the share of its worker is named w
   // Saved contracts of the worker and the ones before it in the decision take from the share. Those of another worker do not.
   const saved = [[id(50), reviewer, 30000], [id(51), developer, 90000]].map(([contractId, worker, tokens]) => ({id: contractId, project_id: project, manager_id: root, worker_id: worker, target_assignment: null, package_id: null, work_id: null, contract: contract({tokens}), token_limit: tokens}));
   const third = await named(session({...limited, contracted: saved}), [work(20000), work(50000), work(20001)]);
-  assert.deepEqual([third.position, third.capacityFields], [3, [field(20001, 0)]]);
+  assert.deepEqual([third.position, third.capacityFields], [3, [estimated(20000, 0), field(20001, 0)]]);
   // More than the whole share may be in use already. Then nothing is left, and no number below nothing is named.
-  assert.deepEqual((await named(session({...limited, share: 25000, contracted: saved}), [work(20000)])).capacityFields, [field(20000, 0)]);
+  assert.deepEqual((await named(session({...limited, share: 25000, contracted: saved}), [work(20000)])).capacityFields, [estimated(20000, 0), field(20000, 0)]);
   const exact = await named(session({...limited, contracted: saved}), [work(20000), work(50000)]);
   assert.deepEqual([exact.position, exact.capacityFields], [null, undefined]);
   // The coder and the writer of a package are one worker here, and its contracts share one figure.

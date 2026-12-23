@@ -126,7 +126,7 @@ function namedMilestoneEvidence<T extends Record<string,unknown>>(input:T,named:
 // complete plan.
 const SHORTER_GAME='This request has no room for the complete approved game, so gameContract leaves out steps of its scenarios, or everything but its hash. The receipts in evidence state what was executed and verified against the complete game, and the independent reviewer reads all of it.';
 const SHORTER_CONTRACT='This request has no room for the complete browser contract, so it leaves out the steps of its scenarios. The receipts in evidence state what was executed and verified against the complete contract, and the independent reviewer reads all of it.';
-const stepsNotShown=(scenario:{steps:unknown[]})=>({...scenario,steps:scenario.steps.length+' steps, not shown'});
+export const stepsNotShown=<T extends {steps:unknown[]}>(scenario:T)=>({...scenario,steps:scenario.steps.length+' steps, not shown'});
 const withSteps=(scenarios:unknown):scenarios is Array<{kind?:string;steps:unknown[]}>=>Array.isArray(scenarios)&&scenarios.every(scenario=>Array.isArray(row(scenario)?.steps));
 function shorterPlans(project:Record<string,unknown>|null):Record<string,unknown>[]{
  const milestone=row(project?.approvedMilestone),contract=row(milestone?.browserContract);
@@ -136,10 +136,24 @@ function shorterPlans(project:Record<string,unknown>|null):Record<string,unknown
  const without=(kinds:string[])=>({...game,acceptance:{...acceptance,scenarios:scenarios.map(scenario=>kinds.includes(String(scenario.kind))?stepsNotShown(scenario):scenario)}});
  return [without(['model']),without(['model','browser']),citedGame(game)].map(gameContract=>({...project,gameContract,gameContractNote:SHORTER_GAME}));
 }
-/** The evidence of a development request. A writer's request that does not fit its limit is built again with a shorter plan. */
+// A request reads the saved visual review of the finished work beside receipts that may be measured without it. The request
+// for the final report then leaves out, one after the other, the source excerpts, the steps of the browser contract and what
+// the review says about each screen. The independent review always shows the complete receipts.
+const SHORTER_RECEIPTS='This request has no room for the complete receipts, so it leaves out the source excerpts of the changed files, or the steps of the browser contract as well, or also the texts of the visual review. The receipts state what was executed, verified and reviewed, and the independent reviewer reads all of it.';
+function shorterReceipts(project:Record<string,unknown>|null):Record<string,unknown>[]{
+ const final=row(project?.finalIntegratedEvidence),proof=row(final?.verification),review=row(proof?.visualReview),contract=row(project?.approvedFinalContract);
+ if(!Array.isArray(proof?.changedFiles))return [];
+ const without=(verification:Record<string,unknown>,rest:Record<string,unknown>={})=>({...project,...rest,finalIntegratedEvidence:{...final,verification:{...proof,...verification}},receiptsNote:SHORTER_RECEIPTS});
+ const changedFiles=proof.changedFiles.map(({patch,...file}:Record<string,unknown>)=>patch===undefined?file:{...file,patchUnavailable:true});
+ const steps=contract&&withSteps(contract.scenarios)?{approvedFinalContract:{...contract,scenarios:contract.scenarios.map(stepsNotShown)}}:{};
+ const visualReview=Array.isArray(review?.profiles)?{...review,profiles:review.profiles.map((screen:Record<string,unknown>)=>Object.fromEntries(Object.entries(screen).filter(([key])=>!['findings','comparison'].includes(key))))}:review;
+ return [without({changedFiles}),without({changedFiles},steps),...(visualReview?[without({changedFiles,visualReview},steps)]:[])];
+}
+/** The evidence of a development or assessment request. A writer's request that does not fit its limit is built again shorter. */
 export function encodeDevelopmentPackageEvidence<T extends Record<string,unknown>>(input:T,phase:string|null|undefined,writerLimit?:number):T|Record<string,unknown>{
  const fits=(view:unknown)=>writerLimit===undefined||JSON.stringify(view).length<=writerLimit,complete=packageEvidenceView(input,phase,writerLimit);
- if(phase==='development'&&!fits(complete))for(const projectEvidence of shorterPlans(row(input.projectEvidence))){
+ const shorterEvidence=phase==='development'?shorterPlans:phase==='assessment'?shorterReceipts:()=>[];
+ if(!fits(complete))for(const projectEvidence of shorterEvidence(row(input.projectEvidence))){
   const shorter=packageEvidenceView({...input,projectEvidence},phase,writerLimit);
   if(fits(shorter))return shorter;
  }

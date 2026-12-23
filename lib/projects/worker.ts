@@ -547,21 +547,21 @@ async function advance(p: Project) {
     const evidence = await milestoneEvidence(runs.filter(r=>!r.outcome?.planEndedAt));
     let objective: string, capacity: StartCapacity | undefined;
     const priorSource=['research','specification'].includes(p.phase)?await loadProjectFollowupSource(p):null;
-    let priorProject:ReturnType<typeof projectFollowupPlanningEvidence>|null=null;
-    try{if(priorSource)priorProject=projectFollowupPlanningEvidence(priorSource);}
+    let priorForms:ReturnType<typeof projectFollowupPlanningEvidence>=[];
+    try{if(priorSource)priorForms=projectFollowupPlanningEvidence(priorSource,p.objective);}
     catch(error){await refusedForSize(error,p.phase==='research'?'research.evidence':'specification.evidence');return;}
-    let projectEvidence: unknown = priorProject?{priorProject}:undefined;
+    let projectEvidence: unknown;
     const planning=covered&&['research','specification'].includes(p.phase)&&source.length>PLANNING_SOURCE_CHARACTERS?planningEvidence(p,await organizationProjectEvidence(p.id)):null;
     if(planning)source=planning.source;
     if (p.phase === 'research')
-        objective = researchObjective(p,source,Boolean(priorProject));
+        objective = researchObjective(p,source,Boolean(priorSource));
     else if (p.phase === 'specification') {
         const research=[...evidence].reverse().find(e=>e.phase==='research'&&e.missionStatus==='completed'&&!e.evidence?.superseded);
         if(!research?.result)throw Error('Latest reviewed research is unavailable for specification');
         const previous=[...evidence].reverse().find(e=>e.phase==='development'&&e.evidence?.head===p.verified_sha);
         const v=previous?.evidence?.verification as {changedFiles?:Array<{path:string;status?:string;patch?:string}>}|undefined;let bytes=0;
         projectEvidence=p.verified_sha?{priorVerifiedImplementation:{head:p.verified_sha,baseline:p.baseline_sha,changedFiles:(v?.changedFiles??[]).slice(0,20).map(f=>{const include=typeof f.patch==='string'&&bytes+f.patch.length<=4000;if(include)bytes+=f.patch!.length;return{path:f.path,status:f.status,...(include?{patch:f.patch}:{patchOmitted:true})};}),omittedFileCount:Math.max(0,(v?.changedFiles?.length??0)-20),note:'Bounded planning evidence only; original requirements remain authoritative and native coding reads the complete inherited commit.'}}:undefined;
-        projectEvidence={...(projectEvidence as Record<string,unknown>??{}),...(priorProject?{priorProject}:{}),...(game?{projectProfile:'game'}:{}),reviewedResearch:{text:research.result,reviewedMissionId:research.evidence?.reviewedMissionId??null,phase:'research'}};
+        projectEvidence={...(projectEvidence as Record<string,unknown>??{}),...(game?{projectProfile:'game'}:{}),reviewedResearch:{text:research.result,reviewedMissionId:research.evidence?.reviewedMissionId??null,phase:'research'}};
         if(recovery?.checkpoint){
             const {text:_savedText,...checkpointReference}=recovery.checkpoint;
             void _savedText;
@@ -572,7 +572,7 @@ async function advance(p: Project) {
         // Keep the complete independently reviewed research as structured evidence,
         // not a second copy inside the 12 KB mission instruction. The original
         // user objective remains unchanged and authoritative.
-        objective = specificationObjective(p,source,Boolean(priorProject));
+        objective = specificationObjective(p,source,Boolean(priorSource));
     }
     else if (p.phase === 'development')
         ({objective,evidence:projectEvidence,capacity}=await pendingDevelopmentStart(p,runs,source,continuation));
@@ -587,8 +587,14 @@ async function advance(p: Project) {
     }
     else
         throw Error('Unknown project phase');
-    const startEvidence={...(projectEvidence as Record<string,unknown>??{}),...(planning?.evidence??{}),...(covered&&p.phase==='specification'?{planRevision:true}:{}),...continuationEvidence(continuation)};
+    const ownEvidence={...(projectEvidence as Record<string,unknown>??{}),...(planning?.evidence??{}),...(covered&&p.phase==='specification'?{planRevision:true}:{}),...continuationEvidence(continuation)};
+    let startEvidence:Record<string,unknown>=ownEvidence;
     const measure=(text:string)=>measureStart(startDb(),p,p.phase as StartKind,text,startEvidence);
+    // A start takes the longest form of its predecessor that it has room for.
+    for(const priorProject of priorForms){
+        startEvidence={...ownEvidence,priorProject};capacity=await measure(objective);
+        if(capacity.checks.every(c=>c.name!==`${p.phase}.evidence`||c.chars<=c.limit))break;
+    }
     if(p.phase==='specification'){
         // The writer learns the size of a plan from its own objective, when that start still has room for the text.
         const stated=objective+startCapacityStatement(p.profile??'software'),size=await measure(stated);

@@ -141,6 +141,6 @@ test('the findings of a repair get what their start leaves, at most 6,000 charac
     const exact = pack(p, [full + 'x'.repeat(rest)]);
     assert.deepEqual([json(exact.packed), exact.fits, exact.cited], [room, true, cited], 'a copy that has no room for its findings becomes a citation');
     const over = pack(p, ['Short.', full + 'x'.repeat(rest)]);
-    assert.deepEqual([over.packed.endsWith('1. Short.\n1 of 2 findings are not shown, because this start has no room for them. The complete list is saved with the repair.'), over.fits], [true, true]);
+    assert.deepEqual([over.packed.endsWith('1. Short.\n1 of 2 findings are not shown, because this start has no room for them. The complete list is saved with the repair. The ones not shown begin:\n2. ' + '" '.repeat(48) + '"…'), over.fits], [true, true]);
   }
 });

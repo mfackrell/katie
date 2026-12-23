@@ -281,8 +281,10 @@ export function smartAssignmentCapacityFields(smart:unknown,limits:{contextChars
  }
  const estimate=object(smart.estimate)?smart.estimate:{};
  const attempts=positive(smart.maxAssignments),seconds=positive(estimate.seconds);
- check('smart.estimate.tokens*maxAssignments',positive(estimate.tokens)*attempts,positive(smart.tokens));
- if(typeof limits.remainingTokens==='number')check('smart.tokens',positive(smart.tokens),Math.max(0,limits.remainingTokens));
+ const share=typeof limits.remainingTokens==='number'?Math.max(0,limits.remainingTokens):Infinity;
+ // The application raises the tokens of a contract to its estimate, so an estimate over the share has to shrink with them.
+ check('smart.estimate.tokens*maxAssignments',positive(estimate.tokens)*attempts,Math.min(positive(smart.tokens),share));
+ check('smart.tokens',positive(smart.tokens),share);
  const cutoffs=limits.deadlines.map(date).filter(Number.isFinite);
  if(cutoffs.length){
   const cutoff=Math.min(...cutoffs),end=date(smart.deadline);

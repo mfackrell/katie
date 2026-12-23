@@ -218,7 +218,8 @@ A refused package names everything that has to change:
   decision take their tokens from that share in the order of their commands. A package that is over takes nothing from the
   next one.
 - Where usage is a limit, a contract that exceeds what its worker's share has left is named with both numbers
-  (`smart.tokens`, in a package `tasks.<role>.tokens`).
+  (`smart.tokens`, in a package `tasks.<role>.tokens`). So is its estimate where that exceeds the share: the application
+  raises the tokens to the estimate, and a manager who lowers only the tokens would get the same refusal again.
 - A package whose coding start would not fit is refused before it is commissioned ("A plan or a start that is too large"
   below). Every package of the decision is measured first, so that one answer holds all numbers.
 
@@ -226,7 +227,7 @@ The size that saved lifecycle work may declare never exceeds the request it runs
 PostgreSQL and `lifecycleContextLimit` in the server are the same rule, and a test compares them. A game's specification and
 the independent review of its assessment may declare 96,000 characters, everything else 48,000. The request itself
 (`missionInputLimit`) also holds 96,000 characters for the independent review of a specification, a coding milestone and an
-assessment and for the revision of a specification, in every project.
+assessment and for every revision of one that the review returned, in every project.
 
 The first limits of a coding package (`project_org_initial_native_package_limits`) keep room for its composition and review.
 Once a delivery plan had raised both of those contracts to the package's whole room for completion, the sum counted that room
@@ -820,8 +821,9 @@ requirement is removed to make it fit.
   saved draft back in the same short form. The refusal of a plan without a game
   states the measured number. A plan with a null character or half of a
   surrogate pair is refused with the reason, because PostgreSQL stores neither.
-  The writer of a plan without a game has room for 12,000 output tokens, or for
-  what its stage has left, but never less than 6,000.
+  Where usage is only recorded, the writer of a plan without a game has room for
+  12,000 output tokens, or for what its stage has left, but never less than
+  6,000. Where usage is a limit it asks for 6,000, as before.
 - **When a size is measured.** The mission worker measures every draft of a
   plan before its review is paid for: a new draft, a saved draft and a
   composition that was taken over from an earlier mission. The project worker
@@ -829,7 +831,8 @@ requirement is removed to make it fit.
   database stores no plan without a measurement that fits. A management session
   that sends a `plan` or a `commission_package` command which makes a later
   start too large is refused with the numbers. When several packages of one
-  decision are too large, the refusal names each with the number of its command.
+  decision are too large, or name files that no coding run accepts, one refusal
+  names each with the number of its command.
   Every start is measured once more directly before it is made.
 - **Room for what comes later.** A plan is measured with room for what its
   starts gain after the approval: the package with its instruction and paths,
@@ -871,7 +874,15 @@ requirement is removed to make it fit.
   lifted once for each build of the server and held otherwise. Two parts of
   such a start have a limit of their own: the predecessor of a follow-up project
   24,000 characters, and the evidence of the finished work 29,000. A part above
-  it is the same stop with its size, and it is never cut to fit.
+  it is the same stop with its size. No text in it is ever cut.
+- **The predecessor of a follow-up project.** The start of a research and of a
+  specification takes the longest form of the delivered project that it has room
+  for (`projectFollowupPlanningEvidence`). The complete record comes first. A
+  shorter form leaves out what stands elsewhere, and says so in `shorterForm`:
+  the texts that the new project states itself, the checks and screens that
+  passed and the prose of the finished review; then the steps of the engine
+  scenarios of a game; at last the steps of the browser scenarios. Every
+  requirement, rule, allowed path and scenario name stands in every form.
 - **A size that cannot be measured.** This happens when the database does not
   answer or does not have the measuring function yet. It decides nothing. The
   assignment waits with its complete draft (`waiting_external`), uses no
@@ -898,9 +909,10 @@ requirement is removed to make it fit.
   complete milestone in the objective is read as it is.
 - **The findings of a repair.** They stand in the evidence of the coding start,
   whole and in their order, in at most 6,000 characters (`packFindings`). The
-  text counts the findings that it does not show. When none fits whole, it shows
-  the beginning of the shortest one. A repair never stops for the length of a
-  finding.
+  text counts the findings that it does not show, and says how each of them
+  begins where the whole ones leave room for that, so the coder knows every
+  check that failed. When none fits whole, it shows the beginning of the
+  shortest one. A repair never stops for the length of a finding.
 - **A game that is too large to copy.** The evidence of a coding start holds a
   copy of the approved game contract while the whole evidence has at most 29,000
   characters. A larger one names the source of the contract and its hash
@@ -914,13 +926,22 @@ requirement is removed to make it fit.
   `gameContractNote`. A project without a game leaves out the steps of the
   browser contract and says so in `browserContractNote`. A receipt that the
   evidence holds twice is replaced by a reference
-  (`lib/missions/development-package-evidence.ts`).
+  (`lib/missions/development-package-evidence.ts`). A report that its reviewer
+  returned carries the findings as well. Its next version is requested in the
+  same way, and only where no shorter form fits 48,000 characters with the
+  complete contract, in the room of the review (`missionInputLimit`).
 - **The final assessment.** A plan is admitted when its final browser contract,
   the rules of its game and an allowance for the receipts take at most 24,000
   characters. The evidence of the finished work may take 29,000
   (`projectAssessmentEvidence`); the excerpts of the source give way to the
-  receipts. Above 24,000 the newest run of each phase and milestone stands for
-  the earlier ones, and `earlierRunsNotShown` counts them.
+  receipts. Above 24,000 the evidence cites the saved visual review of the
+  finished work instead of repeating it (`visualReviewRef`), and the newest run
+  of each phase and milestone stands for the earlier ones
+  (`earlierRunsNotShown` counts them). Every request of the assessment reads the
+  cited review again. The request for the report leaves out the excerpts of the
+  source where it has no room for them, then the steps of the browser contract
+  and at last what the review says about each screen (`receiptsNote`). The
+  independent review shows everything.
 - **One marker.** Both dispatches write the project marker of the coding
   request with `projectMarkerContext`, and the plan is measured with the same
   function, so the measured size is the size of the marker. The dispatch of an

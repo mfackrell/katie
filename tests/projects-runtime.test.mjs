@@ -367,8 +367,10 @@ const contextRows=(profile,index,findings,game)=>{
 };
 const contextOf=rows=>{const db=rowsOf(rows);return{db,read:modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/store').getDevelopmentProjectContext};};
 test('the coder of every project reads the owner outcome, its milestone and the findings its repair started with',async()=>{
- const {gameFixture}=await import('./fixtures/game-project.mjs'),{game}=gameFixture();
- for(const profile of ['software','game'])for(const index of [0,1])for(const [findings,shown] of [['Move token: expected "Moved", received ""','Move token: expected "Moved", received ""'],[null],[undefined],[''],[17],[['a list']]]){
+ const {gameFixture}=await import('./fixtures/game-project.mjs'),{game}=gameFixture(),{packFindings}=modules({'@/lib/data/supabase/admin':{}})('@/lib/projects/start-capacity'),finding='Move token: expected "Moved", received ""';
+ // The text of this version and the two of the version before. A start of that version without findings saved the last status text of its project.
+ const repairs=[packFindings([finding],{checks:[]}),packFindings(['x'.repeat(9000)],{checks:[]}),'TARGETED REPAIR ONLY. Preserve approved scope and verified prior milestones. Fix these reviewer findings: '+finding,'Actual deployed browser acceptance failed. Repair the unmet original requirements: '+finding];
+ for(const profile of ['software','game'])for(const index of [0,1])for(const [findings,shown] of [...repairs.map(text=>[text,text]),['Delegated organization management is progressing.'],['Working on development milestone.'],[null],[undefined],[''],[17],[['a list']]]){
   const {p,binding,rows}=contextRows(profile,index,findings,profile==='game'?game:undefined),{db,read}=contextOf(rows),context=await read('job'),stage=plan.milestones[index];
   assert.deepEqual(context,{...binding,organizationVersion:1,originalUserOutcome:`ORIGINAL USER OUTCOME (authoritative):\n${p.objective}\nKeyboard as well.`,
    approvedMilestone:{title:stage.title,...(profile==='software'?{summary:plan.summary}:{}),instruction:stage.instruction,requirements:plan.requirements,allowedPaths:plan.allowedPaths,...(shown?{unresolvedFindings:shown}:{})},

@@ -22,7 +22,7 @@ import { agentRpc } from '@/lib/agents/store';
 import { dispatchDevelopment,dispatchProviderCheckpointRecovery,reconcileDevelopment,developmentEvidence } from '@/lib/agents/development';
 import type { AgentTask } from '@/lib/agents/policy';
 import { missionModel,MissionModelFailure } from './model';
-import {fitsMissionEnvelope,missionInputLimit,isPlanRevision} from './request-budget';
+import {composedInputLimit,fitsMissionEnvelope,missionInputLimit,isPlanRevision} from './request-budget';
 import {specificationCandidateEvidence} from '@/lib/projects/specification-recovery';
 import { rpc,readMission } from './store';
 import {orderRequest,ORDER_RULE,type OrderMaterial} from './ordered-work';
@@ -192,7 +192,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
    assignment:gameDelivery&&job.role==='revise'?gameRevisionRequest(job.instruction,revisionFindings):job.instruction,
    ...(savedResearchDraft?{savedResearchComposition:{text:savedResearchDraft.deliverable,sourceSha256:savedResearchDraft.sourceSha256,measuredWords:savedResearchMeasure?.wordCount,wordLimit:savedResearchMeasure?.wordLimit,instruction:'This was generated and billed previously. Do not redo research. Preserve factual statements and references, correct the prior JSON format, reduce length if needed, and submit the complete deliverable for normal independent review.'}}:{}),
    deliverableLengthFeedback:job.result?.deliverableLengthFeedback,rejectedDeliverable:job.result?.rejectedDeliverable,revisionPatchFeedback:job.result?.revisionPatchFeedback,sourceDigestContractFeedback:job.result?.sourceDigestContractFeedback,specificationValidationFeedback:job.result?.specificationValidationFeedback,startCapacity:draftSizes(),priorReviewFindings:job.role==='revise'||job.role==='compose'&&lineage?.reviews.length?revisionFindings:undefined,evidence:completed.filter(j=>j.role!=='plan'&&j.role!=='review'&&(job.role!=='work'||job.dependencies.includes(j.job_key))).map(j=>({key:j.job_key,instruction:j.instruction,result:candidateEvidence(j.result)}))};
-  const encoded=(value:typeof request)=>JSON.stringify(encodeOperationalEvidence(encodeDevelopmentPackageEvidence(value,mission.project_kind,missionInputLimit(claim))));
+  const encoded=(value:typeof request)=>JSON.stringify(encodeOperationalEvidence(encodeDevelopmentPackageEvidence(value,mission.project_kind,composedInputLimit(claim))));
   const fitted=lineage?fittedPlanRequest(request,(value,reserved)=>encoded(value).length+reserved<=missionInputLimit(claim),readingRoom):request;
   const data=part?{...fitted,projectEvidence:evidenceWith(fitted.projectEvidence,part)}:fitted;
   // Keep the complete rejected draft in storage, never let it crowd the original
@@ -279,7 +279,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
   if(!unrevised)try{unrevised=job.role==='revise'&&plan!==undefined&&digest(plan)===digest(parseJSON(String(priorSpecification)));}catch{/* The reviewed draft was no plan. */}
   if(plan&&!unrevised){
    const capacity=await draftCapacity(draft,plan);
-   if(!capacity||capacity.fits){await commit({...acceptedDraft(draft,plan),sources:[],calculations:[],recovery:{kind:'revalidated_saved_specification',previousFailure:job.result.specificationValidationFeedback}});return;}
+   // This text answers no request of its own, so no provider receipt can size its review: its lead commissions that itself.
+   if(!capacity||capacity.fits){await commit({text:acceptedDraft(draft,plan).text,sources:[],calculations:[],recovery:{kind:'revalidated_saved_specification',previousFailure:job.result.specificationValidationFeedback}});return;}
    // A draft without findings was saved while its size was unknown. It counts as one of the bounded drafts now.
    if(typeof job.result.specificationValidationFeedback!=='string')throw oversizedDraft(draft,capacity);
    // Otherwise its writer gets it back with the numbers of now for one more draft.

@@ -20,6 +20,9 @@ export async function qualifyConsolidatedProjectWindow(db,{ids,expiredId,route,r
  const windows='20261112020746_organizational_contract_amendments.sql';
  await db.query('reset role');
  await db.query('alter table work_projects add column if not exists organization_version integer not null default 0');
+ // installHistoricalStartMeasure leaves empty tables without a primary key under three of these names. The complete tables replace them.
+ for(const name of ['project_organization_nodes','project_work_packages','project_worker_contracts'])
+  if((await one("select exists(select 1 from pg_class c where c.oid=to_regclass($1) and not exists(select 1 from pg_constraint k where k.conrelid=c.oid and k.contype='p')) placeholder",['public.'+name])).placeholder)await db.query('drop table public.'+name);
  for(const [file,names] of [[hierarchy,['project_organization_nodes','project_organization_decisions','project_organization_work','project_organization_authority']],
   [packages,['project_work_packages','project_work_package_attempts']],
   [smart,['project_worker_contracts','project_worker_admissions']],

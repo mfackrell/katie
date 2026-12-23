@@ -24,7 +24,14 @@ export function lifecycleContextLimit(role:unknown,mission:{project_kind?:unknow
  const gameAssessment=role==='review'&&mission?.project_kind==='assessment'&&(present(evidence?.gameContract)||present(evidence?.gameRules));
  return gameSpecification||gameAssessment?96000:DEFAULT_MISSION_INPUT_LIMIT;
 }
+/** What a request may hold. A report that its reviewer returned travels with that review: its request is composed for the
+ * size of its first version and takes that of the review only where it cannot be shortened to it. */
 export function missionInputLimit(claim:Claim):number {
+ const returned=claim.job.role==='revise'&&Boolean(claim.mission.project_id)&&['development','assessment'].includes(claim.mission.project_kind??'');
+ return returned?developmentPackageInputLimit('review',true):composedInputLimit(claim);
+}
+/** The size a request is composed for. */
+export function composedInputLimit(claim:Claim):number {
  const evidence=claim.mission.project_evidence as {projectProfile?:string;gameContract?:unknown;gameRules?:unknown;savedSpecificationCheckpoint?:unknown;specificationRecovery?:unknown;repositoryReading?:unknown;organizationNodeId?:unknown;providerContinuationWindow?:unknown}|null;
  // Management evidence includes source history, current SMART contracts and
  // worker results. Reuse the existing evidence envelope only for a project-
@@ -64,10 +71,10 @@ export function missionOutputLimit(claim:Claim,input:string):number {
  if(['compose','revise'].includes(claim.job.role)){
   if(claim.mission.project_kind==='specification'&&(claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game')return (claim.mission.project_evidence as {specificationBudget?:{version?:number}})?.specificationBudget?.version===2?10000:16000;
   // The text of a plan repeats its final browser contract in the last milestone, so it is longer than the size that is
-  // counted for it. specificationRetryOutputLimit keeps this within the allowance of a project that has one.
+  // counted for it. specificationRetryOutputLimit offers this only where usage is no limit.
   if(claim.mission.project_kind==='specification')return 12000;
   const limit=measureDeliverable(claim.mission.objective,'').wordLimit;
-  return missionInputLimit(claim)>48000&&(limit===null||limit>1200)?12000:6000;
+  return composedInputLimit(claim)>48000&&(limit===null||limit>1200)?12000:6000;
  }
  if(claim.job.role==='review'){
   // The existing fixed project phase contract has six required checks. Keep
@@ -114,8 +121,9 @@ function schemaRetry(claim:Claim){
   (claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game'&&
   typeof claim.job.result?.rejectedSpecification==='string';
 }
-export async function specificationRetryOutputLimit(claim:Claim,inputTokens:number,desired:number){
- const modern=(claim.mission.project_evidence as {specificationBudget?:{version?:number}}|null)?.specificationBudget?.version===2,software=softwarePlan(claim)&&desired>SOFTWARE_PLAN_OUTPUT;
+/** cutOff: the request repeats one whose answer was cut off, with the output that answer needs. */
+export async function specificationRetryOutputLimit(claim:Claim,inputTokens:number,desired:number,cutOff=false){
+ const modern=(claim.mission.project_evidence as {specificationBudget?:{version?:number}}|null)?.specificationBudget?.version===2,software=!cutOff&&softwarePlan(claim)&&desired>SOFTWARE_PLAN_OUTPUT;
  if(!schemaRetry(claim)&&!software&&!(modern&&['compose','revise'].includes(claim.job.role)))return desired;
  const stages=specificationStages(claim),minimum=typeof claim.job.payload?.specificationPatchBaseHash==='string'?3000:6000;
  const future=claim.job.role==='revise'?stages.review_again:stages.review+stages.revision+stages.review_again;
@@ -123,8 +131,9 @@ export async function specificationRetryOutputLimit(claim:Claim,inputTokens:numb
  // Where usage is only recorded, later stages have their own room and need none kept from this call.
  const protectedTokens=capacity?.metered===true?0:future;
  const available=capacity?.authorized?Math.min(capacity.stageRemainingTokens,capacity.remainingTokens-protectedTokens)-inputTokens:0;
- // More output for a plan without a game is an offer. Whether its request is admitted at all is decided as before.
- if(software)return Number.isSafeInteger(available)?Math.max(SOFTWARE_PLAN_OUTPUT,Math.min(desired,available)):SOFTWARE_PLAN_OUTPUT;
+ // More output for a plan without a game is an offer where usage is only recorded. A limit on usage can count what a
+ // request asks for in ways that are not visible here, so such a project asks for what it always did.
+ if(software)return capacity?.metered===true&&Number.isSafeInteger(available)?Math.max(SOFTWARE_PLAN_OUTPUT,Math.min(desired,available)):SOFTWARE_PLAN_OUTPUT;
  if(!Number.isSafeInteger(available)||available<minimum)throw new MissionAdmissionError(inputTokens+minimum+protectedTokens,capacity?{...capacity,reason:`Specification retry cannot fit: counted input ${inputTokens}, minimum output ${minimum}, stage remaining ${capacity.stageRemainingTokens}, mission remaining ${capacity.remainingTokens}, protected future stages ${protectedTokens}. No provider call was authorized.`}:capacity);
  return Math.min(desired,available);
 }
