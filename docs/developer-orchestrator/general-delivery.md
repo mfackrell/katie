@@ -663,6 +663,7 @@ resolve exceptions, commission the next step). When one ends without a decision:
   | `management_evidence` | the manager's evidence did not fit its input limit | asks the server for a measurement first (below) |
   | `coordination_error` | the project worker recorded a coordination error | returns the project to running |
   | `no_progress` | the progress watchdog | returns the project to running; the watchdog starts again |
+  | `plan_refused` | whatever stopped a project whose plan mission ended without an approval, or that waits for the next version of its plan | returns the project to running; the next version follows ("A plan that its review refuses" below) |
   | `usage_over_reservation` | a call used more than it had reserved while the project was running | returns the project to running while its recorded exposure is inside its recorded ceiling; above it the stop stays |
 
 - **A usage stop records what it replaced.** The settlement of a call stops
@@ -686,6 +687,8 @@ resolve exceptions, commission the next step). When one ends without a decision:
   scope replaced is carried as a short reference, and as a last resort long
   results of finished assignments of finished missions are carried as
   references (source, hash, size and opening); nothing current is shortened.
+  Only a plan that is still being revised follows them, before the project
+  would stop ("A plan that its review refuses" below).
 - **The window of a waiting mission.** A lifecycle mission has a fixed window.
   A project stop suspends it: at the resume the mission that was active, or the
   one a management session was deciding about, gets back the time the stop
@@ -719,7 +722,8 @@ resolve exceptions, commission the next step). When one ends without a decision:
   the contract text needs (`contractTextReserveChars`, `inventoryCeilingChars`).
 - **The mission count.** A project's approved mission count stays recorded and
   counted. For a project covered by a standing authorization it does not stop
-  the next management decision.
+  the next management decision, and where usage is a record only
+  (`project_usage_metered`) it does not stop the next milestone either.
 
 ### An assignment that is refused does not stop the queue
 
@@ -994,6 +998,48 @@ named here and below bound only a project whose usage is not merely recorded:
   a running mission or one the database would reopen; in any other lifecycle
   mission each read-only target states its worker's saved input limit
   (`applicableContextLimits`).
+
+### A plan that its review refuses is revised
+
+A specification mission writes the plan, has it reviewed, revises it once with the findings and has the revision reviewed.
+When this second review refused the plan too, the mission ended, and nobody could go on: no decision of a manager changes the
+result of an ended mission, and a second start from the same saved plan was refused. The plan of a covered project of an
+organization (`project_usage_metered`) is now revised until its independent review approves it
+(`20261222100260_refused_plan_revised.sql`, `lib/projects/specification-recovery.ts`, `lib/missions/plan-revision.ts`).
+Every other project keeps every rule it has.
+
+- **The plan's next step comes before a manager.** `project_org_plan_step` runs first in the scheduler. When a specification
+  mission ended without an approved plan, it ends the run of that mission (`project_org_revise_plan`: the run is marked
+  `superseded` with its reason, its round and its last review, and `plan_revision` is recorded), and the next pass of the
+  project worker starts the next version. The managers' open decisions are kept and follow after it. The ended mission with
+  its texts, reviews and usage stays as it is; it is no milestone for the later steps.
+- **Ordered work goes first.** What a manager had already ordered runs before the next version starts, and before an
+  approved plan is saved: an order belongs to the scope under which it was given and could not start after the approval. An
+  order that may not start any more, because its scope, its manager, its worker or its time has changed, ends with that
+  reason and its manager decides anew (`project_org_return_assignment`); it is not offered again for ever.
+- **Every such end counts.** The review refused the plan, in the first or in the second review (`plan_refused`); a worker
+  failed, no provider answered or the window passed (`plan_interrupted`); or the approved text does not have the form of a
+  plan, which the project worker finds when it saves it (`plan_invalid`). Only a question that the owner alone can answer
+  (an essential clarification) ends no run: it goes to the owner, nothing starts before the answer, and after it the plan is
+  written from its last version with the answer.
+- **Where the next version starts** (`selectPlanRevision`). From the newest saved text that has the form of a plan. A valid
+  text that no review has judged goes to the review as it is. Every other one goes back to its writer together with the
+  reviews of the earlier versions, the newest first, and with the reason why the last answer brought no usable text. The
+  writer also has the objective with everything the owner has said since. The instructions of the review are unchanged, and
+  each version is reviewed completely and independently.
+- **An unchanged version is no version.** A text that a review has already refused is not reviewed again. Its writer is told
+  that it is identical and has the findings once more. After the third such answer the mission ends, and the next one starts
+  with that reason.
+- **What a request leaves out.** The twelve newest reviews are handed over. When a request would pass its limit, the reviews
+  of the oldest versions are left out first, then the end of the research text (4,000 characters always stay) and then, for a
+  writer, the text it starts from; the request says so (`fittedPlanRequest`). The objective, the owner's words, the plan
+  under review and its newest review are complete; only a review longer than the whole remaining room is shortened, finding
+  by finding. The evidence of the managers is a different case: as the last resort, after all history, the finished texts of
+  the plan's mission are named by reference, because no manager decides about them.
+- **The pause.** The first two ended missions are followed by the next version at once. From the third in a row on it waits 5
+  minutes, doubling to one hour (`nextPlanAt` of the run). Whatever the owner says ends the pause and starts the count again.
+- **What the owner reads.** The project stays running, and the page and the conversation say what happens: "The independent
+  review found open points in the plan. The plan is revised with them now. All finished work is kept."
 
 ## 7. Deployed acceptance
 
