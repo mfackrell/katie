@@ -3,7 +3,10 @@
 // a whole checkout makes of them is in project-review-evidence-browser.test.mjs.
 import test,{after,before} from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import sharp from 'sharp';
 import {chromium as playwright} from 'playwright-core';
 import chromium from '@sparticuz/chromium';
@@ -26,7 +29,7 @@ html,body{margin:0;background:#fff;color:#111;font:16px sans-serif}button{width:
 <div id="pulse" style="width:160px;height:40px;background:${css(GREEN)};animation:blink .4s infinite alternate"></div>
 <button id="green">Green</button><button id="outside">Outside</button><div style="height:1500px"></div><button id="purple">Purple</button><script>
 const set=(colour,text)=>{document.getElementById('block').style.background=colour;document.getElementById('state').textContent=text;};
-document.getElementById('green').onclick=()=>set('${css(GREEN)}','Green');document.getElementById('purple').onclick=()=>set('${css(PURPLE)}','Purple');
+document.getElementById('green').onclick=()=>set('${css(GREEN)}','Green');document.getElementById('purple').onclick=()=>{set('${css(PURPLE)}','Purple');document.getElementById('log').scrollTop=400;};
 document.getElementById('outside').onclick=()=>{new Image().src='https://outside.invalid/x.png';};
 const position=new URLSearchParams(location.search).get('position');if(position==='blue')set('${css(BLUE)}','Blue');if(position==='log'){set('${css(GOLD)}','Log');document.getElementById('log').scrollTop=400;}</script></body></html>`;
 let server,origin,executablePath;
@@ -58,9 +61,9 @@ test('the matrix hands over the page as opened and the last screens of at most s
    assert.equal(nameOf(at(80,20+100+52+60+20)),'GREEN','the endless animation is not in the picture');
   }
   assert.deepEqual(states,['GREY','BLUE','GOLD','GREY','GREEN','PURPLE']);
-  // What the page scrolled by itself is part of its last screen.
-  const logs=[];for(const image of [opening,ends[1].image])logs.push(nameOf((await pixels(image)).at(80,20+100+52+40)));
-  assert.deepEqual(logs,['GOLD','BLUE']);
+  // What the page scrolled by itself is part of its last screen, with a control pressed far below or without one.
+  const logs=[];for(const image of [opening,ends[1].image,ends[4].image])logs.push(nameOf((await pixels(image)).at(80,20+100+52+40)));
+  assert.deepEqual(logs,['GOLD','BLUE','BLUE']);
  }
  // Pictures are taken only when asked for.
  const plain=await runScenarioMatrixReport({...contract,scenarios:contract.scenarios.slice(0,1)},origin,{executablePath,profiles:pick('desktop-light'),perception:false});
@@ -122,6 +125,9 @@ test('scenario names are shown as text, bounded and without control characters',
  assert.deepEqual(skipped,[]);
  const label=sheets[0].panels[0].label;assert.ok(label.startsWith('last screen of "</p><img src=')&&!/\p{C}/u.test(label));assert.equal([...label].length,'last screen of ""'.length+120);
  for(const [i,profile] of VISUAL_PROFILES.entries())assert.ok(near((await shown(profile,sheets[i]))[1],GREEN),profile.id);
+ // The markup is letters in the strip above its panel. Taken as markup it would end there and leave the rest of it white.
+ const {left,labelTop,width}=rows(VISUAL_PROFILES[0],sheets[0].panels).panels[1];
+ assert.ok((await sharp(sheets[0].image).extract({left:left+200,top:labelTop,width:width-200,height:SHEET.label}).stats()).channels[0].min<90);
 });
 
 test('a sheet that is too large is made smaller step by step, and is given up only at the end',{timeout:240_000},async()=>{
@@ -149,9 +155,12 @@ test('composing never fails the check: no time, no browser and no pictures each 
  assert.deepEqual(late,{sheets:Array(6).fill(null),skipped:ids.map(profile=>({profile,reason:'the time allowed for the sheets ran out'}))});
  const missing=await composeReviewSheets('/nonexistent/browser',frames,captures);
  assert.deepEqual(missing.sheets,Array(6).fill(null));assert.deepEqual(missing.skipped.map(entry=>entry.profile),ids);assert.match(missing.skipped[0].reason,/browserType\.launch/);
- // Nothing to compose: no browser is started and nothing is reported.
- assert.deepEqual(await composeReviewSheets('/nonexistent/browser',[],captures),{sheets:Array(6).fill(null),skipped:[]});
- assert.deepEqual(await composeReviewSheets('/nonexistent/browser',frames,captures.map(({image,...capture})=>capture)),{sheets:Array(6).fill(null),skipped:[]});
+ // Nothing to compose: nothing is reported and no browser is started. This stand-in for one leaves a file when it is.
+ const folder=mkdtempSync(join(tmpdir(),'review-sheets-')),standIn=join(folder,'browser'),started=join(folder,'started');writeFileSync(standIn,`#!/bin/sh\n: > '${started}'\n`,{mode:0o755});
+ try{
+  for(const nothing of [[[],captures],[frames,captures.map(({image,...capture})=>capture)]])assert.deepEqual(await composeReviewSheets(standIn,...nothing),{sheets:Array(6).fill(null),skipped:[]});
+  assert.equal(existsSync(started),false);await composeReviewSheets(standIn,frames,captures);assert.equal(existsSync(started),true);
+ }finally{rmSync(folder,{recursive:true,force:true});}
  assert.deepEqual(skippedSheetNotes(late.skipped.slice(0,2)),['review-sheets-skipped: the time allowed for the sheets ran out (mobile-390-light, mobile-390-dark)']);
  assert.deepEqual(skippedSheetNotes([{profile:'a',reason:'x'},{profile:'b',reason:'y'},{profile:'a',reason:'x'}]),['review-sheets-skipped: x (a)','review-sheets-skipped: y (b)']);assert.deepEqual(skippedSheetNotes([]),[]);
 });

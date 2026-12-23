@@ -355,6 +355,9 @@ check('the wall limit of all checks leaves them unfinished, and so does a sandbo
  // An error of the checks themselves is not a failure of the game: here a registration that no validator would let through.
  const odd=rowGame().game;delete odd.acceptance.positions;
  assert.throws(()=>checkGameModel({game:odd,gameFinal:true},root,dependencies),error=>error.inconclusive===true&&error.failures===undefined);
+ // Checks that break off in the middle have looked at a part only: what they found so far is no result.
+ const half=playedBy({levels:[{id:'hard',sound:true,beats:7}]}),place=workspace(half.files);
+ assert.throws(()=>checkGameModel({game:half.game,gameFinal:true},place,dependencies),error=>error.inconclusive===true&&error.failures===undefined&&/^The game checks ended early: [^]*TypeError: /.test(error.message));
 });
 
 check('the command for the coder finds what the sandbox finds, from the request as the coder has it',()=>{

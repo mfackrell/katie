@@ -75,7 +75,7 @@ const PAGES={
  // A row stretches its items to the longest one. A board that paints no box of its own is not cut off by that.
  'a long list beside the board':{still:true,html:doc(beside(STATUS+NEW+TALL)),correct:true},
  'a long list beside a board whose rows are not boxes':{still:true,html:doc(beside(STATUS+NEW+TALL,grid().replace('">','"><div style="display:contents">').replace(/<\/div>$/,'</div></div>'))),correct:true},
- 'a long list beside a board under an invisible layer':{still:true,html:doc(beside(STATUS+NEW+TALL,grid(44,'position:relative').replace('</div>','<div style="position:absolute;inset:0;opacity:0;background:#fff;pointer-events:none"></div><p style="position:absolute;bottom:0;visibility:hidden">Hidden</p></div>'))),correct:true},
+ 'a long list beside a board under an invisible layer':{still:true,html:doc(beside(STATUS+NEW+TALL,grid(44,'position:relative').replace('</div>','<div style="position:absolute;inset:0;opacity:0;background:#fff;pointer-events:none"></div><p style="position:absolute;bottom:0;visibility:hidden;background:#000">Hidden</p></div>'))),correct:true},
  'a long list beside a board with a background':{still:true,html:doc(beside(STATUS+NEW+TALL,grid(44,'background:#ddd'))),phone:[outside('#board',410,'844x390')]}
 };
 // Pages with a part to play in one test each. `window.look` is called before every measurement, `window.shoot` before every picture.
@@ -85,6 +85,8 @@ const MORE={
  'rests just in time':moving(4),'rests one look too late':moving(5),
  // One look finds everything displayed, two more agree on the page as opened, and one confirms the only assertion.
  'loses a control after the last assertion':doc(beside(STATUS+NEW),{script:"let n=0;window.look=()=>{if(++n===5)document.getElementById('new-game').style.marginTop='400px';};"}),
+ // Two looks agree that it is missing long before the sixth one, unless the opening waits for it.
+ 'a script adds a control at the sixth look':doc(beside(STATUS+NEW),{script:"let n=0;const late=document.getElementById('new-game');late.hidden=true;window.look=()=>{if(++n===6)late.hidden=false;};",css:'[hidden]{display:none!important}'}),
  'a late position lacks a control':doc(beside(STATUS+NEW),{script:"if(location.search)document.getElementById('new-game').hidden=true;",css:'[hidden]{display:none!important}'}),
  'another page, without a control and with a long text':doc(beside(STATUS.replace('id="status"','id="status" style="background:#eee;height:500px"'))),
  'a list of one':doc(STATUS+'<button id="tiny" class="c" style="width:30px;height:30px">x</button>')
@@ -100,13 +102,14 @@ before(async()=>{
 after(async()=>{await shared?.close();server?.closeAllConnections();await new Promise(done=>server.close(done));});
 // The engine opens a local page when the network is idle and a deployed one as soon as its document is parsed. This gives
 // both ways of opening on the local pages, and counts and announces the measurements of the first screen of each page.
-const opened=(waitUntil,{looks=[],broken=()=>null}={})=>({newContext:async options=>{
+const opened=(waitUntil,{looks=[],times=[],broken=()=>null}={})=>({newContext:async options=>{
  const context=await shared.newContext(options),newPage=context.newPage.bind(context);
  context.newPage=async()=>{
   const page=await newPage(),goto=page.goto.bind(page),evaluate=page.evaluate.bind(page),screenshot=page.screenshot.bind(page),own=looks.push(0)-1;
   page.goto=(url,settings)=>goto(url,{...settings,waitUntil});
   page.evaluate=async(run,argument)=>{
    if(run!==firstScreenFacts)return evaluate(run,argument);
+   times.push(Date.now());
    const error=broken(++looks[own]);if(error)throw Error(error);
    await evaluate(()=>window.look?.());return evaluate(run,argument);
   };
@@ -116,9 +119,9 @@ const opened=(waitUntil,{looks=[],broken=()=>null}={})=>({newContext:async optio
  return context;
 }});
 // Runs one page `runs` times in a fresh context each and returns what every run found.
-async function look(name,{profile=PHONE,waitUntil='networkidle',runs=1,firstscreen=LIST,steps=PAGES[name]?.steps??LOOK,looks,broken,...options}={}){
+async function look(name,{profile=PHONE,waitUntil='networkidle',runs=1,firstscreen=LIST,steps=PAGES[name]?.steps??LOOK,looks,times,broken,...options}={}){
  const contract={path:path(name),scenarios:Array.from({length:runs},(_,i)=>({name:'Run '+(i+1),steps})),...(firstscreen?{firstscreen}:{})},records=[];
- const checks=await runScenarios(contract,origin,{browser:opened(waitUntil,{looks,broken}),profile,timeout:300_000,observe:record=>records.push(record),...options});
+ const checks=await runScenarios(contract,origin,{browser:opened(waitUntil,{looks,times,broken}),profile,timeout:300_000,observe:record=>records.push(record),...options});
  assert.deepEqual(checks.map(check=>check.name),contract.scenarios.map(scenario=>scenario.name),'one check per scenario');
  return records.map(({passed,detail,failure,issues})=>({passed,detail,failure,screen:issues.filter(issue=>issue.code==='first-screen').map(issue=>issue.element+': '+issue.detail),other:issues.filter(issue=>issue.code!=='first-screen')}));
 }
@@ -145,6 +148,9 @@ test('what covers a listed element fails the scenario that asserts it',async()=>
 test('the state that satisfied an assertion is judged, also when the page goes on while its pixels are measured',async()=>{
  const [run]=await look('goes on when the first picture is taken',{steps:DURING});
  assert.deepEqual(run.screen,[outside('#new-game',66,'844x390')],JSON.stringify(run));
+ // What the page shows between two actions is not: it may be on its way to the next state.
+ const [between]=await look('the last click pushes a control out for a while',{steps:[...AFTER.slice(0,2),{action:'click',selector:'#board'},AFTER[2]],perception:false});
+ assert.deepEqual([between.passed,between.screen],[true,[]],JSON.stringify(between));
 });
 
 test('the end of a scenario is judged once more, as long as its last step was not an action',async()=>{
@@ -157,6 +163,8 @@ test('a page counts as at rest when two looks agree, and is reported when none d
  assert.deepEqual((await look('rests just in time',{perception:false})).map(run=>[run.passed,run.screen]),[[true,[]]]);
  const [run]=await look('rests one look too late',{perception:false});
  assert.deepEqual([run.passed,run.screen],[false,['#new-game: Its place on the first screen kept changing while the page was idle.']]);
+ // The two looks that agree, the second and the third, are apart in time: a movement shows between them.
+ const times=[];await look('nothing moves',{perception:false,times});assert.ok(times[2]-times[1]>=99,times.join());
 });
 
 test('a finding is the failure of the page, also when the time is up right after it was made',async t=>{
@@ -175,7 +183,9 @@ test('the page of the contract is judged as opened each time a step opens it, an
  assert.deepEqual(await screens(path('another page, without a control and with a long text')),[[outside('#status',118,'844x390')]]);
 });
 
-test('an element that does not appear is waited for once, not again in every scenario',async()=>{
+test('an element that does not appear is waited for once, not again in every scenario, and one that a script adds is found',async()=>{
+ const [late]=await look('a script adds a control at the sixth look',{perception:false});
+ assert.deepEqual([late.passed,late.screen],[true,[]]);
  const looks=[],runs=await look('a control is never displayed',{runs:3,perception:false,looks});
  assert.deepEqual(runs.map(run=>run.screen),[[MISSING],[MISSING],[MISSING]],'every scenario reports it');
  assert.equal(looks[1],looks[2]);assert.ok(looks[0]>looks[1],looks.join());
@@ -242,6 +252,15 @@ test('the page gets no animation event from a look, and its animations and trans
  });
 });
 
+test('an animation inside a shadow tree rests like any other, and one played backwards rests where it began',async()=>{
+ const script=`document.getElementById('host').attachShadow({mode:'open'}).innerHTML='<style>@keyframes in{from{transform:translateY(420px)}to{transform:none}}p{margin:0;width:100px;height:20px;background:#ddd;animation:in 60s linear both}</style><p class="inner">Inside</p>';`;
+ await on(doc('<div id="host"></div>',{script}),async page=>{
+  const play=(time,rate)=>page.evaluate(async({time,rate})=>{const [animation]=document.getElementById('host').shadowRoot.getAnimations();await animation.ready;animation.currentTime=time;animation.playbackRate=rate;return animation.playState;},{time,rate});
+  assert.equal(await play(100,1),'running');assert.deepEqual(await judged(page,['#host .inner']),[]);
+  assert.equal(await play(50_000,-1),'running');assert.deepEqual(await judged(page,['#host .inner']),['#host .inner: Not entirely on the first screen: bottom edge 50 px outside the visible area of 844x390 px.']);
+ });
+});
+
 test('a look scrolls nothing on an unscrolled page, and leaves a scrolled page where it was',async()=>{
  const script=`window.events=[];for(const [name,target] of [['window',document],...['log','other'].map(id=>[id,document.getElementById(id)])])target.addEventListener('scroll',()=>events.push(name));`;
  const html=doc(`<header style="position:sticky;top:0;height:40px">Bar</header><div id="log" style="height:120px;overflow:auto"><div style="height:600px">${STATUS}</div></div><div id="other" style="height:60px;overflow:auto"><div style="height:600px"></div></div><div style="height:2400px"></div>`,{script});
@@ -273,6 +292,19 @@ test('selectors of every kind are found, and what clips an element is found thro
  });
 });
 
+test('an element is displayed when it and everything around it lets it be seen',async()=>{
+ await on(doc('<div id="around"><p class="status" id="status">Ready</p></div>'),async page=>{
+  const judge=async(around,own)=>{await page.evaluate(({around,own})=>{document.getElementById('around').style.cssText=around;document.getElementById('status').style.cssText=own;},{around,own});return judged(page,['#status']);};
+  const missing=['#status: Not displayed when the page opens.'];
+  for(const [around,own] of [['','display:none'],['','visibility:hidden'],['','opacity:0'],['','width:0;height:0;overflow:hidden'],['display:none',''],['visibility:hidden',''],['opacity:0','']])assert.deepEqual(await judge(around,own),missing,around+'|'+own);
+  for(const [around,own] of [['',''],['opacity:.6','opacity:.6'],['visibility:hidden','visibility:visible'],['height:0','']])assert.deepEqual(await judge(around,own),[],around+'|'+own);
+  // Of several matches the first one that is displayed counts.
+  await page.evaluate(()=>{document.getElementById('around').insertAdjacentHTML('afterend','<p class="status" id="second" style="margin-top:400px;height:20px">Ready</p>');});
+  await judge('','visibility:hidden');assert.deepEqual(await judged(page,['.status']),['.status: Not entirely on the first screen: bottom edge 54 px outside the visible area of 844x390 px.']);
+  await judge('','');assert.deepEqual(await judged(page,['.status']),[]);
+ });
+});
+
 test('the text names what limits the visible area: not a wrapper of the same size, and every side that is cut',async()=>{
  const inner='<div id="wrap" style="height:100%;overflow:hidden"><p id="status" style="width:400px;height:250px;background:#eee">Ready</p></div>';
  await on(doc(`<main id="frame" style="width:300px;height:200px;overflow:hidden">${inner}</main>`),async page=>{
@@ -294,6 +326,8 @@ test('a stretched element counts with its whole box when anything draws that box
   for(const style of nothing)assert.deepEqual(await judge(style),[],style);
   for(const part of ['content:"Label"','content:"";background:#ddd'])assert.deepEqual(await judge('','#box::after{'+part+'}'),whole,part);
   for(const part of ['content:"";display:table','content:"Label";display:none'])assert.deepEqual(await judge('','#box::before{'+part+'}'),[],part);
+  // Contents that stick out of the box, such as an open menu, are not the element.
+  await page.evaluate(()=>{document.querySelector('#box p').style.cssText='position:relative;top:100px;height:900px';});assert.deepEqual((await judge('height:200px')),[]);
   // Without any contents there is only the box.
   await page.evaluate(()=>{document.getElementById('box').replaceChildren();});assert.deepEqual(await judge(''),whole);
  });
@@ -308,9 +342,9 @@ test('each side is limited by the inside of what clips it, and by the page itsel
   await place(page,';margin:-4px 0 0 -3px');
   assert.deepEqual(await judged(page,['#status']),['#status: Not entirely on the first screen: top edge 4 px, left edge 3 px outside the visible area of 300x100 px (limited by div#strip).']);
  });
- await on(doc(strip('overflow-x:clip')),async page=>{
+ for(const [style,cut] of [['overflow-x:clip','right edge 40 px outside the visible area of 300x390 px'],['overflow-y:clip','bottom edge 20 px outside the visible area of 844x100 px']])await on(doc(strip(style)),async page=>{
   await place(page,';width:340px;height:120px');
-  assert.deepEqual(await judged(page,['#status']),['#status: Not entirely on the first screen: right edge 40 px outside the visible area of 300x390 px (limited by div#strip).']);
+  assert.deepEqual(await judged(page,['#status']),[`#status: Not entirely on the first screen: ${cut} (limited by div#strip).`]);
  });
  // A body that is shorter than the window, with a control below it. Its overflow belongs to the window, unless the root has
  // one of its own: then the body clips like any other element.

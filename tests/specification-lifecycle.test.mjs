@@ -480,6 +480,8 @@ test('a contract asserts every element of its first screen, and the last milesto
  const other=/^Final milestone must execute the entire final acceptance contract$/;
  change(plan=>{delete plan.milestones[0].contract.firstscreen;plan.milestones[0].contract.scenarios.pop();},other);
  change(plan=>{contracts(plan).forEach(c=>c.firstscreen.push({selector:'#status'}));plan.allowedPaths=['config/'];},new RegExp('^'+unasserted('#status')+'; Scope requires isolated'));
+ // Half an emoji is said alone: a finding that quotes it could not be stored either.
+ change(plan=>contracts(plan).forEach(c=>c.firstscreen.push({selector:'#half\ud83d'})),/^Specification contains a null character or half of a surrogate pair \(a broken emoji\), which no database can store; remove it$/);
  // An earlier milestone needs no first screen. If it names one, the same rule holds for it.
  const staged=currentGamePlan(),first={title:'Board',instruction:'Build the board',contract:{path:'/project-pilots/count-race',scenarios:[{name:'shown',steps:[{action:'expectVisible',selector:'#board'}]}]}};
  staged.milestones.unshift(first);assert.equal(validateProjectPlan(staged).milestones.length,2);

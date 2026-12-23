@@ -90,6 +90,8 @@ test('a contract may name the elements of its first screen, each once, with the 
     ...['html', 'body', ':root', '*', ' BODY '].map(selector => [{ selector }]),
     ...[[], [3], [3, 3, 3], [0, 3], [3, 41], [3.5, 3], ['3', 3], [3, null], '3x3', { columns: 3, rows: 3 }, null].map(cells => [{ selector: '#a', cells }])];
   for (const firstscreen of refused) assert.throws(() => validateContract({ ...contract(), firstscreen }), JSON.stringify(firstscreen));
+  // What only looks like a pair is refused by the rule itself, whose text tells its writer what to do.
+  for (const cells of ['33', { length: 2, 0: 3, 1: 3 }]) assert.throws(() => validateContract({ ...contract(), firstscreen: [{ selector: '#a', cells }] }), /First-screen cells must be \[columns, rows\]/);
   assert.throws(() => validateContract({ ...contract(), firstScreen: list }), /Invalid project metadata fields/);
 });
 test('the first screen names no scenario, so every one-scenario slice of the contract is a valid contract', () => {
