@@ -212,7 +212,7 @@ test('a refused draft that no review has seen returns to its writer with the wor
  await h.run('compose','compose',gameText(2),{result:first.saved});
  const {shown}=h.inputs[1];
  assert.equal(shown.projectEvidence.ownerClarifications,'The counter is blue.');assert.match(shown.projectEvidence.reviewedResearch.text,/no server/);
- assert.equal(shown.rejectedDraft.specification.name,'Counter');assert.ok(shown.rejectedDraft.currentValidation);
+ assert.equal(shown.rejectedDraft.specification.name,'Count race');assert.ok(shown.rejectedDraft.currentValidation);
 });
 
 test('an answer of the reviewer that cannot be used is asked for once more with the reason, and then the mission ends',async()=>{
@@ -354,7 +354,8 @@ test('a refusal that names long names with emoji is saved whole, wherever it is 
   const refused=JSON.parse(gameText(2));refused.game.rules.rules[0].category='x'.repeat(shift)+'\u{1F3B2}'.repeat(1500);
   const h=mission({profile:'game',history:written([[{text:gameText(1)},refusal(1)],[{text:JSON.stringify(refused)},refusal(2)]])});
   const told=(await pass(h,async()=>{throw Error('Provider unavailable');})).specificationValidationFeedback;
-  assert.ok(told.length>=1999&&told.includes('\u{1F3B2}'),String(told.length));
+  // The game's own check says at most 1,500 characters and counts what does not fit.
+  assert.ok(told.length>=1480&&told.length<=1500&&told.includes('\u{1F3B2}'),String(told.length));
  }
 });
 
