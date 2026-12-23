@@ -9,7 +9,7 @@ import {join,relative} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import vm from 'node:vm';
 import {executeSharedNativePhase,nativeSdkEnvironment,NATIVE_UNCHANGED_FOLLOW_UP} from '../scripts/benchmark/shared-native-phase.mjs';
-import {worktreeMatchesHead} from '../scripts/benchmark/native-execution-evidence.mjs';
+import {worktreeMatchesHead,worktreeState} from '../scripts/benchmark/native-execution-evidence.mjs';
 
 const inside=(parent,child)=>{const path=relative(parent,child);return path===''||(!path.startsWith('..')&&!path.startsWith('/'));};
 const scratchRoot=mkdtempSync(join(tmpdir(),'native-worker-editing-'));
@@ -126,6 +126,21 @@ test('nothing to commit is reported only for a work tree identical to its commit
  assert.equal(worktreeMatchesHead(plain),false,'unknown is never reported as unchanged');
 });
 
+test('in a tree that holds restored work, only a further change counts as a change',()=>{
+ const repo=mkdtempSync(join(scratchRoot,'restored-'));
+ const git=(...args)=>execFileSync('git',['-C',repo,'-c','user.name=Synthetic','-c','user.email=synthetic@example.invalid',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+ git('init','-q');writeFileSync(join(repo,'tracked.txt'),'one\n');writeFileSync(join(repo,'.gitignore'),'*.log\n');git('add','-A');git('commit','-qm','baseline');
+ writeFileSync(join(repo,'tracked.txt'),'two\n');writeFileSync(join(repo,'half.txt'),'half');
+ const restored=worktreeState(repo);assert.match(restored,/^[a-f0-9]{64}$/);
+ writeFileSync(join(repo,'build.log'),'x');assert.equal(worktreeState(repo),restored,'ignored output is no work');
+ for(const [file,text,before] of [['half.txt','half, and the rest','half'],['tracked.txt','three\n','two\n']]){
+  writeFileSync(join(repo,file),text);assert.notEqual(worktreeState(repo),restored,file);writeFileSync(join(repo,file),before);assert.equal(worktreeState(repo),restored);
+ }
+ writeFileSync(join(repo,'new.txt'),'');assert.notEqual(worktreeState(repo),restored,'a new file');rmSync(join(repo,'new.txt'));
+ rmSync(join(repo,'half.txt'));assert.notEqual(worktreeState(repo),restored,'a deleted file');
+ assert.equal(worktreeState(mkdtempSync(join(scratchRoot,'plain-'))),null,'unknown is never reported as unchanged');
+});
+
 const read=file=>readFileSync(file,'utf8');
 test('workers are told how to edit; reviewers are not; the host switches the follow-up on for writing phases under a plan',()=>{
  const child=read('scripts/benchmark/native-development-child.mjs');
@@ -140,8 +155,10 @@ test('workers are told how to edit; reviewers are not; the host switches the fol
  }
  for(const phase of ['review','final-review'])assert.doesNotMatch(prompt(phase),/EDITING FILES/);
  // The child examines the work tree only when the host asked for it, and never for a review.
- assert.match(child,/const unchanged=!reviewing&&process\.env\.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1'\?\(\)=>worktreeMatchesHead\(root\):null;/);
- assert.match(child,/prompt:anchored\+nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\)\),reviewImages,unchanged,worker,/);
+ assert.match(child,/const followUp=!reviewing&&process\.env\.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1';/);
+ assert.match(child,/const restored=followUp&&!worktreeMatchesHead\(root\)\?worktreeState\(root\):null;/);
+ assert.match(child,/const unchanged=followUp\?\(\)=>restored\?worktreeState\(root\)===restored:worktreeMatchesHead\(root\):null;/);
+ assert.match(child,/prompt:anchored\+nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\),worker\),reviewImages,unchanged,worker:/);
  const host=read('scripts/benchmark/native-development-host.mjs');
  // Only where a delivery plan caps the phase: never under the earlier forecast rules, never for a review.
  assert.match(host,/\.\.\.\(planGated&&!forecastRules&&!reviewing\?\['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1'\]:\[\]\)/);

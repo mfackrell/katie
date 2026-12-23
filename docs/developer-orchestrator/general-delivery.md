@@ -650,8 +650,10 @@ another commit than the claimed release, or the run stops before it receives its
     so in the same session, also against its own report
     (`NATIVE_UNCHANGED_FOLLOW_UP`). When it changes nothing again, the round
     starts anew in a new session, because the old one believes its report. After
-    `unchangedTurns` of them the lifecycle stops the run for lack of progress. A
-    work tree that carries restored work in progress is not such a turn.
+    `unchangedTurns` of them the lifecycle stops the run for lack of progress. In
+    a work tree that a run restored with unfinished work, a turn that changed
+    nothing further is told so once, in its own session (`worktreeState`); what
+    was restored is committed and verified in any case.
   - A reply that was cut off at its limit reaches the worker as a notice of the
     platform instead of half a command (`NATIVE_REPLY_CUT_NOTICE`). Its usage is
     settled, and the session goes on with shorter replies.

@@ -37,6 +37,14 @@ test('a request that still holds its encoded marker, or is too long for a prompt
  assert.ok(nativePromptRequest('x'.repeat(NATIVE_PROMPT_REQUEST_MAX)).endsWith('\n\n'+'x'.repeat(NATIVE_PROMPT_REQUEST_MAX)));
  assert.equal(nativePromptRequest('x'.repeat(NATIVE_PROMPT_REQUEST_MAX+1)),'');
 });
+test('a request that a summary of the conversation would cut is read from its file by a worker',()=>{
+ // The SDK keeps 20,000 tokens (four bytes each) of what the worker was told: the prompt of any phase, and the further turns.
+ const largest='x'.repeat(NATIVE_WORKER.promptRequestBytes);
+ for(const phase of ['implementation','repair'])assert.ok(Buffer.byteLength(promptOf(phase,largest,'500',NATIVE_WORKER))+3000<=80000,phase);
+ assert.ok(nativePromptRequest(largest,NATIVE_WORKER).endsWith(largest));
+ assert.equal(nativePromptRequest(largest+'x',NATIVE_WORKER),'');assert.equal(nativePromptRequest('ä'.repeat(NATIVE_WORKER.promptRequestBytes/2+1),NATIVE_WORKER),'','bytes count, not letters');
+ assert.ok(nativePromptRequest(largest+'x').endsWith(largest+'x'),'every other run keeps its limit');
+});
 test('a worker is told what the coding tool does with a long output and what a model request is',()=>{
  for(const phase of NATIVE_PHASES){
   const prompt=promptOf(phase,'Short request.');
