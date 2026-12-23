@@ -1190,3 +1190,23 @@ test('intake uncertainty reports no start when semantic read is unavailable or d
   assert.match(uncertain, /could not confirm that a durable project record was created/i);
   assert.doesNotMatch(uncertain, /delegated a persistent project/i);
 });
+
+test('deterministic durable create denials are surfaced to preserve policy and idempotency gates', async () => {
+  const deniedCreate = loadProjectConversationRuntime({
+    projectRpc: async (name, payload) => {
+      if (name === 'create_work_project' || name === 'create_game_work_project' || name === 'benchmark_create_full_game_project')
+        throw new Error('Another active project prevents creation');
+      throw new Error(`Unexpected RPC call: ${name}`);
+    },
+  });
+  await assert.rejects(deniedCreate.handleProjectChat({
+    actorId: ACTOR_ID,
+    chatId: CHAT_ID,
+    message: 'Commission a NEW Developer Orchestrator project for a browser dashboard.',
+    developerConversation: true,
+    developerTurn: { control: 'none', pasted: false },
+    activeRepoId: 'repo-1',
+    softwareBuildIntent: true,
+    newSoftwareProject: false,
+  }, 'denied-create', [], true), /active project/i);
+});
