@@ -231,6 +231,25 @@ test('the registered files of a game are part of every package of it, whatever f
   assert.deepEqual(listed(['app/game/page.tsx'], ['app/game/'], []), [['app/game/page.tsx'], ['app/game/'], [], []], 'other projects register no files');
 });
 
+// A scope is granted once. A coder whose scope lacks a registered file could never start a run of the game.
+test('the scope of whoever codes a game holds its registered files, as far as the lead holds them itself', () => {
+  const engine = 'lib/game/engine.mjs', player = 'lib/game/player.mjs', coder = 'coder', tester = 'tester';
+  const granted = (paths, {nodeId = coder, scope = ['app/game/', 'lib/game/', 'tests/game/'], registeredFiles = [engine, player]} = {}) => {
+    const given = {action: 'grant_scope', nodeId, paths}, [done] = complete([given], {packages: packages({registeredFiles, coders: [coder], scope})});
+    assert.deepEqual([done.action, done.nodeId], ['grant_scope', nodeId]);
+    return done.paths;
+  };
+  assert.deepEqual(granted(['app/game/']), ['app/game/', engine, player]);
+  assert.deepEqual(granted(['app/game/', engine]), ['app/game/', engine, player]);
+  assert.deepEqual(granted(['app/game/', 'lib/game/']), ['app/game/', 'lib/game/'], 'a directory holds its files');
+  assert.deepEqual(granted(['app/game/'], {scope: ['app/game/', engine]}), ['app/game/', engine], 'a lead passes on nothing that it does not hold');
+  assert.deepEqual(granted(['app/game/'], {scope: []}), ['app/game/']);
+  assert.deepEqual(granted(['tests/game/'], {nodeId: tester}), ['tests/game/'], 'who does not code gets no file more');
+  assert.deepEqual(granted(['app/game/'], {registeredFiles: []}), ['app/game/']);
+  // A grant without a path is refused as before.
+  for (const none of [[], undefined, null]) assert.deepEqual(granted(none), none);
+});
+
 test('the note of a commission says what the application does with the attempts its lead names', () => {
   for (const [metered, stored] of [[true, [8, 8, 8, 8]], [false, [8, 8, 8, 1]]]) {
     const note = commissioningSmartCapacityInstruction(capacity({metered}), NOW), shown = JSON.parse(note.slice(note.indexOf('{'), note.indexOf('. The numbers above')));

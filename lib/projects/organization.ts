@@ -1043,6 +1043,8 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
      contract:workerContracts.find(c=>c.target_assignment===job.id)?.contract as ManagementRow|undefined};
    },...(metered?{assignedContextChars:(worker:ManagementRow)=>contractContextChars(worker as ManagementNode)}:{}),
    packages:{maxAttempts:project.max_cycles,providerControlled,ceilingMicrousd,metered,registeredFiles:registeredGameFiles((projectRecord.data as ManagementRow).spec),
+    coders:focused.filter(n=>n.parent_id===principalId&&Array.isArray(n.tools)&&n.tools.includes('development')).map(n=>n.id),
+    scope:grants.find(g=>g.node_id===principalId&&g.scope_hash===project.approved_hash)?.paths as string[]|undefined,
     contextChars:(role,worker,milestoneIndex)=>packageContextChars(role,workerContextChars(worker as ManagementNode),projectRecord.data as ManagementRow,providerControlled,milestoneIndex)}});
   commands=batch;
  }

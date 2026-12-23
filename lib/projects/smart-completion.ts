@@ -21,6 +21,8 @@ const PACKAGE_COMPLETION_TOKENS=60_000;
 // Each role of a package and the field of the command that names its worker.
 const PACKAGE_WORKERS=[['development','workerId'],['compose','writerId'],['review','reviewerId']] as const;
 const READ_ONLY_CAPABILITIES=['analysis','research','writing','repository_review'];
+/** Whether one of these paths is the file or a directory that holds it. */
+const holds=(scope:readonly unknown[],file:string)=>scope.some(path=>path===file||typeof path==='string'&&path.endsWith('/')&&file.startsWith(path));
 
 /** One saved assignment a lead may commission, as the project's records describe it. */
 export type SmartTarget={role:unknown;capability:unknown;worker:Row|undefined;contextChars:number;contract:Row|undefined;
@@ -42,6 +44,8 @@ export type SmartFacts={
   ceilingMicrousd?:unknown;
   /** The files in which the approved plan places the rules of its game and its computer player. */
   registeredFiles?:readonly string[];
+  /** The direct reports that code or lead coding, and the approved scope of the lead from which they get theirs. */
+  coders?:readonly unknown[];scope?:readonly unknown[];
  };
 };
 
@@ -133,7 +137,7 @@ function completedPackage(command:Row,facts:SmartFacts,now:number):Row{
  PACKAGE_WORKERS.forEach(([role],i)=>{tasks[role]=completedContract(tasks[role],{parentObjective:facts.principal?.objective,deadline,
   readOnly:role!=='development',assignments:{atMost:attempts},contextChars:contextChars(role,workers[i]!,command.milestoneIndex)});});
  const completed:Row={...command,tasks,deadline,maxAttempts:attempts};
- const scope=Array.isArray(command.paths)?command.paths.map(String):[],outside=added.filter(file=>!scope.some(path=>path===file||path.endsWith('/')&&file.startsWith(path)));
+ const scope=Array.isArray(command.paths)?command.paths.map(String):[],outside=added.filter(file=>!holds(scope,file));
  if(scope.length&&outside.length)completed.paths=[...command.paths as unknown[],...outside];
  if(providerControlled)return completed;
  const [development,compose,review]=PACKAGE_WORKERS.map(([role])=>object(tasks[role])?positive((tasks[role] as Row).tokens):NaN);
@@ -156,6 +160,12 @@ export function completeSmartCommands(batch:Row[],facts:SmartFacts,now=Date.now(
    return deadline?{...command,deadline}:command;
   }
   if(command.action==='commission_package')return completedPackage(command,facts,now);
+  if(command.action==='grant_scope'){
+   // A scope is granted once and never grows: without the registered files its coder could never start a run of the game.
+   const {registeredFiles=[],coders=[],scope=[]}=facts.packages,paths=Array.isArray(command.paths)?command.paths as unknown[]:[];
+   const missing=paths.length&&coders.includes(command.nodeId)?registeredFiles.filter(file=>holds(scope,file)&&!holds(paths,file)):[];
+   return missing.length?{...command,paths:[...paths,...missing]}:command;
+  }
   if(command.action==='assign'){
    const worker=facts.workers.find(w=>w.id===command.nodeId);
    if(!worker||!object(command.smart))return command;
