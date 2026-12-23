@@ -118,8 +118,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
  // Every draft of a plan, new or saved, is read, admitted, measured and committed in one way. What keeps it from being
  // admitted and what the validator finds go into one message, because a job has only three drafts.
  const validatedDraft=(draft:string)=>{
-  const prior=(mission.project_evidence as {priorProject?:{savedSpecification?:unknown}}|null)?.priorProject?.savedSpecification;
-  const findings=draftFindings(draft,{game:gamePlan,follows:[prior,job.role==='revise'?priorSpecification:undefined]});
+  const {priorProject,repositoryReading}=(mission.project_evidence??{}) as {priorProject?:{savedSpecification?:unknown};repositoryReading?:{repository?:string}};
+  const findings=draftFindings(draft,{game:gamePlan,follows:[priorProject?.savedSpecification,job.role==='revise'?priorSpecification:undefined],repository:repositoryReading?.repository});
   let plan:ProjectPlan|undefined;
   try{
    plan=specificationV2?validateGameSpecificationResponse(draft):validateProjectPlan(parseJSON(draft));
