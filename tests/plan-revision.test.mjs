@@ -285,6 +285,21 @@ test('a writer that starts from a valid version without room gets its measured n
  assert.equal(waiting.saved.startCapacityUnavailable,true);assert.equal(waiting.saved.rejectedSpecification,text(2));
 });
 
+// A writer repeated both mistakes in six answers: the message named the rule, but neither the path nor the scenario.
+test('the writer learns every path and every scenario that its form refuses, by name and at once',async()=>{
+ const step={action:'expectText',selector:'body',value:'Moved'},scenarios=[...contract.scenarios,{name:'Reset the board',steps:[{action:'click',selector:'#reset'},step]},{name:'Reload',steps:[{action:'goto',path:'/board'}]}];
+ const wrong={...contract,scenarios},answer=JSON.stringify(plan(2,{allowedPaths:['app/board/','tests/','.env'],milestones:[{title:'Board',instruction:'Build it.',contract:wrong}],finalContract:wrong}));
+ const h=mission({history:written([[{text:text(1)},refusal(1)]])}),first=await h.run('compose','compose',answer);
+ assert.match(first.error,/^Invalid project specification: Scope requires isolated application\/source\/test paths/);
+ assert.ok((await h.run('compose','compose',text(3),{result:first.saved})).commit);
+ const told=h.inputs[1].shown.specificationValidationFeedback.split('\n');
+ assert.equal(told.length,2);
+ assert.match(told[0],/below app\/, apps\/, components\/, lib\/, public\/, tests\/ or docs\/\. Refused: tests\/; \.env$/);
+ assert.match(told[1],/never html, body, :root or \*\. Refused: Reset the board; Reload$/);
+ // The rules themselves are what they were: one name for a directory below the root, one element for a text.
+ assert.ok(validateProjectPlan(plan(4,{allowedPaths:['tests/board/']})));
+ for(const selector of ['*','HTML',':root'])assert.throws(()=>validateProjectPlan(plan(5,{finalContract:{...contract,scenarios:[{name:'Whole page',steps:[{action:'expectVisible',selector}]}]}})),/Refused: Whole page$/);
+});
 test('a saved plan is only read from the same project',async()=>{
  const h=mission({history:written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]])});
  h.m.project_id=randomUUID();

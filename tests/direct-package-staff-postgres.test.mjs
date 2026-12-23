@@ -5,12 +5,14 @@ import {startRelease, seed, stored, tick, one, scalar, claimAssignment} from './
 
 // A Project Director without an organization below it commissions the one coding package of the approved scope itself. The
 // database counted the nodes of the project as well, so a project with a third worker could plan everything and never start.
-// Now only the pair counts: a developer that also composes, and a reviewer that may not write code. Synthetic projects only.
+// Now only the pair counts: a developer that also composes, and a reviewer that may not write code. The same pair makes the
+// final assessment, because the closure of the project accepts no other one. Synthetic projects only.
 const dir = new URL('../supabase/migrations/', import.meta.url);
 const file = suffix => readFileSync(new URL(readdirSync(dir).find(name => name.endsWith(suffix)), dir), 'utf8');
 const sql = file('_direct_package_staff.sql');
-const earlier = [readFileSync(new URL('./fixtures/usage-never-stops-release.sql', import.meta.url), 'utf8'), file('_usage_never_stops_covered_projects.sql')];
-const CHANGED = ['project_org_direct_package_evidence', 'project_package_command'];
+const fixture = name => readFileSync(new URL('./fixtures/' + name + '.sql', import.meta.url), 'utf8');
+const earlier = [fixture('usage-never-stops-release'), file('_usage_never_stops_covered_projects.sql'), fixture('start-capacity-schema'), file('_start_capacity.sql')];
+const CHANGED = ['finish_work_project_lifecycle', 'project_org_direct_package_evidence', 'project_package_command', 'project_start_measure'];
 
 let release;
 before(async () => { release = await startRelease(); }, {timeout: 600000});
@@ -24,6 +26,7 @@ async function add(db, ids, name, tools, kind = 'worker') {
   await stored(db, `insert into public.project_organization_nodes(project_id,parent_id,agent_id,kind,area,name,objective,acceptance,tools,token_limit,deadline,depth,decision_needed,status,management_level)
     select project_id,id,$2,$3,'research',$4,'Do the work of the '||$4,'["The work is saved"]',$5,1000000,deadline,1,false,'active',case when $3='worker' then 'worker' else 'functional_director' end
     from public.project_organization_nodes where id=$1`, [ids.root, agent, kind, name, tools]);
+  return agent;
 }
 // The approved scope of the fixture before its package was ordered: the Director holds the scope, and so does its developer.
 async function approved(changed) {
@@ -48,7 +51,7 @@ const order = (ids, more = {}) => ({action: 'commission_package', workerId: ids.
   deliverables: ['The approved game'], interfaces: ['The existing application'], acceptance: ['Moves alternate'], dependencies: [], paths: ['app/demo/'], tokens: 900000, ceilingMicrousd: 9000000,
   deadline: later(8), maxAttempts: 2, tasks: {development: smart('development', ['app/demo/page.tsx']), compose: smart('compose'), review: smart('review')}, ...more});
 
-test('the migration changes two functions, keeps their privileges, runs twice and leaves anything unexpected alone', async () => {
+test('the migration changes four functions, keeps their privileges, runs twice and leaves anything unexpected alone', async () => {
   const db = await base(false), definitions = () => scalar(db, `select jsonb_object_agg(oid::regprocedure::text,jsonb_build_array(proname,md5(pg_get_functiondef(oid)),prosecdef,proconfig,proacl::text))
     from pg_proc where pronamespace='public'::regnamespace and prokind='f'`), old = await definitions();
   await db.query(sql);
@@ -91,4 +94,36 @@ test('the accepted package is the evidence of the project, whoever else reports 
     await stored(db, `insert into public.project_organization_exceptions(project_id,origin_id,owner_id,reason,detail,status) values($1,$2,$2,'resources','An open question','open')`, [ids.project, ids.root]);
     assert.equal(await evidence(), false, 'an open question still keeps the project open');
   }
+});
+
+test('the pair of the accepted package makes the final assessment, and its start is measured with that pair', async () => {
+  for (const [changed, workers] of [[false, 2], [true, 2], [false, 3], [true, 3]]) {
+    const label = workers + ' workers, ' + (changed ? 'with' : 'without') + ' the migration', db = await base(changed), ids = await seed(db, {shape: 'direct', state: null});
+    const {agents} = ids, pair = [agents.developer, agents.reviewer], other = workers === 3 ? await add(db, ids, 'Research', ['analysis', 'research']) : agents.director;
+    // The team the project was created with names its agents in another order. Every agent has a room of its own, so that
+    // the measured limit names the agents that were counted.
+    const saved = [other, agents.reviewer, agents.developer];
+    await stored(db, 'update public.work_projects set team=$2 where id=$1', [ids.project, saved]);
+    for (const [agent, room] of [[other, 3000], [agents.developer, 9000], [agents.reviewer, 7000]])
+      await stored(db, "update public.managed_agents set config=config||jsonb_build_object('maxInputChars',$2::integer) where id=$1", [agent, room]);
+    const measured = await scalar(db, "select public.project_start_measure($1,'assessment','Assess the delivered game.','{}')", [ids.project]);
+    const claim = await scalar(db, 'select public.claim_work_project() c');
+    assert.equal(claim.id, ids.project, label);
+    const started = await scalar(db, "select public.finish_work_project_lifecycle($1,$2,'child',$3)", [claim.id, claim.lease,
+      JSON.stringify({kind: 'assessment', objective: 'Assess the delivered game.', evidence: {}})]);
+    assert.equal(started, true, label);
+    // The team in its order: the first agent writes the assessment, the second one reviews it.
+    const {team} = await one(db, 'select m.team from public.agent_missions m join public.work_projects p on p.active_mission_id=m.id where p.id=$1', [ids.project]);
+    const expected = workers === 2 || changed ? {team: pair, room: 7000} : {team: saved, room: 3000};
+    assert.deepEqual({team: team.map(agent => agent.id), room: measured.objective.limit}, expected, label);
+  }
+});
+
+test('a pair whose window is over leaves the final assessment to the default team', async () => {
+  const db = await base(true), ids = await seed(db, {shape: 'direct', state: null});
+  await add(db, ids, 'Research', ['analysis', 'research']);
+  await stored(db, "update public.project_organization_nodes set deadline=now()-interval '1 minute' where id=$1", [ids.reviewer]);
+  for (const agent of [ids.agents.developer, ids.agents.reviewer]) await stored(db, "update public.managed_agents set config=config||'{\"maxInputChars\":9000}' where id=$1", [agent]);
+  await stored(db, "update public.managed_agents set config=config||'{\"maxInputChars\":3000}' where id=$1", [ids.agents.director]);
+  assert.equal((await scalar(db, "select public.project_start_measure($1,'assessment','Assess the delivered game.','{}')", [ids.project])).objective.limit, 3000);
 });

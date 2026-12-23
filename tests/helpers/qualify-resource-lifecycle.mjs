@@ -46,8 +46,14 @@ export async function qualifyResourceLifecycle(db,rival,ids,initialAmendment,{ad
  const from=standing.indexOf('create table if not exists public.developer_standing_authorizations('),last='grant execute on function public.developer_standing_authorization(uuid,uuid) to service_role;',to=standing.indexOf(last);
  assert.ok(from>=0&&to>from,'The standing authorization records and their reader are installed from the migration');
  await db.query('reset role');await db.query(standing.slice(from,to+last.length));
- // It also predates the functions that measure a start before it is made.
- await installHistoricalStartMeasure(db);await db.query('set role service_role');
+ // It also predates the functions that measure a start before it is made, and for a project of an organization the rule
+ // that says whether usage is only recorded: both as their migrations define them. No authorization, so usage is a limit here.
+ await installHistoricalStartMeasure(db);
+ if(rejected)for(const [file,name] of [['20261220030000_management_failure_recovery','project_standing_authorization'],['20261222085000_usage_never_stops_covered_projects','project_usage_metered']]){
+  const text=readFileSync('supabase/migrations/'+file+'.sql','utf8'),start=text.indexOf(`create or replace function public.${name}(`),grant=`grant execute on function public.${name}(uuid) to service_role;`,end=text.indexOf(grant,start);
+  assert.ok(start>=0&&end>start,name);await db.query(text.slice(start,end+grant.length));
+ }
+ await db.query('set role service_role');
  const fixture=rejected?retained.fixture:await createLifecycleCheckpoint(db,ids,{initial:true});
  const {root,remote,context,baseline,one}=fixture,trace=[],report={version:1,mode:rejected?'rejected-retained':adequate?'adequate':'shortage',syntheticOnly:true,paidInference:0,ids,baseline,contract:context.contract,contractHash:context.contractHash,scenarios:[],trace};
  const ledger=async()=>(await db.query(`select jsonb_build_object('calls',(select jsonb_agg(to_jsonb(c) order by id) from benchmark_budget_calls c where account_id=$1),'exposures',(select jsonb_agg(to_jsonb(e) order by call_id) from benchmark_dollar_exposures e where account_id=$1),'account',(select to_jsonb(a) from benchmark_budget_accounts a where id=$1)) value`,[ids.account])).rows[0].value;

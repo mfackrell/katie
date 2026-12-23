@@ -213,7 +213,8 @@ authorization recognises it. The checks of PostgreSQL are unchanged and see the 
 A Project Director without an organization below it commissions the one package of the approved scope itself: its developer
 codes and writes the report, and a direct worker without `development` reviews both. How many others report to the Director
 makes no difference (`20261222110500_direct_package_staff.sql`). PostgreSQL used to count the nodes of the project as well, so a
-project with one worker more could plan its work completely and never start it.
+project with one worker more could plan its work completely and never start it. The same pair makes the final assessment,
+because the closure of the project accepts no other one; before, a project with further workers gave it to its default team.
 
 A refused package names everything that has to change:
 
@@ -831,6 +832,11 @@ requirement is removed to make it fit.
   Where usage is only recorded, the writer of a plan without a game has room for
   12,000 output tokens, or for what its stage has left, but never less than
   6,000. Where usage is a limit it asks for 6,000, as before.
+- **Refused paths and scenarios are named, all at once.** A writer has few drafts,
+  and a rule that names no place is answered with the same mistake again. The
+  refusal of a plan therefore lists every entry of `allowedPaths` and every
+  browser scenario that has to change, with the rule of each
+  (`validateProjectPlan`), and the writer reads both rules before its first draft.
 - **When a size is measured.** The mission worker measures every draft of a
   plan before its review is paid for: a new draft, a saved draft and a
   composition that was taken over from an earlier mission. The project worker
