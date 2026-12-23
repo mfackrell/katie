@@ -536,6 +536,35 @@ test('the refusal of a first screen is right for every grid: its worst window is
  assert.deepEqual(admissionTexts.draftFindings(JSON.stringify({finalContract:{path:'/grid',firstscreen:[{selector:'#status'}]},milestones:[{contract:{path:'/grid',firstscreen:[{selector:'#board',cells:[8,8]}]}},{contract:{path:'/grid',firstscreen:[{selector:'#status'}]}}]}),{game:false,follows:[]}),[BELOW_HEADER]);
  assert.deepEqual(admissionTexts.draftFindings('{"name":',{game:true,follows:[]}),[],'A text that cannot be read is left to the validator');
 });
+test('a contract on a page of the workspace goes back to its writer before anything is coded: the check sees only the sign-in gate there',async()=>{
+ const {requiresKatieWorkspaceSession,WORKSPACE_ROOTS}=load('@/lib/standalone-accounting/session-routes');
+ const contract=(path,...then)=>({path,scenarios:[{name:'shown',steps:[...then.map(path=>({action:'goto',path})),{action:'expectVisible',selector:'#marker'}]}]});
+ const foundIn=(repository,contracts)=>admissionTexts.draftFindings(JSON.stringify({finalContract:contracts.at(-1),milestones:contracts.map(contract=>({contract}))}),{game:false,follows:[],repository});
+ const found=contracts=>foundIn('mfackrell/katie',contracts);
+ const text=(...pages)=>'the browser contract opens '+pages.join(', ')+'. '+admissionTexts.workspacePageRule('mfackrell/katie');
+ for(const path of ['/',...WORKSPACE_ROOTS]){
+  assert.ok(requiresKatieWorkspaceSession(path),path);assert.deepEqual(found([contract(path)]),[text(path)]);
+  assert.deepEqual(found([contract(path==='/'?'/?tab=1':path+'/one/?tab=1')]),[text(path==='/'?'/':path+'/one')],'below '+path);
+ }
+ assert.match(text('/'),/opens \/\. Katie's workspace \(\/, \/agents, \/conversations, .*\/work and what lies below them\) opens only inside a session\./);
+ // Every contract and every address counts, each page is named once, and a page that opens without a session is nobody's concern.
+ assert.deepEqual(found([contract('/notes','/developer'),contract('/notes','/work/','/','/developer')]),[text('/work','/','/developer')]);
+ for(const path of ['/notes','/project-pilots/notes','/workshop','/agents-guide','/milestone-3-tic-tac-toe'])assert.deepEqual(found([contract(path,path+'?again=1')]),[],path);
+ // Another repository has pages of its own, and what is not known is not refused.
+ for(const repository of ['mfackrell/other',undefined,null])assert.deepEqual(foundIn(repository,[contract('/')]),[]);
+ assert.deepEqual(foundIn('Mfackrell/Katie',[contract('/')]),[text('/')]);
+
+ // The writer reads the reason with its draft, and the next draft passes.
+ const plan=path=>({name:'Intake',summary:'Reads a request',requirements:['A request is read'],allowedPaths:['app/notes/'],milestones:[{title:'Intake',instruction:'Read the request',contract:contract(path)}],finalContract:contract(path)});
+ const repositoryReading={repository:'mfackrell/katie',sha:'a'.repeat(40),observedAt:'2026-12-23T00:00:00Z',limitations:[],files:[]};
+ const run=begin({profile:'software',evidence:{repositoryReading}});let done=await run.pass(()=>JSON.stringify(plan('/')));
+ assert.equal(done.p_status,'queued');assert.equal(done.p_result.specificationValidationFeedback,text('/'));
+ assert.ok(run.requests[0].instruction.includes(admissionTexts.workspacePageRule('mfackrell/katie')),'It hears the rule before its first draft');
+ done=await run.pass((claim,input)=>{assert.ok(input.includes('the browser contract opens /'));return JSON.stringify(plan('/notes'));});accepted(done,plan('/notes'));
+ // Without a reading nobody knows the repository: the plan is left to its reviewer, as before.
+ const unknown=begin({profile:'software'});accepted(await unknown.pass(()=>JSON.stringify(plan('/'))),plan('/'));
+ assert.ok(!unknown.requests[0].instruction.includes("Katie's workspace"));
+});
 test('a plan that is no game may list a first screen, and the format of its writer does not demand one',async()=>{
  const contract={path:'/notes',scenarios:[{name:'add',steps:[{action:'expectVisible',selector:'#board'}]}],firstscreen:[{selector:'#board',cells:[3,3]}]};
  const plan={name:'Notes',summary:'A notes page',requirements:['Add a note'],allowedPaths:['app/notes/'],milestones:[{title:'Notes',instruction:'Build the notes page',contract}],finalContract:contract};

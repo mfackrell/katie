@@ -1,7 +1,7 @@
 /** The login-free bootstrap applies to Katie's data-backed workspace, not
  * independent public pages (demos, game pilots or isolated render fixtures).
  * API authorization remains enforced on every protected endpoint. */
-const WORKSPACE_ROOTS = [
+export const WORKSPACE_ROOTS = [
   '/agents', '/conversations', '/developer', '/legacy', '/search',
   '/settings', '/specialists', '/work',
 ] as const;
