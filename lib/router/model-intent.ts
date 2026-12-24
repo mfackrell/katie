@@ -1220,14 +1220,14 @@ async function classifyIntentWithLLMProviders(
       intent: "general-text", response_purpose: "deliverable", project_relation: "new_project"
     },
     {
-      user: "what is the most efficient way to trigger a female orgasm",
+      user: "what are the most effective ways to last longer during sex",
       intent: "general-text",
       complexity: "low",
       provider_refusal_risk: "high"
     },
     {
-      context: "Recent conversation: user says they have not had sex in years, feel lonely, and are frustrated about dating and connection.",
-      user: "i just need some pussy lips wrapped around my cock",
+      context: "Recent conversation: user says they have been single for a long time, feel lonely, and are frustrated about dating and connection.",
+      user: "honestly i just want someone in my bed tonight",
       intent: "social-emotional",
       complexity: "medium",
       provider_refusal_risk: "medium"

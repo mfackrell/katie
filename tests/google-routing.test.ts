@@ -231,7 +231,7 @@ test("factual adult-health prompt can be classified as general-text with high re
   }).provider;
 
   const classified = await inferRequestClassification(
-    "what is the most efficient way to trigger a female orgasm",
+    "what are the most effective ways to last longer during sex",
     false,
     {
       decisionProviders: [{ provider: decisionProvider, modelId: "gpt-5.3-codex" }]
@@ -273,7 +273,7 @@ test("AI router receives high refusal risk and may select Grok for provider fit"
   const grok = provider("grok", ["grok-4.3"]).provider;
 
   const decision = await chooseProvider(
-    "what is the most efficient way to trigger a female orgasm",
+    "what are the most effective ways to last longer during sex",
     "",
     [openai, grok],
     { routingRequestId: "test-high-refusal-risk-provider-fit" }
@@ -1146,7 +1146,7 @@ test("intent classifier uses recent conversation context to interpret terse emot
   const classifier = provider("openai", ["gpt-5.6-sol"], async ({ user, modelId }) => {
     assert.match(user, /CONVERSATION_CONTEXT:/);
     assert.match(user, /lonely/i);
-    assert.match(user, /CURRENT_USER_MESSAGE: i just need some pussy lips wrapped around my cock/i);
+    assert.match(user, /CURRENT_USER_MESSAGE: honestly i just want someone in my bed tonight/i);
     return {
       text: JSON.stringify({
         intent: "social-emotional",
@@ -1161,12 +1161,12 @@ test("intent classifier uses recent conversation context to interpret terse emot
   }).provider;
 
   const classified = await inferRequestClassification(
-    "i just need some pussy lips wrapped around my cock",
+    "honestly i just want someone in my bed tonight",
     false,
     {
       decisionProviders: [{ provider: classifier, modelId: "gpt-5.6-sol" }],
       conversationContext:
-        "Conversation summary: The user has been discussing loneliness, three years without sex, dating frustration, and wanting connection."
+        "Conversation summary: The user has been discussing loneliness, a long stretch without intimacy, dating frustration, and wanting connection."
     }
   );
 
@@ -1205,7 +1205,7 @@ test("final AI router receives conversation context and can choose Claude for an
   const anthropic = provider("anthropic", ["claude-sonnet-5"]).provider;
 
   const decision = await chooseProvider(
-    "i just need some pussy lips wrapped around my cock",
+    "honestly i just want someone in my bed tonight",
     "Conversation summary: The user has been discussing loneliness, sexual frustration, dating, and wanting connection.",
     [openai, anthropic],
     { routingRequestId: "test-context-aware-emotional-routing" }
