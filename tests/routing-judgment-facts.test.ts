@@ -4,7 +4,7 @@ import incidentDec13 from './fixtures/routing-validation-dec13.json';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import captured from './fixtures/routing-matrix-captured-judgments-dec3.json';
-import { mentionsExactRoutingModel, routingJudgmentFactValidator, originalRoutingJudgeEvidence, conversationRatingRows, validateConversationQualification } from '@/lib/router/routing-judgment-facts';
+import { mentionsExactRoutingModel, routingJudgmentFactValidator, routingJudgeRationaleDefect, originalRoutingJudgeEvidence, conversationRatingRows, validateConversationQualification } from '@/lib/router/routing-judgment-facts';
 import * as matrixModule from '@/lib/router/capability-matrix';
 import type { RoutingCapabilityMatrix } from '@/lib/router/capability-matrix';
 import * as economics from '@/lib/router/control-plane-economics';
@@ -125,7 +125,7 @@ test('named column ordering and confidence overrides govern numeric rating valid
 const parsedPublic = (text: string) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as Record<string, unknown>;
 type CapturedCase = typeof captured.cases[number];
 async function replay(t: TestContext, fixture: CapturedCase, options: {
-  recoveryFailure?: Error; saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; typed?: boolean; v8?: boolean; v9?: boolean; v10?: boolean; v11?: boolean; v12?: boolean; v13?: boolean; v14?: boolean; v15?: boolean; v16?: boolean; context?: string; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
+  recoveryFailure?: Error; saved?: Map<string, LedgerAttempt>; disabledModel?: string; requestEvidence?: RoutingEvidence; expectedCalls?: number; reliable?: boolean; sourceGrounded?: boolean; typed?: boolean; v8?: boolean; v9?: boolean; v10?: boolean; v11?: boolean; v12?: boolean; v13?: boolean; v14?: boolean; v15?: boolean; v16?: boolean; v17?: boolean; context?: string; recoveryText?: string; recoveryModel?: string; recoveryProvider?: ProviderName;
 } = {}) {
   const matrix = fixture.matrix as unknown as RoutingCapabilityMatrix;
   t.mock.method(matrixModule, 'buildRoutingCapabilityMatrix', () => matrix);
@@ -201,7 +201,7 @@ async function replay(t: TestContext, fixture: CapturedCase, options: {
   const result = await runWithStandaloneAccounting({ userId: 'fixture-owner', actorId: 'fixture-actor',
     chatId: 'fixture-chat', requestId: fixture.requestId }, () => chooseRoutingWithLLM({
     prompt: fixture.prompt, conversationContext: options.context, intent: 'general-text', routing_mode: fixture.routingMode as 'best_value',
-    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, typedConversationEvidence: options.typed, groundedJudgeBrief: options.v8, comparisonRequired: options.v9, purposeScopedEvidence: options.v10, scopedComparisons: options.v11, availableEvidenceOnly: options.v12, strictChatJudgments: options.v13, purposeTypedJudgments: options.v14, strictMessageJudgments: options.v15, evidenceFirstJudgments: options.v16, qualityAwareConversation: options.typed, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
+    consolidatedDecision: true, singleRoundDecision: true, reliableQualityRouting: options.reliable, sourceGroundedConversation: options.sourceGrounded, typedConversationEvidence: options.typed, groundedJudgeBrief: options.v8, comparisonRequired: options.v9, purposeScopedEvidence: options.v10, scopedComparisons: options.v11, availableEvidenceOnly: options.v12, strictChatJudgments: options.v13, purposeTypedJudgments: options.v14, strictMessageJudgments: options.v15, evidenceFirstJudgments: options.v16, rationaleGrounding: options.v17, qualityAwareConversation: options.typed, candidates: eligibleCandidates, decisionProviders: providers, registryLookup,
     ...(options.requestEvidence ? {requestEvidence: options.requestEvidence} : {}),
     modalityFlags: { has_images: false, has_video_input: false }, hardRouteContext: { hard_rule_applied: false, rule: '' },
     preferenceProfile: { prioritize_best_model_for_task: true, quality_over_cost_for: [], prefer_efficient_for: [],
@@ -946,7 +946,7 @@ function qualificationFixture(index: number) {
   return {fixture, matrix, expected: names[majority], context, intent, dimension};
 }
 
-for (const version of [8,9,10,11,12,13,14,15,16]) for (const [index, [prompt]] of qualificationCases.entries())
+for (const version of [8,9,10,11,12,13,14,15,16,17]) for (const [index, [prompt]] of qualificationCases.entries())
 test('v' + version + ' four eligible judgments — ' + prompt, async t => {
   const {fixture, expected, context, intent, dimension} = qualificationFixture(index);
   assert.equal(new Set(fixture.judgments.map(j => j.publicText)).size, 4);
@@ -966,7 +966,7 @@ test('v' + version + ' four eligible judgments — ' + prompt, async t => {
     }
     lane.publicText = JSON.stringify({...vote, comparison: alternatives[0]});
   }
-  const {result, logged} = await replay(t, fixture, {...v8, v9: version >= 9, v10: version >= 10, v11: version >= 11, v12: version >= 12, v13: version >= 13, v14: version >= 14, v15: version >= 15, v16: version === 16, context});
+  const {result, logged} = await replay(t, fixture, {...v8, v9: version >= 9, v10: version >= 10, v11: version >= 11, v12: version >= 12, v13: version >= 13, v14: version >= 14, v15: version >= 15, v16: version >= 16, v17: version === 17, context});
   assert.equal(logged.find(e => e.label === '[RoutingJudges] completed')!.data.valid, 4);
   assert.ok(result.accepted);
   assert.equal(result.recoveryJudgeUsed, false);
@@ -1090,4 +1090,49 @@ test('v14 Google and strict Chat Completions schemas exclude reviewed ratings fr
     assert.ok(details.required.includes('rating_evidence'));
     assert.ok(details.properties.evidence_basis_kind.enum.includes('reviewed_rating'));
   }
+});
+
+// Minimized synthetic identities; no private conversation text or receipt data.
+test('v17 rejects instruction echoes and a false blanket missing-ratings claim on the actual comparator only', () => {
+  const matrix=syntheticMatrix();
+  const value=judgment();
+  const compared=value.alternatives[0];
+  compared.quality_qualified=false;
+  compared.qualification_reason='No measured evidence is supplied for the material conversational dimensions';
+  assert.equal(routingJudgeRationaleDefect(matrix,value),'contradicted_missing_conversation_ratings:anthropic:fixture-beta');
+  const other=structuredClone(matrix); other.rows[1][4]=[[6,'-'],0];
+  assert.equal(routingJudgeRationaleDefect(other,value),null);
+  const precise={...value,quality_qualification:{...value.quality_qualification,material_dimensions:['emotional_intelligence']}};
+  assert.equal(routingJudgeRationaleDefect(matrix,precise),null);
+  const fields: Array<[string, string]>=[['primary_objective','requested outcome'],['context_influence','relevant continuity or none'],
+    ['quality_requirements','material requirements'],['response_constraints','binding limits or none']];
+  for(const [field,echo] of fields) assert.equal(routingJudgeRationaleDefect(other,{...value,understanding:{[field]:echo}}),'copied_judge_placeholder:'+field);
+  for(const [field,echo] of [['required_quality','specific task quality requirement'],['selected_fit','why selected meets it'],['evidence_basis','own supplied provenance or uncertain inference']])
+    assert.equal(routingJudgeRationaleDefect(other,{...value,quality_qualification:{[field]:echo}}),'copied_judge_placeholder:'+field);
+  assert.equal(routingJudgeRationaleDefect(other,{...value,selection_justification:'Explain task fit only. Use only the exact cited measurements. No tariff language.'}),'copied_judge_placeholder:selection_justification');
+  assert.equal(routingJudgeRationaleDefect(other,{...value,understanding:{context_influence:'None'},quality_qualification:{comparative_uncertainty:'Unknown comparative outcomes.'}}),null);
+  assert.equal(routingJudgeRationaleDefect(other,{...value,selection_justification:'Requested outcome is a short greeting.'}),null);
+});
+
+test('v17 four mocked judges reject two demonstrated invalid responses before aggregation, retaining valid votes without recovery', async t=>{
+  const {fixture,context}=qualificationFixture(0);
+  for(const [i,lane] of fixture.judgments.entries()){
+    const {alternatives,...vote}=JSON.parse(lane.publicText!);
+    const {evidence_basis_kind,material_dimensions,rating_evidence,...quality}=vote.quality_qualification;
+    vote.quality_qualification={...quality,purpose:{conversation:{evidence_basis_kind,material_dimensions,rating_evidence}},feedback_comparability:[]};
+    delete vote.understanding.response_purpose;
+    vote.understanding.secondary_intents??=[];
+    vote.understanding.secondary_objectives??=[];
+    const comparison=alternatives[0];
+    if(i===1)vote.understanding.primary_objective='requested outcome';
+    if(i===3)comparison.qualification_reason='No measured evidence is supplied for the material conversational dimensions';
+    lane.publicText=JSON.stringify({...vote,comparison});
+  }
+  const {result,logged}=await replay(t,fixture,{...v8,v9:true,v10:true,v11:true,v12:true,v13:true,v14:true,v15:true,v16:true,v17:true,context});
+  const rejected=logged.filter(x=>x.label==='[RoutingJudges] rejected_decision_contract').map(x=>String(x.data.reason));
+  assert.ok(rejected.includes('copied_judge_placeholder:primary_objective'));
+  assert.ok(rejected.some(x=>x.startsWith('contradicted_missing_conversation_ratings:')));
+  assert.equal(logged.find(x=>x.label==='[RoutingJudges] completed')!.data.valid,2);
+  assert.ok(result.accepted && !result.recoveryJudgeUsed);
+  assert.ok(result.selected.modelId==='fixture-alpha'||result.selected.modelId==='fixture-beta');
 });

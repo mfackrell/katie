@@ -391,6 +391,36 @@ export function conversationRatingRows(matrix:RoutingCapabilityMatrix) {
     return provider&&model&&ratings.length?[{provider,model,ratings}]:[];
   });
 }
+// v17: reject copied schema instructions and exact false blanket absences using the supplied matrix.
+// Historical contracts do not call this guard. It makes no quality or price estimate.
+export function routingJudgeRationaleDefect(matrix: RoutingCapabilityMatrix, judgment: unknown): string | null {
+  const vote=object(judgment), understanding=object(vote.understanding), quality=object(vote.quality_qualification);
+  const canonical=(value: unknown)=>string(value).trim().toLowerCase().replace(/\s+/g," ").replace(/[.!?]+$/,"");
+  const fields=[
+    {field:"primary_objective",value:understanding.primary_objective,examples:["requested outcome"]},
+    {field:"context_influence",value:understanding.context_influence,examples:["relevant continuity or none"]},
+    {field:"quality_requirements",value:understanding.quality_requirements,examples:["material requirements"]},
+    {field:"response_constraints",value:understanding.response_constraints,examples:["binding limits or none"]},
+    {field:"required_quality",value:quality.required_quality,examples:["specific task quality requirement"]},
+    {field:"selected_fit",value:quality.selected_fit,examples:["why selected meets it","explain task fit only. use only the exact cited measurements. no tariff language","explain the skill needed for this specific task. no dialogue scores exist for any candidate. do not claim ratings, price or savings"]},
+    {field:"evidence_basis",value:quality.evidence_basis,examples:["own supplied provenance or uncertain inference"]},
+    {field:"selection_justification",value:vote.selection_justification,examples:["explain task fit only. use only the exact cited measurements. no tariff language","explain the skill needed for this specific task. no dialogue scores exist for any candidate. do not claim ratings, price or savings","<how the winner fits this specific task, without tariff or ranking language>"]},
+  ];
+  for (const field of fields) {
+    if (field.examples.includes(canonical(field.value))) return "copied_judge_placeholder:"+field.field;
+  }
+  const material=Array.isArray(quality.material_dimensions)?quality.material_dimensions.filter(value=>typeof value==="string"):[];
+  const comparisons=Array.isArray(vote.alternatives)?vote.alternatives.map(object):[object(vote.comparison)];
+  for (const row of comparisons) {
+    const absence="no measured evidence is supplied for the material conversational dimensions";
+    if (![row.qualification_reason,row.why_not_selected].some(value=>canonical(value)===absence)) continue;
+    const supplied=conversationRatingRows(matrix).find(value=>value.provider===row.provider&&value.model===row.model);
+    if (supplied?.ratings.some(cell=>!material.length||material.includes(cell.dimension)))
+      return "contradicted_missing_conversation_ratings:"+string(row.provider)+":"+string(row.model);
+  }
+  return null;
+}
+
 // Accept a typed basis only when it exactly repeats the references checked
 // below. Never stringify arbitrary objects into provenance or infer an event.
 export function isRepeatedRatingBasis(q: RecordValue): boolean {
