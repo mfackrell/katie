@@ -43,7 +43,7 @@ function validSchedule(value: unknown): value is string[] {
     new Set(value.map(v => Date.parse(v))).size === value.length &&
     value.every((v, i) => i === 0 || Date.parse(v) > Date.parse(value[i - 1]));
 }
-export function validConfig(v: unknown): v is TrialConfig {
+export function validConfig(v: unknown, stepCeiling = 55): v is TrialConfig {
   if (!obj(v) || !exact(v, ["startsAt","expiresAt","scheduledAt","budgetMicrousd","sessionBudgetMicrousd","maxDurationSeconds","maxScheduledSessions","maxTrialTokens","maxSessionTokens","maxSessionToolCalls","maxArtifactBytes","maxContextBytes","maxStepSeconds"])) return false;
   if (!instant(v.startsAt) || !instant(v.expiresAt) || !validSchedule(v.scheduledAt) || v.scheduledAt.length < 1) return false;
   const start = Date.parse(v.startsAt), end = Date.parse(v.expiresAt);
@@ -51,7 +51,7 @@ export function validConfig(v: unknown): v is TrialConfig {
   if (!integer(v.budgetMicrousd, 1,100000000) || !integer(v.sessionBudgetMicrousd, 1, v.budgetMicrousd) ||
       !integer(v.maxDurationSeconds, 1, 3600) || !integer(v.maxScheduledSessions,1,12) || v.scheduledAt.length > v.maxScheduledSessions ||
       !integer(v.maxTrialTokens,1,1000000000) || !integer(v.maxSessionTokens, 1,v.maxTrialTokens) || !integer(v.maxSessionToolCalls, 1,250) ||
-      !integer(v.maxArtifactBytes, 1,50000000) || !integer(v.maxContextBytes,8192,262144) || !integer(v.maxStepSeconds,1,55)) return false;
+      !integer(v.maxArtifactBytes, 1,50000000) || !integer(v.maxContextBytes,8192,262144) || !integer(v.maxStepSeconds,1,Math.min(stepCeiling,v.maxDurationSeconds))) return false;
   const durationMillis = v.maxDurationSeconds * 1000;
   const buckets = [0,0,0,0];
   for(const time of v.scheduledAt){ const week=Math.floor((Date.parse(time)-start)/(7*86400000)); if(week<0 || week>3 || ++buckets[week]>3) return false; }
@@ -147,7 +147,7 @@ export function parseSnapshot(v: unknown): Snapshot | null {
   const baseKeys=["id","state","revision","configSha256","config","approvedBudgetMicrousd","postedMicrousd","reservedMicrousd","unresolvedMicrousd","remainingMicrousd","activeSessionId","activePersonalityVersionId"];
   const debitPresent=Object.hasOwn(t,"budgetDebitedMicrousd"),countPresent=Object.hasOwn(t,"invoicePendingCount");
   if (debitPresent!==countPresent || !exact(t,debitPresent?[...baseKeys,"budgetDebitedMicrousd","invoicePendingCount"]:baseKeys) ||
-      !uuid(t.id) || typeof t.state !== "string" || !states.includes(t.state) || !id(t.revision) || !sha256(t.configSha256) || !validConfig(t.config)) return null;
+      !uuid(t.id) || typeof t.state !== "string" || !states.includes(t.state) || !id(t.revision) || !sha256(t.configSha256) || !validConfig(t.config,t.state === "draft" ? 55 : 300)) return null;
   if (!(t.approvedBudgetMicrousd === null || integer(t.approvedBudgetMicrousd,1,t.config.budgetMicrousd))) return null;
   if (!integer(t.postedMicrousd,0) || !integer(t.reservedMicrousd,0) || !integer(t.unresolvedMicrousd,0) || !integer(t.remainingMicrousd,0) ||
       !(t.activeSessionId === null || uuid(t.activeSessionId)) || !(t.activePersonalityVersionId === null || uuid(t.activePersonalityVersionId))) return null;
@@ -187,3 +187,4 @@ export function parseUsd(text: string): number | null {
   const amount = Number(whole) * 1000000 + Number(fraction.padEnd(6,"0"));
   return integer(amount,1) ? amount : null;
 }
+
