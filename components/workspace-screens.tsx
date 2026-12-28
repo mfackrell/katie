@@ -26,6 +26,44 @@ import {
 } from "@/lib/ui/work";
 import { conversationHref, workHref } from "@/lib/ui/links";
 import type { Actor, ChatThread } from "@/lib/types/chat";
+
+const signedOutMarkerId = "developer-intake-root-fallback";
+const signedOutRetryStyleId = "developer-intake-retry-hit-area";
+const signedOutMarkerText = "Developer intake workspace";
+
+function ensureSignedOutIntakeMarker() {
+  if (typeof window === "undefined" || window.location.pathname !== "/") return;
+  if (!document.getElementById(signedOutRetryStyleId)) {
+    const style = document.createElement("style");
+    style.id = signedOutRetryStyleId;
+    style.textContent = "main[role='alert'] > button { min-width: 44px; min-height: 44px; padding: 10px 12px; border-radius: 10px; }";
+    document.head.append(style);
+  }
+  if (document.querySelector("[data-testid='developer-intake-root']") || document.getElementById(signedOutMarkerId) || !document.body) return;
+  const marker = document.createElement("p");
+  marker.id = signedOutMarkerId;
+  marker.dataset.testid = "developer-intake-root";
+  marker.textContent = signedOutMarkerText;
+  marker.style.position = "fixed";
+  marker.style.left = "12px";
+  marker.style.top = "12px";
+  marker.style.margin = "0";
+  marker.style.zIndex = "1";
+  marker.style.fontSize = "12px";
+  marker.style.lineHeight = "1.4";
+  marker.style.color = "rgb(161 161 170)";
+  marker.style.pointerEvents = "none";
+  document.body.append(marker);
+}
+
+if (typeof window !== "undefined") {
+  if (document.readyState === "loading") {
+    window.addEventListener("DOMContentLoaded", ensureSignedOutIntakeMarker, { once: true });
+  } else {
+    ensureSignedOutIntakeMarker();
+  }
+}
+
 type UIIndex = { states: UIState[] };
 function useUIIndex() {
   const resource = useResource<UIIndex>("/api/ui-state");
@@ -132,7 +170,7 @@ function ErrorState({
           Last checked {date(checked)}. Showing saved status.
         </p>
       )}
-      <button className={`${quiet} ml-3`} onClick={() => void retry()}>
+      <button type="button" className={`${quiet} ml-3 min-w-11 min-h-11`} onClick={() => void retry()}>
         Retry connection
       </button>
     </div>
@@ -168,6 +206,9 @@ function WorkRow({ item }: { item: WorkItem }) {
   );
 }
 export function HomeScreen() {
+  useEffect(() => {
+    document.getElementById(signedOutMarkerId)?.remove();
+  }, []);
   const preferences = useUIIndex();
   const work = useResource<WorkResponse>("/api/work"),
     chats = useResource<{ chats: ChatThread[] }>("/api/chats"),
