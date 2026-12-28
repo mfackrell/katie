@@ -733,6 +733,70 @@ test('project chat asks explicit clarification for semantic unclear new-start re
   assert.equal(projectRpcCalls, 0);
 });
 
+test('project chat reports durable uncertainty when create confirmation is unavailable', async () => {
+  const projectConversationSource = readFileSync('lib/developer/project-conversation.ts', 'utf8');
+  const from = projectConversationSource.indexOf('export async function handleProjectChat');
+  const to = projectConversationSource.indexOf('export const pastedConversationOffered', from);
+  assert.ok(from >= 0 && to > from, 'handleProjectChat must remain available for durable-intake checks');
+  const handleDeclaration = projectConversationSource
+    .slice(from, to)
+    .replace(/export async function handleProjectChat/, 'async function handleProjectChat');
+
+  const createCalls = [];
+  let messageCalls = 0;
+  const result = await vm.runInNewContext(compile(`(async()=>{${handleDeclaration}
+    return handleProjectChat({
+      actorId: 'actor-fixture',
+      chatId: 'chat-fixture',
+      message: 'Commission a NEW Developer Orchestrator project to build intake routing diagnostics.',
+      developerConversation: true,
+      developerTurn: { control: 'none', pasted: false },
+      activeRepoId: 'repo-fixture',
+      softwareBuildIntent: true,
+      newSoftwareProject: true,
+      savedProjectId: undefined,
+    }, 'request-id', [], true);
+  })()`), {
+    marker: /<!-- katie-project-status:[a-f0-9-]+:([^ ]+) -->/,
+    process: { env: {} },
+    projectForChat: async () => null,
+    projectRpc: async (name, payload) => {
+      createCalls.push({ name, payload });
+      return null;
+    },
+    projectControl: () => null,
+    startProjectIntent: () => false,
+    followupProjectIntent: () => false,
+    projectModificationIntent: () => false,
+    isProjectFollowupSource: () => false,
+    preflightManagementResume: async () => null,
+    projectMessage: (_id, _status, body) => {
+      messageCalls++;
+      return body;
+    },
+    projectId: id => id,
+    standingDecides: async () => false,
+    PASTED_CONVERSATION_QUESTION: 'unused',
+    getSupabaseAdminClient: () => ({
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: { id: 'repo-fixture' }, error: null }),
+          }),
+        }),
+      }),
+    }),
+    gameProjectIntent: () => false,
+    fullBenchmarkProjectDecision: () => 'disabled',
+  });
+
+  assert.equal(createCalls.length, 1);
+  assert.equal(createCalls[0].name, 'create_work_project');
+  assert.equal(messageCalls, 0);
+  assert.equal(result, 'I could not confirm that a durable project record was created, so I did not mark this as started. Please retry this request.');
+  assert.doesNotMatch(result, /I saved this as a persistent project/i);
+});
+
 test('semantic intake does not mark a duplicate new project when one is already saved in context', async () => {
   const f = fixture();
   const result = await vm.runInNewContext(compile(`(async()=>{${contextResolutionBlock}
