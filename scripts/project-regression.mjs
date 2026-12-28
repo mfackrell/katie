@@ -67,6 +67,14 @@ export function regressionTasks(files,read,weights={}){
  return tasks.sort((a,b)=>b.weight-a.weight||(a.name<b.name?-1:1));
 }
 
+// The test files that a change concerns: the changed ones, and those that name a changed file (an import, a path that they read).
+// The last two parts of a path identify a file here, because tests import it from different places. This only chooses what is
+// run after each step of development: every file of the suite runs before the work is complete.
+export function relatedTests(sources,changed){
+ const names=changed.map(path=>path.replace(/\.[cm]?[jt]sx?$/,'').replace(/\/index$/,'').split('/').slice(-2).join('/')).filter(name=>name.includes('/'));
+ return [...sources.keys()].filter(file=>changed.includes(file)||names.some(name=>sources.get(file).includes(name)));
+}
+
 const ENDLESS=`It did not end within ${REGRESSION.taskMs/60_000} min and was stopped.`;
 // What a failing file said: the failed test, its error and the place in the file. What differs from run to run is left out,
 // because the same failure must read the same, and so are the frames of Node itself.
@@ -202,7 +210,8 @@ const script=(code,...args)=>[process.execPath,'--input-type=module','-e',code,.
 // tree), so that the caller runs the gate of that tree as a whole. `base` is the commit the project started from.
 // `sandbox(tree,artifacts)` gives the arguments of one sandbox over a copy of a commit and a folder for the artifacts of its
 // tests, which `collect` receives when they are those of the candidate.
-export async function prepareRegression({root,base,sandbox,collect=()=>{},temp=process.env.RUNNER_TEMP??tmpdir(),lanes=laneCount(),run=runCaptured,log=console.log}){
+// `changed` limits the suite to the files that concern these paths, and to these paths themselves.
+export async function prepareRegression({root,base,changed=null,sandbox,collect=()=>{},temp=process.env.RUNNER_TEMP??tmpdir(),lanes=laneCount(),run=runCaptured,log=console.log}){
  let steps;try{steps=gateSteps(JSON.parse(readFileSync(resolve(root,'package.json'),'utf8')));}catch{return null;}
  if(!steps)return null;
  const directory=mkdtempSync(join(temp,'project-regression-'));let copies=0;
@@ -242,10 +251,12 @@ export async function prepareRegression({root,base,sandbox,collect=()=>{},temp=p
   const sources=await inventory('HEAD');
   if(!sources){remove(directory);return null;}
   let weights={};try{weights=JSON.parse(readFileSync(resolve(root,'scripts/ci/timings.json'),'utf8'));}catch{/* they only decide the order */}
-  const tasks=regressionTasks([...sources.keys()],file=>sources.get(file),weights);
+  const selected=changed?relatedTests(sources,changed):[...sources.keys()];
+  const tasks=regressionTasks(selected,file=>sources.get(file),weights);
   let earlier;
   return {steps,dispose:()=>remove(directory),async suite(limitMs){
-   log(`Regression suite: ${sources.size} files as ${tasks.length} tasks, ${Math.min(lanes,tasks.length)} at a time.`);
+   if(!tasks.length)return {status:'passed',detail:`None of the ${sources.size} test files concerns this change.`,failures:[],platformFindings:[]};
+   log(`Regression suite: ${selected.length} of ${sources.size} files as ${tasks.length} tasks, ${Math.min(lanes,tasks.length)} at a time.`);
    return runRegression({tasks,lanes,limitMs,log,run:(task,options)=>perform('HEAD',task,task.files,options),
     async runBefore(task,options){
      if(base&&earlier===undefined)earlier=await inventory(base);

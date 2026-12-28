@@ -66,7 +66,7 @@ test('changed receipt, wrong head, spoofed references and oversized source remai
   r=>{r.external.receipt.visualReview.profiles[0].findings='unique finding';},
   r=>{r.external.receipt.reviewed_head_sha='c'.repeat(40);},
   r=>{r.external.receipt.projectAcceptanceRef='evidence[0].result.verification.projectAcceptance';},
-  r=>{r.verification.changedFiles[0].patch+='!';}
+  r=>{r.verification.changedFiles[0].patch+='!'.repeat(12_001);}
  ]){
   const {data}=fixture(),result=data.evidence[0].result;mutate(result);
   const writer=encode(data,'development',48000);

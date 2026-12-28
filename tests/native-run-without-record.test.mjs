@@ -28,8 +28,8 @@ const saveDiagnostics=between('const saveDiagnostics=()=>{',"snapshot('initial')
 const afterTurn=line("  child=null;phaseEvidence.outcome=outcome;snapshot('after-'+phase);")+line('  if(planGated&&!reviewing)discardRefused(phase);')+'  saveDiagnostics();\n  preserveWip();\n';
 assert.ok(host.includes(afterTurn),'the discard stands between the end of a turn and the saving of its work');
 const commit=between('const commitCandidate=(label)=>{',"const sockdir=join(root,'sock')");
-const verification=between(' const verifyCandidate=async(candidateHead)=>{',' // Ordinary projects use verified lifecycle checkpoints');
-const instructions=line("  if(findings)writeFileSync(join(root,'review-findings.txt')");
+const verification=between(' const related=planGated',' // Ordinary projects use verified lifecycle checkpoints');
+const instructions=line("  if(supplied)writeFileSync(join(root,'review-findings.txt')");
 
 const plain=value=>JSON.parse(JSON.stringify(value));
 const release='a'.repeat(40);
@@ -72,7 +72,7 @@ function fixture(t){
 // The state of the host once its checkpointer exists, for one run.
 function hostState(f,run,extra={}){
  const identity=f.identity(run),context={process:{env:{RUNNER_TEMP:f.root,PATH:process.env.PATH,GITHUB_RUN_ID:run,GITHUB_RUN_ATTEMPT:'1'},cwd:()=>f.workspace},boundary:{root:f.workspace},requestFile:f.requestFile,root:f.root,join,execFileSync,rmSync,writeFileSync,
-  worktreeEvidence,sanitizeEvidence,diagnosticSecrets:['synthetic-secret-value'],diagnostics:{taskId:f.taskId,runId:run,completed:false,phases:[],snapshots:[],scope:[]},saveDiagnostics:()=>{},planGated:true,
+  worktreeEvidence,sanitizeEvidence,diagnosticSecrets:['synthetic-secret-value'],verificationFirstCapability:null,forecastRules:false,diagnostics:{taskId:f.taskId,runId:run,completed:false,phases:[],snapshots:[],scope:[]},saveDiagnostics:()=>{},planGated:true,
   createNativeWipCheckpointer,wipContext:f.context,project:f.project,ordinary:true,providerExecution:false,proof:{taskId:f.taskId,projectId:f.project.id,approvalId:identity.approvalId},executionEpoch:identity.executionEpoch,
   grantId:identity.grantId,recovery:null,activeWipPhase:null,trustedCheckpointSha:f.start,lastCompleted:{checkpointSha:f.start},checkpointBranch:'agent/issue-829-'+run+'-1',capacityObservations:[],capacityCompletedStages:new Set(),
   git:(...args)=>f.git(...args),console:{log:text=>context.log.push(text)},log:[],denied:message=>{throw Error('NATIVE_HOST_DENIED: '+message);},
@@ -83,7 +83,7 @@ function hostState(f,run,extra={}){
  // `told` the file the next turn reads.
  vm.runInContext(checkpointing+commit+`
 globalThis.turn=(phase,reviewing=false)=>{let child={};const outcome={code:0},phaseEvidence={};activeWipPhase={phase,reviewFindings:'',...(reviewing?{boundary:true}:{})};
-${afterTurn}};globalThis.request=phase=>{activeWipPhase={phase,reviewFindings:''};preserveWip();};globalThis.candidate=commitCandidate;globalThis.told=(phase,findings)=>{${instructions}};globalThis.saved=()=>diagnostics;
+${afterTurn}};globalThis.request=phase=>{activeWipPhase={phase,reviewFindings:''};preserveWip();};globalThis.candidate=commitCandidate;globalThis.told=(phase,supplied)=>{${instructions}};globalThis.saved=()=>diagnostics;
 let stopPhase,child;${verification}globalThis.verify=verifyCandidate;globalThis.save=phase=>{activeWipPhase={phase,reviewFindings:'',boundary:true};preserveWip();};
 // How the host ends a run that failed.
 globalThis.ended=()=>{try{preserveWip();}catch{}snapshot('final');return diagnostics;};`,context);

@@ -119,7 +119,7 @@ test('actual workflow completion accepts trusted deterministic repair without fa
  assert.equal(accepted(evidence,'true'),false,'The trial requires its own trusted receipt type');
  assert.equal(accepted({...trial,finalReview:{...trial.finalReview,verdict:'changes_requested'}},'true'),false);
 
- assert.match(workflow,/REVIEW="\$\(jq -r '\.review.verdict \/\/ "not_run"' "\$evidence"\)"/);
+ assert.match(workflow,/REVIEW="\$\(jq -r '\.review.verdict \/\/ \.finalReview\.verdict' "\$evidence"\)"/);
  for(const alter of [e=>delete e.finalReview.visualEvidence,e=>e.finalReview.visualEvidence.passed=false,
   e=>e.finalReview.visualEvidence.headSha='c'.repeat(40),e=>e.finalReview.visualEvidence.projectId='different-project',e=>e.finalReview.visualEvidence.profiles.pop(),
   e=>delete e.repairVerification,e=>e.repairVerification.before.passed=true,e=>e.repairVerification.before.head=e.reviewedHeadSha,

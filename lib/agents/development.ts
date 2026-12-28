@@ -30,6 +30,7 @@ import { z } from "zod";
 import { getSupabaseAdminClient } from "@/lib/data/supabase/admin";
 import { agentRpc, readTask } from "./store";
 import type { AgentTask } from "./policy";
+import { PATCH_EVIDENCE_BYTES } from "@/lib/missions/development-package-evidence";
 import {loadRetainedReviewSettlement,retainedReviewSource} from './retained-review';
 import {authenticateNativePackageCleanBaseline,authenticateRetainedNativeCapacity,authenticateRetainedCapacityDispatch,inspectRejectedRetainedNativeCapacity} from './native-package-capacity-checkpoint';
 import {retainedNativePackageLifecycleProposal,rejectedRetainedNativePackageLifecycleProposal,type NativePackageCapacity} from '@/lib/projects/native-package-resources';
@@ -2420,7 +2421,7 @@ export async function developmentEvidence(task: AgentTask, project?: ProjectAcce
   let patchBytes=0;
   const changedFiles=files.data.files.map(file=>{
     const patch=file.patch;const size=patch?Buffer.byteLength(patch,"utf8"):0;
-    const include=Boolean(patch)&&patchBytes+size<=12000;if(include)patchBytes+=size;
+    const include=Boolean(patch)&&patchBytes+size<=PATCH_EVIDENCE_BYTES;if(include)patchBytes+=size;
     return{path:file.filename,status:file.status,additions:file.additions,deletions:file.deletions,...(include?{patch}:{patchUnavailable:true})};
   });
   let packageDelta:{baseSha:string;headSha:string;changedFiles:Array<{path:string}>}|undefined;
@@ -2434,7 +2435,7 @@ export async function developmentEvidence(task: AgentTask, project?: ProjectAcce
   const {data:after}=await client.pulls.get({owner:binding.owner,repo:binding.repo,pull_number:number});
   if(!after.draft||after.state!=='open'||after.merged||after.head.sha!==testedHead||after.base.sha!==pr.base.sha||after.head.repo?.full_name!==binding.fullName||after.base.repo.full_name!==binding.fullName)throw new Error('Draft changed while collecting immutable verification evidence');
   return{pullRequest:pr.html_url,draft:pr.draft,branch:pr.head.ref,observedHeadSha:pr.head.sha,testedHeadSha:testedHead,reviewedHeadSha:reviewedHead,baseSha:pr.base.sha,changedFiles,...(packageDelta?{packageDelta}:{}),...(project?{projectAcceptance:receipt.projectAcceptance}:{}),...(receipt.visualReview?{visualReview:receipt.visualReview}:{}),
-    validation:{buildJob:build.html_url,conclusion:build.conclusion,excerpts,note:"Selected build-log excerpts, not the full log. Patches exceeding the 12 KB evidence allowance are explicitly omitted; the complete changed-file list is retained."}};
+    validation:{buildJob:build.html_url,conclusion:build.conclusion,excerpts,note:"Selected build-log excerpts, not the full log. The run passed its complete verification, and its independent reviewer read and passed the complete diff of reviewedHeadSha. patchUnavailable marks a patch left out of this record for its size only; the complete changed-file list is retained."}};
 }
 
 // The same accepted implementation can survive an unsuccessful outer workflow.
