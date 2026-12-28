@@ -69,6 +69,7 @@ const reviewBlock = code(ancestor(call('runRequiredDraftReview'), ts.isIfStateme
 const escalationGuard = code(statement(declaration('escalatedConversation')));
 const completionBlock = blockBetween(statement(call('applyAssistantToTaskProgress')),
   ancestor(call('resolvePendingReviewClarification'), ts.isIfStatement));
+const projectRelayBlock = blockBetween(statement(declaration('savedDeveloperCommand')), statement(declaration('projectReply')));
 const contentCall = unique(findNodes(node => ts.isCallExpression(node) &&
   ts.isIdentifier(node.expression) && node.expression.text === 'emitChunk' &&
   node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0]) &&
@@ -861,6 +862,59 @@ test('actual route lets a stop control pass unresolved application identity with
   assert.equal(result.pdfProgress.projectContext.userMessageId, state.projectContext.userMessageId);
   assert.deepEqual(plain(state), before, 'The stored pending selection remains untouched');
   assert.equal(result.pdfProgress.lastUserMessageId, state.lastUserMessageId, 'Stop does not become application evidence');
+});
+
+test('semantic software-build intake reaches project control without keyword triggers and still blocks guests', async () => {
+  const run = async (isGuestSession) => {
+    const calls = [];
+    const result = await vm.runInNewContext(compile(`(async()=>{${projectRelayBlock}
+      return {explicitProjectControl, projectReply};})()`), {
+      isGuestSession,
+      message: 'Commission a new Developer Orchestrator project to deliver this release workflow.',
+      startProjectIntent: () => false,
+      followupProjectIntent: () => false,
+      isProjectStopIntent: () => false,
+      isProjectResumeIntent: () => false,
+      boundDeveloperModification: false,
+      savedBenchmarkProject: null,
+      developerConversation: true,
+      isProjectStopRequest: false,
+      benchmarkRelay: false,
+      softwareBuildIntent: true,
+      developerControl: false,
+      standaloneFragment: false,
+      specialistReply: null,
+      financeReply: null,
+      developmentReply: null,
+      executiveReply: null,
+      currentAgentTask: () => null,
+      savedDraftReply: null,
+      newAttachments: [],
+      requestImages: [],
+      pdfProgress: { projectClarification: undefined },
+      actorId: ACTOR_ID,
+      chatId: CHAT_ID,
+      developerReading: { turn: null },
+      effectiveRepoId: null,
+      savedProjectChange: false,
+      newSoftwareProject: false,
+      requestId: 'semantic-intake-request',
+      attachmentHistory: [],
+      requestTracked: true,
+      handleProjectChat: async input => { calls.push(input); return 'PROJECT-CONTROLLER'; },
+    });
+    return {result: plain(result), calls};
+  };
+  const owner = await run(false);
+  assert.equal(owner.result.explicitProjectControl, false,
+    'semantic intake must not depend on lexical keyword triggers');
+  assert.equal(owner.calls.length, 1, 'owner semantic software-build request must hit durable project control');
+  assert.equal(owner.calls[0].softwareBuildIntent, true);
+  assert.equal(owner.result.projectReply, 'PROJECT-CONTROLLER');
+
+  const guest = await run(true);
+  assert.equal(guest.calls.length, 0, 'guest sessions must not invoke project control');
+  assert.equal(guest.result.projectReply, null);
 });
 
 
