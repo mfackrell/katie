@@ -64,6 +64,9 @@ test('DO closes against one fixed contract, records optional discoveries and bou
  const completion=modules()('@/lib/projects/completion');
  const largeObjective='Original requirement. '.repeat(500);
  const fixed=completion.projectReviewAssessment(largeObjective,'assessment');
+ // Production comes after both reviews: their fixed contract itself says that its evidence is not due, and no other phase's does.
+ for(const phase of ['development','assessment'])assert.match(completion.projectReviewAssessment(largeObjective,phase).criteria[0],/only production can give .* is not due at this stage, also when .* an earlier finding asks for it: its absence fails no check .* still open after the release/);
+ assert.doesNotMatch(completion.projectReviewAssessment(largeObjective,'specification').criteria[0],/only production can give/);
  assert.ok(JSON.stringify(fixed).length<2400,'Large objectives must not be multiplied inside the review envelope');
  assert.notEqual(fixed.objective,completion.projectReviewAssessment(largeObjective+'Changed requirement.','assessment').objective);
  for(const outcome of ['pass','optional','repair','failed','blocked']){

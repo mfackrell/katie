@@ -781,7 +781,10 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   who evaluates the package are told that evidence only a deployment can give is
   no defect of this work, whoever asked for it (`phaseStandard` in
   `native-development-child.mjs`, `deliveryReviewPhase` in lib/missions/worker.ts,
-  `evaluate_package` in lib/projects/organization.ts). The preview is judged in
+  `evaluate_package` in lib/projects/organization.ts). The acceptance contract that
+  those reviews and the final assessment check says the same
+  (`PRODUCTION_EVIDENCE_RULE` in lib/projects/completion.ts); a check that only
+  production can show is named as still open. The preview is judged in
   the deployed acceptance (section 7), production by the release (section 8). A
   reviewer that judged the whole outcome here rejected finished work for missing
   production records, and the repairs could only write documents about them.
