@@ -23,6 +23,10 @@ export function assertProjectAssessmentBinding(p: Project, mission: Mission, tas
     }
 }
 
+// What only production can show is due after the release, never in the review that comes before it. A reviewer who may
+// fail a check for it sends finished work back for something no repair can deliver.
+export const PRODUCTION_EVIDENCE_RULE = 'Evidence that only production can give (a merge, a deployment, live provider receipts, observed production use, live acceptance) is not due at this stage, also when the objective, the approved requirements, the work package or an earlier finding asks for it: its absence fails no check and is no unresolved finding. Judge now whether the implementation and its tests support it, and name each such check in optionalSuggestions as still open after the release.';
+
 // The controller assigns the phase and objective before any candidate exists.
 // Review and repair use this SAME contract; a critic cannot create a new rubric.
 export function projectReviewAssessment(objective: string, phase: string): IndependentAssessment {
@@ -31,7 +35,7 @@ export function projectReviewAssessment(objective: string, phase: string): Indep
     const boundOutcome = `${phase} outcome; authoritative objective SHA-256: ${createHash('sha256').update(objective).digest('hex')}`;
     const evidence = phase === 'research' ? 'Support research findings with actual sources; identify only gaps that prevent the assigned outcome.'
         : phase === 'specification' ? 'The specification covers the original requirements with bounded paths, implementable milestones and meaningful acceptance checks. Optional improvements are not requirements.'
-        : 'Completion claims must match the supplied immutable implementation, independent test/review and approved acceptance receipts. Missing evidence of a required outcome is a defect.';
+        : 'Completion claims must match the supplied immutable implementation, independent test/review and approved acceptance receipts. Missing evidence of a required outcome is a defect. ' + PRODUCTION_EVIDENCE_RULE;
     return {
         objective: boundOutcome, qualifications: [phase], strongestEvidence: ['Saved source artifacts and execution receipts'],
         criteria: [evidence, 'Resolve material prior failures within this scope. Do not introduce additional deliverables or require optional discoveries before completion.'],
@@ -106,7 +110,7 @@ export function projectReleaseIssueComment(f: ProjectReleaseFacts, marker: strin
         `- Verified project head: ${f.verifiedSha}`,
         ...(f.qualificationRunId ? [`- Full qualification run: ${f.qualificationRunId}`] : []),
         ...(f.migrationRunId ? [`- Production migration run: ${f.migrationRunId}`] : []),
-        '', 'The work requested here is live and verified; the release phase of the project ends with this record.'].join('\n');
+        '', 'The work requested here is live and passed the acceptance checks named above; the release phase of the project ends with this record.'].join('\n');
 }
 
 export function projectReleaseStopped(f: ProjectReleaseFacts, reason: string, state: string, evidence: string, minimumAction: string): string {
