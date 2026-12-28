@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {runScenarioMatrix,runScenarioMatrixReport,acceptanceBudget} from '../scripts/project-browser-engine.mjs';
+import {runScenarioMatrix,runScenarioMatrixReport,acceptanceBudget,outOfTime} from '../scripts/project-browser-engine.mjs';
 import {VISUAL_PROFILES,MATRIX_PROFILES} from '../scripts/project-visual-check.mjs';
 import {describeProfiles,profileSetLabel,groupFindings,foldFindings,boundedJoin,remedyFor} from '../scripts/project-perception.mjs';
 
@@ -207,4 +207,8 @@ test('running out of time is an explicit budget-exceeded failure in every affect
   assert.ok(partial.failures.every(failure=>failure.message.startsWith('budget-exceeded: ')),JSON.stringify(partial.failures));
   assert.ok(unfinished.has('mobile-430-dark-landscape')&&unfinished.size<10&&unfinished.size>0,[...unfinished].join());
  });
+});
+
+test('a call that ends on its own timer just before the deadline ran out of time',()=>{
+ assert.equal(outOfTime(10_000,9_999),true);assert.equal(outOfTime(10_000,10_000),true);assert.equal(outOfTime(10_000,9_900),false);
 });
