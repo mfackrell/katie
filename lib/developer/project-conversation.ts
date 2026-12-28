@@ -289,11 +289,11 @@ export async function handleProjectChat(input: {
     });
     if (!created?.id || !created.status)
         return 'I could not confirm that a durable project record was created, so I did not mark this as started. Please retry this request.';
-    if (created.actor_id !== input.actorId || created.chat_id !== input.chatId)
+    if ((created.actor_id && created.actor_id !== input.actorId) || (created.chat_id && created.chat_id !== input.chatId))
         throw Error('Created project ownership changed');
     if (await standingDecides(created))
-        return reply(created, 'I saved this as a persistent Developer Orchestrator project. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and then manage implementation, independent testing, permitted repairs and preview delivery. Your standing authorization covers project approvals, so none of them waits for you; I will ask here only if a requirement needs your decision. I will report the verified result here. You can close this page.');
-    return reply(created, 'I saved this as a persistent Developer Orchestrator project. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and request scoped coding approval. After approval, the durable project worker will manage implementation, independent testing, permitted repairs and preview delivery, then report the verified result here. You can close this page.');
+        return reply(created, 'I saved this as a persistent project in Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and then manage implementation, independent testing, permitted repairs and preview delivery. Your standing authorization covers the project’s approvals, so none of them waits for you; I will ask here only if a requirement needs your decision. I will report the verified result here. You can close this page.');
+    return reply(created, 'I saved this as a persistent project in Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and request scoped coding approval. After approval, the durable project worker will manage implementation, independent testing, permitted repairs and preview delivery, then report the verified result here. You can close this page.');
 }
 /** The text pasted before the question that the last reply asked, or null when that reply was something else. */
 function offeredPaste(history: Message[]): string | null {
