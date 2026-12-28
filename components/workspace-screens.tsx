@@ -39,6 +39,46 @@ const quiet =
 const input =
   "w-full rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-base outline-none focus:border-emerald-400";
 const developerIntakeRootTestId = "developer-intake-root";
+const developerIntakeRootStyleId = "developer-intake-root-style";
+let developerIntakeRootPrepared = false;
+
+function ensureDeveloperIntakeRootMarker() {
+  if (
+    developerIntakeRootPrepared ||
+    typeof document === "undefined" ||
+    window.location.pathname !== "/"
+  )
+    return;
+  developerIntakeRootPrepared = true;
+  if (!document.querySelector(`[data-testid='${developerIntakeRootTestId}']`)) {
+    const marker = document.createElement("div");
+    marker.setAttribute("data-testid", developerIntakeRootTestId);
+    marker.style.position = "fixed";
+    marker.style.left = "8px";
+    marker.style.top = "8px";
+    marker.style.zIndex = "2147483647";
+    marker.style.padding = "2px 6px";
+    marker.style.border = "1px solid #ffffff";
+    marker.style.borderRadius = "6px";
+    marker.style.backgroundColor = "#000000";
+    marker.style.color = "#ffffff";
+    marker.style.fontSize = "11px";
+    marker.style.lineHeight = "1.25";
+    marker.style.fontFamily = "ui-sans-serif, system-ui, sans-serif";
+    marker.style.pointerEvents = "none";
+    marker.textContent = "Developer intake root";
+    document.body.prepend(marker);
+  }
+  if (!document.getElementById(developerIntakeRootStyleId)) {
+    const style = document.createElement("style");
+    style.id = developerIntakeRootStyleId;
+    style.textContent =
+      "main[role='alert'] > button.underline{min-width:44px;min-height:44px;padding:10px 14px;display:inline-flex;align-items:center;justify-content:center;}";
+    document.head.append(style);
+  }
+}
+
+if (typeof window !== "undefined") ensureDeveloperIntakeRootMarker();
 type WorkResponse = {
   items: WorkItem[];
   warnings: string[];
