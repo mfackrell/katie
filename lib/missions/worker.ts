@@ -45,6 +45,14 @@ import { measureDeliverable,measureResult } from './review-length';
 import { getObjectiveFirstInstruction } from '@/lib/chat/deliverable-standard';
 import { projectReviewAssessment, PROJECT_ACCEPTANCE_IDS, PROJECT_REVIEW_INSTRUCTION } from '@/lib/projects/completion';
 import { parseJSON,validatePlan,reviewSchema,type Claim } from './types';
+// An implementation is reviewed before its preview and production exist.
+export function deliveryReviewPhase(kind:unknown){
+ if(kind!=='development'&&kind!=='assessment')return '';
+ const scope=kind==='development'?'Review this implementation and its tests. Preview and release verification follow development.':
+  'Review the integrated candidate and actual deployed preview evidence. Require the complete preview contract now.';
+ return '\n'+scope+' Require every check due at this stage. For a production-only requirement, identify the exact later live check and the evidence that it is wired into the governed release. If that coverage is missing, report an actionable test or implementation defect. Never count a future check as passed, infer a production result from a draft, or demand an already merged production commit as a prerequisite for its own review. Preserve all independent findings. Only verified live results establish delivery.';
+}
+
 const BASE=WORKER_BASE;
 // The excerpts, the record around them and the CI history of an ordered repository review, beside its order.
 const INSPECTION_ROOM=30000;
@@ -85,7 +93,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   return part?{...rest,repositoryReading:part}:rest;
  };
  const phaseRule=mission.project_kind==='specification'?specificationPhaseRule(mission.project_evidence):mission.project_kind==='research'?RESEARCH_PHASE_RULE:mission.project_kind==='assessment'?'\nSERVER-ASSIGNED PROJECT PHASE: assessment. Independently assess the ENTIRE original user outcome using the supplied integrated source, immutable commit, test, review and deployed-browser evidence in projectEvidence. This is verification of prior implementation, not a new coding assignment. The lack of a repository write binding on this read-only assessment does not mean the project has no connected repository. Do not invent execution or waive any missing requirement, source evidence or actual deployed-browser proof. A partial milestone or a passing subset of scenarios is not whole-project completion.':'';
- const frame=BASE+phaseRule+(mission.project_kind==='specification'&&(mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game'?'\n'+GAME_SPECIFICATION_FORMAT:'');
+ const frame=BASE+phaseRule+(mission.project_id?deliveryReviewPhase(mission.project_kind):'')+(mission.project_kind==='specification'&&(mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game'?'\n'+GAME_SPECIFICATION_FORMAT:'');
  // A worker's observations are point-in-time evidence. Reuse the fenced
  // checkpoint on retries; later reviewers must not silently replace it with a
  // different live state and call an earlier true observation false.

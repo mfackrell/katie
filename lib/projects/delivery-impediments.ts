@@ -297,6 +297,7 @@ export function pauseText(nextAttemptAt:string):string{
 
 /** Status prose for a recorded impediment. */
 export function impedimentText(reason:string,detail:ImpedimentDetail):string{
+ if(endsWithDeployment(reason))return 'Development paused ('+reason+'). Production must run the qualified main commit. Katie will recheck the release and continue from the saved task without a new approval.';
  return 'The owner proposal or continuation for this task could not be prepared ('+reason+(detail?': '+brief(detail,500):'')+'). Katie retries automatically; saved work and authority are unchanged.';
 }
 

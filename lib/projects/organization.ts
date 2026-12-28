@@ -597,6 +597,26 @@ export function deliveryDirectorCommands(stage:NonNullable<ReturnType<typeof del
  return batch;
 }
 
+// Only the server knows which assignment implements the latest attempt.
+// Never transfer a check, an approval, or evidence from another attempt.
+export function bindRejectedAttempt(batch:ManagementRow[],owner:string,packages:ManagementRow[],attempts:ManagementRow[],jobs:ManagementRow[]){
+ return batch.map(c=>{
+  if(c.action!=='evaluate_package'||c.accepted!==false||typeof c.packageId!=='string'||
+    !Array.isArray(c.findings)||!c.findings.length)return c;
+  const owned=packages.filter(p=>p.id===c.packageId&&p.manager_id===owner&&p.status==='review');
+  const history=attempts.filter(a=>a.package_id===c.packageId);
+  if(owned.length!==1||!history.length||history.some(a=>!Number.isSafeInteger(a.attempt)||Number(a.attempt)<1))return c;
+  const last=Math.max(...history.map(a=>Number(a.attempt)));
+  const latest=history.filter(a=>a.attempt===last);
+  if(latest.length!==1||typeof latest[0].mission_id!=='string')return c;
+  const current=jobs.filter(j=>j.mission_id===latest[0].mission_id&&j.status==='completed');
+  const dev=current.filter(j=>j.role==='development');
+  if(dev.length!==1||typeof dev[0].id!=='string'||(c.assignmentId!==undefined&&
+     !current.some(j=>j.role==='review'&&j.id===c.assignmentId)))return c;
+  return {...c,assignmentId:dev[0].id};
+ });
+}
+
 export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruction:string,input:string,tools:'none')=>Promise<ModelResult>,countReview=countInitialReviewInput,countSpecification=countBoundedMissionInput) {
  const recovery=directorRecoveryRelease(claim);
  if(recovery&&(process.env.VERCEL_ENV!=='production'||recovery!==process.env.VERCEL_GIT_COMMIT_SHA))
@@ -993,6 +1013,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
  assertManagementCommands(node,topology,commands,Boolean(recovery));
  let batch=commands as ManagementRow[];
  const proposalHash=createHash('sha256').update(JSON.stringify(commands)).digest('hex');
+ if(metered&&!deterministic&&!signedPackage&&!signedCommissioning&&!recovery&&!nativePackageCapacity){
+  batch=bindRejectedAttempt(batch,principalId,packages,attempts,evidence);
+  commands=batch;
+ }
  if(delivery){
   try{batch=deliveryDirectorCommands(delivery,batch);commands=batch;}
   catch(error){if(error instanceof ManagementCommandRejection)error.evidence.proposalHash=proposalHash;throw error;}
