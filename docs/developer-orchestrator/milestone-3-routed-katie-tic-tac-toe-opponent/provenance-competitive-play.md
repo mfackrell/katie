@@ -3,7 +3,7 @@
 ## Immutable reference and current status
 
 - Baseline SHA: `ef4fffab39b72c3c90c210b35d774fadc0c71b5c`.
-- Current SHA under review: `3fcc60d1f7f201238728189da8b32e3544ddedde`.
+- Current SHA under review: `749d3dacf0c1e8de99985dcd8ec3cd868ef75ac6`.
 - Trusted verifier summary source: `/trusted/review-findings.txt`.
 - Independent review status for this increment remains `CHANGES_REQUESTED` until production evidence artifacts below are attached.
 
@@ -81,6 +81,6 @@ Attach release-linkage evidence as:
 
 | testedSha | deployedProductionSha | ciEvidenceRef | reviewerSignoffRef | status |
 | --- | --- | --- | --- | --- |
-| `3fcc60d1f7f201238728189da8b32e3544ddedde` | `pending-governed-production-release` | `/trusted/review-findings.txt` (trusted deterministic verification summary and visual review for this head) | `/trusted/review-findings.txt` (independent review verdict `CHANGES_REQUESTED`) | `blocked_pending_authenticated_production_evidence_and_release_signoff` |
+| `749d3dacf0c1e8de99985dcd8ec3cd868ef75ac6` | `pending-governed-production-release` | `/trusted/review-findings.txt` (trusted deterministic verification summary and visual review for this head) | `/trusted/review-findings.txt` (independent review verdict `CHANGES_REQUESTED`) | `blocked_pending_authenticated_production_evidence_and_release_signoff` |
 
 Current repository status for this SHA: tested-head verification references are updated to the current reviewed head, and production deployment SHA plus independent release sign-off remain mandatory completion artifacts.
