@@ -1,3 +1,4 @@
+import { wireEffort } from "../router/answer-effort";
 import { GROK_WEB_MAX_OUTPUT_TOKENS } from "@/lib/standalone-accounting/grok-web-search";
 import { createAccountingFetch } from "@/lib/standalone-accounting/dispatch";
 import { planBestAnswerOutputTokens } from "./output-planning";
@@ -416,7 +417,7 @@ ${getKatieReasoningExplainerStatement()}` }]
     ];
   }
 
-  private async createWebSearchResponse(model: string, input: GrokResponseInputMessage[], signal?: AbortSignal): Promise<GrokWebSearchResponse> {
+  private async createWebSearchResponse(model: string, input: GrokResponseInputMessage[], signal?: AbortSignal, effort?: ChatGenerateParams["answerEffort"]): Promise<GrokWebSearchResponse> {
     requireAgentResearch();
     const response = await createAccountingFetch("grok")("https://api.x.ai/v1/responses", {
       method: "POST",
@@ -427,6 +428,7 @@ ${getKatieReasoningExplainerStatement()}` }]
       },
       body: JSON.stringify({
         model,
+        ...(effort ? {reasoning:{effort}} : {}),
         input,
         // Exact, bounded provider-native search. Pricing reserves both possible
         // model passes at the reviewed context limit and one web invocation.
@@ -561,7 +563,7 @@ ${getKatieReasoningExplainerStatement()}` }
           systemMessages: input.filter(entry => entry.role === "system")
             .map(entry => entry.content.map(part => part.type === "input_text" ? part.text : "").join("")),
         });
-        const response = await this.createWebSearchResponse(selectedModel, input, params.signal);
+        const response = await this.createWebSearchResponse(selectedModel, input, params.signal, wireEffort("grok",selectedModel,params));
 
         const text = extractResponseText(response);
         const sources = extractResearchSources(response, text);
@@ -614,6 +616,9 @@ ${getKatieReasoningExplainerStatement()}` }
             json_schema: {name: "routing_decision", strict: true, schema: params.routingJudgeChatSchema}},
         } : {}),
         // xAI Grok 4.3 accepts "none"; the pinned OpenAI 4.x SDK type predates it.
+        ...(wireEffort("grok",selectedModel,params) ? {
+          reasoning_effort: params.answerEffort as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming["reasoning_effort"],
+        } : {}),
         ...(params.routingJudge && selectedModel === "grok-4.3" ? {
           reasoning_effort: "none" as unknown as OpenAI.Chat.ChatCompletionCreateParamsNonStreaming["reasoning_effort"],
         } : {}),

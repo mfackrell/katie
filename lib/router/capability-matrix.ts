@@ -87,8 +87,9 @@ function measurementSummary(rows:unknown[]) {
 
 /** Exported for exact production-capture qualification. Missing cells mean unknown,
  * never a default/average score, zero cost, or an unsupported capability. */
+import { effortEvidence } from "./answer-effort";
 export function compactRoutingCandidateProfiles(profiles: readonly RoutingCandidateProfile[], registryLookup?: Lookup,
-  nowIso = new Date().toISOString()) {
+  nowIso = new Date().toISOString(), includeEffort = false) {
   const facts = table<unknown[]>();
   const observed = table<RecordValue>(), notes = table<string>();
   const quoteTemplates = table<RecordValue>(), expectations = table<unknown[]>();
@@ -278,6 +279,7 @@ export function compactRoutingCandidateProfiles(profiles: readonly RoutingCandid
   }
   return {
     version: 'routing-capability-matrix-v2',
+    ...(includeEffort ? effortEvidence(profiles, redirects) : {}),
     columns: ['provider_index','model','facts_index','prices','ratings','observed_index','price_source_index'],
     definitions: {
       unknown: "Missing/'-'=unknown,never average/free/false.Zero-based indices.Candidates eligible;live health unknown.",
@@ -312,7 +314,7 @@ export function compactRoutingCandidateProfiles(profiles: readonly RoutingCandid
 }
 
 export function buildRoutingCapabilityMatrix(candidates: readonly CandidateMetadata[], registryLookup?: Lookup,
-  requestEvidence?: RoutingEvidence, nowIso = new Date().toISOString()) {
+  requestEvidence?: RoutingEvidence, nowIso = new Date().toISOString(), includeEffort = false) {
   const profiles: RoutingCandidateProfile[] = candidates.map(candidate => {
     const registry = lookupRegistryModel(registryLookup, candidate.providerName, candidate.modelId);
     const runtime = registry?.documented_runtime ?? readDocumentedRuntimeEvidence(candidate.providerName, candidate.modelId, {}, nowIso);
@@ -334,7 +336,7 @@ export function buildRoutingCapabilityMatrix(candidates: readonly CandidateMetad
         tiers:price.tiers,source:price.source,max_output_tokens:price.maxOutputTokens,scenario:evidence?.economics} : null,
     };
   });
-  return compactRoutingCandidateProfiles(profiles, registryLookup, nowIso);
+  return compactRoutingCandidateProfiles(profiles, registryLookup, nowIso, includeEffort);
 }
 
 export type RoutingCapabilityMatrix = ReturnType<typeof compactRoutingCandidateProfiles>;

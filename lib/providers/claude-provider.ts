@@ -1,3 +1,4 @@
+import { wireEffort } from "../router/answer-effort";
 import { DEFAULT_OUTPUT_TOKENS } from "./output-limits";
 import { createAccountingFetch } from "@/lib/standalone-accounting/dispatch";
 import { claudeCachedSystem, claudeInputUsage } from "./claude-cache";
@@ -81,7 +82,7 @@ function claudeWireRequestBody(params: {
   cacheablePrefix?: string;
   messages: ClaudeMessage[];
   stream: boolean;
-  routingJudge?: boolean;
+  answerEffort?: ChatGenerateParams["answerEffort"]; routingJudge?: boolean;
   routingJudgeV8?: boolean;
   routingJudgeMessageSchema?: Record<string, unknown>;
 }) {
@@ -92,6 +93,7 @@ function claudeWireRequestBody(params: {
   return {
     model: params.model,
     max_tokens: CLAUDE_MAX_OUTPUT_TOKENS,
+    ...(wireEffort("anthropic",params.model,params) ? {output_config:{effort:params.answerEffort}} : {}),
     ...(disableThinking ? { thinking: { type: "disabled" } } : {}),
     ...(params.routingJudge && params.routingJudgeV8 && params.routingJudgeMessageSchema &&
         params.model === "claude-haiku-5-5" && !params.stream
@@ -279,7 +281,7 @@ export class ClaudeProvider implements LlmProvider {
     system: string;
     messages: ClaudeMessage[];
     stream: boolean;
-    routingJudge?: boolean;
+    answerEffort?: ChatGenerateParams["answerEffort"]; routingJudge?: boolean;
     routingJudgeV8?: boolean;
     routingJudgeMessageSchema?: Record<string, unknown>;
   }): Promise<Response> {
@@ -311,7 +313,7 @@ export class ClaudeProvider implements LlmProvider {
     cacheablePrefix?: string;
     system: string;
     messages: ClaudeMessage[];
-    routingJudge?: boolean;
+    answerEffort?: ChatGenerateParams["answerEffort"]; routingJudge?: boolean;
     routingJudgeV8?: boolean;
     routingJudgeMessageSchema?: Record<string, unknown>;
   }): Promise<ClaudePassResult> {
@@ -338,7 +340,7 @@ export class ClaudeProvider implements LlmProvider {
       cacheablePrefix?: string;
       system: string;
       messages: ClaudeMessage[];
-      routingJudge?: boolean;
+      answerEffort?: ChatGenerateParams["answerEffort"]; routingJudge?: boolean;
     },
     handlers: ProviderStreamHandlers
   ): Promise<ClaudePassResult> {
@@ -490,7 +492,7 @@ export class ClaudeProvider implements LlmProvider {
       ...(params.providerPayloadCaptureTrace ? { requestDiagnostic: {
         scope: "initial-provider-call" as const,
         wireRequest: claudeWireRequestBody({ model: selectedModel, system, cacheablePrefix, messages, stream: false,
-          routingJudge: params.routingJudge, routingJudgeV8: params.routingJudgeV8,
+          answerEffort: params.answerEffort, routingJudge: params.routingJudge, routingJudgeV8: params.routingJudgeV8,
           routingJudgeMessageSchema: params.routingJudgeMessageSchema }),
         source: params.providerPayloadCaptureTrace,
       } } : {}),
@@ -510,7 +512,7 @@ export class ClaudeProvider implements LlmProvider {
       const pass = await this.generatePass({
         signal: params.signal,
         model: selectedModel,
-        routingJudge: params.routingJudge,
+        answerEffort: params.answerEffort, routingJudge: params.routingJudge,
         routingJudgeV8: params.routingJudgeV8,
         routingJudgeMessageSchema: params.routingJudgeMessageSchema,
         cacheablePrefix,
@@ -591,7 +593,7 @@ export class ClaudeProvider implements LlmProvider {
       endpoint: "/v1/messages", systemMessages: [system],
       ...(params.providerPayloadCaptureTrace ? { requestDiagnostic: {
         scope: "initial-provider-call" as const,
-        wireRequest: claudeWireRequestBody({ model: selectedModel, system, cacheablePrefix, messages, stream: true, routingJudge: params.routingJudge }),
+        wireRequest: claudeWireRequestBody({ model: selectedModel, system, cacheablePrefix, messages, stream: true, answerEffort: params.answerEffort, routingJudge: params.routingJudge }),
         source: params.providerPayloadCaptureTrace,
       } } : {}),
     });
@@ -611,7 +613,7 @@ export class ClaudeProvider implements LlmProvider {
         {
           signal: params.signal,
           model: selectedModel,
-          routingJudge: params.routingJudge,
+          answerEffort: params.answerEffort, routingJudge: params.routingJudge,
           cacheablePrefix,
           system,
           messages: continuationPass

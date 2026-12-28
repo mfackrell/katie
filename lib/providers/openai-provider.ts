@@ -1,3 +1,4 @@
+import { wireEffort } from "../router/answer-effort";
 import { isCapturingControlPlanePreparation, isControlPlanePreparationOnly } from "@/lib/router/control-plane-economics";
 import { createAccountingFetch } from "@/lib/standalone-accounting/dispatch";
 import { planBestAnswerOutputTokens } from "./output-planning";
@@ -224,7 +225,8 @@ function judgeReasoning(params: ChatGenerateParams, model: string): Record<strin
   }
 }
 
-function classifyModel(modelId: string): ModelClassification {
+function classifyModel(modelId: string, params: ChatGenerateParams): ModelClassification {
+  if (wireEffort("openai",modelId,params)) return {endpoint:"responses",stream:true,isImageGenerationModel:false};
   const modelLower = modelId.toLowerCase();
   const imageGenerationModel = isImageGenerationModel(modelLower);
   const isLegacy =
@@ -365,7 +367,9 @@ export class OpenAiProvider implements LlmProvider {
     const plannedOutput = planBestAnswerOutputTokens(params, selectedModel);
     const response = await this.client.responses.create({
       model: selectedModel,
-      ...judgeReasoning(params, selectedModel),
+      ...(wireEffort("openai",selectedModel,params)
+        ? {reasoning:{effort:params.answerEffort as NonNullable<OpenAI.Responses.ResponseCreateParams["reasoning"]>["effort"]}}
+        : judgeReasoning(params, selectedModel)),
       ...(plannedOutput ? { max_output_tokens: plannedOutput } : {}),
       ...openAiCacheSettings(selectedModel, params.promptCacheKey),
       input: toResponsesInput(params),
@@ -451,6 +455,8 @@ export class OpenAiProvider implements LlmProvider {
     const plannedOutput = planBestAnswerOutputTokens(params, selectedModel);
     const stream = await this.client.responses.create({
       model: selectedModel,
+      ...(wireEffort("openai",selectedModel,params)
+        ? {reasoning:{effort:params.answerEffort as NonNullable<OpenAI.Responses.ResponseCreateParams["reasoning"]>["effort"]}} : {}),
       ...(plannedOutput ? { max_output_tokens: plannedOutput } : {}),
       ...openAiCacheSettings(selectedModel, params.promptCacheKey),
       input: toResponsesInput(params),
@@ -577,7 +583,7 @@ export class OpenAiProvider implements LlmProvider {
     let lastError: unknown;
 
     for (const [index, selectedModel] of modelCandidates.entries()) {
-      const classification = classifyModel(selectedModel);
+      const classification = classifyModel(selectedModel, params);
 
       if (index > 0) {
         this.logRequest("Trying fallback model candidate", {
@@ -627,7 +633,7 @@ export class OpenAiProvider implements LlmProvider {
     let lastError: unknown;
 
     for (const [index, selectedModel] of modelCandidates.entries()) {
-      const classification = classifyModel(selectedModel);
+      const classification = classifyModel(selectedModel, params);
       if (hasVideoAttachments(params.attachments) && classification.endpoint !== "responses") {
         throw new Error(
           `OpenAI model ${selectedModel} does not support video attachments in this flow. Use a Responses API-capable model.`,

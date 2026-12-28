@@ -106,7 +106,7 @@ const contractWrites = (calls: RpcCall[]) => calls.filter(call => call.name === 
 test('fresh work binds single-round routing before execution without changing original inputs or attempt ordinals', async () => {
   await fixture(null, async store => {
     const response = await executeStandaloneWorkflow(request(), original, async req => {
-      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v16');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v17');
       assert.deepEqual(await req.json(), original);
       assert.equal(req.headers.get('x-request-id'), requestId);
       assert.equal(currentStandaloneWorkflow()?.workflow.request_hash, digest(original));
@@ -117,7 +117,7 @@ test('fresh work binds single-round routing before execution without changing or
     assert.deepEqual(store.value?.request_body, original);
     assert.equal(store.value?.request_hash, digest(original));
     assert.deepEqual(contractWrites(store.calls).map(call => call.args), [{ p_owner: owner, p_request: requestId,
-      p_lease: 'lease-1', p_key: marker, p_value: 'single-round-four-judge-v16' }]);
+      p_lease: 'lease-1', p_key: marker, p_value: 'single-round-four-judge-v17' }]);
     assert.equal(store.calls[0].name, 'standalone_load_workflow');
     assert.equal(store.calls[1].name, 'standalone_claim_workflow');
   });
@@ -128,7 +128,7 @@ test('new single-round work keeps its saved contract and exact original body acr
     let runs = 0;
     const execute = async (req: NextRequest) => {
       assert.deepEqual(await req.json(), original);
-      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v16');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v17');
       assert.equal(nextStandaloneAttempt()?.attemptKey, 'chat:0', 'resume starts the same activity ordinal');
       runs++;
       return new Response(runs === 1 ? '{"type":"accounting_pause","code":"standalone_runpod_in_progress"}\n'
@@ -220,7 +220,7 @@ test('untrusted request fields cannot pick the server-owned contract or alter a 
   await fixture(null, async store => {
     await executeStandaloneWorkflow(request(forged), forged, async req => {
       assert.deepEqual(await req.json(), forged, 'ordinary payload contents are preserved, not rewritten');
-      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v16'); return new Response('new');
+      assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v17'); return new Response('new');
     });
     assert.equal(store.value?.request_hash, digest(forged));
   });
@@ -259,10 +259,10 @@ test('duplicate fenced requests cannot initialize a second contract or execute t
 });
 
 test('direct scoped routing without an actual saved workflow defaults to the new contract', () => {
-  assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v16');
+  assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v17');
   runWithStandaloneAccounting({ userId: owner, actorId, chatId, requestId, resumed: true }, () => {
     assert.equal(currentStandaloneWorkflow(), undefined);
-    assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v16');
+    assert.equal(standaloneRoutingDecisionContract(), 'single-round-four-judge-v17');
   });
 });
 
@@ -333,7 +333,7 @@ async function routedFixture(savedContract: StandaloneRoutingDecisionContract | 
         assert.equal(decision.authority, 'llm');
         return new Response('routed');
       });
-      assert.equal(store.value?.checkpoints[marker], savedContract ?? 'single-round-four-judge-v16');
+      assert.equal(store.value?.checkpoints[marker], savedContract ?? 'single-round-four-judge-v17');
     });
     return calls;
   } finally { observed.mock.restore(); rank.mock.restore(); }
