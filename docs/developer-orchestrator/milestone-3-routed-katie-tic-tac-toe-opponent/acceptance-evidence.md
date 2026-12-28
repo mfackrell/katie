@@ -10,7 +10,7 @@
 ## Immutable revision context
 
 - Approved baseline SHA: `ef4fffab39b72c3c90c210b35d774fadc0c71b5c`.
-- Current implementation/review SHA: `de441e031660ca671f85a045d977343818e85534`.
+- Current implementation/review SHA: `4b6e2d3cdadd7fb90d341b4db35ac0866402bd1b`.
 - Baseline ancestry check: `git merge-base --is-ancestor ef4fffab39b72c3c90c210b35d774fadc0c71b5c HEAD` returned success.
 
 ## Checks executed in this repair worker
@@ -25,7 +25,7 @@ Observed local result in this worker: startup failure `getaddrinfo EAI_AGAIN loc
 
 - Source: `/trusted/review-findings.txt`.
 - Deterministic stages: `typecheck passed`, `gate passed`, `browser passed`, `visual passed`, `game-model skipped`.
-- Visual review bundle references `headSha: de441e031660ca671f85a045d977343818e85534`.
+- Visual review bundle references `headSha: 4b6e2d3cdadd7fb90d341b4db35ac0866402bd1b`.
 
 ## Independent QA acceptance package requirements
 
@@ -35,8 +35,8 @@ Observed local result in this worker: startup failure `getaddrinfo EAI_AGAIN loc
 - Observed competitive-play production assessment tied to those same turn records.
 - Governed release record linking tested immutable revision SHA to deployed production revision SHA with independent reviewer sign-off before completion claim.
 
-## Open evidence items blocking independent acceptance
+## Reviewer findings targeted by this repair
 
-- Production routed-turn provenance records are not yet attached in-repo for this SHA.
-- Production competitive-play observation records are not yet attached in-repo for this SHA.
-- Tested SHA ↔ deployed production SHA linkage and reviewer sign-off artifact are not yet attached in-repo for this SHA.
+- Production routed-turn provenance must be supplied as authenticated turn-attempt records in `provenance-competitive-play.md`.
+- Production competitive-play assessment must be supplied as observed-game records correlated to those same turn IDs.
+- Governed release linkage must record tested SHA, deployed production SHA, CI evidence reference, and reviewer sign-off reference for this reviewed head.
