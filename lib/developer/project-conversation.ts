@@ -31,7 +31,7 @@ export function startProjectIntent(text: string) {
   || /\b(?:he|she|they|someone|the user|the client)\b.{0,40}\b(?:said|asked|wrote|texted)\b/i.test(lead)
   || /\b(?:do not|don't|never|not asking you to)\b.{0,80}\b(?:build|create|develop|make|implement|start|ship|deliver|commission|put together)\b/i.test(lead);
  const ambiguousObject=/\b(?:build|create|develop|make|implement|ship|deliver|commission|put together)\s+(?:something|anything|stuff|it)\b/i.test(lead);
- const softwareTarget=/\b(?:developer\s+orchestrator|orchestrator|repository|repo(?:sitory)?|codebase|source\s+code|software|program|application|app|website|web\s+app|dashboard|portal|api|interface|frontend|front\s+end|backend|back\s+end|endpoint|component|screen|landing\s+page|game|project|feature|workflow|intake|routing)\b/i.test(normalized);
+ const softwareTarget=/\b(?:developer\s+orchestrator|orchestrator|repository|repo(?:sitory)?|codebase|source\s+code|software|program|application|app|website|web\s+app|browser|dashboard|portal|api|interface|frontend|front\s+end|backend|back\s+end|endpoint|component|screen|landing\s+page|game|project|feature|workflow|intake|routing)\b/i.test(normalized);
  return !artifact && !nonAction && !ambiguousObject && (direct||desire||assignment) && softwareTarget;
 }
 export function gameProjectIntent(text:string) {

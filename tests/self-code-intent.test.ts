@@ -46,6 +46,7 @@ test("project-start lexical candidate accepts broad paraphrases", () => {
     "Commission a NEW Developer Orchestrator project to build a compliance dashboard.",
     "Commission a NEW Developer Orchestrator project to trace and correct intake routing through durable tracking.",
     "Build a new Developer Orchestrator project to trace startProjectIntent through durable dispatch gating.",
+    "Recreate Fortress America in a browser with AI and human opponents.",
     "Could you put together a web app for inventory planning?",
     "I want you to ship a browser game with local multiplayer.",
     "I need a software portal for project intake tracking.",
