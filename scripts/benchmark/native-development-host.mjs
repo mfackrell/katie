@@ -859,7 +859,7 @@ try{
   completeVerification:related?head=>verifyCandidate(head,'suite'):null,
   maxRepairIterations:providerExecution?0:undefined,
   candidateIdentity:()=>git('rev-parse','HEAD^{tree}'),
-  progressIdentity:()=>nativeProgressIdentity(git('ls-tree','-r','HEAD'),git('rev-parse','HEAD^{tree}'),wipContext.allowedPaths),
+  progressIdentity:head=>nativeProgressIdentity(git('ls-tree','-r',head),git('rev-parse',head+'^{tree}'),wipContext.allowedPaths),
   onIteration:evidence=>{diagnostics.repairIterations??=[];if(!diagnostics.repairIterations.some(old=>old.iteration===evidence.iteration&&old.candidateHead===evidence.candidateHead))diagnostics.repairIterations.push(evidence);diagnostics.repairIterations=diagnostics.repairIterations.slice(-64);saveDiagnostics();},
   onCompleted:(evidence,full)=>{diagnostics.lifecycleEvidence=full;lastCompleted={...lastCompleted,...evidence};if(evidence.verification?.head){const action=evidence.adaptiveRepair?.nextAction;activeWipPhase={phase:action==='repair'?'repair':action==='verification'?'review':action==='complete'?'final-review':action??'review',reviewFindings:evidence.review?.findings??'',boundary:true};preserveWip();if(recovery)capacityRecovery={...recovery,phase:activeWipPhase.phase,checkpointSha:diagnostics.wipCheckpoint?.checkpointSha??recovery.checkpointSha,lastCompleted:evidence};}if(evidence.repairPerformed!==true&&recovery?.phase!=='repair'&&evidence.review?.verdict==='pass'&&evidence.verification?.passed)capacityNotRequiredStages.add('repair');}});
  stopPhase='completion';

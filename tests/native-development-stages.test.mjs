@@ -57,6 +57,13 @@ test('a repair that changed only documentation, or a reviewer who only words the
  assert.ifError((await run({reviews:['changes_requested','pass'],sources:()=>'the same'})).error);
 });
 
+test('a checkpoint saved during a repair names the source tree before it, which its recovery checks',async()=>{
+ const f=await run({reviews:['changes_requested','pass']});assert.ifError(f.error);
+ const pending=f.published.map(evidence=>evidence.adaptiveRepair?.pendingRepair).filter(Boolean);assert.ok(pending.length);
+ for(const repair of pending){assert.equal(repair.source,sha(1));assert.equal(repair.before.head,sha(1));}
+ assert.match(read('scripts/benchmark/native-wip-recovery.mjs'),/same\(git\('rev-parse',pendingRepair\.before\.head\+'\^\{tree\}'\),pendingRepair\.source/);
+});
+
 test('what counts as progress is everything but documentation, unless documentation is the work',()=>{
  const listing=(code,text)=>'100644 blob '+code+'\tlib/a.ts\n100644 blob '+text+'\tdocs/plan.md';
  assert.equal(nativeProgressIdentity(listing(1,1),'t1',['lib/']),nativeProgressIdentity(listing(1,2),'t2',['lib/']));

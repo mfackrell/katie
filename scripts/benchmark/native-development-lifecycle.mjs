@@ -35,7 +35,7 @@ export function nativeProgressIdentity(listing,tree,allowedPaths=[]){
 
 // Shared trusted control path. runPhase owns fresh authority/capacity admission;
 // neither this controller nor recovery can grant authority or mutate accounting.
-export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,completeVerification=null,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,progressIdentity=candidateIdentity,onIteration=()=>{},bounds=null,deadline=null,observations=[],verifyFirst=true,freshAuthority=false}){
+export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,completeVerification=null,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,progressIdentity=null,onIteration=()=>{},bounds=null,deadline=null,observations=[],verifyFirst=true,freshAuthority=false}){
  const restoredTree=task4aVerificationFirstTree(recovery,verificationFirstCapability);
  const visualFindings=review=>review?.visualEvidence?.passed===false?review.visualEvidence.profiles.filter(p=>!p.passed||p.comparison?.regression).flatMap(p=>[
   'Visual '+p.id+': '+(p.passed?'pass: ':'changes requested: ')+p.findings,
@@ -137,10 +137,12 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   const current=decision?.reviewedHeadSha===candidateHead?decision:null;
   const nextFailure=digest({findings:verifyFirst&&!verification.passed?'':rejection(current),verification:verification.passed?null:verificationFailureIdentity(verification)});
   stagnant=nextFailure===previousFailure?stagnant+1:0;
-  const sourceHash=await candidateIdentity(candidateHead),progress=await progressIdentity(candidateHead),outstandingFindings=findingsOf(current);
+  const sourceHash=await candidateIdentity(candidateHead),outstandingFindings=findingsOf(current);
   await onIteration({iteration,candidateHead,sourceHash,verification,review:current??undefined,outstandingFindings,resolvedFindings:priorFindings.filter(f=>!outstandingFindings.includes(f)),newFindings:outstandingFindings.filter(f=>!priorFindings.includes(f)),reason:current?.verdict==='pass'&&verification.passed?'verified':'repair_required'});
   pendingRepair=null;
-  if(progress===source&&(current?.verdict!=='pass'||!verification.passed)){publish({stopReason:'no_meaningful_progress'});throw Error('NATIVE_REPAIR_NO_PROGRESS: repair left source unchanged and acceptance remains unsatisfied');}
+  // The saved record names the source tree before the repair, which a recovery checks; what counts as progress is read from both commits.
+  const unchanged=progressIdentity?await progressIdentity(candidateHead)===await progressIdentity(before.head):sourceHash===source;
+  if(unchanged&&(current?.verdict!=='pass'||!verification.passed)){publish({stopReason:'no_meaningful_progress'});throw Error('NATIVE_REPAIR_NO_PROGRESS: repair left source unchanged and acceptance remains unsatisfied');}
  };
  const retainVerification=()=>{
   const before=pendingRepair?.before;
@@ -179,11 +181,11 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  while(decision?.verdict!=='pass'||!verification?.passed){
   if(verification?.kind==='infrastructure')throw Error('NATIVE_VERIFICATION_INFRASTRUCTURE: trustworthy tests unavailable');
   if(iteration>=maxRepairIterations){publish({stopReason:'management_correction_required'});throw Error('NATIVE_MANAGEMENT_CORRECTION_REQUIRED: independent findings preserved for the responsible manager');}
-  const source=await progressIdentity(candidateHead);
+  const source=await candidateIdentity(candidateHead),progress=progressIdentity?await progressIdentity(candidateHead):source;
   // A review of an older head says nothing about this candidate.
   const current=decision?.reviewedHeadSha===candidateHead?decision:null;
   const failure=digest({findings:verifyFirst&&!verification?.passed?'':rejection(current),verification:verification?.passed?null:verificationFailureIdentity(verification)});
-  const signature=digest({source,failure});
+  const signature=digest({source:progress,failure});
   if(stagnant>=3||!resumedRepair&&seen.includes(signature)){publish({stopReason:'no_meaningful_progress'});throw Error('NATIVE_REPAIR_NO_PROGRESS: unresolved findings or deterministic acceptance repeat; source and failure evidence preserved');}
   if(!seen.includes(signature))seen=[...seen,signature].slice(-16);previousFailure=failure;nextAction='repair';
   const priorFindings=findingsOf(current);
