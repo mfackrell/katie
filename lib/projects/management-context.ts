@@ -276,7 +276,8 @@ const BODY_CHARS=1000;
 const FINISHED=new Set(['completed','failed','blocked','stopped','cancelled','canceled']);
 // The text a worker delivered. Its reviewer reads it complete; a manager reads the review.
 const DELIVERED=new Set(['text','output','partialText','rejectedSpecification','rejectedDeliverable']);
-type Body={path:Array<string|number>;source:ManagementRow};
+// `saved` is the value at the durable source, which the reference describes; the payload may show a shorter record of it.
+type Body={path:Array<string|number>;source:ManagementRow;saved:unknown};
 function savedBodies(payload:ManagementRow,input:Inputs):Body[]{
  const project=input.project,evidence=payload.evidence as ManagementRow[];
  const missions=new Map((input.evidenceMissions??[]).map(m=>[String(m.id),m]));
@@ -286,10 +287,12 @@ function savedBodies(payload:ManagementRow,input:Inputs):Body[]{
   ...(input.pendingMissions??[]).map(m=>String(m.id)),
   ...input.workPackageAttempts.filter(a=>activePackages.has(String(a.package_id))).map(a=>String(a.mission_id))]):null;
  const history:Body[]=[],copies:Body[]=[],delivered:Body[]=[];
- const add=(group:Body[],value:unknown,path:Body['path'],source:ManagementRow)=>{
-  if(value!=null&&JSON.stringify(value).length>BODY_CHARS&&!(value as ManagementRow).representation)group.push({path,source});
+ const add=(group:Body[],value:unknown,path:Body['path'],source:ManagementRow,saved:unknown=value)=>{
+  if(value!=null&&JSON.stringify(value).length>BODY_CHARS&&!(value as ManagementRow).representation)group.push({path,source,saved});
  };
+ const savedResults=new Map(input.evidence.map(e=>[e.id,e.result as ManagementRow|null]));
  evidence.forEach((row,i)=>{
+  const savedResult=savedResults.get(row.id);
   const mission=missions.get(String(row.mission_id)),result=row.result as ManagementRow|null;
   const source=(column:string,field:string)=>({table:'mission_assignments',id:row.id,column,field});
   if(!FINISHED.has(String(row.status))||row.hasActiveLease||row.lease_until!=null)return;
@@ -298,10 +301,10 @@ function savedBodies(payload:ManagementRow,input:Inputs):Body[]{
   if(!result||typeof result!=='object'||Array.isArray(result))return;
   const past=current&&mission&&mission.project_id===project.id&&FINISHED.has(String(mission.status))&&!current.has(String(mission.id));
   for(const [field,value] of Object.entries(result)){
-   if(past)add(history,value,['evidence',i,'result',field],source('result',field));
-   else if(DELIVERED.has(field))add(delivered,value,['evidence',i,'result',field],source('result',field));
+   if(past)add(history,value,['evidence',i,'result',field],source('result',field),savedResult?.[field]);
+   else if(DELIVERED.has(field))add(delivered,value,['evidence',i,'result',field],source('result',field),savedResult?.[field]);
   }
-  if(!past)add(delivered,(result.verification as ManagementRow|undefined)?.changedFiles,['evidence',i,'result','verification','changedFiles'],source('result','verification.changedFiles'));
+  if(!past)add(delivered,(result.verification as ManagementRow|undefined)?.changedFiles,['evidence',i,'result','verification','changedFiles'],source('result','verification.changedFiles'),(savedResult?.verification as ManagementRow|undefined)?.changedFiles);
  });
  // A pending worker is given its mission's evidence complete; its manager only commissions it.
  (payload.pendingWorkerMissions as ManagementRow[]).forEach((mission,i)=>{
@@ -309,7 +312,7 @@ function savedBodies(payload:ManagementRow,input:Inputs):Body[]{
    add(copies,value,['pendingWorkerMissions',i,'projectEvidence',field],{table:'agent_missions',id:mission.id,column:'project_evidence',field});
  });
  (payload.workPackages as ManagementRow[]).forEach((row,i)=>add(copies,(row.evidence as ManagementRow|null)?.result,['workPackages',i,'evidence','result'],
-  {table:'project_work_packages',id:row.id,column:'evidence',field:'result'}));
+  {table:'project_work_packages',id:row.id,column:'evidence',field:'result'},(input.workPackages.find(p=>p.id===row.id)?.evidence as ManagementRow|undefined)?.result));
  const milestones=((payload.project as ManagementRow).approvedSpecification as ManagementRow|undefined)?.milestones;
  if(Array.isArray(milestones))milestones.forEach((value,i)=>{if(i!==Number(project.milestone_index))
   add(copies,value,['project','approvedSpecification','milestones',i],{table:'work_projects',id:project.id,column:'spec',field:'milestones.'+i});});
@@ -318,15 +321,15 @@ function savedBodies(payload:ManagementRow,input:Inputs):Body[]{
   .sort((a,b)=>b.chars-a.chars||a.body.path.join('/').localeCompare(b.body.path.join('/'))).map(x=>x.body);
  return [...largestFirst(history),...largestFirst(copies),...largestFirst(delivered)];
 }
-function nameBody(target:unknown,path:Body['path'],source:ManagementRow):unknown{
+function nameBody(target:unknown,path:Body['path'],source:ManagementRow,saved:unknown):unknown{
  const [key,...rest]=path;
  if(key===undefined){
-  const raw=typeof target==='string'?target:canonical(target);
+  const raw=typeof saved==='string'?saved:canonical(saved);
   return {representation:'saved-body-reference',source,rawSha256:createHash('sha256').update(raw).digest('hex'),
    rawCharacters:Array.from(raw).length,opening:Array.from(raw).slice(0,240).join('')};
  }
- if(Array.isArray(target))return target.map((value,i)=>i===key?nameBody(value,rest,source):value);
- return {...(target as ManagementRow),[key]:nameBody((target as ManagementRow)[key],rest,source)};
+ if(Array.isArray(target))return target.map((value,i)=>i===key?nameBody(value,rest,source,saved):value);
+ return {...(target as ManagementRow),[key]:nameBody((target as ManagementRow)[key],rest,source,saved)};
 }
 function fitDecisionContext(payload:ManagementRow,input:Inputs,compactLimit:number,limit:number,aliasedFinalContract:boolean):string|null{
  const plain=JSON.stringify(payload);
@@ -336,9 +339,9 @@ function fitDecisionContext(payload:ManagementRow,input:Inputs,compactLimit:numb
   .reduce((a,b)=>a.length<=b.length?a:b);
  let text=shortest(payload),next=payload;
  const named:string[]=[];
- for(const {path,source} of text.length>limit?savedBodies(payload,input):[]){
+ for(const {path,source,saved} of text.length>limit?savedBodies(payload,input):[]){
   named.push('#/'+path.map(key=>String(key).replace(/~/g,'~0').replace(/\//g,'~1')).join('/'));
-  next={...(nameBody(next,path,source) as ManagementRow),savedBodyReferences:[...named],
+  next={...(nameBody(next,path,source,saved) as ManagementRow),savedBodyReferences:[...named],
    savedBodyPolicy:'This decision context did not fit its input limit in full. Only the values listed in savedBodyReferences were replaced by a saved-body-reference with their durable source, SHA-256, size and opening characters: results of finished earlier missions first, then copies of what a worker was given, then delivered text and file lists that the independent reviewer reads complete. Every status, detail, verdict, check, finding, receipt, contract and open exception is complete. A named body is not missing work, and it is not available in this turn: decide on the evidence present and do not guess what it said.'};
   text=shortest(next);
   if(text.length<=limit)break;
