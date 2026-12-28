@@ -74,6 +74,19 @@ async function standingDecides(p: Project) {
     try { return !!await standingDecidesProject(getSupabaseAdminClient() as unknown as StandingDb, p); }
     catch (error) { console.error('[Projects] Standing coverage unavailable for the reply', error instanceof Error ? error.message : 'Unknown error'); return false; }
 }
+function deterministicProjectCreationDenial(error: unknown): boolean {
+    const message = errorMessage(error).trim();
+    if (!message) return false;
+    return /\b(?:active project|prevents creation|already active|not authorized|unauthori[sz]ed|permission denied|forbidden|owner access|policy|scope|consent|ownership|conflict)\b/i.test(message);
+}
+function errorMessage(error: unknown): string {
+    if (error instanceof Error) return error.message;
+    if (error && typeof error === 'object' && 'message' in error) {
+        const message = (error as { message?: unknown }).message;
+        if (typeof message === 'string') return message;
+    }
+    return '';
+}
 /** Asked instead of acting on a copied conversation. The next message decides; see the answer below. */
 export const PASTED_CONVERSATION_QUESTION = 'This looks like a pasted conversation, so I haven’t started anything. Do you want me to build something from it? If so, tell me what to build.';
 /** Whether this is a conversation of the Developer Orchestrator. Set when it was created, never by a message. */
@@ -129,7 +142,8 @@ export async function handleProjectChat(input: {
     if (!command && meant === 'unavailable') return 'I could not read that message reliably just now, so nothing was started, changed or stopped. Please send it again.';
     const pending = history.some(m => m.role === 'assistant' && marker.test(m.content) && !['completed', 'stopped','failed'].includes(m.content.match(marker)![1]));
     const newSoftwareProject=input.newSoftwareProject===true && input.softwareBuildIntent===true;
-    const start = newSoftwareProject || startProjectIntent(text), follow = followupProjectIntent(text), control = /\b(?:project|progress|status|pause|stop|resume|continue|approve|game|edition|requirement|keyboard|multiplayer)\b|^go ahead|how.{0,12}going/i.test(text);
+    const semanticStart=input.softwareBuildIntent===true&&!input.savedProjectId&&!command&&!pasted&&meant==='none';
+    const start = newSoftwareProject || semanticStart || startProjectIntent(text), follow = followupProjectIntent(text), control = /\b(?:project|progress|status|pause|stop|resume|continue|approve|game|edition|requirement|keyboard|multiplayer)\b|^go ahead|how.{0,12}going/i.test(text);
     if (!pending && !start && !follow && !control && !command && meant === 'none' && !pasted && !input.savedProjectId && !projectModificationIntent(text))
         return null;
     const p = await projectForChat(input.actorId, input.chatId);
@@ -281,11 +295,23 @@ export async function handleProjectChat(input: {
     if(fullDecision==='blocked')
         return 'The Take Eleven benchmark is not enabled for this database yet. No benchmark project was created. The Full trial, spending account, and both dispatch gates must be valid first.';
     const fullTakeEleven=fullDecision==='full';
-    const created = await projectRpc<Project>(fullTakeEleven?'benchmark_create_full_game_project':gameProjectIntent(objective)?'create_game_work_project':'create_work_project', {
-      p_id:projectId(requestId),p_request:requestId,p_actor:input.actorId,p_chat:input.chatId,
-      p_objective:objective,p_repository:projectRepository,
-      ...(fullTakeEleven?{p_trial:fullTrial,p_baseline:'0015bcdb8ac9ad94b7c74d1a4cd76737903b1319',p_model:'gpt-5.3-codex'}:{})
-    });
+    let created: Project;
+    try {
+        created = await projectRpc<Project>(fullTakeEleven?'benchmark_create_full_game_project':gameProjectIntent(objective)?'create_game_work_project':'create_work_project', {
+            p_id:projectId(requestId),p_request:requestId,p_actor:input.actorId,p_chat:input.chatId,
+            p_objective:objective,p_repository:projectRepository,
+            ...(fullTakeEleven?{p_trial:fullTrial,p_baseline:'0015bcdb8ac9ad94b7c74d1a4cd76737903b1319',p_model:'gpt-5.3-codex'}:{})
+        });
+    }
+    catch (error) {
+        const message = errorMessage(error) || 'Unknown error';
+        if (deterministicProjectCreationDenial(error)) {
+            console.warn('[Projects] Durable project creation denied', message);
+            throw error;
+        }
+        console.error('[Projects] Durable project creation could not be confirmed', message);
+        return 'I could not confirm that a durable project record was created, so nothing was started. Please send the request again.';
+    }
     if (await standingDecides(created))
         return reply(created, 'I’ve delegated a persistent project to the Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and then manage implementation, independent testing, permitted repairs and preview delivery. Your standing authorization covers the project’s approvals, so none of them waits for you; I will ask here only if a requirement needs your decision. I will report the verified result here. You can close this page.');
     return reply(created, 'I’ve delegated a persistent project to the Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and request scoped coding approval. After approval, the durable project worker will manage implementation, independent testing, permitted repairs and preview delivery, then report the verified result here. You can close this page.');
