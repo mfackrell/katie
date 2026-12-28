@@ -647,14 +647,43 @@ test('semantic software-build intake marks a new project even when lexical start
   });
   for (const message of [
     'Commission a NEW Developer Orchestrator project to build a compliance dashboard.',
+    'Commission a NEW Developer Orchestrator project to trace and correct intake routing through durable tracking.',
     'Could you put together a web app for inventory planning?',
     'I want you to ship a browser game with local multiplayer.',
+    'For this chat, the work I need is a new developer project that repairs intake routing end to end.',
   ]) {
     const result = await run(message);
     assert.equal(result.softwareBuildIntent, true, message);
     assert.equal(result.newSoftwareProject, true, message);
     assert.equal(result.clarification, null, message);
   }
+});
+
+test('semantic ambiguity keeps clarification and does not mark a new project', async () => {
+  const f = fixture();
+  const clarification = 'Does this start a new project or amend the current one?';
+  const result = await vm.runInNewContext(compile(`(async()=>{${contextResolutionBlock}
+    return {softwareBuildIntent,newSoftwareProject,clarification:pdfProgress.projectClarification ?? null};})()`), {
+    ...f.globals, ...f.helpers,
+    message: 'I want you to ship this, but I might mean either a new project or the current one.',
+    actorId: ACTOR_ID, chatId: CHAT_ID,
+    taskProgressUserMessageId: 'semantic-ambiguous', taskProgressAssistantMessageId: 'semantic-answer',
+    priorTaskProgress: f.helpers.emptyTaskProgress(), attachmentHistory: [], history: [],
+    newAttachments: [], freshVideoReferences: [], catalog: [], timelineActive: false,
+    request: { headers: { get: () => 'semantic-request' } },
+    currentAgentTask: () => null,
+    getAvailableProviders: () => [{ listModels: async () => [] }],
+    selectControlPlaneDecisionModels: () => [],
+    startProjectIntent: () => false,
+    resolveProjectTransition: async (_text, _context, options) => {
+      options.onExecutionKind?.({ kind: 'software_build', sourceQuote: 'ambiguous-semantic' });
+      return { action: 'ambiguous', clarification };
+    },
+    developerConversation: true,
+  });
+  assert.equal(result.softwareBuildIntent, true);
+  assert.equal(result.newSoftwareProject, false);
+  assert.equal(result.clarification, clarification);
 });
 
 test('semantic intake does not mark a duplicate new project when one is already saved in context', async () => {
