@@ -10,7 +10,7 @@
 ## Immutable revision context
 
 - Approved baseline SHA: `ef4fffab39b72c3c90c210b35d774fadc0c71b5c`.
-- Current implementation/review SHA: `b072052d1d0838f322a9fdb6c844c8000205490a`.
+- Current implementation/review SHA: `fefa81ca090671bd73c30bcfdd66e7bcc7be0dcd`.
 - Baseline ancestry check: `git merge-base --is-ancestor ef4fffab39b72c3c90c210b35d774fadc0c71b5c HEAD` returned success.
 
 ## Checks executed in this repair worker
@@ -23,7 +23,7 @@ Observed local result in this worker: `2` test files passed, `9` tests passed.
 
 - Source: `/trusted/review-findings.txt`.
 - Deterministic stages: `typecheck passed`, `gate passed`, `browser passed`, `visual passed`, `game-model skipped`.
-- Visual review bundle references `headSha: b072052d1d0838f322a9fdb6c844c8000205490a`.
+- Visual review bundle references `headSha: fefa81ca090671bd73c30bcfdd66e7bcc7be0dcd`.
 
 ## Independent QA acceptance package requirements
 
@@ -42,6 +42,6 @@ Observed local result in this worker: `2` test files passed, `9` tests passed.
 
 ## Reviewer findings addressed in this repair
 
-- Updated all immutable-SHA references to the current reviewed HEAD `b072052d1d0838f322a9fdb6c844c8000205490a`.
+- Updated all immutable-SHA references to the current reviewed HEAD `fefa81ca090671bd73c30bcfdd66e7bcc7be0dcd`.
 - Added concrete routed-turn evidence rows and release-linkage status entries in `provenance-competitive-play.md`.
 - Preserved production-only sign-off requirements: completion remains blocked until authenticated production provenance, competitive-play records, and deployed-SHA linkage artifacts are attached by independent QA/release governance.
