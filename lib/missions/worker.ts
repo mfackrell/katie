@@ -50,7 +50,7 @@ export function deliveryReviewPhase(kind:unknown){
  if(kind!=='development'&&kind!=='assessment')return '';
  const scope=kind==='development'?'Review this implementation and its tests. Preview and release verification follow development.':
   'Review the integrated candidate and actual deployed preview evidence. Require the complete preview contract now.';
- return '\n'+scope+' Require every check due at this stage. For a production-only requirement, identify the exact later live check and the evidence that it is wired into the governed release. If that coverage is missing, report an actionable test or implementation defect. Never count a future check as passed, infer a production result from a draft, or demand an already merged production commit as a prerequisite for its own review. Preserve all independent findings. Only verified live results establish delivery.';
+ return '\n'+scope+' Require every check due at this stage. For a production-only requirement, identify the exact later live check and the evidence that it is wired into the governed release. If that coverage is missing, report an actionable test or implementation defect. Never count a future check as passed, infer a production result from a draft, or demand an already merged production commit as a prerequisite for its own review. Checks are evidence of the outcome, never the outcome: code, an element, a text or a style that exists only so that a check finds it, or a test that replaces the behaviour it claims to prove, is a defect also when every check passes. Preserve all independent findings. Only verified live results establish delivery.';
 }
 
 const BASE=WORKER_BASE;

@@ -91,6 +91,7 @@ test('worker, reviewer, manager and planner are told what is due before a deploy
  assert.match(child,/exists only so that a check finds it.* are defects, also when every check passes/);
  assert.match(child,/allowance\+phaseStandard\+functionStandard\+\(reviewing/,'every phase, not only the reviews');
  assert.match(read('lib/projects/organization.ts'),/Never reject an attempt for deployment evidence that cannot exist yet/);
+ assert.match(read('lib/missions/worker.ts'),/exists only so that a check finds it, .* is a defect also when every check passes/);
  const plan=read('lib/missions/specification-repair-request.ts');
  assert.match(plan,/an element, a text or a style that this work would create only so that the contract finds it/);assert.match(plan,/begins with "After deployment:"/);
 });
