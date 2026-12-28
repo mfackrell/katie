@@ -52,7 +52,7 @@ type StoredLearning={version:typeof VERSION;config_sha256:string;checked_at:stri
 export type MaintainedModelEvidence={
   checked_at:string;
   feedback:Array<SourceFeedback & {request_id:string;provider:string;model:string;intent:string;task_excerpt:string;verified_at:string}>;
-  measurements:Array<MaintainedResponseObservation["measurements"] & {request_id:string;observed_at:string;verified_at:string;source_intent:string}>;
+  measurements:Array<MaintainedResponseObservation["measurements"] & {effort?:string;delivery?:MaintainedResponseObservation["kind"];request_id:string;observed_at:string;verified_at:string;source_intent:string}>;
   sample_count:number;
   ratings:Partial<Record<CapabilityDimension,CapabilityRating>>;
   rating_sources:Record<string,CapabilityRatingSource>;
@@ -413,7 +413,10 @@ export function createCapabilityLearningMaintainer(config:CapabilityLearningConf
       return {checked_at:raw.checked_at,sample_count:rows.length,ratings,rating_sources,
         feedback:rows.flatMap(row=>row.feedback.filter(event=>event.source!=="internal_review"||event.outcome==="negative").map(event=>({...event,request_id:row.request_id,provider:row.provider,model:row.resolved_model_id,
           intent:row.source_intent,task_excerpt:row.task_excerpt,verified_at:row.verified_at}))).sort((a,b)=>stamp(b.observed_at)-stamp(a.observed_at)).slice(0,16),
-        measurements:rows.slice(0,12).map(row=>({...row.measurements,request_id:row.request_id,observed_at:row.observed_at,verified_at:row.verified_at,source_intent:row.source_intent}))};
+        measurements:rows.slice(0,12).map(row=>({...row.measurements,
+          ...(row.requested_model_id===row.resolved_model_id && typeof row.runtime_configuration?.effort==="string"
+            ? {effort:row.runtime_configuration.effort.toLowerCase(),delivery:row.kind} : {}),
+          request_id:row.request_id,observed_at:row.observed_at,verified_at:row.verified_at,source_intent:row.source_intent}))};
     },
   };
 }
