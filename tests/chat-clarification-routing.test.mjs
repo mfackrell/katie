@@ -69,6 +69,7 @@ const reviewBlock = code(ancestor(call('runRequiredDraftReview'), ts.isIfStateme
 const escalationGuard = code(statement(declaration('escalatedConversation')));
 const completionBlock = blockBetween(statement(call('applyAssistantToTaskProgress')),
   ancestor(call('resolvePendingReviewClarification'), ts.isIfStatement));
+const projectRelayBlock = blockBetween(statement(declaration('explicitProjectControl')), statement(declaration('projectReply')));
 const contentCall = unique(findNodes(node => ts.isCallExpression(node) &&
   ts.isIdentifier(node.expression) && node.expression.text === 'emitChunk' &&
   node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0]) &&
@@ -126,7 +127,7 @@ function fixture() {
     return Response.json(matches.slice(0, Number(url.searchParams.get('limit') ?? matches.length)));
   };
   const modules = new Map();
-  const globals = { developerConversation:false, developerConversationNote:()=>null, isProjectResumeIntent:()=>false, boundDeveloperModification:false, savedBenchmarkProject:null, benchmarkIntake:false, benchmarkRelay:false,imageFollowup:null, selfToolsEnabled: false, selfInspectionRequest: false, AbortController, setTimeout, clearTimeout, performance, requestImages:[], isProjectStopIntent:text=>text === "Stop the coding project", startProjectIntent:()=>false, followupProjectIntent:()=>false, URL, Response, Date, Map, Set, console: quietConsole, fetch,
+  const globals = { developerConversation:false, developerConversationNote:()=>null, isProjectResumeIntent:()=>false, boundDeveloperModification:false, savedBenchmarkProject:null, benchmarkIntake:false, benchmarkRelay:false,imageFollowup:null, selfToolsEnabled: false, selfInspectionRequest: false, AbortController, setTimeout, clearTimeout, performance, requestImages:[], isProjectStopIntent:text=>text === "Stop the coding project", startProjectIntent:()=>false, followupProjectIntent:()=>false, pastedConversationOffered:()=>false, URL, Response, Date, Map, Set, console: quietConsole, fetch,
     // These protocol fixtures exercise route decisions; durable accounting and
     // authenticated resume are covered by the standalone workflow tests.
     workflowTimestamp: () => '2026-10-28T00:00:00.000Z',
@@ -623,6 +624,123 @@ test('unreadable attachment with explicit project request still requests clarifi
     return {clarification: pdfProgress.projectClarification ?? null};
   })()`), context);
   assert.match(result.clarification, /could not read this upload/);
+});
+
+test('semantic software-build intake marks a new project even when lexical start detection misses phrasing', async () => {
+  const f = fixture();
+  const run = async message => vm.runInNewContext(compile(`(async()=>{${contextResolutionBlock}
+    return {softwareBuildIntent,newSoftwareProject,clarification:pdfProgress.projectClarification ?? null};})()`), {
+    ...f.globals, ...f.helpers, message, actorId: ACTOR_ID, chatId: CHAT_ID,
+    taskProgressUserMessageId: 'semantic-intake', taskProgressAssistantMessageId: 'semantic-answer',
+    priorTaskProgress: f.helpers.emptyTaskProgress(), attachmentHistory: [], history: [],
+    newAttachments: [], freshVideoReferences: [], catalog: [], timelineActive: false,
+    request: { headers: { get: () => 'semantic-request' } },
+    currentAgentTask: () => null,
+    getAvailableProviders: () => [{ listModels: async () => [] }],
+    selectControlPlaneDecisionModels: () => [],
+    startProjectIntent: () => false,
+    resolveProjectTransition: async (_text, _context, options) => {
+      options.onExecutionKind?.({ kind: 'software_build', sourceQuote: message });
+      return undefined;
+    },
+    developerConversation: true,
+  });
+  for (const message of [
+    'Commission a NEW Developer Orchestrator project to build a compliance dashboard.',
+    'Could you put together a web app for inventory planning?',
+    'I want you to ship a browser game with local multiplayer.',
+  ]) {
+    const result = await run(message);
+    assert.equal(result.softwareBuildIntent, true, message);
+    assert.equal(result.newSoftwareProject, true, message);
+    assert.equal(result.clarification, null, message);
+  }
+});
+
+test('semantic intake does not mark a duplicate new project when one is already saved in context', async () => {
+  const f = fixture();
+  const result = await vm.runInNewContext(compile(`(async()=>{${contextResolutionBlock}
+    return {softwareBuildIntent,newSoftwareProject,savedProjectChange};})()`), {
+    ...f.globals, ...f.helpers,
+    message: 'Commission a new developer project to add reporting exports.',
+    actorId: ACTOR_ID, chatId: CHAT_ID,
+    taskProgressUserMessageId: 'semantic-duplicate', taskProgressAssistantMessageId: 'semantic-answer',
+    priorTaskProgress: f.helpers.emptyTaskProgress(), attachmentHistory: [], history: [],
+    newAttachments: [], freshVideoReferences: [], catalog: [], timelineActive: false,
+    request: { headers: { get: () => 'semantic-request' } },
+    currentAgentTask: () => null,
+    getAvailableProviders: () => [{ listModels: async () => [] }],
+    selectControlPlaneDecisionModels: () => [],
+    startProjectIntent: () => false,
+    savedBenchmarkProject: { id: 'saved-project-id', status: 'running', phase: 'delivery', objective: 'Build app', actor_id: ACTOR_ID, chat_id: CHAT_ID },
+    projectConversationContext: () => ({ userMessageId: 'saved-project-id', text: 'Build app' }),
+    savedProjectForTurn: () => ({ userMessageId: 'saved-project-id', text: 'Build app' }),
+    resolveProjectTransition: async (_text, _context, options) => {
+      options.onExecutionKind?.({ kind: 'software_build', sourceQuote: 'Commission a new developer project to add reporting exports.' });
+      return undefined;
+    },
+    developerConversation: true,
+  });
+  assert.equal(result.softwareBuildIntent, true);
+  assert.equal(result.newSoftwareProject, false);
+  assert.equal(result.savedProjectChange, true);
+});
+
+test('project relay honors semantic software-build gating for owner and blocks guests and ambiguity', async () => {
+  const runRelay = async ({ isGuestSession, clarification }) => {
+    let calls = 0;
+    const result = await vm.runInNewContext(compile(`(async()=>{${projectRelayBlock}
+      return {explicitProjectControl,projectReply};})()`), {
+      isGuestSession,
+      message: 'Commission a NEW Developer Orchestrator project to build a compliance dashboard.',
+      startProjectIntent: () => false,
+      followupProjectIntent: () => false,
+      isProjectStopIntent: () => false,
+      isProjectResumeIntent: () => false,
+      savedDeveloperCommand: false,
+      boundDeveloperModification: false,
+      pdfProgress: { projectClarification: clarification },
+      executiveReply: null,
+      developerConversation: true,
+      isProjectStopRequest: false,
+      benchmarkRelay: false,
+      softwareBuildIntent: true,
+      developerControl: false,
+      standaloneFragment: false,
+      specialistReply: null,
+      financeReply: null,
+      developmentReply: null,
+      currentAgentTask: () => null,
+      savedDraftReply: null,
+      newAttachments: [],
+      requestImages: [],
+      actorId: ACTOR_ID,
+      chatId: CHAT_ID,
+      developerReading: { turn: { control: 'none', pasted: false } },
+      effectiveRepoId: null,
+      savedProjectChange: false,
+      newSoftwareProject: true,
+      savedBenchmarkProject: null,
+      requestId: 'relay-request',
+      attachmentHistory: [],
+      requestTracked: true,
+      handleProjectChat: async () => {
+        calls++;
+        return 'relayed';
+      },
+    });
+    return { ...result, calls };
+  };
+  const owner = await runRelay({ isGuestSession: false, clarification: undefined });
+  assert.equal(owner.explicitProjectControl, false);
+  assert.equal(owner.projectReply, 'relayed');
+  assert.equal(owner.calls, 1);
+  const guest = await runRelay({ isGuestSession: true, clarification: undefined });
+  assert.equal(guest.projectReply, null);
+  assert.equal(guest.calls, 0);
+  const ambiguous = await runRelay({ isGuestSession: false, clarification: 'Which project should I use?' });
+  assert.equal(ambiguous.projectReply, null);
+  assert.equal(ambiguous.calls, 0);
 });
 
 test('actual route restores original drafts on resume and subsequent same-project turns without crossing the next project boundary', async () => {
