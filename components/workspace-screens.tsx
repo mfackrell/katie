@@ -196,6 +196,9 @@ export function HomeScreen() {
     .slice(0, 5);
   return (
     <div className="mx-auto max-w-5xl px-5 py-10 sm:px-10">
+      <p data-testid="developer-intake-root" className="mb-3 text-xs text-zinc-500">
+        Developer intake workspace
+      </p>
       <Heading
         title="Welcome back"
         description="Continue your work or ask Katie for something new."

@@ -17,10 +17,22 @@ export function selfCodeChangeIntent(text: string): boolean {
 }
 export function startProjectIntent(text: string) {
  if(selfCodeChangeIntent(text))return true;
- const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start)\b/i.test(text);
- const desire=/^\s*I (?:want|need|would like)\b/i.test(text) && !/^.{0,100}\b(?:explain|understand|learn|discuss|describe|whether|capable|how to)\b/i.test(text.split(/[.!?]\s/)[0]);
- const artifact=/^(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:I (?:want|need|would like)(?: you to)?|create|make|develop|prepare|write|give|provide)\s+(?:me\s+)?(?:(?:a|an|the|project|technical|design|status)\s+)*(?:summary|report|explanation|overview|proposal|plan|architecture|tutorial|guide|analysis)\b/i.test(text);
- return !artifact && (direct||desire) && /\b(?:browser|website|web app|application|app|game|dashboard|portal|software|program|API|interface|frontend|front end|backend|back end|endpoint|component|screen|landing page)\b/i.test(text) && !/^.{0,80}\b(?:do not|don't|never|not asking you to)\s+(?:want to |you to )?(?:build|create|develop|make|implement|start)\b/i.test(text);
+ const normalized=text.trim();if(!normalized)return false;
+ const firstSentence=normalized.split(/[.!?]\s/)[0]??normalized;
+ const action=/\b(?:build|create|develop|recreate|re-create|make|implement|launch|start|commission|ship|put together)\b/i;
+ const softwareObject=/\b(?:project|browser|website|web app|application|app|game|dashboard|portal|software|program|API|interface|frontend|front end|backend|back end|endpoint|component|screen|landing page|tool|feature|orchestrator)\b/i;
+ const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start|commission|ship|put together)\b/i.test(normalized);
+ const desire=/^\s*(?:I|We)\s+(?:want|need|would like|would love)\b(?:\s+you\s+to)?\s*(?:(?:build|create|develop|make|implement|launch|start|commission|ship|put together)\b)?/i.test(normalized)
+   && !/^.{0,140}\b(?:explain|understand|learn|discuss|describe|whether|capable|how to)\b/i.test(firstSentence);
+ const nonCommandObjective=/^\s*(?:there needs to be|there should be|it needs|we need)\b/i.test(normalized);
+ const artifact=action.test(firstSentence) && /\b(?:summary|report|explanation|overview|proposal|plan|architecture|tutorial|guide|analysis)\b/i.test(normalized)
+   || /^(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:I (?:want|need|would like)(?: you to)?|create|make|develop|prepare|write|give|provide)\s+(?:me\s+)?(?:(?:a|an|the|project|technical|design|status)\s+)*(?:summary|report|explanation|overview|proposal|plan|architecture|tutorial|guide|analysis)\b/i.test(normalized);
+ const nonAction=/^(?:what|why|how)\b/i.test(firstSentence)
+   || /^(?:if|suppose|imagine|hypothetically)\b/i.test(firstSentence)
+   || /^(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:explain|describe|discuss|compare|review|inspect|analy[sz]e|assess|summari[sz]e)\b/i.test(firstSentence)
+   || /^.{0,120}\b(?:do not|don't|never|not asking you to|without)\b.{0,90}\b(?:build|create|develop|make|implement|start|launch|ship|commission|put together)\b/i.test(firstSentence)
+   || (/\b(?:quote|quoted|example|for example|summary of)\b/i.test(firstSentence) && /["“”'`].{0,240}\b(?:build|create|develop|make|implement|start|launch|ship|commission|put together)\b.{0,240}["“”'`]/i.test(firstSentence));
+ return softwareObject.test(normalized) && !artifact && !nonAction && (direct||desire||nonCommandObjective);
 }
 export function gameProjectIntent(text:string) {
  const dataArtifact=/\b(?:dashboard|tracker|analytics|portal|catalog|store|website|site|collection|library|blog|directory|forum|wiki|app|application|software)\b/i.test(text);
@@ -127,20 +139,23 @@ export async function handleProjectChat(input: {
     // A fixed command keeps working without a model. Everything else is read by meaning.
     const command = spoken ?? (!pasted && (meant === 'stop' || meant === 'pause' || meant === 'resume') ? meant : null);
     if (!command && meant === 'unavailable') return 'I could not read that message reliably just now, so nothing was started, changed or stopped. Please send it again.';
-    const pending = history.some(m => m.role === 'assistant' && marker.test(m.content) && !['completed', 'stopped','failed'].includes(m.content.match(marker)![1]));
-    const newSoftwareProject=input.newSoftwareProject===true && input.softwareBuildIntent===true;
-    const start = newSoftwareProject || startProjectIntent(text), follow = followupProjectIntent(text), control = /\b(?:project|progress|status|pause|stop|resume|continue|approve|game|edition|requirement|keyboard|multiplayer)\b|^go ahead|how.{0,12}going/i.test(text);
-    if (!pending && !start && !follow && !control && !command && meant === 'none' && !pasted && !input.savedProjectId && !projectModificationIntent(text))
-        return null;
     const p = await projectForChat(input.actorId, input.chatId);
     if (p && (p.actor_id !== input.actorId || p.chat_id !== input.chatId)) throw Error('Saved project ownership changed');
     if (input.savedProjectId && p?.id !== input.savedProjectId) throw Error('Saved project changed; retry against the current project');
+    const pending = history.some(m => m.role === 'assistant' && marker.test(m.content) && !['completed', 'stopped','failed'].includes(m.content.match(marker)![1]));
+    const live = !!p && !['completed', 'stopped', 'failed'].includes(p.status);
+    const newSoftwareProject=input.newSoftwareProject===true && input.softwareBuildIntent===true;
+    const follow = followupProjectIntent(text);
+    const semanticStart = input.softwareBuildIntent===true && meant === 'none' && !pasted;
+    const start = newSoftwareProject || startProjectIntent(text) || !live && semanticStart;
+    const control = /\b(?:project|progress|status|pause|stop|resume|continue|approve|game|edition|requirement|keyboard|multiplayer)\b|^go ahead|how.{0,12}going/i.test(text);
+    if (!pending && !start && !follow && !control && !command && meant === 'none' && !pasted && !input.savedProjectId && !projectModificationIntent(text))
+        return null;
     const reply = (p: Project, body: string) => projectMessage(p.id, p.status, body);
     const mutate = async (action: string, opts: Record<string, unknown> = {}) => {
         const resumeHash = action === 'resume' ? await preflightManagementResume(p!) : null;
         return projectRpc<Project>('control_work_project', { p_id: p!.id, p_actor: input.actorId, p_chat: input.chatId, p_action: action, ...opts, ...(resumeHash ? {p_hash: resumeHash} : {}) });
     };
-    const live = !!p && !['completed', 'stopped', 'failed'].includes(p.status);
     if (!spoken && !pasted && live && meant === 'unclear')
         return reply(p!, 'Do you want me to stop this project, pause it, or leave it as it is? Nothing has changed yet.');
     if (!live && (command === 'stop' || command === 'pause'))
@@ -286,6 +301,8 @@ export async function handleProjectChat(input: {
       p_objective:objective,p_repository:projectRepository,
       ...(fullTakeEleven?{p_trial:fullTrial,p_baseline:'0015bcdb8ac9ad94b7c74d1a4cd76737903b1319',p_model:'gpt-5.3-codex'}:{})
     });
+    if (!created || created.actor_id !== input.actorId || created.chat_id !== input.chatId)
+        return 'I interpreted this as a request to start a software project, but I could not confirm a durable project record in this conversation yet. Nothing has been reported as started. Please retry this request.';
     if (await standingDecides(created))
         return reply(created, 'I’ve delegated a persistent project to the Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and then manage implementation, independent testing, permitted repairs and preview delivery. Your standing authorization covers the project’s approvals, so none of them waits for you; I will ask here only if a requirement needs your decision. I will report the verified result here. You can close this page.');
     return reply(created, 'I’ve delegated a persistent project to the Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and request scoped coding approval. After approval, the durable project worker will manage implementation, independent testing, permitted repairs and preview delivery, then report the verified result here. You can close this page.');
