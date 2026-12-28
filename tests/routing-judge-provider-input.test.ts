@@ -274,7 +274,7 @@ test('effort evidence requires the exact eligible model and verified level', () 
   assert.equal(checkEffort(offer,'openai:gpt-6.2-sol-latest','default'),undefined);
   assert.deepEqual(effortEvidence([profiles[0]],new Map([['openai:gpt-6.2-sol',true]])),{});
   const schema = judgeSchema(['general-text'],['text'],true,['reasoned_inference'],true,true,true);
-  assert.ok(schema.properties.selected.required.includes("effort"));
+  assert.match(JSON.stringify(schema.properties.selected), /"required":\[[^\]]*"effort"/);
 });
 
 for (const [label,model] of [['openai-responses','gpt-6.2-sol'],['anthropic','claude-opus-5-6'],

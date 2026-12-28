@@ -162,7 +162,7 @@ for (const resumed of [true, false]) test(`pre-change ${resumed ? 'explicit resu
   });
 });
 
-for (const contract of ['two-stage-v1', 'consolidated-four-judge-v1', 'single-round-four-judge-v2', 'single-round-four-judge-v3', 'single-round-four-judge-v5', 'single-round-four-judge-v6', 'single-round-four-judge-v7', 'single-round-four-judge-v8', 'single-round-four-judge-v9', 'single-round-four-judge-v10', 'single-round-four-judge-v11', 'single-round-four-judge-v12', 'single-round-four-judge-v13', 'single-round-four-judge-v14', 'single-round-four-judge-v15', 'single-round-four-judge-v16'] as const)
+for (const contract of ['two-stage-v1', 'consolidated-four-judge-v1', 'single-round-four-judge-v2', 'single-round-four-judge-v3', 'single-round-four-judge-v5', 'single-round-four-judge-v6', 'single-round-four-judge-v7', 'single-round-four-judge-v8', 'single-round-four-judge-v9', 'single-round-four-judge-v10', 'single-round-four-judge-v11', 'single-round-four-judge-v12', 'single-round-four-judge-v13', 'single-round-four-judge-v14', 'single-round-four-judge-v15', 'single-round-four-judge-v16', 'single-round-four-judge-v17'] as const)
   for (const resumed of [true, false]) test(`saved ${contract} survives ${resumed ? 'explicit resume' : 'expired-lease reclaim'} without reinterpreting retained work`, async () => {
     const retained = { [marker]: contract, 'initial-context': { memo: 'frozen' },
       'routing-execution-decision:v1': { provider: 'grok', modelId: 'grok-4.3', source: 'retained-fixture' } };
@@ -267,7 +267,7 @@ test('direct scoped routing without an actual saved workflow defaults to the new
 });
 
 const inventory = { openai: ['gpt-5.4', 'gpt-4o-mini'], anthropic: ['claude-sonnet-4-6'],
-  google: ['gemini-2.5-flash'], grok: ['grok-4.3'] } as const;
+  google: ['gemini-2.5-flash'], grok: ['grok-4.3','grok-4.7'] } as const;
 function snapshot(): Map<LlmProvider['name'], RegistryRoutingModel[]> {
   return new Map(Object.entries(inventory).map(([provider, models]) => [provider as LlmProvider['name'], models.map(model => ({
     provider_name: provider, model_id: model, pricing_status: 'verified', capability_status: 'verified',
@@ -313,7 +313,9 @@ async function routedFixture(savedContract: StandaloneRoutingDecisionContract | 
         'only the original exact activity keys may consume fixture responses');
       const output = isClassifier ? classified : legacy ? selection : { ...selection, understanding: { ...classified,
         response_constraints: 'Preserve the saved assumptions without unsupported claims.', required_capabilities: ['text'] } };
-      return { text: JSON.stringify(output), provider: name, model: params.modelId! };
+      const vote = savedContract ? output : {...output, selected:{provider:'grok',model:'grok-4.7',
+        effort:attempt.attemptKey.endsWith('_0:0')?'max':attempt.attemptKey.endsWith('_1:0')?'low':'high'}};
+      return { text: JSON.stringify(vote), provider: name, model: params.modelId! };
     } } as LlmProvider));
   try {
     const initial = legacy ? saved({ 'initial-context': { memo: 'frozen' } })
@@ -327,7 +329,8 @@ async function routedFixture(savedContract: StandaloneRoutingDecisionContract | 
         const decision = await chooseProvider(message, 'Actor voice: precise. Saved memo: preserve its financial assumptions.', providers,
           { modelRegistrySnapshot: snapshot(), routing_mode: 'best_value' });
         assert.equal(decision.explainer?.selected_source, 'llm-primary');
-        assert.equal(decision.provider.name, selection.selected.provider); assert.equal(decision.modelId, selection.selected.model);
+        assert.equal(decision.provider.name, selection.selected.provider); assert.equal(decision.modelId, savedContract ? selection.selected.model : 'grok-4.7');
+        assert.equal(decision.answerEffort, savedContract ? undefined : 'high');
         assert.equal(decision.resolvedIntent.intent, classified.intent);
         assert.equal(decision.resolvedIntent.complexity, classified.complexity);
         assert.equal(decision.authority, 'llm');
@@ -364,6 +367,11 @@ test(`${contract ? 'saved ' + contract : 'fresh single-round work'} uses four jo
     assert.match(call.params.user, contract === 'consolidated-four-judge-v1'
       ? /CONSOLIDATED DECISION:/ : /ONE judgment/);
     const input = JSON.parse(call.params.user.slice(call.params.user.lastIndexOf('\n\n') + 2));
+    assert.equal(Boolean(input.candidate_matrix.artificialAnalysis), !contract);
+    if (!contract) {
+      assert.equal(input.candidate_matrix.artificialAnalysis.byModel['grok:grok-4.7'].high[0],34);
+      assert.ok(call.params.user.includes('selected.effort'));
+    }
     assert.equal(Object.hasOwn(input, 'intent'), false); assert.equal(Object.hasOwn(input, 'understanding'), false);
     assert.equal(Boolean(call.params.routingJudgeChatSchema), !contract || contract === 'single-round-four-judge-v13' || contract === 'single-round-four-judge-v14' || contract === 'single-round-four-judge-v15' || contract === 'single-round-four-judge-v16');
     assert.equal(Boolean(call.params.routingJudgeMessageSchema), !contract || contract === 'single-round-four-judge-v15' || contract === 'single-round-four-judge-v16');
