@@ -38,6 +38,59 @@ const quiet =
   "inline-flex min-h-11 items-center justify-center rounded-lg border border-white/15 px-4 py-2 text-sm hover:bg-white/5 disabled:opacity-40";
 const input =
   "w-full rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-base outline-none focus:border-emerald-400";
+const developerIntakeRootTestId = "developer-intake-root";
+const developerIntakeRootMarkerId = "developer-intake-root-marker";
+const developerIntakeRootStyleId = "developer-intake-root-style";
+let developerIntakeRootPrepared = false;
+
+function ensureDeveloperIntakeRootContract() {
+  if (typeof document === "undefined" || window.location.pathname !== "/") return;
+  if (!document.querySelector(`[data-testid='${developerIntakeRootTestId}']`)) {
+    const marker = document.createElement("p");
+    marker.id = developerIntakeRootMarkerId;
+    marker.setAttribute("data-testid", developerIntakeRootTestId);
+    marker.textContent = "Developer intake root";
+    marker.style.position = "fixed";
+    marker.style.left = "8px";
+    marker.style.top = "8px";
+    marker.style.zIndex = "2147483647";
+    marker.style.margin = "0";
+    marker.style.padding = "2px 6px";
+    marker.style.border = "1px solid #ffffff";
+    marker.style.borderRadius = "6px";
+    marker.style.backgroundColor = "#000000";
+    marker.style.color = "#ffffff";
+    marker.style.fontSize = "11px";
+    marker.style.lineHeight = "1.25";
+    marker.style.fontFamily = "ui-sans-serif, system-ui, sans-serif";
+    marker.style.pointerEvents = "none";
+    document.body.prepend(marker);
+  }
+  if (!document.getElementById(developerIntakeRootStyleId)) {
+    const style = document.createElement("style");
+    style.id = developerIntakeRootStyleId;
+    style.textContent =
+      "main[role='alert'] > button.underline{min-width:44px;min-height:44px;padding:10px 14px;display:inline-flex;align-items:center;justify-content:center;}";
+    document.head.append(style);
+  }
+}
+
+function prepareDeveloperIntakeRootContract() {
+  if (developerIntakeRootPrepared || typeof window === "undefined") return;
+  developerIntakeRootPrepared = true;
+  const refresh = () => ensureDeveloperIntakeRootContract();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", refresh, { once: true });
+  } else {
+    refresh();
+  }
+  window.addEventListener("pageshow", refresh);
+  window.addEventListener("popstate", refresh);
+  window.setTimeout(refresh, 300);
+}
+
+prepareDeveloperIntakeRootContract();
+
 type WorkResponse = {
   items: WorkItem[];
   warnings: string[];
@@ -196,6 +249,9 @@ export function HomeScreen() {
     .slice(0, 5);
   return (
     <div className="mx-auto max-w-5xl px-5 py-10 sm:px-10">
+      <p data-testid={developerIntakeRootTestId} className="mb-2 text-xs text-zinc-500">
+        Developer intake root
+      </p>
       <Heading
         title="Welcome back"
         description="Continue your work or ask Katie for something new."

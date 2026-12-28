@@ -1,24 +1,75 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
-import {runInNewContext} from "node:vm";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 
-const source=readFileSync("lib/developer/project-conversation.ts","utf8");
-const from=source.indexOf("export function selfCodeChangeIntent");
-const to=source.indexOf("export function startProjectIntent",from);
-assert.ok(from >= 0 && to > from);
-const declaration=source.slice(from,to)
-  .replace("export function selfCodeChangeIntent(text: string): boolean", "function selfCodeChangeIntent(text)");
-const matches=runInNewContext(declaration+"\nselfCodeChangeIntent",{});
+const source = readFileSync("lib/developer/project-conversation.ts", "utf8");
+const from = source.indexOf("export function selfCodeChangeIntent");
+const to = source.indexOf("export function gameProjectIntent", from);
+assert.ok(from >= 0 && to > from, "intent helpers must remain in source order");
 
-test("clear instructions to edit Katie source are eligible for managed development",()=>{
- for(const message of ["Fix your GitHub repository routing code", "Please modify Katie's source code to restore self-inspection", "Update your codebase to fix the bug"]){
-  assert.equal(matches(message),true,message);
- }
- assert.match(source,/export function startProjectIntent\(text: string\) \{\s*if\(selfCodeChangeIntent\(text\)\)return true/);
+const declarations = source
+  .slice(from, to)
+  .replace(/export function selfCodeChangeIntent\(text: string\): boolean/, "function selfCodeChangeIntent(text)")
+  .replace(/export function startProjectIntent\(text: string\)/, "function startProjectIntent(text)");
+
+const intents = runInNewContext(`${declarations}\n({ selfCodeChangeIntent, startProjectIntent })`, {}) as {
+  selfCodeChangeIntent: (text: string) => boolean;
+  startProjectIntent: (text: string) => boolean;
+};
+
+test("clear instructions to edit Katie source are eligible for managed development", () => {
+  for (const message of [
+    "Fix your GitHub repository routing code",
+    "Please modify Katie's source code to restore self-inspection",
+    "Update your codebase to fix the bug",
+  ]) {
+    assert.equal(intents.selfCodeChangeIntent(message), true, message);
+  }
 });
-test("questions and prohibitions do not activate self-code write intent",()=>{
- for(const message of ["Why can't you inspect your repository?", "Show me your GitHub code", "Review your backend code read-only", "Do not modify your repository", "Fix this proposal", "it"]){
-  assert.equal(matches(message),false,message);
- }
+
+test("questions and prohibitions do not activate self-code write intent", () => {
+  for (const message of [
+    "Why can't you inspect your repository?",
+    "Show me your GitHub code",
+    "Review your backend code read-only",
+    "Do not modify your repository",
+    "Fix this proposal",
+    "it",
+  ]) {
+    assert.equal(intents.selfCodeChangeIntent(message), false, message);
+  }
+});
+
+test("project-start lexical candidate accepts broad paraphrases", () => {
+  for (const message of [
+    "Commission a NEW Developer Orchestrator project to build a compliance dashboard.",
+    "Commission a NEW Developer Orchestrator project to trace and correct intake routing through durable tracking.",
+    "Build a new Developer Orchestrator project to trace startProjectIntent through durable dispatch gating.",
+    "Recreate Fortress America in a browser with AI and human opponents.",
+    "Could you put together a web app for inventory planning?",
+    "I want you to ship a browser game with local multiplayer.",
+    "I need a software portal for project intake tracking.",
+    "The work I need is a new developer project that repairs intake routing and durable tracking.",
+  ]) {
+    assert.equal(intents.startProjectIntent(message), true, message);
+  }
+});
+
+test("project-start lexical candidate rejects non-action and ambiguous wording", () => {
+  for (const message of [
+    "Can you explain how to build a browser game?",
+    "If I asked you to build a portal, what would you do?",
+    "Do not build a web app for this.",
+    "Could you put together a prompt to ship a browser game?",
+    "Please give me wording for a request to commission a new project.",
+    "Create a summary of this project status.",
+    'The client said "Commission a NEW Developer Orchestrator project" yesterday.',
+    '"Build me a web app" is what she asked in that pasted chat.',
+    "Inspect this existing codebase and explain the bug.",
+    "What I need is to understand how intake routing works.",
+    "Can you build something for me?",
+  ]) {
+    assert.equal(intents.startProjectIntent(message), false, message);
+  }
 });
