@@ -25,9 +25,17 @@ export function compactNativeLifecycle(value){
  return {...value,review:compactNativeEvidence(value.review,'findings'),finalReview:compactNativeEvidence(value.finalReview,'findings')};
 }
 
+// What a repair changed, as far as it counts as progress: documentation alone never resolves a failure of the software. Where
+// documentation is all that a project may change, it is the work, and every change counts.
+const documentation=path=>/\.(?:md|mdx|txt)$/i.test(path);
+export function nativeProgressIdentity(listing,tree,allowedPaths=[]){
+ if(allowedPaths.length&&allowedPaths.every(path=>documentation(path)||path.startsWith('docs/')))return tree;
+ return createHash('sha256').update(listing.split('\n').filter(line=>!documentation(line)).join('\n')).digest('hex');
+}
+
 // Shared trusted control path. runPhase owns fresh authority/capacity admission;
 // neither this controller nor recovery can grant authority or mutate accounting.
-export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,onIteration=()=>{},bounds=null,deadline=null,observations=[],verifyFirst=true,freshAuthority=false}){
+export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,completeVerification=null,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,progressIdentity=candidateIdentity,onIteration=()=>{},bounds=null,deadline=null,observations=[],verifyFirst=true,freshAuthority=false}){
  const restoredTree=task4aVerificationFirstTree(recovery,verificationFirstCapability);
  const visualFindings=review=>review?.visualEvidence?.passed===false?review.visualEvidence.profiles.filter(p=>!p.passed||p.comparison?.regression).flatMap(p=>[
   'Visual '+p.id+': '+(p.passed?'pass: ':'changes requested: ')+p.findings,
@@ -35,6 +43,9 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  ]):[];
  const findingsFor=review=>[String(review?.findings??''),...visualFindings(review)].join('\n');
  const findingsOf=review=>review?.verdict==='changes_requested'?[...visualFindings(review),...String(review.findings).split('\n')].map(s=>s.trim()).filter(Boolean).slice(0,32).map(s=>s.slice(0,240)):[];
+ // What "the same rejection" means. A reviewer words every review anew, so its text measures nothing: a candidate that passes
+ // the verifier and is rejected again has made no measurable progress, unless other screenshots fail than before.
+ const rejection=review=>!review||review.verdict==='pass'?'':{rejected:(review.visualEvidence?.profiles??[]).filter(p=>!p.passed||p.comparison?.regression).map(p=>p.id).sort()};
  const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
  if(recovery?.phase==='do_completion')return recovery.lastCompleted.lifecycle;
  const saved=recovery?.lastCompleted??{};
@@ -99,6 +110,20 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   if(verificationInconclusive(result,{anyOpenStage:!verifyFirst}))throw nativeStopError('infrastructure','verification','deterministic verification was inconclusive; nothing is concluded about the candidate. '+verificationOpenStages(result));
   return result;
  };
+ // During development a candidate is verified with the tests that its change concerns. The rest of the suite runs once, here,
+ // when that verification and the final review of the same commit have passed. What it finds is repaired like every other failure.
+ const complete=async()=>{
+  if(!completeVerification||decision?.verdict!=='pass'||!verification?.passed||verification.complete===true)return;
+  nextAction='complete';publish();
+  if(deadline){
+   const gate=deadline.canStart('verification');
+   if(!gate.allowed)throw nativeStopError('run_time_exhausted','verification','the complete verification needs '+gate.required+'s but '+Math.max(0,gate.remaining)+'s remain before the run deadline');
+  }
+  const result=await completeVerification(candidateHead);
+  if(verificationInconclusive(result))throw nativeStopError('infrastructure','verification','the complete verification was inconclusive; nothing is concluded about the candidate. '+verificationOpenStages(result));
+  verification=result.passed?{...verification,complete:true}:result;
+  nextAction=result.passed?'complete':'repair';publish();
+ };
  const review=async phase=>{
   const result=await paid(phase,'Previous independent findings: '+(decision?findingsFor(decision):'none')+'\nTrusted deterministic verification:\n'+verificationReviewText(verification),{candidateHead});
   if(!result||!['pass','changes_requested'].includes(result.verdict)||typeof result.findings!=='string'||!result.findings.trim())throw Error('NATIVE_REVIEW_INVALID');
@@ -110,12 +135,12 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   if(!pendingRepair)return;
   const {before,source,priorFindings}=pendingRepair;
   const current=decision?.reviewedHeadSha===candidateHead?decision:null;
-  const nextFailure=digest({findings:verifyFirst&&!verification.passed||!current||current.verdict==='pass'?'':findingsFor(current),verification:verification.passed?null:verificationFailureIdentity(verification)});
+  const nextFailure=digest({findings:verifyFirst&&!verification.passed?'':rejection(current),verification:verification.passed?null:verificationFailureIdentity(verification)});
   stagnant=nextFailure===previousFailure?stagnant+1:0;
-  const sourceHash=await candidateIdentity(candidateHead),outstandingFindings=findingsOf(current);
+  const sourceHash=await candidateIdentity(candidateHead),progress=await progressIdentity(candidateHead),outstandingFindings=findingsOf(current);
   await onIteration({iteration,candidateHead,sourceHash,verification,review:current??undefined,outstandingFindings,resolvedFindings:priorFindings.filter(f=>!outstandingFindings.includes(f)),newFindings:outstandingFindings.filter(f=>!priorFindings.includes(f)),reason:current?.verdict==='pass'&&verification.passed?'verified':'repair_required'});
   pendingRepair=null;
-  if(sourceHash===source&&(current?.verdict!=='pass'||!verification.passed)){publish({stopReason:'no_meaningful_progress'});throw Error('NATIVE_REPAIR_NO_PROGRESS: repair left source unchanged and acceptance remains unsatisfied');}
+  if(progress===source&&(current?.verdict!=='pass'||!verification.passed)){publish({stopReason:'no_meaningful_progress'});throw Error('NATIVE_REPAIR_NO_PROGRESS: repair left source unchanged and acceptance remains unsatisfied');}
  };
  const retainVerification=()=>{
   const before=pendingRepair?.before;
@@ -150,13 +175,14 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   decision=await review('final-review');first??=decision;
   nextAction=decision.verdict==='pass'&&verification?.passed?'complete':'repair';publish();await finishRepairReview();publish();
  }
+ await complete();
  while(decision?.verdict!=='pass'||!verification?.passed){
   if(verification?.kind==='infrastructure')throw Error('NATIVE_VERIFICATION_INFRASTRUCTURE: trustworthy tests unavailable');
   if(iteration>=maxRepairIterations){publish({stopReason:'management_correction_required'});throw Error('NATIVE_MANAGEMENT_CORRECTION_REQUIRED: independent findings preserved for the responsible manager');}
-  const source=await candidateIdentity(candidateHead);
+  const source=await progressIdentity(candidateHead);
   // A review of an older head says nothing about this candidate.
   const current=decision?.reviewedHeadSha===candidateHead?decision:null;
-  const failure=digest({findings:verifyFirst&&!verification?.passed||!current||current.verdict==='pass'?'':findingsFor(current),verification:verification?.passed?null:verificationFailureIdentity(verification)});
+  const failure=digest({findings:verifyFirst&&!verification?.passed?'':rejection(current),verification:verification?.passed?null:verificationFailureIdentity(verification)});
   const signature=digest({source,failure});
   if(stagnant>=3||!resumedRepair&&seen.includes(signature)){publish({stopReason:'no_meaningful_progress'});throw Error('NATIVE_REPAIR_NO_PROGRESS: unresolved findings or deterministic acceptance repeat; source and failure evidence preserved');}
   if(!seen.includes(signature))seen=[...seen,signature].slice(-16);previousFailure=failure;nextAction='repair';
@@ -178,6 +204,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   decision=await review('final-review');
   nextAction=decision.verdict==='pass'&&verification.passed?'complete':'repair';
   publish();await finishRepairReview();publish();
+  await complete();
  }
  if(reviewRepair)reviewRepair={...reviewRepair,after:{head:candidateHead,verdict:decision.verdict}};
  const result={candidateHead,review:first,finalReview:decision,repairPerformed,repairVerification,reviewRepair,repairIterations:iteration};

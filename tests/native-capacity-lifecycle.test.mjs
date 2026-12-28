@@ -10,7 +10,7 @@ import {NATIVE_RUN_POLICY} from '../scripts/benchmark/native-run-policy.mjs';
 import {syntheticVisualReview} from './helpers/synthetic-visual-transport.mjs';
 const source=readFileSync('scripts/benchmark/native-development-host.mjs','utf8');
 // Exercise the host's actual lifecycle control with nonbillable phase/verifier doubles.
-const text=source.slice(source.indexOf(" const verifyCandidate="),source.indexOf(' if(!evidencePath'));
+const text=source.slice(source.indexOf(" const related=planGated"),source.indexOf(' if(!evidencePath'));
 async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=false,version6=true,ordinary=false,recovery=null,visual={},forecastRules=false,authority=null}={}){
  const phases=[],verifications=[],durable=[],forecasts=[];let callback,ci=0,decisions=0;
  const context={providerExecution:false,verificationFirstCapability:null,preserveWip:()=>durable.push(structuredClone(context.lastCompleted)),git:()=>String(ci),ordinary,pauseForCapacity:()=>{},forecastCapacity:async phase=>{forecasts.push(capacityProgress({binding:{},phase,recovery:context.capacityRecovery,completedStages:[...context.capacityCompletedStages],notRequiredStages:[...context.capacityNotRequiredStages]}));},latestCapacityForecast:{status:'indeterminate'},capacityCompletedStages:new Set(),capacityNotRequiredStages:new Set(),recovery,capacityRecovery:recovery,lastCompleted:recovery?.lastCompleted??{},executeNativeDevelopmentLifecycle,compactNativeLifecycle,continuation:{plan:{capacityRenewal:version6}},root:'/temp',process:{execPath:'node',env:{RUNNER_TEMP:'/temp'}},boundary:{root:'/work'},requestFile:'/request',diagnostics:{capacityForecasts:[]},diagnosticSecrets:[],gatewayFailure:null,child:null,join:(...x)=>x.join('/'),rmSync:()=>{},sanitizeEvidence:x=>x,saveDiagnostics:()=>{},denied:x=>{throw Error('NATIVE_HOST_DENIED: '+x)},readFileSync:()=>{if(infrastructure)return '{"kind":"infrastructure"}';throw Error('missing');},commitCandidate:()=>('head-'+phases.length),safelyRunPhase:async(p,findings)=>{phases.push(p);if(p==='repair')assert.match(findings,/Trusted deterministic/);return {verdict:verdicts[decisions++]??'pass',findings:'independent findings'};},spawn:()=>{const pass=testResults[Math.min(ci++,testResults.length-1)];verifications.push(pass);return {stdout:{on:()=>{}},stderr:{on:()=>{}},once:(event,fn)=>{if(event==='close')queueMicrotask(()=>fn(pass?0:1));}}}};
@@ -25,6 +25,7 @@ async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=f
  if(authority)context.proof.approvalId=authority.current;
  // Names read where a run under a plan removes what the verification left behind: this verifier leaves nothing.
  Object.assign(context,{protectedGitConfig:[],execFileSync:()=>''});
+ Object.assign(context,{nativeProgressIdentity:()=>String(ci),wipContext:{baseSha:'a'.repeat(40),allowedPaths:[]}});
  // Implementation/repair return no review decision.
  context.safelyRunPhase=async(p,findings,binding)=>{if(p==='repair')for(const s of ['repair','verification','final_review'])context.capacityCompletedStages.delete(s);await context.forecastCapacity(p);phases.push(p);if(p==='repair')assert.match(findings,/Trusted deterministic/);if(p==='review'||p==='final-review')return {reviewedHeadSha:binding?.candidateHead,verdict:verdicts[decisions++]??'pass',findings:'independent findings',...(visual===false?{}:{visualEvidence:{...syntheticVisualReview({...context.proof,headSha:binding?.candidateHead}),...visual}})};};
  let error;try{await vm.runInNewContext('(async()=>{'+text+'})()',context);}catch(e){error=e.message;}
@@ -45,7 +46,8 @@ test('the host retries a recorded stop without progress only under another appro
  }
  // Newly issued authority: verified again, repaired from that result, reviewed.
  const retried=await run({recovery:stalled(),testResults:[false,true],authority:{recorded:'approval-1',current:'approval-2'}});
- assert.equal(retried.error,undefined);assert.deepEqual(retried.phases,['repair','final-review']);assert.deepEqual(retried.verifications,[false,true]);
+ assert.equal(retried.error,undefined);assert.deepEqual(retried.phases,['repair','final-review']);
+ assert.deepEqual(retried.verifications,[false,true,true],'the last one is the complete suite, once');
 });
 test('a run under the earlier forecast rules keeps their order: every verified candidate is reviewed before any repair',async()=>{
  const failed=await run({testResults:[false,true],forecastRules:true});

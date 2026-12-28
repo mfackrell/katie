@@ -8,7 +8,7 @@ import {PROVIDER_EXECUTION_MODEL,providerExecutionForwarder} from './provider-ex
 import {validateProviderFinalReviewHistory} from './provider-execution-recovery.mjs';
 import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity,classifyTask4aRecoveryHistory} from './ordinary-native-authority.mjs';
 import {readNativeLifecycleCapacity} from './native-capacity-forecast.mjs';
-import {executeNativeDevelopmentLifecycle,compactNativeLifecycle} from './native-development-lifecycle.mjs';
+import {executeNativeDevelopmentLifecycle,nativeProgressIdentity,compactNativeLifecycle} from './native-development-lifecycle.mjs';
 import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
 import {readVerificationResult,boundVerificationResult,verificationInconclusive,verificationStopSummary,verificationLogTail} from './native-verification-summary.mjs';
 import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,recordedRefs,unrecordedRunStart,loadRecoveryDiagnostics,loadRetainedOrdinaryRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,githubRecoveryReader} from './native-wip-recovery.mjs';
@@ -617,10 +617,26 @@ try{
  if(providerExecution)providerDeadlineTimer=setTimeout(()=>{
   gatewayFailure??='host-stop';providerAbort.abort();child?.kill('SIGKILL');
  },Math.max(0,providerDeadline-Date.now()));
+ // A new attempt at this project starts from the verified baseline. The work that the attempt before it saved is in this
+ // checkout, and its worker is told where: it is corrected, not written again.
+ const earlierAttempt=async()=>{
+  if(!planGated||!proof.projectId)return '';
+  const {data:runs,error}=await db.from('project_runs').select('mission_id,ordinal').eq('project_id',proof.projectId).eq('kind','development').order('ordinal',{ascending:false}).limit(12);
+  if(error||!runs?.length)return '';
+  const {data:jobs,error:failed}=await db.from('mission_assignments').select('id,mission_id').in('mission_id',runs.map(run=>run.mission_id)).eq('role','development');
+  if(failed)return '';
+  for(const run of runs)for(const job of (jobs??[]).filter(job=>job.mission_id===run.mission_id&&job.id!==proof.taskId&&/^[a-f0-9-]{36}$/.test(job.id))){
+   const commit=git('for-each-ref','--sort=-creatordate','--count=1','--format=%(objectname)','refs/tags/katie-wip/'+job.id+'/');
+   if(/^[a-f0-9]{40}$/.test(commit)&&!git('diff','--name-only',wipContext.baseSha,commit))continue;
+   if(/^[a-f0-9]{40}$/.test(commit))return 'EARLIER ATTEMPT: commit '+commit+' of this checkout holds the unfinished work of the previous attempt at this request, made from baseline '+wipContext.baseSha+'. Start from it: read `git diff --stat '+wipContext.baseSha+' '+commit+'`, take over its files within the approved paths (`git checkout '+commit+' -- PATH`), and then correct what the request and its unresolved findings still ask for. Do not write finished work again. Leave out whatever of it breaks a rule of this request.';
+  }
+  return '';
+ };
  const runPhase=async(phase,findings='')=>{
   // All phases reuse the SAME server-side grant and per-request atomic meter.
   // A fresh Codex process/thread is required for independent reviews.
-  if(findings)writeFileSync(join(root,'review-findings.txt'),(phase==='repair'?discardNote():'')+findings,{mode:0o600});
+  const supplied=phase==='implementation'?await earlierAttempt():findings;
+  if(supplied)writeFileSync(join(root,'review-findings.txt'),(phase==='repair'?discardNote():'')+supplied,{mode:0o600});
   const reviewing=phase==='review'||phase==='final-review';
   const reviewedHeadSha=reviewing?git('rev-parse','HEAD'):null;
   const visual=reviewing&&retainedVisualEvidence?.evidence.manifest.headSha===reviewedHeadSha?retainedVisualEvidence:null;
@@ -640,7 +656,7 @@ try{
     '--ro-bind',join(process.env.RUNNER_TEMP,'native-host','native-execution-evidence.mjs'),'/trusted/native-execution-evidence.mjs',
     '--ro-bind',join(process.env.RUNNER_TEMP,'native-host','shared-native-phase.mjs'),'/trusted/shared-native-phase.mjs',
     '--ro-bind',join(process.env.RUNNER_TEMP,'native-host','shared-native-policy.mjs'),'/trusted/shared-native-policy.mjs',
-    ...(findings?['--ro-bind',join(root,'review-findings.txt'),'/trusted/review-findings.txt']:[]),
+    ...(supplied?['--ro-bind',join(root,'review-findings.txt'),'/trusted/review-findings.txt']:[]),
     ...(visual?['--ro-bind',visual.directory,'/trusted/visual']:[]),
     '--ro-bind',workerRequestFile,'/trusted/AGENT_REQUEST.md'
    ],
@@ -781,7 +797,11 @@ try{
  },3000);
  // Run the existing trusted deterministic/build/browser verifier before the
  // one paid correction. Candidate commands remain inside its credential-free sandbox.
- const verifyCandidate=async(candidateHead)=>{
+ // Development verifies what a change concerns: every stage, but of the suite only the related tests, counted from the last
+ // commit that passed (the baseline in a new run) and with the files that failed last. `suite` is the complete suite, once.
+ const related=planGated&&!forecastRules&&!verificationFirstCapability;
+ let passedHead=wipContext.baseSha,failedTests=[];
+ const verifyCandidate=async(candidateHead,scope=related?'related':'full')=>{
   stopPhase='verification';
   activeWipPhase={phase:'review',reviewFindings:lastCompleted.review?.findings??'',boundary:true};
   const output=join(root,'project-acceptance.json');
@@ -789,24 +809,25 @@ try{
   // A verifier that ends before it has a result must not be read as the one before it.
   for(const old of [output,failure,join(root,'project-verification.json')])rmSync(old,{force:true});
   const previousVisualEvidence=retainedVisualEvidence;
-  retainedVisualEvidence=null;
+  if(scope!=='suite')retainedVisualEvidence=null;
   // The verifier runs the candidate's own tests in this workspace. Under a plan, a new file that they leave behind is no part
   // of the candidate and is removed again; what lay there before stays. An ignore file among them can hide others.
   const untracked=()=>planGated?execFileSync('git',[...protectedGitConfig,'ls-files','--others','--exclude-standard','-z'],{
    cwd:boundary.root,encoding:'utf8',timeout:20000,maxBuffer:64*1024*1024}).split('\0').filter(Boolean):[];
   const before=new Set(untracked());
-  const verifier=spawn(process.execPath,[join(process.env.RUNNER_TEMP,'project-tools','project-ci.mjs'),'--request',requestFile,'--output',output],{
+  const verifier=spawn(process.execPath,[join(process.env.RUNNER_TEMP,'project-tools','project-ci.mjs'),'--request',requestFile,'--output',output,'--scope',scope,
+   ...(scope==='related'?['--since',passedHead,'--tests',failedTests.join(',')]:[])],{
    cwd:boundary.root,timeout:NATIVE_RUN_POLICY.verificationTimeoutSeconds*1000,killSignal:'SIGKILL',env:{PATH:process.env.PATH||'',RUNNER_TEMP:process.env.RUNNER_TEMP,CI:'true'},stdio:['ignore','pipe','pipe']});
   child=verifier;let log='';
   for(const stream of [verifier.stdout,verifier.stderr])stream.on('data',x=>{log=(log+x).slice(-16000);});
   const code=await new Promise((resolve,reject)=>{verifier.once('error',reject);verifier.once('close',resolve);});child=null;
   for(let look=0;look<3;look++)for(const path of untracked())if(!before.has(path))rmSync(join(boundary.root,path),{recursive:true,force:true});
-  const result={passed:code===0,detail:sanitizeEvidence(log,diagnosticSecrets,12000)};
+  const result={passed:code===0,scope,detail:sanitizeEvidence(log,diagnosticSecrets,12000)};
   // Structured verifier result (stages, failures, platform findings) when the verifier wrote one.
   const structured=boundVerificationResult(readVerificationResult({files:[join(root,'project-verification.json')],output:log,headSha:candidateHead}),{sanitize:text=>sanitizeEvidence(text,diagnosticSecrets,NATIVE_RUN_POLICY.structuredSummaryLimit)});
   if(structured){result.structured=structured;if(verificationInconclusive(result))result.inconclusive=true;}
   const sourceVisual=join(root,'project-visual-'+candidateHead);
-  if(existsSync(join(sourceVisual,'manifest.json'))){
+  if(scope!=='suite'&&existsSync(join(sourceVisual,'manifest.json'))){
    const directory=mkdtempSync(join(process.env.RUNNER_TEMP,'native-visual-'+candidateHead+'-'));
    cpSync(sourceVisual,directory,{recursive:true});
    if(previousVisualEvidence&&previousVisualEvidence.evidence.manifest.headSha!==candidateHead)await createVisualComparison(directory,previousVisualEvidence.directory);
@@ -814,6 +835,9 @@ try{
    retainedVisualEvidence={directory,evidence};
    result.visualEvidence={headSha:candidateHead,manifestHash:evidence.manifestHash,passed:evidence.manifest.passed,profiles:evidence.manifest.profiles.map(p=>({id:p.id,passed:p.passed,issues:p.issues,screenshot:p.screenshot}))};
   }
+  failedTests=(structured?.stages??[]).filter(stage=>stage.id==='gate').flatMap(stage=>stage.failures??[]).map(failure=>failure.file).filter(file=>/^[\w./-]+$/.test(file??''));
+  failedTests=[...new Set(failedTests)];
+  if(result.passed)passedHead=candidateHead;
   if(result.passed)capacityCompletedStages.add('verification');else capacityCompletedStages.delete('verification');
   diagnostics.verification??=[];diagnostics.verification.push({head:candidateHead,...result});saveDiagnostics();
   if(gatewayFailure||code===null)denied('deterministic verification interrupted');
@@ -831,9 +855,11 @@ try{
  // without progress retried. Runs outside a delivery plan keep the earlier rule.
  const freshRecoveryAuthority=Boolean(planGated&&!forecastRules&&recovery&&typeof priorVisualRecovery?.record?.approvalId==='string'&&
   typeof proof.approvalId==='string'&&priorVisualRecovery.record.approvalId!==proof.approvalId);
- const lifecycle=await executeNativeDevelopmentLifecycle({recovery,runPhase:safelyRunPhase,bounds:deliveryBounds,deadline:runDeadline,verifyFirst:!forecastRules,freshAuthority:freshRecoveryAuthority,observations:capacityObservations,commitCandidate,verifyCandidate,qualifiedLifecycle,verificationFirstCapability,
+ const lifecycle=await executeNativeDevelopmentLifecycle({recovery,runPhase:safelyRunPhase,bounds:deliveryBounds,deadline:runDeadline,verifyFirst:!forecastRules,freshAuthority:freshRecoveryAuthority,observations:capacityObservations,commitCandidate,verifyCandidate:head=>verifyCandidate(head),qualifiedLifecycle,verificationFirstCapability,
+  completeVerification:related?head=>verifyCandidate(head,'suite'):null,
   maxRepairIterations:providerExecution?0:undefined,
   candidateIdentity:()=>git('rev-parse','HEAD^{tree}'),
+  progressIdentity:()=>nativeProgressIdentity(git('ls-tree','-r','HEAD'),git('rev-parse','HEAD^{tree}'),wipContext.allowedPaths),
   onIteration:evidence=>{diagnostics.repairIterations??=[];if(!diagnostics.repairIterations.some(old=>old.iteration===evidence.iteration&&old.candidateHead===evidence.candidateHead))diagnostics.repairIterations.push(evidence);diagnostics.repairIterations=diagnostics.repairIterations.slice(-64);saveDiagnostics();},
   onCompleted:(evidence,full)=>{diagnostics.lifecycleEvidence=full;lastCompleted={...lastCompleted,...evidence};if(evidence.verification?.head){const action=evidence.adaptiveRepair?.nextAction;activeWipPhase={phase:action==='repair'?'repair':action==='verification'?'review':action==='complete'?'final-review':action??'review',reviewFindings:evidence.review?.findings??'',boundary:true};preserveWip();if(recovery)capacityRecovery={...recovery,phase:activeWipPhase.phase,checkpointSha:diagnostics.wipCheckpoint?.checkpointSha??recovery.checkpointSha,lastCompleted:evidence};}if(evidence.repairPerformed!==true&&recovery?.phase!=='repair'&&evidence.review?.verdict==='pass'&&evidence.verification?.passed)capacityNotRequiredStages.add('repair');}});
  stopPhase='completion';

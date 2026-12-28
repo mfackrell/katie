@@ -10,7 +10,10 @@ import {remedyFor} from './project-perception.mjs';
 import {prepareRegression,OWN_FILES} from './project-regression.mjs';
 // This entry point and its sibling tools come from the preserved main artifact,
 // never from the writable candidate. Candidate commands run only in bwrap.
-export async function verifyProject({request,output,workspace=process.cwd()}){
+// `scope` says how much is run. `full`: everything. `related`: every stage, but of the suite only the files that concern what
+// changed since `since` (and the files named in `tests`, which failed before). `suite`: the complete suite and nothing else, for
+// a commit whose other stages have just passed.
+export async function verifyProject({request,output,workspace=process.cwd(),scope='full',since=null,tests=[]}){
  const context=parseProjectContext(readFileSync(request,'utf8'));if(!context)throw Error('Project verifier requires owner-approved project context');
  const root=resolve(workspace),tools=dirname(fileURLToPath(import.meta.url)),deps=resolve(dirname(tools),'project-dependencies');
  if(tools.startsWith(root+'/')||deps.startsWith(root+'/'))throw Error('Trusted verifier/dependencies must be outside candidate checkout');
@@ -20,6 +23,7 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
  if(existsSync(deps))rmSync(deps,{recursive:true,force:true});mkdirSync(deps,{recursive:true});
  // Dependency data comes from the previous verified commit. Ignore all install
  // scripts, hide host files, and allow network only for this npm download stage.
+ const changed=scope==='related'?[...execFileSync('git',['-c','core.fsmonitor=false','diff','--no-ext-diff','--no-renames','--name-only','-z',since??context.baseSha,'HEAD'],{cwd:root,encoding:'utf8',timeout:10000,maxBuffer:16*1024*1024}).split('\0').filter(Boolean),...tests]:null;
  const archive=spawnSync('git',['archive',context.baseSha],{cwd:root,maxBuffer:128*1024*1024,timeout:30000});if(archive.status)throw Error('Unable to read verified baseline dependencies');
  const extracted=spawnSync('tar',['-xf','-','--no-same-owner','-C',deps],{input:archive.stdout,timeout:30000});if(extracted.status)throw Error('Baseline extraction failed');
  // The package tree is extracted from the immutable, verified base commit,
@@ -90,9 +94,9 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
  let result,regression=null;
  try{
   // The suite runs in several sandboxes beside each other, each over its own copy of the candidate's committed tree.
-  regression=await prepareRegression({root,base:context.baseSha,collect,sandbox:(tree,own)=>[...sandboxArgs(tree,{dependencies,writable:true,artifacts:own,repository:resolve(root,'.git')}),...environment]});
+  regression=await prepareRegression({root,base:context.baseSha,changed,collect,sandbox:(tree,own)=>[...sandboxArgs(tree,{dependencies,writable:true,artifacts:own,repository:resolve(root,'.git')}),...environment]});
   if(!regression)console.log('The regression suite of this tree runs as one command');
-  result=await runVerificationStages({context,headSha,output,limits:verifierLimits(),regression,
+  result=await runVerificationStages({context,headSha,output,scope,limits:verifierLimits(),regression,
    preflight:()=>runSandboxed([...sandboxArgs(root,{dependencies}),process.execPath,'-e','0'],60_000),
    gameModel:()=>{
     const model=checkGameModel(context,root,dependencies);
@@ -117,6 +121,19 @@ export async function verifyProject({request,output,workspace=process.cwd()}){
  if(result.outcome==='inconclusive')writeFileSync(resolve(dirname(output),'project-verification-failure.json'),JSON.stringify({version:1,kind:'infrastructure',stage:result.stages.find(stage=>stage.status==='inconclusive').id,projectId:context.projectId,baseSha:context.baseSha}));
  if(result.outcome!=='passed')throw Object.assign(Error(result.message),{exitCode:result.exitCode});
  return result.browser;
+}
+export function verifierArguments(args){
+ const [request,,output]=[args[1],args[2],args[3]],rest=args.slice(4),usage=()=>{throw Error('Usage: project-ci.mjs --request ORIGINAL --output REPORT [--scope full|related|suite] [--since COMMIT] [--tests FILE,FILE]');};
+ if(args[0]!=='--request'||args[2]!=='--output'||!request||!output||rest.length%2)usage();
+ const options={request,output};
+ for(let i=0;i<rest.length;i+=2){
+  const [name,value]=[rest[i],rest[i+1]];
+  if(name==='--scope'&&['full','related','suite'].includes(value))options.scope=value;
+  else if(name==='--since'&&/^[a-f0-9]{40}$/.test(value))options.since=value;
+  else if(name==='--tests')options.tests=value.split(',').filter(Boolean);
+  else usage();
+ }
+ return options;
 }
 // Named policy values. Each limit is far above what its stage needs, so a stage
 // that does not end within it is stopped and has failed: what runs there is the
@@ -199,7 +216,7 @@ function verificationText(verification){
 // PROJECT_VERIFICATION_RESULT line.
 // `regression` (project-regression.mjs) runs the repository's suite in several
 // sandboxes and names the files that fail; without it the gate is one command.
-export async function runVerificationStages({context,headSha,output,limits=VERIFIER_LIMITS,regression=null,preflight,gameModel,npm,unchanged,unbuild=()=>{},built,browser}){
+export async function runVerificationStages({context,headSha,output,limits=VERIFIER_LIMITS,regression=null,scope='full',preflight,gameModel,npm,unchanged,unbuild=()=>{},built,browser}){
  const stages=[],record=(id,status,seconds,detail,failures=[])=>{
   stages.push({id,status,seconds:Math.round(seconds*10)/10,detail:bounded(detail)});
   if(failures.length)Object.assign(stages.at(-1),{failureCount:failures.length,failures:failures.slice(0,STAGE_FAILURES_LIMIT).map(failureRecord)});
@@ -236,8 +253,10 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  const sandbox=await timed(preflight);
  const sandboxReady=!sandbox.error&&sandbox.value.status===0;
  const sandboxProblem='The isolation sandbox could not start: '+bounded(sandbox.error?.message??sandbox.value?.toolchain??sandbox.value?.tail??'',400);
+ const suiteOnly=scope==='suite',already='The same commit has passed this stage before.';
  // game-model
- if(!context.game||context.gameFinal!==true)record('game-model','skipped',0,'No registered game model.');
+ if(suiteOnly)record('game-model','skipped',0,already);
+ else if(!context.game||context.gameFinal!==true)record('game-model','skipped',0,'No registered game model.');
  else if(!sandboxReady)record('game-model','inconclusive',0,sandboxProblem);
  else{
   const {error,seconds}=await timed(gameModel);
@@ -247,7 +266,12 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  // typecheck, then the repository gate (which repeats it, so it is skipped
  // when typecheck failed: it would fail identically).
  let typecheck='inconclusive',gate='inconclusive';
- if(!sandboxReady){record('typecheck','inconclusive',0,sandboxProblem);record('gate','inconclusive',0,sandboxProblem);}
+ if(suiteOnly){
+  record('typecheck','skipped',0,already);
+  if(!sandboxReady)record('gate','inconclusive',0,sandboxProblem);
+  else gate=await stage('gate',()=>regression?regression.suite(limits.suiteMs):command('test',limits.gateMs),{after:unchanged});
+ }
+ else if(!sandboxReady){record('typecheck','inconclusive',0,sandboxProblem);record('gate','inconclusive',0,sandboxProblem);}
  else{
   typecheck=await stage('typecheck',()=>command('typecheck',limits.typecheckMs));
   if(typecheck==='failed'){gate='skipped';record('gate','skipped',0,'Skipped: the gate starts with the typecheck that failed.');}
@@ -257,14 +281,15 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  // gate failed, a production build is attempted on its own so that browser
  // findings are still reported (they can never produce a pass).
  let ready=gate==='passed',reason=unbuildable&&'Skipped: no production build could be made ('+unbuildable.split('. Last output: ')[0]+').';
- if(!ready&&!reason&&sandboxReady&&typecheck==='passed'&&!built()){
+ if(suiteOnly){ready=false;reason=already;}
+ else if(!ready&&!reason&&sandboxReady&&typecheck==='passed'&&!built()){
   const run=await timed(()=>npm('build',limits.buildMs));
   ready=!run.error&&run.value.status===0&&!run.value.timedOut;
   if(!ready)reason='Skipped: no production build could be made ('+(run.error?.message??(run.value.timedOut?'time limit expired':'npm run build exited with '+run.value.status))+').';
  }else if(!ready&&!reason)ready=sandboxReady&&typecheck==='passed'&&built();
  if(!ready&&!reason)reason=sandboxReady?(typecheck==='passed'?'Skipped: no production build.':'Skipped: a production build requires a passing typecheck.'):sandboxProblem;
  let browserResult=null,notes=[];
- if(!ready){const status=sandboxReady?'skipped':'inconclusive';record('browser',status,0,reason);record('visual',status,0,reason);}
+ if(!ready){const status=sandboxReady||suiteOnly?'skipped':'inconclusive';record('browser',status,0,reason);record('visual',status,0,reason);}
  else{
   const {value,error,seconds}=await timed(browser);
   if(error||!value?.report){const detail='Browser acceptance did not complete: '+(error?.message??'no report');record('browser','inconclusive',seconds,detail);record('visual','inconclusive',0,detail);}
@@ -298,7 +323,7 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  const failed=stages.filter(stage=>stage.status==='failed').map(stage=>stage.id);
  const message=outcome==='passed'?'Project verification passed':outcome==='inconclusive'?'Project verification inconclusive (infrastructure): '+stages.filter(stage=>stage.status==='inconclusive').map(stage=>stage.id).join(', '):
   failed.every(id=>id==='browser'||id==='visual')?'Approved integrated browser acceptance failed':failed[0]==='game-model'&&failed.length===1?stages.find(stage=>stage.id==='game-model').detail:'Isolated project CI failed: '+failed.join(', ');
- const verification={version:1,kind:'project-verification',projectId:context.projectId,baseSha:context.baseSha,headSha,outcome,passed:outcome==='passed',exitCode:{passed:0,failed:1,inconclusive:3}[outcome],limits,
+ const verification={version:1,kind:'project-verification',projectId:context.projectId,baseSha:context.baseSha,headSha,scope,outcome,passed:outcome==='passed',exitCode:{passed:0,failed:1,inconclusive:3}[outcome],limits,
   stages:STAGE_IDS.map(id=>stages.find(stage=>stage.id===id)),platformFindings:platformFindings.slice(0,32),notes};
  writeFileSync(resolve(dirname(output),'project-verification.json'),verificationText(verification));
  // One line, at most about 6.5 KB: five bounded stage details. The host keeps only the end of this output as its raw
@@ -306,7 +331,7 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  console.log('PROJECT_VERIFICATION_RESULT '+JSON.stringify({outcome,exitCode:verification.exitCode,stages:verification.stages.map(({failures,...stage})=>stage),platformFindings:platformFindings.length,notes}));
  return{...verification,message,browser:browserResult};
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){try{const a=process.argv.slice(2);if(a.length!==4||a[0]!=='--request'||a[2]!=='--output')throw Error('Usage: project-ci.mjs --request ORIGINAL --output REPORT');await verifyProject({request:a[1],output:a[3]});}catch(e){
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){try{await verifyProject(verifierArguments(process.argv.slice(2)));}catch(e){
  // The stages judge the candidate, and their result has an exit code. Whatever else ends the verifier (a full disk, a tree that
  // could not be copied) is its own fault: undecided, like stages without a result. This needs no room on the disk.
  console.error(String(e.message).slice(0,1000));process.exitCode=e.exitCode??3;}}

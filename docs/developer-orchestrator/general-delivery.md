@@ -776,6 +776,39 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   it in the gateway.
 - Order of work on resume: verify the saved candidate first, repair only what
   the verifier reported, review the exact commit that passed verification.
+- **What is due when.** Development is complete with working code and tests, and
+  nothing of a deployment is asked for: its worker, its reviewers and the manager
+  who evaluates the package are told that evidence only a deployment can give is
+  no defect of this work, whoever asked for it (`phaseStandard` in
+  `native-development-child.mjs`, `deliveryReviewPhase` in lib/missions/worker.ts,
+  `evaluate_package` in lib/projects/organization.ts). The preview is judged in
+  the deployed acceptance (section 7), production by the release (section 8). A
+  reviewer that judged the whole outcome here rejected finished work for missing
+  production records, and the repairs could only write documents about them.
+- **A check is evidence, not the outcome.** Something that exists only so that a
+  check finds it is a defect, also when the check passes (`functionStandard`). A
+  plan may not ask for it either: a goal that a signed-out visitor cannot see is
+  proven by its tests, and the browser contract covers existing behaviour near
+  the change (`BROWSER_CONTRACT_RULE`).
+- **Related tests during development, the complete suite once.** Every candidate
+  passes typecheck, build and browser acceptance, and those test files of the
+  suite that concern its change (`--scope related`, `relatedTests` in
+  `scripts/project-regression.mjs`): what changed since the last commit of the
+  run that passed, and the files that failed last. When the final review of a
+  commit passed, the complete suite runs once on it (`--scope suite`, the
+  checkpoint's next step is `complete`); a failure there is repaired like every
+  other one. The `test` job repeats the related checks on a clean machine, and
+  the release runs the full `ci` on the merged commit. Runs outside a delivery
+  plan verify everything each time, as before.
+- **Progress is measured.** A repair that changed only documentation while the
+  work is still rejected is no progress (`nativeProgressIdentity`). A reviewer
+  words every review anew, so a text that differs is no progress either: three
+  repairs in a row after which a candidate that passes the verifier is rejected
+  again end the run as `no_progress`, unless other screenshots fail than before.
+- **A new attempt goes on with the work of the one before it.** Its commit is
+  still the verified baseline, and its first worker is told which commit of its
+  checkout holds what the previous attempt of the project saved
+  (`earlierAttempt` in `native-development-host.mjs`).
 - The verifier describes every stage in `detail` (why it failed, was skipped or
   stayed inconclusive) and lists in `failures` what failed in it, up to 40
   entries: each type error, each failed test with its error and its place, each

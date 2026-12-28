@@ -413,6 +413,7 @@ jobs:
         env:
           NATIVE: ${{ needs.build.outputs.native }}
           PROJECT: ${{ needs.build.outputs.project }}
+          PROVIDER_EXECUTION: ${{ needs.build.outputs.provider_execution }}
           CI: 'true'
           VERCEL_ENV: development
           NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
@@ -421,7 +422,10 @@ jobs:
         run: |
           set +e
           if [[ "${PROJECT:-false}" == true ]]; then
-            node "$RUNNER_TEMP/project-tools/project-ci.mjs" --request "$RUNNER_TEMP/agent-task/AGENT_REQUEST.md" --output "$RUNNER_TEMP/project-acceptance.json" > agent-test.log 2>&1
+            # A native run has just passed the complete suite on this commit, and the release runs it again on the merged one.
+            # Here a clean machine repeats the build, the browser acceptance and the tests that the change concerns.
+            scope=full; if [[ "$NATIVE" == true && "$PROVIDER_EXECUTION" != true ]]; then scope=related; fi
+            node "$RUNNER_TEMP/project-tools/project-ci.mjs" --request "$RUNNER_TEMP/agent-task/AGENT_REQUEST.md" --output "$RUNNER_TEMP/project-acceptance.json" --scope "$scope" > agent-test.log 2>&1
           else
             { npm run typecheck && npm run ci:gate; } > agent-test.log 2>&1
           fi
