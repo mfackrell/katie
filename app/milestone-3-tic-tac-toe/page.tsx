@@ -2,11 +2,12 @@
 
 import { useEffect, useRef, useState } from 'react';
 import './styles.css';
-import { chooseAiMove } from '@/lib/milestone-3-tic-tac-toe/ai';
+import { requestAiMove } from '@/lib/milestone-3-tic-tac-toe/ai';
 import {
   createInitialState,
   type GameAction,
   type GameState,
+  legalMoves,
   transition,
 } from '@/lib/milestone-3-tic-tac-toe/engine';
 
@@ -25,22 +26,31 @@ function applyAction(state: GameState, action: GameAction): GameState {
 export default function Milestone3TicTacToePage() {
   const [mode, setMode] = useState<GameMode>('two-player');
   const [state, setState] = useState<GameState>(createInitialState);
+  const [aiState, setAiState] = useState<'idle' | 'thinking' | 'auth-required' | 'failure'>('idle');
   const pendingAiTimeoutRef = useRef<number | null>(null);
+  const pendingAiRequestRef = useRef<AbortController | null>(null);
 
   const clearPendingAi = () => {
     if (pendingAiTimeoutRef.current !== null) {
       window.clearTimeout(pendingAiTimeoutRef.current);
       pendingAiTimeoutRef.current = null;
     }
+
+    if (pendingAiRequestRef.current) {
+      pendingAiRequestRef.current.abort();
+      pendingAiRequestRef.current = null;
+    }
   };
 
   const resetGame = () => {
     clearPendingAi();
+    setAiState('idle');
     setState(createInitialState());
   };
 
   const switchMode = (nextMode: GameMode) => {
     clearPendingAi();
+    setAiState('idle');
     setMode(nextMode);
     setState(createInitialState());
   };
@@ -63,27 +73,62 @@ export default function Milestone3TicTacToePage() {
     clearPendingAi();
 
     if (mode !== 'vs-ai') {
+      setAiState('idle');
       return;
     }
 
     if (state.currentPlayer !== 'O' || state.result !== 'in_progress') {
+      if (state.currentPlayer === 'X' || state.result !== 'in_progress') {
+        setAiState('idle');
+      }
       return;
     }
 
-    const selectedMove = chooseAiMove(state);
-
-    if (selectedMove === null) {
-      return;
-    }
+    setAiState('thinking');
+    const currentBoard = [...state.board];
+    const currentLegalMoves = legalMoves(state.board);
 
     pendingAiTimeoutRef.current = window.setTimeout(() => {
-      setState((current) => {
-        if (current.currentPlayer !== 'O' || current.result !== 'in_progress') {
-          return current;
+      const abortController = new AbortController();
+      pendingAiRequestRef.current = abortController;
+
+      requestAiMove(
+        {
+          board: currentBoard,
+          legalMoves: currentLegalMoves,
+        },
+        abortController.signal,
+      ).then((outcome) => {
+        if (abortController.signal.aborted) {
+          return;
         }
 
-        return applyAction(current, { type: 'play', index: selectedMove });
+        pendingAiRequestRef.current = null;
+
+        if (outcome.outcome === 'success') {
+          setAiState('idle');
+          setState((current) => {
+            if (current.currentPlayer !== 'O' || current.result !== 'in_progress') {
+              return current;
+            }
+
+            if (current.board[outcome.move] !== '') {
+              return current;
+            }
+
+            return applyAction(current, { type: 'play', index: outcome.move });
+          });
+          return;
+        }
+
+        if (outcome.outcome === 'auth_required') {
+          setAiState('auth-required');
+          return;
+        }
+
+        setAiState('failure');
       });
+
       pendingAiTimeoutRef.current = null;
     }, AI_DELAY_MS);
 
@@ -122,6 +167,18 @@ export default function Milestone3TicTacToePage() {
       <p id="status" aria-live="polite">
         {status}
       </p>
+
+      {mode === 'vs-ai' && aiState === 'auth-required' && (
+        <p className="ttt-ai-notice" data-testid="ttt-ai-auth-required" role="status">
+          Sign in to use the AI opponent.
+        </p>
+      )}
+
+      {mode === 'vs-ai' && aiState === 'failure' && (
+        <p className="ttt-ai-notice" data-testid="ttt-ai-failure" role="status">
+          AI move failed. Try again or start a new game.
+        </p>
+      )}
 
       <div id="board" role="grid" aria-label="Tic-tac-toe board">
         {state.board.map((cell, index) => (
