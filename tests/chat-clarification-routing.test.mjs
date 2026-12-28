@@ -686,6 +686,53 @@ test('semantic ambiguity keeps clarification and does not mark a new project', a
   assert.equal(result.clarification, clarification);
 });
 
+test('project chat asks explicit clarification for semantic unclear new-start requests without a live project', async () => {
+  const projectConversationSource = readFileSync('lib/developer/project-conversation.ts', 'utf8');
+  const from = projectConversationSource.indexOf('export async function handleProjectChat');
+  const to = projectConversationSource.indexOf('export const pastedConversationOffered', from);
+  assert.ok(from >= 0 && to > from, 'handleProjectChat must remain available for routing checks');
+  const handleDeclaration = projectConversationSource
+    .slice(from, to)
+    .replace(/export async function handleProjectChat/, 'async function handleProjectChat');
+  let projectForChatCalls = 0;
+  let projectRpcCalls = 0;
+  const result = await vm.runInNewContext(compile(`(async()=>{${handleDeclaration}
+    return handleProjectChat({
+      actorId: 'actor-fixture',
+      chatId: 'chat-fixture',
+      message: 'I want you to ship this as software.',
+      developerConversation: true,
+      developerTurn: { control: 'unclear', pasted: false },
+      softwareBuildIntent: true,
+      newSoftwareProject: false,
+      savedProjectId: undefined,
+    }, 'request-id', [], true);
+  })()`), {
+    marker: /<!-- katie-project-status:[a-f0-9-]+:([^ ]+) -->/,
+    projectForChat: async () => {
+      projectForChatCalls++;
+      return null;
+    },
+    projectRpc: async () => {
+      projectRpcCalls++;
+      throw new Error('projectRpc should not run for clarification-only ambiguity');
+    },
+    projectControl: () => null,
+    startProjectIntent: () => false,
+    followupProjectIntent: () => false,
+    projectModificationIntent: () => false,
+    isProjectFollowupSource: () => false,
+    preflightManagementResume: async () => null,
+    projectMessage: (_id, _status, body) => body,
+    projectId: id => id,
+    standingDecides: async () => false,
+    PASTED_CONVERSATION_QUESTION: 'unused',
+  });
+  assert.equal(result, 'Do you want me to start a new software project now, update an existing one, or only discuss options? I have not started anything.');
+  assert.equal(projectForChatCalls, 1);
+  assert.equal(projectRpcCalls, 0);
+});
+
 test('semantic intake does not mark a duplicate new project when one is already saved in context', async () => {
   const f = fixture();
   const result = await vm.runInNewContext(compile(`(async()=>{${contextResolutionBlock}
