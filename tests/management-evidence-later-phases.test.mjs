@@ -251,8 +251,9 @@ test('the copy a package keeps of an earlier result is no reference to the curre
 });
 
 test('a named record is described by what is saved at its source, changed lines included',()=>{
- const {canonical}=modules()('@/lib/projects/contract'),input=codedProject(60);
- const files=input.evidence.find(e=>e.id==='coded').result.verification.changedFiles,raw=canonical(files);
+ const {canonical}=modules()('@/lib/projects/contract'),input=codedProject(),proof=input.evidence.find(e=>e.id==='coded').result.verification;
+ proof.changedFiles=Array.from({length:900},(_,i)=>({...proof.changedFiles[0],path:'app/part-'+i+'/route.ts'}));
+ const raw=canonical(proof.changedFiles);
  const text=buildManagementDecisionContext(input,96000),named=row(JSON.parse(text),'coded').result.verification.changedFiles;
  assert.deepEqual(named,{representation:'saved-body-reference',source:{table:'mission_assignments',id:'coded',column:'result',field:'verification.changedFiles'},rawSha256:sha(raw),rawCharacters:raw.length,opening:raw.slice(0,240)});
 });
