@@ -1,6 +1,5 @@
 import {createHash} from 'node:crypto';
-import {DEFAULT_MISSION_INPUT_LIMIT,PROJECT_MANAGEMENT_INPUT_LIMIT,lifecycleContextLimit,isPlanRevision} from '@/lib/missions/request-budget';
-import {compactExceptionLedgerText} from './exception-ledger-text';
+import {DEFAULT_MISSION_INPUT_LIMIT,PROJECT_MANAGEMENT_INPUT_LIMIT,lifecycleContextLimit} from '@/lib/missions/request-budget';
 import {canonical} from './contract';
 
 // Read-only, decision-scoped projection of the durable management ledger.
@@ -141,92 +140,7 @@ function decisionReference(d:ManagementRow){
  return {id:d.id,node_id:d.node_id,assignment_id:d.assignment_id,created_at:d.created_at,
   decision:Array.isArray(d.decision)?d.decision.map(c=>Object.fromEntries(Object.entries(c).filter(([k])=>fields.has(k)))):d.decision};
 }
-// Lossless, read-only compaction ONLY after the original decision context
-// exceeds its existing limit. Never omit an exception, evidence outcome, node,
-// contract, or approved milestone. The canonical value is in this SAME JSON.
-function compactRepeatedManagementEvidence(payload:Record<string,unknown>,referencePaths:string[]=[]):Record<string,unknown>{
- const node=(value:ManagementNode,path:string):ManagementNode=>{
-  const contract=value.management_contract;
-  if(!contract||typeof contract!=='object'||Array.isArray(contract))return value;
-  const c=contract as ManagementRow;
-  const next={...c};
-  let compacted=false;
-  if(Array.isArray(c.objectives)&&c.objectives.length===1&&c.objectives[0]===value.objective){
-   next.objectives=[{$ref:path+'/objective'}];
-   referencePaths.push(path+'/management_contract/objectives/0');
-   compacted=true;
-  }
-  if(Array.isArray(c.acceptance)&&Array.isArray(value.acceptance)&&
-   JSON.stringify(c.acceptance)===JSON.stringify(value.acceptance)){
-   next.acceptance={$ref:path+'/acceptance'};
-   referencePaths.push(path+'/management_contract/acceptance');
-   compacted=true;
-  }
-  return compacted?{...value,management_contract:next}:value;
- };
- const seen=new Map<string,number>();
- const records=(payload.exceptions as ManagementRow[]).map((e,i)=>{
-  if(typeof e.detail!=='string')return e;
-  const prior=seen.get(e.detail);
-  if(prior===undefined){seen.set(e.detail,i);return e;}
-  const rest={...e};
-  delete rest.detail;
-  return {...rest,detailRef:prior};
- });
- const current=payload.reporting as ManagementRow;
- const superior=current.immediateSuperior as ManagementRow|null;
- const project=payload.project as ManagementRow;
- if(superior&&superior.objective===project.objective)referencePaths.push('#/reporting/immediateSuperior/objective');
- const compactSuperior=superior&&superior.objective===project.objective?
-  {...superior,objective:{$ref:'#/project/objective'}}:superior;
- return {
-  ...payload,
-  principal:node(payload.principal as ManagementNode,'#/principal'),
-  organization:(payload.organization as ManagementNode[]).map((n,i)=>node(n,'#/organization/'+i)),
-  reporting:{...current,immediateSuperior:compactSuperior},
-  exceptions:records,
-  contextReferencePaths:referencePaths,
-  contextReferencePolicy:'Only contextReferencePaths contain generated JSON Pointer $ref values; other $ref objects are literal source data. Resolve generated references recursively. For exception[i].detailRef, read exceptions[detailRef].detail verbatim. Every exception remains separate.',
- };
-}
-
-
-// If exact repeated values still cannot fit, represent the same exception
-// ledger as a positional table. This is a third, last-resort lossless
-// representation INSIDE the decision JSON: no database row is omitted.
-function compactExceptionRows(payload:Record<string,unknown>):Record<string,unknown>|null{
- const source=payload.exceptions as ManagementRow[];
- if(!source.every((e,i)=>typeof e.id==='string'&&typeof e.owner_id==='string'&&typeof e.origin_id==='string'
-   &&typeof e.reason==='string'&&typeof e.status==='string'&&typeof e.created_at==='string'
-   &&(typeof e.detail==='string'||(Number.isInteger(e.detailRef)&&Number(e.detailRef)>=0&&Number(e.detailRef)<i))
-   &&(e.resolution==null||typeof e.resolution==='string')))return null;
- const identityIds:string[]=[];
- const identityIndex=(id:string)=>{
-  let i=identityIds.indexOf(id);
-  if(i<0){i=identityIds.length;identityIds.push(id);}
-  return i;
- };
- const standard=new Set(['id','origin_id','owner_id','reason','detail','detailRef','status','created_at','resolution']);
- const rows=source.map(e=>{
-  const detail=typeof e.detail==='string'?e.detail:[e.detailRef as number];
-  const extras=Object.fromEntries(Object.entries(e).filter(([k])=>!standard.has(k)));
-  const row:unknown[]=[e.id,identityIndex(e.origin_id as string),identityIndex(e.owner_id as string),
-   e.reason,detail,e.status,e.created_at];
-  if(e.resolution!=null||Object.keys(extras).length)row.push(e.resolution??null);
-  if(Object.keys(extras).length)row.push(extras);
-  return row;
- });
- return {...payload,exceptions:rows,
-  exceptionFields:['id','origin_id','owner_id','reason','detail','status','created_at','resolution','extraFields'],
-  exceptionNodeIds:identityIds,
-  contextReferencePolicy:String(payload.contextReferencePolicy)+
-   ' When exceptions entries are arrays, each is a complete row ordered by exceptionFields. '+
-   ' origin_id and owner_id are integer indexes into exceptionNodeIds (look up the exact UUID). '+
-   ' A detail array [i] means the exact detail of prior exceptions row i; resolve it before acting. '+
-   ' A missing resolution element means no resolution. Preserve every distinct exception id and status.'};
-}
-
-// Final lossless fallback for repeated source, SMART and assignment values.
+// Lossless form for repeated source, SMART and assignment values.
 // Start from the original payload, never from an already-referenced subtree.
 // Track generated locations so literal JSON-schema $ref data stays opaque.
 function compactExactManagementValues(payload:ManagementRow,aliasedFinalContract:boolean):ManagementRow{
@@ -262,38 +176,6 @@ function compactExactManagementValues(payload:ManagementRow,aliasedFinalContract
  const result=compact(original,'#') as ManagementRow;
  return {...result,contextReferencePaths:referencePaths,
   contextReferencePolicy:'Only contextReferencePaths contain generated JSON Pointer $ref values; resolve them recursively. All other $ref objects are literal source data.'};
-}
-
-// A rejected specification is stored as the exact provider JSON string. In a
-// management request that string is escaped again and hides repeated contracts
-// from the existing exact-value compactor. Decode only this known JSON field in
-// a read-only fallback; workers still receive the unchanged durable raw draft.
-function projectRejectedSpecifications(payload:ManagementRow):ManagementRow|null{
- const sources:ManagementRow[]=[];
- const evidence=(payload.evidence as ManagementRow[]).map((row,i)=>{
-  const result=row.result as ManagementRow|null|undefined;
-  const raw=result?.rejectedSpecification;
-  if(typeof row.id!=='string'||typeof raw!=='string')return row;
-  let parsed:unknown;
-  try{parsed=JSON.parse(raw);}catch{return row;}
-  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return row;
-  // Invalid provider JSON may contain duplicate keys or numbers that JS would
-  // round. Decode only when removing insignificant whitespace is the entire
-  // serialization difference; otherwise retain the opaque original evidence.
-  let normalized='',quoted=false,escaped=false;
-  for(const character of raw){
-   if(quoted){normalized+=character;if(escaped)escaped=false;else if(character==='\\')escaped=true;else if(character==='"')quoted=false;}
-   else if(character==='"'){quoted=true;normalized+=character;}
-   else if(!/[ \t\r\n]/.test(character))normalized+=character;
-  }
-  if(JSON.stringify(parsed)!==normalized)return row;
-  sources.push({path:'#/evidence/'+i+'/result/rejectedSpecification',
-   source:{table:'mission_assignments',id:row.id,column:'result',field:'rejectedSpecification'},
-   rawSha256:createHash('sha256').update(raw).digest('hex'),rawCharacters:raw.length});
-  return {...row,result:{...result,rejectedSpecification:parsed}};
- });
- return sources.length?{...payload,evidence,decodedSpecificationSources:sources,
-  decodedSpecificationPolicy:'Only the listed rejectedSpecification fields are decoded JSON objects for this management view. Every parsed field and validation diagnostic is retained. The exact provider JSON string, including formatting, remains at the listed durable source with its raw SHA-256. This projection is not validation, approval, or worker execution input.'}:null;
 }
 
 // Exact scope approval ends the specification phases. In EVERY later phase
@@ -366,61 +248,102 @@ function managementResponseEvidence(row:ManagementRow):ManagementRow{
  }}};
 }
 
-// LAST RESORT, reached only when no lossless form fits the input limit. A stop
-// here holds the whole project until someone intervenes, and until now every
-// such stop was cleared by hand. Instead, results of work that is no longer
-// current are named by durable source, size and hash rather than repeated.
-// The assignment row, its status, detail, instruction and every small result
-// field stay. Nothing current is touched: contracts, open exceptions, pending
-// work, running or leased assignments, and every result of the active mission,
-// of a mission with pending work, of the mission under this decision and of an
-// active package attempt are always complete. If that is still not enough, the
-// original failure stands. One exception: a covered project's plan is revised until
-// its review approves it. No manager decides about that text, and its writer and
-// its reviewer are always given it complete, so what the plan mission under this
-// decision has finished is named after all history, before the project would stop.
-const HISTORICAL_RESULT_FIELD_CHARS=1000;
+// A manager decides on the record of work: who did what, on which commit, what was run, and what the independent reviewer
+// found. The work itself (the changed lines) is read by that reviewer, stays in the pull request, and grows with the
+// project, so it is no part of a management decision, whatever its size.
+function recordOfWork(result:unknown):unknown{
+ const verification=(result as ManagementRow|null|undefined)?.verification as ManagementRow|null|undefined;
+ if(!Array.isArray(verification?.changedFiles))return result;
+ return {...(result as ManagementRow),verification:{...verification,changedFiles:verification.changedFiles.map(file=>{
+  if(typeof file?.patch!=='string')return file;
+  const {patch,...rest}=file;return {...rest,patchCharacters:patch.length};
+ })}};
+}
+// A package keeps a copy of the result it was decided on. While that assignment is in the evidence, the copy is named there.
+function packageRecord(row:ManagementRow,evidence:ManagementRow[]):ManagementRow{
+ const saved=row.evidence as ManagementRow|null|undefined;
+ if(!saved||typeof saved!=='object'||!saved.result||typeof saved.result!=='object')return row;
+ const at=evidence.findIndex(e=>e.id===saved.assignmentId);
+ return {...row,evidence:{...saved,result:at>=0&&canonical(evidence[at].result)===canonical(saved.result)
+  ?{representation:'assignment-result-reference',reference:'#/evidence/'+at+'/result'}:recordOfWork(saved.result)}};
+}
+
+// The one rule for a context that is still too large: bodies are named by durable source, hash, size and opening, one at a
+// time and only until the rest fits, what matters least to this decision first. What the decision rests on is never
+// named: contracts, open exceptions, verdicts, checks, findings, receipts, status and details. If those alone do not fit,
+// the decision stops.
+const BODY_CHARS=1000;
 const FINISHED=new Set(['completed','failed','blocked','stopped','cancelled','canceled']);
-function referenceHistoricalResults(payload:ManagementRow,input:Inputs,limit:number,aliasedFinalContract:boolean):string|null{
- if(!Array.isArray(input.currentMissionIds))return null;
- const project=input.project;
+// The text a worker delivered. Its reviewer reads it complete; a manager reads the review.
+const DELIVERED=new Set(['text','output','partialText','rejectedSpecification','rejectedDeliverable']);
+type Body={path:Array<string|number>;source:ManagementRow};
+function savedBodies(payload:ManagementRow,input:Inputs):Body[]{
+ const project=input.project,evidence=payload.evidence as ManagementRow[];
  const missions=new Map((input.evidenceMissions??[]).map(m=>[String(m.id),m]));
  const activePackages=new Set(input.workPackages.filter(p=>!['accepted','cancelled','canceled','closed'].includes(String(p.status))).map(p=>String(p.id)));
- const current=new Set<string>([String(project.active_mission_id??''),...input.currentMissionIds,
+ // Only a caller that states the missions under its decision lets the assembler tell history from current work.
+ const current=Array.isArray(input.currentMissionIds)?new Set<string>([String(project.active_mission_id??''),...input.currentMissionIds,
   ...(input.pendingMissions??[]).map(m=>String(m.id)),
-  ...input.workPackageAttempts.filter(a=>activePackages.has(String(a.package_id))).map(a=>String(a.mission_id))]);
- const plans=new Set((input.pendingMissions??[]).filter(isPlanRevision).map(m=>String(m.id)));
- const evidence=payload.evidence as ManagementRow[];
- const candidates:{row:number;field:string;chars:number;plan:boolean}[]=[];
+  ...input.workPackageAttempts.filter(a=>activePackages.has(String(a.package_id))).map(a=>String(a.mission_id))]):null;
+ const history:Body[]=[],copies:Body[]=[],delivered:Body[]=[];
+ const add=(group:Body[],value:unknown,path:Body['path'],source:ManagementRow)=>{
+  if(value!=null&&JSON.stringify(value).length>BODY_CHARS&&!(value as ManagementRow).representation)group.push({path,source});
+ };
  evidence.forEach((row,i)=>{
-  const mission=missions.get(String(row.mission_id)),result=row.result,plan=plans.has(String(row.mission_id));
-  if(!mission||mission.project_id!==project.id||!plan&&(!FINISHED.has(String(mission.status))||current.has(String(mission.id)))
-   ||!FINISHED.has(String(row.status))||row.hasActiveLease||row.lease_until!=null
-   ||!result||typeof result!=='object'||Array.isArray(result))return;
-  for(const [field,value] of Object.entries(result as ManagementRow)){
-   const chars=JSON.stringify(value??null).length;
-   if(chars>HISTORICAL_RESULT_FIELD_CHARS)candidates.push({row:i,field,chars,plan});
+  const mission=missions.get(String(row.mission_id)),result=row.result as ManagementRow|null;
+  const source=(column:string,field:string)=>({table:'mission_assignments',id:row.id,column,field});
+  if(!FINISHED.has(String(row.status))||row.hasActiveLease||row.lease_until!=null)return;
+  if(typeof (row.payload as ManagementRow|null)?.development_input==='string')
+   add(copies,(row.payload as ManagementRow).development_input,['evidence',i,'payload','development_input'],source('payload','development_input'));
+  if(!result||typeof result!=='object'||Array.isArray(result))return;
+  const past=current&&mission&&mission.project_id===project.id&&FINISHED.has(String(mission.status))&&!current.has(String(mission.id));
+  for(const [field,value] of Object.entries(result)){
+   if(past)add(history,value,['evidence',i,'result',field],source('result',field));
+   else if(DELIVERED.has(field))add(delivered,value,['evidence',i,'result',field],source('result',field));
   }
+  if(!past)add(delivered,(result.verification as ManagementRow|undefined)?.changedFiles,['evidence',i,'result','verification','changedFiles'],source('result','verification.changedFiles'));
  });
- candidates.sort((a,b)=>Number(a.plan)-Number(b.plan)||b.chars-a.chars||a.row-b.row||a.field.localeCompare(b.field));
- const referenced:string[]=[];
- let rows=evidence;
- for(const c of candidates){
-  const row=rows[c.row],result=row.result as ManagementRow,value=result[c.field];
-  const raw=typeof value==='string'?value:canonical(value);
-  rows=rows.map((r,i)=>i!==c.row?r:{...r,result:{...result,[c.field]:{representation:'historical-result-reference',
-   source:{table:'mission_assignments',id:row.id,column:'result',field:c.field},
-   rawSha256:createHash('sha256').update(raw).digest('hex'),rawCharacters:Array.from(raw).length,
-   opening:Array.from(raw).slice(0,240).join('')}}});
-  referenced.push('#/evidence/'+c.row+'/result/'+c.field.replace(/~/g,'~0').replace(/\//g,'~1'));
-  const next={...payload,evidence:rows,historicalResultReferences:[...referenced],
-   historicalResultPolicy:'This decision context did not fit its input limit in full. Only the result fields listed in historicalResultReferences were replaced by a historical-result-reference. Each belongs to a finished assignment of a finished earlier mission'+(c.plan?', or of the plan that is being written and reviewed,':'')+' and names its durable source, SHA-256, size and opening characters. That assignment row, its status, detail, instruction and every other result field are complete. Current contracts, open exceptions, pending work and all '+(c.plan?'other ':'')+'results of current missions are complete. A referenced body is not available in this turn: decide on the evidence present and do not guess what a referenced body said.'};
-  const plain=JSON.stringify(next);
-  if(plain.length<=limit)return plain;
-  const exact=JSON.stringify(compactExactManagementValues(next,aliasedFinalContract));
-  if(exact.length<=limit)return exact;
+ // A pending worker is given its mission's evidence complete; its manager only commissions it.
+ (payload.pendingWorkerMissions as ManagementRow[]).forEach((mission,i)=>{
+  for(const [field,value] of Object.entries((mission.projectEvidence as ManagementRow|null)??{}))
+   add(copies,value,['pendingWorkerMissions',i,'projectEvidence',field],{table:'agent_missions',id:mission.id,column:'project_evidence',field});
+ });
+ (payload.workPackages as ManagementRow[]).forEach((row,i)=>add(copies,(row.evidence as ManagementRow|null)?.result,['workPackages',i,'evidence','result'],
+  {table:'project_work_packages',id:row.id,column:'evidence',field:'result'}));
+ const milestones=((payload.project as ManagementRow).approvedSpecification as ManagementRow|undefined)?.milestones;
+ if(Array.isArray(milestones))milestones.forEach((value,i)=>{if(i!==Number(project.milestone_index))
+  add(copies,value,['project','approvedSpecification','milestones',i],{table:'work_projects',id:project.id,column:'spec',field:'milestones.'+i});});
+ const size=(body:Body)=>JSON.stringify(body.path.reduce<unknown>((value,key)=>(value as ManagementRow)[key],payload)).length;
+ const largestFirst=(group:Body[])=>group.map(body=>({body,chars:size(body)}))
+  .sort((a,b)=>b.chars-a.chars||a.body.path.join('/').localeCompare(b.body.path.join('/'))).map(x=>x.body);
+ return [...largestFirst(history),...largestFirst(copies),...largestFirst(delivered)];
+}
+function nameBody(target:unknown,path:Body['path'],source:ManagementRow):unknown{
+ const [key,...rest]=path;
+ if(key===undefined){
+  const raw=typeof target==='string'?target:canonical(target);
+  return {representation:'saved-body-reference',source,rawSha256:createHash('sha256').update(raw).digest('hex'),
+   rawCharacters:Array.from(raw).length,opening:Array.from(raw).slice(0,240).join('')};
  }
- return null;
+ if(Array.isArray(target))return target.map((value,i)=>i===key?nameBody(value,rest,source):value);
+ return {...(target as ManagementRow),[key]:nameBody((target as ManagementRow)[key],rest,source)};
+}
+function fitDecisionContext(payload:ManagementRow,input:Inputs,compactLimit:number,limit:number,aliasedFinalContract:boolean):string|null{
+ const plain=JSON.stringify(payload);
+ if(plain.length<=compactLimit)return plain;
+ // The same facts without repeated values.
+ const shortest=(value:ManagementRow)=>[JSON.stringify(value),JSON.stringify(compactExactManagementValues(value,aliasedFinalContract))]
+  .reduce((a,b)=>a.length<=b.length?a:b);
+ let text=shortest(payload),next=payload;
+ const named:string[]=[];
+ for(const {path,source} of text.length>limit?savedBodies(payload,input):[]){
+  named.push('#/'+path.map(key=>String(key).replace(/~/g,'~0').replace(/\//g,'~1')).join('/'));
+  next={...(nameBody(next,path,source) as ManagementRow),savedBodyReferences:[...named],
+   savedBodyPolicy:'This decision context did not fit its input limit in full. Only the values listed in savedBodyReferences were replaced by a saved-body-reference with their durable source, SHA-256, size and opening characters: results of finished earlier missions first, then copies of what a worker was given, then delivered text and file lists that the independent reviewer reads complete. Every status, detail, verdict, check, finding, receipt, contract and open exception is complete. A named body is not missing work, and it is not available in this turn: decide on the evidence present and do not guess what it said.'};
+  text=shortest(next);
+  if(text.length<=limit)break;
+ }
+ return text.length<=limit?text:null;
 }
 
 export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSION_INPUT_LIMIT):string{
@@ -592,7 +515,8 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   ...(project.phase==='development'&&project.approved_hash===project.approval_hash&&project.approved_hash&&spec?{approvedSpecification:spec}:{}),
   approvedContract:spec?{requirements:spec.requirements,allowedPaths:spec.allowedPaths,
    finalContract:finalContractProjection,currentMilestone}:undefined};
- const selectedEvidence=chosenIds.map(id=>{const {lease,...row}=evidenceById.get(id)!;return managementResponseEvidence({...row,hasActiveLease:Boolean(lease)});});
+ const savedEvidence=chosenIds.map(id=>{const {lease,...row}=evidenceById.get(id)!;return managementResponseEvidence({...row,hasActiveLease:Boolean(lease)});});
+ const selectedEvidence=savedEvidence.map(row=>({...row,result:recordOfWork(row.result)}) as ManagementRow);
  const specificationEvidence=developmentSpecificationEvidence(project,selectedEvidence,input.evidenceMissions??[]);
  const payload={
   project:currentProject,principal,
@@ -626,12 +550,13 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   exceptionPolicy:'Open historical exceptions are not resolved by age, replacement, ready or management activity. Continue authorized work to obtain actual subordinate evidence; only then propose resolution. Do not repeat accepted work or invent evidence IDs.',
   delegationPolicy:'Scope grants and capabilities are separate. Before commissioning implementation, the immediate parent must delegate BOTH development and the approved scope. QA and its descendants never receive development. Exact file inventories must fit the target worker grant; directories are not SMART file inventories. Read-only research, specification and assessment may use paths:[]; an empty writable scope is not a reason to block that work or grant coding scope before owner approval.',
   pendingWorkerMissions,assignmentExecution,
-  workerContracts:currentContracts,workPackages:activePackages,
+  workerContracts:currentContracts,workPackages:activePackages.map(row=>packageRecord(row,savedEvidence)),
   acceptedPackageCount:acceptedPackages.length,workPackageAttempts:attempts,work:currentWork,
   assignments:input.bindings.filter(b=>chosen.has(b.assignment_id)),
   evidence:specificationEvidence,
   ...(!currentProject.approvedSpecification&&specificationEvidence.some((row,i)=>row!==selectedEvidence[i])?{specificationEvidencePolicy:'Fields marked retired-specification-reference or approved-specification-reference are specification bodies written before scope approval. Each stays at its listed durable source with its SHA-256. A retired reference marks an obsolete failed draft, not approval or resolution of its failure. An approved reference is canonically identical to the approved specification saved on the project, whose current contract is project.approvedContract in this JSON. All result diagnostics, review findings, assignment statuses, SMART contracts and exception rows remain current evidence. Do not restart or recommission pre-approval work.'}:{}),
   ...(currentProject.approvedSpecification?{specificationEvidencePolicy:'Only explicitly marked approved-specification-reference fields resolve to the complete project.approvedSpecification in this JSON; they are canonically identical to that approved specification. Retired-specification-reference marks an obsolete failed preapproval body, not approval or resolution of its failure. Exact historical body bytes remain at the listed durable source and SHA-256. All result diagnostics, review findings, assignment statuses, SMART contracts and exception rows remain current evidence. Do not restart or recommission obsolete preapproval work.'}:{}),
+  evidencePolicy:'Evidence is the record of the work. A changed file with patchCharacters has that many characters of changed lines: they are in the pull request at the tested commit, and the independent reviewer read them. They are not missing evidence. An assignment-result-reference names the identical result in this JSON.',
   historyReferences:{source:'PostgreSQL immutable assignment/decision and provider ledgers',
    byNode:counts,selectedAssignmentIds:chosenIds,
    omittedHistoricalAssignments:input.bindings.length-chosenIds.length,
@@ -639,50 +564,11 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    archivedPackageAttempts:input.workPackageAttempts.length-attempts.length,
    retiredPackageCount:input.workPackages.length-activePackages.length}
  };
- const serialized=JSON.stringify(payload);
  required(Number.isSafeInteger(limit)&&limit>0,'configured management input limit');
  // Preserve explicit diagnostic ceilings; the native expanded management
  // envelope still compacts evidence at the ordinary 48k threshold.
  const compactLimit=limit===PROJECT_MANAGEMENT_INPUT_LIMIT?DEFAULT_MISSION_INPUT_LIMIT:limit;
- if(serialized.length<=compactLimit)return serialized;
- const candidates=[serialized];
- const deduplicated=compactRepeatedManagementEvidence(payload,finalContractProjection!==finalContract?['#/project/approvedContract/finalContract']:[]);
- const compact=JSON.stringify(deduplicated);
- if(compact.length<=compactLimit)return compact;
- candidates.push(compact);
- const compressed=compactExceptionRows(deduplicated);
- if(compressed){
-  const table=JSON.stringify(compressed);
-  if(table.length<=compactLimit)return table;
-  candidates.push(table);
-  const factored=compactExceptionLedgerText(compressed);
-  if(factored){
-   const final=JSON.stringify(factored);
-   if(final.length<=compactLimit)return final;
-   candidates.push(final);
-  }
- }
- const exact=JSON.stringify(compactExactManagementValues(payload,finalContractProjection!==finalContract));
- candidates.push(exact);
- const smallest=candidates.reduce((a,b)=>a.length<=b.length?a:b);
- if(smallest.length<=limit)return smallest;
- const decoded=projectRejectedSpecifications(payload);
- if(decoded){
-  const projected=JSON.stringify(compactExactManagementValues(decoded,finalContractProjection!==finalContract));
-  if(projected.length<=limit)return projected;
-  // Both existing representations are lossless. Form the exception table from
-  // unreferenced rows before exact-value compaction, so generated pointers can
-  // never target paths removed by the table projection.
-  const table=compactExceptionRows({...decoded,contextReferencePolicy:''});
-  if(table){
-   const {contextReferencePolicy:tablePolicy,...values}=table;
-   const packed=compactExactManagementValues(values,finalContractProjection!==finalContract);
-   packed.contextReferencePolicy=String(packed.contextReferencePolicy)+String(tablePolicy);
-   const text=JSON.stringify(packed);
-   if(text.length<=limit)return text;
-  }
- }
- const bounded=referenceHistoricalResults(decoded??payload,input,limit,finalContractProjection!==finalContract);
- if(bounded)return bounded;
+ const fitted=fitDecisionContext(payload,input,compactLimit,limit,finalContractProjection!==finalContract);
+ if(fitted)return fitted;
  throw Error(MANAGEMENT_EVIDENCE_OVERFLOW);
 }

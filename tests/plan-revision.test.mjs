@@ -526,7 +526,7 @@ test('the words of the owner and the accepted results always reach the writer, h
 });
 
 test('a long plan with a long review never keeps its Director from ordering the next review',()=>{
- const {buildManagementDecisionContext,MANAGEMENT_EVIDENCE_OVERFLOW}=load('@/lib/projects/management-context');
+ const {buildManagementDecisionContext}=load('@/lib/projects/management-context');
  const decide=(marked,length)=>{
   const node=(id,parent_id,kind,tools)=>({id,agent_id:id+'-agent',kind,parent_id,status:'active',objective:'Deliver the board.',management_contract:{},tools});
   const nodes=[node('root',null,'project_director',['manage','analysis','development']),node('writer','root','worker',['development','analysis']),node('reviewer','root','worker',['analysis'])];
@@ -540,10 +540,10 @@ test('a long plan with a long review never keeps its Director from ordering the 
    exceptions:[],scopeGrants:[],workerContracts:[],plans:[],dependencies:[],workPackages:[],workPackageAttempts:[],work:[],decisions:[]},96000);
  };
  const long=decide(true,80000),shown=JSON.parse(long),row=id=>shown.evidence.find(e=>e.id===id).result;
- assert.ok(long.length<=96000);assert.equal(row('revision-job').text.representation,'historical-result-reference');assert.equal(row('revision-job').text.rawCharacters,80000);
+ assert.ok(long.length<=96000);assert.equal(row('revision-job').text.representation,'saved-body-reference');assert.equal(row('revision-job').text.rawCharacters,80000);
  assert.equal(row('review-job').findings[0].length,40000,'only as much as needed is left out');
- assert.match(shown.historicalResultPolicy,/of the plan that is being written and reviewed/);
+ assert.match(shown.savedBodyPolicy,/delivered text and file lists that the independent reviewer reads complete/);
  assert.equal(shown.assignmentExecution.find(a=>a.assignmentId==='again-job').commissioningRequired,true);
- assert.equal(JSON.parse(decide(true,20000)).historicalResultReferences,undefined);
- assert.throws(()=>decide(false,80000),{message:MANAGEMENT_EVIDENCE_OVERFLOW},'another project keeps the bound it has');
+ assert.equal(JSON.parse(decide(true,20000)).savedBodyReferences,undefined);
+ assert.ok(decide(false,80000).length<=96000,'the rule is the same for every project');
 });

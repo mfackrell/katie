@@ -27,6 +27,9 @@ export function assertProjectAssessmentBinding(p: Project, mission: Mission, tas
 // fail a check for it sends finished work back for something no repair can deliver.
 export const PRODUCTION_EVIDENCE_RULE = 'Evidence that only production can give (a merge, a deployment, live provider receipts, observed production use, live acceptance) is not due at this stage, also when the objective, the approved requirements, the work package or an earlier finding asks for it: its absence fails no check and is no unresolved finding. Judge now whether the implementation and its tests support it, and name each such check in optionalSuggestions as still open after the release.';
 
+// The same for the manager who evaluates a package: its criteria may name the whole outcome, live results included.
+export const PACKAGE_STAGE_RULE = 'Development is judged before its deployment: a criterion, or the part of one, that only a deployment can prove (live provider receipts, observed production use, a deployed revision, release or CI records of it) passes here when code and tests make the later live check possible, and its evaluation says that the live result is still open. Never reject an attempt for deployment evidence that cannot exist yet';
+
 // The controller assigns the phase and objective before any candidate exists.
 // Review and repair use this SAME contract; a critic cannot create a new rubric.
 export function projectReviewAssessment(objective: string, phase: string): IndependentAssessment {

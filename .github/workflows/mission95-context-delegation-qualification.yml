@@ -3,7 +3,6 @@ on:
   pull_request:
     paths:
       - 'lib/projects/management-context.ts'
-      - 'lib/projects/exception-ledger-text.ts'
       - 'lib/projects/organization.ts'
       - 'lib/projects/management-followup-retest.ts'
       - 'components/management-followup-retest-control.tsx'

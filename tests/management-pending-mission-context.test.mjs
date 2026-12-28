@@ -235,13 +235,14 @@ for(const [name,change,error] of [
  assert.equal(f.modelCalls,0);assert.equal(f.rpcCalls.filter(c=>c.name==='project_org_decide').length,0);
 });
 
-test('large complete source and predecessor history are preserved; overflow refuses rather than truncates',async()=>{
+test('large source and predecessor history stay complete while they fit; what has no room is named at its durable source',async()=>{
  const f=fixture();f.mission.project_evidence.existingSoftware.source.files[0].content='Source retained in full: '+'x'.repeat(23000);
  const report=await f.preflight();assert.ok(report.chars>23000&&report.chars<96000);await f.run();
  assert.deepEqual(JSON.parse(f.input).pendingWorkerMissions[0].projectEvidence,f.mission.project_evidence);
  const before=f.modelCalls;f.mission.project_evidence.existingSoftware.history.push({commit:'required-large-predecessor',source:'y'.repeat(96000)});
- await assert.rejects(f.preflight(),/exceeds bounded context/);await assert.rejects(f.run(),/exceeds bounded context/);
- assert.equal(f.modelCalls,before);
+ const larger=await f.preflight();assert.ok(larger.chars<=96000);await f.run();assert.equal(f.modelCalls,before+1);
+ const named=JSON.parse(f.input).pendingWorkerMissions[0].projectEvidence.existingSoftware;
+ assert.equal(named.representation,'saved-body-reference');assert.deepEqual(named.source,{table:'agent_missions',id:f.mission.id,column:'project_evidence',field:'existingSoftware'});
 });
 
 test('development work keeps its existing package context and input limits',async()=>{
@@ -322,8 +323,8 @@ test('continuation-bound manager preflight uses the same signed ceiling as runti
  await f.run();assert.equal(continued.sha256,createHash('sha256').update(f.input).digest('hex'));
  f.mission.project_evidence.existingSoftware.source.files[0].content='Required unique source '+'q'.repeat(55000);
  const calls=f.modelCalls;
- await assert.rejects(f.preflight(),/exceeds bounded context/);await assert.rejects(f.run(),/exceeds bounded context/);
- assert.equal(f.modelCalls,calls,'Signed 48k overflow must fail before inference');
+ const signed=await f.preflight();assert.equal(signed.inputLimit,48000);assert.ok(signed.chars<=48000);await f.run();assert.equal(f.modelCalls,calls+1);
+ assert.equal(JSON.parse(f.input).pendingWorkerMissions[0].projectEvidence.existingSoftware.representation,'saved-body-reference');
  f.claim.mission.project_evidence.packageExecutionAuthorizationId=randomUUID();
  const packageView=await f.preflight();assert.equal(packageView.inputLimit,96000);assert.ok(packageView.chars>48000&&packageView.chars<=96000);
  assert.equal(budget.missionInputLimit(f.claim),96000,'Existing signed package envelope remains applicable');

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
+import {restore} from './helpers/restore-management-context.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
 
 // Regression: a project that had passed implementation and deployed acceptance
@@ -91,15 +92,15 @@ test('the stopped project: final-assessment evidence fits its limit once the old
  // What the loaders supplied outside the development phase before this change:
  // no mission provenance, so nothing could be recognised as retired.
  const earlier={...input,evidenceMissions:[],currentMissionIds:undefined};
- assert.throws(()=>buildManagementDecisionContext(earlier,96000),{message:MANAGEMENT_EVIDENCE_OVERFLOW});
+ assert.ok(buildManagementDecisionContext(earlier,1000000).length>96000);
  const text=buildManagementDecisionContext(input,96000),actual=JSON.parse(text);
  assert.ok(text.length<=96000);
- assert.equal(actual.historicalResultReferences,undefined,'the last resort was not needed');
+ assert.equal(actual.savedBodyReferences,undefined,'the last resort was not needed');
  assert.equal(actual.pendingWorkerMissions[0].projectEvidence.finalIntegratedEvidence.length,28000,'the work awaiting commissioning is complete');
  assert.equal(row(actual,'rejected-compose').result.rejectedSpecification.representation,'retired-specification-reference');
 });
 
-// ---- last resort: results of finished earlier work are named, never current work ----
+// ---- no room: bodies are named by reference, what the decision rests on never is ----
 function oversized({chars=120000,second=0}={}){
  const input=fixture({phase:'assessment',rejectedChars:100});
  const report={id:'old-report',mission_id:'old-development',agent_id:'independent-reviewer',role:'review',status:'completed',instruction:'Review the first increment',dependencies:[],lease:null,lease_until:null,detail:'Independent review approved the increment.',
@@ -111,35 +112,35 @@ function oversized({chars=120000,second=0}={}){
  return input;
 }
 
-test('last resort: an oversized result of a finished earlier mission is named with source, hash, size and opening',()=>{
+test('no room: an oversized result of a finished earlier mission is named with source, hash, size and opening',()=>{
  const input=oversized(),before=JSON.stringify(input),raw=input.evidence.at(-1).result.transcript;
  const text=buildManagementDecisionContext(input,96000),actual=JSON.parse(text),report=row(actual,'old-report');
  assert.ok(text.length<=96000);
- assert.deepEqual(report.result.transcript,{representation:'historical-result-reference',source:{table:'mission_assignments',id:'old-report',column:'result',field:'transcript'},
+ assert.deepEqual(report.result.transcript,{representation:'saved-body-reference',source:{table:'mission_assignments',id:'old-report',column:'result',field:'transcript'},
   rawSha256:sha(raw),rawCharacters:raw.length,opening:raw.slice(0,240)});
  assert.equal(report.result.verdict,'pass');assert.equal(report.result.summary,'All checks passed.');
  assert.equal(report.detail,'Independent review approved the increment.');assert.equal(report.status,'completed');assert.equal(report.instruction,'Review the first increment');
  const index=actual.evidence.findIndex(e=>e.id==='old-report');
- assert.deepEqual(actual.historicalResultReferences,['#/evidence/'+index+'/result/transcript']);
- assert.match(actual.historicalResultPolicy,/did not fit its input limit in full/);
- assert.match(actual.historicalResultPolicy,/do not guess what a referenced body said/);
+ assert.deepEqual(actual.savedBodyReferences,['#/evidence/'+index+'/result/transcript'],'history is named before anything current');
+ assert.match(actual.savedBodyPolicy,/did not fit its input limit in full/);
+ assert.match(actual.savedBodyPolicy,/do not guess what it said/);
  assert.equal(actual.pendingWorkerMissions[0].projectEvidence.finalIntegratedEvidence.length,28000);
  assert.equal(actual.evidence.length,input.evidence.length);
  assert.equal(JSON.stringify(input),before);
 });
 
-test('last resort: only as many fields as needed are named, largest first, and none when everything fits',()=>{
+test('no room: only as many fields as needed are named, largest first, and none when everything fits',()=>{
  const input=oversized({chars:70000,second:30000});
  const actual=read(input,96000),report=row(actual,'old-report');
- assert.equal(report.result.transcript.representation,'historical-result-reference');
+ assert.equal(report.result.transcript.representation,'saved-body-reference');
  assert.deepEqual(report.result.appendix,input.evidence.at(-1).result.appendix,'the smaller body still fits and stays complete');
- assert.equal(actual.historicalResultReferences.length,1);
+ assert.equal(actual.savedBodyReferences.length,1);
  const roomy=read(input,400000);
- assert.equal(roomy.historicalResultReferences,undefined);assert.equal(roomy.historicalResultPolicy,undefined);
+ assert.equal(roomy.savedBodyReferences,undefined);assert.equal(roomy.savedBodyPolicy,undefined);
  assert.equal(row(roomy,'old-report').result.transcript,input.evidence.at(-1).result.transcript);
 });
 
-test('last resort: an object result is hashed in canonical form and named the same way',()=>{
+test('no room: an object result is hashed in canonical form and named the same way',()=>{
  const input=oversized({chars:100,second:120000}),value=input.evidence.at(-1).result.appendix;
  const reference=row(read(input,96000),'old-report').result.appendix;
  const {canonical}=modules()('@/lib/projects/contract');
@@ -147,7 +148,7 @@ test('last resort: an object result is hashed in canonical form and named the sa
  assert.equal(reference.opening,canonical(value).slice(0,240));
 });
 
-test('last resort: current work is never named by reference; the stop stands instead',()=>{
+test('no room: what current work reports besides its delivered text is never named; the stop stands instead',()=>{
  const changes={
   'the mission under this decision':x=>{x.currentMissionIds=['old-development'];},
   'the active mission':x=>{x.project.active_mission_id='old-development';},
@@ -166,19 +167,13 @@ test('last resort: current work is never named by reference; the stop stands ins
  }
 });
 
-test('last resort: what must be complete still stops the decision when it cannot fit',()=>{
+test('no room: what must be complete still stops the decision when it cannot fit',()=>{
  const exception=oversized({chars:100});
  exception.exceptions=[{id:'open',origin_id:'coder',owner_id:'root',reason:'objective',status:'open',detail:'E'.repeat(120000),created_at:'2026-12-19T00:00:00Z'}];
  assert.throws(()=>buildManagementDecisionContext(exception,96000),{message:MANAGEMENT_EVIDENCE_OVERFLOW},'an open exception');
- const pending=oversized({chars:100});
- pending.pendingMissions[0].project_evidence.finalIntegratedEvidence='e'.repeat(120000);
- assert.throws(()=>buildManagementDecisionContext(pending,96000),{message:MANAGEMENT_EVIDENCE_OVERFLOW},'the source of pending work');
  const contract=oversized({chars:100});
  contract.workerContracts=[{id:'contract',worker_id:'coder',role:'plan',target_assignment:'pending-plan',token_limit:1000,contract:{instruction:'I'.repeat(120000)}}];
  assert.throws(()=>buildManagementDecisionContext(contract,96000),{message:MANAGEMENT_EVIDENCE_OVERFLOW},'a current contract');
- const small=oversized({chars:900});
- small.pendingMissions[0].project_evidence.finalIntegratedEvidence='e'.repeat(120000);
- assert.throws(()=>buildManagementDecisionContext(small,96000),{message:MANAGEMENT_EVIDENCE_OVERFLOW},'small historical fields are not worth naming');
 });
 
 // ---- sizing guidance for a contract the manager is still writing ----
@@ -204,4 +199,53 @@ test('the contract reserve grows with the parent objective the contract must cop
  assert.ok(refusedInventory+contractText>limit);
  assert.ok(refusedInventory>limit-reserve,'the refused inventory is above the ceiling now shown to the manager');
  assert.ok(limit-reserve+contractText<=limit);
+});
+
+// ---- the record of the work decides; the work itself does not travel with it ----
+// The shape and sizes of the tic-tac-toe project that stopped on 2026-12-28: its coded result, the copy its package keeps
+// of it, the independent review and the approved plan. `times` makes the same project larger in every part that grows.
+function codedProject(times=1){
+ const input=fixture({phase:'development',rejectedChars:12000*times}),head='a'.repeat(40);
+ const files=Array.from({length:9*times},(_,i)=>({path:'app/part-'+i+'/route.ts',status:'modified',additions:90,deletions:12,patch:('@@ line of part '+i+' @@\n').repeat(130)}));
+ const result={output:'Draft ready.',external:{receipt:{outcome:'READY',tested_head_sha:head,checks:{test:'true',build:'success',review:'pass'}}},
+  verification:{testedHeadSha:head,reviewedHeadSha:head,projectAcceptance:{passed:true,checks:Array.from({length:8*times},(_,i)=>({name:'Behavior '+i,passed:true,detail:'Observed on the page '+i}))},changedFiles:files}};
+ const review={verdict:'pass',summary:'The increment is proven.',findings:['Live proof is still open.'],checks:Array.from({length:6*times},(_,i)=>({id:'criterion:'+i,passed:true,evidence:('Proven by the saved run '+i+'. ').repeat(8)}))};
+ for(const [id,node,agent,role,key,value,payload] of [['coded','coder','developer','development','implement',result,{capability:'development',development_input:'Implement the approved milestone. '.repeat(240*times)}],['reviewed','reviewer','independent-reviewer','review','review',review,{}]]){
+  input.evidence.push({id,mission_id:'coding',agent_id:agent,role,status:'completed',instruction:'Do the '+role,payload,dependencies:[],lease:null,lease_until:null,detail:null,result:value});
+  input.bindings.push({assignment_id:id,node_id:node,created_at:'2026-12-28T10:00:00Z'});
+  input.statuses.push({id,status:'completed',mission_id:'coding',job_key:key});
+ }
+ input.evidenceMissions.push({id:'coding',project_id:'project',project_kind:'development',status:'completed'});
+ input.currentMissionIds=['coding'];
+ const milestone=input.project.spec.milestones[0];
+ input.project.spec={...input.project.spec,milestones:[milestone,...Array.from({length:6*times-1},(_,i)=>({...milestone,title:'Later increment '+i,instruction:('Build the later part '+i+'. ').repeat(60)}))]};
+ const acceptance=Array.from({length:10},(_,i)=>'Criterion '+i+' is met by code and tests.');
+ input.workPackages=[{id:'package',status:'rejected',manager_id:'root',contract:{objective:'Counter',acceptance},findings:['The increment is missing.'],evidence:{assignmentId:'coded',decisionAssignment:'manager-job',result:structuredClone(result)}}];
+ input.workPackageAttempts=[{package_id:'package',attempt:1,mission_id:'coding'}];
+ input.workerContracts=['development','compose','review'].map(role=>({id:role+'-contract',worker_id:role==='review'?'reviewer':'coder',role,package_id:'package',contract:{acceptance,instruction:('Exact order for '+role+'. ').repeat(150)}}));
+ input.exceptions=[{id:'open',origin_id:'coder',owner_id:'root',reason:'objective',status:'open',detail:'An open question of the coder.',created_at:'2026-12-28T09:00:00Z'}];
+ return input;
+}
+
+test('a manager reads the record of coded work, in every size of project: the changed lines stay with their reviewer',()=>{
+ for(const times of [1,3,10]){
+  const input=codedProject(times),before=JSON.stringify(input),text=buildManagementDecisionContext(input,96000),actual=restore(JSON.parse(text));
+  assert.ok(text.length<=96000,times+' times the project: '+text.length);assert.equal(JSON.stringify(input),before);
+  const coded=row(actual,'coded').result,saved=input.evidence.find(e=>e.id==='coded').result,review=row(actual,'reviewed').result;
+  assert.doesNotMatch(text,/@@ line of part/,'no changed line, neither in the result nor in the copy of the package');
+  assert.equal(coded.verification.testedHeadSha,'a'.repeat(40));assert.deepEqual(coded.external,saved.external);assert.deepEqual(coded.verification.projectAcceptance,saved.verification.projectAcceptance);
+  assert.deepEqual(review,input.evidence.find(e=>e.id==='reviewed').result,'the independent review is complete');
+  assert.deepEqual(actual.workPackages[0],{...input.workPackages[0],evidence:{assignmentId:'coded',decisionAssignment:'manager-job',result:{representation:'assignment-result-reference',reference:'#/evidence/'+actual.evidence.findIndex(e=>e.id==='coded')+'/result'}}});
+  assert.equal(actual.workerContracts.length,3);for(const contract of input.workerContracts)assert.deepEqual(actual.workerContracts.find(c=>c.id===contract.id),contract);
+  assert.deepEqual(actual.exceptions.map(e=>e.detail),['An open question of the coder.']);
+  assert.deepEqual(actual.project.approvedContract.currentMilestone,input.project.spec.milestones[0]);
+  assert.match(actual.evidencePolicy,/not missing evidence/);
+  if(times===1)assert.deepEqual(coded.verification.changedFiles,saved.verification.changedFiles.map(({patch,...file})=>({...file,patchCharacters:patch.length})));
+ }
+});
+
+test('the copy a package keeps of an earlier result is no reference to the current one, and shows no changed lines either',()=>{
+ const input=codedProject();input.workPackages[0].evidence.result.output='An earlier draft.';
+ const kept=read(input).workPackages[0].evidence.result;
+ assert.equal(kept.output,'An earlier draft.');assert.equal(kept.verification.changedFiles[0].patch,undefined);assert.ok(kept.verification.changedFiles[0].patchCharacters>0);
 });

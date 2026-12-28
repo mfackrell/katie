@@ -1369,6 +1369,29 @@ requirement is removed to make it fit.
   returned carries the findings as well. Its next version is requested in the
   same way, and only where no shorter form fits 48,000 characters with the
   complete contract, in the room of the review (`missionInputLimit`).
+- **What a manager decides on.** A management decision reads the record of the
+  work: who did it, on which commit, what was run, the receipts, the independent
+  review with all its checks and findings, the contracts and the open
+  exceptions. The changed lines are not part of it, whatever the size of the
+  project: their number of characters is stated (`patchCharacters`), the lines
+  are in the pull request and in the evidence of the independent reviewer. The
+  result a package keeps is named where the evidence already holds it
+  (`lib/projects/management-context.ts`). Above 48,000 characters a repeated
+  value is stated once and referenced. Where that does not fit 96,000 characters
+  either, one rule makes room: bodies are named by their durable source, SHA-256,
+  size and opening, one at a time and only until the rest fits. First come results
+  of finished earlier missions, then copies of what a worker was given (its
+  order, the source of a pending mission, milestones other than the current
+  one), then delivered text and file lists, which the reviewer reads complete.
+  Contracts, open exceptions, verdicts, checks, findings of current work,
+  receipts and details are never named this way; only if those alone do not fit,
+  the decision stops. Until 2026-12-28 there were four layers of compression
+  instead. They removed repetition, so none of them could make room for a larger
+  change, and a project whose coded work had passed its review stopped there.
+- **A package is judged before its deployment.** Every stage prompt that asks a
+  manager to evaluate a package states the same rule (`PACKAGE_STAGE_RULE` in
+  `lib/projects/completion.ts`): what only a deployment can prove stays open and
+  is no reason to reject the attempt.
 - **The final assessment.** A plan is admitted when its final browser contract,
   the rules of its game and an allowance for the receipts take at most 24,000
   characters. The evidence of the finished work may take 29,000

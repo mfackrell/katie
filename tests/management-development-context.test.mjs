@@ -56,7 +56,8 @@ test('approved development keeps one complete specification and hash-bound refer
 test('retired rejected body no longer consumes the implementation context window',()=>{
  const input=fixture({largeRejected:true}),before=JSON.stringify(input);
  const unbound=structuredClone(input);delete unbound.evidenceMissions;
- assert.throws(()=>buildManagementDecisionContext(unbound,96000),/exceeds bounded context/);
+ assert.ok(buildManagementDecisionContext(unbound,1000000).length>96000);
+ assert.equal(row(JSON.parse(buildManagementDecisionContext(unbound,96000)),'rejected-compose').result.rejectedSpecification.representation,'saved-body-reference');
  const text=buildManagementDecisionContext(input,96000),actual=JSON.parse(text);
  assert.ok(text.length<48000,'current implementation evidence fits the unchanged ordinary envelope');
  assert.equal(actual.evidence.length,4);
