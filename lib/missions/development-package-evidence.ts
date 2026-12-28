@@ -2,6 +2,9 @@ import {createHash} from 'node:crypto';
 import {browserContract,digest,specificationView,type ProjectPlan} from '@/lib/projects/contract';
 import {citedGame} from '@/lib/projects/game-evidence';
 
+// How much of a change its reviewer sees in the saved evidence, code and tests together.
+export const PATCH_EVIDENCE_BYTES=24_000;
+
 const PACKAGE_MARKER='\nDIRECTOR WORK PACKAGE (within approved milestone):\n';
 const row=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 
@@ -63,7 +66,7 @@ function writerEvidence(input:Record<string,unknown>,limit:number,verified:Set<n
   const files=proof.changedFiles.slice();
   const excerpts=files.flatMap((file,i)=>typeof file?.patch==='string'&&typeof file.path==='string'&&
     !Object.hasOwn(file,'patchRef')?[{i,patch:file.patch as string}]:[]);
-  if(excerpts.reduce((bytes,x)=>bytes+Buffer.byteLength(x.patch),0)>12000)return item;
+  if(excerpts.reduce((bytes,x)=>bytes+Buffer.byteLength(x.patch),0)>PATCH_EVIDENCE_BYTES)return item;
   for(const {i,patch} of excerpts.sort((a,b)=>b.patch.length-a.patch.length)){
    if(remaining<=0)break;
    const replacement={...files[i],patchRef:{pullRequest:proof.pullRequest,headSha:proof.testedHeadSha,path:files[i].path,

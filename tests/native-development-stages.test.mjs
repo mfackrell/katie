@@ -109,3 +109,11 @@ test('a native run verifies related tests, the suite once, and the clean machine
  assert.match(workflow,/scope=full; if \[\[ "\$NATIVE" == true && "\$PROVIDER_EXECUTION" != true \]\]; then scope=related; fi/);
  assert.match(workflow,/--output "\$RUNNER_TEMP\/project-acceptance\.json" --scope "\$scope"/);
 });
+
+test('the review after a run learns what the run proved, and sees code and tests of an ordinary change',()=>{
+ const workflow=read('.github/workflows/autonomous-development.yml'),development=read('lib/agents/development.ts'),worker=read('lib/missions/worker.ts');
+ // A run repaired before its first review has one review, the final one: its receipt must not say that none ran.
+ assert.doesNotMatch(workflow,/verdict \/\/ "not_run"/);assert.match(workflow,/\.review\.verdict \/\/ \.finalReview\.verdict/);
+ assert.match(development,/patchBytes\+size<=PATCH_EVIDENCE_BYTES/);assert.match(development,/its independent reviewer read and passed the complete diff of reviewedHeadSha/);
+ assert.match(worker,/left out of this evidence for its size is no missing test, result or review/);
+});
