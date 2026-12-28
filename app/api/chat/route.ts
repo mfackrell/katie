@@ -1190,7 +1190,11 @@ async function executeChat(request: NextRequest) {
          onExecutionKind: decision => { softwareBuildIntent = softwareBuildIntent || decision.kind === "software_build"; },
          requestId: request.headers.get("x-request-id") ?? taskProgressUserMessageId,
          conversationContext: JSON.stringify({recentUserTurns: attachmentHistory.filter(turn => turn.role === "user").slice(-6).map(turn => ({id:turn.id,text:turn.content}))})});
-      newSoftwareProject = softwareBuildIntent && projectTransition?.action==='new';
+      const semanticControl = developerReading.turn?.control ?? 'none';
+      const semanticPasted = developerReading.turn?.pasted === true;
+      const semanticNewProject = developerIntake && softwareBuildIntent && !savedBenchmarkProject &&
+        !projectTransition && semanticControl === 'none' && !semanticPasted;
+      newSoftwareProject = softwareBuildIntent && (projectTransition?.action==='new' || semanticNewProject);
       savedProjectChange = Boolean(developerContext && softwareBuildIntent && (!projectTransition || projectTransition.action==='amend' || projectTransition.action==='resume' && projectTransition.projectId===developerContext.userMessageId));
       contextClassification = {intent:"general-text",preferredProvider:null,projectTransition:savedProjectChange?undefined:projectTransition};
     }

@@ -17,7 +17,7 @@ export function selfCodeChangeIntent(text: string): boolean {
 }
 export function startProjectIntent(text: string) {
  if(selfCodeChangeIntent(text))return true;
- const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start)\b/i.test(text);
+ const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start|deliver|ship|commission|put together)\b/i.test(text);
  const desire=/^\s*I (?:want|need|would like)\b/i.test(text) && !/^.{0,100}\b(?:explain|understand|learn|discuss|describe|whether|capable|how to)\b/i.test(text.split(/[.!?]\s/)[0]);
  const artifact=/^(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:I (?:want|need|would like)(?: you to)?|create|make|develop|prepare|write|give|provide)\s+(?:me\s+)?(?:(?:a|an|the|project|technical|design|status)\s+)*(?:summary|report|explanation|overview|proposal|plan|architecture|tutorial|guide|analysis)\b/i.test(text);
  return !artifact && (direct||desire) && /\b(?:browser|website|web app|application|app|game|dashboard|portal|software|program|API|interface|frontend|front end|backend|back end|endpoint|component|screen|landing page)\b/i.test(text) && !/^.{0,80}\b(?:do not|don't|never|not asking you to)\s+(?:want to |you to )?(?:build|create|develop|make|implement|start)\b/i.test(text);
@@ -129,7 +129,8 @@ export async function handleProjectChat(input: {
     if (!command && meant === 'unavailable') return 'I could not read that message reliably just now, so nothing was started, changed or stopped. Please send it again.';
     const pending = history.some(m => m.role === 'assistant' && marker.test(m.content) && !['completed', 'stopped','failed'].includes(m.content.match(marker)![1]));
     const newSoftwareProject=input.newSoftwareProject===true && input.softwareBuildIntent===true;
-    const start = newSoftwareProject || startProjectIntent(text), follow = followupProjectIntent(text), control = /\b(?:project|progress|status|pause|stop|resume|continue|approve|game|edition|requirement|keyboard|multiplayer)\b|^go ahead|how.{0,12}going/i.test(text);
+    const semanticStart=input.softwareBuildIntent===true && meant==='none' && !pasted && !input.savedProjectId;
+    const start = newSoftwareProject || semanticStart || startProjectIntent(text), follow = followupProjectIntent(text), control = /\b(?:project|progress|status|pause|stop|resume|continue|approve|game|edition|requirement|keyboard|multiplayer)\b|^go ahead|how.{0,12}going/i.test(text);
     if (!pending && !start && !follow && !control && !command && meant === 'none' && !pasted && !input.savedProjectId && !projectModificationIntent(text))
         return null;
     const p = await projectForChat(input.actorId, input.chatId);
@@ -281,14 +282,18 @@ export async function handleProjectChat(input: {
     if(fullDecision==='blocked')
         return 'The Take Eleven benchmark is not enabled for this database yet. No benchmark project was created. The Full trial, spending account, and both dispatch gates must be valid first.';
     const fullTakeEleven=fullDecision==='full';
-    const created = await projectRpc<Project>(fullTakeEleven?'benchmark_create_full_game_project':gameProjectIntent(objective)?'create_game_work_project':'create_work_project', {
+    const created = await projectRpc<Project | null>(fullTakeEleven?'benchmark_create_full_game_project':gameProjectIntent(objective)?'create_game_work_project':'create_work_project', {
       p_id:projectId(requestId),p_request:requestId,p_actor:input.actorId,p_chat:input.chatId,
       p_objective:objective,p_repository:projectRepository,
       ...(fullTakeEleven?{p_trial:fullTrial,p_baseline:'0015bcdb8ac9ad94b7c74d1a4cd76737903b1319',p_model:'gpt-5.3-codex'}:{})
     });
+    if (!created?.id || !created.status)
+        return 'I could not confirm that a durable project record was created, so I did not mark this as started. Please retry this request.';
+    if ((created.actor_id && created.actor_id !== input.actorId) || (created.chat_id && created.chat_id !== input.chatId))
+        throw Error('Created project ownership changed');
     if (await standingDecides(created))
-        return reply(created, 'I’ve delegated a persistent project to the Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and then manage implementation, independent testing, permitted repairs and preview delivery. Your standing authorization covers the project’s approvals, so none of them waits for you; I will ask here only if a requirement needs your decision. I will report the verified result here. You can close this page.');
-    return reply(created, 'I’ve delegated a persistent project to the Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and request scoped coding approval. After approval, the durable project worker will manage implementation, independent testing, permitted repairs and preview delivery, then report the verified result here. You can close this page.');
+        return reply(created, 'I saved this as a persistent project in Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and then manage implementation, independent testing, permitted repairs and preview delivery. Your standing authorization covers the project’s approvals, so none of them waits for you; I will ask here only if a requirement needs your decision. I will report the verified result here. You can close this page.');
+    return reply(created, 'I saved this as a persistent project in Developer Orchestrator. It will research the objective, preserve the requirements, prepare architecture and acceptance checks, and request scoped coding approval. After approval, the durable project worker will manage implementation, independent testing, permitted repairs and preview delivery, then report the verified result here. You can close this page.');
 }
 /** The text pasted before the question that the last reply asked, or null when that reply was something else. */
 function offeredPaste(history: Message[]): string | null {
