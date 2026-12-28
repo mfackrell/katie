@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { chooseAiMove } from '@/lib/milestone-3-tic-tac-toe/ai';
-import { createInitialState, transition, type GameState } from '@/lib/milestone-3-tic-tac-toe/engine';
+import {
+  createInitialState,
+  legalMoves,
+  transition,
+  type GameState,
+} from '../../lib/milestone-3-tic-tac-toe/engine';
 
 const initialTwoPlayerState: GameState = createInitialState();
 
@@ -41,7 +45,7 @@ describe('milestone 3 tic-tac-toe engine', () => {
     expect(state.winner).toBe('');
   });
 
-  it('supports AI mode transitions and deterministic center-first move', () => {
+  it('supports mode transitions and reset behavior without changing turn rules', () => {
     let state = transition(structuredClone(initialTwoPlayerState), {
       type: 'setMode',
       mode: 'vs_ai',
@@ -55,15 +59,27 @@ describe('milestone 3 tic-tac-toe engine', () => {
     expect(state.currentPlayer).toBe('O');
     expect(state.status).toBe("O's turn");
 
-    const aiIndex = chooseAiMove(state);
-    expect(aiIndex).toBe(4);
+    const pending = transition(state, { type: 'aiPlayPending' });
+    expect(pending).toEqual(state);
 
-    state = transition(state, { type: 'play', index: aiIndex! });
+    state = transition(state, { type: 'play', index: 4 });
     expect(state.board[4]).toBe('O');
     expect(state.currentPlayer).toBe('X');
     expect(state.status).toBe("X's turn");
 
     const reset = transition(state, { type: 'reset' });
     expect(reset).toEqual({ ...createInitialState(), mode: 'vs_ai' });
+  });
+
+  it('returns legal move indexes from the current board', () => {
+    let state = structuredClone(initialTwoPlayerState);
+
+    expect(legalMoves(state.board)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+
+    state = transition(state, { type: 'play', index: 0 });
+    state = transition(state, { type: 'play', index: 4 });
+    state = transition(state, { type: 'play', index: 8 });
+
+    expect(legalMoves(state.board)).toEqual([1, 2, 3, 5, 6, 7]);
   });
 });
