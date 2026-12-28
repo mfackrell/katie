@@ -53,13 +53,20 @@ function ensureDeveloperIntakeRootMarker() {
   if (!document.querySelector(`[data-testid='${developerIntakeRootTestId}']`)) {
     const marker = document.createElement("div");
     marker.setAttribute("data-testid", developerIntakeRootTestId);
-    marker.setAttribute("aria-hidden", "true");
     marker.style.position = "fixed";
-    marker.style.left = "0";
-    marker.style.top = "0";
-    marker.style.width = "1px";
-    marker.style.height = "1px";
-    marker.style.zIndex = "1";
+    marker.style.left = "8px";
+    marker.style.top = "8px";
+    marker.style.zIndex = "2147483647";
+    marker.style.padding = "2px 6px";
+    marker.style.border = "1px solid #ffffff";
+    marker.style.borderRadius = "6px";
+    marker.style.backgroundColor = "#000000";
+    marker.style.color = "#ffffff";
+    marker.style.fontSize = "11px";
+    marker.style.lineHeight = "1.25";
+    marker.style.fontFamily = "ui-sans-serif, system-ui, sans-serif";
+    marker.style.pointerEvents = "none";
+    marker.textContent = "Developer intake root";
     document.body.prepend(marker);
   }
   if (!document.getElementById(developerIntakeRootStyleId)) {
