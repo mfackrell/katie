@@ -128,6 +128,7 @@ export interface ProviderSystemAudit {
 }
 
 export interface ChatGenerateParams {
+  answerEffort?: import("../router/answer-effort").AnswerEffort;
   /** Cancels the actual upstream transmission, including response consumption. */
   signal?: AbortSignal;
   /** Server-derived actor/conversation scope, shared by helper calls. */

@@ -1,3 +1,4 @@
+import { wireEffort } from "../router/answer-effort";
 import { isControlPlanePreparationOnly } from "@/lib/router/control-plane-economics";
 import { googleGenerateContent, googleGenerateContentStream } from "./google-transport";
 import { planBestAnswerOutputTokens } from "./output-planning";
@@ -190,6 +191,7 @@ export class GoogleProvider implements LlmProvider {
 
     const parsedModel = parseThinkingLevel(params.modelId ?? this.defaultModel);
     const selectedModel = parsedModel.normalizedModel;
+    const effort = wireEffort("google",selectedModel,params);
 
     const parts: GoogleInputPart[] = [
       { text: params.user },
@@ -237,7 +239,7 @@ export class GoogleProvider implements LlmProvider {
             ? {responseMimeType: "application/json", responseJsonSchema: params.routingRecoverySchema} : {}),
           responseModalities: isImageTask ? ["TEXT", "IMAGE"] : ["TEXT"],
           ...(isImageTask ? { imageConfig: { imageSize: "1K" as const } } : {}),
-          ...(thinkingLevelInput
+          ...(effort ? {thinkingConfig:{thinkingLevel:effort.toUpperCase() as GoogleThinkingLevel}} : thinkingLevelInput
             ? { thinkingConfig: { thinkingLevel: toGoogleThinkingLevel(thinkingLevelInput) } }
             : {})
         }
@@ -282,6 +284,7 @@ export class GoogleProvider implements LlmProvider {
 
     const parsedModel = parseThinkingLevel(params.modelId ?? this.defaultModel);
     const selectedModel = parsedModel.normalizedModel;
+    const effort = wireEffort("google",selectedModel,params);
 
     const parts: GoogleInputPart[] = [
       { text: params.user },
@@ -323,7 +326,7 @@ export class GoogleProvider implements LlmProvider {
           ...(plannedOutput ? { maxOutputTokens: plannedOutput } : {}),
           responseModalities: isImageTask ? ["TEXT", "IMAGE"] : ["TEXT"],
           ...(isImageTask ? { imageConfig: { imageSize: "1K" as const } } : {}),
-          ...(thinkingLevelInput
+          ...(effort ? {thinkingConfig:{thinkingLevel:effort.toUpperCase() as GoogleThinkingLevel}} : thinkingLevelInput
             ? { thinkingConfig: { thinkingLevel: toGoogleThinkingLevel(thinkingLevelInput) } }
             : {})
         }

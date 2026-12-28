@@ -257,3 +257,48 @@ test('v15 Haiku quotes the closed Messages schema and leaves thinking off withou
   assert.equal((await prepare({...answerInput,routingJudgeV8:true,routingJudgeMessageSchema})).hash,
     (await prepare(answerInput)).hash);
 });
+
+import {checkEffort, effortEvidence, withEffort} from '@/lib/router/answer-effort';
+
+test('effort evidence requires the exact eligible model and verified level', () => {
+  const profiles = [{provider:'openai',model:'gpt-6.2-sol'}, {provider:'grok',model:'grok-4.7'},
+    {provider:'openai',model:'gpt-6.2-sol-latest'}];
+  const offer = effortEvidence(profiles,new Map()).artificialAnalysis!;
+  assert.deepEqual(Object.keys(offer.byModel),['openai:gpt-6.2-sol','grok:grok-4.7']);
+  assert.equal(offer.byModel['openai:gpt-6.2-sol'].low?.[0],36);
+  assert.equal(offer.byModel['openai:gpt-6.2-sol'].max?.[0],54);
+  assert.equal(checkEffort(offer,'openai:gpt-6.2-sol','high'),'high');
+  assert.equal(checkEffort(offer,'openai:gpt-6.2-sol',undefined),false);
+  assert.equal(checkEffort(offer,'grok:grok-4.7','max'),false);
+  assert.equal(checkEffort(offer,'openai:gpt-6.2-sol-latest','max'),false);
+  assert.equal(checkEffort(offer,'openai:gpt-6.2-sol-latest','default'),undefined);
+  assert.deepEqual(effortEvidence([profiles[0]],new Map([['openai:gpt-6.2-sol',true]])),{});
+  const schema = judgeSchema(['general-text'],['text'],true,['reasoned_inference'],true,true,true);
+  assert.match(JSON.stringify(schema.properties.selected), /"required":\[[^\]]*"effort"/);
+});
+
+for (const [label,model] of [['openai-responses','gpt-6.2-sol'],['anthropic','claude-opus-5-6'],
+  ['google','gemini-4-neon'],['grok','grok-4.7']]) {
+  test('judge-selected effort reaches the serialized answer for '+model, async t => {
+    const {prepare} = harness(t,{...adapters.find(a=>a.label===label)!,model});
+    const {payload} = await prepare({...answerInput,answerEffort:'high'});
+    if (label==='google') assert.equal(object(object(payload.generationConfig).thinkingConfig).thinkingLevel,'HIGH');
+    else if (label==='grok') assert.equal(payload.reasoning_effort,'high');
+    else assert.equal(object(payload[label==='anthropic'?'output_config':'reasoning']).effort,'high');
+  });
+}
+
+test('effort is local to one decision, including streaming and tool turns',async()=>{
+  const seen:unknown[]=[];
+  const record=async(p:{answerEffort?:string})=>{seen.push(p.answerEffort); throw Error('captured');};
+  const provider:LlmProvider={name:'openai',listModels:async()=>[],generate:record,generateStream:record,generateToolTurn:record};
+  const modelId='gpt-6.2-sol';
+  const chosen=withEffort(provider,modelId,'max');
+  await assert.rejects(chosen.generate({...answerInput,modelId}),/captured/);
+  await assert.rejects(chosen.generateStream!({...answerInput,modelId},{} as never),/captured/);
+  await assert.rejects(chosen.generateToolTurn!({modelId,system:'',messages:[],tools:[],signal:new AbortController().signal}),/captured/);
+  await assert.rejects(chosen.generate({...answerInput,modelId:'gpt-6.3-astra'}),/captured/);
+  await assert.rejects(chosen.generate({...answerInput,modelId,routingJudge:true}),/captured/);
+  await assert.rejects(provider.generate({...answerInput,modelId}),/captured/);
+  assert.deepEqual(seen,['max','max','max',undefined,undefined,undefined]);
+});

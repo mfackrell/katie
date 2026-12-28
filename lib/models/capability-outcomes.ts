@@ -64,7 +64,7 @@ export function outcomeRuntimeConfiguration(prepared: unknown): JsonRecord {
   const reasoning = object(payload.reasoning), thinking = object(payload.thinking);
   const googleThinking = object(generation.thinkingConfig);
   const fields: JsonRecord = {
-    effort: payload.reasoning_effort ?? reasoning.effort ?? googleThinking.thinkingLevel,
+    effort: payload.reasoning_effort ?? reasoning.effort ?? object(payload.output_config).effort ?? googleThinking.thinkingLevel,
     thinking_budget: thinking.budget_tokens ?? googleThinking.thinkingBudget,
     temperature: payload.temperature ?? generation.temperature,
     top_p: payload.top_p ?? generation.topP,

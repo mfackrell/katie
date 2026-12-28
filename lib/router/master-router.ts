@@ -40,7 +40,9 @@ import { getAccountingScope } from "@/lib/standalone-accounting/context";
 import { standaloneRoutingDecisionContract } from "@/lib/standalone-accounting/workflow";
 import { deriveCurrentTurnFeedbackProvenance, type CurrentTurnFeedbackProvenanceV1 } from "@/lib/router/current-turn-feedback";
 
+import { withEffort, type AnswerEffort } from "./answer-effort";
 export type RoutingDecision = {
+  answerEffort?: AnswerEffort;
   provider: LlmProvider;
   modelId: string;
   fallbackChain: Array<{ provider: LlmProvider; modelId: string; score: number }>;
@@ -745,7 +747,8 @@ export async function chooseProvider(
   const routingStartedAt = performance.now();
   const neutral = getAccountingScope()?.kind === "standalone";
   const decisionContract = neutral ? standaloneRoutingDecisionContract() : null;
-  const evidenceFirstJudgments = decisionContract === "single-round-four-judge-v16";
+  const effortJudgments = decisionContract === "single-round-four-judge-v17";
+  const evidenceFirstJudgments = effortJudgments || decisionContract === "single-round-four-judge-v16";
   const strictMessageJudgments = evidenceFirstJudgments || decisionContract === "single-round-four-judge-v15";
   const purposeTypedJudgments = strictMessageJudgments || decisionContract === "single-round-four-judge-v14";
   const strictChatJudgments = purposeTypedJudgments || decisionContract === "single-round-four-judge-v13";
@@ -762,6 +765,7 @@ export async function chooseProvider(
   const consolidatedDecision = singleRoundDecision || decisionContract === "consolidated-four-judge-v1";
   let judgesStartedAt: number | null = null;
   let rankedCandidates: Array<{ provider: LlmProvider; modelId: string; score: number }> = [];
+  let effortChoice: {providerName:string;modelId:string;effort:AnswerEffort} | undefined;
   let llmPrimaryUsed = false;
   let deterministicFallbackUsed = false;
   let fallbackReason: string | null = null;
@@ -1334,7 +1338,7 @@ export async function chooseProvider(
       qualityAwareConversation,
       reliableQualityRouting,
       sourceGroundedConversation,
-      typedConversationEvidence, groundedJudgeBrief, comparisonRequired, purposeScopedEvidence, scopedComparisons, availableEvidenceOnly, strictChatJudgments, purposeTypedJudgments, strictMessageJudgments, evidenceFirstJudgments,
+      typedConversationEvidence, groundedJudgeBrief, comparisonRequired, purposeScopedEvidence, scopedComparisons, availableEvidenceOnly, strictChatJudgments, purposeTypedJudgments, strictMessageJudgments, evidenceFirstJudgments, effortJudgments,
       lockedUnderstanding: upstreamResolvedIntent,
       requestEvidence,
       currentTurnFeedback: options?.routing_mode === "best_answer" && !qualityAwareConversation ? undefined : currentTurnFeedback,
@@ -1446,6 +1450,7 @@ export async function chooseProvider(
           selected = fallbackToDeterministic("llm_router_selection_invalid_after_validation");
         } else {
           llmPrimaryUsed = true;
+          if (llmRouting.selected.effort) effortChoice = {...llmRouting.selected, effort:llmRouting.selected.effort};
           llmSelectionJustification = llmRouting.selectionJustification ?? null;
           llmSelectionComparisons = (llmRouting.selectionComparisons ?? []).map(item => ({
             provider: item.providerName,
@@ -1530,6 +1535,10 @@ export async function chooseProvider(
   }
 
   const finalDecision = applyPolicyGuardrail(selected);
+  if (effortChoice && finalDecision.provider.name === effortChoice.providerName && finalDecision.modelId === effortChoice.modelId) {
+    finalDecision.answerEffort = effortChoice.effort;
+    finalDecision.provider = withEffort(finalDecision.provider, finalDecision.modelId, effortChoice.effort);
+  }
   if (singleRoundDecision) finalDecision.qualifiedAlternatives = qualifiedAlternatives;
   if (currentTurnFeedback) finalDecision.currentTurnFeedback = currentTurnFeedback;
   if (llmSelectionJustification && finalDecision.explainer) {

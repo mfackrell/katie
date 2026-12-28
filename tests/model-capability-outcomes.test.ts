@@ -188,3 +188,9 @@ test("ordinary discovery preserves matrix evidence verbatim and only maintenance
     assert.deepEqual(retainCapabilityRatingMetadata({new_fact:true},saved),{new_fact:true,...saved});
   } finally {globalThis.__KATIE_SUPABASE_ADMIN_CLIENT__=prior;globalThis.fetch=previousFetch;}
 });
+
+test("record only explicit reasoning settings from the actual provider payload",()=>{
+  for(const payload of [{output_config:{effort:"max"}},{reasoning:{effort:"max"}},{reasoning_effort:"max"}])
+    assert.deepEqual(outcomeRuntimeConfiguration({payload}),{effort:"max"});
+  assert.deepEqual(outcomeRuntimeConfiguration({payload:{output_config:{format:{}}}}),{});
+});
