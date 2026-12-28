@@ -117,3 +117,9 @@ test('the review after a run learns what the run proved, and sees code and tests
  assert.match(development,/patchBytes\+size<=PATCH_EVIDENCE_BYTES/);assert.match(development,/its independent reviewer read and passed the complete diff of reviewedHeadSha/);
  assert.match(worker,/left out of this evidence for its size is no missing test, result or review/);
 });
+
+test('nobody asks a file for the commit that holds it, which no repair could ever settle',()=>{
+ const child=read('scripts/benchmark/native-development-child.mjs');
+ assert.match(child,/phaseStandard=.*A file cannot name the commit that holds it.*names an earlier commit is never a defect, also when an earlier finding says so/);
+ assert.match(read('lib/missions/worker.ts'),/A file cannot name the commit that holds it: .* is neither evidence nor a defect, and the receipts decide/);
+});
