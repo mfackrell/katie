@@ -128,7 +128,8 @@ export async function qualifyAdaptiveRecovery(db,rival,ids,authority){
    currentAuthority={approval_id:decisions[0].rows[0].d.approvalId,release_sha:authority.release_sha};
   }
   assert.equal(repair,3);assert.equal(report.trace.filter(t=>t.phase==='implementation'&&t.event==='completed').length,1);
-  assert.equal(report.trace.filter(t=>t.phase==='review'&&t.event==='completed').length,1);
+  // Each candidate is reviewed once, after it passed its checks: never the same findings twice, across all interruptions.
+  assert.deepEqual(report.trace.filter(t=>t.event==='reviewed').map(t=>t.findings),['total,count,largest','count,largest','largest','none']);
   const calls=await ledger();assert.ok(calls.calls.every(c=>c.state==='settled'));assert.equal(new Set(calls.calls.map(c=>c.id)).size,calls.calls.length);
   assert.equal(calls.mission.calls+calls.mission.routing_calls,calls.calls.length);
   assert.equal(Number(calls.account.spent_tokens),calls.calls.reduce((n,c)=>n+Number(c.actual_tokens),0));
