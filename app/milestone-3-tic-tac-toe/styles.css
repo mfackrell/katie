@@ -57,7 +57,10 @@
 
 .ttt-ai-auth-required,
 .ttt-ai-failure {
-  color: #c0392b;
+  color: #ffffff;
+  background: #8b1a1a;
+  border-radius: 0.35rem;
+  padding: 0.25rem 0.5rem;
 }
 
 .ttt-ai-success {
