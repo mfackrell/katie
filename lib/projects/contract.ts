@@ -3,13 +3,14 @@ import { z } from 'zod';
 import {validateGameAssessmentCapacity} from './game-evidence';
 import {validateProjectGame,type ProjectGame} from '../../scripts/project-game-rules.mjs';
 import {validateContract} from '../../scripts/project-context.mjs';
+import {definitionSchema,validateDefinition} from './definition-of-done';
 import {beginning,shares} from '@/lib/missions/text-room';
 const path = z.string().min(1).max(300).refine(s => s.startsWith('/') && !s.startsWith('//') && !/[\\\s#%]/.test(s) && !s.split('/').some(p => p === '.' || p === '..'), 'Internal application route required');
 const step = z.discriminatedUnion('action', [
     z.object({ action: z.literal('goto'), path }).strict(), z.object({ action: z.literal('click'), selector: z.string().min(1).max(500) }).strict(), z.object({ action: z.literal('fill'), selector: z.string().min(1).max(500), value: z.string().min(1).max(2000) }).strict(), z.object({ action: z.literal('expectVisible'), selector: z.string().min(1).max(500) }).strict(), z.object({ action: z.literal('expectText'), selector: z.string().min(1).max(500), value: z.string().max(2000) }).strict(),
 ]);
 export const browserContract = z.object({ path, scenarios: z.array(z.object({ name: z.string().min(1).max(200), steps: z.array(step).min(1).max(100) }).strict()).min(1).max(20) }).strict();
-export const projectPlanSchema = z.object({ name: z.string().min(1).max(120), summary: z.string().min(1).max(1800), requirements: z.array(z.string().min(1).max(500)).min(1).max(30), allowedPaths: z.array(z.string().min(1).max(200)).min(1).max(12), milestones: z.array(z.object({ title: z.string().min(1).max(120), instruction: z.string().min(1).max(3500), contract: browserContract }).strict()).min(1).max(6), finalContract: browserContract, game: z.custom<ProjectGame>().optional() }).strict();
+export const projectPlanSchema = z.object({ name: z.string().min(1).max(120), summary: z.string().min(1).max(1800), requirements: z.array(z.string().min(1).max(500)).min(1).max(30), allowedPaths: z.array(z.string().min(1).max(200)).min(1).max(12), milestones: z.array(z.object({ title: z.string().min(1).max(120), instruction: z.string().min(1).max(3500), contract: browserContract }).strict()).min(1).max(6), finalContract: browserContract, game: z.custom<ProjectGame>().optional(), definitionOfDone: definitionSchema.optional() }).strict();
 export type ProjectPlan = z.infer<typeof projectPlanSchema>;
 export function canonical(value: unknown): string { if (Array.isArray(value))
     return '[' + value.map(canonical).join(',') + ']'; if (value && typeof value === 'object')
@@ -38,6 +39,15 @@ function refusal(broken: Array<[rule: string, names: string[]]>) {
     const rooms = shares(lists.map(l => l.names.join('; ').length), 2000 - lists.map(l => l.rule).join('\n').length);
     return lists.map(({ rule, names }, i) => { const listed = (n: number) => names.slice(0, n).join('; ') + (n < names.length ? `; and ${names.length - n} more` : ''); let n = names.length; while (n > 1 && listed(n).length > rooms[i]) n--; return rule + listed(n); }).join('\n');
 }
+/** A plan written for an owner's request (its ownerStatements) says when that request is fulfilled. */
+export function requireDefinition(p: ProjectPlan, statements: string[] | null | undefined): ProjectPlan {
+    if (!statements?.length) return p;
+    if (!p.definitionOfDone) throw Error('The plan needs definitionOfDone: every statement of the owner, its measurable criteria and the live checks that prove it');
+    validateDefinition(p.definitionOfDone, statements, p.finalContract.scenarios.map(s => s.name));
+    return p;
+}
+/** The numbered request a specification mission was given, or null for one that started before there was a definition. */
+export const statementsOf = (evidence: unknown) => { const s = (evidence as {ownerStatements?: unknown} | null | undefined)?.ownerStatements; return Array.isArray(s) ? s.map(String) : null; };
 export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.parse(raw); if (unstorable(p))
     throw Error('Specification contains a null character or half of a surrogate pair (a broken emoji), which no database can store; remove it');
     // A writer has few drafts. It learns every refused path and scenario at once and by name, because it answers a rule that names no place with the same mistake again.

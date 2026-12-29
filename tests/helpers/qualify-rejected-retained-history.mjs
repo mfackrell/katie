@@ -331,6 +331,8 @@ export async function qualifyRejectedRetainedHistory(db,rival){
   if(!(await one("select to_regprocedure('public.project_followup_source(uuid)') v")).v){
    await db.query(followup.slice(followup.indexOf('create function public.project_followup_source(p_project uuid)'),followup.indexOf('create function public.create_project_followup('))+"revoke all on function public.project_followup_source(uuid) from public,anon,authenticated,service_role;grant execute on function public.project_followup_source(uuid) to service_role;");
   }
+  // This schema predates the release phase: no project of it has a release authority.
+  await db.query("create function public.project_release_authorized(p_project uuid) returns boolean language sql stable as $$select false$$;grant execute on function public.project_release_authorized(uuid) to service_role;");
   await db.query('set role service_role');await rival.query('set role service_role');
   assert.equal((await calls()).length,12);assert.equal((await approvals()).length,5);
   assert.equal((await row('work_projects','id',project)).status,'blocked');

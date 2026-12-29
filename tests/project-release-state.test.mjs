@@ -20,6 +20,7 @@ function load(entry, {realAdmin = false} = {}) {
   const overrides = {
     ...realAdmin ? {} : {[resolve('lib/data/supabase/admin')]: {getSupabaseAdminClient() { throw Error('no database in this test'); }}},
     [resolve('lib/agents/development')]: {completionJson() { throw Error('unused'); }, immutablePreviewUrl: raw => raw},
+    [resolve('lib/projects/live-verification')]: {advanceLiveChecks() { throw Error('injected'); }, ownerCheckSession() { throw Error('injected'); }},
     [resolve('lib/projects/preview')]: {verifyDeployedPreview() { throw Error('injected'); }, verifyDeployedProduction() { throw Error('injected'); },
       PreviewAccessUnavailable},
     [resolve('lib/projects/contract')]: {digest},
@@ -83,7 +84,8 @@ function world(options = {}) {
     env: {VERCEL_ENV: 'production', VERCEL_GIT_REPO_OWNER: 'acme', VERCEL_GIT_REPO_SLUG: 'widgets', VERCEL_GIT_COMMIT_SHA: BASE,
       PROJECT_RELEASE_PRODUCTION_ORIGIN: ORIGIN, KATIE_NATIVE_HANDOFF_HMAC_KEY: KEY, ...options.env},
     head: BASE, dispatches: [], releaseRuns: [], receipts: new Map(), qualification: null, gate: {status: 'completed', conclusion: 'success', head_sha: INTEGRATION},
-    preview: true, previewResults: [], liveResults: [], acceptanceCalls: [], migration: null, issue: {state: 'open', comments: [], closed: false},
+    preview: true, previewResults: [], liveResults: [], liveChecks: [], returns: [], returnAnswer: {returned: true, unmet: ['R1']},
+    definition: {definition: {outcomes: [{statements: [1], criteria: ['It can be played.'], verify: [{live: 'Plays a full game'}]}], context: [], live: [{name: 'Plays a full game', signedIn: true, steps: []}]}, hash: 'd'.repeat(64)}, acceptanceCalls: [], migration: null, issue: {state: 'open', comments: [], closed: false},
     published: [], events: [], mainRuns: {}, runJobs: new Map(), descendants: new Set([LATER, NEWER, ...PUSHED]),
     // Every impediment that was stated (not deduplicated), the production heads recorded, the requests counted before the
     // hook call ('requesting') and the recorded answers ('requested' / 'failed'), the hook calls, and the sibling releases.
@@ -186,6 +188,11 @@ function world(options = {}) {
           production_unanswered_since: j.outcome === 'failed' && j.refusal === 'down' ? j.restart ? iso() : row().production_unanswered_since ?? iso() : null});
       }
     }
+    if (name === 'project_release_return') {
+      w.returns.push(e);
+      if (w.returnAnswer.returned) set({state: 'failed', failure_reason: 'live_acceptance_failed', closed_at: iso()});
+      return w.returnAnswer;
+    }
     if (name === 'project_release_fail') return set({state: 'failed', failure_reason: a.p_reason, closed_at: iso()});
     if (name === 'project_release_reintegrate') {
       if (row().attempt >= a.p_max_attempts) throw Error('PROJECT_RELEASE_ATTEMPTS_EXHAUSTED');
@@ -272,6 +279,12 @@ function world(options = {}) {
     rpc: w.rpc, github: () => w.gh, env: w.env, now: w.clock, nonce: () => randomBytes(16).toString('hex'), startedAt: clock,
     policy: {...RELEASE_POLICY, ...overrides.policy},
     project: async () => ({id: PROJECT, status: 'completed', verified_sha: VERIFIED, result: 'Completed result.', spec: {name: 'Widgets feature', finalContract: CONTRACT}}),
+    definition: async () => w.definition,
+    liveChecks: async (target, definition, hash) => {
+      w.acceptanceCalls.push({on: 'live', ...target});
+      const answer = w.liveChecks.length ? w.liveChecks.shift() : true;
+      return typeof answer === 'object' ? answer : {state: 'complete', result: {hash, live: definition.live.map(({name}) => ({name, passed: answer, detail: answer ? 'read' : 'not delivered', observed: []}))}};
+    },
     archiveJson: zip => w.receiptFor(w.releaseRuns.find(run => run.id === Number(Buffer.from(zip).toString()))),
     immutableUrl: raw => raw,
     siblingReleases: async (repository, exceptId) => { assert.equal(repository, w.row.repository); assert.equal(exceptId, w.row.id); return w.siblings.map(other => ({...other})); },
@@ -383,7 +396,7 @@ test('release: completed + authorized project goes to production only through ev
   assert.equal(w.row.production_url, ORIGIN + '/');
   await w.tick();
   assert.equal(w.row.state, 'released');
-  assert.deepEqual(w.acceptanceCalls.at(-1), {on: 'production', origin: ORIGIN, headSha: LATER});
+  assert.deepEqual(w.acceptanceCalls.slice(-2), [{on: 'production', origin: ORIGIN, headSha: LATER}, {on: 'live', origin: ORIGIN, headSha: LATER}]);
   await w.tick();
   assert.ok(w.row.closed_at);
   assert.equal(w.issue.closed, true);
@@ -584,6 +597,70 @@ test('release: a failing live acceptance ends typed; production changing underne
   c.env.VERCEL_GIT_COMMIT_SHA = LATER;
   await c.tick();
   assert.equal(c.row.failure_reason, 'production_changed');
+});
+
+// To live verification of the merge commit.
+async function atLive(options) {
+  const w = world(options);
+  await w.until('qualifying');
+  w.qualification = {status: 'completed', conclusion: 'success'};
+  await w.until('merging');
+  w.head = INTEGRATION;
+  w.migration = {status: 'completed', conclusion: 'success'};
+  await w.until('awaiting_production');
+  w.env.VERCEL_GIT_COMMIT_SHA = INTEGRATION;
+  await w.until('live_verifying');
+  return w;
+}
+
+test('release: deployed before it is verified, and released only once the live checks pass', async () => {
+  const w = await atLive();
+  assert.equal(w.row.production_commit, INTEGRATION, 'the deployment needs no live proof');
+  w.liveChecks = [{state: 'pending', reason: null, detail: 'Checking the live product: 0 of 1 checks are decided.'}];
+  await w.tick();
+  assert.equal(w.row.state, 'live_verifying');
+  await w.tick();
+  assert.equal(w.row.state, 'released');
+  assert.equal(w.row.live_acceptance.definition.hash, w.definition.hash);
+  assert.deepEqual(w.row.live_acceptance.definition.live.map(l => [l.name, l.passed]), [['Plays a full game', true]]);
+  assert.match(w.published.at(-1) ?? '', /./);
+});
+
+test('release: what fails on production returns to the repair of its package with the findings, without another attempt here', async () => {
+  const w = await atLive();
+  w.liveChecks = [false];
+  await w.tick();
+  assert.equal(w.returns.length, 1);
+  assert.deepEqual(w.returns[0].findings, ['Plays a full game: not delivered']);
+  assert.equal(w.row.failure_reason, 'live_acceptance_failed');
+  assert.ok(w.row.closed_at);
+  assert.equal(w.issue.closed, false, 'the project is not reported as done');
+});
+
+test('release: the second failure of the same outcome stops and says so', async () => {
+  const w = await atLive();
+  w.liveChecks = [false];
+  w.returnAnswer = {returned: false, limit: 'repeated', unmet: ['R1']};
+  await w.tick();
+  assert.equal(w.row.state, 'failed');
+  assert.equal(w.row.failure_reason, 'live_acceptance_failed');
+  assert.match(w.published.at(-1), /failed on production again after its repair, so no further attempt was started/);
+  assert.match(w.published.at(-1), /Plays a full game/);
+});
+
+test('release: without a definition of done, or the permission a check needs, it waits, states why once and never times out', async () => {
+  const w = await atLive(), definition = w.definition;
+  w.definition = null;
+  for (let i = 0; i < 4; i++) { await w.tick(); w.advance(86400); }
+  assert.equal(w.row.state, 'live_verifying');
+  assert.equal(w.row.impediment.kind, 'definition_missing');
+  w.definition = definition;
+  w.liveChecks = Array(4).fill({state: 'needs_owner'});
+  for (let i = 0; i < 4; i++) { await w.tick(); w.advance(86400); }
+  assert.equal(w.row.state, 'live_verifying');
+  assert.equal(w.row.impediment.kind, 'owner_permission_needed');
+  await w.tick();
+  assert.equal(w.row.state, 'released', 'it goes on by itself once allowed');
 });
 
 test('release: a failed production migration ends typed after the merge', async () => {

@@ -91,6 +91,40 @@ export function protectedPreviewHeaders(url, origin, original, cookies) {
  return {...headers,cookie:[...appCookies,'_vercel_jwt='+cookie.value].join('; '),
   'x-vercel-skip-toolbar':'1'};
 }
+/** Every request of the page stays on the verified origin, one hop at a time; what is refused is noted in `denied`.
+ * Only this function decides what leaves the browser, for the signed-out contract and for a live check alike. */
+export async function confineContext(context, origin, {deployed, deadline, denied, serverErrors, hopMs, headers}) {
+  await context.route('**/*', async route => {
+    const request = route.request();
+    if (!localRequestAllowed(request.url(), origin, request.method())) {
+      // Vercel can inject its developer toolbar into a Preview even when
+      // automation suppression is requested. Abort that exact platform script
+      // too; it is not application functionality and never receives a request.
+      if(!platformToolbar(request.url(),request.resourceType(),deployed))denied.push('External or unsupported request blocked');
+      await route.abort('blockedbyclient');
+    } else {
+      // continue() lets Chromium follow redirects without another route hook.
+      // Fetch one hop in Playwright, then fulfill it so the browser's next
+      // request is independently checked before any bytes leave the process.
+      try {
+        const own = headers(request);
+        const response = await route.fetch({ ...(own?{headers:own}:{}),maxRedirects: 0, timeout: Math.max(1, Math.min(hopMs, deadline - Date.now())) });
+        if (response.status() >= 500 && request.isNavigationRequest()) serverErrors.push(response.status());
+        const location = response.headers().location;
+        if (location && response.status() >= 300 && response.status() < 400 &&
+            !localRequestAllowed(new URL(location, request.url()).href, origin, request.method())) {
+          denied.push('External redirect blocked');
+          await route.abort('blockedbyclient');
+        } else await route.fulfill({ response });
+      } catch {
+        denied.push('Local request failed');
+        await route.abort('failed').catch(() => {});
+      }
+    }
+  });
+  // WebSockets are unnecessary for acceptance and could bypass HTTP routing.
+  await context.routeWebSocket('**/*', socket => { denied.push('WebSocket blocked'); socket.close(); });
+}
 export async function runScenarios(contract, origin, { executablePath, timeout = TOTAL_MS - 15_000, deployed = false, cookies = [], proxy, visualProfile, profile, perception = !deployed, excused, observe, cache = new Map(), control = false, browser: shared, signals } = {}) {
   validateContract(contract);
   const platform = validatePlatformFindings(excused);
@@ -134,35 +168,8 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
     // reported to unit execution as an infrastructure signal.
     const serverErrors = [];
     const signal = (message, expired = outOfTime(deadline)) => signals?.push({ index: scenarioIndex, message: message ?? null, expired: Boolean(message) && expired, serverErrors: [...serverErrors] });
-    await context.route('**/*', async route => {
-      const request = route.request();
-      if (!localRequestAllowed(request.url(), origin, request.method())) {
-        // Vercel can inject its developer toolbar into a Preview even when
-        // automation suppression is requested. Abort that exact platform script
-        // too; it is not application functionality and never receives a request.
-        if(!platformToolbar(request.url(),request.resourceType(),deployed))denied.push('External or unsupported request blocked');
-        await route.abort('blockedbyclient');
-      } else {
-        // continue() lets Chromium follow redirects without another route hook.
-        // Fetch one hop in Playwright, then fulfill it so the browser's next
-        // request is independently checked before any bytes leave the process.
-        try {
-          const response = await route.fetch({ ...(deployed?{headers:protectedPreviewHeaders(request.url(),origin,request.headers(),cookies)}:{}),maxRedirects: 0, timeout: Math.max(1, Math.min(deployed?20_000:10_000, deadline - Date.now())) });
-          if (response.status() >= 500 && request.isNavigationRequest()) serverErrors.push(response.status());
-          const location = response.headers().location;
-          if (location && response.status() >= 300 && response.status() < 400 &&
-              !localRequestAllowed(new URL(location, request.url()).href, origin, request.method())) {
-            denied.push('External redirect blocked');
-            await route.abort('blockedbyclient');
-          } else await route.fulfill({ response });
-        } catch {
-          denied.push('Local request failed');
-          await route.abort('failed').catch(() => {});
-        }
-      }
-    });
-    // WebSockets are unnecessary for acceptance and could bypass HTTP routing.
-    await context.routeWebSocket('**/*', socket => { denied.push('WebSocket blocked'); socket.close(); });
+    await confineContext(context, origin, {deployed, deadline, denied, serverErrors, hopMs: deployed ? 20_000 : 10_000,
+      headers: request => deployed ? protectedPreviewHeaders(request.url(), origin, request.headers(), cookies) : undefined});
       const page = await context.newPage();
       page.on('popup', popup => { denied.push('Unexpected popup blocked'); void popup.close(); });
       page.on('download', download => { denied.push('Unexpected download blocked'); void download.cancel(); });
@@ -444,7 +451,7 @@ export function classifyInfrastructure(signal){
  return null;
 }
 const firstInfrastructure=signals=>{for(const signal of signals){const reason=classifyInfrastructure(signal);if(reason)return{reason,detail:signal.serverErrors?.length?'The deployment answered HTTP '+signal.serverErrors[0]:String(signal.message).slice(0,300)};}return null;};
-async function launchUnitBrowser({executablePath,deployed=false,proxy},deadline){
+export async function launchUnitBrowser({executablePath,deployed=false,proxy},deadline){
  const launch=async(launchTimeout=Math.min(20_000,Math.max(1,deadline-Date.now())))=>playwright.launch({
   executablePath:executablePath??await chromium.executablePath(),
   args:deployed?chromium.args:chromium.args.filter(arg=>arg!=='--single-process'),

@@ -54,9 +54,10 @@ Check each supplied acceptance ID exactly once using actual evidence. Preserve i
 Only a material defect in a supplied criterion can fail a check. Explain the actual failed requirement and supporting artifact, receipt or specific missing evidence. Additional investigation needs such a defect. Do not require new features, extra test categories or another review once the existing contract passes. Save optional observations in optionalSuggestions; they cannot initiate repairs or new work. Prior suggestions are not new requirements.
 Return JSON only: {"verdict":"approve"|"revise","findings":"evidence-grounded result or necessary corrections","checks":[{"id":"each supplied acceptance ID","passed":true|false,"evidence":"specific evidence or material omission"}],"optionalSuggestions":"optional nonblocking observations"}. An essential user-owned missing fact may add clarification:{question,missingFact,essential:true}; internally fixable defects require repair, not user handoff. Approve when every necessary check passes.`;
 
-export function projectClosure(p: Project, url: string): string {
+/** With a release to come this is the readiness for deployment; only the proof on production completes the project. */
+export function projectClosure(p: Project, url: string, releases = false): string {
     if (!p.verified_sha || !p.preview?.browserAcceptance?.passed || !p.spec) throw Error('Verified project closure evidence unavailable');
-    return `Completed: ${p.spec.name}.\n\nVerified commit: ${p.verified_sha}. Independent implementation review and all ${p.spec.finalContract.scenarios.length} approved deployed acceptance checks passed.\n\nVerified preview: ${url}`;
+    return `${releases ? 'Ready for deployment' : 'Completed'}: ${p.spec.name}.\n\nVerified commit: ${p.verified_sha}. Independent implementation review and all ${p.spec.finalContract.scenarios.length} approved deployed acceptance checks passed.\n\nVerified preview: ${url}`;
 }
 
 export type ProjectImpediment = { kind: 'blocked' | 'failed'; step: string; impediment: string; attempted: string[]; minimumAction: string };
@@ -76,6 +77,8 @@ export type ProjectReleaseFacts = {
     prNumber?: number | null; mergeSha?: string | null; qualificationRunId?: number | null; migrationRunId?: number | null;
     productionUrl?: string | null; liveUrl?: string | null; liveChecks?: number | null; checkedAt?: string | null;
     productionCommit?: string | null;
+    /** The live checks of the definition of done that production passed. */
+    proven?: string[] | null;
 };
 const commitLink = (repository: string, sha: string) => `https://github.com/${repository}/commit/${sha}`;
 const releaseLine = (text: string, limit = 600) => text.replace(/\s+/g, ' ').trim().slice(0, limit);
@@ -100,6 +103,7 @@ export function projectReleaseClosure(f: ProjectReleaseFacts, completion: string
     const issue = issueClosed ? `Issue #${f.issueNumber} is closed with this evidence.`
         : `Issue #${f.issueNumber} could not be updated automatically; this report is the release evidence.`;
     const released = `Released to production: ${releaseLine(f.name, 160)}.\n\nLive: ${f.liveUrl}\nMerge commit: ${f.mergeSha}${f.prNumber ? ` (pull request #${f.prNumber} in ${f.repository})` : ''}; production runs ${f.productionCommit ?? f.mergeSha}.\nAll ${f.liveChecks} approved acceptance checks passed against the production deployment${f.checkedAt ? ` at ${f.checkedAt}` : ''}, after full qualification of that exact commit, the same-commit Preview acceptance and the production migration. ${issue}`;
+    if (f.proven?.length) return `${released}\n\nComplete. Everything you asked for was checked on the live product:\n${f.proven.map(name => '- ' + releaseLine(name, 200)).join('\n')}\n\nAll work on this project has ended.`;
     return completion ? `${released}\n\n${completion.slice(0, 6000)}` : released;
 }
 
@@ -110,6 +114,7 @@ export function projectReleaseIssueComment(f: ProjectReleaseFacts, marker: strin
         `- Merge commit: ${commitLink(f.repository, f.mergeSha)}`,
         `- Production runs: ${commitLink(f.repository, f.productionCommit ?? f.mergeSha)} at ${f.productionUrl ?? f.liveUrl}`,
         `- Live acceptance: all ${f.liveChecks} approved acceptance checks passed${f.checkedAt ? ` at ${f.checkedAt}` : ''} against ${f.liveUrl}`,
+        ...(f.proven ?? []).map(name => `- Verified on the live product: ${releaseLine(name, 200)}`),
         `- Verified project head: ${f.verifiedSha}`,
         ...(f.qualificationRunId ? [`- Full qualification run: ${f.qualificationRunId}`] : []),
         ...(f.migrationRunId ? [`- Production migration run: ${f.migrationRunId}`] : []),
@@ -117,9 +122,9 @@ export function projectReleaseIssueComment(f: ProjectReleaseFacts, marker: strin
 }
 
 export function projectReleaseStopped(f: ProjectReleaseFacts, reason: string, state: string, evidence: string, minimumAction: string): string {
-    return `Release to production stopped: ${releaseLine(f.name, 160)}.\n\nReason: ${reason} (while ${state.replace(/_/g, ' ')}). ${releaseLine(evidence, 900)}\n\nThe project itself stays completed and its verified evidence (commit ${f.verifiedSha}) is unchanged.${f.mergeSha ? ` The merge ${f.mergeSha} stays on the default branch.` : ' Nothing was merged.'}\n\nMinimum action: ${releaseLine(minimumAction, 700)}`;
+    return `Release to production stopped: ${releaseLine(f.name, 160)}.\n\nReason: ${reason} (while ${state.replace(/_/g, ' ')}). ${releaseLine(evidence, 900)}\n\nThe project is not complete yet; its verified work (commit ${f.verifiedSha}) is unchanged.${f.mergeSha ? ` The merge ${f.mergeSha} stays on the default branch.` : ' Nothing was merged.'}\n\nMinimum action: ${releaseLine(minimumAction, 700)}`;
 }
 
 export function projectReleaseWaiting(f: ProjectReleaseFacts, kind: string, detail: string, minimumAction: string): string {
-    return `Release of ${releaseLine(f.name, 160)} is waiting (${kind.replace(/_/g, ' ')}): ${releaseLine(detail, 900)}\n\nMinimum action: ${releaseLine(minimumAction, 700)}\n\nThe release continues by itself once that condition changes; the completed project and its verified evidence are unchanged.`;
+    return `Release of ${releaseLine(f.name, 160)} is waiting (${kind.replace(/_/g, ' ')}): ${releaseLine(detail, 900)}\n\nMinimum action: ${releaseLine(minimumAction, 700)}\n\nThe release continues by itself once that condition changes; the verified work is unchanged.`;
 }

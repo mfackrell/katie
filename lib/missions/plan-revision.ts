@@ -1,4 +1,4 @@
-import {canonical,digest,specificationView,projectPlanSchema,validateProjectPlan,GAME_SPECIFICATION_LIMIT,SPECIFICATION_LIMIT} from '@/lib/projects/contract';
+import {canonical,digest,specificationView,projectPlanSchema,requireDefinition,validateProjectPlan,GAME_SPECIFICATION_LIMIT,SPECIFICATION_LIMIT} from '@/lib/projects/contract';
 import {savedPlanText,specificationFindings} from '@/lib/projects/specification-recovery';
 import {readMission} from './store';
 import {piece} from './text-room';
@@ -38,10 +38,11 @@ export type PlanLineage=Awaited<ReturnType<typeof planLineage>>;
 
 export const IDENTICAL_PLAN='This version is identical to one that the independent review refused, so it was not sent to a review again. Change the specification until every finding in priorReviewFindings is resolved. Where a finding seems to be answered already, state the answer clearly in the requirement, instruction or scenario it is about.';
 /** What the validation says about a saved text; null when it is a complete plan. */
-export function planValidation(text:string,game:boolean){
+export function planValidation(text:string,game:boolean,statements:string[]|null=null){
  try{
   const plan=validateProjectPlan(parseJSON(text));
   if(game&&!plan.game)throw Error('Game specification requires source-grounded rules, a pure engine and registered acceptance');
+  requireDefinition(plan,statements);
   return null;
  }catch(error){return error instanceof Error?piece(error.message,0,2000):'Invalid JSON';}
 }
@@ -57,7 +58,7 @@ export function previousVersion(text:string,lastAttempt?:string){
    ` ${plan.game?'contractRef and stepsRef stand':'contractRef stands'} for the identical finalContract content; return fully expanded JSON, never references.`};
 }
 /** A version that does not validate, as its writer gets it back. (The worker's repair() shows a game's once it has the form of a plan.) */
-export function rejectedVersion(text:string,game:boolean){
+export function rejectedVersion(text:string,game:boolean,statements:string[]|null=null){
  let specification:unknown=text,characters=text.length;
  try{
   specification=parseJSON(text);
@@ -65,7 +66,7 @@ export function rejectedVersion(text:string,game:boolean){
   if(plan.success)specification=specificationView(plan.data);
   characters=canonical(specification).length;
  }catch{/* It is shown as it is. */}
- return {currentValidation:planValidation(text,game)??'',status:'REJECTED, not approved evidence',...(game?{}:{characters,characterLimit:SPECIFICATION_LIMIT}),specification,
+ return {currentValidation:planValidation(text,game,statements)??'',status:'REJECTED, not approved evidence',...(game?{}:{characters,characterLimit:SPECIFICATION_LIMIT}),specification,
   instruction:'Correct this saved draft with the validation feedback and every finding in priorReviewFindings, and preserve the original requirements. '+
    (game?'':'The complete JSON counts at most 20,000 characters, where a milestone contract that equals finalContract counts once. ')+'Return the complete corrected specification JSON. A contractRef in this draft stands for the identical finalContract; write every contract out.'};
 }

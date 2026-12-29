@@ -51,6 +51,11 @@ export async function previewCookies(origin:string,request:typeof fetch=fetch,pr
     !Number.isFinite(ttl)||ttl<105)throw new PreviewHandshakeFailed();
  return[{name:'_vercel_jwt',value:jwt,url:origin+'/',httpOnly:true,secure:true,sameSite:'Lax',expires:Math.floor(Date.now()/1000)+Math.min(300,Math.floor(ttl))}];
 }
+/** The configured production origin with the existing protected access, for checks that are no browser contract. */
+export async function productionAccess(origin:string,request:typeof fetch=fetch){
+ if(new URL(origin).origin!==origin)throw Error('Exact configured production origin required');
+ return{origin,cookies:await previewCookies(origin,request,origin)};
+}
 type PreviewCandidate={url:string;headSha:string;deploymentId:number;statusId:number};
 async function prepareDeployedPreview(preview:PreviewCandidate,contract:BrowserContract,request:typeof fetch,productionOrigin?:string){
  // Validate the contract before any credential minting or network request.

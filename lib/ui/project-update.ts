@@ -35,14 +35,17 @@ export function projectUpdate(content: string): ProjectUpdate | null {
   // the complete original proposal beside its exact approval command.
   if (status === 'awaiting_approval') return null;
   if (status === 'completed') {
-    const complete = body.match(/^Completed: ([^\n]+)\.\n\nVerified commit: [a-f0-9]{40}\. (Independent implementation review and all \d+ approved deployed acceptance checks passed\.)\n\nVerified preview: (\S+)\s*$/i);
+    const stage = body.startsWith('Release of ') || body.startsWith('Release to production s') ? 'Not complete yet: release to production'
+      : body.startsWith('Ready for deployment:') ? 'Ready for deployment' : null;
+    if (stage) update.title = stage;
+    const complete = body.match(/^(Completed|Ready for deployment): ([^\n]+)\.\n\nVerified commit: [a-f0-9]{40}\. (Independent implementation review and all \d+ approved deployed acceptance checks passed\.)\n\nVerified preview: (\S+)\s*$/i);
     if (complete) {
       let previewUrl: string | undefined;
       try {
-        const url = new URL(complete[3]);
-        if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) previewUrl = complete[3];
+        const url = new URL(complete[4]);
+        if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) previewUrl = complete[4];
       } catch { /* Invalid links remain visible only in the unchanged record. */ }
-      return { ...update, title: readable(complete[1]) ? `Completed: ${complete[1]}` : update.title, summary: complete[2], previewUrl };
+      return { ...update, title: readable(complete[2]) ? `${complete[1]}: ${complete[2]}` : update.title, summary: complete[3], previewUrl };
     }
   }
 
