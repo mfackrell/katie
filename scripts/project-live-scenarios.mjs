@@ -1,6 +1,8 @@
 // Live checks: what a definition of done has the DO do on production, as a person would: click, type, wait for the
 // answer, read what the page and the server then say. Unlike the signed-out browser contract they may use a signed-in
 // session, real integrations and stored results. The same confinement applies: no request leaves the verified origin.
+import {statfsSync} from 'node:fs';
+import {freemem} from 'node:os';
 import {confineContext,launchUnitBrowser,localRequestAllowed,protectedPreviewHeaders,classifyInfrastructure} from './project-browser-engine.mjs';
 import {INTERACTION,LIMIT,validateLiveScenarios} from './project-live-contract.mjs';
 
@@ -8,6 +10,8 @@ export const LIVE_ENGINE_VERSION='live-1';
 /** One check, from its browser start to its last assertion, and the part of it kept for undoing what the check created. */
 export const LIVE_SCENARIO_MS=170_000;
 const CLEANUP_MS=50_000;
+// A browser that died says nothing about the product; what the machine still had says why it may have died.
+const room=()=>{const disk=statfsSync('/tmp');return `free: ${Math.round(disk.bavail*disk.bsize/2**20)} MB of disk, ${Math.round(freemem()/2**20)} MB of memory`;};
 const short=value=>String(value).replace(/\s+/g,' ').trim().slice(0,LIMIT.observed);
 const named=(headers,cookies)=>{
  const kept=Object.entries(headers).filter(([k])=>k.toLowerCase()==='cookie').flatMap(([,v])=>String(v).split(';').map(x=>x.trim())).filter(x=>x&&!Object.hasOwn(cookies,x.split('=')[0]));
@@ -35,6 +39,14 @@ export async function runLiveScenario(scenario,origin,{deadline,run,cookies=[],s
    return scenario.signedIn?named(base,session):base;
   }});
   const page=await context.newPage();
+  // What the server answered to the page's own requests, so that a check can read the origin of a result the page shows.
+  const answers=[];
+  page.on('response',response=>{
+   if(!['fetch','xhr'].includes(response.request().resourceType())||!response.ok())return;
+   const url=new URL(response.url());if(url.origin!==new URL(origin).origin)return;
+   const answer={path:url.pathname,query:url.search,text:''};answers.push(answer);if(answers.length>LIMIT.records)answers.shift();
+   void response.text().then(body=>{answer.text=body.slice(0,LIMIT.text);},()=>{});
+  });
   page.on('popup',popup=>{denied.push('Unexpected popup blocked');void popup.close();});
   const poll=async(seconds,look,failure)=>{
    const stop=Math.min(until,Date.now()+seconds*1000);let last='';
@@ -76,6 +88,15 @@ export async function runLiveScenario(scenario,origin,{deadline,run,cookies=[],s
       return{ok,seen:`HTTP ${answer.status}, ${hits.length} match(es)`+(hits[0]?': '+answer.text.slice(Math.max(0,hits[0].index-40),hits[0].index+200):'')};
      },`Expected ${count===undefined?'at least one match':count+' match(es)'} of /${step.pattern}/ from ${step.path}`));
      assertions++;break;}
+    case'expectResponse':{
+     const want=new RegExp(fill(step.pattern),'gi'),count=step.count,path=fill(step.path);
+     // That nothing matches is only known once the page had the whole time to ask and to be answered.
+     if(count===0)await page.waitForTimeout(Math.max(0,Math.min(wait*1000,until-Date.now())));
+     note(step,await poll(wait,async()=>{
+      const own=answers.filter(a=>(path.includes('?')?a.path+a.query:a.path)===path),hits=own.flatMap(a=>[...a.text.matchAll(want)].map(hit=>a.text.slice(Math.max(0,hit.index-40),hit.index+200)));
+      return{ok:count===undefined?hits.length>0:hits.length===count,seen:`${own.length} answer(s), ${hits.length} match(es)`+(hits.length?': '+hits.at(-1):'')};
+     },`Expected ${count===undefined?'at least one match':count+' match(es)'} of /${step.pattern}/ in the answers of ${path} to the page`));
+     assertions++;break;}
     case'repeat':{
      const want=new RegExp(fill(step.until.pattern),'i');let done=false;
      for(let i=0;i<step.max&&!done;i++){for(const inner of step.steps)await perform(inner);current=step;done=want.test(await read(step.until.selector));}
@@ -97,7 +118,7 @@ export async function runLiveScenario(scenario,origin,{deadline,run,cookies=[],s
   return{status:'complete',passed:true,detail:`${assertions} result(s) read on the live product as required`+(kept.length?`; ${kept.length} request(s) to other hosts were blocked`:''),observed};
  }catch(error){
   const message=short(error?.message??error),reason=classifyInfrastructure({message,serverErrors,expired:expired||Date.now()>=until-50});
-  if(reason)return{status:'inconclusive',reason,detail:serverErrors.length?'The deployment answered HTTP '+serverErrors[0]:message};
+  if(reason)return{status:'inconclusive',reason,detail:serverErrors.length?'The deployment answered HTTP '+serverErrors[0]:reason==='browser'?`${message} (${room()})`:message};
   return{status:'complete',passed:false,detail:(current?`${current.action} ${JSON.stringify(short(current.selector??current.path??current.until?.selector??''))}: `:'')+message,observed};
  }finally{await browser?.close().catch(()=>{});}
 }

@@ -62,7 +62,7 @@ async function site(kind, work) {
     cookies.push([request.url, request.headers.cookie ?? '']);
     if (request.url === '/api/items' && request.method === 'POST') {
       const owner = /access=secret/.test(request.headers.cookie ?? '');
-      if (owner) items.push('item'); response.statusCode = owner ? 200 : 401; return response.end();
+      if (owner) items.push('item'); response.statusCode = owner ? 201 : 401; return void setTimeout(() => response.end(owner ? '{"stored":"item","by":"server-1"}' : ''), 300);
     }
     if (request.url === '/api/items') return response.end(JSON.stringify(items));
     if (request.url === '/undo') { items.length = 0; response.setHeader('content-type', 'text/html'); return response.end('<button id="undo">Undone</button><p id="gone">Nothing is kept</p>'); }
@@ -75,12 +75,20 @@ async function site(kind, work) {
   try { await work({run, items, cookies}); } finally { server.closeAllConnections(); await new Promise(done => server.close(done)); }
 }
 const saving = {name: 'saves', signedIn: true, steps: [{action: 'goto', path: '/'}, click, {...reads, within: 3}, {action: 'expectApi', path: '/api/items', pattern: 'item', count: 1, within: 2}]};
+const answered = {action: 'expectResponse', path: '/api/items', pattern: '"by":"server-[0-9]"', count: 1, within: 2};
 
 test('a live check passes only when the product really stores the result', {timeout: 120000}, async () => {
   await site('real', async ({run, items, cookies}) => {
     const good = await run(saving);
     assert.equal(good.passed, true, good.detail);
     assert.equal(items.length, 1);
+    const origin = await run({...saving, steps: [...saving.steps.slice(0, 3), answered]});
+    assert.equal(origin.passed, true, origin.detail);
+    assert.match(JSON.stringify(origin.observed), /server-1/, 'the origin of the result is kept as evidence');
+    const never = await run({...saving, steps: [...saving.steps.slice(0, 2), {...answered, count: 0, within: 1}]});
+    assert.equal(never.passed, false, 'an answer that is still on its way is not proof that there is none');
+    const asked = await run({...saving, steps: [...saving.steps.slice(0, 3), {...answered, path: '/api/items?id=1', within: 1}]});
+    assert.equal(asked.passed, false, 'a check of one query does not accept the answer to another');
     assert.equal(JSON.stringify(good).includes('secret'), false, 'the record never holds the session');
     assert.ok(cookies.some(([, c]) => c.includes('access=secret')));
     cookies.length = 0;
@@ -95,6 +103,9 @@ test('a live check passes only when the product really stores the result', {time
     assert.equal(fake.status, 'complete');
     assert.equal(fake.passed, false, 'a text that only claims the result does not pass');
     assert.match(fake.detail, /expectApi/);
+    const origin = await run({...saving, steps: [...saving.steps.slice(0, 3), answered]});
+    assert.equal(origin.passed, false);
+    assert.match(origin.detail, /0 answer\(s\)/, 'the page never asked the server');
   });
 });
 
@@ -119,7 +130,7 @@ function checks({results = [], allowed = true, fail = false} = {}) {
     const row = {reason: null, detail: null, result: null, ...unit, attempts: (rows.get(unit.unit)?.attempts ?? 0) + 1}; rows.set(unit.unit, row); return row; }};
   return {rows, runs, sessions, tick: (deadline = Date.now() + 1e6) => advanceLiveChecks({origin: 'https://x.example.com', headSha: 'a'.repeat(40)}, definition, 'd'.repeat(64), 'p',
     {store, deadline, session: async () => { if (!allowed) return null; sessions.made++; return {cookies: {access: 's'}, end: async () => { sessions.ended++; }}; },
-      run: async (scenario, _origin, options) => { runs.push([scenario.name, options.run, Boolean(options.session)]); if (fail) throw Error('broken'); return results.shift() ?? {status: 'complete', passed: true, detail: 'ok', observed: []}; }})};
+      run: async (scenario, _origin, options) => { runs.push([scenario.name, options.run, Boolean(options.session), options.separate]); if (fail) throw Error('broken'); return results.shift() ?? {status: 'complete', passed: true, detail: 'ok', observed: []}; }})};
 }
 const no = {status: 'complete', passed: false, detail: 'no answer', observed: []}, broken = {status: 'inconclusive', reason: 'network', detail: 'net'};
 
@@ -153,6 +164,11 @@ test('live checks: no permission, no time and a broken infrastructure decide not
   for (let i = 0; i < 6; i++) last = await down.tick();
   assert.equal(last.state, 'unavailable');
   assert.equal(last.reason, 'network');
+  const died = checks({results: [{...broken, reason: 'browser'}]});
+  assert.equal((await died.tick()).state, 'pending');
+  assert.equal(died.runs.length, 1, 'a dead browser ends the tick; the other checks keep their attempts');
+  assert.equal((await died.tick()).state, 'complete');
+  assert.deepEqual(died.runs.map(r => r[3]), [false, true, false], 'only the check whose browser died runs in separate processes');
   const crash = checks({fail: true});
   await assert.rejects(crash.tick(), /broken/);
   assert.deepEqual(crash.sessions, {made: 1, ended: 1}, 'the session ends whatever happens');
