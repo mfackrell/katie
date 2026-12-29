@@ -38,9 +38,9 @@ export async function runLiveScenario(scenario,origin,{deadline,run,cookies=[],s
   // What the server answered to the page's own requests, so that a check can read the origin of a result the page shows.
   const answers=[];
   page.on('response',response=>{
-   if(!['fetch','xhr'].includes(response.request().resourceType())||response.status()!==200)return;
+   if(!['fetch','xhr'].includes(response.request().resourceType())||!response.ok())return;
    const url=new URL(response.url());if(url.origin!==new URL(origin).origin)return;
-   const answer={path:url.pathname,text:''};answers.push(answer);if(answers.length>LIMIT.records)answers.shift();
+   const answer={path:url.pathname,query:url.search,text:''};answers.push(answer);if(answers.length>LIMIT.records)answers.shift();
    void response.text().then(body=>{answer.text=body.slice(0,LIMIT.text);},()=>{});
   });
   page.on('popup',popup=>{denied.push('Unexpected popup blocked');void popup.close();});
@@ -86,8 +86,10 @@ export async function runLiveScenario(scenario,origin,{deadline,run,cookies=[],s
      assertions++;break;}
     case'expectResponse':{
      const want=new RegExp(fill(step.pattern),'gi'),count=step.count,path=fill(step.path);
+     // That nothing matches is only known once the page had the whole time to ask and to be answered.
+     if(count===0)await page.waitForTimeout(Math.max(0,Math.min(wait*1000,until-Date.now())));
      note(step,await poll(wait,async()=>{
-      const own=answers.filter(a=>a.path===path),hits=own.flatMap(a=>[...a.text.matchAll(want)].map(hit=>a.text.slice(Math.max(0,hit.index-40),hit.index+200)));
+      const own=answers.filter(a=>(path.includes('?')?a.path+a.query:a.path)===path),hits=own.flatMap(a=>[...a.text.matchAll(want)].map(hit=>a.text.slice(Math.max(0,hit.index-40),hit.index+200)));
       return{ok:count===undefined?hits.length>0:hits.length===count,seen:`${own.length} answer(s), ${hits.length} match(es)`+(hits.length?': '+hits.at(-1):'')};
      },`Expected ${count===undefined?'at least one match':count+' match(es)'} of /${step.pattern}/ in the answers of ${path} to the page`));
      assertions++;break;}

@@ -62,7 +62,7 @@ async function site(kind, work) {
     cookies.push([request.url, request.headers.cookie ?? '']);
     if (request.url === '/api/items' && request.method === 'POST') {
       const owner = /access=secret/.test(request.headers.cookie ?? '');
-      if (owner) items.push('item'); response.statusCode = owner ? 200 : 401; return response.end(owner ? '{"stored":"item","by":"server-1"}' : '');
+      if (owner) items.push('item'); response.statusCode = owner ? 201 : 401; return void setTimeout(() => response.end(owner ? '{"stored":"item","by":"server-1"}' : ''), 300);
     }
     if (request.url === '/api/items') return response.end(JSON.stringify(items));
     if (request.url === '/undo') { items.length = 0; response.setHeader('content-type', 'text/html'); return response.end('<button id="undo">Undone</button><p id="gone">Nothing is kept</p>'); }
@@ -85,6 +85,10 @@ test('a live check passes only when the product really stores the result', {time
     const origin = await run({...saving, steps: [...saving.steps.slice(0, 3), answered]});
     assert.equal(origin.passed, true, origin.detail);
     assert.match(JSON.stringify(origin.observed), /server-1/, 'the origin of the result is kept as evidence');
+    const never = await run({...saving, steps: [...saving.steps.slice(0, 2), {...answered, count: 0, within: 1}]});
+    assert.equal(never.passed, false, 'an answer that is still on its way is not proof that there is none');
+    const asked = await run({...saving, steps: [...saving.steps.slice(0, 3), {...answered, path: '/api/items?id=1', within: 1}]});
+    assert.equal(asked.passed, false, 'a check of one query does not accept the answer to another');
     assert.equal(JSON.stringify(good).includes('secret'), false, 'the record never holds the session');
     assert.ok(cookies.some(([, c]) => c.includes('access=secret')));
     cookies.length = 0;
