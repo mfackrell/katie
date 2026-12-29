@@ -224,7 +224,7 @@ export async function resolveMoveWithRetries(params: {
         };
         attempts.push(record);
         logAttempt(record);
-        lastFailureReason = record.failureReason;
+        lastFailureReason = record.failureReason ?? lastFailureReason;
         continue;
       }
 
@@ -244,7 +244,7 @@ export async function resolveMoveWithRetries(params: {
         };
         attempts.push(record);
         logAttempt(record);
-        lastFailureReason = record.failureReason;
+        lastFailureReason = record.failureReason ?? lastFailureReason;
         continue;
       }
 
