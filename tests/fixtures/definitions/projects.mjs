@@ -6,7 +6,8 @@ export const requests = JSON.parse(readFileSync(new URL('./requests.json', impor
 const status = '#status', board = '#board', free = i => `#board button[data-cell='${i}']:empty`, cell = i => `#board button[data-cell='${i}']`;
 /** Exactly this many of each mark on the board: an answer is one legal move, and no mark is lost or replaced. */
 const marks = (x, o) => `^(?=(?:[^X]*X){${x}}[^X]*$)(?=(?:[^O]*O){${o}}[^O]*$)`;
-const routed = {action: 'expectMatch', selector: "[data-testid='ttt-ai-success']", pattern: '\\([a-z0-9-]+/[a-z0-9._:/-]+\\)', within: 60};
+const routed = {action: 'expectResponse', path: '/api/milestone-3-tic-tac-toe', within: 10,
+  pattern: '"outcome":"success","move":[0-8],.*"provenance":\\{"turnId":"[0-9a-f-]{36}","provider":"[a-z0-9-]+","model":"[a-z0-9._:/-]+"'};
 const vsAi = [{action: 'goto', path: '/milestone-3-tic-tac-toe'}, {action: 'click', selector: '#mode-vs-ai'}];
 const game = (name, order) => ({name, signedIn: true, steps: [...vsAi,
   {action: 'repeat', max: 5, until: {selector: status, pattern: 'wins|draw'}, steps: [
@@ -17,10 +18,10 @@ const game = (name, order) => ({name, signedIn: true, steps: [...vsAi,
 export const ticTacToe = {
   outcomes: [
     {statements: [1, 3, 5], criteria: ['A signed-in person plays complete games against the opponent; after each X exactly one O appears on a cell that was free, until a result is shown.',
-      'Each answer names the provider and the model that chose it.', 'The board and its legal moves go to the opponent, its answer is validated, retries are bounded and a final failure is visible.'],
+      'The server records with each move the request, the provider and the model that chose it.', 'The board and its legal moves go to the opponent, its answer is validated, retries are bounded and a final failure is visible.'],
       verify: [{live: 'One answer is one legal routed move'}, {live: 'A full game from the first cell on'}, {record: 'full_ci'}, {record: 'independent_review'}]},
     {statements: [4], criteria: ['No fixed model, search, simulated answer or scripted fallback chooses a move; without an answer the board stays as it is.'], verify: [{record: 'independent_review'}, {live: 'A signed-out visitor starts no paid move'}]},
-    {statements: [8], criteria: ['In production the opponent loses none of four full games that attack from different sides.', 'The provider and the model of its moves are shown.'],
+    {statements: [8], criteria: ['In production the opponent loses none of four full games that attack from different sides.', 'The answers of the server name the provider and the model of its moves.'],
       verify: [{live: 'A full game from the first cell on'}, {live: 'A full game from the last cell back'}, {live: 'A full game from the centre'}, {live: 'A full game over the corners'}]},
     {statements: [5, 10], criteria: ['Two people still play on one screen: turns alternate, a taken cell keeps its mark, a win ends the game, New Game clears the board.', 'A new game started while the opponent is choosing is not changed by the late answer.'],
       verify: [{live: 'Two people play to a win and start again'}, {live: 'A new game is not disturbed by a late answer'}, {contract: 'Initial signed-out page baseline is preserved'}, {contract: 'Two-player mode still alternates and blocks overwrite'}]},

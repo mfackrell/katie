@@ -1,13 +1,13 @@
 // The form of a live check (project-live-scenarios.mjs runs it): what it may do, and that it proves something.
 export const LIMIT={scenarios:12,steps:60,repeat:12,wait:90,text:200_000,observed:300,records:80};
 const KEYS={goto:['path'],click:['selector'],clickAny:['selectors'],fill:['selector','value'],expectVisible:['selector'],expectAbsent:['selector'],
- expectText:['selector','value'],expectMatch:['selector','pattern'],expectApi:['path','pattern'],repeat:['until','max','steps']};
+ expectText:['selector','value'],expectMatch:['selector','pattern'],expectApi:['path','pattern'],expectResponse:['path','pattern'],repeat:['until','max','steps']};
 const OPTIONAL={click:['within'],clickAny:['within'],fill:['within'],expectVisible:['within'],expectAbsent:['within'],expectText:['within'],
- expectMatch:['within'],expectApi:['within','count']};
+ expectMatch:['within'],expectApi:['within','count'],expectResponse:['within','count']};
 /** Uses the product. */
 export const INTERACTION=new Set(['click','clickAny','fill']);
 /** Reads a result of that use: text or data. That an element exists proves nothing (it can be put there for the check). */
-const OUTCOME=new Set(['expectText','expectMatch','expectApi']);
+const OUTCOME=new Set(['expectText','expectMatch','expectApi','expectResponse']);
 const text=(value,max,name)=>{if(typeof value!=='string'||!value.trim()||value.length>max||/[\0-\x1f\x7f]/.test(value))throw Error(name+' must be one line of 1 to '+max+' characters');};
 const localPath=value=>{text(value,600,'path');if(!value.startsWith('/')||value.startsWith('//')||/[\\\s#]/.test(value)||value.split(/[/?]/).some(p=>p==='.'||p==='..'))throw Error('path must stay inside the application');};
 function pattern(value){
@@ -50,7 +50,7 @@ export function validateLiveScenarios(scenarios){
   const flat=scenario.steps.flatMap(s=>s.action==='repeat'?[...s.steps,{action:'expectMatch'}]:[s]);
   const used=flat.findIndex(s=>INTERACTION.has(s.action));
   if(used<0||!flat.slice(used+1).some(s=>OUTCOME.has(s.action)&&s.value!==''))
-   throw Error(`Live check ${JSON.stringify(scenario.name)} proves nothing: it must use the product (click, clickAny, fill) and afterwards read a result (expectText, expectMatch, expectApi)`);
+   throw Error(`Live check ${JSON.stringify(scenario.name)} proves nothing: it must use the product (click, clickAny, fill) and afterwards read a result (expectText, expectMatch, expectApi, expectResponse)`);
  }
  return scenarios;
 }

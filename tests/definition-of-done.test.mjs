@@ -62,7 +62,7 @@ async function site(kind, work) {
     cookies.push([request.url, request.headers.cookie ?? '']);
     if (request.url === '/api/items' && request.method === 'POST') {
       const owner = /access=secret/.test(request.headers.cookie ?? '');
-      if (owner) items.push('item'); response.statusCode = owner ? 200 : 401; return response.end();
+      if (owner) items.push('item'); response.statusCode = owner ? 200 : 401; return response.end(owner ? '{"stored":"item","by":"server-1"}' : '');
     }
     if (request.url === '/api/items') return response.end(JSON.stringify(items));
     if (request.url === '/undo') { items.length = 0; response.setHeader('content-type', 'text/html'); return response.end('<button id="undo">Undone</button><p id="gone">Nothing is kept</p>'); }
@@ -75,12 +75,16 @@ async function site(kind, work) {
   try { await work({run, items, cookies}); } finally { server.closeAllConnections(); await new Promise(done => server.close(done)); }
 }
 const saving = {name: 'saves', signedIn: true, steps: [{action: 'goto', path: '/'}, click, {...reads, within: 3}, {action: 'expectApi', path: '/api/items', pattern: 'item', count: 1, within: 2}]};
+const answered = {action: 'expectResponse', path: '/api/items', pattern: '"by":"server-[0-9]"', count: 1, within: 2};
 
 test('a live check passes only when the product really stores the result', {timeout: 120000}, async () => {
   await site('real', async ({run, items, cookies}) => {
     const good = await run(saving);
     assert.equal(good.passed, true, good.detail);
     assert.equal(items.length, 1);
+    const origin = await run({...saving, steps: [...saving.steps.slice(0, 3), answered]});
+    assert.equal(origin.passed, true, origin.detail);
+    assert.match(JSON.stringify(origin.observed), /server-1/, 'the origin of the result is kept as evidence');
     assert.equal(JSON.stringify(good).includes('secret'), false, 'the record never holds the session');
     assert.ok(cookies.some(([, c]) => c.includes('access=secret')));
     cookies.length = 0;
@@ -95,6 +99,9 @@ test('a live check passes only when the product really stores the result', {time
     assert.equal(fake.status, 'complete');
     assert.equal(fake.passed, false, 'a text that only claims the result does not pass');
     assert.match(fake.detail, /expectApi/);
+    const origin = await run({...saving, steps: [...saving.steps.slice(0, 3), answered]});
+    assert.equal(origin.passed, false);
+    assert.match(origin.detail, /0 answer\(s\)/, 'the page never asked the server');
   });
 });
 

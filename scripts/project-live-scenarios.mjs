@@ -35,6 +35,14 @@ export async function runLiveScenario(scenario,origin,{deadline,run,cookies=[],s
    return scenario.signedIn?named(base,session):base;
   }});
   const page=await context.newPage();
+  // What the server answered to the page's own requests, so that a check can read the origin of a result the page shows.
+  const answers=[];
+  page.on('response',response=>{
+   if(!['fetch','xhr'].includes(response.request().resourceType())||response.status()!==200)return;
+   const url=new URL(response.url());if(url.origin!==new URL(origin).origin)return;
+   const answer={path:url.pathname,text:''};answers.push(answer);if(answers.length>LIMIT.records)answers.shift();
+   void response.text().then(body=>{answer.text=body.slice(0,LIMIT.text);},()=>{});
+  });
   page.on('popup',popup=>{denied.push('Unexpected popup blocked');void popup.close();});
   const poll=async(seconds,look,failure)=>{
    const stop=Math.min(until,Date.now()+seconds*1000);let last='';
@@ -75,6 +83,13 @@ export async function runLiveScenario(scenario,origin,{deadline,run,cookies=[],s
       const hits=[...answer.text.matchAll(want)],ok=answer.status===200&&(count===undefined?hits.length>0:hits.length===count);
       return{ok,seen:`HTTP ${answer.status}, ${hits.length} match(es)`+(hits[0]?': '+answer.text.slice(Math.max(0,hits[0].index-40),hits[0].index+200):'')};
      },`Expected ${count===undefined?'at least one match':count+' match(es)'} of /${step.pattern}/ from ${step.path}`));
+     assertions++;break;}
+    case'expectResponse':{
+     const want=new RegExp(fill(step.pattern),'gi'),count=step.count,path=fill(step.path);
+     note(step,await poll(wait,async()=>{
+      const own=answers.filter(a=>a.path===path),hits=own.flatMap(a=>[...a.text.matchAll(want)].map(hit=>a.text.slice(Math.max(0,hit.index-40),hit.index+200)));
+      return{ok:count===undefined?hits.length>0:hits.length===count,seen:`${own.length} answer(s), ${hits.length} match(es)`+(hits.length?': '+hits.at(-1):'')};
+     },`Expected ${count===undefined?'at least one match':count+' match(es)'} of /${step.pattern}/ in the answers of ${path} to the page`));
      assertions++;break;}
     case'repeat':{
      const want=new RegExp(fill(step.until.pattern),'i');let done=false;
