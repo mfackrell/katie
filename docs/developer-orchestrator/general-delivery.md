@@ -809,9 +809,10 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   repairs in a row after which a candidate that passes the verifier is rejected
   again end the run as `no_progress`, unless other screenshots fail than before.
 - **A new attempt goes on with the work of the one before it.** Its commit is
-  still the verified baseline, and its first worker is told which commit of its
-  checkout holds what the previous attempt of the project saved
-  (`earlierAttempt` in `native-development-host.mjs`).
+  still the verified baseline. Before its first worker starts, the host puts the
+  files that the previous attempt of the project saved into the checkout
+  (`continueEarlierAttempt` in `native-wip-recovery.mjs`), so finished work is
+  corrected and never depends on a worker choosing to take it over.
 - The verifier describes every stage in `detail` (why it failed, was skipped or
   stayed inconclusive) and lists in `failures` what failed in it, up to 40
   entries: each type error, each failed test with its error and its place, each

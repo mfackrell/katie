@@ -11,7 +11,7 @@ import {readNativeLifecycleCapacity} from './native-capacity-forecast.mjs';
 import {executeNativeDevelopmentLifecycle,nativeProgressIdentity,compactNativeLifecycle} from './native-development-lifecycle.mjs';
 import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
 import {readVerificationResult,boundVerificationResult,verificationInconclusive,verificationStopSummary,verificationLogTail} from './native-verification-summary.mjs';
-import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,recordedRefs,unrecordedRunStart,loadRecoveryDiagnostics,loadRetainedOrdinaryRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,githubRecoveryReader} from './native-wip-recovery.mjs';
+import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,recordedRefs,unrecordedRunStart,loadRecoveryDiagnostics,loadRetainedOrdinaryRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,continueEarlierAttempt,githubRecoveryReader} from './native-wip-recovery.mjs';
 import {checkpointEvidenceStore} from './native-checkpoint-evidence.mjs';
 import {restoreNativeVisualEvidence,stageNativeVisualRecovery} from './native-visual-recovery.mjs';
 import {createNativeWipCheckpointer} from './native-wip-checkpoint.mjs';
@@ -397,6 +397,25 @@ if(planGated){
  }
 }
 if(proof.startupRecoveryId&&!productionRuntime)denied('startup recovery requires production runtime');
+// A new attempt at a project continues what the attempt before it saved: its files are put into this workspace here, so
+// finished work never depends on a worker choosing to take it over. A run with a checkpoint of its own has them already.
+const continueProject=async()=>{
+ if(!planGated||!proof.projectId)return '';
+ const {data:runs,error}=await db.from('project_runs').select('mission_id,ordinal').eq('project_id',proof.projectId).eq('kind','development').order('ordinal',{ascending:false}).limit(12);
+ if(error)denied('earlier attempts of the project unavailable');
+ if(!runs.length)return '';
+ const {data:jobs,error:failed}=await db.from('mission_assignments').select('id,mission_id').in('mission_id',runs.map(run=>run.mission_id)).eq('role','development');
+ if(failed)denied('earlier attempts of the project unavailable');
+ for(const run of runs)for(const job of jobs.filter(job=>job.mission_id===run.mission_id&&job.id!==proof.taskId&&/^[a-f0-9-]{36}$/.test(job.id))){
+  const commit=execFileSync('git',[...protectedGitConfig,'for-each-ref','--sort=-creatordate','--count=1','--format=%(objectname)','refs/tags/katie-wip/'+job.id+'/'],{cwd:boundary.root,encoding:'utf8',timeout:20000}).trim();
+  if(commit&&continueEarlierAttempt({workspace:boundary.root,context:wipContext,commit})){
+   console.log('NATIVE_EARLIER_ATTEMPT_CONTINUED='+JSON.stringify({commit}));
+   return 'EARLIER ATTEMPT: this checkout already holds the work that the previous attempt at this request saved (commit '+commit+'), as changes that are not committed yet. Read them with `git status --short` and `git diff`. Keep what is finished, do not write it again, and correct only what the request and its unresolved findings still ask for, and whatever of it breaks a rule of this request.';
+  }
+ }
+ return '';
+};
+const earlierAttempt=recovery?'':await continueProject();
 const providerRun={p_task:proof.taskId,p_scope:proof.scopeHash,p_run:process.env.GITHUB_RUN_ID};
 const providerDeadline=providerExecution?Date.parse((await readOne('project_provider_execution','project_id',proof.projectId,'deadline')).deadline):null;
 const assertProviderLive=async()=>{
@@ -502,7 +521,7 @@ const preserveRunPosition=()=>{
  if(typeof grantId!=='string'||diagnostics.completed||diagnostics.wipCheckpoint||diagnostics.wipFailure||trustedCheckpointSha!==startCheckpointSha)return;
  const state=worktreeEvidence(boundary.root,diagnosticSecrets);
  if(state.unavailable||state.head!==startCheckpointSha)return;
- if(!state.status.every(path=>path==='?? AGENT_REQUEST.md')&&!(recovery&&!activeWipPhase))return;
+ if(!state.status.every(path=>path==='?? AGENT_REQUEST.md')&&!((recovery||earlierAttempt)&&!activeWipPhase))return;
  activeWipPhase={phase:activeWipPhase?.phase??recovery?.phase??'implementation',reviewFindings:activeWipPhase?.reviewFindings??recovery?.reviewFindings??'',boundary:true};
  preserveWip();
 };
@@ -617,25 +636,10 @@ try{
  if(providerExecution)providerDeadlineTimer=setTimeout(()=>{
   gatewayFailure??='host-stop';providerAbort.abort();child?.kill('SIGKILL');
  },Math.max(0,providerDeadline-Date.now()));
- // A new attempt at this project starts from the verified baseline. The work that the attempt before it saved is in this
- // checkout, and its worker is told where: it is corrected, not written again.
- const earlierAttempt=async()=>{
-  if(!planGated||!proof.projectId)return '';
-  const {data:runs,error}=await db.from('project_runs').select('mission_id,ordinal').eq('project_id',proof.projectId).eq('kind','development').order('ordinal',{ascending:false}).limit(12);
-  if(error||!runs?.length)return '';
-  const {data:jobs,error:failed}=await db.from('mission_assignments').select('id,mission_id').in('mission_id',runs.map(run=>run.mission_id)).eq('role','development');
-  if(failed)return '';
-  for(const run of runs)for(const job of (jobs??[]).filter(job=>job.mission_id===run.mission_id&&job.id!==proof.taskId&&/^[a-f0-9-]{36}$/.test(job.id))){
-   const commit=git('for-each-ref','--sort=-creatordate','--count=1','--format=%(objectname)','refs/tags/katie-wip/'+job.id+'/');
-   if(/^[a-f0-9]{40}$/.test(commit)&&!git('diff','--name-only',wipContext.baseSha,commit))continue;
-   if(/^[a-f0-9]{40}$/.test(commit))return 'EARLIER ATTEMPT: commit '+commit+' of this checkout holds the unfinished work of the previous attempt at this request, made from baseline '+wipContext.baseSha+'. Start from it: read `git diff --stat '+wipContext.baseSha+' '+commit+'`, take over its files within the approved paths (`git checkout '+commit+' -- PATH`), and then correct what the request and its unresolved findings still ask for. Do not write finished work again. Leave out whatever of it breaks a rule of this request.';
-  }
-  return '';
- };
  const runPhase=async(phase,findings='')=>{
   // All phases reuse the SAME server-side grant and per-request atomic meter.
   // A fresh Codex process/thread is required for independent reviews.
-  const supplied=phase==='implementation'?await earlierAttempt():findings;
+  const supplied=phase==='implementation'?earlierAttempt:findings;
   if(supplied)writeFileSync(join(root,'review-findings.txt'),(phase==='repair'?discardNote():'')+supplied,{mode:0o600});
   const reviewing=phase==='review'||phase==='final-review';
   const reviewedHeadSha=reviewing?git('rev-parse','HEAD'):null;

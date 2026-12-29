@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createNativeWipCheckpointer} from '../scripts/benchmark/native-wip-checkpoint.mjs';
-import {recoveryCompletedEvidence,prepareRecovery,recoveryRefs,validateRecoveryRecords,loadRecoveryDiagnostics,loadRejectedRetainedCheckpointDiagnostics,readRecoveryArtifact} from '../scripts/benchmark/native-wip-recovery.mjs';
+import {recoveryCompletedEvidence,prepareRecovery,continueEarlierAttempt,recoveryRefs,validateRecoveryRecords,loadRecoveryDiagnostics,loadRejectedRetainedCheckpointDiagnostics,readRecoveryArtifact} from '../scripts/benchmark/native-wip-recovery.mjs';
 import {executeNativeDevelopmentLifecycle} from '../scripts/benchmark/native-development-lifecycle.mjs';
 import {createNativeHttpBridge} from '../scripts/benchmark/native-http-bridge.mjs';
 import {projectMarker,contractHash} from '../scripts/project-context.mjs';
@@ -451,4 +451,25 @@ test('a repair that follows a failed verification under a delivery plan is recov
  const benchmark=validateRecoveryRecords({record:{...f.record,phase:'repair',reviewFindings:''},task:f.task,context:f.context,project:f.project,trialId:'trial',accountId:'account',
   readOne:async(table,_column,value)=>structuredClone(f.rows[value]??f.rows[table]),completedEvidence:evidence()});
  await assert.rejects(benchmark,/completed adaptive review binding missing/);
+});
+
+test('a new attempt starts with the files the previous attempt saved, and only with those it may change',t=>{
+ const root=mkdtempSync(join(tmpdir(),'native-earlier-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim();
+ const file=(path,contents)=>{mkdirSync(dirname(join(root,path)),{recursive:true});writeFileSync(join(root,path),contents);};
+ git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
+ file('app/game/page.tsx','baseline');file('app/game/old.ts','obsolete');file('lib/other.ts','baseline');git('add','.');git('commit','-qm','baseline');
+ const baseSha=git('rev-parse','HEAD');
+ file('app/game/page.tsx','finished page');file('app/game/api/[id]/route.ts','finished route');file('lib/other.ts','outside');rmSync(join(root,'app/game/old.ts'));
+ git('add','-A');git('commit','-qm','saved work');const commit=git('rev-parse','HEAD');git('reset','-q','--hard',baseSha);
+ const context={baseSha,allowedPaths:['app/game/']};
+ assert.equal(continueEarlierAttempt({workspace:root,context,commit}),true);
+ assert.equal(readFileSync(join(root,'app/game/page.tsx'),'utf8'),'finished page');
+ assert.equal(readFileSync(join(root,'app/game/api/[id]/route.ts'),'utf8'),'finished route');
+ assert.equal(readFileSync(join(root,'lib/other.ts'),'utf8'),'baseline');
+ assert.equal(git('diff','--name-only','--diff-filter=D'),'app/game/old.ts');
+ assert.equal(git('rev-parse','HEAD'),baseSha,'the saved work stays uncommitted and unverified');
+ assert.throws(()=>continueEarlierAttempt({workspace:root,context,commit}),/clean original runner baseline/,'work already in the checkout is never overwritten');
+ git('reset','-q','--hard');git('clean','-fdq');
+ assert.equal(continueEarlierAttempt({workspace:root,context,commit:baseSha}),false);
 });
