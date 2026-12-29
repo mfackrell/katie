@@ -871,7 +871,8 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
     (nothing was generated) is sent again after `pauses`, while its grant is live.
     After a 5xx or an answer that broke off it is not, because its usage is unknown:
     it keeps its reservation, and after the same pauses the round goes on with a new
-    request, which has a reservation and a place in the round of its own. The free
+    request, which has a reservation and a place in the round of its own. The run's
+    log names the provider's code for such an answer where it gave one. The free
     count of a request is asked again after any failure of the moment.
   - *A command output reaches it.* 40,000 bytes instead of the SDK's 10,000 for
     an unknown model. When the conversation of a writing phase reaches

@@ -47,26 +47,30 @@ export function createResponsesProvider({apiKey,fetchImpl=fetch,baseUrl='https:/
   const raw=await resp.text();
   if(raw.length>16_000_000)throw Error('GATEWAY_RESPONSE_TOO_LARGE');
   const frames=raw.split(/\n\n/);
-  let terminal=null;
+  // An answer that holds no receipt often says why in an event of its own; only the provider's code for it is kept.
+  let terminal=null,providerCode=null;
+  const unanswered=()=>Object.assign(Error('GATEWAY_AUTHORITATIVE_RECEIPT_MISSING'),{providerCode});
+  const failed=value=>{const code=value?.response?.error?.code??value?.error?.code??value?.error?.type??(value?.type==='error'?value.code:null);if(typeof code==='string'&&/^[a-z0-9_.-]{1,64}$/i.test(code))providerCode=code;};
   if((resp.headers.get('content-type')||'').includes('application/json')){
    let parsed;try{parsed=JSON.parse(raw)}catch{throw Error('GATEWAY_AUTHORITATIVE_RECEIPT_MISSING')}
-   if(['completed','incomplete'].includes(parsed?.status))terminal=parsed;
+   if(['completed','incomplete'].includes(parsed?.status))terminal=parsed;else failed(parsed);
   }
   for(const frame of frames){
    const event=frame.split(/\r?\n/).find(line=>line.startsWith('data: '));
    if(!event||event==='data: [DONE]')continue;
    let parsed;try{parsed=JSON.parse(event.slice(6));}catch{continue;}
    if(['response.completed','response.incomplete'].includes(parsed?.type))terminal=parsed.response;
+   else if(['response.failed','error'].includes(parsed?.type))failed(parsed);
   }
   // Never synthesize token counts or a provider request id.
   const observedUsage=Number.isSafeInteger(terminal?.usage?.total_tokens)&&terminal.usage.total_tokens>=0;
   if(!terminal||typeof terminal.id!=='string'||(!usageOptional&&!observedUsage))
-   throw Error('GATEWAY_AUTHORITATIVE_RECEIPT_MISSING');
+   throw unanswered();
   if(terminal.service_tier!=='default')throw Error('GATEWAY_PROVIDER_TIER_UNCERTAIN');
   const refusal=terminal.incomplete_details?.reason==='content_filter'||Array.isArray(terminal.output)&&terminal.output.some(item=>Array.isArray(item?.content)&&item.content.some(part=>part?.type==='refusal'));
   if(usageOptional&&(!terminal.id||terminal.error||
      !(refusal||terminal.status==='completed'||terminal.status==='incomplete'&&terminal.incomplete_details?.reason==='max_output_tokens')))
-   throw Error('GATEWAY_AUTHORITATIVE_RECEIPT_MISSING');
+   throw unanswered();
   // The reply ended at its own limit: complete as a receipt, but the client cannot use it.
   const cut=terminal.status==='incomplete'&&terminal.incomplete_details?.reason==='max_output_tokens';
   return {providerRequestId:terminal.id,actualTokens:observedUsage?terminal.usage.total_tokens:null,

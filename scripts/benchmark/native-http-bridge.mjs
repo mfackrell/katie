@@ -128,7 +128,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
     if(shorter){body=shorter;attempt--;continue;}
     const pause=worker?.pauses?.[attempt];
     if(pause===undefined||!nativeRequestUnanswered(error))throw error;
-    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.error('NATIVE_GATEWAY_ASKED_ANEW',String((error.cause??error).message).slice(0,120));
+    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.error('NATIVE_GATEWAY_ASKED_ANEW',String((error.cause??error).message).slice(0,120),error.cause?.providerCode??'');
     await new Promise(resolve=>setTimeout(resolve,pause*1000));
     if(res.destroyed)throw error;
    }
@@ -147,7 +147,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    onFailure(nativeGatewayFailureClass(error));
    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled'){
     const code=String(error?.message||'UNKNOWN');
-    if(/^NATIVE_|^GATEWAY_/.test(code))console.error('NATIVE_GATEWAY_DENIAL_CODE',code.slice(0,120));
+    if(/^NATIVE_|^GATEWAY_/.test(code))console.error('NATIVE_GATEWAY_DENIAL_CODE',code.slice(0,120),error.cause?.providerCode??'');
     const diagnostic=nativeAdmissionDiagnostic(error);
     if(diagnostic)console.error('NATIVE_GATEWAY_ADMISSION_DIAGNOSTIC',JSON.stringify(diagnostic));
    }
