@@ -25,6 +25,8 @@ async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=f
  if(authority)context.proof.approvalId=authority.current;
  // Names read where a run under a plan removes what the verification left behind: this verifier leaves nothing.
  Object.assign(context,{protectedGitConfig:[],execFileSync:()=>''});
+ // This candidate changes no test that the project started with.
+ context.testChangesOf=()=>[];
  Object.assign(context,{nativeProgressIdentity:listing=>listing,wipContext:{baseSha:'a'.repeat(40),allowedPaths:[]}});
  // Implementation/repair return no review decision.
  context.safelyRunPhase=async(p,findings,binding)=>{if(p==='repair')for(const s of ['repair','verification','final_review'])context.capacityCompletedStages.delete(s);await context.forecastCapacity(p);phases.push(p);if(p==='repair')assert.match(findings,/Trusted deterministic/);if(p==='review'||p==='final-review')return {reviewedHeadSha:binding?.candidateHead,verdict:verdicts[decisions++]??'pass',findings:'independent findings',...(visual===false?{}:{visualEvidence:{...syntheticVisualReview({...context.proof,headSha:binding?.candidateHead}),...visual}})};};
@@ -55,15 +57,15 @@ test('a run under the earlier forecast rules keeps their order: every verified c
  const passed=await run({forecastRules:true});assert.deepEqual(passed.phases,['implementation','review','final-review']);assert.equal(passed.error,undefined);
  assert.match(source,/verifyFirst:!forecastRules,/);
 });
-test('a passed candidate still receives final independent review; no unnecessary repair',async()=>{
- const r=await run();assert.deepEqual(r.phases,['implementation','review','final-review']);assert.equal(r.error,undefined);assert.ok(r.durable.some(s=>s.adaptiveRepair?.nextAction==='complete'&&s.review?.verdict==='pass'));
+test('a passed candidate receives one independent review; no unnecessary repair',async()=>{
+ const r=await run();assert.deepEqual(r.phases,['implementation','final-review']);assert.equal(r.error,undefined);assert.ok(r.durable.some(s=>s.adaptiveRepair?.nextAction==='complete'&&s.review?.verdict==='pass'));
  for(const visual of [false,{passed:false},{headSha:'different-candidate'},{contractHash:'different-contract'}]){
   const rejected=await run({visual});assert.match(rejected.error,/actual candidate screenshot review required/);assert.deepEqual(rejected.phases,r.phases);
  }
 });
 test('failed repair and final re-review trigger another authorized correction',async()=>{
  const r=await run({testResults:[false,false,true]});assert.deepEqual(r.phases,['implementation','repair','repair','final-review']);assert.equal(r.error,undefined);
- const v=await run({verdicts:['pass','changes_requested','pass']});assert.deepEqual(v.phases,['implementation','review','final-review','repair','final-review']);assert.equal(v.error,undefined);
+ const v=await run({verdicts:['changes_requested','pass']});assert.deepEqual(v.phases,['implementation','final-review','repair','final-review']);assert.equal(v.error,undefined);
 });
 test('baseline infrastructure failure never consumes a model repair',async()=>{
  const r=await run({infrastructure:true,testResults:[false]});assert.deepEqual(r.phases,['implementation']);assert.match(r.error,/infrastructure/);

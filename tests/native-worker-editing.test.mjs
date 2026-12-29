@@ -143,7 +143,7 @@ test('in a tree that holds restored work, only a further change counts as a chan
 
 const read=file=>readFileSync(file,'utf8');
 test('a turn that changed only files outside the approved paths is followed up, because the host puts those back',async()=>{
- const child=read('scripts/benchmark/native-development-child.mjs'),start=child.indexOf('const followUp='),measure=child.slice(start,child.indexOf('const {reviewMessage}=',start));
+ const child=read('scripts/benchmark/native-development-child.mjs'),start=child.indexOf('const followUp='),measure=child.slice(start,child.indexOf('const {reviewMessage',start));
  for(const [name,unfinished,told] of [['a clean checkout',false,true],['a tree with restored work',true,true],['outside and inside',false,false]]){
   const root=mkdtempSync(join(scratchRoot,'scope-')),write=(file,text)=>{mkdirSync(join(root,file,'..'),{recursive:true});writeFileSync(join(root,file),text);};
   const git=(...args)=>execFileSync('git',['-C',root,'-c','user.name=Synthetic','-c','user.email=synthetic@example.invalid',...args],{stdio:['ignore','pipe','pipe']});
@@ -158,7 +158,7 @@ test('a turn that changed only files outside the approved paths is followed up, 
 });
 test('workers are told how to edit; reviewers are not; the host switches the follow-up on for writing phases under a plan',()=>{
  const child=read('scripts/benchmark/native-development-child.mjs');
- const start=child.indexOf('const prompts='),end=child.indexOf('const {reviewMessage}=',start);
+ const start=child.indexOf('const prompts='),end=child.indexOf('const {reviewMessage',start);
  assert.ok(start>=0&&end>start);
  const prompt=phase=>vm.runInNewContext(child.slice(start,end)+'anchored',{phase,baseline:'a'.repeat(40),process:{env:{KATIE_NATIVE_VISUAL_REVIEW:'0'}},worker:null});
  for(const phase of ['implementation','repair']){

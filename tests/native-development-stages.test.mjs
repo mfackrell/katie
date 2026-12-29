@@ -31,7 +31,7 @@ async function run({reviews=[],suite=[true],sources=n=>n,recovery=null,checks=()
 
 test('every repair is verified with the related tests, and the complete suite runs once, after the final review passed',async()=>{
  const f=await run({reviews:['changes_requested','changes_requested','pass']});assert.ifError(f.error);
- assert.deepEqual(f.calls,['implementation','related','review','repair','related','final-review','repair','related','final-review','suite']);
+ assert.deepEqual(f.calls,['implementation','related','final-review','repair','related','final-review','repair','related','final-review','suite']);
 });
 
 test('a failure of the complete suite is repaired, and the repaired commit passes review and the suite before it is complete',async()=>{

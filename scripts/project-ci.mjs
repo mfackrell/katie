@@ -8,6 +8,7 @@ import {checkGameModel} from './project-game-check.mjs';
 import {prepareLegacyPostgresFixture} from './project-postgres-fixture.mjs';
 import {remedyFor} from './project-perception.mjs';
 import {prepareRegression,OWN_FILES} from './project-regression.mjs';
+import {testShortcuts} from './project-test-integrity.mjs';
 // This entry point and its sibling tools come from the preserved main artifact,
 // never from the writable candidate. Candidate commands run only in bwrap.
 // `scope` says how much is run. `full`: everything. `related`: every stage, but of the suite only the files that concern what
@@ -104,6 +105,7 @@ export async function verifyProject({request,output,workspace=process.cwd(),scop
     return model;
    },
    npm:(task,limit)=>runSandboxed(npmTask(task),limit),
+   shortcuts:()=>testShortcuts(execFileSync('git',['-c','core.fsmonitor=false','-c','core.quotePath=false','diff','--unified=0','--no-ext-diff','--no-textconv','--no-renames','--no-color',context.baseSha,'HEAD'],{cwd:root,encoding:'utf8',timeout:30000,maxBuffer:64*1024*1024})),
    unchanged:()=>execFileSync('git',['-c','core.fsmonitor=false','diff','--no-ext-diff','--exit-code','HEAD','--',...OWN_FILES],{cwd:root,timeout:10000}),
    unbuild:()=>rmSync(resolve(root,'.next'),{recursive:true,force:true}),
    built:()=>existsSync(resolve(root,'.next','BUILD_ID')),
@@ -216,7 +218,7 @@ function verificationText(verification){
 // PROJECT_VERIFICATION_RESULT line.
 // `regression` (project-regression.mjs) runs the repository's suite in several
 // sandboxes and names the files that fail; without it the gate is one command.
-export async function runVerificationStages({context,headSha,output,limits=VERIFIER_LIMITS,regression=null,scope='full',preflight,gameModel,npm,unchanged,unbuild=()=>{},built,browser}){
+export async function runVerificationStages({context,headSha,output,limits=VERIFIER_LIMITS,regression=null,scope='full',preflight,gameModel,npm,shortcuts=()=>[],unchanged,unbuild=()=>{},built,browser}){
  const stages=[],record=(id,status,seconds,detail,failures=[])=>{
   stages.push({id,status,seconds:Math.round(seconds*10)/10,detail:bounded(detail)});
   if(failures.length)Object.assign(stages.at(-1),{failureCount:failures.length,failures:failures.slice(0,STAGE_FAILURES_LIMIT).map(failureRecord)});
@@ -275,7 +277,11 @@ export async function runVerificationStages({context,headSha,output,limits=VERIF
  else{
   typecheck=await stage('typecheck',()=>command('typecheck',limits.typecheckMs));
   if(typecheck==='failed'){gate='skipped';record('gate','skipped',0,'Skipped: the gate starts with the typecheck that failed.');}
-  else gate=await stage('gate',()=>regression?gateSteps():command('ci:gate',limits.gateMs),{after:unchanged});
+  else gate=await stage('gate',async()=>{
+   const found=shortcuts();
+   if(found.length)return{status:'failed',detail:'The candidate avoids a check instead of passing it: '+[...new Set(found.map(failure=>failure.file))].join(', ')+'.',failures:found};
+   return regression?gateSteps():command('ci:gate',limits.gateMs);
+  },{after:unchanged});
  }
  // Browser acceptance needs the production build the gate makes. When the
  // gate failed, a production build is attempted on its own so that browser

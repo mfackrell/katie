@@ -813,6 +813,22 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   other one. The `test` job repeats the related checks on a clean machine, and
   the release runs the full `ci` on the merged commit. Runs outside a delivery
   plan verify everything each time, as before.
+- **The tests a project starts with are not the worker's to change.** New test
+  files are free. A test file, or a file that runs the tests, that existed when
+  the work started and was changed or removed is listed by the host from git
+  (`native-test-changes.mjs`); the review passes only when the independent
+  reviewer approves exactly this change by its id. Without that the worker is
+  told to restore the file. The verifier refuses a candidate that recognizes its
+  own check or switches a test off (`project-test-integrity.mjs`), and also runs
+  the tests that a project named `*.spec.*`.
+- **One review per candidate.** A verified candidate gets one independent review
+  of exactly that commit; a second one of the same commit had nothing new to
+  decide. After a repair the new commit is verified and reviewed again.
+- **A repair remembers.** The writing worker keeps its conversation from the
+  implementation through every repair of a run (`resume` in
+  `shared-native-phase.mjs`), so it does not read the code again. Reviewers
+  always start with a clean one. A command that was repeated with the same output
+  is shown to the model once (`withoutRepeatedOutputs`).
 - **Progress is measured.** A repair that changed only documentation while the
   work is still rejected is no progress (`nativeProgressIdentity`). A reviewer
   words every review anew, so a text that differs is no progress either: three

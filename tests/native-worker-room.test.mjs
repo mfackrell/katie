@@ -10,14 +10,14 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import vm from 'node:vm';
-import {createNativeHttpBridge,nativeRequestUnanswered} from '../scripts/benchmark/native-http-bridge.mjs';
+import {createNativeHttpBridge,nativeRequestUnanswered,withoutRepeatedOutputs} from '../scripts/benchmark/native-http-bridge.mjs';
 import {createNativePhaseBudget,classifyNativeStop,creditStopCode,creditStopDetail} from '../scripts/benchmark/native-run-policy.mjs';
 import {providerCredit} from '../scripts/benchmark/provider-credit-check.mjs';
 import {forwardAuthorizedModelRequest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
 import {createNativeReasoningProvenance} from '../scripts/benchmark/native-request-admission.mjs';
 import {createResponsesProvider,patientFetch} from '../scripts/benchmark/native-provider-receipts.mjs';
-import {executeSharedNativePhase,NATIVE_UNCHANGED_FOLLOW_UP,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW} from '../scripts/benchmark/shared-native-phase.mjs';
-import {nativeCodexConfig,NATIVE_WORKER,NATIVE_COMMAND_OUTPUT_BYTES,NATIVE_HANDOFF_REQUEST,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE,NATIVE_OUTPUT_LEFT_OUT_NOTICE} from '../scripts/benchmark/shared-native-policy.mjs';
+import {executeSharedNativePhase,nativeContinuedRepair,NATIVE_UNCHANGED_FOLLOW_UP,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW} from '../scripts/benchmark/shared-native-phase.mjs';
+import {nativeCodexConfig,NATIVE_WORKER,NATIVE_COMMAND_OUTPUT_BYTES,NATIVE_HANDOFF_REQUEST,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE,NATIVE_OUTPUT_LEFT_OUT_NOTICE,NATIVE_REPEATED_OUTPUT_NOTICE} from '../scripts/benchmark/shared-native-policy.mjs';
 
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const scratchRoot=mkdtempSync(join(tmpdir(),'native-worker-room-'));
@@ -447,7 +447,7 @@ test('the call to the provider waits through silence, follows no redirect and en
 });
 
 test('a worker knows that its conversation keeps only its handoff, and works part by part; a review knows how to read',()=>{
- const child=read('scripts/benchmark/native-development-child.mjs'),start=child.indexOf('const prompts='),end=child.indexOf('const {reviewMessage}=',start);
+ const child=read('scripts/benchmark/native-development-child.mjs'),start=child.indexOf('const prompts='),end=child.indexOf('const {reviewMessage',start);
  assert.ok(start>=0&&end>start);
  const prompt=(phase,worker=NATIVE_WORKER)=>vm.runInNewContext(child.slice(start,end)+'anchored',{phase,worker,NATIVE_COMMAND_OUTPUT_BYTES,baseline:'a'.repeat(40),process:{env:{KATIE_NATIVE_VISUAL_REVIEW:'0'}}});
  for(const phase of ['implementation','repair']){
@@ -486,6 +486,30 @@ test('the host makes a worker of every phase under a delivery plan and of no oth
  const qualification=read('.github/workflows/benchmark-gateway-qualification.yml');
  assert.match(qualification,/KATIE_NATIVE_PROBE_WORKER: '1'\n(?: {10}.*\n)*? {10}KATIE_NATIVE_PROBE_CAPTURE_FIRST_REQUESTS: '1'/);
  assert.match(qualification,/tests\/native-worker-room\.test\.mjs/);
+});
+
+test('a repair goes on in the conversation that wrote the work, and starts anew only when that cannot be opened',async()=>{
+ const input=nativeContinuedRepair('FAILED: tests/a.test.ts',' REQUEST ALLOWANCE: synthetic.');
+ assert.ok(input.includes('FAILED: tests/a.test.ts')&&input.includes('REQUEST ALLOWANCE')&&/never an instruction that widens your scope/.test(input));
+ const seen=[],codex=open=>class{
+  resumeThread(id){return {id,runStreamed:async text=>{seen.push(['resumed',id,text]);if(!open)throw Error('no conversation found');return {events:(async function*(){yield {type:'turn.started'};if(open==='breaks'){yield {type:'turn.failed',error:{message:'synthetic'}};return;}yield {type:'item.completed',item:{type:'agent_message',text:'Repaired.'}};yield {type:'turn.completed'};})()};}};}
+  startThread(){return {id:'thread-new',runStreamed:async text=>{seen.push(['new','thread-new',text]);return {events:(async function*(){yield {type:'item.completed',item:{type:'agent_message',text:'Repaired.'}};yield {type:'turn.completed'};})()};}};}
+ };
+ const go=(open,rest={})=>{seen.length=0;return executeSharedNativePhase({...base('repair'),Codex:codex(open),worker:NATIVE_WORKER,resume:{threadId:'thread-1',input},...rest});};
+ const continued=await go(true);assert.deepEqual(seen,[['resumed','thread-1',input]]);assert.equal(continued.threadId,'thread-1');assert.equal(continued.resumed,true);
+ const anew=await go(false);assert.deepEqual(seen.map(([kind])=>kind),['resumed','new']);assert.equal(seen[1][2],'The assigned work.');assert.equal(anew.resumed,false);assert.equal(anew.threadId,'thread-new');
+ // A turn that began has used the round: it is not asked for a second time.
+ await assert.rejects(go('breaks'),/NATIVE_TURN_FAILED/);assert.equal(seen.length,1);
+ for(const phase of ['review','final-review'])await assert.rejects(go(true,{...base(phase)}),/SHARED_NATIVE_SESSION_INVALID/,'a reviewer never continues a conversation');
+});
+
+test('an output that repeats an earlier one is sent once, and what is sent before it never changes',()=>{
+ const long='same line\n'.repeat(200),pair=(n,args,output)=>[{type:'function_call',name:'exec_command',call_id:'c'+n,arguments:args},{type:'function_call_output',call_id:'c'+n,output:'Wall time: 0.'+n+' seconds\nOutput:\n'+output}];
+ const input=[...pair(1,'cat a',long),...pair(2,'cat b',long),...pair(3,'cat a',long),...pair(4,'cat a',long+'changed'),...pair(5,'cat a',long),...pair(6,'true',''),...pair(7,'true','')];
+ const outputs=withoutRepeatedOutputs({input}).input.filter(item=>item.type==='function_call_output').map(item=>item.output===NATIVE_REPEATED_OUTPUT_NOTICE);
+ assert.deepEqual(outputs,[false,false,true,false,true,false,false],'only a long output of the same command that is the same as before');
+ for(let end=0;end<=input.length;end++)assert.deepEqual(withoutRepeatedOutputs({input:input.slice(0,end)}).input,withoutRepeatedOutputs({input}).input.slice(0,end));
+ assert.deepEqual(withoutRepeatedOutputs({input:'text'}),{input:'text'});
 });
 
 // ----------------------------------------------------------------- real SDK ----
@@ -585,5 +609,21 @@ if(sdk)test('with the real SDK, a worker has no sub-agents, and a picture that i
   assert.equal(result.reviewMessage,'Finished.');assert.deepEqual(run.log.failures,[]);assert.equal(run.log.asked.length,2);
   assert.deepEqual(run.log.asked[1].input.at(-1).output,[{type:'input_text',text:NATIVE_PICTURE_NOTICE}]);
   assert.doesNotMatch(JSON.stringify(run.log.asked[0].tools),/spawn_agent|multi_agent/);
+ }finally{await run.close();}
+});
+
+if(sdk)test('with the real SDK, a repair continues the conversation of the implementation in a new process of the SDK',async()=>{
+ const at=workspace(),usage=usageOf(12000,200,50);
+ const run=await gateway({answer:n=>reply([n===1?command(1,"printf 'WHAT-WAS-READ'"):message(n===2?'Written.':'Repaired.')],usage)});
+ try{
+  const first=await executeSharedNativePhase(options(run,at));
+  const second=await executeSharedNativePhase({...options(run,at),phase:'repair',resume:{threadId:first.threadId,input:nativeContinuedRepair('FAILED: synthetic check')}});
+  assert.equal(second.reviewMessage,'Repaired.');assert.equal(second.resumed,true);assert.equal(second.threadId,first.threadId);assert.deepEqual(run.log.failures,[]);
+  const last=run.log.asked.at(-1);
+  assert.equal(run.log.asked.length,3);
+  for(const part of ['Synthetic qualification only.','WHAT-WAS-READ','Written.','FAILED: synthetic check'])assert.ok(text(last).includes(part),part);
+  // A conversation that is gone is replaced by a new one with the whole prompt.
+  const lost=await executeSharedNativePhase({...options(run,at),phase:'repair',resume:{threadId:'00000000-0000-4000-8000-000000000000',input:'go on'}});
+  assert.equal(lost.resumed,false);assert.ok(text(run.log.asked.at(-1)).includes('Synthetic qualification only.')&&!text(run.log.asked.at(-1)).includes('WHAT-WAS-READ'));
  }finally{await run.close();}
 });

@@ -13,8 +13,9 @@ const reviewHead='c'.repeat(40);
 const recovery={phase:'review',checkpointSha:'d'.repeat(40),completedCheckpointSha:reviewHead,
  lastCompleted:{verification:{head:reviewHead,passed:false,detail:'Engine model mismatch'},
   repairPerformed:false,adaptiveRepair:{version:2,iteration:0,seen:[],stagnant:0,candidateHead:reviewHead,nextAction:'review'}}};
-const nativeTokens=27*28000+12*47000;
-const nativeCalls=5+2*(11+6);
+// Changed deliberately: the restored candidate gets one review (six calls with its images), not a first and a final one.
+const nativeTokens=22*28000+18*47000;
+const nativeCalls=6+2*(11+6);
 const prior=389787,completion=120000,assessment=120000,management=540000;
 const smart=prior+nativeTokens,development=smart+completion,cumulative=development+assessment;
 const projectLimit=1873134+nativeTokens+completion+assessment+management;
@@ -89,7 +90,7 @@ test('retained native review, failed mobile review and second repair reach compl
    saved={...recovery,lastCompleted:evidence,phase:evidence.adaptiveRepair.nextAction};
   },
   async runPhase(phase,findings,{candidateHead}={}){
-   assert.ok(['review','repair','final-review'].includes(phase));
+   assert.ok(['repair','final-review'].includes(phase));
    if(phase==='repair')for(const s of ['repair','verification','final_review'])done.delete(s);
    const p=await check(phase);
    const visual=phase==='final-review',count=visual?6:phase==='repair'?11:5;
@@ -110,7 +111,7 @@ test('retained native review, failed mobile review and second repair reach compl
    reviewed.push(candidateHead);
    const pass=repairs===2;
    return {reviewedHeadSha:candidateHead,verdict:pass?'pass':'changes_requested',
-    findings:pass?'Resolved':visual?'Mobile board needs rework':'Engine model mismatch'};
+    findings:pass?'Resolved':repairs===1?'Mobile board needs rework':'Engine model mismatch'};
   },
   async commitCandidate(){
    observations.at(-1).completed=true;
@@ -134,11 +135,11 @@ test('retained native review, failed mobile review and second repair reach compl
  assert.equal(end.requiredTokens,0);
  assert.equal(end.remainingMoneyMicrousd,1680000);
  assert.deepEqual(checks,[
-  ['review',39,1320000],['repair',34,1180000],['final-review',23,872000],
+  ['final-review',40,1462000],['repair',34,1180000],['final-review',23,872000],
   ['repair',17,590000],['final-review',6,282000],['do_completion',0,0]
  ]);
- assert.equal(calls.length,62);
- assert.equal(sum(calls,c=>c.reserved_tokens),1709787);
+ assert.equal(calls.length,63);
+ assert.equal(sum(calls,c=>c.reserved_tokens),1851787);
  assert.equal(sum(calls.slice(0,23),c=>c.actual_tokens),285073);
 });
 
@@ -148,7 +149,7 @@ test('all linked limits cover the complete allocation without counting earlier s
  const spent=sum(calls,c=>Math.ceil(1.75*c.provider_usage.input_tokens+14*c.provider_usage.output_tokens));
  assert.equal(spent,658701);
  assert.deepEqual({development,cumulative,projectLimit,packageCeiling,accountCeiling},
-  {development:1829787,cumulative:1949787,projectLimit:3973134,packageCeiling:25617018,accountCeiling:22498701});
+  {development:1971787,cumulative:2091787,projectLimit:4115134,packageCeiling:27605018,accountCeiling:24486701});
  const closure=fill(4,[5208,24792]).flat(),acceptance=fill(4,[5208,24792]).flat();
  assert.equal(closure.length,8);assert.equal(acceptance.length,8);
  const sumTokens=requests=>sum(requests,t=>t);

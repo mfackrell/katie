@@ -428,14 +428,14 @@ test('under a delivery plan a first run that wrote nothing leaves an accepted bo
  assert.deepEqual(restored.lastCompleted,{checkpointSha:g.start,nativeRounds:rounds(0,0)});assert.equal(g.git('status','--porcelain'),'');
 });
 
-// Every way through the lifecycle under a delivery plan: `verified` and `verdicts` ([review, final review]) by candidate.
+// Every way through the lifecycle under a delivery plan: `verified` and `verdicts` (of its one review) by candidate.
 const ways={
  'the first candidate is accepted':{verified:[true],verdicts:[[true,true]],
-  steps:['implementation','verification','review','final-review']},
+  steps:['implementation','verification','final-review']},
  'the first candidate fails verification':{verified:[false,true],verdicts:[[true,true]],
   steps:['implementation','verification','repair','verification','final-review']},
- 'the first review asks for a correction':{verified:[true],verdicts:[[false,true],[true,true]],
-  steps:['implementation','verification','review','repair','verification','final-review']},
+ 'the first review asks for a correction':{verified:[true],verdicts:[[true,false],[true,true]],
+  steps:['implementation','verification','final-review','repair','verification','final-review']},
  'corrections follow failed verifications and a final review':{verified:[false,false,true],verdicts:[[true,true],[true,true],[true,false],[true,true]],
   steps:['implementation','verification','repair','verification','repair','verification','final-review','repair','verification','final-review']},
 };
@@ -459,7 +459,7 @@ test('wherever a run ends in the lifecycle, the next run authenticates its recor
    positions++;
   }
  }
- assert.equal(positions,50);
+ assert.equal(positions,48);
 });
 
 test('a run that ends in the final review of a repaired candidate without an earlier review is restored and finished',async t=>{
@@ -474,8 +474,8 @@ test('a run that ends in the final review of a repaired candidate without an ear
   return validateRecoveryRecords({completedEvidence,record:{...record,...change,lastCompleted:completedEvidence},task:f.blocked('201'),context:f.context,project:f.project,trialId:null,authorityKind:kind,accountId:'account',readOne:f.readOne});
  };
  await validate();
- // Without the repair a review precedes the final review.
- await assert.rejects(validate({},{repairPerformed:false}),/completed boundary review evidence missing/);
+ // The one review of a candidate needs no repair before it.
+ await validate({},{repairPerformed:false});
  // A verification that failed or is unfinished, or that belongs to another candidate, carries no final review.
  await assert.rejects(validate({},{verification:{...last.verification,passed:false}}),/completed boundary review evidence missing/);
  await assert.rejects(validate({},{verification:{...last.verification,pending:true}}),/unfinished verification cannot be accepted/);

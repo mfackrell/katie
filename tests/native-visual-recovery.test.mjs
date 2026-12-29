@@ -51,7 +51,7 @@ async function fixture(t,{comparison=false,action='review',passed=true}={}){
  return{root,head,prior,prefix,files,evidence,verification,run,record,artifact,requests,options,restore:()=>restoreNativeVisualEvidence(options),setArchive:value=>{archive=value;},setList:value=>{list=value;}};
 }
 
-test('fresh review restores the exact six images and only runs its unconsumed review phases',async t=>{
+test('fresh review restores the exact six images and runs its one open review',async t=>{
  const f=await fixture(t),restored=await f.restore();
  assert.match(basename(restored.directory),new RegExp('^native-visual-'+f.head+'-[A-Za-z0-9]{6}$'));
  assert.deepEqual(restored.evidence.manifest,f.evidence.manifest);assert.equal(readdirSync(restored.directory).length,7);
@@ -61,7 +61,7 @@ test('fresh review restores the exact six images and only runs its unconsumed re
   runPhase:async phase=>{assertVisualReviewAvailable(phase,f.verification,restored);phases.push(phase);return{reviewedHeadSha:f.head,verdict:'pass',findings:'Synthetic independent review',visualEvidence:bindVisualReview(restored.evidence,{verdict:'pass',visualReview:{headSha:f.head,profiles:VISUAL_PROFILES.map(p=>({id:p.id,passed:true,findings:'Visible',comparison:null}))}},new Set(restored.evidence.images.map(i=>i.sha256)))};},
   // Changed deliberately: a resumed candidate is verified again (no model call) before its reviews.
   verifyCandidate:async head=>({head,passed:true}),commitCandidate:()=>assert.fail('Do not rewrite source')});
- assert.deepEqual(phases,['review','final-review']);assert.equal(result.candidateHead,f.head);
+ assert.deepEqual(phases,['final-review']);assert.equal(result.candidateHead,f.head);
  assert.equal(f.requests.length,2);
 });
 

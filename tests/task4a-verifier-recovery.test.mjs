@@ -64,13 +64,13 @@ test('trusted job, run, artifact ID and exact archive hash are mandatory',async(
  const original=job;job={...job,...patch};await assert.rejects(()=>task4aVerifierReader(read),/EVIDENCE_CHANGED/);job=original;
  }
 });
-test('restored pending verification runs before both reviews with no implementation request',async()=>{
+test('restored pending verification runs before the review with no implementation request',async()=>{
  const recovery=restored(),events=[];
  const result=await executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability:createTask4aFailedVerifierCapability(record,recovery),
  runPhase:async phase=>{events.push(phase);assert.ok(['review','final-review'].includes(phase));return {verdict:'pass',findings:'Independent review passed',reviewedHeadSha:proof.candidateSha};},
  commitCandidate:async()=>assert.fail('Existing completed candidate must be reused'),
  verifyCandidate:async head=>{assert.equal(head,proof.candidateSha);events.push('verify');return {passed:true,detail:'Deterministic verification passed'};}});
- assert.deepEqual(events,['verify','review','final-review']);assert.equal(result.candidateHead,proof.candidateSha);assert.equal(result.repairPerformed,false);
+ assert.deepEqual(events,['verify','final-review']);assert.equal(result.candidateHead,proof.candidateSha);assert.equal(result.repairPerformed,false);
 });
 test('failed verification or missing independent review cannot complete',async()=>{
  for(const failure of ['verification','review']){

@@ -52,6 +52,9 @@ export const NATIVE_CONVERSATION_FULL_NOTICE='Platform notice: this conversation
 // A conversation that is too long to be summarized is shortened by the outputs of its oldest commands first. The SDK would
 // begin with the request, the rules of the platform and the previous handoff. This sentence takes the place of each output.
 export const NATIVE_OUTPUT_LEFT_OUT_NOTICE='Platform notice: this output is left out here, because the whole conversation does not fit into one request. What the work still needs of it has to be read again.';
+// The same command with the same output again: nothing has changed since. The conversation keeps the first output only, and
+// the worker is told that it repeats itself.
+export const NATIVE_REPEATED_OUTPUT_NOTICE='Platform notice: this command gave the same output earlier in this conversation, so nothing it shows has changed. The earlier output still stands above. Repeating a look is no progress: go on with the next step of the work.';
 // The SDK hands a picture that its own tool opened to the model. Only the screenshots of a review may reach it, and they are
 // attached to the request, so this sentence takes the place of any other picture.
 export const NATIVE_PICTURE_NOTICE='Platform notice: pictures cannot be opened here. The screenshots that belong to a review are attached to its request.';

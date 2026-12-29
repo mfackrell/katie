@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {task4aVerificationFirstTree} from './native-wip-recovery.mjs';
 import {takeNativeRound,emptyNativeRounds,validNativeRounds,nativeStopError} from './native-run-policy.mjs';
+import {testChangeQuestion,testChangeFindings} from './native-test-changes.mjs';
 import {verificationRepairText,verificationReviewText,verificationFailureIdentity,verificationInconclusive,verificationOpenStages,verificationFacts} from './native-verification-summary.mjs';
 
 // Full text and visual proof remain in the authenticated diagnostics artifact.
@@ -35,7 +36,7 @@ export function nativeProgressIdentity(listing,tree,allowedPaths=[]){
 
 // Shared trusted control path. runPhase owns fresh authority/capacity admission;
 // neither this controller nor recovery can grant authority or mutate accounting.
-export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,completeVerification=null,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,progressIdentity=null,onIteration=()=>{},bounds=null,deadline=null,observations=[],verifyFirst=true,freshAuthority=false}){
+export async function executeNativeDevelopmentLifecycle({recovery,verificationFirstCapability,runPhase,commitCandidate,verifyCandidate,completeVerification=null,qualifiedLifecycle,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,progressIdentity=null,onIteration=()=>{},bounds=null,deadline=null,observations=[],verifyFirst=true,freshAuthority=false,testChanges=async()=>[]}){
  const restoredTree=task4aVerificationFirstTree(recovery,verificationFirstCapability);
  const visualFindings=review=>review?.visualEvidence?.passed===false?review.visualEvidence.profiles.filter(p=>!p.passed||p.comparison?.regression).flatMap(p=>[
   'Visual '+p.id+': '+(p.passed?'pass: ':'changes requested: ')+p.findings,
@@ -125,11 +126,14 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
   nextAction=result.passed?'complete':'repair';publish();
  };
  const review=async phase=>{
-  const result=await paid(phase,'Previous independent findings: '+(decision?findingsFor(decision):'none')+'\nTrusted deterministic verification:\n'+verificationReviewText(verification),{candidateHead});
+  const changedTests=await testChanges(candidateHead);
+  const result=await paid(phase,'Previous independent findings: '+(decision?findingsFor(decision):'none')+'\nTrusted deterministic verification:\n'+verificationReviewText(verification)+testChangeQuestion(changedTests),{candidateHead});
   if(!result||!['pass','changes_requested'].includes(result.verdict)||typeof result.findings!=='string'||!result.findings.trim())throw Error('NATIVE_REVIEW_INVALID');
   // Only the trusted read-only reviewer adapter can attest inspected source.
   if(result.reviewedHeadSha!==candidateHead)throw Error('NATIVE_REVIEW_CANDIDATE_MISMATCH');
-  return {...result,phase,reviewedHeadSha:candidateHead};
+  // A test that the project started with is changed only with the reviewer's own decision about exactly this change.
+  const {approvedTestChanges=[],...stated}=result,open=changedTests.filter(change=>!approvedTestChanges.includes(change.id));
+  return {...stated,...(open.length&&stated.verdict==='pass'?{verdict:'changes_requested',findings:testChangeFindings(open)+'\n'+stated.findings}:{}),phase,reviewedHeadSha:candidateHead};
  };
  const finishRepairReview=async()=>{
   if(!pendingRepair)return;
@@ -167,8 +171,11 @@ export async function executeNativeDevelopmentLifecycle({recovery,verificationFi
  if(nextAction==='verification'){
   verification=await verify(candidateHead);retainVerification();
   if(restoredTree&&verification?.passed!==true){verification={...verification,pending:true};publish();throw Error('NATIVE_RECOVERY_VERIFICATION_FAILED: restored source remains unverified');}
-  nextAction=verifyFirst&&!verification.passed?'repair':repairPerformed?'final-review':'review';publish();
+  nextAction=verifyFirst?verification.passed?'final-review':'repair':repairPerformed?'final-review':'review';publish();
  }
+ // One review decides about a verified candidate. A second one of the same commit, against the same request and the same
+ // verification, has nothing new to decide. A checkpoint that an earlier version saved before its first review goes on here.
+ if(verifyFirst&&nextAction==='review'&&verification?.passed)nextAction='final-review';
  if(nextAction==='review'){
   decision=await review('review');first??=decision;
   nextAction=decision.verdict==='pass'&&verification?.passed?'final-review':'repair';publish();
