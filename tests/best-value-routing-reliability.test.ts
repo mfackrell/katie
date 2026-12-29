@@ -10,7 +10,7 @@ import * as workflow from "@/lib/standalone-accounting/workflow";
 import type { LlmProvider } from "@/lib/providers/types";
 import type { RegistryRoutingModel } from "@/lib/models/registry";
 
-const incidentMessage = "lindsey and i told each other EVERYTHING";
+const incidentMessage = "riley and i told each other EVERYTHING";
 // Preserve the exact saved v1 incident/recovery contract; new work must use
 // the qualified-only v2 recovery covered by consolidated-routing-contract.
 const legacyContract = mock.method(workflow, "standaloneRoutingDecisionContract", () => "consolidated-four-judge-v1");
@@ -27,7 +27,7 @@ const classification = {
   response_purpose: "deliverable",
   provider_refusal_risk: "low",
   quality_requirements: "Respond with nuanced continuity and accurate personal context, not technical coding advice.",
-  primary_objective: "Continue a deeply personal conversation about the user's relationship with Lindsey.",
+  primary_objective: "Continue a deeply personal conversation about the user's relationship with Riley.",
   objective_evidence: [incidentMessage],
   context_influence: "The earlier relationship discussion supplies context, not evidence of prior model success.",
   response_constraints: "Keep the reply conversational and preserve the established relationship context.",

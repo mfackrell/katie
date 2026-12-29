@@ -118,12 +118,12 @@ test("required qualification appears in PRIMARY prompt schema and parser agrees"
   assert.match(source, /Promise\.allSettled\(judges\.map\(/);
 });
 
-const lindseyCandidates = [
+const personalCandidates = [
   { providerName: "openai", modelId: "gpt-5.3-codex" },
   { providerName: "anthropic", modelId: "claude-sonnet-4-6" },
   { providerName: "google", modelId: "gemini-2.5-flash" },
 ];
-const lindseyRecommendation = {
+const personalRecommendation = {
   selected: { provider: "anthropic", model: "claude-sonnet-4-6" },
   selection_justification: "The user is describing a deeply personal relationship. Claude Sonnet 4.6 plausibly supports contextual and emotionally nuanced conversation, while actual comparative outcomes are unverified.",
   alternatives: [
@@ -140,45 +140,45 @@ const lindseyRecommendation = {
   },
 };
 
-test("Nov 20 Lindsey incident accepts source-honest reasoned inference, not unsupported feedback", () => {
-  const accepted = parse(lindseyRecommendation, { candidates: lindseyCandidates });
+test("Personal-relationship incident accepts source-honest reasoned inference, not unsupported feedback", () => {
+  const accepted = parse(personalRecommendation, { candidates: personalCandidates });
   assert.equal(accepted?.selectedProvider, "anthropic");
   assert.equal(accepted?.selectedModel, "claude-sonnet-4-6");
   assert.equal(accepted?.selectionComparisons.length, 2);
   const unsupportedFeedback = {
-    ...lindseyRecommendation,
+    ...personalRecommendation,
     quality_qualification: {
-      ...lindseyRecommendation.quality_qualification,
+      ...personalRecommendation.quality_qualification,
       evidence_basis_kind: "attributed_feedback",
       evidence_basis: "Prior successful conversations proved the user approved Claude Sonnet 4.6.",
     },
   };
-  assert.equal(parse(unsupportedFeedback, { candidates: lindseyCandidates }), null,
+  assert.equal(parse(unsupportedFeedback, { candidates: personalCandidates }), null,
     "unsupported prior conversational success has no attributable selected-model source ID");
   assert.equal(parse({
     ...unsupportedFeedback,
     quality_qualification: { ...unsupportedFeedback.quality_qualification,
       evidence_basis: "The user liked Claude Sonnet 4.6 in invented source_id=feedback-that-does-not-exist." },
-  }, { candidates: lindseyCandidates }), null, "fabricated feedback source IDs do not qualify");
+  }, { candidates: personalCandidates }), null, "fabricated feedback source IDs do not qualify");
   assert.equal(parse({
-    ...lindseyRecommendation,
-    quality_qualification: { ...lindseyRecommendation.quality_qualification,
+    ...personalRecommendation,
+    quality_qualification: { ...personalRecommendation.quality_qualification,
       evidence_basis_kind: "verified_outcome", evidence_basis: "Unverified conversation continuation was a measured success." },
-  }, { candidates: lindseyCandidates }), null, "unsupported outcome cannot qualify");
+  }, { candidates: personalCandidates }), null, "unsupported outcome cannot qualify");
   assert.equal(parse({
-    ...lindseyRecommendation,
+    ...personalRecommendation,
     selected: { provider: "anthropic", model: "imaginary-sonnet" },
-  }, { candidates: lindseyCandidates }), null, "ineligible models remain prohibited");
+  }, { candidates: personalCandidates }), null, "ineligible models remain prohibited");
   assert.equal(parse({
-    ...lindseyRecommendation,
+    ...personalRecommendation,
     selection_justification: "The user praised this model for the previous response.",
-  }, { candidates: lindseyCandidates }), null, "unsourced praise cannot be laundered as reasoned inference");
+  }, { candidates: personalCandidates }), null, "unsourced praise cannot be laundered as reasoned inference");
 });
 
 test("Best Value judge contract explicitly separates inferred continuity from verified user feedback", () => {
   assert.match(source, /EVIDENCE CLASSIFICATION \(choose the basis kind from actual trusted provenance/);
   assert.match(source, /A personal disclosure such as "we told each other everything"/);
-  assert.doesNotMatch(source, /lindsey/i, "private incident name must not enter generic judge instructions");
+  assert.doesNotMatch(source, /\briley\b/i, "incident names must not enter generic judge instructions");
   assert.match(source, /Without the selected model.*cited feedback event, select reasoned_inference/);
   assert.match(source, /reasoned_inference: Use when comparing plausible conversational continuity/);
 });

@@ -201,7 +201,7 @@ const originalWorkConversationInstruction = [
 
 test("social-emotional exchanges use the actor persona without extra chat instructions", () => {
   for (const message of [
-    "I don't particularly like being alone. I discovered that after Lindsey.",
+    "I don't particularly like being alone. I discovered that after my last relationship ended.",
     "That is EXACTLY what it is.",
     "I've been thinking about what it means to have someone around.",
   ]) {
