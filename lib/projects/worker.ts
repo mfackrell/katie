@@ -400,7 +400,7 @@ async function advance(p: Project) {
               }
             }else if(!(await visualGate(finalRun.outcome.verification)).passed)return;
             await finish('complete', {
-                result: projectClosure(p,url,await projectRpc<boolean>('project_release_authorized',{p_project:p.id})===true), preview: { ...live, url },
+                result: projectClosure(p,url,p.organization_version===1&&await projectRpc<boolean>('project_release_authorized',{p_project:p.id})===true), preview: { ...live, url },
                 verified_head: p.verified_sha, reviewedMissionId:m.id,
                 receipt: {
                     version:1, projectId:p.id, taskId:finalRun.outcome.taskId,
