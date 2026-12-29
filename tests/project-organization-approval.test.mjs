@@ -60,7 +60,7 @@ async function control(post,offer,run){
  const transpile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
  const panel=readFileSync('components/chat-panel.tsx','utf8'),start=panel.indexOf('{organizationApproval?.chatId===chatId'),end=panel.indexOf('{resourceRecovery?.chatId===chatId',start);
  assert.ok(start>0&&end>start);assert.match(panel,/setOrganizationApproval\(p\.organizationApproval\?\{chatId,offer:p\.organizationApproval\}:null\)/);
- const harness=transpile('function Harness({organizationApproval,chatId,managedAgentId}){const loading=false;const setGameTrialRefresh=fn=>{window.refreshes=fn(window.refreshes)};return <div data-testid="harness">'+panel.slice(start,end)+'</div>}');
+ const harness=transpile('function Harness({organizationApproval,chatId,managedAgentId}){const loading=false;const setApprovalRefresh=fn=>{window.refreshes=fn(window.refreshes)};return <div data-testid="harness">'+panel.slice(start,end)+'</div>}');
  const component=transpile(readFileSync('components/project-organization-approval.tsx','utf8')),amounts=transpile(readFileSync('lib/projects/organization-approval.ts','utf8'));
  const react=['react/umd/react.production.min.js','react-dom/umd/react-dom.production.min.js'].map(f=>readFileSync('node_modules/'+f,'utf8')).join('\n');
  const browser=await chromium.launch({executablePath:process.env.KATIE_TEST_CHROMIUM||await bundled.executablePath(),args:bundled.args,headless:true});
@@ -175,9 +175,8 @@ test('a covered project is decided by the server: its GET offers no authority, s
  assert.equal(state.reads,reads);assert.equal(state.recoveryReads,recoveries);assert.equal(state.coverageReads,2);
  // The project's own figures are still shown.
  assert.equal(body.status,'awaiting_approval');assert.equal(body.resourceBudget.authorizedTokens,project.token_allowance);
- // A provider trial and a project outside the organization keep their own controls and read no coverage.
- state.provider=true;state.owner=false;await get();assert.equal(state.coverageReads,2);
- state.provider=false;state.owner=true;state.project={...scoped,organization_version:0};
+ // A project outside the organization keeps its own controls and reads no coverage.
+ state.project={...scoped,organization_version:0};
  body=await (await get()).json();assert.equal(state.coverageReads,2);assert.equal(body.approval.hash,scoped.approval_hash);
  // A malformed answer is no coverage; an unreadable one shows the ordinary controls, as before, and is logged.
  state.project={...scoped};state.standing='not-a-uuid';assert.ok((await (await get()).json()).organizationApproval);assert.deepEqual(logged,[]);

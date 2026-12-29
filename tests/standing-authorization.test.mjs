@@ -154,7 +154,7 @@ test('the upkeep decides on a standing authorization before it would announce, a
   const get = route.slice(route.indexOf('export async function GET('), route.indexOf('export async function POST('));
   const coveredAt = get.indexOf("if(covered&&await standingAuthorization(db as unknown as StandingDb,principal,covered))return reply({state:'none',taskId});");
   assert.ok(coveredAt > 0, 'the status route answers "none" for a covered project');
-  for (const later of ["'developer_prepare_initial'", 'prepareRetainedNativeOwnerProposal(', 'prepareLifecycleOwnerProposal(', "?'expired':'pending'", 'reply({state,taskId,proposal:offer.proposal'])
+  for (const later of ["'developer_prepare_initial'", 'prepareLifecycleOwnerProposal(', "?'expired':'pending'", 'reply({state,taskId,proposal:offer.proposal'])
     assert.ok(get.indexOf(later) > coveredAt, later + ' comes only after the coverage check');
   const dialog = readFileSync(new URL('../components/lifecycle-owner-approval.tsx', import.meta.url), 'utf8');
   assert.match(dialog, /if\(!result\|\|result\.state==='none'\|\|/, 'and the dialog renders nothing for "none"');
@@ -268,7 +268,7 @@ test('every scheduler pass offers the standing resume, after the delivery upkeep
   const resume = maintenance.indexOf('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,');
   assert.ok(upkeep > 0 && resume > upkeep, 'the resume follows the delivery upkeep inside the maintenance sequence');
   assert.ok(maintenance.slice(resume).replace(/\s+/g, ' ').startsWith('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb, ' +
-    'request=>preflightManagementContext(request.projectId,request.managerId,false,false,undefined,request.assignmentId), '),
+    'request=>preflightManagementContext(request.projectId,request.managerId,undefined,request.assignmentId), '),
     'the measurement is the production evidence assembler for the failed assignment of that manager: no model call, no chosen limit');
   assert.match(maintenance.slice(resume), /\.then\(rounds=>\{[^}]*console\.info\('\[Projects\] Standing retry started'[\s\S]*?\.catch\(error=>\{console\.error\('\[Projects\] Standing management retry failed'/,
     'each round is logged; a failure is logged and swallowed');

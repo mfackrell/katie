@@ -118,9 +118,9 @@ function rehearsal({counts=multiTool,limits=budget,failLast=false,omitImage=fals
 
 function workflowAccepts(lifecycle,testedHead){
  const workflow=readFileSync('.github/workflows/autonomous-development.yml','utf8');
- const predicate=workflow.match(/jq -e --arg head "\$TEST_HEAD" --arg project "\$PROJECT_ID" --arg mode "\$PROVIDER_EXECUTION" '([\s\S]+?)'\s+"\$evidence"/)?.[1];
+ const predicate=workflow.match(/jq -e --arg head "\$TEST_HEAD" --arg project "\$PROJECT_ID" '([\s\S]+?)'\s+"\$evidence"/)?.[1];
  assert.ok(predicate);
- const result=spawnSync('jq',['-e','--arg','head',testedHead,'--arg','project',projectId,'--arg','mode','false',predicate],
+ const result=spawnSync('jq',['-e','--arg','head',testedHead,'--arg','project',projectId,predicate],
   {input:JSON.stringify({version:1,metered:true,completed:true,projectId,reviewedHeadSha:lifecycle.candidateHead,...lifecycle}),encoding:'utf8'});
  assert.ifError(result.error);
  assert.ok([0,1].includes(result.status),result.stderr);

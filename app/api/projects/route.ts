@@ -1,19 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdminClient } from '@/lib/data/supabase/admin';
-import {managementActivationOffer,ORIGINAL_TTT_PROJECT,APPROVED_TTT_CUTOFF} from '@/lib/projects/management-activation';
-import {blockedOwnerRecoveryOffer} from '@/lib/projects/blocked-owner-recovery';
-import {blockedManagementRetestOffer} from '@/lib/projects/blocked-management-retest';
-import {mission79FutureWindowOffer} from '@/lib/projects/mission79-future-window';
-import {mission79RetryOffer} from '@/lib/projects/mission79-retry';
-import {mission80WatchdogOffer} from '@/lib/projects/mission80-watchdog';
-import {mission82WatchdogOffer} from '@/lib/projects/mission82-watchdog';
-import {originalBoundedRecoveryOffer} from '@/lib/projects/original-bounded-recovery';
-import {mission84ProviderRetryOffer} from '@/lib/projects/mission84-provider-retry';
-import {managementContextRetestOffer} from '@/lib/projects/management-context-retest';
-import {followupManagementRetestOffer} from '@/lib/projects/management-followup-retest';
-import {codingCapacityOffer} from '@/lib/projects/coding-capacity-recovery';
-import {packageExecutionOffer} from '@/lib/projects/package-execution-authorization';
-import type { DirectorRecoveryOffer } from '@/components/director-recovery-control';
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import type { OrganizationApproval } from '@/lib/projects/organization-approval';
@@ -37,11 +23,10 @@ async function ownedProject(actorId: string, chatId: string) {
     return projectForChat(actorId, chatId);
 }
 
-function approvalFor(p: Project | null,providerControlled: boolean) {
+function approvalFor(p: Project | null) {
     if (!p || p.status !== 'awaiting_approval' || !p.spec || !p.approval_hash || !p.repository_id) return null;
     return {
         hash: p.approval_hash,
-        providerControlled,
         name: p.spec.name,
         summary: p.spec.summary,
         requirements: p.spec.requirements,
@@ -60,9 +45,9 @@ function approvalFor(p: Project | null,providerControlled: boolean) {
     };
 }
 
-async function organizationApprovalFor(p: Project | null, request: NextRequest, providerControlled: boolean, standing: string | null): Promise<OrganizationApproval | null> {
+async function organizationApprovalFor(p: Project | null, request: NextRequest, standing: string | null): Promise<OrganizationApproval | null> {
     // A covered project receives this authority from the server, on the owner's standing authorization.
-    if (!p || p.organization_version !== 1 || providerControlled || standing
+    if (!p || p.organization_version !== 1 || standing
         || ['completed', 'stopped', 'failed'].includes(p.status) || !(Date.parse(p.deadline) > Date.now())
         || !await verifiedProjectOwnerSession(request)) return null;
     const {data, error} = await getSupabaseAdminClient().from('project_organization_authority')
@@ -83,187 +68,13 @@ async function organizationApprovalFor(p: Project | null, request: NextRequest, 
 
 // The standing authorization that decides a project's approvals, so that the panel offers none of them. The
 // decisions are the database's; when coverage cannot be read the panel shows the ordinary controls, as before.
-async function standingCoverage(p: Project | null, providerControlled: boolean): Promise<string | null> {
-    if (p?.organization_version !== 1 || providerControlled) return null;
+async function standingCoverage(p: Project | null): Promise<string | null> {
+    if (p?.organization_version !== 1) return null;
     try { return await projectStandingAuthorization(getSupabaseAdminClient() as unknown as StandingDb, p.id); }
     catch (error) {
         console.error('[Projects] Standing coverage unavailable for project controls', error instanceof Error ? error.message : 'Unknown error');
         return null;
     }
-}
-
-async function directorRecoveryFor(p: Project | null, request: NextRequest, providerControlled: boolean): Promise<DirectorRecoveryOffer | null> {
-    if (!p || !providerControlled
-        || !await verifiedProjectOwnerSession(request)) return null;
-    const releaseSha = process.env.VERCEL_GIT_COMMIT_SHA;
-    if (!/^[a-f0-9]{40}$/.test(releaseSha ?? '')) return null;
-    if(p.id===ORIGINAL_TTT_PROJECT&&p.phase==='assessment'&&p.status==='failed'&&process.env.VERCEL_ENV==='production'){
-        try{
-            const offer=await packageExecutionOffer(p.id,undefined,'assessment');
-            const recovery=offer.visualCorrection??offer.acceptedAssessment;
-            if(recovery)return {projectId:p.id,releaseSha:releaseSha!,cutoff:offer.cutoff,priorCutoff:recovery.priorCutoff,receipt:null,packageExecutionRecovery:offer};
-        }catch{ /* No current qualified accepted-assessment owner offer. */ }
-    }
-    if(p.id===ORIGINAL_TTT_PROJECT&&p.phase==='development'&&process.env.VERCEL_ENV==='production'){
-        if((p.status==='paused'&&p.max_missions===104)||((p.status==='failed'||p.status==='blocked')&&(p.max_missions===112||p.max_missions===118))){
-            try{
-                const offer=await packageExecutionOffer(p.id);
-                return {projectId:p.id,releaseSha:releaseSha!,cutoff:offer.cutoff,priorCutoff:offer.cutoff,receipt:null,packageExecutionRecovery:offer};
-            }catch{
-                return {projectId:p.id,releaseSha:releaseSha!,cutoff:p.deadline,priorCutoff:p.deadline,receipt:null,
-                    managementActivationError:'Package authorization is unavailable for the current release or saved state. No owner approval was recorded.'};
-            }
-        }
-        try{
-            const coding=await codingCapacityOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:coding.cutoff,priorCutoff:coding.cutoff,receipt:null,codingCapacityRecovery:coding};
-        }catch{ /* Not the exact exhausted original commissioning state. */ }
-        // Signed followup after a prior accepted owner recovery, never a
-        // continuation inferred from its spent historical receipt.
-        try{
-            const latest=await followupManagementRetestOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:latest.cutoff,
-                priorCutoff:latest.cutoff,receipt:null,followupManagementRetest:latest};
-        }catch{ /* Exact current late-stage owner recovery not eligible. */ }
-        // A current pre-inference management overflow must pass the exact
-        // live decision assembler before any new one-attempt owner approval.
-        try{
-            const retest=await managementContextRetestOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:retest.cutoff,
-                priorCutoff:retest.cutoff,receipt:null,managementContextRetest:retest};
-        }catch{ /* Unavailable or changed preflight must fail closed. */ }
-        // A reconciled stopped Mission84 needs its own fresh signed owner retry.
-        try{
-            const m84=await mission84ProviderRetryOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:m84.cutoff,
-                priorCutoff:m84.cutoff,receipt:null,mission84ProviderRetry:m84};
-        }catch{ /* No reconciled single-retry offer; historical controls remain read only. */ }
-        // The current 84-mission blocked/expired original project must offer
-        // owner-selected NEW authority before any spent legacy recovery control.
-        try{
-            const bounded=await originalBoundedRecoveryOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:bounded.priorCutoff,
-                priorCutoff:bounded.priorCutoff,receipt:null,originalBoundedRecovery:bounded};
-        }catch{ /* Exact 84-mission owner approval state is unavailable. */ }
-        // A legitimate Project Director escalation after rejected Mission81 has
-        // a distinct, single-use owner recovery; no spent retry is inherited.
-        try{
-            const m82=await mission82WatchdogOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:m82.cutoff,
-                priorCutoff:m82.cutoff,receipt:null,mission82Recovery:m82};
-        }catch{ /* The exact blocked Mission82 escalation is not recoverable here. */ }
-        // The original blocked Mission80 now has its own authenticated, new-release
-        // owner recovery. Do not fall back to spent Mission79 authority.
-        try{
-            const m80=await mission80WatchdogOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:m80.cutoff,
-                priorCutoff:m80.cutoff,receipt:null,mission80Recovery:m80};
-        }catch{ /* Not the exact original Mission80 recovery state. */ }
-        // A previously spent Mission79 has a separate one-time owner approval
-        // offer, rather than the original unclaimed-window control.
-        try{
-            const retry=await mission79RetryOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:retry.cutoff,
-                priorCutoff:retry.cutoff,receipt:null,mission79Retry:retry};
-        }catch{ /* Not an exact failed Mission79 offer; retain older pathways. */ }
-        try{
-            const renewal=await mission79FutureWindowOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:renewal.cutoff??renewal.priorCutoff,
-                priorCutoff:renewal.priorCutoff,receipt:null,mission79FutureWindow:renewal};
-        }catch{
-            // Never replace a valid original mission79 recovery with a legacy
-            // approval control just because Vercel moved the canonical alias.
-            // This read-only check cannot change release authority or spend.
-            try{
-                const epoch=await projectRpc<{active:boolean;generation:number;deploymentId:string|null}>(
-                    'project_org_retest_release_epoch',{p_project:p.id,p_release:releaseSha});
-                if(epoch&&Number.isSafeInteger(epoch.generation)&&epoch.generation>0&&epoch.active===false)
-                    return {projectId:p.id,releaseSha:releaseSha!,cutoff:p.deadline,priorCutoff:p.deadline,
-                        receipt:null,managementActivationError:
-                        'Original mission 79 is locked: the current production deployment does not match its recorded security release. A release operator must verify and restore the exact release gate before you can approve a new window. No owner approval was recorded.'};
-            }catch{ /* Retain the existing legacy recovery fallback if epoch lookup is unavailable. */ }
-        }
-        try{
-            const retest=await blockedManagementRetestOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:retest.cutoff,priorCutoff:retest.cutoff,
-                receipt:null,managementRetest:retest};
-        }catch{ /* Retest is not applicable to the current saved state; check original recovery. */ }
-        try{
-            const activation=await managementActivationOffer(p.id);
-            return {projectId:p.id,releaseSha:releaseSha!,cutoff:activation.cutoff,priorCutoff:activation.priorCutoff,
-                receipt:null,managementActivation:activation};
-        }catch{
-            try{
-                const blocked=await blockedOwnerRecoveryOffer(p.id);
-                return {projectId:p.id,releaseSha:releaseSha!,cutoff:blocked.cutoff??blocked.priorCutoff,
-                    priorCutoff:blocked.priorCutoff,receipt:null,blockedOwnerRecovery:blocked};
-            }catch{
-                return {projectId:p.id,releaseSha:releaseSha!,cutoff:APPROVED_TTT_CUTOFF,priorCutoff:p.deadline,receipt:null,
-                    managementActivationError:'Recovery state is unavailable or changed. Refresh project status before continuing.'};
-            }
-        }
-    }
-    const cutoff = '2026-11-12T00:00:00Z';
-    const priorCutoff = '2026-11-10T18:59:32.547837Z';
-    const { data, error } = await getSupabaseAdminClient().from('project_director_recoveries')
-        .select('mission_id,assignment_id,cutoff').eq('project_id', p.id).eq('owner_id',process.env.KATIE_OWNER_AUTH_USER_ID).maybeSingle<{
-            mission_id: string; assignment_id: string; cutoff: string;
-        }>();
-    if (error) throw Error('Director recovery admission state unavailable');
-    let continuation: DirectorRecoveryOffer['continuation'];
-    const window=await projectRpc<{decisionId:string;admittedAt:string|null;cutoff:string;maxCutoff:string;authorizationId?:string;authorizedAt?:string}|null>('project_org_owner_window_offer',{
-            p_owner:process.env.KATIE_OWNER_AUTH_USER_ID,p_project:p.id,
-    });
-    const windowReceipt=window&&typeof window==='object'&&typeof window.authorizationId==='string'&&typeof window.authorizedAt==='string'?{authorizationId:window.authorizationId,authorizedAt:window.authorizedAt}:{};
-    // Read-only preflight: the owner will approve a new cutoff in a separate
-    // authenticated action. Never implicitly restore expired appointments.
-    const hierarchyOffer=process.env.VERCEL_ENV==='production'&&p.status==='blocked'&&Date.now()>=Date.parse(p.deadline)
-        ?await projectRpc<{decisionId:string;directorCutoff:string;priorCutoff:string;stateHash:string;nodeCount:number;maxHours:number;activeMissionId:string|null}|null>(
-            'project_org_hierarchy_recovery_offer',{p_owner:process.env.KATIE_OWNER_AUTH_USER_ID,p_project:p.id})
-        :null;
-    const hierarchyRecovery=hierarchyOffer&&typeof hierarchyOffer==='object'&&
-        /^[a-f0-9]{64}$/.test(hierarchyOffer.stateHash??'')&&
-        typeof hierarchyOffer.decisionId==='string'&&Number.isFinite(Date.parse(hierarchyOffer.directorCutoff))&&
-        Number.isFinite(Date.parse(hierarchyOffer.priorCutoff))&&hierarchyOffer.nodeCount>0
-        ?{decisionId:hierarchyOffer.decisionId,directorCutoff:hierarchyOffer.directorCutoff,
-            priorCutoff:hierarchyOffer.priorCutoff,stateHash:hierarchyOffer.stateHash,
-            nodeCount:hierarchyOffer.nodeCount,maxHours:hierarchyOffer.maxHours,activeMissionId:hierarchyOffer.activeMissionId}
-        :null;
-    if(!data){
-        if(window&&typeof window==='object'&&typeof window.decisionId==='string'
-            &&(Date.now()>=Date.parse(window.cutoff)||window.admittedAt))
-            continuation={decisionId:window.decisionId,admittedAt:window.admittedAt,maxCutoff:window.maxCutoff,...windowReceipt};
-    }
-    if(!data&&!continuation&&(p.id!=='fe9d2658-41e3-44c1-ae8e-a0cba98371fe'||p.status!=='blocked'||p.phase!=='research'
-        ||Date.now()>=Date.parse(cutoff)||Date.parse(p.deadline)!==Date.parse(priorCutoff)))return null;
-    if(data){
-        const db=getSupabaseAdminClient();
-        const [decision,authority]=await Promise.all([
-            db.from('project_organization_decisions').select('id').eq('project_id',p.id).eq('assignment_id',data.assignment_id).maybeSingle<{id:string}>(),
-            db.from('project_provider_execution').select('continued_at').eq('project_id',p.id).single<{continued_at:string|null}>(),
-        ]);
-        if(decision.error||authority.error)throw Error('Project continuation state unavailable');
-        if(decision.data)continuation={decisionId:decision.data.id,admittedAt:authority.data?.continued_at??null,...(window&&typeof window==='object'&&window.maxCutoff?{maxCutoff:window.maxCutoff}:{}),...windowReceipt};
-    }
-    return {
-        projectId: p.id, releaseSha: releaseSha!, cutoff:continuation?p.deadline:cutoff, priorCutoff,
-        receipt: data ? {projectId: p.id, missionId: data.mission_id, assignmentId: data.assignment_id, cutoff: data.cutoff, existing: true} : null,
-        ...(continuation?{continuation}:{}),
-        ...(hierarchyRecovery?{hierarchyRecovery}:{}),
-    };
-}
-
-// A later modification shares the original conversation. Keep the accepted
-// original's remaining owner action visible beside that modification's limits.
-async function acceptedAssessmentRecoveryForChat(actorId:string,chatId:string,request:NextRequest):Promise<DirectorRecoveryOffer|null>{
-    if(process.env.VERCEL_ENV!=='production'||!await verifiedProjectOwnerSession(request))return null;
-    const original=await getSupabaseAdminClient().from('work_projects').select('actor_id,chat_id,status,phase').eq('id',ORIGINAL_TTT_PROJECT).maybeSingle<{actor_id:string;chat_id:string;status:string;phase:string}>();
-    if(original.error||original.data?.actor_id!==actorId||original.data?.chat_id!==chatId||original.data?.status!=='failed'||original.data?.phase!=='assessment')return null;
-    try{
-        const offer=await packageExecutionOffer(ORIGINAL_TTT_PROJECT,undefined,'assessment');
-        const recovery=offer.visualCorrection??offer.acceptedAssessment;
-        return recovery?{projectId:ORIGINAL_TTT_PROJECT,releaseSha:offer.releaseSha,cutoff:offer.cutoff,priorCutoff:recovery.priorCutoff,receipt:null,packageExecutionRecovery:offer}:null;
-    }catch{return null;}
 }
 
 export async function GET(request: NextRequest) {
@@ -277,19 +88,16 @@ export async function GET(request: NextRequest) {
         const p = await projectForChat(actorId, chatId);
         const messages = await getMessages(chatId);
         const executivePending = await hasPendingExecutiveDelivery(actorId, chatId, messages);
-        const providerControlled=!!(p?.organization_version===1&&await projectRpc<boolean>('project_provider_mode',{p_project:p.id}));
         // The server decides a covered project's first authorization and its scope approval; nothing here asks the owner.
-        const standing=await standingCoverage(p,providerControlled);
-        const resourceRecovery = p&&!providerControlled&&!standing ? await recoveryResourceProposal(p,p.phase==='research'&&['blocked','failed'].includes(p.status)&&await verifiedProjectOwnerSession(request)?process.env.KATIE_OWNER_AUTH_USER_ID:undefined) : null;
+        const standing=await standingCoverage(p);
+        const resourceRecovery = p&&!standing ? await recoveryResourceProposal(p,p.phase==='research'&&['blocked','failed'].includes(p.status)&&await verifiedProjectOwnerSession(request)?process.env.KATIE_OWNER_AUTH_USER_ID:undefined) : null;
         return NextResponse.json({
             resourceRecovery,
-            directorRecovery: await directorRecoveryFor(p, request, providerControlled)??await acceptedAssessmentRecoveryForChat(actorId,chatId,request),
             active: p?.status === 'running',
             status: p?.status ?? null,
-            approval: standing ? null : approvalFor(p,providerControlled),
-            organizationApproval: await organizationApprovalFor(p, request, providerControlled, standing),
-            trialState: providerControlled ? 'active' : !p&&!messages.length&&await verifiedProjectOwnerSession(request) ? 'available' : null,
-            resourceBudget: p&&!providerControlled ? {
+            approval: standing ? null : approvalFor(p),
+            organizationApproval: await organizationApprovalFor(p, request, standing),
+            resourceBudget: p ? {
                 estimatedTokens: p.estimated_tokens ?? null,
                 authorizedTokens: p.token_allowance,
                 authorizationSource: p.budget_authorization_source ?? 'legacy_default',
@@ -317,12 +125,7 @@ export async function POST(request: NextRequest) {
         if (!p) return NextResponse.json({ error: 'Project chat unavailable' }, { status: 404 });
         if (p.status !== 'awaiting_approval' || !p.spec || !p.repository_id || p.approval_hash !== input.approvalHash)
             return NextResponse.json({ error: 'This approval is no longer current. Refresh the project scope.' }, { status: 409 });
-        const providerControlled=p.organization_version===1&&await projectRpc<boolean>('project_provider_mode',{p_project:p.id});
-        if(providerControlled&&!await verifiedProjectOwnerSession(request))
-            return NextResponse.json({error:'Sign in as Katie owner to approve this trial scope.'},{status:403});
-        const updated = providerControlled
-          ? await projectRpc<Project>('project_provider_approve_scope',{p_project:p.id,p_owner:process.env.KATIE_OWNER_AUTH_USER_ID,p_hash:p.approval_hash})
-          : await projectRpc<Project>('control_work_project', {
+        const updated = await projectRpc<Project>('control_work_project', {
             p_id: p.id, p_actor: input.actorId, p_chat: input.chatId,
             p_action: 'approve', p_hash: input.approvalHash,
         });

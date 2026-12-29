@@ -39,8 +39,12 @@ test('scope propagation fails closed on changed scope, principal, worker, manage
  }
  const denied=fixture();denied.setProof(null);assert.equal(await denied.command(),null);
 });
-test('unapproved, multi-milestone or unrelated phases retain their existing management workflow',async()=>{
- for(const mutate of [f=>{f.project.approval_hash='b'.repeat(64);},f=>{f.project.approved_hash=null;},f=>{f.project.phase='specification';},f=>{f.project.milestone_index=1;},f=>{f.project.spec.milestones.push(structuredClone(f.project.spec.milestones[0]));}]){
+test('the first milestone of an approved plan with several milestones passes its scope on in the same way',async()=>{
+ const f=fixture(),one=await fixture().command();f.project.spec.milestones.push(structuredClone(f.project.spec.milestones[0]));
+ assert.deepEqual(Object.keys(await f.command()),Object.keys(one));
+});
+test('unapproved or unrelated phases retain their existing management workflow',async()=>{
+ for(const mutate of [f=>{f.project.approval_hash='b'.repeat(64);},f=>{f.project.approved_hash=null;},f=>{f.project.phase='specification';},f=>{f.project.milestone_index=1;}]){
   const f=fixture();mutate(f);assert.equal(await f.command(),null);assert.equal(f.calls.length,0);
  }
 });

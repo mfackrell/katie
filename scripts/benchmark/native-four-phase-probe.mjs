@@ -15,17 +15,17 @@ const phases=['implementation','review','repair','final-review'];
 let forwarded=0;
 const admissions=[],receipts=[];
 const db={rpc:async(name,args)=>{
- if(name==='benchmark_gateway_execution_live')return {data:true,error:null};
- if(name==='benchmark_full_native_reserve'){
+ if(name==='developer_gateway_execution_live')return {data:true,error:null};
+ if(name==='developer_native_reserve'){
   admissions.push(args);
   return {data:'op-'+admissions.length,error:null};
  }
  throw Error('UNEXPECTED_RPC_'+name);
 }};
 const server=createNativeHttpBridge({
- db,grantToken:'synthetic-'+('x'.repeat(50)),trialId:'synthetic-trial',
+ db,grantToken:'synthetic-'+('x'.repeat(50)),developerProjectId:'synthetic-project',
  executionEpoch:1,providerNamespace:'synthetic-four-phase',upperTokens:100,
- clientToken:'synthetic-bridge-token',fullMission:true,
+ clientToken:'synthetic-bridge-token',
  recordReceipt:async r=>receipts.push(r),
  upstream:Object.assign(async body=>{
   forwarded++;

@@ -24,7 +24,7 @@ function fixture(phase='research'){
    if(columns!=='*')data=data.map(row=>Object.fromEntries(columns.split(',').filter(key=>key in row).map(key=>[key,row[key]])));
    return Promise.resolve({data:single?data[0]??null:data,error:null}).then(ok);
   }};return q;}};
- const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{rpcCalls.push({name,args});return name in rpcResults?rpcResults[name]:name==='project_provider_mode'?false:true;}}});
+ const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{rpcCalls.push({name,args});return name in rpcResults?rpcResults[name]:true;}}});
  const claim={mission:{id:randomUUID(),project_id:projectId,project_kind:'management',project_evidence:{organizationNodeId:principal.id},objective:'Manage this project.',calls:0},job:{id:randomUUID(),agent_id:principal.agent_id,role:'work',status:'running',instruction:'Manage the current project.',dependencies:[],lease:randomUUID(),payload:{organizationNodeId:principal.id}}};
  claim.job.mission_id=claim.mission.id;project.active_mission_id=claim.mission.id;
  rows.agent_missions.push(claim.mission);rows.mission_assignments.push(claim.job);
@@ -49,7 +49,7 @@ function retryFixture(oldDetail='An earlier management operation failed; its evi
   {assignment_id:current.id,node_id:f.principal.id,created_at:'2026-11-30T01:54:00Z'},
  );
  f.project.active_mission_id=missionId;f.claim.mission.id=missionId;f.claim.job.id=current.id;
- return {...f,current,previous,f,projected:()=>f.load('@/lib/projects/management-context-preflight').preflightManagementContext(f.projectId,f.principal.id,false,false,undefined,current.id)};
+ return {...f,current,previous,f,projected:()=>f.load('@/lib/projects/management-context-preflight').preflightManagementContext(f.projectId,f.principal.id,undefined,current.id)};
 }
 
 test('retry preflight selects the next claimed context including the preceding failed manager without changing durable evidence',async()=>{
@@ -167,7 +167,7 @@ test('management preflight derives scoped runtime capacity while unrelated diagn
  assert.equal((await f.preflight()).inputLimit,96000);
  f.claim.mission.project_evidence={};assert.equal((await f.preflight()).inputLimit,48000);
  f.project.active_mission_id=null;assert.equal((await f.preflight()).inputLimit,48000);
- const diagnostic=await f.load('@/lib/projects/management-context-preflight').preflightManagementContext(f.projectId,f.principal.id,false,false,120000);
+ const diagnostic=await f.load('@/lib/projects/management-context-preflight').preflightManagementContext(f.projectId,f.principal.id,120000);
  assert.equal(diagnostic.inputLimit,120000,'explicit read-only diagnostic ceilings remain available');
  assert.equal(budget.missionInputLimit({mission:f.mission,job:f.assignment}),48000);
 });
@@ -325,9 +325,6 @@ test('continuation-bound manager preflight uses the same signed ceiling as runti
  const calls=f.modelCalls;
  const signed=await f.preflight();assert.equal(signed.inputLimit,48000);assert.ok(signed.chars<=48000);await f.run();assert.equal(f.modelCalls,calls+1);
  assert.equal(JSON.parse(f.input).pendingWorkerMissions[0].projectEvidence.existingSoftware.representation,'saved-body-reference');
- f.claim.mission.project_evidence.packageExecutionAuthorizationId=randomUUID();
- const packageView=await f.preflight();assert.equal(packageView.inputLimit,96000);assert.ok(packageView.chars>48000&&packageView.chars<=96000);
- assert.equal(budget.missionInputLimit(f.claim),96000,'Existing signed package envelope remains applicable');
 });
 
 test('persisted commissioning state distinguishes authorization from queued execution and completed work',async()=>{

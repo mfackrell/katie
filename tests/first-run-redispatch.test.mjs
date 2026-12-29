@@ -38,12 +38,12 @@ const absent={data:null,error:{message:JSON.stringify({code:'PGRST202',details:'
 
 function run(options={}){
  const {approval=plan(),external={},ready=READY,previous=signed(),approvalOfTask=true,issue={user:{login:'owner'},body:'task-marker\nprior signed request',html_url:'https://github.com/owner/repo/issues/7'},
-  listed=[],ordinary=true,saveFails=0,transportFails=null,claim=true}=options;
+  listed=[],saveFails=0,transportFails=null,claim=true}=options;
  const events=[],refusals=[];let saves=0;
  const task={id:'task',status:'dispatching',details:'Waiting',input:'Build the first milestone\nwith care',external};
- const context={approval,task,release:'e'.repeat(40),c,key:'test-only',authority:{authorityKind:ordinary?'ordinary-developer':'task4a-developer'},
+ const context={approval,task,release:'e'.repeat(40),c,key:'test-only',authority:{authorityKind:'ordinary-developer'},
   refuse:async(reason,detail)=>{refusals.push([reason,detail instanceof Error||typeof detail?.message==='string'&&typeof detail?.stack==='string'?detail.message:plain(detail)]);},
-  postpaid:false,finalExecution:false,verifierExecution:false,capacityRenewal:false,replacement:false,body:'new signed body',binding,
+  body:'new signed body',binding,
   marker:()=>'task-marker',unpackDevelopmentRequest:text=>text,
   readDeveloperHandoff:(text,key,now)=>{assert.equal(now,0,'an expired handoff is still read');if(previous instanceof Error)throw previous;return previous;},
   // The claim marks the task as the database does.
@@ -136,7 +136,6 @@ test('an issue that cannot be verified refuses before the claim',async()=>{
   [{issue:{user:{login:'owner'},body:null,html_url:'u'}},'author_or_marker'],
   ...['taskId','projectId','accountId','scopeHash','contractHash','baselineSha'].map(field=>[{previous:{...signed(),[field]:'other'}},'handoff_binding']),
   [{previous:{...signed(),authorityKind:'task4a-developer'}},'handoff_binding'],
-  [{ordinary:false},'handoff_binding'],
   [{approvalOfTask:false},'handoff_approval'],
  ];
  for(const [change,cause] of cases){

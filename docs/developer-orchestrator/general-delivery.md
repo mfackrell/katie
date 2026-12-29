@@ -141,15 +141,12 @@ conversation is never covered.
 
 A new project's Project Director first records a plan for the current objective, declares the areas the project needs and
 staffs them; until that opening is complete it stays the next to decide and no assigned work starts. A declared area is
-staffed when a direct report of the Director holds exactly that area: a direct worker or a Functional Director. A plan may
+staffed when a worker of the Director holds exactly that area. A plan may
 declare no area when direct workers suffice, but an opening that appoints nobody is never complete, because no phase would
 have a worker. `project_org_plan_gap` is the one definition of the rule: it returns what is missing and the decisions that
 settle it, or null. `project_org_plan_ready` answers from it, and the refusal of `ready`
 quotes it, so the next session is told what to appoint. A refused decision stores none of its commands, so the refusal
 asks for the whole decision again; it stays within the 350 characters the server keeps of a refusal for the next session.
-Before 20261222080000 only a Functional Director counted, although the Director may staff its areas with direct workers,
-and the refusal named nothing: a Director that had staffed its areas with workers was refused in every session, and the
-work it had assigned never started.
 
 ### The workers that carry the phases, and what the application decides itself
 
@@ -183,8 +180,8 @@ worker is missing as the next version of a refused plan is due, it is appointed 
 
 The managers keep everything that needs judgment. The Director is asked after the research and may change its plan and its
 organization in any decision; its plan is part of the request of every phase that follows. What follows a specification needs no
-manager: an approved plan is saved, and a refused one is revised. The coding package, its evaluation and repairs, and the closure
-of an organization with Functional Directors are never decided by the application. When the application appoints a worker or gives
+manager: an approved plan is saved, and a refused one is revised. The coding package, its evaluation and its repairs are never
+decided by the application. When the application appoints a worker or gives
 a contract while the manager is also to be asked, because of the result of its own analysis or of a question that came up since its
 last session, the manager is asked afterwards.
 When a project waits for its package and nobody was asked, the Director is asked, once, and again after each recovery interval;

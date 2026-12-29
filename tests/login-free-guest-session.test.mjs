@@ -125,7 +125,7 @@ test('guest cannot invoke executive, project or repository inspection execution'
   assert.match(source,/if\(principal\.isAnonymous \|\| principal\.id!==process\.env\.KATIE_OWNER_AUTH_USER_ID\)/);
   assert.match(source,/const selfInspectionRequest = !isGuestSession && isExplicitKatieSelfInspectionRequest\(message\)/);
   assert.match(source,/const developerConversation = !isGuestSession && !currentAgentTask\(\) && await isDeveloperConversation\(actorId, chatId\)/);
-  assert.match(source,/const savedBenchmarkProject = developerConversation \?/);
+  assert.match(source,/const savedDeveloperProject = developerConversation \?/);
   assert.match(source,/const projectReply = !isGuestSession && !pdfProgress\.projectClarification/);
 });
 

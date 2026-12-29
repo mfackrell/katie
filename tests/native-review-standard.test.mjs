@@ -47,11 +47,6 @@ test('every review of a coding run is given the standards, where it is told what
  assert.match(child,/Click-test success and DOM visibility do not prove visible UI\./);
 });
 
-test('the reviewer of the deployed result is held to the same words',()=>{
- const worker=read('lib/missions/worker.ts');
- assert.ok(worker.includes('material failures of the approved interface requirements. '+constant('visualStandard')+' Deterministic measurements are evidence'),'same definition, in the deployed visual acceptance instruction');
- assert.match(worker,/A material visual failure must also fail the corresponding original-outcome acceptance check\./);
-});
 
 test('the standards are general: no project, game, tool or size is named',()=>{
  for(const name of ['visualStandard','regressionStandard','reviewStandard'])

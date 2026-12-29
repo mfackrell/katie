@@ -158,11 +158,11 @@ test('actual relocated native-host module restores using its trusted project-too
 
 test('actual host startup restores before grant boundary and blocks missing pixels without replaying consumed review',async t=>{
  const f=await fixture(t),source=readFileSync('scripts/benchmark/native-development-host.mjs','utf8');
- const start=source.indexOf('const visualAction='),end=source.indexOf('const verificationFirstCapability=',start),block=source.slice(start,end);
+ const start=source.indexOf('const visualAction='),end=source.indexOf('let capacityRecovery=recovery;',start),block=source.slice(start,end);
  assert.ok(start>0&&end>start&&end<source.indexOf('const grantToken='));
  const context={recovery:{phase:'review',lastCompleted:{...f.record.lastCompleted,verification:f.verification}},priorVisualRecovery:f.options,
   process:{env:{RUNNER_TEMP:f.root}},restoreNativeVisualEvidence,denied:message=>{throw Error(message);},grantBoundary:0,
-  ordinary:true,task4a:false,approval:{developer_authority:{version:'ordinary-developer-v1'}},sanitizeEvidence,console:{log:line=>lines.push(line)}},lines=[];
+  approval:{developer_authority:{version:'ordinary-developer-v1'}},sanitizeEvidence,console:{log:line=>lines.push(line)}},lines=[];
  const run=()=>vm.runInNewContext('(async()=>{'+block+'grantBoundary++;return restoredVisualEvidence;})()',context);
  const restored=await run();assert.equal(restored.evidence.manifestHash,f.evidence.manifestHash);assert.equal(context.grantBoundary,1);
  f.setList({total_count:0,artifacts:[]});context.grantBoundary=0;
@@ -170,12 +170,12 @@ test('actual host startup restores before grant boundary and blocks missing pixe
  // Only a run of a delivery plan verifies the restored candidate again before anything paid. It goes on without the
  // pictures of a host that was killed before it uploaded them, or of an artifact that expired, and says so.
  const plan={developer_authority:{delivery:{ordinal:1}}};
- for(const refused of [{ordinary:false},{task4a:true},{approval:{developer_authority:{delivery:null}}}]){
-  Object.assign(context,{ordinary:true,task4a:false,approval:plan},refused);await assert.rejects(run,/NATIVE_VISUAL_RECOVERY_DENIED/);
+ for(const refused of [{approval:{developer_authority:{delivery:null}}}]){
+  Object.assign(context,{approval:plan},refused);await assert.rejects(run,/NATIVE_VISUAL_RECOVERY_DENIED/);
  }
  assert.deepEqual([context.grantBoundary,lines],[0,[]]);
  for(const phase of ['review','final-review','repair']){
-  Object.assign(context,{ordinary:true,task4a:false,approval:plan,grantBoundary:0});context.recovery.lastCompleted.adaptiveRepair={version:2,nextAction:phase};
+  Object.assign(context,{approval:plan,grantBoundary:0});context.recovery.lastCompleted.adaptiveRepair={version:2,nextAction:phase};
   assert.equal(await run(),null,phase);assert.equal(context.grantBoundary,1);assert.match(lines.pop(),/^NATIVE_SCREENSHOTS_NOT_RESTORED=\{"reason":"NATIVE_VISUAL_RECOVERY_DENIED/);
  }
  context.grantBoundary=0;
@@ -201,7 +201,7 @@ test('interrupted no-op repair resumes pending verification without fetching or 
  const last={verification,review,repairPerformed:true,adaptiveRepair:{version:2,candidateHead:f.head,nextAction:'verification',iteration:1}};
  const recovery={phase:'review',completedCheckpointSha:f.head,lastCompleted:last},context={recovery,priorVisualRecovery:{...f.options,github:()=>assert.fail('No different-head comparison exists')},
   process:{env:{RUNNER_TEMP:f.root}},restoreNativeVisualEvidence,denied:message=>{throw Error(message);}};
- const start=source.indexOf('const visualAction='),end=source.indexOf('const verificationFirstCapability=',start);
+ const start=source.indexOf('const visualAction='),end=source.indexOf('let capacityRecovery=recovery;',start);
  assert.equal(await vm.runInNewContext('(async()=>{'+source.slice(start,end)+'return restoredVisualEvidence;})()',context),null);
  // A failed interrupted verifier can have recorded current-head pixels while
  // remaining pending. They cannot substitute for the required verifier rerun.

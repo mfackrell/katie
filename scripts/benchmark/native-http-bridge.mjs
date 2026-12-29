@@ -97,12 +97,12 @@ export function nativeChildInterruptionRetryable(outcome,gatewayFailure){
 // a reply that was cut off and after a conversation that has no room left, so both reach it as a notice, not as a denial.
 // It also goes on after a request that the provider or the database did not answer: after a pause the bridge asks with a new request, which
 // has an admission, a reservation and a place in the round of its own.
-export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
- providerNamespace,upperTokens,upstream,recordReceipt,clientToken,fullMission=false,developerProjectId=null,task4a=false,successorEnvelope=null,onFailure=()=>{},phaseBudget=null,requireInputCount=false,beforeRequest=()=>{},providerExecutionForward,imageProvenance,roundEnd=()=>false,worker=null}){
- if((!providerExecutionForward&&(!db||!grantToken||(!trialId&&!developerProjectId)||(trialId&&developerProjectId)||!upstream||!recordReceipt))||
+export function createNativeHttpBridge({db,grantToken,executionEpoch,
+ providerNamespace,upperTokens,upstream,recordReceipt,clientToken,developerProjectId=null,onFailure=()=>{},phaseBudget=null,requireInputCount=false,beforeRequest=()=>{},imageProvenance,roundEnd=()=>false,worker=null}){
+ if(!db||!grantToken||!developerProjectId||!upstream||!recordReceipt||
     typeof clientToken!=='string'||clientToken.length<12)
   throw Error('NATIVE_GATEWAY_NOT_CONFIGURED');
- const reasoningProvenance=createNativeReasoningProvenance({usageOptional:Boolean(providerExecutionForward),ownEvents:Boolean(worker)});
+ const reasoningProvenance=createNativeReasoningProvenance({ownEvents:Boolean(worker)});
  return createServer(async(req,res)=>{
   if(req.method!=='POST'||req.url!=='/v1/responses'){
    res.writeHead(404);res.end();return;
@@ -136,13 +136,12 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    // This callback has no authority to reserve tokens or issue execution grants.
    await beforeRequest();
    const ask=()=>forwardAuthorizedModelRequest({
-    db,grantToken,trialId,developerProjectId,task4a,executionEpoch,model:body.model,
-    requestBody:body,upperTokens,successorEnvelope,upstream,providerNamespace,recordReceipt,reasoningProvenance,imageProvenance,
-    fullMission:typeof fullMission==='function'?fullMission():fullMission,requireInputCount,phaseBudget,replyTokens:worker?.replyTokens??null,...(worker&&asksForSummary(body)?{smallestReply:worker.handoffTokens}:{})
+    db,grantToken,developerProjectId,executionEpoch,model:body.model,
+    requestBody:body,upperTokens,upstream,providerNamespace,recordReceipt,reasoningProvenance,imageProvenance,
+    requireInputCount,phaseBudget,replyTokens:worker?.replyTokens??null,...(worker&&asksForSummary(body)?{smallestReply:worker.handoffTokens}:{})
    });
    let result=null;
-   if(providerExecutionForward)result=await providerExecutionForward(body,reasoningProvenance);
-   else for(let attempt=0;;attempt++)try{result=await ask();break;}catch(error){
+   for(let attempt=0;;attempt++)try{result=await ask();break;}catch(error){
     const shorter=worker&&asksForSummary(body)&&tooLong(error)?withoutOldestOutput(body):null;
     if(shorter){body=shorter;attempt--;continue;}
     const pause=worker?.pauses?.[attempt];

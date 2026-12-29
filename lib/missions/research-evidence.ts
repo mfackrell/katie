@@ -11,7 +11,7 @@ const fields=(value:EvidenceRow,keys:string[])=>Object.fromEntries(keys.filter(k
 export function priorTechnicalEvidence(evidence:EvidenceRow):EvidenceRow{
  const prior=row(evidence.priorProject),history=row(prior?.technicalHistory);
  const verification=row(history?.verification),acceptance=row(verification?.projectAcceptance);
- const review=row(history?.review),qualification=row(review?.qualification),workflow=row(history?.workflowReceipt);
+ const review=row(history?.review),workflow=row(history?.workflowReceipt);
  if(!prior||!history||!verification||!acceptance||!review||!workflow||
   history.kind!=='prior-source-technical-history'||history.sourceProjectId!==prior.sourceProjectId||
   history.authorizesChild!==false||history.acceptsChangedCode!==false||typeof history.headSha!=='string'||
@@ -19,23 +19,15 @@ export function priorTechnicalEvidence(evidence:EvidenceRow):EvidenceRow{
   acceptance.passed!==true||acceptance.projectId!==history.sourceProjectId||acceptance.headSha!==history.headSha||
   acceptance.contractHash!==history.reviewedContractHash||!Array.isArray(acceptance.checks)||
   !acceptance.checks.every(check=>row(check)?.passed===true&&typeof row(check)?.name==='string')||
-  !['retained-final-review-settlement','successful-native-workflow'].includes(String(review.kind)))return evidence;
- if(review.kind==='retained-final-review-settlement'&&(!qualification||qualification.candidateSha!==history.headSha||
-  qualification.scopeHash!==history.reviewedScopeHash||qualification.contractHash!==history.reviewedContractHash||
-  qualification.sourceTreeSha!==verification.sourceTreeSha||qualification.exitCode!==0))return evidence;
- const execution=row(workflow.providerExecutionEvidence);
+  review.kind!=='successful-native-workflow')return evidence;
  const compact={...history,
   verification:{...fields(verification,['baseSha','sourceTreeSha']),
    headBinding:'Observed, tested and reviewed heads equal headSha.',
    projectAcceptance:{version:acceptance.version,passed:acceptance.passed,
     identityBinding:'sourceProjectId, headSha and reviewedContractHash identify this historical acceptance only.',
     checks:acceptance.checks.map(check=>fields(row(check)!,['name','passed']))}},
-  review:{...fields(review,['kind','receiptId','authorizationId','runId','checks']),
-   ...(qualification?{qualification:{...fields(qualification,['kind','phase','runId','runAttempt','artifactId','artifactSha256',
-    'checkpointSha','priorCheckpointSha','diagnosticsSha256','verificationDigest','initialReviewDigest','exitCode','terminalEvent','workflowConclusion','providerUsage']),
-    identityBinding:'Candidate, source tree, scope and contract equal the historical source identities above.'}}:{})},
-  workflowReceipt:{...fields(workflow,['version','repository','issue_number','run_id','outcome','checks','pr_url','tested_head_sha','reviewed_head_sha']),
-   ...(execution?{providerExecutionEvidence:fields(execution,['failure','candidateHead','responses','unknownUsage','observedTokens'])}:{})},
+  review:fields(review,['kind','runId','checks']),
+  workflowReceipt:fields(workflow,['version','repository','issue_number','run_id','outcome','checks','pr_url','tested_head_sha','reviewed_head_sha']),
   transportSummary:{version:1,completeHistorySha256:createHash('sha256').update(JSON.stringify(history)).digest('hex'),
    note:'Historical source receipt summary. Full stdout, snapshots and prior review prose remain in the saved records of the prior project. This summary does not establish current, visual or whole-project acceptance.'},
  };

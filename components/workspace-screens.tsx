@@ -3,7 +3,6 @@ import { SelfToolsOwnerSession } from '@/components/self-tools-owner-session';
 import { ModelEvaluationPanel } from '@/components/model-evaluation-panel';
 import { ownerConversationHeaders } from '@/lib/tools/browser-owner-session';
 import { LifecycleOwnerApproval } from "@/components/lifecycle-owner-approval";
-import { BenchmarkOwnerApproval } from "@/components/benchmark-owner-approval";
 import { SpecialistDirectory } from "@/components/specialist-directory";
 import Notepad from "@/components/Notepad";
 import Link from "next/link";
@@ -229,7 +228,6 @@ export function HomeScreen() {
           checked={work.checked}
         />
         <LifecycleOwnerApproval onCommitted={()=>{void work.refresh()}} />
-        <BenchmarkOwnerApproval />
         <PendingMissionApprovals />
         {work.loading ? (
           <p className="py-6 text-zinc-400">Checking current work…</p>

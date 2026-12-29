@@ -12,7 +12,7 @@ const receiptTools=modules()('@/lib/agents/development');
 function fixture(p=project(),checkpoint=source(),options={}){
  const calls=[],github=[];
  const db={from(table){const result={data:[],error:null};return {select(){return this;},eq(){return this;},not(){return this;},in(){return this;},order(){return this;},limit(){return this;},returns(){return this;},then(yes,no){return Promise.resolve(result).then(yes,no);},async maybeSingle(){return {data:table==='repo_sync_runs'?{repository_full_name:'owner/inventory'}:table==='project_runs'?options.history?.run??null:table==='agent_missions'?options.history?.mission??null:table==='mission_assignments'?options.history?.job??null:null,error:null};}};}};
- const rpc=async(name,args)=>{calls.push({name,args});if(name==='project_followup_source')return checkpoint;if(name==='project_development_review_settlement')return options.history?.settlement??null;if(name==='claim_work_project')return p;if(name==='project_dispatch_recovery_candidates')return [];if(name==='finish_work_project')return true;return null;};
+ const rpc=async(name,args)=>{calls.push({name,args});if(name==='project_followup_source')return checkpoint;if(name==='claim_work_project')return p;if(name==='project_dispatch_recovery_candidates')return [];if(name==='finish_work_project')return true;return null;};
  class Octokit{repos={get:async()=>({data:{default_branch:'main',owner:{type:'User'}}}),getContent:async({path})=>({data:{content:Buffer.from(path==='.github/workflows/autonomous-development.yml'?'project-browser-check.mjs projectAcceptance project-game-check.mjs project-game-rules.mjs':path.endsWith('project-context.mjs')?'export const GAME_PROJECT_CONTEXT_VERSION = 1;':path.endsWith('project-ci.mjs')?'checkGameModel(context,root,dependencies)':path.endsWith('project-game-check.mjs')?'runGameModelAcceptance':'export function validateGameAcceptance export function runGameModelAcceptance').toString('base64')}}),getBranch:async()=>{github.push({main:true});return {data:{commit:{sha:main}}};},getCommit:async args=>{github.push(args);if(options.commitMissing)throw Error('Not found');return {data:{sha:options.commitSha??args.ref}};}};users={getAuthenticated:async()=>({data:{type:'User',login:'owner'}})};}
  const runs=p.phase==='specification'?[{kind:'research',mission_id:randomUUID(),milestone_index:0,ordinal:1,outcome:{reviewedMissionId:'reviewed-research'}}]:[];
  const load=modules({'@octokit/rest':{Octokit},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>measuring(db,p)},
@@ -89,7 +89,7 @@ test('a predecessor without room for its complete record starts in the longest f
  const hidden=scenario=>({...scenario,steps:scenario.steps.length+' steps, not shown'}),by={shown:scenario=>scenario,hidden};
  // The complete record, the record without what stands elsewhere, and the two forms that count steps.
  for(const [browser,model,engineSteps,browserSteps] of [[1,undefined],[1,1],[10,undefined,null,'shown'],[17,undefined,null,'hidden'],[8,20,'shown','shown'],[9,80,'hidden','shown'],[17,80,'hidden','hidden']])for(const phase of ['research','specification']){
-  const cp=source13(browser,model),plan=cp.source.spec,p={...project(),phase,profile:cp.source.profile,objective:composed(cp),clarifications:''},history=technicalHistory('ready'),f=fixture(p,cp,{history}),label=`${phase} ${browser} ${model}`;
+  const cp=source13(browser,model),plan=cp.source.spec,p={...project(),phase,profile:cp.source.profile,objective:composed(cp),clarifications:''},history=technicalHistory(),f=fixture(p,cp,{history}),label=`${phase} ${browser} ${model}`;
   assert.equal((await f.worker.runProjectBatch()).status,'processed');
   const child=f.calls.find(x=>x.name==='finish_work_project')?.args;assert.equal(child.p_action,'child',label+JSON.stringify(child.p_data).slice(0,300));
   const prior=child.p_data.evidence.priorProject,{technicalHistory:shownHistory,preview,savedSpecification,...rest}=plain(prior);
@@ -117,45 +117,35 @@ test('a predecessor without room for its complete record starts in the longest f
  assert.deepEqual([only.objective,only.clarifications,only.requestedChange],[cp.source.objective,cp.source.clarifications,cp.requestedChange]);assert.match(only.shorterForm,/has no room/);
 });
 
-function technicalHistory(kind='retained'){
+function technicalHistory(){
  const {digest}=modules()('@/lib/projects/contract'),missionId=randomUUID(),taskId=randomUUID(),scopeHash='d'.repeat(64),contractHash=digest(contract),sourceTreeSha='e'.repeat(40),receiptId=randomUUID(),authorizationId=randomUUID();
  const binding={version:1,projectId:sourceId,baseSha:base,baselineSha:base,scopeHash,contractHash,allowedPaths:spec.allowedPaths,contract};
  const acceptance={version:1,projectId:sourceId,contractHash,headSha:head,passed:true,checks:[{name:contract.scenarios[0].name,passed:true,detail:'Actual prior browser assertion passed'}]};
- const workflowReceipt={version:1,repository:'owner/inventory',run_id:71,issue_number:72,pr_url:kind==='ready'?'https://github.com/owner/inventory/pull/73':null,outcome:kind==='ready'?'READY':'BLOCKED',checks:{build:'success',test:'true',review:'pass',repair:'skipped',retest:'skipped',final_review:'skipped'},...(kind==='ready'?{tested_head_sha:head,reviewed_head_sha:head,projectAcceptance:acceptance}:{})};
- const verification={observedHeadSha:head,testedHeadSha:head,reviewedHeadSha:head,sourceTreeSha,baseSha:base,changedFiles:[{path:'app/inventory/page.tsx'}],projectAcceptance:acceptance,validation:{kind:'retained-native-verification',runId:'71',verificationDigest:'f'.repeat(64)},...(kind==='ready'?{pullRequest:workflowReceipt.pr_url}:{reviewSettlement:{kind:'retained-final-review-settlement',receiptId,authorizationId,sourceTreeSha,scopeHash,contractHash,workflowOutcome:'BLOCKED'}})};
+ const workflowReceipt={version:1,repository:'owner/inventory',run_id:71,issue_number:72,pr_url:'https://github.com/owner/inventory/pull/73',outcome:'READY',checks:{build:'success',test:'true',review:'pass',repair:'skipped',retest:'skipped',final_review:'skipped'},tested_head_sha:head,reviewed_head_sha:head,projectAcceptance:acceptance};
+ const verification={observedHeadSha:head,testedHeadSha:head,reviewedHeadSha:head,sourceTreeSha,baseSha:base,changedFiles:[{path:'app/inventory/page.tsx'}],projectAcceptance:acceptance,validation:{kind:'retained-native-verification',runId:'71',verificationDigest:'f'.repeat(64)},pullRequest:workflowReceipt.pr_url};
  const run={project_id:sourceId,mission_id:missionId,kind:'development',binding,outcome:{head,taskId,verification}};
  const mission={id:missionId,project_id:sourceId,project_kind:'development',status:'completed'};
  const job={id:taskId,mission_id:missionId,role:'development',status:'completed',result:{verification:structuredClone(verification)}};
- const task={id:taskId,status:kind==='ready'?'ready':'blocked',repository_id:repo,repository_full_name:'owner/inventory',external:{issueNumber:72,receipt:workflowReceipt}};
- const settlement=kind==='ready'?null:{receiptId,authorizationId,projectId:sourceId,packageId:randomUUID(),missionId,assignmentId:taskId,candidateSha:head,sourceTreeSha,scopeHash,contractHash,binding,
-  workflowReceipt,qualification:{kind:'retained-final-review-settlement',candidateSha:head,sourceTreeSha,scopeHash,contractHash,runId:'71',workflowConclusion:'failure',phase:'final-review',terminalEvent:'turn.completed',exitCode:0,findings:'PASS the retained source meets its technical contract',artifactId:74,artifactSha256:'f'.repeat(64),verificationDigest:'f'.repeat(64)},consumed:{verification:structuredClone(verification),browserAcceptance:acceptance}};
- return {run,mission,job,task,context:binding,settlement};
+ const task={id:taskId,status:'ready',repository_id:repo,repository_full_name:'owner/inventory',external:{issueNumber:72,receipt:workflowReceipt}};
+ return {run,mission,job,task,context:binding};
 }
-test('retained review stays historical BLOCKED-workflow evidence and reaches both planning phases without new execution',async()=>{
- for(const phase of ['research','specification']){
-  const history=technicalHistory(),cp=source();cp.source.status='blocked';cp.acceptedOriginal=false;
-  const f=fixture({...project(),phase},cp,{history}),before=structuredClone({history,cp,p:f.p});
-  assert.equal((await f.worker.runProjectBatch()).status,'processed');const child=f.calls.find(c=>c.args?.p_action==='child');const prior=child.args.p_data.evidence.priorProject;
-  assert.equal(prior.acceptedOriginal,false);assert.equal(prior.technicalHistory.headSha,head);assert.equal(prior.technicalHistory.workflowReceipt.outcome,'BLOCKED');assert.equal(prior.technicalHistory.review.receiptId,history.settlement.receiptId);assert.equal(prior.technicalHistory.review.qualification.findings,history.settlement.qualification.findings);
-  assert.equal(prior.technicalHistory.acceptsChangedCode,false);assert.equal(prior.technicalHistory.authorizesChild,false);assert.match(prior.technicalHistory.note,/Do not purchase a repeat review/);assert.match(prior.technicalHistory.note,/different candidate cannot reuse/);
-  assert.deepEqual({history,cp,p:f.p},before);assert.equal(f.github.length,0);assert.ok(f.calls.every(c=>['project_followup_source','project_development_review_settlement','claim_work_project','project_dispatch_recovery_candidates','finish_work_project'].includes(c.name)));
- }
+test('a retired kind of review record stays history: it is carried into nothing and stops nothing',async()=>{
+ const history=technicalHistory();history.run.outcome.verification.reviewSettlement={kind:'retained-final-review-settlement'};history.job.result.verification.reviewSettlement={kind:'retained-final-review-settlement'};
+ const f=fixture(project(),source(),{history});assert.equal((await f.followup.loadProjectFollowupSource(f.p)).technicalHistory,null);
 });
 test('ordinary READY history is retained only for its exact source and is never new child acceptance',async()=>{
- const history=technicalHistory('ready'),f=fixture(project(),source(),{history});const read=await f.followup.loadProjectFollowupSource(f.p);const [{technicalHistory:proof}]=f.followup.projectFollowupPlanningEvidence(read,f.p.objective);
+ const history=technicalHistory(),f=fixture(project(),source(),{history});const read=await f.followup.loadProjectFollowupSource(f.p);const [{technicalHistory:proof}]=f.followup.projectFollowupPlanningEvidence(read,f.p.objective);
  assert.equal(proof.workflowReceipt.outcome,'READY');assert.equal(proof.review.kind,'successful-native-workflow');assert.equal(proof.headSha,head);assert.equal(proof.acceptsChangedCode,false);assert.equal(proof.authorizesChild,false);
- assert.equal(f.p.verified_sha,null);assert.equal(f.p.approved_hash,null);assert.equal(f.calls.some(c=>c.name==='project_development_review_settlement'),false);
+ assert.equal(f.p.verified_sha,null);assert.equal(f.p.approved_hash,null);assert.equal(f.calls.some(c=>c.args?.p_action==='approve'),false);
 });
 test('prior review rejects changed candidate, task, mission, scope, contract and consumed evidence associations',async()=>{
  const mutations=[
   h=>h.run.outcome.head=main,h=>h.run.binding.projectId=randomUUID(),h=>h.run.binding.contractHash='0'.repeat(64),
   h=>h.run.outcome.verification.reviewedHeadSha=main,h=>h.mission.project_id=randomUUID(),h=>h.mission.status='blocked',
   h=>h.job.mission_id=randomUUID(),h=>h.job.result.verification.testedHeadSha=main,h=>h.task.repository_id=randomUUID(),
-  h=>h.settlement.candidateSha=main,h=>h.settlement.scopeHash='0'.repeat(64),h=>h.settlement.contractHash='0'.repeat(64),
-  h=>h.settlement.consumed.verification.validation={},h=>h.settlement.receiptId=randomUUID(),h=>h.settlement.qualification.findings='FAIL original review',
  ];
  for(const mutate of mutations){const history=technicalHistory();mutate(history);const f=fixture(project(),source(),{history});await assert.rejects(f.followup.loadProjectFollowupSource(f.p));}
- const ready=technicalHistory('ready');ready.task.external.receipt.reviewed_head_sha=main;const wrong=fixture(project(),source(),{history:ready});await assert.rejects(wrong.followup.loadProjectFollowupSource(wrong.p));
+ const ready=technicalHistory();ready.task.external.receipt.reviewed_head_sha=main;const wrong=fixture(project(),source(),{history:ready});await assert.rejects(wrong.followup.loadProjectFollowupSource(wrong.p));
 });
 test('injected or absent review history cannot manufacture a technical pass or transfer prior scope',async()=>{
  const cp={...source(),technicalHistory:{headSha:head,acceptsChangedCode:true,review:{verdict:'pass'}}},f=fixture(project(),cp);assert.equal((await f.followup.loadProjectFollowupSource(f.p)).technicalHistory,null);

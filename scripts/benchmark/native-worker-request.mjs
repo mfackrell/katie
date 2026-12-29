@@ -18,7 +18,7 @@ export function nativeWorkerRequestView(request,context){
  let marked=null;try{marked=decodeProjectMarker(markers[0][1]);}catch{/* a marker that cannot be read is not the validated context */}
  if(canonical(marked)!==canonical(context))throw Error('NATIVE_WORKER_REQUEST_CONTEXT_CHANGED');
  const native=[...request.matchAll(/<!-- katie-native-developer:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ -->/g)];
- if(native.length!==1||/<!--\s*katie-native-(?:provider|task4a|benchmark)[:\s]/.test(request))throw Error('NATIVE_WORKER_REQUEST_ORDINARY_ONLY');
+ if(native.length!==1||/<!--\s*katie-native-(?!developer:)/.test(request))throw Error('NATIVE_WORKER_REQUEST_ORDINARY_ONLY');
  const inputBody=request.replace(native[0][0],'').replace(markers[0][0],'');
  const reserved=value=>value&&typeof value==='object'&&(
   value.$nativeRequestRef==='projectContext.contract'||

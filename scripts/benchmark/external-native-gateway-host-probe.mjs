@@ -13,12 +13,12 @@ mkdirSync(work);mkdirSync(socketdir);
 execFileSync('git',['init','-q',work]);
 let provider=0;const admissions=[],receipts=[];
 const db={rpc:async(name,args)=>{
- if(name==='benchmark_gateway_execution_live')return{data:true,error:null};
- if(name==='benchmark_grant_reserve'){admissions.push(args);return{data:'op-'+admissions.length,error:null};}
+ if(name==='developer_gateway_execution_live')return{data:true,error:null};
+ if(name==='developer_native_reserve'){admissions.push(args);return{data:'op-'+admissions.length,error:null};}
  throw Error('UNEXPECTED_DB_RPC');
 }};
 const server=createNativeHttpBridge({db,grantToken:'only-synthetic-'+('z'.repeat(64)),
- trialId:'synthetic-trial',executionEpoch:1,providerNamespace:'synthetic',
+ developerProjectId:'synthetic-project',executionEpoch:1,providerNamespace:'synthetic',
  upperTokens:100,clientToken:'synthetic-fixture-token',
  recordReceipt:async x=>receipts.push(x),
  upstream:Object.assign(async body=>{

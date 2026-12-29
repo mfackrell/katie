@@ -37,7 +37,6 @@ jobs:
       scenario_count: ${{ steps.task.outputs.scenario_count }}
       native: ${{ steps.task.outputs.native }}
       continues: ${{ steps.task.outputs.continues }}
-      provider_execution: ${{ steps.task.outputs.provider_execution }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,7 +63,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ github.event.issue.number || inputs.issue_number }}
           REPAIR_SMOKE: ${{ github.event_name == 'issues' && contains(github.event.issue.title, '[repair-smoke]') }}
-          EXPECT_PROVIDER_EXECUTION: ${{ github.event_name == 'issues' && startsWith(github.event.issue.title, '[agent] [provider-execution] ') }}
           KATIE_NATIVE_HANDOFF_HMAC_KEY: ${{ secrets.KATIE_NATIVE_HANDOFF_HMAC_KEY }}
         run: |
           set -euo pipefail
@@ -78,9 +76,9 @@ jobs:
           cp scripts/project-game-rules.mjs scripts/project-game-check.mjs scripts/project-context.mjs scripts/project-browser-check.mjs scripts/project-sandbox.mjs scripts/project-postgres-fixture.mjs scripts/project-regression.mjs scripts/project-test-integrity.mjs scripts/project-ci.mjs scripts/project-scope.mjs scripts/project-browser-engine.mjs scripts/project-visual-check.mjs scripts/project-perception.mjs scripts/recovery-scope.mjs "$RUNNER_TEMP/project-tools/"
           node scripts/request-envelope.mjs unpack "$RUNNER_TEMP/original-agent-request.md"
           # Ordinary owner-authored projects must not depend on benchmark files.
-          if grep -Eq -e '<!--[[:space:]]*katie-native-(benchmark|developer|task4a)[:[:space:]]' -e '<!--[[:space:]]*katie-native-provider[:[:space:]]' "$RUNNER_TEMP/original-agent-request.md"; then
+          if grep -Eq '<!--[[:space:]]*katie-native-' "$RUNNER_TEMP/original-agent-request.md"; then
             mkdir -p "$RUNNER_TEMP/native-host"
-            cp scripts/benchmark/{native-run-policy,native-checkpoint-evidence,native-verification-summary,native-runtime-capsule,native-dispatch-contract,developer-dispatch-contract,provider-execution-handoff,provider-execution-native,provider-execution-recovery,ordinary-native-authority,native-dispatch-cli,native-development-host,native-capacity-forecast,native-phase-profile,lifecycle-capacity,native-development-child,native-execution-evidence,native-wip-checkpoint,native-wip-recovery,task4a-verifier-recovery,task4a-failed-run-link,native-development-lifecycle,native-test-changes,native-visual-recovery,native-http-bridge,native-provider-receipts,native-child-preflight,native-request-admission,native-worker-request,authenticated-native-gateway,task4a-successor-envelope,paid-dollar-ceiling,native-trust-boundary,shared-native-phase,shared-native-policy,shared-native-container}.mjs "$RUNNER_TEMP/native-host/"
+            cp scripts/benchmark/{native-run-policy,native-checkpoint-evidence,native-verification-summary,native-runtime-capsule,developer-dispatch-contract,ordinary-native-authority,native-dispatch-cli,native-development-host,native-capacity-forecast,native-phase-profile,lifecycle-capacity,native-development-child,native-execution-evidence,native-wip-checkpoint,native-wip-recovery,native-development-lifecycle,native-test-changes,native-visual-recovery,native-http-bridge,native-provider-receipts,native-child-preflight,native-request-admission,native-worker-request,authenticated-native-gateway,paid-dollar-ceiling,native-trust-boundary,shared-native-phase,shared-native-policy,shared-native-container}.mjs "$RUNNER_TEMP/native-host/"
             node "$RUNNER_TEMP/native-host/native-dispatch-cli.mjs" verify "$RUNNER_TEMP/original-agent-request.md" "$RUNNER_TEMP/native-benchmark.json"
           else
             echo '{"native":false}' > "$RUNNER_TEMP/native-benchmark.json"
@@ -107,17 +105,6 @@ jobs:
             fi
           fi
           node scripts/project-context.mjs prepare "$RUNNER_TEMP/original-agent-request.md" > "$RUNNER_TEMP/project-context.json"
-          provider_execution="$(jq -r '.authorityKind == "provider-execution"' "$RUNNER_TEMP/native-benchmark.json")"
-          test "$provider_execution" = "$(jq -r '.providerExecution == true' "$RUNNER_TEMP/project-context.json")" || { echo 'Provider execution requires an authenticated native handoff'; exit 1; }
-          issue_title="$(head -n 1 "$RUNNER_TEMP/original-agent-request.md")"
-          if [[ "${EXPECT_PROVIDER_EXECUTION:-false}" == true || "$issue_title" == '[agent] [provider-execution] '* ]]; then
-            test "$provider_execution" = true || { echo 'Provider execution handoff is missing'; exit 1; }
-          fi
-          if [[ "$provider_execution" == true && "$REPAIR_SMOKE" == true ]]; then
-            echo 'Controlled fixtures are forbidden for provider execution'; exit 1
-          fi
-          echo "provider_execution=$provider_execution" >> "$GITHUB_OUTPUT"
-          node scripts/benchmark/task4a-native-gate.mjs "$RUNNER_TEMP/original-agent-request.md" "$RUNNER_TEMP/project-context.json" "$RUNNER_TEMP/native-benchmark.json"
           node scripts/recovery-scope.mjs prepare "$RUNNER_TEMP/original-agent-request.md" > "$RUNNER_TEMP/recovery-context.json"
           project="$(jq -r 'if . == null then "false" else "true" end' "$RUNNER_TEMP/project-context.json")"
           recovery="$(jq -r 'if . == null then "false" else "true" end' "$RUNNER_TEMP/recovery-context.json")"
@@ -185,8 +172,6 @@ jobs:
         if: steps.task.outputs.native == 'true'
         env:
           KATIE_NATIVE_HANDOFF_HMAC_KEY: ${{ secrets.KATIE_NATIVE_HANDOFF_HMAC_KEY }}
-          KATIE_BENCHMARK_SERVICE_ROLE_KEY: ${{ secrets.KATIE_NONFULL_STAGING_SERVICE_ROLE_KEY }}
-          NEXT_PUBLIC_SUPABASE_URL: https://iytvavgbaainnsrecmcx.supabase.co
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           KATIE_BENCHMARK_PAID_EXECUTION: ${{ vars.KATIE_BENCHMARK_PAID_EXECUTION }}
           KATIE_BENCHMARK_APPROVED_ARM_USD_CENTS: ${{ vars.KATIE_BENCHMARK_APPROVED_ARM_USD_CENTS }}
@@ -299,7 +284,6 @@ jobs:
           BRANCH: ${{ steps.task.outputs.branch }}
           NATIVE: ${{ steps.task.outputs.native }}
           CONTINUES: ${{ steps.task.outputs.continues }}
-          PROVIDER_EXECUTION: ${{ steps.task.outputs.provider_execution }}
         run: |
           set -euo pipefail
           # Candidate code never gets to select Git hooks, monitoring helpers,
@@ -328,9 +312,8 @@ jobs:
           if [[ "$NATIVE" == true ]]; then
             test -z "$(git status --porcelain)" || { echo 'Native candidate changed after trusted review'; exit 1; }
             node "$RUNNER_TEMP/project-tools/project-scope.mjs" "$RUNNER_TEMP/agent-task/AGENT_REQUEST.md" --verify-committed
-            jq -e --arg sha "$(git rev-parse HEAD)" --arg mode "$PROVIDER_EXECUTION" '
-              (if $mode == "true" then .authorityKind == "provider-execution" and .metered == false else .metered == true end) and
-              .completed == true and .reviewedHeadSha == $sha and .finalReview.verdict == "pass"
+            jq -e --arg sha "$(git rev-parse HEAD)" '
+              .metered == true and .completed == true and .reviewedHeadSha == $sha and .finalReview.verdict == "pass"
             ' "$RUNNER_TEMP/native-metered-review.json" >/dev/null || { echo 'Trusted native review SHA mismatch'; exit 1; }
           else
             git add -A
@@ -413,7 +396,6 @@ jobs:
         env:
           NATIVE: ${{ needs.build.outputs.native }}
           PROJECT: ${{ needs.build.outputs.project }}
-          PROVIDER_EXECUTION: ${{ needs.build.outputs.provider_execution }}
           CI: 'true'
           VERCEL_ENV: development
           NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
@@ -424,7 +406,7 @@ jobs:
           if [[ "${PROJECT:-false}" == true ]]; then
             # A native run has just passed the complete suite on this commit, and the release runs it again on the merged one.
             # Here a clean machine repeats the build, the browser acceptance and the tests that the change concerns.
-            scope=full; if [[ "$NATIVE" == true && "$PROVIDER_EXECUTION" != true ]]; then scope=related; fi
+            scope=full; if [[ "$NATIVE" == true ]]; then scope=related; fi
             node "$RUNNER_TEMP/project-tools/project-ci.mjs" --request "$RUNNER_TEMP/agent-task/AGENT_REQUEST.md" --output "$RUNNER_TEMP/project-acceptance.json" --scope "$scope" > agent-test.log 2>&1
           else
             { npm run typecheck && npm run ci:gate; } > agent-test.log 2>&1
@@ -720,19 +702,12 @@ jobs:
           name: native-metered-review
           path: ${{ runner.temp }}/native-review
       - name: Load native run diagnostics for the typed stop
-        if: needs.build.outputs.native == 'true' && needs.build.outputs.provider_execution != 'true'
+        if: needs.build.outputs.native == 'true'
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: native-execution-diagnostics
           path: ${{ runner.temp }}/native-diagnostics
-      - name: Load provider trial execution evidence
-        if: needs.build.outputs.provider_execution == 'true'
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: native-execution-diagnostics
-          path: ${{ runner.temp }}/provider-execution
       - name: Report success or failure to the owner issue
         shell: bash
         env:
@@ -747,7 +722,6 @@ jobs:
           FINAL: ${{ needs.final-review.outputs.verdict }}
           NATIVE: ${{ needs.build.outputs.native }}
           CONTINUES: ${{ needs.build.outputs.continues }}
-          PROVIDER_EXECUTION: ${{ needs.build.outputs.provider_execution }}
           PROJECT: ${{ needs.build.outputs.project }}
           PROJECT_ID: ${{ needs.build.outputs.project_id }}
           CONTRACT_HASH: ${{ needs.build.outputs.contract_hash }}
@@ -758,7 +732,6 @@ jobs:
           FINAL_HEAD: ${{ needs.final-review.outputs.head_sha }}
         run: |
           set -euo pipefail
-          PROVIDER_EXECUTION="${PROVIDER_EXECUTION:-false}"
           visual_review='null'
           outcome='BLOCKED — review or tests require further work'
           if [[ "$REPAIR" == 'skipped' && "$TEST" == 'true' && "$REVIEW" == 'pass' ]]; then
@@ -778,9 +751,9 @@ jobs:
             evidence="$RUNNER_TEMP/native-review/native-metered-review.json"
             outcome='BLOCKED — trusted metered native review missing or mismatched'
             if [[ "$TEST" == true && "$BUILD" == success && "$TEST_HEAD" =~ ^[a-f0-9]{40}$ ]] &&
-              jq -e --arg head "$TEST_HEAD" --arg project "$PROJECT_ID" --arg mode "$PROVIDER_EXECUTION" '
+              jq -e --arg head "$TEST_HEAD" --arg project "$PROJECT_ID" '
                 .version == 1 and
-                (if $mode == "true" then .authorityKind == "provider-execution" and .metered == false else .metered == true end) and .completed == true and
+                .metered == true and .completed == true and
                 .projectId == $project and .reviewedHeadSha == $head and
                 .finalReview.visualEvidence.passed == true and
                 .finalReview.visualEvidence.headSha == $head and
@@ -847,27 +820,10 @@ jobs:
           # receipt rather than guessing a READY status from job conclusion.
           event_outcome='BLOCKED'
           if [[ "$outcome" == READY* ]]; then event_outcome='READY'; fi
-          provider_evidence='null'
-          if [[ "$PROVIDER_EXECUTION" == true ]]; then
-            diagnostics="$RUNNER_TEMP/provider-execution/native-metered-review.json.diagnostics.json"
-            if [[ -f "$diagnostics" ]]; then
-              provider_evidence="$(jq -ec --arg run "$GITHUB_RUN_ID" '
-                select(.runId == $run) | {
-                  failure: ((.providerFailure // .failure // "")[:200]),
-                  findings: ((.lifecycleEvidence.review.findings // "")[:1600]),
-                  verification: ((.lifecycleEvidence.verification.detail // "")[:1600]),
-                  candidateHead: (.lifecycleEvidence.review.reviewedHeadSha // null),
-                  responses: (.providerUsage.responses // 0),
-                  observedTokens: (.providerUsage.observedTokens // 0),
-                  unknownUsage: (.providerUsage.unknownUsage // 0)
-                }
-              ' "$diagnostics")" || provider_evidence='null'
-            fi
-          fi
           # Typed stop of a blocked native run: the host writes it into its diagnostics; a run that
           # ended by timeout or cancel without diagnostics still gets one. Never overrides a real stop.
           stop_json='null'
-          if [[ "${NATIVE:-false}" == true && "$PROVIDER_EXECUTION" != true && "$event_outcome" == BLOCKED ]]; then
+          if [[ "${NATIVE:-false}" == true && "$event_outcome" == BLOCKED ]]; then
             diagnostics="$RUNNER_TEMP/native-diagnostics/native-metered-review.json.diagnostics.json"
             if [[ -f "$diagnostics" ]]; then
               stop_json="$(jq -ec --arg run "$GITHUB_RUN_ID" '
@@ -900,7 +856,6 @@ jobs:
             --arg repair "$REPAIR" --arg retest "$RETEST" --arg final "$FINAL" \
             --arg tested_head "$tested_head" --arg reviewed_head "$reviewed_head" \
             --argjson project_acceptance "$acceptance" \
-            --argjson provider_evidence "$provider_evidence" \
             --argjson visual_review "$visual_review" \
             --argjson stop "$stop_json" \
             '{
@@ -913,7 +868,6 @@ jobs:
               checks: { build: $build, test: $test, review: $review,
                         repair: $repair, retest: $retest, final_review: $final }
             } + (if $project_acceptance == null then {} else {projectAcceptance: $project_acceptance} end)
-              + (if $provider_evidence == null then {} else {providerExecutionEvidence: $provider_evidence} end)
               + (if $visual_review == null then {} else {visualReview: $visual_review} end)
               + (if $stop == null then {} else {stop: $stop} end)' > "$RUNNER_TEMP/agent-result.json"
           if [[ -n "$PR" ]]; then gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/agent-report.md"; fi

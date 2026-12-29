@@ -49,7 +49,6 @@ test('ordinary pre-scope appointments bind current coder/writer and independent 
  for(const mutate of [f=>{f.grants[1].scope_hash='d'.repeat(64);},f=>{f.grants[1].parent_id=randomUUID();},f=>{f.statuses[0].status='failed';},f=>{f.decisions.push(structuredClone(f.decisions[0]));},f=>{f.nodes[2].acceptance=['Changed authority'];},f=>{f.nodes[1].objective='Changed objective';},f=>{f.team[1].config.development=true;},f=>{f.project.approval_hash='d'.repeat(64);}]){
   const g=fixture();mutate(g);assert.equal(org.ordinaryCommissioningPackageRoles(g.nodes[0],g.nodes,g.team,g.decisions,g.statuses,g.grants,g.project),null);
  }
- assert.throws(()=>org.committedCommissioningPackageRoles(f.nodes[0],f.nodes,f.team,f.decisions,f.statuses,f.grants,f.project.approved_hash,value.stage,0),'Signed path still requires its original node scope binding');
 });
 
 test('ordinary newly created worker appointments execute without reuse IDs and reject identity collisions',async()=>{
@@ -71,18 +70,13 @@ test('ordinary newly created worker appointments execute without reuse IDs and r
   const f=fixture();for(const appointment of f.decisions[0].decision)delete appointment.reuseAgentId;mutate(f);
   await assert.rejects(f.run());assert.deepEqual(f.stats,{model:0,context:0});assert.equal(f.calls.some(c=>c.name==='project_org_decide'),false);
  }
- const signed=fixture();for(const appointment of signed.decisions[0].decision)delete appointment.reuseAgentId;
- for(const n of signed.nodes)n.scope_hash=signed.project.approved_hash;
- const org=signed.load('@/lib/projects/organization'),stage=org.codingCapacityManagerStage(signed.nodes[0],signed.nodes,signed.grants,signed.project.approved_hash);
- assert.throws(()=>org.committedCommissioningPackageRoles(signed.nodes[0],signed.nodes,signed.team,signed.decisions,signed.statuses,signed.grants,signed.project.approved_hash,stage,0),'Signed commissioning must still have explicit reuse IDs');
 });
 
 test('package SMART preflight separates raw coding16k, existing composition48k and game-review96k without altering declared inventories',()=>{
  const f=fixture(),smart=f.load('@/lib/projects/smart-diagnostics'),before=JSON.stringify(f.command);
- const capacity=(providerControlled=false)=>smart.commissioningSmartCapacity(f.nodes[0],f.project,f.nodes,f.team,[],f.command,providerControlled);
+ const capacity=()=>smart.commissioningSmartCapacity(f.nodes[0],f.project,f.nodes,f.team,[],f.command);
  const ordinary=capacity();assert.deepEqual(plain(ordinary.workers[0].roleContextChars),{development:16000,compose:48000});assert.deepEqual(plain(ordinary.workers[1].roleContextChars),{review:96000});
  assert.deepEqual(plain(smart.smartPackageCapacityFields(f.command,ordinary)),[]);assert.equal(JSON.stringify(f.command),before);
- const signed=capacity(true);assert.ok(smart.smartPackageCapacityFields(f.command,signed).some(e=>e.field==='tasks.compose.contextChars'));assert.ok(smart.smartPackageCapacityFields(f.command,signed).some(e=>e.field==='tasks.review.contextChars'));
  f.command.tasks.development.inventory[0].contextChars=16000;
  assert.ok(smart.smartPackageCapacityFields(f.command,ordinary).some(e=>e.field==='tasks.development.contextChars'),'Coder cannot borrow its composition envelope');
  f.command.tasks.development.inventory[0].contextChars=12119;f.command.tasks.development.maxAssignments=2;
@@ -149,7 +143,7 @@ test('a package whose coding start does not fit is refused before the decision i
  }
 });
 
-test('the workers that carry the project are offered only to its Project Director, and only for the whole approved plan',async()=>{
+test('the workers that carry the project are offered only to its Project Director, and only for the approved increment it is at',async()=>{
  const {staffedPackageRoles}=modules()('@/lib/projects/organization'),grant=(node_id,paths,scope_hash='approved')=>({node_id,paths,scope_hash});
  const given=()=>({principal:{id:'root',kind:'project_director'},nodes:['dev','qa'].map(id=>({id,parent_id:'root',kind:'worker'})),
   grants:[grant('root',['app/','lib/']),grant('dev',['app/'])],
@@ -159,11 +153,12 @@ test('the workers that carry the project are offered only to its Project Directo
  for(const [name,change] of [
   ['nobody holds files yet',g=>{g.grants.pop();}],
   ['the files belong to an earlier scope',g=>{for(const held of g.grants)held.scope_hash='earlier';}],
-  ['a plan in several milestones',g=>{g.project.spec.milestones.push({});}],
-  ['a Functional Director',g=>{g.principal.kind='manager';}],
-  ['a later increment',g=>{g.project.milestone_index=1;}],
+  ['another lead',g=>{g.principal.kind='manager';}],
+  ['an increment that is not in the plan',g=>{g.project.milestone_index=1;}],
   ['a scope that is not approved',g=>{g.project.approval_hash='other';}],
  ]){const g=given();asked=0;change(g);assert.equal(await read(g),null,name);assert.equal(asked,0,name+': the staff is not read');}
+ const second=given();second.project.spec.milestones.push({});second.project.milestone_index=1;
+ assert.equal((await read(second)).roles.milestoneIndex,1,'every approved increment has its own package');
  const elsewhere=given();elsewhere.grants[1]=grant('dev',[]);elsewhere.grants.push(grant('qa',['app/']));
  assert.equal(await read(elsewhere),null,'the developer itself holds no files');
 });

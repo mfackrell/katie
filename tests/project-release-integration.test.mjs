@@ -15,7 +15,7 @@ import {
 import {
   assertReleaseChanges, buildReleaseIntegration, buildStep, checkReleaseIntegration, checkStep, pushStep, releaseCommitMessage,
 } from '../scripts/project-release-integrate.mjs';
-import {encodeNativeHandoff} from '../scripts/benchmark/native-dispatch-contract.mjs';
+import {encodeDeveloperHandoff} from '../scripts/benchmark/developer-dispatch-contract.mjs';
 
 const KEY = randomBytes(32).toString('hex');
 const hex = n => randomBytes(n).toString('hex');
@@ -45,9 +45,9 @@ test('release handoff: authenticated before it is read, strict, short-lived and 
   const undomained = createHmac('sha256', KEY).update(content).digest('base64url');
   assert.throws(() => readReleaseHandoff(content + '.' + undomained, KEY, now), /PROJECT_RELEASE_HANDOFF_UNAUTHENTICATED/);
   assert.equal(createHmac('sha256', KEY).update(RELEASE_HANDOFF_DOMAIN + '\0' + content).digest('base64url'), signed);
-  const native = encodeNativeHandoff({taskId: randomUUID(), trialId: randomUUID(), approvalId: randomUUID(), projectId: randomUUID(),
-    contractHash: hex(32), benchmarkContractHash: hex(32), baselineSha: hex(20), expiresAt: now + 60000}, KEY);
-  const nativeToken = /katie-native-benchmark:([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/.exec(native)[1];
+  const native = encodeDeveloperHandoff({taskId: randomUUID(), accountId: randomUUID(), approvalId: randomUUID(), projectId: randomUUID(),
+    scopeHash: hex(32), contractHash: hex(32), baselineSha: hex(20), releaseSha: hex(20), expiresAt: now + 60000}, KEY);
+  const nativeToken = /katie-native-developer:([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/.exec(native)[1];
   assert.throws(() => readReleaseHandoff(nativeToken, KEY, now), /PROJECT_RELEASE_HANDOFF_UNAUTHENTICATED/);
 
   // Expiry is reported as such only for an authentic handoff, with the identity the server needs to dispatch again.

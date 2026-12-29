@@ -1,12 +1,11 @@
-import {projectVisualAcceptance,boundAssessmentVisualReview,type AcceptedAssessmentVisualContext} from './visual-acceptance';
-import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
-import {advanceDeployedPreview,verifyDeployedPreview,PreviewAccessUnavailable} from '@/lib/projects/preview';
+import {projectVisualAcceptance} from './visual-acceptance';
+import {advanceDeployedPreview,PreviewAccessUnavailable} from '@/lib/projects/preview';
 import {databaseAcceptanceStore} from './deployed-acceptance';
 import { Octokit } from '@octokit/rest';
 import { getSupabaseAdminClient } from '@/lib/data/supabase/admin';
 import { readMission } from '@/lib/missions/store';
 import { readTask } from '@/lib/agents/store';
-import { developmentPreview, dispatchOwnerRenewedNativeDevelopment, maintainDeliveryAuthorizations, recoverUnusedNativeStartup, projectAcceptanceSchema, reconcileDevelopment, retryImmutableProjectVerification, loadRetainedReviewSettlement, retainedDevelopmentEvidence } from '@/lib/agents/development';
+import {developmentPreview,dispatchOwnerRenewedNativeDevelopment,maintainDeliveryAuthorizations,projectAcceptanceSchema,reconcileDevelopment,retryImmutableProjectVerification} from '@/lib/agents/development';
 import { parseJSON } from '@/lib/missions/types';
 import { validateProjectPlan, requireDefinition, statementsOf, digest, projectPlanSchema, singleIncrement } from './contract';
 import {projectAssessmentEvidence} from './game-evidence';
@@ -17,7 +16,6 @@ import {enrichResourceForecast} from './resource-economics.mjs';
 import {provisionalSpecialistPlan} from './specialist-resource-plan.mjs';
 import {runSpecialistResourceBatch} from './specialist-dispatch';
 import {announceBlockedRecoveryResources} from './recovery-budget';
-import {recoverSpecificationRoute} from './specification-route-recovery';
 import { projectRpc, projectRuns, milestoneEvidence, acceptanceBinding, getDevelopmentProjectContext, type Project, type Run } from './store';
 import {FINDINGS_ROOM,StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
 import { ownerStatements } from './definition-of-done';
@@ -26,16 +24,7 @@ import {runProjectRelease} from './release';
 import {resumeStandingProjects,type StandingDb,type StandingStart} from './standing-authorization';
 import {preflightManagementContext} from './management-context-preflight';
 import {organizationProjectEvidence} from './organization';
-export async function baseline(p: Project, providerControlled=false) {
- let fullBaseline:string|null=null;
- if(!providerControlled&&p.profile==='game'){
-  const binding=await loadFullBenchmarkBinding(getSupabaseAdminClient(),p.id,process.env);
-  if(binding){
-   if(!/^[a-f0-9]{40}$/.test(binding.baseline_sha)||!/^[a-f0-9]{64}$/.test(binding.benchmark_contract_hash)||binding.model!=='gpt-5.3-codex')throw Error('Full benchmark frozen project binding is invalid');
-   if(p.baseline_sha&&p.baseline_sha!==binding.baseline_sha)throw Error('Full benchmark baseline differs from the saved project baseline');
-   fullBaseline=binding.baseline_sha;
-  }
- }
+export async function baseline(p: Project) {
  if (!p.repository_id)
     return null; const { data: r, error } = await getSupabaseAdminClient().from('repo_sync_runs').select('repository_full_name').eq('id', p.repository_id).maybeSingle<{
     repository_full_name: string;
@@ -55,12 +44,12 @@ export async function baseline(p: Project, providerControlled=false) {
  if(followup){
   if(followup.source.repositoryFullName?.toLowerCase()!==r.repository_full_name.toLowerCase())throw Error('Follow-up source repository differs from the connected target');
   const pinned=projectFollowupBaseline(followup);
-  if(p.baseline_sha&&p.baseline_sha!==pinned || fullBaseline&&fullBaseline!==pinned)throw Error('Follow-up baseline differs from the immutable source');
+  if(p.baseline_sha&&p.baseline_sha!==pinned)throw Error('Follow-up baseline differs from the immutable source');
   const commit=await gh.repos.getCommit({owner,repo,ref:pinned});
   if(commit.data.sha!==pinned)throw Error('Exact follow-up source commit is unavailable');
   return pinned;
  }
- if(p.verified_sha&&p.baseline_sha)return p.baseline_sha;if(fullBaseline)return fullBaseline;const b = await gh.repos.getBranch({ owner, repo, branch: 'main' }); return b.data.commit.sha; }
+ if(p.verified_sha&&p.baseline_sha)return p.baseline_sha;const b = await gh.repos.getBranch({ owner, repo, branch: 'main' }); return b.data.commit.sha; }
 // The instruction of a mission holds 12,000 characters, and the planning text below needs up to 3,200 of them. When the rest is longer, the direction and
 // the accepted results move to the evidence of the mission, and with them the owner's clarifications when these words alone need the room. Evidence is
 // limited too: a direction and results that are too long for it are shortened, the owner's words never.
@@ -85,13 +74,6 @@ function packageRepairUnavailable(limit: unknown) {
 
 const startDb = () => getSupabaseAdminClient() as unknown as StartDb;
 
-type Continuation={id:string;plan_hash:string;deadline:string;plan:{version?:number;lifecycleProposalId?:string;capacityRenewal?:boolean;cumulativeTokenCap?:number;kind?:string;developmentRemainingTokens?:number;developmentSpentTokens?:number;specificationTokens:number;developmentTokens:number;assessmentTokens:number;additionalTokenCap:number}};
-async function activeContinuation(p: Project, providerControlled: boolean): Promise<Continuation | null> {
-    if(providerControlled||p.profile!=='game'||process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT!=='production'||!await loadFullBenchmarkBinding(getSupabaseAdminClient(),p.id,process.env))return null;
-    return projectRpc<Continuation|null>('benchmark_active_full_continuation',{p_project:p.id});
-}
-const continuationEvidence = (continuation: Continuation | null) => continuation?{benchmarkContinuationId:continuation.id,benchmarkContinuationPlanHash:continuation.plan_hash}:{};
-
 // The findings of a repair that is due and has not started: the newest start or
 // repair event of the project is a repair of this scope and milestone. The text
 // of the project detail is no source for them, because a stop replaces it.
@@ -109,8 +91,8 @@ async function pendingFindings(p: Project, runs: Run[]): Promise<string[] | null
 }
 // The coding start the project waits for, complete and measured. Its findings
 // are packed into the room that the same start leaves for them.
-async function pendingDevelopmentStart(p: Project, runs: Run[], source: string, continuation: Continuation | null) {
-    const compose=(findings:string|null)=>{const start=developmentStart(p,source,findings);return {objective:start.objective,evidence:{...start.evidence,...continuationEvidence(continuation)}};};
+async function pendingDevelopmentStart(p: Project, runs: Run[], source: string) {
+    const compose=(findings:string|null)=>{const start=developmentStart(p,source,findings);return {objective:start.objective,evidence:{...start.evidence}};};
     const measure=(start:ReturnType<typeof compose>)=>measureStart(startDb(),p,'development',start.objective,start.evidence);
     const findings=await pendingFindings(p,runs);
     const start=compose(findings?packFindings(findings,await measure(compose('x'.repeat(FINDINGS_ROOM)))):null);
@@ -118,8 +100,6 @@ async function pendingDevelopmentStart(p: Project, runs: Run[], source: string, 
 }
 
 async function advance(p: Project) {
-    const providerControlled=p.organization_version===1
-      &&await projectRpc<boolean>('project_provider_mode',{p_project:p.id});
     if(p.organization_version===1){
       const management=await projectRpc<{blocked?:string;detail?:string;handled?:boolean}|null>('project_org_schedule',{p_project:p.id,p_lease:p.lease});
       if(management?.handled)return;
@@ -130,7 +110,7 @@ async function advance(p: Project) {
     }
     const finish = (action: string, data: Record<string, unknown> = {}) => projectRpc<boolean>('finish_work_project', { p_id: p.id, p_lease: p.lease, p_action: action, p_data: ['block','input'].includes(action) ? {...data, impediment: data.impediment ?? projectImpediment(p,String(data.detail??'Required evidence unavailable'))} : data });
     // Where usage is only recorded (project_usage_metered), no figure below stops the project, and its plan is revised until it is approved.
-    const isCovered=async()=>!providerControlled&&p.organization_version===1&&await projectRpc<boolean>('project_usage_metered',{p_project:p.id})===true;
+    const isCovered=async()=>p.organization_version===1&&await projectRpc<boolean>('project_usage_metered',{p_project:p.id})===true;
     // A start or a plan that does not fit is a named stop with its numbers. It
     // is measured again before it is lifted.
     const tooLarge = (capacity: StartCapacity) => {
@@ -145,31 +125,27 @@ async function advance(p: Project) {
         return tooLarge({version:1,fits:false,checks:[{name,chars,limit}]});
     };
     const runs = await projectRuns(p.id);
-    const visualGate=async(verification:unknown,preflight=false)=>{
-      const context=preflight&&providerControlled?await projectRpc<AcceptedAssessmentVisualContext|null>('project_org_accepted_assessment_visual_context',{p_project:p.id}):null;
-      const checked=await projectVisualAcceptance(p,verification,context,databaseAcceptanceStore(projectRpc));
+    const visualGate=async(verification:unknown)=>{
+      const checked=await projectVisualAcceptance(p,verification,databaseAcceptanceStore(projectRpc));
       // Capture still in progress across ticks (or retrying an infrastructure fault): wait, never block.
       if(checked.waiting){await finish('wait',{detail:checked.detail});return checked;}
-      if(!checked.passed&&!checked.pendingAssessmentReview)await finish('block',{detail:checked.detail,visualAcceptance:checked.visualAcceptance,...(checked.infrastructure?{infrastructure:checked.infrastructure}:{}),
+      if(!checked.passed)await finish('block',{detail:checked.detail,visualAcceptance:checked.visualAcceptance,...(checked.infrastructure?{infrastructure:checked.infrastructure}:{}),
         impediment:projectImpediment(p,checked.detail,['Inspected the exact current deployed visual matrix and saved native screenshot-review receipt.'],'Resolve the documented visual failure or missing independent screenshot evidence within existing project authority. Additional scope, retries or budget are not authorized by this check.')});
       return checked;
     };
     let assessmentVisual:Awaited<ReturnType<typeof projectVisualAcceptance>>|null=null;
     const game=p.profile==='game';
-    const continuation=await activeContinuation(p,providerControlled);
-    let source=await projectSource(p,providerControlled);
+    let source=await projectSource(p);
     if (p.active_mission_id) {
         const current = await readMission(p.active_mission_id);
         const m = current.mission;
         // A management session that committed its decisions after this pass had claimed the project gave it back to the mission it decided
         // about. Its result is no plan and no report: the next pass reads that mission.
-        if (!providerControlled && p.organization_version === 1 && (m.project_kind === 'management' || m.project_kind === 'organization_work')) {
+        if (p.organization_version === 1 && (m.project_kind === 'management' || m.project_kind === 'organization_work')) {
             await finish('wait', { detail: 'Delegated organization management is progressing.' });
             return;
         }
         if (m.status === 'awaiting_approval') {
-            // Never try to modify an admitted signed package assignment.
-            if(typeof (m.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string')throw Error('Signed package development is stranded in obsolete approval state');
             const r = runs.find(r => r.mission_id === m.id);
             if (!r?.binding || p.approved_hash !== p.approval_hash)
                 throw Error('Coding requires the exact approved project scope');
@@ -192,7 +168,7 @@ async function advance(p: Project) {
             // Verification infrastructure failures must not spend another coding
             // cycle. Re-dispatch independent tests/review for the exact saved PR
             // head; keep the original mission and approval.
-            if(!providerControlled&&p.phase==='development'&&m.status==='blocked'){
+            if(p.phase==='development'&&m.status==='blocked'){
                 const failedDevelopment=current.jobs.find(j=>j.role==='development'&&j.status==='failed');
                 if(failedDevelopment){
                     try {
@@ -208,7 +184,7 @@ async function advance(p: Project) {
             const failedCoordinator=current.jobs.find(j=>j.status==='failed'&&j.role!=='development');
             // In organization projects the responsible manager first decides a
             // failed job's one bounded rerun; the project waits for that decision.
-            if(failedCoordinator&&p.organization_version===1&&!providerControlled&&await projectRpc<boolean>('project_org_manager_attention',{p_mission:m.id})){
+            if(failedCoordinator&&p.organization_version===1&&await projectRpc<boolean>('project_org_manager_attention',{p_mission:m.id})){
                 await finish('wait',{detail:'A failed '+p.phase+' assignment waits for its responsible manager\'s bounded decision.'});return;
             }
             if(failedCoordinator){await finish('block',{detail:'The '+p.phase+' worker failed before its result could be verified: '+String(failedCoordinator.result?.detail??failedCoordinator.detail??'Unknown coordinator failure')+'. Prior work and charges remain saved; this is not evidence that the implementation needs another coding job.'});return;}
@@ -250,7 +226,7 @@ async function advance(p: Project) {
             // assessment against its recorded review and reopens the package that
             // carries the verified head. Its manager decides the one bounded repair;
             // the reopen itself spends no cycle, attempt or usage.
-            if (p.organization_version === 1 && !providerControlled && m.status === 'blocked' && assessmentRepair) {
+            if (p.organization_version === 1 && m.status === 'blocked' && assessmentRepair) {
                 const reopened = await projectRpc<IndependentFailureReopen | null>('project_org_reopen_verified_package', { p_project: p.id, p_lease: p.lease, p_source: 'assessment_review' });
                 if (reopened?.reopened !== true) { await finish('block', { detail: packageRepairUnavailable(reopened?.limit) }); return; }
                 await finish('wait', { detail: 'Final assessment failed; the responsible manager decides the bounded repair of the package that carries the verified head.' });
@@ -259,23 +235,23 @@ async function advance(p: Project) {
             // Never turn a blocked research/specification/review coordination failure
             // into another coding job. Only a failed development deliverable with
             // actionable reviewer findings is eligible for one targeted repair.
-            if (!providerControlled && m.status === 'blocked' && p.approved_hash && p.approved_hash === p.approval_hash && currentStage && repairFindings.length &&
+            if (m.status === 'blocked' && p.approved_hash && p.approved_hash === p.approval_hash && currentStage && repairFindings.length &&
                 p.cycles < p.max_cycles && attempts < 2 && (assessmentRepair ||
                     p.phase === 'development' && current.jobs.some(j => j.role === 'development' && j.status === 'completed'))) {
                 await finish('retry', { detail: 'TARGETED REPAIR ONLY. Preserve approved scope and verified prior milestones. Fix these reviewer findings: ' + repairFindings.join('\n'), findings: repairFindings, failed_mission: m.id });
                 return;
             }
-            if(!providerControlled&&m.status==='blocked'&&p.phase==='research'&&await projectRpc<boolean>('recover_project_research',{p_id:p.id,p_lease:p.lease}))return;
+            if(m.status==='blocked'&&p.phase==='research'&&await projectRpc<boolean>('recover_project_research',{p_id:p.id,p_lease:p.lease}))return;
             // A lifecycle mission stopped only by its own window waits for its
             // manager's governed commissioning, which may reopen it within the
             // project, manager and worker deadlines.
-            if(p.organization_version===1&&!providerControlled&&m.status==='blocked'
+            if(p.organization_version===1&&m.status==='blocked'
                 &&await projectRpc<boolean>('project_org_mission_reopenable',{p_mission:m.id})
                 &&await projectRpc<boolean>('project_org_manager_attention',{p_mission:m.id})){
                 await finish('wait',{detail:'The '+p.phase+' window ended; its responsible manager decides whether to reopen it within the project deadline.'});return;
             }
             // The refusal was saved after this pass had asked the scheduler: the plan is revised as at every other pass.
-            if (p.phase === 'specification' && m.status === 'blocked' && !providerControlled && await projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease})) return;
+            if (p.phase === 'specification' && m.status === 'blocked' && await projectRpc<boolean>('project_org_revise_plan',{p_project:p.id,p_lease:p.lease})) return;
             await finish('block', { detail: 'A project milestone is blocked: ' + (notes || m.detail || m.status) });
             return;
         }
@@ -310,11 +286,7 @@ async function advance(p: Project) {
             // longer project text was there to be used: the reviewed plan is measured with the text as it is.
             const capacity = await planCapacity(startDb(),p,spec,{source,projectText:0});
             if(!capacity.fits){if(!await revise(startCapacityDetail(capacity)))await tooLarge(capacity);return;}
-            const base = await baseline(p,providerControlled);
-            if(providerControlled){
-                await finish('spec',{spec,baseline:base,capacity,detail:'Specification independently reviewed. Awaiting approval of the exact coding scope.'});
-                return;
-            }
+            const base = await baseline(p);
             const scopeForecast=estimateProjectResources(spec,p.objective+' '+p.clarifications);
             const db=getSupabaseAdminClient();
             // Missing or unverified costs must never block reviewed requirements.
@@ -391,14 +363,7 @@ async function advance(p: Project) {
             // Without it the deployed check runs again; no repair, cycle or attempt is spent.
             if(!p.preview?.browserAcceptance?.passed){await finish('preview',{...live,url});return;}
             if(live.deploymentId!==p.preview.deploymentId||live.statusId!==p.preview.statusId||url!==p.preview.url){await finish('preview',{...live,url});return;}
-            const visualAuthorization=(m.project_evidence as {acceptedAssessmentAuthorizationId?:unknown}|null)?.acceptedAssessmentAuthorizationId;
-            const assessmentReview=visualAuthorization?current.jobs.find(job=>job.role==='review'&&job.job_key==='review'&&job.status==='completed'&&job.result?.verdict==='pass'):undefined;
-            const visualContext=visualAuthorization?await projectRpc<AcceptedAssessmentVisualContext|null>('project_org_accepted_assessment_visual_context',{p_project:p.id}):null;
-            if(visualAuthorization){
-              if(!visualContext||visualContext.authorizationId!==visualAuthorization||!assessmentReview||!boundAssessmentVisualReview(p,visualContext,assessmentReview.result,assessmentReview.id)){
-                await finish('block',{detail:'Final assessment lacks a bound independent six-profile screenshot review and settled provider receipt. Accepted technical implementation remains intact.'});return;
-              }
-            }else if(!(await visualGate(finalRun.outcome.verification)).passed)return;
+            if(!(await visualGate(finalRun.outcome.verification)).passed)return;
             await finish('complete', {
                 result: projectClosure(p,url,p.organization_version===1&&await projectRpc<boolean>('project_release_authorized',{p_project:p.id})===true), preview: { ...live, url },
                 verified_head: p.verified_sha, reviewedMissionId:m.id,
@@ -408,7 +373,6 @@ async function advance(p: Project) {
                     verifiedSha:p.verified_sha, approvedScopeHash:p.approved_hash,
                     finalContractHash:digest(p.spec!.finalContract),
                     browserAcceptance:p.preview.browserAcceptance,
-                    ...(assessmentReview?{assessmentVisual:{assignmentId:assessmentReview.id,visualAcceptance:assessmentReview.result!.visualAcceptance,visualReview:assessmentReview.result!.visualReview,visualReviewReceipt:assessmentReview.result!.visualReviewReceipt}}:{}),
                 },
             });
             return;
@@ -451,30 +415,30 @@ async function advance(p: Project) {
             // In organization projects the database verifies the failed deployed
             // check against its stored acceptance units and reopens the package
             // that carries the verified head; its manager decides the bounded repair.
-            if(p.organization_version===1&&!providerControlled&&failed.length){
+            if(p.organization_version===1&&failed.length){
               const reopened=await projectRpc<IndependentFailureReopen|null>('project_org_reopen_verified_package',{p_project:p.id,p_lease:p.lease,p_source:'deployed_browser'});
               if(reopened?.reopened!==true){await finish('block',{detail:packageRepairUnavailable(reopened?.limit)});return;}
               await finish('wait',{detail:'Actual deployed browser acceptance failed; the responsible manager decides the bounded repair of the package that carries the verified head.'});
               return;
             }
             const attempts=runs.filter(r=>r.kind==='development'&&r.milestone_index===p.spec!.milestones.length-1).length;
-            await finish(!providerControlled&&p.cycles<p.max_cycles&&attempts<2?'retry':'block',{detail:'Actual deployed browser acceptance failed. Repair the unmet original requirements: '+failures,findings:result.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail)});
+            await finish(p.cycles<p.max_cycles&&attempts<2?'retry':'block',{detail:'Actual deployed browser acceptance failed. Repair the unmet original requirements: '+failures,findings:result.checks.filter(c=>!c.passed).map(c=>c.name+': '+c.detail)});
         }catch(error){if(error instanceof PreviewAccessUnavailable){await finish('block',{detail:error.message,impediment:projectImpediment(p,error.message,[`Attempted approved acceptance against ${p.preview.url}.`],`Restore access to the approved preview ${p.preview.url} through the existing authenticated connection.`)});return;}throw error;}
         return;
     }
     if(p.phase==='assessment'&&!p.active_mission_id){
       const finalRun=[...runs].reverse().find(r=>r.kind==='development'&&r.outcome?.head===p.verified_sha);
-      assessmentVisual=await visualGate(finalRun?.outcome?.verification,true);
-      if(!assessmentVisual.passed&&!assessmentVisual.pendingAssessmentReview)return;
+      assessmentVisual=await visualGate(finalRun?.outcome?.verification);
+      if(!assessmentVisual.passed)return;
     }
     const covered=await isCovered();
-    const recovery=!providerControlled&&p.phase==='specification'&&!p.active_mission_id
+    const recovery=p.phase==='specification'&&!p.active_mission_id
       ? await loadSpecificationRecovery(p.id,runs,source,covered) : null;
-    if(recovery?.hasPriorDraft&&!recovery.checkpoint&&!continuation){
+    if(recovery?.hasPriorDraft&&!recovery.checkpoint){
       await finish('block',{detail:'Saved specification artifacts fail current validation; full regeneration is not authorized.',
         impediment:projectImpediment(p,'No valid saved specification checkpoint',recovery.diagnostics.map(d=>d.sourceJobId+': '+d.detail),'Repair the recorded validation failures against the retained source artifacts.')});return;
     }
-    if(recovery?.fingerprint&&!continuation){
+    if(recovery?.fingerprint){
       const {data:previous,error}=await getSupabaseAdminClient().from('project_events').select('id')
         .eq('project_id',p.id).eq('event','specification_recovery_dispatched')
         .eq('data->>recoveryKey',specificationRecoveryKey(recovery.checkpoint!.fullSpecificationHash,p.objective,p.clarifications)).limit(1);
@@ -485,16 +449,11 @@ async function advance(p: Project) {
     // expensive child mission. Superseded scope revisions are not failed work.
     const attempts = runs.filter(r => r.kind === p.phase && r.milestone_index === p.milestone_index &&
         !r.outcome?.superseded);
-    if (attempts.length >= 3 && !p.active_mission_id && !recovery?.checkpoint&&!continuation) {
+    if (attempts.length >= 3 && !p.active_mission_id && !recovery?.checkpoint) {
         // A checkpoint recovery is a one-time, explicitly budget-fenced
         // exception to the historical failures watchdog. It authorizes ONE
         // new specification child, not infinite repeats of a failing phase.
         let checkpointPending=false;
-        // The native receipt binds one diagnosed pre-host failure to the exact
-        // already-commissioned correction. It cannot reset attempts or budgets.
-        if(providerControlled&&p.phase==='development'){
-            checkpointPending=await projectRpc<boolean>('project_org_package_preflight_watchdog_pending',{p_project:p.id,p_lease:p.lease});
-        }
         if(game&&p.phase==='specification'){
             const {data:checkpoints,error:checkpointError}=await getSupabaseAdminClient()
                 .from('project_events').select('created_at')
@@ -513,7 +472,7 @@ async function advance(p: Project) {
         }
         }
     }
-    if(!providerControlled&&!covered){
+    if(!covered){
         // Do not spawn more research or planning jobs when cumulative spend has
         // consumed the aggregate budget. SQL reservations remain authoritative.
         const { data: spend, error: spendError } = await getSupabaseAdminClient().from('agent_missions')
@@ -524,23 +483,7 @@ async function advance(p: Project) {
         // rather than double-charging every completed call.
         const charged = ((spend ?? []) as Array<{actual_tokens: number | null;reserved_tokens:number | null}>).reduce((total: number, m) => total +
             Math.max(0, Number(m.actual_tokens ?? 0), Number(m.reserved_tokens ?? 0)), 0);
-        const assessmentTokens=p.phase==='specification'&&process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT==='production'
-          ?await projectRpc<number>('benchmark_project_assessment_cap',{p_project:p.id}):120000;
-        const continuationPlan=continuation?.plan;
-        if(continuation){
-          const plan=continuationPlan;
-          const renewal=plan?.kind==='development-renewal';
-          const valid=plan&&(renewal
-            ? p.phase==='assessment'&&plan.specificationTokens===0&&([120000,170000,373279].includes(plan.developmentTokens)||(plan.version===6&&plan.capacityRenewal===true&&plan.developmentTokens===448279&&plan.cumulativeTokenCap===625000)||(plan.version===7&&typeof plan.lifecycleProposalId==='string'&&/^[a-f0-9]{64}$/.test(plan.lifecycleProposalId)&&Number.isSafeInteger(plan.developmentTokens)&&plan.developmentTokens>0))&&(plan.version===7?Number.isSafeInteger(plan.assessmentTokens)&&plan.assessmentTokens>=60000:plan.assessmentTokens===60000)
-              &&Number.isInteger(plan.developmentRemainingTokens)&&Number.isInteger(plan.developmentSpentTokens)
-              &&Number(plan.developmentRemainingTokens)>0&&Number(plan.developmentSpentTokens)>=0
-              &&Number(plan.developmentRemainingTokens)+Number(plan.developmentSpentTokens)===plan.developmentTokens
-              &&(plan.version===7?Number.isSafeInteger(plan.additionalTokenCap)&&plan.additionalTokenCap>0:Number(plan.developmentRemainingTokens)+plan.assessmentTokens===plan.additionalTokenCap)
-            : [plan.specificationTokens,plan.developmentTokens,plan.assessmentTokens,plan.additionalTokenCap].every(n=>Number.isInteger(n)&&n>0)
-              &&plan.specificationTokens+plan.developmentTokens+plan.assessmentTokens===plan.additionalTokenCap);
-          if(!valid)throw Error('Saved continuation stage allocations unavailable');
-        }
-        const specAdmission=p.phase==='specification'&&continuationPlan?{missionTokens:continuationPlan.specificationTokens,futureTokens:continuationPlan.developmentTokens+continuationPlan.assessmentTokens,requiredTokens:continuationPlan.additionalTokenCap,requiredMissionSlots:3}:p.phase==='specification'?specificationProjectAdmission(Boolean(recovery?.checkpoint),recovery?.checkpoint?projectPlanSchema.parse(parseJSON(recovery.checkpoint.text)).milestones.length:1,assessmentTokens):null;
+        const specAdmission=p.phase==='specification'?specificationProjectAdmission(Boolean(recovery?.checkpoint),recovery?.checkpoint?projectPlanSchema.parse(parseJSON(recovery.checkpoint.text)).milestones.length:1,120000):null;
         const requiredTokens=specAdmission?.requiredTokens??8000;
         if (p.token_allowance - charged < requiredTokens || (specAdmission&&runs.length+specAdmission.requiredMissionSlots>p.max_missions)) {
             await finish('block', { detail: specAdmission?`Mandatory ${p.phase} stages require ${requiredTokens} tokens; ${Math.max(0,p.token_allowance-charged)} remain of ${p.token_allowance} after ${charged} charged. Required mission slots: ${specAdmission.requiredMissionSlots}; available: ${p.max_missions-runs.length}. Prior work is retained; owner resource approval is required before a new mission.`:'Aggregate project token budget has fewer than 8,000 uncommitted tokens. Previous work is retained; a new mission is not authorized.' });
@@ -579,19 +522,19 @@ async function advance(p: Project) {
         objective = specificationObjective(p,source,Boolean(priorSource),covered);
     }
     else if (p.phase === 'development')
-        ({objective,evidence:projectEvidence,capacity}=await pendingDevelopmentStart(p,runs,source,continuation));
+        ({objective,evidence:projectEvidence,capacity}=await pendingDevelopmentStart(p,runs,source));
     else if (p.phase === 'assessment') {
         const final = [...evidence].reverse().find(e => e.phase === 'development');
         const visual=assessmentVisual?.visualAcceptance&&!(p.preview?.browserAcceptance as Record<string,unknown>|undefined)?.visualAcceptance?assessmentVisual.visualAcceptance:undefined;
         let receipts: ReturnType<typeof projectAssessmentEvidence>;
         try{receipts=projectAssessmentEvidence(p,evidence.map(e=>({phase:e.phase,index:e.index,status:e.missionStatus,head:e.evidence?.head})),final?.evidence??null,visual);}
         catch(error){await refusedForSize(error,'assessment.evidence');return;}
-        projectEvidence={...receipts,...(assessmentVisual?.pendingAssessmentReview?{visualReviewPending:true}:{} )};
+        projectEvidence={...receipts};
         objective = assessmentObjective(p,source);
     }
     else
         throw Error('Unknown project phase');
-    const ownEvidence={...(projectEvidence as Record<string,unknown>??{}),...(planning?.evidence??{}),...(covered&&p.phase==='specification'?{planRevision:true,ownerStatements:ownerStatements(p.objective,p.clarifications)}:{}),...continuationEvidence(continuation)};
+    const ownEvidence={...(projectEvidence as Record<string,unknown>??{}),...(planning?.evidence??{}),...(covered&&p.phase==='specification'?{planRevision:true,ownerStatements:ownerStatements(p.objective,p.clarifications)}:{})};
     let startEvidence:Record<string,unknown>=ownEvidence;
     const measure=(text:string)=>measureStart(startDb(),p,p.phase as StartKind,text,startEvidence);
     // A start takes the longest form of its predecessor that it has room for.
@@ -618,8 +561,7 @@ async function measureStoppedStart(request: {projectId:string;phase:string}): Pr
     if(p.phase!==request.phase)throw Error('The project left the phase of this stop');
     if(p.phase==='approval'&&p.spec)return {server:await planCapacity(startDb(),p,p.spec,{projectText:0})};
     if(p.phase==='development'&&!p.active_mission_id){
-        const providerControlled=p.organization_version===1&&await projectRpc<boolean>('project_provider_mode',{p_project:p.id});
-        const {capacity,...start}=await pendingDevelopmentStart(p,await projectRuns(p.id),await projectSource(p,providerControlled),await activeContinuation(p,providerControlled));
+        const {capacity,...start}=await pendingDevelopmentStart(p,await projectRuns(p.id),await projectSource(p));
         return {server:capacity,...start};
     }
     if(p.phase!=='specification'||!p.active_mission_id)return {};
@@ -631,7 +573,6 @@ async function measureStoppedStart(request: {projectId:string;phase:string}): Pr
 }
 async function reconcileParkedDispatch() {
     if(await dispatchOwnerRenewedNativeDevelopment())return true;
-    if(await recoverUnusedNativeStartup())return true;
     const data=await projectRpc<Array<{id:string;external:Record<string,unknown>}>>('project_dispatch_recovery_candidates');
     for(const row of (data??[]) as Array<{id:string;external:Record<string,unknown>}>){
         if(typeof row.external?.projectId!=='string')continue;
@@ -665,24 +606,6 @@ async function reconcileBlockedResourceApprovals(){
  for(const p of data??[])if(!await projectRpc<boolean>('project_provider_mode',{p_project:p.id})&&await announceBlockedRecoveryResources(p))return true;
  return false;
 }
-async function reconcileBlockedGameRevisions(){
-    // Recover the same project at specification, not a new research or coding
-    // mission. PostgreSQL atomically enforces the old verdict, timeout cause,
-    // original aggregate budget, milestone limit and one-recovery ceiling.
-    const db=getSupabaseAdminClient();
-    const {data,error}=await db.from('work_projects').select('id')
-      .eq('status','blocked').eq('profile','game').eq('phase','specification')
-      .order('updated_at',{ascending:false}).limit(20);
-    if(error)throw Error('Blocked game revision recovery index unavailable');
-    for(const p of (data??[]) as Array<{id:string}>){
-        if(await projectRpc<boolean>('project_provider_mode',{p_project:p.id}))continue;
-        if(await projectRpc<boolean>('recover_game_revision_timeout',{p_id:p.id}) || await projectRpc<boolean>('recover_game_rule_coverage',{p_id:p.id}) || await projectRpc<boolean>('recover_bounded_game_review',{p_id:p.id}) || await projectRpc<boolean>('recover_mission_credit_failure',{p_id:p.id}) || await projectRpc<boolean>('recover_game_specification_checkpoint',{p_id:p.id}) || await projectRpc<boolean>('resume_game_checkpoint_watchdog',{p_id:p.id}) || await projectRpc<boolean>('recover_uncharged_continuation_specification',{p_id:p.id}) || await projectRpc<boolean>('recover_verified_price_review',{p_id:p.id}) || await recoverSpecificationRoute(p.id)){
-            console.info('[Projects] Saved game revision timeout recovered without resetting charges',{project:p.id});
-            return true;
-        }
-    }
-    return false;
-}
 async function reconcileBlockedInfrastructureProjects(){
     const db=getSupabaseAdminClient();
     const {data,error}=await db.from('work_projects').select('*')
@@ -692,50 +615,9 @@ async function reconcileBlockedInfrastructureProjects(){
         if(!p.active_mission_id||!p.approved_hash||p.approved_hash!==p.approval_hash||new Date(p.deadline).getTime()<=Date.now())continue;
         const saved=await readMission(p.active_mission_id);
         if(saved.mission.status!=='blocked')continue;
-        const failed=saved.jobs.find(j=>j.role==='development'&&(j.status==='failed'||
-            j.status==='completed'&&p.spec?.milestones.length===1&&Boolean((j.result?.verification as Record<string,unknown>|undefined)?.reviewSettlement)));
+        const failed=saved.jobs.find(j=>j.role==='development'&&j.status==='failed');
         if(!failed)continue;
         const task=await readTask(failed.id);
-        const context=await getDevelopmentProjectContext(task.id);
-        if(context){
-            const binding=acceptanceBinding(context);
-            const settlement=await loadRetainedReviewSettlement(task,binding);
-            if(settlement){
-                // This nonbillable path consumes completed technical evidence.
-                // It never wakes the manager, dispatches another coding agent,
-                // replaces the failed workflow receipt or grants acceptance.
-                const release=process.env.VERCEL_GIT_COMMIT_SHA,deployment=process.env.VERCEL_DEPLOYMENT_ID;
-                if(process.env.VERCEL_ENV!=='production'||!release||!/^[a-f0-9]{40}$/.test(release)||!deployment)continue;
-                const epoch=await projectRpc<{generation:number;active:boolean;deploymentId:string|null}>('project_org_retest_release_epoch',{p_project:p.id,p_release:release});
-                if(!epoch?.active||!Number.isSafeInteger(epoch.generation)||epoch.generation<1||epoch.deploymentId!==deployment)continue;
-                const preview=await developmentPreview(task,binding);
-                if(!preview)continue;
-                const deployed={...preview,url:new URL(context.contract.path,preview.url).href};
-                let browser:Record<string,unknown>,verification:Record<string,unknown>;
-                if(failed.status==='completed'){
-                    // Reuse the immutable consumption event after an interrupted
-                    // downstream transition. Never rerun accepted browser checks.
-                    const consumed=settlement.consumed;
-                    if(!consumed||digest(consumed.verification)!==digest(failed.result?.verification))throw Error('Saved technical acceptance does not match its immutable consumption event');
-                    verification={...await retainedDevelopmentEvidence(task,binding,consumed.verification.projectAcceptance),preview:deployed};
-                    if(digest(verification)!==digest(consumed.verification))throw Error('Consumed source or deployment changed before continuation');
-                    browser=consumed.browserAcceptance;
-                }else{
-                    const checked=await verifyDeployedPreview(deployed,context.contract,p.id);
-                    if(!checked.passed)throw Error('Retained implementation failed actual deployed browser acceptance');
-                    const acceptance={version:1 as const,projectId:checked.projectId,contractHash:checked.contractHash,
-                        headSha:checked.headSha,passed:checked.passed,checks:checked.checks};
-                    verification={...await retainedDevelopmentEvidence(task,binding,acceptance),preview:deployed};
-                    browser=checked;
-                }
-                await projectRpc('project_consume_development_review_settlement',{
-                    p_task:task.id,p_receipt:settlement.receiptId,p_evidence:verification,p_browser:browser,
-                    p_release:release,p_generation:epoch.generation,p_deployment:deployment,
-                });
-                return true;
-            }
-        }
-        if(failed.status==='completed')continue;
         if(await projectRpc<boolean>('project_provider_mode',{p_project:p.id}))continue;
         const receipt=(failed.result?.external as Record<string,unknown>|undefined)?.receipt as Record<string,unknown>|undefined;
         const checks=receipt?.checks as Record<string,unknown>|undefined;
@@ -764,10 +646,7 @@ export async function runProjectBatch() {
       runSpecialistResourceBatch().catch(error=>{console.error('[Projects] Specialist forecast execution failed',error instanceof Error?error.message:'Unknown failure');}),
       reconcileParkedDispatch().catch(error=>{console.error('[Projects] Parked dispatch recovery failed',error instanceof Error?error.message:'Unknown failure');})
     ]);
-    await Promise.all([
-      reconcileBlockedInfrastructureProjects().catch(error=>{console.error('[Projects] Blocked verification recovery failed',error instanceof Error?error.message:'Unknown failure');}),
-      reconcileBlockedGameRevisions().catch(error=>{console.error('[Projects] Game revision recovery failed',error instanceof Error?error.message:'Unknown failure');})
-    ]);
+    await reconcileBlockedInfrastructureProjects().catch(error=>{console.error('[Projects] Blocked verification recovery failed',error instanceof Error?error.message:'Unknown failure');});
     // Owner authorization is requested, never silently granted.
     await Promise.all([
       reconcileBlockedResourceApprovals().catch(error=>{console.error('[Projects] Developer resource proposal failed',error instanceof Error?error.message:'Unknown failure');}),
@@ -779,7 +658,7 @@ export async function runProjectBatch() {
     // A covered project that a named stop blocked returns to running after its retry delay. Two stops are lifted only
     // on this server's own measurement, without a model call: a manager's evidence and a start that did not fit.
     await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,
-        request=>preflightManagementContext(request.projectId,request.managerId,false,false,undefined,request.assignmentId),
+        request=>preflightManagementContext(request.projectId,request.managerId,undefined,request.assignmentId),
         (message,detail)=>console.warn('[Projects] '+message,detail),measureStoppedStart))
       .then(rounds=>{for(const round of rounds)console.info('[Projects] Standing retry started',{project:round.projectId,kind:round.kind,manager:round.managerId,round:round.round});})
       .catch(error=>{console.error('[Projects] Standing management retry failed',error instanceof Error?error.message:'Unknown failure');});

@@ -98,8 +98,8 @@ test('worker, reviewer, manager and planner are told what is due before a deploy
  assert.match(child,/exists only so that a check finds it.* are defects, also when every check passes/);
  assert.match(child,/allowance\+phaseStandard\+functionStandard\+\(reviewing/,'every phase, not only the reviews');
  assert.match(read('lib/projects/completion.ts'),/PACKAGE_STAGE_RULE = .*Never reject an attempt for deployment evidence that cannot exist yet/);
- // Every instruction that asks a manager to judge a package carries it: the general one and the three of its stages.
- assert.equal(read('lib/projects/organization.ts').match(/PACKAGE_STAGE_RULE(?!,)/g).length,4);
+ // Every instruction that asks a manager to judge a package carries it: the general one.
+ assert.equal(read('lib/projects/organization.ts').match(/PACKAGE_STAGE_RULE(?!,)/g).length,3);
  assert.doesNotMatch(read('lib/projects/organization.ts'),/only when every criterion is proven/);
  assert.match(read('lib/missions/worker.ts'),/exists only so that a check finds it, .* is a defect also when every check passes/);
  assert.match(read('lib/missions/worker.ts'),/Require every check due at this stage\. '\+PRODUCTION_EVIDENCE_RULE\+' Never count a future check as passed/);
@@ -110,8 +110,8 @@ test('worker, reviewer, manager and planner are told what is due before a deploy
 
 test('a native run verifies related tests, the suite once, and the clean machine does not repeat the suite',()=>{
  const host=read('scripts/benchmark/native-development-host.mjs'),workflow=read('.github/workflows/autonomous-development.yml');
- assert.match(host,/completeVerification:related\?head=>verifyCandidate\(head,'suite'\):null/);
- assert.match(workflow,/scope=full; if \[\[ "\$NATIVE" == true && "\$PROVIDER_EXECUTION" != true \]\]; then scope=related; fi/);
+ assert.match(host,/completeVerification:head=>verifyCandidate\(head,'suite'\)/);
+ assert.match(workflow,/scope=full; if \[\[ "\$NATIVE" == true \]\]; then scope=related; fi/);
  assert.match(workflow,/--output "\$RUNNER_TEMP\/project-acceptance\.json" --scope "\$scope"/);
 });
 

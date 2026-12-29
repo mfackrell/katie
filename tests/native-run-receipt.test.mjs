@@ -236,7 +236,7 @@ test('the server wires durable evidence into authentication, reconciliation and 
  const source=readFileSync('lib/agents/development.ts','utf8');
  const within=(start,end)=>{const from=source.indexOf(start);assert.ok(from>=0,start);const to=source.indexOf(end,from+start.length);assert.ok(to>from,end);return source.slice(from,to);};
  const authentication=within('export async function authenticatedLifecycleCheckpoint(','\n}\n');
- assert.match(authentication,/loadRecoveryDiagnostics\(\{task:source,repository:task\.repository_full_name,github:authenticatedReader,evidence:checkpointEvidenceStore\(db,\{write:true\}\)\}\)/);
+ assert.match(authentication,/loadRecoveryDiagnostics\(\{task:source,repository:task\.repository_full_name,github:reader,evidence:checkpointEvidenceStore\(db,\{write:true\}\)\}\)/);
  const periodic=within('export async function dispatchOwnerRenewedNativeDevelopment() {','\n}\n');
  assert.match(periodic,/^export async function dispatchOwnerRenewedNativeDevelopment\(\) \{\n await storePendingCheckpointEvidence\(\)\.catch\(\(\)=>0\);\n/,'upkeep runs every pass and can never fail the dispatcher');
  const reconcile=within('export async function reconcileDevelopment(','\n}\n');

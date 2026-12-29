@@ -28,7 +28,7 @@ test('the gate has a claimed dispatch that stayed silent checked, and never disp
 
 // The part of the dispatcher that decides, for one approval it read, whether anything is inspected for it at all.
 const head='async function planOwed(',owed=stripTypeScriptTypes(source.slice(source.indexOf(head),source.indexOf('\n}\n',source.indexOf(head))+3));
-const from=source.indexOf("   if(a.developer_authority.deliveryAuthorization?.kind==='delivery-authorization-v1'){\n"),to=source.indexOf('   c=await getDevelopmentProjectContext(task.id,!task4aPostpaidPreclaim);',from);
+const from=source.indexOf("   if(a.developer_authority.deliveryAuthorization?.kind==='delivery-authorization-v1'){\n"),to=source.indexOf('   c=await getDevelopmentProjectContext(task.id);',from);
 assert.ok(source.includes(head)&&from>0&&to>from,'the decision is sliceable');
 async function dispatched(external,{covered=true,authority={},previous=null}={}){
  const asked=[];

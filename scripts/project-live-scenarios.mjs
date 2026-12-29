@@ -1,7 +1,7 @@
 // Live checks: what a definition of done has the DO do on production, as a person would: click, type, wait for the
 // answer, read what the page and the server then say. Unlike the signed-out browser contract they may use a signed-in
 // session, real integrations and stored results. The same confinement applies: no request leaves the verified origin.
-import {statfsSync} from 'node:fs';
+import {readdirSync,statSync,statfsSync} from 'node:fs';
 import {freemem} from 'node:os';
 import {confineContext,launchUnitBrowser,localRequestAllowed,protectedPreviewHeaders,classifyInfrastructure} from './project-browser-engine.mjs';
 import {INTERACTION,LIMIT,validateLiveScenarios} from './project-live-contract.mjs';
@@ -11,7 +11,10 @@ export const LIVE_ENGINE_VERSION='live-1';
 export const LIVE_SCENARIO_MS=170_000;
 const CLEANUP_MS=50_000;
 // A browser that died says nothing about the product; what the machine still had says why it may have died.
-const room=()=>{const disk=statfsSync('/tmp');return `free: ${Math.round(disk.bavail*disk.bsize/2**20)} MB of disk, ${Math.round(freemem()/2**20)} MB of memory`;};
+const room=()=>{
+ const disk=statfsSync('/tmp'),largest=readdirSync('/tmp').flatMap(name=>{try{const s=statSync('/tmp/'+name);return[[name,s.blocks*512]];}catch{return[];}}).sort((a,b)=>b[1]-a[1]).slice(0,3);
+ return `free: ${Math.round(disk.bavail*disk.bsize/2**20)} MB of disk, ${Math.round(freemem()/2**20)} MB of memory; largest: ${largest.map(([name,size])=>`${name} ${Math.round(size/2**20)} MB`).join(', ')}`;
+};
 const short=value=>String(value).replace(/\s+/g,' ').trim().slice(0,LIMIT.observed);
 const named=(headers,cookies)=>{
  const kept=Object.entries(headers).filter(([k])=>k.toLowerCase()==='cookie').flatMap(([,v])=>String(v).split(';').map(x=>x.trim())).filter(x=>x&&!Object.hasOwn(cookies,x.split('=')[0]));

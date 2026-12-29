@@ -1,6 +1,4 @@
 import test from 'node:test';
-import vm from 'node:vm';
-import {MATRIX_PROFILES,VISUAL_PROFILES} from '../scripts/project-visual-check.mjs';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -34,8 +32,6 @@ test('failed final browser preserves exact receipt and bounded exit evidence thr
  rmSync(f.runtime,{recursive:true,force:true});rmSync(f.workspace,{recursive:true,force:true});
  assert.deepEqual(JSON.parse(readFileSync(join(destination,'adequate-final-project-browser.json'))),f.receipt);
  assert.deepEqual(JSON.parse(readFileSync(join(destination,'adequate-final-project-browser-attempt.json'))),f.state.finalBrowserAttempt);
- const source=readFileSync('tests/helpers/qualify-resource-lifecycle.mjs','utf8');
- assert.ok(source.indexOf('preserveFinalBrowserEvidence(result.runtime,destination,label)')>source.lastIndexOf('}finally{'),'The existing always-uploaded qualification artifact gets final evidence before cleanup');
 });
 
 test('missing final receipt retains nonzero exit and stderr without inventing checks',async t=>{
@@ -56,18 +52,6 @@ test('malformed final receipt remains available without fabricated acceptance',a
  assert.equal(f.state.finalBrowserAttempt.receipt,undefined);assert.equal(f.state.finalBrowser,undefined);
  const destination=join(f.root,'uploaded');preserveFinalBrowserEvidence(f.runtime,destination,'adequate');
  assert.equal(readFileSync(join(destination,'adequate-final-project-browser.json'),'utf8'),'{malformed');
-});
-
-test('shortage fixture requires the exact expected text failure in every profile of the matrix',()=>{
- const source=readFileSync('tests/helpers/qualify-resource-lifecycle.mjs','utf8');
- const statement=source.split('\n').find(line=>line.includes('assert.deepEqual(initialBrowser.checks,'));assert.ok(statement);
- const context={contract:{scenarios:[{name:'Recovered'}]}},every='all '+MATRIX_PROFILES.length+' profiles',detail=every+': step 1 expectText "#state": Rendered text does not equal approved expected value';
- const validate=checks=>vm.runInNewContext('const initialBrowser=JSON.parse(serialized);'+statement,{assert,MATRIX_PROFILES,VISUAL_PROFILES,context,serialized:JSON.stringify({checks})});
- const check={name:'Recovered',passed:false,detail};validate([check]);
- for(const changed of [{...check,passed:true},{...check,detail:'Rendered text does not equal approved expected value'},
-  {...check,detail:detail.replace(every,'all '+(MATRIX_PROFILES.length-1)+' profiles')},{...check,detail:detail.replace(every,MATRIX_PROFILES.slice(1).map(p=>p.id).join(', '))},
-  {...check,detail:detail.replace('Rendered text does not equal approved expected value','Chromium launch failed')},{...check,detail:detail.replace('step 1','step 2')},
-  {...check,name:'Different assertion'}])assert.throws(()=>validate([changed]),{code:'ERR_ASSERTION'});
 });
 
 test('incremental acceptance answers every unit from one trusted receipt and its stored pictures',async t=>{

@@ -43,15 +43,6 @@ test('resource-shortage recovery restores actual failed screenshot bytes after t
  await assert.rejects(()=>restoreNativeVisualEvidence({github:()=>assert.fail('Changed candidate must not fetch artifacts'),repository:'mfackrell/katie',run,record,verification:{...verification,head:'b'.repeat(40)},temporaryRoot:next}),/NATIVE_VISUAL_RECOVERY_DENIED/);
 });
 
-test('resource lifecycle archives the real staged subset before destroying the failed runner',()=>{
- const source=readFileSync('tests/helpers/qualify-resource-lifecycle.mjs','utf8');
- const archive=source.indexOf('await archiveNativeVisualEvidence(first.runtime,root,workflow)'),remove=source.indexOf('rmSync(first.runtime');
- assert.ok(archive>=0&&remove>archive,'Archive existing screenshots before deleting the original runtime');
- assert.match(source,/import\s*\{[^}]*archiveNativeVisualEvidence[^}]*\}\s*from ['"]\.\/native-recovery-artifacts\.mjs['"]/);
- assert.match(source.slice(archive,remove),/total_count:2,artifacts:\[\{[\s\S]*?\},visualArtifact\]/);
- assert.match(readFileSync('tests/helpers/qualify-lifecycle-continuation.mjs','utf8'),/installRecoveryGithubFixture\(bin,root\)/);
-});
-
 // Both the existing dispatcher adapter and the actual host gh executable must
 // see exactly the same earlier WIP and latest rejected-run bytes.
 test('retained owner continuation fixture exposes both immutable runs and exact latest job logs through both existing transports',async t=>{

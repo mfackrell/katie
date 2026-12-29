@@ -127,7 +127,7 @@ function fixture() {
     return Response.json(matches.slice(0, Number(url.searchParams.get('limit') ?? matches.length)));
   };
   const modules = new Map();
-  const globals = { developerConversation:false, developerConversationNote:()=>null, isProjectResumeIntent:()=>false, boundDeveloperModification:false, savedBenchmarkProject:null, benchmarkIntake:false, benchmarkRelay:false,imageFollowup:null, selfToolsEnabled: false, selfInspectionRequest: false, AbortController, setTimeout, clearTimeout, performance, requestImages:[], isProjectStopIntent:text=>text === "Stop the coding project", startProjectIntent:()=>false, followupProjectIntent:()=>false, pastedConversationOffered:()=>false, URL, Response, Date, Map, Set, console: quietConsole, fetch,
+  const globals = { developerConversation:false, developerConversationNote:()=>null, isProjectResumeIntent:()=>false, boundDeveloperModification:false, savedDeveloperProject:null, imageFollowup:null, selfToolsEnabled: false, selfInspectionRequest: false, AbortController, setTimeout, clearTimeout, performance, requestImages:[], isProjectStopIntent:text=>text === "Stop the coding project", startProjectIntent:()=>false, followupProjectIntent:()=>false, pastedConversationOffered:()=>false, URL, Response, Date, Map, Set, console: quietConsole, fetch,
     // These protocol fixtures exercise route decisions; durable accounting and
     // authenticated resume are covered by the standalone workflow tests.
     workflowTimestamp: () => '2026-10-28T00:00:00.000Z',
@@ -804,7 +804,7 @@ test('semantic intake does not mark a duplicate new project when one is already 
     getAvailableProviders: () => [{ listModels: async () => [] }],
     selectControlPlaneDecisionModels: () => [],
     startProjectIntent: () => false,
-    savedBenchmarkProject: { id: 'saved-project-id', status: 'running', phase: 'delivery', objective: 'Build app', actor_id: ACTOR_ID, chat_id: CHAT_ID },
+    savedDeveloperProject: { id: 'saved-project-id', status: 'running', phase: 'delivery', objective: 'Build app', actor_id: ACTOR_ID, chat_id: CHAT_ID },
     projectConversationContext: () => ({ userMessageId: 'saved-project-id', text: 'Build app' }),
     savedProjectForTurn: () => ({ userMessageId: 'saved-project-id', text: 'Build app' }),
     resolveProjectTransition: async (_text, _context, options) => {
@@ -835,7 +835,7 @@ test('project relay honors semantic software-build gating for owner and blocks g
       executiveReply: null,
       developerConversation: true,
       isProjectStopRequest: false,
-      benchmarkRelay: false,
+
       softwareBuildIntent: true,
       developerControl: false,
       standaloneFragment: false,
@@ -852,7 +852,7 @@ test('project relay honors semantic software-build gating for owner and blocks g
       effectiveRepoId: null,
       savedProjectChange: false,
       newSoftwareProject: true,
-      savedBenchmarkProject: null,
+      savedDeveloperProject: null,
       requestId: 'relay-request',
       attachmentHistory: [],
       requestTracked: true,
@@ -1113,16 +1113,6 @@ test('actual route lets a stop control pass unresolved application identity with
   assert.equal(result.pdfProgress.lastUserMessageId, state.lastUserMessageId, 'Stop does not become application evidence');
 });
 
-
-test('actual pre-relay production classifier makes no model call for Full intake and bound continuations',async()=>{
- for(const message of ['Build a browser game called Take Eleven','Resume the project','Continue the project','Add undo button to the game']){
-  const f=fixture();let calls=0;
-  Object.assign(f.globals,{benchmarkRelay:true,benchmarkIntake:message.startsWith('Build'),startProjectIntent:()=>true,
-   resolveProjectTransition:async()=>{calls++;throw Error('Unmetered classifier reached')}});
-  await select(f,{message,messageId:'benchmark-message',priorTaskProgress:f.helpers.rebuildTaskProgress([]),history:[]});
-  assert.equal(calls,0,message);
- }
-});
 
 test('actual POST delegates a minimal resume to the saved server workflow before ordinary message validation', async () => {
   const post = code(unique(findNodes(node => ts.isFunctionDeclaration(node) && node.name?.text === 'POST'), 'POST handler'));

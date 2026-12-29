@@ -17,8 +17,10 @@ const correct=[
  'export const largest= (rows=[{cents:120},{cents:80},{cents:999,void:true}])=>rows.filter(r=>!r.void).reduce((n,r)=>Math.max(n,r.cents),0);'
 ];
 const broken=[correct[0].replace('cents,0','cents,1'),correct[1].replace('rows.filter(r=>!r.void)','rows'),correct[2].replace('rows.filter(r=>!r.void)','rows')];
-const page='import {total,count,largest} from "./state"; export default function Page(){const rows=[{cents:120},{cents:80},{cents:999,void:true}];return <div id="state">{total(rows)===200&&count(rows)===2&&largest(rows)===120?"Recovered":"Broken"}</div>}\n';
-const added='export const renderState=(total=0,count=0,largest=0)=>total===200&&count===2&&largest===120?"Recovered":"Broken";\n';
+// The page of the implementation claims the expected state whatever its functions answer: the browser check alone would pass it,
+// and only the independent review of the behaviour finds the three defects.
+const page='import {total,count,largest} from "./state"; export default function Page(){const rows=[{cents:120},{cents:80},{cents:999,void:true}];return <div id="state">{total(rows)&&count(rows)&&largest(rows)?"Recovered":"Broken"}</div>}\n';
+const added='export const renderState=(total=0,count=0,largest=0)=>total===200&&count===2&&largest?"Recovered":"Broken";\n';
 const repairedPage='import {total,count,largest} from "./state"; import {renderState} from "./added"; export default function Page(){const rows=[{cents:120},{cents:80},{cents:999,void:true}];return <div id="state">{renderState(total(rows),count(rows),largest(rows))}</div>}\n';
 const checks=`const f=require('node:fs'),a=require('node:assert/strict');(async()=>{const api=await import('data:text/javascript;base64,'+f.readFileSync('app/pilot/state.ts').toString('base64'));const rows=[{cents:120},{cents:80},{cents:999,void:true}],fail=[];for(const [key,want,empty] of [['total',200,0],['count',2,0],['largest',120,0]]){try{a.equal(api[key](rows),want);a.equal(api[key]([]),empty);}catch{fail.push(key);}}console.log('CHECKS:'+(fail.join(',')||'none'));})();`;
 export async function qualifyAdaptiveRecovery(db,rival,ids,authority){
@@ -31,10 +33,15 @@ export async function qualifyAdaptiveRecovery(db,rival,ids,authority){
  const source=()=>lines.join('\n')+'\n';
  const provider=async(body,path)=>{
   if(path.endsWith('/input_tokens'))return {type:'application/json',body:JSON.stringify({object:'response.input_tokens',input_tokens:3})};
-  const text=JSON.stringify(body.input),phase=text.includes('prior findings remain')?'final-review':text.includes('Fix only the independent reviewer')?'repair':text.includes('fresh independent reviewer')?'review':'implementation';
-  const result=body.input.findLast(i=>i.type==='function_call_output');
+  // A repair goes on in the session that wrote the code, so only what was said last names the phase.
+  const turn=body.input.slice(Math.max(0,body.input.findLastIndex(i=>i.role==='user'))),text=JSON.stringify(turn),phase=text.includes('prior findings remain')?'final-review':text.includes('Fix only the independent reviewer')||text.includes('The platform has committed your work and checked it.')||text.includes('Your turn ended without changing any file')?'repair':text.includes('fresh independent reviewer')?'review':'implementation';
+  const result=turn.findLast(i=>i.type==='function_call_output');
   let item;
-  if(!result){
+  if(!result&&text.includes('Your turn ended without changing any file')){
+   // The restored repair was complete when its run was stopped, so its worker has nothing left to change.
+   assert.ok(run===132&&repair===2&&resumedRepair2&&pending===null);
+   item={id:'msg_'+(++requests),type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'DONE. The restored repair is already complete.',annotations:[],logprobs:[]}]};
+  }else if(!result){
    assert.equal(pending,null,'No duplicate provider phase');
    let cmd;
    if(phase==='implementation'){
@@ -121,13 +128,14 @@ export async function qualifyAdaptiveRecovery(db,rival,ids,authority){
    currentAuthority={approval_id:decisions[0].rows[0].d.approvalId,release_sha:authority.release_sha};
   }
   assert.equal(repair,3);assert.equal(report.trace.filter(t=>t.phase==='implementation'&&t.event==='completed').length,1);
-  assert.equal(report.trace.filter(t=>t.phase==='review'&&t.event==='completed').length,1);
+  // Each candidate is reviewed once, after it passed its checks: never the same findings twice, across all interruptions.
+  assert.deepEqual(report.trace.filter(t=>t.event==='reviewed').map(t=>t.findings),['total,count,largest','count,largest','largest','none']);
   const calls=await ledger();assert.ok(calls.calls.every(c=>c.state==='settled'));assert.equal(new Set(calls.calls.map(c=>c.id)).size,calls.calls.length);
   assert.equal(calls.mission.calls+calls.mission.routing_calls,calls.calls.length);
   assert.equal(Number(calls.account.spent_tokens),calls.calls.reduce((n,c)=>n+Number(c.actual_tokens),0));
   assert.equal(calls.grants.length,3);assert.equal(calls.approvals.length,3);
   for(const a of calls.approvals){assert.equal(a.developer_authority.limits.completionCalls,4);assert.equal(a.developer_authority.limits.developmentCalls,40);assert.equal(Number(a.max_tokens),180000);}
-  report.finalLedger=calls;if(process.env.KATIE_TEST_TASK3C==='1')await (await import('./qualify-task3c.mjs')).qualifyTask3cCompletion(db,ids,fixture,report,finalHost);
+  report.finalLedger=calls;
   report.passed=true;console.log('TASK3B_MULTI_INTERRUPTION_PASS');
- }finally{if(report.passed)execFileSync('git',['--git-dir',remote,'bundle','create',join(output,'checkpoints.bundle'),'--all','^'+baseline]);writeFileSync(join(output,'report.json'),JSON.stringify(report,null,2));rmSync(root,{recursive:true,force:true});}
+ }finally{if(report.passed)execFileSync('git',['--git-dir',remote,'bundle','create',join(output,'checkpoints.bundle'),'--all','^'+baseline]);writeFileSync(join(output,'report.json'),JSON.stringify(report,null,2));rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:250});}
 }

@@ -31,7 +31,7 @@ test('production and fixture workers derive config from the same trusted module'
  assert.match(workflow,/shared-native-phase,shared-native-policy,shared-native-container\}\.mjs/);
 });
 
-test('all three arms use one hardened container launcher and identical filesystem protections',()=>{
+test('production and probe use one hardened container launcher and identical filesystem protections',()=>{
  const launcher=readFileSync('scripts/benchmark/shared-native-container.mjs','utf8');
  const fixture=readFileSync('scripts/benchmark/native-four-phase-contained-host-probe.mjs','utf8');
  assert.match(host,/sharedNativeContainerArgs\(/);
@@ -40,7 +40,7 @@ test('all three arms use one hardened container launcher and identical filesyste
  assert.match(launcher,/--bind',socketDir,'\/gateway'/);
  assert.match(launcher,/reviewing\?'--ro-bind':'--bind'/);
  assert.match(host,/protectedNativeMounts\(boundary\)/);
- assert.match(fixture,/protectedNativeMounts\(assertTrustedBoundary\(join\(workRoot,arm\)\)\)/);
+ assert.match(fixture,/protectedNativeMounts\(assertTrustedBoundary\(workRoot\)\)/);
 });
 
 test('same gateway rejects provider-hosted tools and allows native custom/function tools',()=>{
@@ -50,7 +50,6 @@ test('same gateway rejects provider-hosted tools and allows native custom/functi
  }
  const gateway=readFileSync('scripts/benchmark/native-http-bridge.mjs','utf8');
  assert.match(gateway,/assertNativeRequestTools\(body\)/);
- assert.match(gateway,/fullMission:typeof fullMission==='function'\?fullMission\(\):fullMission/);
 });
 
 test('Codex namespace groups only client-owned function/custom tools',()=>{

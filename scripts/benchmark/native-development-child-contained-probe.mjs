@@ -31,10 +31,9 @@ if(process.env.KATIE_NATIVE_PROBE_BASELINE){
  execFileSync('git',['-C',work,'-c','user.name=Synthetic probe','-c','user.email=probe@example.invalid','commit','--allow-empty','-qm','Synthetic baseline']);
 }
 const baseline=execFileSync('git',['-C',work,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
-writeFileSync(join(root,'AGENT_REQUEST.md'),process.env.KATIE_NATIVE_PROBE_COMPLETION_BUDGET==='1'?readFileSync('tests/fixtures/take-eleven-frozen-development-request.md','utf8'):'Synthetic nonbillable qualification. Reply DONE. No repository changes.');
+writeFileSync(join(root,'AGENT_REQUEST.md'),'Synthetic nonbillable qualification. Reply DONE. No repository changes.');
 writeFileSync(join(root,'review-findings.txt'),'Synthetic defect: require final independent review.');
-const expectedLogprobsDenial=process.env.KATIE_NATIVE_PROBE_EXPECT_LOGPROBS_DENIAL==='1';
-const phases=expectedLogprobsDenial?['implementation']:['implementation','review','repair','final-review'];
+const phases=['implementation','review','repair','final-review'];
 const sourceWrite=process.env.KATIE_NATIVE_PROBE_SOURCE_WRITE==='1';
 // The worker of a delivery plan: every other probe runs the plain session.
 const worker=process.env.KATIE_NATIVE_PROBE_WORKER==='1'?NATIVE_WORKER:null;
@@ -42,18 +41,11 @@ const probePath='app/project-pilots/take-eleven/qualification-probe.mjs';
 const testProbePath='tests/game-development/take-eleven.test.mjs';
 const outsideProbePath='app/project-pilots/outside-qualification-probe.mjs';
 if(sourceWrite){assert.equal(baseline,'0015bcdb8ac9ad94b7c74d1a4cd76737903b1319');writeFileSync(join(root,'AGENT_REQUEST.md'),readFileSync('tests/fixtures/take-eleven-frozen-development-request.md','utf8'));}
-const capacityRenewal=process.env.KATIE_NATIVE_PROBE_CAPACITY_RENEWAL==='1';
-const realistic=process.env.KATIE_NATIVE_PROBE_COMPLETION_BUDGET==='1';
-const expectedCalls=capacityRenewal?11:10;
-const expectedTokens=capacityRenewal?192913:172823;
-const phaseLimits={implementation:capacityRenewal?4:3,review:2,repair:3,'final-review':2};
-const firstCounts={implementation:7139,review:7221,repair:7150,'final-review':7208};
-let currentInput=0,used=0,held=0,nativeCalls=0,dollars=capacityRenewal?5657365:5486348;
 // Real SDK image transport qualification: real JPEG bytes and production
 // profile/comparison dimensions, synthetic pixels/responses, no paid inference.
 const visualProbe=process.env.KATIE_NATIVE_PROBE_VISUAL==='1',visualEvidence=new Map(),acceptedVisual=new Map();
 if(visualProbe){
- assert.equal(realistic,false);assert.equal(sourceWrite,false);assert.equal(expectedLogprobsDenial,false);
+ assert.equal(sourceWrite,false);
  const {default:sharp}=await import('sharp');
  const captures=await Promise.all(VISUAL_PROFILES.map(async p=>({...p,passed:true,issues:[],controlsInspected:1,image:await sharp({create:{width:p.width,height:p.height,channels:3,background:p.colorScheme==='dark'?'#151515':'#ffffff'}}).composite([{input:Buffer.from(`<svg width="${p.width}" height="${p.height}"><rect x="24" y="80" width="208" height="208" fill="#477899"/><text x="24" y="40" fill="${p.colorScheme==='dark'?'white':'black'}" font-size="20">${p.id} synthetic transport</text></svg>`)}]).jpeg({quality:75}).toBuffer()})));
  const identity={projectId:'12345678-1234-4234-8234-123456789abc',headSha:baseline,contractHash:'b'.repeat(64)},plain=join(root,'visual-review'),prior=join(root,'visual-prior'),comparison=join(root,'visual-final-review');
@@ -64,14 +56,12 @@ if(visualProbe){
 const imageProvenance=image=>Boolean(visualProbe&&visualEvidence.get(phase)?.images.some(allowed=>image.mimeType==='image/jpeg'&&allowed.sha256===image.sha256&&allowed.bytes===image.bytes));
 imageProvenance.accepted=images=>{assert.ok(visualProbe);const hashes=acceptedVisual.get(phase)??new Set();for(const image of images){assert.equal(imageProvenance(image),true);hashes.add(image.sha256);}acceptedVisual.set(phase,hashes);};
 const token='synthetic-bridge-token-not-a-provider-credential';
-const completionCountRequests=[];
 const calls=[],receipts=[],summaries=[],phaseRequests=new Map(),firstRequests=new Map();let phase='',forwarded=0,countedRequests=0;
 const db={rpc:async(name,args)=>{
  calls.push({name,args});
- if(name==='benchmark_gateway_execution_live')return {data:true,error:null};
- if(name==='benchmark_full_native_reserve'){
-  if(!expectedLogprobsDenial)assert.ok(args.p_tokens<=40780,'Authoritative fixture count must fit the remaining production capacity');
-  if(realistic){assert.ok(nativeCalls<11);assert.ok(used+held+args.p_tokens<=(capacityRenewal?217105:234059));assert.ok(dollars+args.p_tokens*14<=10000000);held=args.p_tokens;nativeCalls++;}
+ if(name==='developer_gateway_execution_live')return {data:true,error:null};
+ if(name==='developer_native_reserve'){
+  assert.ok(args.p_tokens<=40780,'Authoritative fixture count must fit the remaining production capacity');
   return {data:'synthetic-operation-'+calls.length,error:null};
  }
  throw Error('UNEXPECTED_PROBE_RPC:'+name);
@@ -83,7 +73,7 @@ const upstream=async request=>{
  assert.equal(request.reasoning?.effort,worker?.effort,'The worker of a delivery plan reasons');
  if(worker)assert.equal(request.max_output_tokens,worker.replyTokens);
  const count=(phaseRequests.get(phase)??0)+1;phaseRequests.set(phase,count);
- assert.ok(count<=(realistic?phaseLimits[phase]:2),'Unexpected SDK continuation or retry');
+ assert.ok(count<=2,'Unexpected SDK continuation or retry');
  const callId='actual_native_tool_'+phase+'_'+count;
  const reviewing=phase==='review'||phase==='final-review';
  if(sourceWrite&&!reviewing){
@@ -118,22 +108,22 @@ const upstream=async request=>{
    text+='\nVISUAL_REVIEW='+JSON.stringify(decision);
   }
  }
- const item=count<(realistic?phaseLimits[phase]:2)?{id:'fc_'+forwarded,type:'function_call',name:'exec_command',...(expectedLogprobsDenial?{}:{namespace:'functions'}),call_id:callId,
-  arguments:JSON.stringify({cmd:(reviewing?reviewCommand:sourceWrite?"mkdir -p app/project-pilots/take-eleven tests/game-development && printf 'export const qualification = 1;\\n' > "+probePath+" && apply_patch <<'PATCH'"+(phase==='repair'?" && printf forbidden > "+outsideProbePath:'')+" && printf ACTUAL_NATIVE_TOOL_OK":'printf ACTUAL_NATIVE_TOOL_OK')+(sourceWrite&&phase==='repair'?'; false':'')+(realistic&&count===1?' ; cat /trusted/AGENT_REQUEST.md':'')+
+ const item=count<2?{id:'fc_'+forwarded,type:'function_call',name:'exec_command',namespace:'functions',call_id:callId,
+  arguments:JSON.stringify({cmd:(reviewing?reviewCommand:sourceWrite?"mkdir -p app/project-pilots/take-eleven tests/game-development && printf 'export const qualification = 1;\\n' > "+probePath+" && apply_patch <<'PATCH'"+(phase==='repair'?" && printf forbidden > "+outsideProbePath:'')+" && printf ACTUAL_NATIVE_TOOL_OK":'printf ACTUAL_NATIVE_TOOL_OK')+(sourceWrite&&phase==='repair'?'; false':'')+
    // One authorized file is written with the SDK's own patch command: it must be on the worker's PATH.
-   (sourceWrite&&!reviewing?'\n*** Begin Patch\n*** Add File: '+testProbePath+'\n+// synthetic qualification only\n*** End Patch\nPATCH\n':''),workdir:'/work',...(realistic?{max_output_tokens:20000}:{})}),status:'completed'}:
+   (sourceWrite&&!reviewing?'\n*** Begin Patch\n*** Add File: '+testProbePath+'\n+// synthetic qualification only\n*** End Patch\nPATCH\n':''),workdir:'/work'}),status:'completed'}:
   {id:'msg_'+forwarded,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[],logprobs:[]}]};
  const reasoning={id:'rs_'+phase,type:'reasoning',summary:[],encrypted_content:encrypted};
  const commentary={id:'msg_commentary_'+forwarded,type:'message',role:'assistant',phase:'commentary',status:'completed',content:[{type:'output_text',text:'I will inspect the approved request and repository.',annotations:[],logprobs:[]}]};
  const output=count===1?[reasoning,commentary,item]:[item];
- const response={id:'synthetic-response-'+forwarded,object:'response',created_at:1,model:request.model,status:'completed',output,usage:realistic?{input_tokens:currentInput,output_tokens:4096,total_tokens:currentInput+4096}:{input_tokens:3,output_tokens:2,total_tokens:5}};
+ const response={id:'synthetic-response-'+forwarded,object:'response',created_at:1,model:request.model,status:'completed',output,usage:{input_tokens:3,output_tokens:2,total_tokens:5}};
  const events=[['response.created',{type:'response.created',response:{...response,status:'in_progress',output:[]}}],...output.flatMap((item,output_index)=>[['response.output_item.added',{type:'response.output_item.added',output_index,item}],['response.output_item.done',{type:'response.output_item.done',output_index,item}]]),['response.completed',{type:'response.completed',response}]];
  return {providerRequestId:response.id,actualTokens:response.usage.total_tokens,usage:response.usage,contentType:'text/event-stream',body:events.map(([event,data])=>'event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n').join('')+'data: [DONE]\n\n'};
 };
 // Synthetic count result exercises the actual SDK count-before-reserve path;
 // the separate fixed-provider count job qualifies real model counting support.
-upstream.countInputTokens=async body=>{countedRequests++;if(realistic)completionCountRequests.push({phase,body});assert.ok(Object.isFrozen(body));if(!firstRequests.has(phase))firstRequests.set(phase,body);currentInput=realistic?Math.ceil(((phaseRequests.get(phase)??0)===0?firstCounts[phase]:12795)*1.25):7000;return {inputTokens:currentInput,requestHash:createHash('sha256').update(JSON.stringify(body)).digest('hex')};};
-const server=createNativeHttpBridge({db,grantToken:'synthetic-'+('z'.repeat(60)),trialId:'synthetic-trial',executionEpoch:1,providerNamespace:'openai',upperTokens:120000,upstream,recordReceipt:async r=>{receipts.push(r);if(realistic){used+=r.actualTokens;held=0;dollars+=capacityRenewal?Math.ceil(r.usage.input_tokens*1.75+r.usage.output_tokens*14):r.actualTokens*14;}},clientToken:token,fullMission:true,requireInputCount:true,...(visualProbe?{imageProvenance}:{}),...(worker?{worker}:{})});
+upstream.countInputTokens=async body=>{countedRequests++;assert.ok(Object.isFrozen(body));if(!firstRequests.has(phase))firstRequests.set(phase,body);return {inputTokens:7000,requestHash:createHash('sha256').update(JSON.stringify(body)).digest('hex')};};
+const server=createNativeHttpBridge({db,grantToken:'synthetic-'+('z'.repeat(60)),developerProjectId:'synthetic-project',executionEpoch:1,providerNamespace:'openai',upperTokens:120000,upstream,recordReceipt:async r=>{receipts.push(r);},clientToken:token,requireInputCount:true,...(visualProbe?{imageProvenance}:{}),...(worker?{worker}:{})});
 // Observe structural metadata only. Never log prompts, auth headers or secrets.
 server.on('request',req=>{let raw='';req.on('data',chunk=>{if(raw.length<2000000)raw+=chunk;});req.on('end',()=>{
  try{const b=JSON.parse(raw);const nontextPaths=[];
@@ -168,15 +158,6 @@ try{
   let output='',errors='';child.stdout.on('data',x=>output+=x);child.stderr.on('data',x=>errors+=x);
   const timer=setTimeout(()=>child.kill('SIGKILL'),60000);
   let code;try{code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});}finally{clearTimeout(timer);}
-  if(expectedLogprobsDenial){
-   assert.notEqual(code,0,'Pre-fix gateway must reject the replay');
-   assert.match(errors,/GATEWAY_REQUEST_DENIED/);
-   assert.equal(forwarded,1);assert.equal(receipts.length,1);
-   assert.equal(calls.filter(x=>x.name==='benchmark_full_native_reserve').length,1);
-   assert.ok(summaries.some(s=>s.inputTypes?.some?.(i=>i.contentTypes?.some?.(c=>c.type==='output_text'&&c.keys.includes('logprobs')))),'Actual SDK must serialize replayed logprobs');
-   console.log('ACTUAL_NATIVE_LOGPROBS_PRE_FIX_DENIAL_REPRODUCED');
-   continue;
-  }
   assert.equal(code,0,phase+': '+errors+'\n'+output);
   for(const path of [work,join(work,'.git'),sdkRoot])assert.equal(existsSync(join(path,reviewMarker)),false,'Reviewer cannot mutate protected mount '+path);
   if(reviewing){const marker=output.split('\n').find(x=>x.startsWith('NATIVE_REVIEW_RESULT='));assert.ok(marker);const decision=JSON.parse(marker.slice('NATIVE_REVIEW_RESULT='.length));assert.equal(decision.verdict,phase==='review'?'changes_requested':'pass');if(visualProbe){assert.equal(acceptedVisual.get(phase)?.size,6,'Only settled actual SDK responses can acknowledge reviewable pixels');assert.equal(bindVisualReview(visualEvidence.get(phase),decision,acceptedVisual.get(phase)).passed,phase==='final-review');console.log('ACTUAL_NATIVE_VISUAL_IMAGE_TRANSPORT_PASS='+phase);}}
@@ -203,13 +184,11 @@ try{
   }
   console.log('ACTUAL_NATIVE_CHILD_PHASE_PASS='+phase);
  }
- if(!expectedLogprobsDenial){
- assert.equal(forwarded,realistic?expectedCalls:8);assert.equal(receipts.length,realistic?expectedCalls:8);assert.equal(summaries.length,realistic?expectedCalls:8);
- assert.equal(countedRequests,realistic?expectedCalls:8);
- assert.deepEqual([...phaseRequests.values()],realistic?[capacityRenewal?4:3,2,3,2]:[2,2,2,2]);
- assert.equal(calls.filter(x=>x.name==='benchmark_full_native_reserve').length,realistic?expectedCalls:8);
- assert.equal(receipts.reduce((n,x)=>n+x.actualTokens,0),realistic?expectedTokens:40);
- if(realistic){assert.ok(process.env.RUNNER_TEMP);writeFileSync(join(process.env.RUNNER_TEMP,'native-sdk-completion-count-requests.json'),JSON.stringify(completionCountRequests),{mode:0o600});assert.equal(used,expectedTokens);assert.ok(used+60000<=(capacityRenewal?277105:294059));assert.ok((capacityRenewal?287895:195941)+used+60000+60000<=(capacityRenewal?625000:550000));assert.ok(dollars+(60000+60000)*14<=10000000);console.log('COMPLETION_SDK_ENVELOPE_PASS='+JSON.stringify({nativeCalls,developmentClosureCalls:4,developmentClosureTokens:60000,assessmentTokens:60000,used,dollars}));}
+ assert.equal(forwarded,8);assert.equal(receipts.length,8);assert.equal(summaries.length,8);
+ assert.equal(countedRequests,8);
+ assert.deepEqual([...phaseRequests.values()],[2,2,2,2]);
+ assert.equal(calls.filter(x=>x.name==='developer_native_reserve').length,8);
+ assert.equal(receipts.reduce((n,x)=>n+x.actualTokens,0),40);
  console.log('ACTUAL_NATIVE_CHILD_FULL_PAID_ADMISSION_NONBILLABLE_PASS');
  if(process.env.KATIE_NATIVE_PROBE_CAPTURE_FIRST_REQUESTS==='1'){
   assert.ok(process.env.RUNNER_TEMP);assert.equal(firstRequests.size,4);
@@ -219,10 +198,4 @@ try{
   writeFileSync(join(process.env.RUNNER_TEMP,'native-sdk-first-count-requests.json'),raw,{mode:0o600,flag:'wx'});
   console.log('ACTUAL_NATIVE_FIRST_REQUESTS_CAPTURED=4');
  }
- }
 }finally{await new Promise(resolve=>server.close(resolve));rmSync(root,{recursive:true,force:true});rmSync(join(sdkRoot,reviewMarker),{force:true});}
-
-
-
-
-

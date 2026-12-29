@@ -28,7 +28,7 @@ const TARGETS = {
   review: {role: 'review', capability: undefined, worker: reviewer, contextChars: 96000, contract: undefined},
 };
 // What the project permits one package: its attempts, and what one request of each role holds for a worker of 16000 characters.
-const packages = (over = {}) => ({maxAttempts: 8, providerControlled: false, contextChars: role => packageContextChars(role, 16000, {profile: 'software'}, false), ...over});
+const packages = (over = {}) => ({maxAttempts: 8, contextChars: role => packageContextChars(role, 16000, {profile: 'software'}, false), ...over});
 const facts = (over = {}) => ({principal, projectDeadline: at(100), workers: [writer, reviewer], target: id => TARGETS[id] ?? null, packages: packages(), ...over});
 const complete = (commands, over) => plain(completeSmartCommands(commands, facts(over), NOW));
 // What the server checks before it stores the decision: the fields, then the numbers of one contract.
@@ -158,7 +158,7 @@ const spec = {requirements: ['The game works'], milestones: [{title: 'Game', con
 const project = {deadline: at(100), max_cycles: 8, profile: 'software', spec};
 const team = [writer, reviewer].map(n => ({id: n.agent_id, archived: false, config: {maxInputChars: 16000}}));
 const roles = {workerId: 'writer', writerId: 'writer', reviewerId: 'reviewer'};
-const capacity = ({provider = false, metered = false, contracts = []} = {}) => commissioningSmartCapacity(principal, project, [principal, writer, reviewer], team, contracts, roles, provider, NOW, metered);
+const capacity = ({metered = false, contracts = []} = {}) => commissioningSmartCapacity(principal, project, [principal, writer, reviewer], team, contracts, roles, NOW, metered);
 const packaged = (over = {}) => ({action: 'commission_package', milestoneIndex: 0, ...roles, objective: 'Build the game', deliverables: ['The game'], interfaces: [], acceptance: ['It works'],
   paths: ['app/game/'], dependencies: [], tokens: 70000, ceilingMicrousd: 5, deadline: at(1000), maxAttempts: 20, tasks: {
     development: contract({capability: 'development', paths: ['app/game/page.tsx'], tokens: 200000, maxAssignments: 9, estimate: {...contract().estimate, tokens: 25000}, inventory: [{item: 'Rules', contextChars: 30000}]}),
@@ -189,8 +189,6 @@ test('a package holds its own contracts, within what one request and the project
   }
   const large = packaged({tokens: 900000});
   assert.equal(complete([large])[0].tokens, 900000, 'a package with more room keeps it');
-  const trial = complete([packaged({tokens: undefined, ceilingMicrousd: undefined})], {packages: packages({providerControlled: true, ceilingMicrousd: 7})})[0];
-  assert.deepEqual(['tokens' in trial, 'ceilingMicrousd' in trial], [false, false], 'a provider trial states no package tokens and no ceiling');
 });
 
 test('the worker that codes a Project Director\'s own package also writes its report', () => {

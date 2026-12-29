@@ -56,9 +56,9 @@ test('exact preflight diagnostic shell preserves bounded failure evidence withou
 // Register only offline tests in the strict offline inventory; do not create
 // a skipped test or classify an unexecuted host test as a pass.
 test('dedicated hosted qualification explicitly runs the real dependency preflight',()=>{
- const qualification=readFileSync('.github/workflows/coding-capacity-recovery-qualification.yml','utf8');
+ const qualification=readFileSync('.github/workflows/benchmark-gateway-qualification.yml','utf8');
  assert.match(qualification,/      - 'tests\/native-preflight\.test\.mjs'/);
- const start=qualification.indexOf('      - name: Mission111 exact pinned runner setup and failure artifact qualification\n');
+ const start=qualification.indexOf('      - name: Production dependency preflight with the pinned SDK\n');
  assert.ok(start>=0,'Missing dedicated hosted preflight qualification');
  const next=qualification.indexOf('\n      - ',start+1);
  const block=qualification.slice(start,next<0?qualification.length:next);

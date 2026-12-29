@@ -1,6 +1,7 @@
 import {chromium as playwright} from 'playwright-core';
 import chromium from '@sparticuz/chromium';
-import {accessSync,constants} from 'node:fs';
+import {accessSync,constants,readdirSync,rmSync,statSync} from 'node:fs';
+import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {VISUAL_PROFILES,MATRIX_PROFILES,inspectVisualPage,gatherVisualPage} from './project-visual-check.mjs';
 import {MEASURE_ATTEMPTS,PixelProbe,describeTarget,gatherTarget,unstableTarget,attributeIssues,validatePlatformFindings,platformReference,groupFindings,foldFindings,boundedJoin,profileSetLabel,describeProfiles} from './project-perception.mjs';
@@ -451,7 +452,21 @@ export function classifyInfrastructure(signal){
  return null;
 }
 const firstInfrastructure=signals=>{for(const signal of signals){const reason=classifyInfrastructure(signal);if(reason)return{reason,detail:signal.serverErrors?.length?'The deployment answered HTTP '+signal.serverErrors[0]:String(signal.message).slice(0,300)};}return null;};
+// A server keeps its small temporary disk from one check to the next. A browser that died there leaves its memory image
+// (core.*) and its profile, and a few of them leave no room for the next browser, which then dies too. An image is of no
+// use to anyone; a profile is left alone while a browser of another check could still be using it.
+const ABANDONED_MS=15*60_000;
+export function clearDeadBrowsers(directory='/tmp',now=Date.now()){
+ const removed=[];
+ for(const name of readdirSync(directory)){
+  const path=join(directory,name),image=/^core(?:\.|$)/.test(name);
+  if(!image&&!/^playwright(?:-artifacts-|_chromiumdev_profile-)/.test(name))continue;
+  try{if(!image&&now-statSync(path).mtimeMs<ABANDONED_MS)continue;rmSync(path,{recursive:true,force:true});removed.push(name);}catch{/* another check removed it first */}
+ }
+ return removed;
+}
 export async function launchUnitBrowser({executablePath,deployed=false,proxy,separate=false},deadline){
+ if(deployed)clearDeadBrowsers();
  const launch=async(launchTimeout=Math.min(20_000,Math.max(1,deadline-Date.now())))=>playwright.launch({
   executablePath:executablePath??await chromium.executablePath(),
   args:deployed&&!separate?chromium.args:chromium.args.filter(arg=>arg!=='--single-process'),

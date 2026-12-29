@@ -4,7 +4,6 @@ import {projectRpc,type Project} from './store';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {readTask} from '@/lib/agents/store';
 import {parseCompletionReceipt,projectAcceptanceSchema} from '@/lib/agents/development';
-import {loadRetainedReviewSettlement} from '@/lib/agents/retained-review';
 import {priorTechnicalEvidence} from '@/lib/missions/research-evidence';
 import {stepsNotShown} from '@/lib/missions/development-package-evidence';
 
@@ -56,28 +55,19 @@ async function priorTechnicalHistory(value:PriorSource){
         throw Error('Prior technical verification task association changed');
     const project={projectId:b.projectId,contractHash:b.contractHash,scenarioNames:b.contract.scenarios.map(s=>s.name),
         ...(b.cumulativePaths?{packageScope:{baseSha:b.baseSha,paths:b.allowedPaths}}:{})};
-    let review:Record<string,unknown>,workflowReceipt:unknown;
-    if(v.reviewSettlement){
-        const s=await loadRetainedReviewSettlement(task,project),reference=v.reviewSettlement as Record<string,unknown>;
-        if(!s||s.candidateSha!==head||s.missionId!==r.mission_id||s.scopeHash!==b.scopeHash||s.sourceTreeSha!==v.sourceTreeSha
-            ||s.receiptId!==reference.receiptId||s.authorizationId!==reference.authorizationId
-            ||!s.consumed||digest(s.consumed.verification)!==digest(v))throw Error('Prior retained technical review is not the consumed source receipt');
-        review={kind:'retained-final-review-settlement',receiptId:s.receiptId,authorizationId:s.authorizationId,qualification:s.qualification};
-        workflowReceipt=s.workflowReceipt;
-    }else{
-        if(task.status!=='ready')throw Error('Prior successful workflow receipt unavailable');
-        const raw=task.external.receipt as Record<string,unknown>|undefined;
-        const receipt=parseCompletionReceipt(raw,task.repository_full_name!,Number(task.external.issueNumber),Number(raw?.run_id),'success',project);
-        if(receipt.outcome!=='READY'||receipt.tested_head_sha!==head||receipt.reviewed_head_sha!==head
-            ||receipt.pr_url!==v.pullRequest||digest(receipt.projectAcceptance)!==digest(acceptance))throw Error('Prior workflow review does not identify the retained source');
-        workflowReceipt=receipt;review={kind:'successful-native-workflow',runId:receipt.run_id,checks:receipt.checks};
-    }
+    // One retired kind of review record stays readable in its project's history. It names no successful run to carry over.
+    if(v.reviewSettlement)return null;
+    if(task.status!=='ready')throw Error('Prior successful workflow receipt unavailable');
+    const raw=task.external.receipt as Record<string,unknown>|undefined;
+    const receipt=parseCompletionReceipt(raw,task.repository_full_name!,Number(task.external.issueNumber),Number(raw?.run_id),'success',project);
+    if(receipt.outcome!=='READY'||receipt.tested_head_sha!==head||receipt.reviewed_head_sha!==head
+        ||receipt.pr_url!==v.pullRequest||digest(receipt.projectAcceptance)!==digest(acceptance))throw Error('Prior workflow review does not identify the retained source');
     return {kind:'prior-source-technical-history' as const,sourceProjectId:value.sourceProjectId,developmentMissionId:r.mission_id,
         taskId:r.outcome.taskId,headSha:head,reviewedScopeHash:b.scopeHash,reviewedContractHash:b.contractHash,
         currentSourceScopeMatchesReview:value.source.approvedScopeHash===b.scopeHash,
         verificationDigest:digest(v),verification:{observedHeadSha:v.observedHeadSha,testedHeadSha:v.testedHeadSha,reviewedHeadSha:v.reviewedHeadSha,
             baseSha:v.baseSha,sourceTreeSha:v.sourceTreeSha,projectAcceptance:acceptance,validation:v.validation},
-        review,workflowReceipt,acceptsChangedCode:false as const,authorizesChild:false as const,
+        review:{kind:'successful-native-workflow',runId:receipt.run_id,checks:receipt.checks},workflowReceipt:receipt,acceptsChangedCode:false as const,authorizesChild:false as const,
         note:'Retained successful technical verification/review applies only to this exact historical commit and recorded scope. Do not purchase a repeat review of that unchanged original. Preserve its receipt, including any BLOCKED outer workflow. This is not whole-project, visual, or child acceptance. Independently test and review all new changes against the new approved scope; a different candidate cannot reuse this verdict as its own.'};
 }
 

@@ -94,10 +94,6 @@ test('a stage that failed is repaired although another one stayed open',async()=
  const l=lifecycle({options:{verifyCandidate:async h=>checks++?{head:h,passed:true,detail:'ok'}:{head:h,passed:false,detail:'x',structured}}});
  await l.run();
  assert.deepEqual(l.phases(),['implementation','repair','final-review']);
- // A run outside a delivery plan (a provider trial, a benchmark arm, Task 4A) stops there as it always did, before any paid review.
- checks=0;const earlier=lifecycle({options:{verifyFirst:false,verifyCandidate:async h=>checks++?{head:h,passed:true,detail:'ok'}:{head:h,passed:false,detail:'x',structured}}});
- await assert.rejects(earlier.run(),error=>error.nativeStop?.kind==='infrastructure'&&/nothing is concluded about the candidate\. gate: The verifier's 45 min limit/.test(error.message));
- assert.deepEqual(earlier.phases(),['implementation']);
  const findings=l.events.find(event=>event.phase==='repair').findings;
  assert.match(findings,/\[text-contrast\] — element #hint — 2\.9:1 is below 4\.5:1\./);
  assert.match(findings,/Stages without a result, for reasons that are not in this candidate: gate \(The verifier's 45 min limit for this stage expired\.\)\. They are checked again after the repair\./);
@@ -178,18 +174,18 @@ test('phase caps: the gateway denies the request that would exceed a cap before 
 });
 
 // The pre-grant block of the host, run with fakes.
-const pregrant=host.slice(host.indexOf('const planGated='),host.indexOf('if(proof.startupRecoveryId&&!productionRuntime)'));
-const grantRefusal=host.slice(host.indexOf('if(planGated&&/^DELIVERY_CAPACITY_NOT_GUARANTEED'),host.indexOf('if(issueError||(providerExecution?'));
-async function pregrantRun({rpc,authority,ordinary=true,task4a=false,providerExecution=false,grantError}){
+const pregrant=host.slice(host.indexOf('let deliveryBounds=null;'),host.indexOf('// A new attempt at a project continues'));
+const grantRefusal=host.slice(host.indexOf('if(/^DELIVERY_CAPACITY_NOT_GUARANTEED'),host.indexOf('if(issueError||typeof grantId'));
+async function pregrantRun({rpc,authority,grantError}){
  const logs=[],files=[],calls=[];
- const context={ordinary,task4a,providerExecution,approval:{developer_authority:authority},proof:{taskId:'task-1'},readNativeDeliveryPlan,nativeStop,nativeStopError,nativeCapacityFunctionAbsent,
+ const context={approval:{developer_authority:authority},proof:{taskId:'task-1'},readNativeDeliveryPlan,nativeStop,nativeStopError,nativeCapacityFunctionAbsent,
   NATIVE_EXECUTION_EVIDENCE_VERSION:1,writeFileSync:(file,text)=>files.push([file,text]),
   console:{log:line=>logs.push(line)},process:{env:{KATIE_NATIVE_EVIDENCE_FILE:'/runner/tmp/evidence.json',RUNNER_TEMP:'/runner/tmp',GITHUB_RUN_ID:'77'}},
   db:{rpc:async(name,args)=>{calls.push([name,args]);return rpc(name,args);}},JSON,Buffer,String,Error,Object};
  context.issueError=grantError;
  let error;
  let regime;
- try{regime=JSON.parse(await vm.runInNewContext('(async()=>{'+pregrant+'\n'+(grantError?grantRefusal:'')+'\nreturn JSON.stringify({forecastRules,gated:Boolean(deliveryBounds)});})()',context));}catch(e){error=e;}
+ try{regime=JSON.parse(await vm.runInNewContext('(async()=>{'+pregrant+'\n'+(grantError?grantRefusal:'')+'\nreturn JSON.stringify({gated:Boolean(deliveryBounds)});})()',context));}catch(e){error=e;}
  return {error,logs,files,calls,regime};
 }
 const guaranteed={guaranteed:true,shortages:[],approvalId:'a',plan:{big:true}};
@@ -206,37 +202,22 @@ test('capacity is checked before the grant: guaranteed logs one line and goes on
   const diagnostics=JSON.parse(r.files[0][1]);assert.equal(diagnostics.stop.kind,'capacity_not_guaranteed');assert.equal(diagnostics.stop.continuable,true);assert.equal(diagnostics.runId,'77');
   assert.equal(r.files[0][0],'/runner/tmp/evidence.json.diagnostics.json');
  }
- assert.deepEqual(ok.regime,{forecastRules:false,gated:true});
+ assert.deepEqual(ok.regime,{gated:true});
  // with a plan, even a database that says the function is missing stops the run: fail closed
  for(const code of ['42883','PGRST202']){
   const r=await pregrantRun({authority:{delivery:plan()},rpc:async()=>({data:null,error:{code,message:'missing'}})});
   assert.equal(r.error.nativeStop.kind,'capacity_not_guaranteed');
  }
- // an approval without a plan never starts in a database that has the capacity function,
- // whatever the function answers, nor when the database cannot be asked
- for(const rpc of [async()=>({data:guaranteed}),async()=>({data:{guaranteed:false,shortages:[{ledger:'deliveryPlan',required:1,available:0}]}}),
-  async()=>({data:null,error:{message:'permission denied'}}),async()=>({data:null,error:{code:'57014',message:'timeout'}}),async()=>{throw Error('network down');}]){
-  const legacy=await pregrantRun({authority:{version:'ordinary-developer-v1'},rpc});
-  assert.equal(legacy.error.nativeStop.kind,'capacity_not_guaranteed');assert.match(legacy.error.message,/no enforceable delivery plan/);
-  assert.deepEqual(legacy.calls.map(c=>c[0]),['developer_delivery_capacity']);
- }
+ // an approval without a plan never starts, whatever the database would answer, and it is not asked
+ const unplanned=await pregrantRun({authority:{version:'ordinary-developer-v1'},rpc:async()=>({data:guaranteed})});
+ assert.equal(unplanned.error.nativeStop.kind,'capacity_not_guaranteed');assert.match(unplanned.error.message,/no enforceable delivery plan/);assert.deepEqual(unplanned.calls,[]);
  // a declared but unusable plan is refused without asking
  for(const authority of [{delivery:{kind:'delivery-plan-v1'}},{delivery:'x'},{version:'ordinary-developer-v1',deliveryAuthorization:{kind:'delivery-authorization-v1'}}]){
   const broken=await pregrantRun({authority,rpc:async()=>({data:null,error:{code:'42883'}})});
   assert.equal(broken.error.nativeStop.kind,'capacity_not_guaranteed');assert.deepEqual(broken.calls,[]);
  }
- // only a database from before delivery plans (it answers that the function does not exist)
- // keeps the earlier forecast rules for an approval without a plan
- for(const code of ['42883','PGRST202']){
-  const before=await pregrantRun({authority:{version:'ordinary-developer-v1'},rpc:async()=>({data:null,error:{code,message:'missing'}})});
-  assert.equal(before.error,undefined);assert.deepEqual(before.regime,{forecastRules:true,gated:false});
-  assert.deepEqual(before.logs,['NATIVE_DELIVERY_CAPACITY={"regime":"forecast","reason":"this database predates delivery plans"}']);assert.deepEqual(before.files,[]);
- }
  assert.equal(nativeCapacityFunctionAbsent({code:'42883'}),true);assert.equal(nativeCapacityFunctionAbsent({code:'PGRST202'}),true);
  for(const other of [null,undefined,{},{code:'42501'},{message:'function developer_delivery_capacity does not exist'},Error('42883')])assert.equal(nativeCapacityFunctionAbsent(other),false);
- // other authority kinds are not gated here and follow the forecast rules
- const provider=await pregrantRun({authority:{},providerExecution:true,rpc:async()=>({data:guaranteed})});
- assert.equal(provider.error,undefined);assert.deepEqual(provider.calls,[]);assert.deepEqual(provider.regime,{forecastRules:true,gated:false});
 });
 
 test('a grant refused for capacity stops the same way; any other refusal stays a denial',async()=>{
@@ -244,7 +225,6 @@ test('a grant refused for capacity stops the same way; any other refusal stays a
  assert.equal(refused.error.nativeStop.kind,'capacity_not_guaranteed');
  const other=await pregrantRun({authority:{delivery:plan()},rpc:async()=>({data:guaranteed}),grantError:{message:'something else'}});
  assert.equal(other.error,undefined,'the generic claim rejection below still decides');
- assert.match(host,/const pauseForCapacity=\(phase,findings=''\)=>\{\n if\(!forecastRules\)return;/,'the mid-run forecast pause is not a decision point of a plan-gated run');
 });
 
 test('every blocked end writes a typed stop; deadline and plan stops are classified',()=>{

@@ -17,7 +17,8 @@ const capacity=modules({'@/lib/projects/organization':{organizationProjectEviden
 
 // A project marker holds its JSON, or its canonical JSON compressed where the JSON is longer than a plain marker. A real
 // stored game (without the benchmark it was part of) is the small plan; the same game with more registered plays the large one.
-const {benchmarkContractHash:_,...stored}=parseProjectContext(unpackDevelopmentRequest(readFileSync('tests/fixtures/take-eleven-frozen-development-request.md','utf8')));
+const frozen=unpackDevelopmentRequest(readFileSync('tests/fixtures/take-eleven-frozen-development-request.md','utf8'));
+const stored=JSON.parse(Buffer.from(/<!-- katie-project: ([A-Za-z0-9_-]+) -->/.exec(frozen)[1],'base64url'));
 const size=context=>Buffer.byteLength(JSON.stringify(context));
 const larger=(limit=40000)=>{const context=structuredClone(stored),scenarios=context.game.acceptance.scenarios,model=scenarios.find(s=>s.kind==='model');
  for(let i=0;size(context)<=limit;i++)scenarios.push({...structuredClone(model),id:'more-'+i});return context;};
@@ -217,13 +218,10 @@ test('a marker that fits when its plan is approved or its start is measured fits
 
 // Whoever cannot read a compressed marker, or whose coder reads the request as it was written, is measured with the JSON itself.
 test('only the marker of an ordinary coding run is measured compressed',async()=>{
- const json=paths=>size(capacity.projectMarkerContext(capacity.developmentBinding(projectOf(large,{spec:plan(large),baseline_sha:'0'.repeat(40)}),paths),{codingModel:'m'.repeat(40),reviewModel:'m'.repeat(40)},{benchmarkContractHash:'0'.repeat(64)}));
+ const json=paths=>size(capacity.projectMarkerContext(capacity.developmentBinding(projectOf(large,{spec:plan(large),baseline_sha:'0'.repeat(40)}),paths),{codingModel:'m'.repeat(40),reviewModel:'m'.repeat(40)}));
  assert.ok(marker(await capacity.planCapacity(measure(),projectOf(large),plan(large)))<32000);
  assert.equal(marker(await capacity.planCapacity(measure(),projectOf(large,{organization_version:0}),plan(large))),json(null),'a project without a management organization');
- assert.equal(marker(await capacity.planCapacity(measure(true),projectOf(large),plan(large))),json(large.allowedPaths)+600,'an owner\'s provider trial');
  const at=projectOf(large,{spec:plan(large),approved_hash:'a',approval_hash:'a'});
- for(const [trial,fits] of [[false,true],[true,false]]){
-  const start=capacity.developmentStart(at,await capacity.projectSource(at,trial),null);
-  assert.equal((await capacity.measureStart(measure(),at,'development',start.objective,start.evidence)).fits,fits);
- }
+ const start=capacity.developmentStart(at,await capacity.projectSource(at),null);
+ assert.equal((await capacity.measureStart(measure(),at,'development',start.objective,start.evidence)).fits,true);
 });

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createNativeWipCheckpointer} from '../scripts/benchmark/native-wip-checkpoint.mjs';
-import {recoveryCompletedEvidence,prepareRecovery,continueEarlierAttempt,recoveryRefs,validateRecoveryRecords,loadRecoveryDiagnostics,loadRejectedRetainedCheckpointDiagnostics,readRecoveryArtifact} from '../scripts/benchmark/native-wip-recovery.mjs';
+import {recoveryCompletedEvidence,prepareRecovery,continueEarlierAttempt,recoveryRefs,validateRecoveryRecords,loadRecoveryDiagnostics,readRecoveryArtifact} from '../scripts/benchmark/native-wip-recovery.mjs';
 import {executeNativeDevelopmentLifecycle} from '../scripts/benchmark/native-development-lifecycle.mjs';
 import {createNativeHttpBridge} from '../scripts/benchmark/native-http-bridge.mjs';
 import {projectMarker,contractHash} from '../scripts/project-context.mjs';
@@ -41,7 +41,7 @@ function fixture(t,{phase='repair',legacy=false,attributes=false,transition}={})
   file('app/pilot/a.mjs','implementation a');file('app/pilot/b.mjs','implementation b');file('app/pilot/deleted.mjs','obsolete');git('add','.');git('commit','-qm','completed implementation');completed=git('rev-parse','HEAD');git('push','origin','HEAD:refs/heads/completed');
  }
  const requestFile=join(root,'request');writeFileSync(requestFile,projectMarker(context));
- const identity={taskId:task.id,projectId:project.id,trialId:'trial',approvalId:'approval',grantId:'grant',executionEpoch:2,runId:'123',runAttempt:'1',approvedScopeHash:'scope'};
+ const identity={taskId:task.id,projectId:project.id,trialId:null,authorityKind:'ordinary-developer',approvalId:'approval',grantId:'grant',executionEpoch:2,runId:'123',runAttempt:'1',approvedScopeHash:'scope'};
  const lastCompleted={checkpointSha:completed,modelCall:{requestKey:'historical-call',operationId:'historical-operation',actualTokens:120,settlement:'settled'},...(phase==='repair'?{phase:'review',review:{phase:'review',verdict:'changes_requested',findings:'Fix a and b'},verification:{head:completed,passed:false,detail:'two deterministic findings'}}:{})};
  if(legacy){delete lastCompleted.review;delete lastCompleted.verification;}
  const wip=createNativeWipCheckpointer({workspace,tempRoot:root,toolsRoot:resolve('scripts'),requestFile,context,identity,expectedHead:()=>completed});
@@ -50,8 +50,8 @@ function fixture(t,{phase='repair',legacy=false,attributes=false,transition}={})
  const record=wip.save({phase,reviewFindings:phase==='repair'?'CHANGES_REQUESTED Fix a and b\nTrusted deterministic verification: two deterministic findings':'',lastCompleted});
  const diagnostics={taskId:task.id,runId:'123',completed:false,wipCheckpoint:record,snapshots:[{label:'final',head:completed}]};
  const rows={mission_assignments:{id:task.id,mission_id:'mission'},project_runs:{project_id:project.id,binding:{...context,scopeHash:'scope'}},
-  benchmark_native_spending_approvals:{id:'approval',task_id:task.id,project_id:project.id,trial_id:'trial',account_id:'account',consumed_at:'2026-10-31',actor_id:'owner',protocol_digest:'protocol',model:'gpt-5.3-codex'},
-  benchmark_execution_grants:{id:'grant',mission_assignment_id:task.id,project_id:project.id,trial_id:'trial',account_id:'account',execution_epoch:2,owner_actor_id:'owner',repository:'mfackrell/katie',protocol_digest:'protocol',model:'gpt-5.3-codex',deadline:'2026-10-30'},
+  benchmark_native_spending_approvals:{id:'approval',task_id:task.id,project_id:project.id,trial_id:null,developer_authority:{version:'ordinary-developer-v1'},account_id:'account',consumed_at:'2026-10-31',actor_id:'owner',owner_id:'owner',protocol_digest:'protocol',model:'gpt-5.3-codex'},
+  benchmark_execution_grants:{id:'grant',mission_assignment_id:task.id,project_id:project.id,trial_id:null,developer_approval_id:'approval',account_id:'account',execution_epoch:2,owner_actor_id:'owner',repository:'mfackrell/katie',protocol_digest:'protocol',model:'gpt-5.3-codex',deadline:'2026-10-30'},
   benchmark_budget_calls:{id:'historical-operation',account_id:'account',request_key:'historical-call',legacy_mission_call_id:'historical-call',actual_tokens:120,reserved_tokens:4096,state:'settled',provider_receipt_at:'retained'},
   mission_calls:{id:'historical-call',job_id:task.id,lease:'grant',actual_tokens:120,reserved_tokens:4096},
   accounting:{calls:9,tokens:242673,reservations:1234,receipts:['prior-failed','prior-settled']}};
@@ -60,7 +60,7 @@ function fixture(t,{phase='repair',legacy=false,attributes=false,transition}={})
  const artifact={id:456,name:'native-execution-diagnostics',expired:false,size_in_bytes:1000,workflow_run:{id:123,head_sha:'a'.repeat(40)}};
  const github=async(path,binary)=>binary?archive(diagnostics):path.endsWith('/123')?workflow:{total_count:1,artifacts:[artifact]};
  const fresh=()=>{rmSync(workspace,{recursive:true,force:true});workspace=join(root,'fresh');command(root,'clone','-q','--branch','baseline',remote,workspace);return workspace;};
- const validate=completedEvidence=>validateRecoveryRecords({record,task,context,project,trialId:'trial',accountId:'account',readOne,completedEvidence});
+ const validate=completedEvidence=>validateRecoveryRecords({record,task,context,project,accountId:'account',readOne,completedEvidence});
  const prepare=completedEvidence=>prepareRecovery({workspace,tempRoot:root,toolsRoot:resolve('scripts'),requestFile,context,record,refs:recoveryRefs(workspace,task.id),completedEvidence});
  return {root,remote,git,file,context,record,rows,diagnostics,task,project,workflow,artifact,github,validate,prepare,fresh,completed,baseline,requestFile,get workspace(){return workspace;}};
 }
@@ -80,8 +80,8 @@ test('destroyed runner restores two edits, a new directory/file and deletion; re
   phases.push(phase);if(phase==='repair'){assert.equal(findings,f.record.reviewFindings);f.file('app/pilot/a.mjs','corrected a');return;}
   assert.equal(phase,'final-review');return {phase,reviewedHeadSha:binding?.candidateHead,verdict:'pass',findings:'independently verified synthetic source'};
  },commitCandidate:()=>{f.git('add','app/pilot');f.git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','synthetic repair');return f.git('rev-parse','HEAD');},verifyCandidate:async head=>{verified.push(head);return {passed:true,detail:'synthetic deterministic/build/browser assertions'};}});
- // Changed deliberately: the restored candidate is verified again first (no model call), then the repaired one.
- assert.deepEqual(phases,['repair','final-review']);assert.equal(verified.length,2);assert.equal(verified[1],result.candidateHead);assert.equal(result.review.verdict,'changes_requested');assert.equal(result.repairPerformed,true);
+ // The checkout holds the unfinished repair, not the restored candidate, so only the repaired candidate is verified.
+ assert.equal(recovery.unfinishedSource,true);assert.deepEqual(phases,['repair','final-review']);assert.deepEqual(verified,[result.candidateHead]);assert.equal(result.review.verdict,'changes_requested');assert.equal(result.repairPerformed,true);
  assert.equal(JSON.stringify(f.rows),history,'no calls/tokens/reservations/receipts or historical authorization changed');
  assert.equal(f.git('ls-remote','--refs','origin',f.record.ref).split(/\s/)[0],f.record.checkpointSha);
 });
@@ -107,18 +107,13 @@ test('actual workflow completion accepts trusted deterministic repair without fa
   runPhase:async (phase,_findings,binding)=>({phase,reviewedHeadSha:binding?.candidateHead,verdict:'pass',findings:'PASS independent source review'}),
   commitCandidate:()=> (++commits===1?'a':'b').repeat(40),verifyCandidate:async()=>({passed:checks++>0,detail:'synthetic deterministic result'})});
  const workflow=readFileSync('.github/workflows/autonomous-development.yml','utf8');
- const predicate=workflow.match(/jq -e --arg head "\$TEST_HEAD" --arg project "\$PROJECT_ID" --arg mode "\$PROVIDER_EXECUTION" '([\s\S]+?)'\s+"\$evidence"/)?.[1];assert.ok(predicate);
+ const predicate=workflow.match(/jq -e --arg head "\$TEST_HEAD" --arg project "\$PROJECT_ID" '([\s\S]+?)'\s+"\$evidence"/)?.[1];assert.ok(predicate);
  const evidence={version:1,metered:true,completed:true,projectId:'project',reviewedHeadSha:lifecycle.candidateHead,...lifecycle,
   finalReview:{...lifecycle.finalReview,visualEvidence:syntheticVisualReview({projectId:'project',headSha:lifecycle.candidateHead})}};
- const accepted=(value,mode='false')=>{try{execFileSync('jq',['-e','--arg','head',lifecycle.candidateHead,'--arg','project','project','--arg','mode',mode,predicate],{input:JSON.stringify(value),stdio:['pipe','pipe','pipe']});return true;}catch{return false;}};
+ const accepted=value=>{try{execFileSync('jq',['-e','--arg','head',lifecycle.candidateHead,'--arg','project','project',predicate],{input:JSON.stringify(value),stdio:['pipe','pipe','pipe']});return true;}catch{return false;}};
  // Changed deliberately: no initial review exists for the candidate that failed deterministic checks; the workflow predicate accepts that only with the failed-to-passed repair proof.
  assert.equal(evidence.review,undefined);assert.equal(accepted(evidence),true);
- const trial={...evidence,metered:false,authorityKind:'provider-execution'};
- assert.equal(accepted(trial,'true'),true);
- assert.equal(accepted(trial),false,'The legacy path still requires metered evidence');
- assert.equal(accepted(evidence,'true'),false,'The trial requires its own trusted receipt type');
- assert.equal(accepted({...trial,finalReview:{...trial.finalReview,verdict:'changes_requested'}},'true'),false);
-
+ assert.equal(accepted({...evidence,metered:false}),false,'only metered evidence completes a run');
  assert.match(workflow,/REVIEW="\$\(jq -r '\.review.verdict \/\/ \.finalReview\.verdict' "\$evidence"\)"/);
  for(const alter of [e=>delete e.finalReview.visualEvidence,e=>e.finalReview.visualEvidence.passed=false,
   e=>e.finalReview.visualEvidence.headSha='c'.repeat(40),e=>e.finalReview.visualEvidence.projectId='different-project',e=>e.finalReview.visualEvidence.profiles.pop(),
@@ -220,7 +215,7 @@ test('interruption before a new settled call keeps prior request provenance vali
 test('missing/expired authority denies actual bridge admission after restore while remote work and accounting remain intact',async t=>{
  for(const mode of ['missing','expired']){
   const f=fixture(t),history=JSON.stringify(f.rows);f.fresh();await f.validate();f.prepare().restore();let provider=0,reservations=0;
-  const server=createNativeHttpBridge({db:{rpc:async name=>{if(name!=='benchmark_gateway_execution_live')reservations++;return mode==='missing'?{error:{message:'missing authority'}}:{data:false};}},grantToken:'fixture-'.repeat(8),trialId:'trial',executionEpoch:3,providerNamespace:'fixture',upperTokens:120000,clientToken:'fixture-client',upstream:async()=>{provider++;},recordReceipt:async()=>assert.fail('no receipt')});
+  const server=createNativeHttpBridge({db:{rpc:async name=>{if(name!=='developer_gateway_execution_live')reservations++;return mode==='missing'?{error:{message:'missing authority'}}:{data:false};}},grantToken:'fixture-'.repeat(8),developerProjectId:'project',executionEpoch:3,providerNamespace:'fixture',upperTokens:120000,clientToken:'fixture-client',upstream:async()=>{provider++;},recordReceipt:async()=>assert.fail('no receipt')});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   try{const response=await fetch(`http://127.0.0.1:${server.address().port}/v1/responses`,{method:'POST',headers:{authorization:'Bearer fixture-client'},body:JSON.stringify({model:'gpt-5.3-codex',input:'continue repair'})});assert.equal(response.status,403);}finally{await new Promise(resolve=>server.close(resolve));}
   assert.equal(provider,0);assert.equal(reservations,0);assert.equal(JSON.stringify(f.rows),history);assert.equal(readFileSync(join(f.workspace,'app/pilot/a.mjs'),'utf8'),'unfinished repair a');
@@ -327,7 +322,7 @@ test('adaptive next-action validation rejects missing, mismatched and ambiguous 
   x=>{x.adaptiveRepair.nextAction='unknown';},x=>{x.adaptiveRepair.candidateHead='f'.repeat(40);},
   x=>{x.adaptiveRepair.iteration=-1;},x=>{x.adaptiveRepair.stagnant=-1;},x=>{x.adaptiveRepair.seen=['not-a-fingerprint'];},
   x=>{x.verification.head='f'.repeat(40);},x=>{x.verification.pending=true;},
-  x=>{x.review.reviewedHeadSha='f'.repeat(40);},x=>{x.adaptiveRepair.nextAction='complete';},
+  x=>{x.adaptiveRepair.nextAction='complete';},
   x=>{x.adaptiveRepair.nextAction='verification';delete x.verification.pending;}
  ]){const changed=structuredClone(last);mutate(changed);await assert.rejects(f.validate(changed),/RECOVERY_DENIED/);}
 });
@@ -345,43 +340,6 @@ test('abrupt termination cannot recover source that never reached the immutable 
 });
 
 
-test('rejected dirty retained implementation is distinct read-only evidence, never a clean baseline or restorable checkpoint',async t=>{
- const f=fixture(t,{phase:'implementation'}),history=JSON.stringify(f.rows);
- // Reproduces the observed failed implementation shape: a previous immutable
- // boundary, two authorized paths, two unauthorized tracked siblings,
- // and a terminal checkpoint denial with no new WIP or review.
- const wip={...f.record,version:2,authorityKind:'ordinary-developer',runId:'122',
-  approvedScope:{...f.record.approvedScope,allowedPaths:['app/pilot/page.mjs','app/pilot/engine.mjs']}};
- const d={version:'bounded-execution-v1',taskId:f.task.id,runId:'123',completed:false,
-  wipFailure:'NATIVE_WIP_CHECKPOINT_DENIED',failure:'NATIVE_WIP_CHECKPOINT_DENIED',
-  recovery:{verification:'unverified',phase:'implementation',checkpointSha:wip.checkpointSha,completedCheckpointSha:f.baseline},
-  lifecycleEvidence:null,phases:[{phase:'implementation',terminalEvent:'turn.failed',outcome:{code:1,signal:null}}],
-  snapshots:[{label:'final',head:f.baseline,status:[' M app/pilot/page.mjs',' M app/pilot/legacy.mjs',' M tests/legacy.mjs','?? app/pilot/engine.mjs']}]};
- const github=async(path,binary)=>binary?archive(d):f.github(path,binary);
- const inspect=()=>loadRejectedRetainedCheckpointDiagnostics({task:f.task,repository:'mfackrell/katie',github,retainedWip:wip});
- const evidence=await inspect();
- assert.equal(evidence.kind,'rejected-retained-checkpoint-diagnostic');
- assert.equal(evidence.retainedCheckpointSha,wip.checkpointSha);
- assert.equal(evidence.artifactId,f.artifact.id);
- assert.match(evidence.artifactSha256,/^[a-f0-9]{64}$/);
- assert.match(evidence.diagnosticsDigest,/^[a-f0-9]{64}$/);
- assert.deepEqual(evidence.unauthorized,[{status:' M',path:'app/pilot/legacy.mjs'},{status:' M',path:'tests/legacy.mjs'}]);
- assert.equal(evidence.record,undefined);
- await assert.rejects(loadRecoveryDiagnostics({task:f.task,repository:'mfackrell/katie',github,emptyBaselineSha:f.baseline}),/unfinished same-task WIP/);
- const original=structuredClone(d);
- for(const change of [
-  x=>x.runId='124',x=>x.recovery.checkpointSha='a'.repeat(40),
-  x=>x.wipCheckpoint=wip,x=>x.wipFailureDetail={code:'NATIVE_WIP_METADATA_LIMIT'},
-  x=>x.wipFailure='GATEWAY_ADMISSION_DENIED',x=>x.phases.push({phase:'review'}),
-  x=>x.snapshots[0].head='b'.repeat(40),x=>x.snapshots[0].status=[' M app/pilot/page.mjs'],
-  x=>x.snapshots[0].status.push('?? ../escape'),x=>x.snapshots[0].status.push(' M app/pilot/page.mjs'),
-  x=>x.snapshots[0].status.push('R  old -> new'),x=>x.snapshots.push(x.snapshots[0])
- ]){
-  Object.assign(d,structuredClone(original));delete d.wipCheckpoint;delete d.wipFailureDetail;
-  change(d);await assert.rejects(inspect(),/NATIVE_WIP_RECOVERY_DENIED/);
- }
- assert.equal(JSON.stringify(f.rows),history);
-});
 
 test('GitHub CLI keeps formatted job logs byte-exact in a pipe, including on older runners',t=>{
  const dir=mkdtempSync(join(tmpdir(),'native-gh-log-'));
@@ -417,14 +375,6 @@ test('GitHub CLI keeps formatted job logs byte-exact in a pipe, including on old
  }
 });
 
-test('an untrusted transport cannot supply substitute evidence for missing GitHub diagnostics',async t=>{
- const f=fixture(t,{phase:'implementation'});
- const github=async(path,binary)=>path.includes('/artifacts?')?{total_count:0,artifacts:[]}:f.github(path,binary);
- for(const retainedArchive of [undefined,{id:16076411669,runId:'123',bytes:'Zm9yZ2Vk',expiresAt:'2000-01-01'}]){
-  await assert.rejects(loadRejectedRetainedCheckpointDiagnostics({task:f.task,repository:'mfackrell/katie',
-   github,retainedWip:f.record,retainedArchive}),/NATIVE_WIP_RECOVERY_DENIED/);
- }
-});
 
 test('a repair that follows a failed verification under a delivery plan is recoverable without a review of its candidate',async t=>{
  const f=fixture(t),head=f.completed;
@@ -437,7 +387,7 @@ test('a repair that follows a failed verification under a delivery plan is recov
  const adaptive={version:2,iteration:1,seen:['e'.repeat(64)],stagnant:1,failureSignature:'d'.repeat(64),nextAction:'repair',candidateHead:head,pendingRepair:null};
  const evidence=(change={})=>({checkpointSha:head,modelCall:f.record.lastCompleted.modelCall,phase:'review',verification:{head,passed:false,detail:'two stages failed'},
   repairPerformed:true,adaptiveRepair:adaptive,stopReason:'no_meaningful_progress',...change});
- const ordinary=completedEvidence=>validateRecoveryRecords({record,task:f.task,context:f.context,project:f.project,trialId:null,authorityKind:'ordinary-developer',accountId:'account',readOne,completedEvidence});
+ const ordinary=completedEvidence=>validateRecoveryRecords({record,task:f.task,context:f.context,project:f.project,accountId:'account',readOne,completedEvidence});
  await ordinary(evidence());
  // A review of an earlier candidate says nothing about this one and does not block the repair either.
  await ordinary(evidence({review:{phase:'review',reviewedHeadSha:'c'.repeat(40),verdict:'changes_requested',findings:'older candidate'}}));
@@ -447,10 +397,6 @@ test('a repair that follows a failed verification under a delivery plan is recov
  await assert.rejects(ordinary(evidence({verification:{head:'c'.repeat(40),passed:false,detail:'other candidate'}})),/adaptive verification binding missing/);
  await assert.rejects(ordinary(evidence({adaptiveRepair:{...adaptive,nextAction:'complete'}})),/completed adaptive review binding missing/);
  await assert.rejects(ordinary(evidence({phase:'implementation'})),/completed verification evidence required for repair/);
- // A benchmark recovery keeps the earlier rule: every repair follows a review of its candidate.
- const benchmark=validateRecoveryRecords({record:{...f.record,phase:'repair',reviewFindings:''},task:f.task,context:f.context,project:f.project,trialId:'trial',accountId:'account',
-  readOne:async(table,_column,value)=>structuredClone(f.rows[value]??f.rows[table]),completedEvidence:evidence()});
- await assert.rejects(benchmark,/completed adaptive review binding missing/);
 });
 
 test('a new attempt starts with the files the previous attempt saved, and only with those it may change',t=>{

@@ -532,12 +532,11 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
    directWorkerIds:immediate.filter(n=>n.kind==='worker'&&n.status==='active').map(n=>({
     id:n.id,tools:n.tools,deadline:n.deadline
    })),
-   directManagerIds:immediate.filter(n=>n.kind!=='worker'&&n.status==='active').map(n=>n.id),
    rule:'assign and commission_package target only the listed active DIRECT workers. '+ 
     'authorize_assignment is only for direct-worker assignmentExecution rows with commissioningRequired=true. '+
     'Commissioned queued work is awaiting execution, not awaiting authorization; do not recommission active or completed work. '+
     'If directWorkerIds is empty, none of these execution commands is permitted yet: first appoint the direct workers you need, within your own tools, tokens and deadline. '+
-    'An indirect worker belongs to its immediate manager. Do not invent an identity or authority.'
+    'Do not invent an identity or authority.'
   },
   executionTeam:input.executionTeam.map(a=>({id:a.id,
    name:(a.config as ManagementRow|null)?.name,
@@ -547,9 +546,6 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
   plans:input.plans,dependencies:input.dependencies,externalDependencyStatuses:externalDependencies,
   scopeGrants:input.scopeGrants,exceptions,...(answered.length?{answeredExceptions:answered}:{}),
   recentDecisions:decisions.map(decisionReference),
-  latestReplacementDecisions:scope.directIds.flatMap(id=>sortedLatest((input.decisions??[]).filter(d=>
-   d.node_id===principalId&&Array.isArray(d.decision)&&d.decision.some(c=>c.action==='replace_leader'&&c.nodeId===id))).slice(0,1))
-   .filter((d,i,all)=>all.findIndex(other=>other.id===d.id)===i).map(decisionReference),
   exceptionPolicy:'Open historical exceptions are not resolved by age, replacement, ready or management activity. Continue authorized work to obtain actual subordinate evidence; only then propose resolution. Do not repeat accepted work or invent evidence IDs.',
   delegationPolicy:'Scope grants and capabilities are separate. Before commissioning implementation, the immediate parent must delegate BOTH development and the approved scope. QA and its descendants never receive development. Exact file inventories must fit the target worker grant; directories are not SMART file inventories. Read-only research, specification and assessment may use paths:[]; an empty writable scope is not a reason to block that work or grant coding scope before owner approval.',
   pendingWorkerMissions,assignmentExecution,

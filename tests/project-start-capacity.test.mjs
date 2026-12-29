@@ -108,15 +108,6 @@ test('every phase start is measured once, and what starts is what was measured',
   }
 });
 
-test('an assessment that starts before its visual review says so, and is measured with it', async () => {
-  for (const pendingAssessmentReview of [true, false]) {
-    const [p, given] = starts.assessment(), f = coordinator(Object.assign(p, {organization_version: 1}), {...given, answers: {project_provider_mode: true}, visual: {passed: !pendingAssessmentReview, pendingAssessmentReview}});
-    assert.deepEqual([await f.tick(), f.finishes().map(a => a.p_action)], [processed, ['child']], JSON.stringify(f.finishes().at(-1)?.p_data).slice(0, 300));
-    const {evidence} = f.finishes()[0].p_data;
-    assert.equal(evidence.visualReviewPending, pendingAssessmentReview || undefined);
-    assert.deepEqual(f.measured().at(-1).p_evidence, evidence);
-  }
-});
 test('a follow-up project starts with the wording for its predecessor', async () => {
   for (const [phase, wording] of [['research', 'are supplied in projectEvidence.priorProject.'], ['specification', 'projectEvidence.priorProject retains exact source']]) for (const predecessor of [null, {id: 'predecessor'}]) {
     const [p, given] = starts[phase](), f = coordinator(p, {...given, predecessor});
@@ -137,24 +128,6 @@ test('a follow-up project takes the longest form of its predecessor that its sta
   const [p, given] = starts.research(), f = coordinator(p, {...given, predecessor: [long, {...long, id: 'last'}]});
   await f.tick();
   assert.match(block(f).detail, /^Start capacity exceeded: research\.evidence 30,\d{3} of 30,000 characters/);
-});
-// A project of the full benchmark in an approved continuation. Its starts name the continuation.
-const CONTINUATION = {id: randomUUID(), plan_hash: 'f'.repeat(64), deadline: new Date(Date.now() + 3600000).toISOString(), plan: {specificationTokens: 1, developmentTokens: 1, assessmentTokens: 1, additionalTokenCap: 3}};
-const continued = given => ({...given, binding: {trial_id: 'trial'}, answers: {...given.answers, benchmark_active_full_continuation: CONTINUATION}});
-const continuationOf = evidence => [evidence.benchmarkContinuationId, evidence.benchmarkContinuationPlanHash];
-async function onBenchmarkServer(environment, run) {
-  const before = process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT, set = value => { if (value === undefined) delete process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT; else process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT = value; };
-  set(environment);
-  try { return await run(); } finally { set(before); }
-}
-test('a start in a benchmark continuation names it, and is measured with it', async () => {
-  for (const environment of ['production', undefined]) for (const [phase, make] of Object.entries(starts)) {
-    const [p, given] = make(), f = coordinator(Object.assign(p, {profile: 'game', ...(p.spec ? {spec: gamePlan()} : {})}), continued(given));
-    assert.deepEqual([await onBenchmarkServer(environment, () => f.tick()), f.finishes().map(a => a.p_action)], [processed, ['child']], phase + JSON.stringify(f.finishes().at(-1)?.p_data).slice(0, 300));
-    const {evidence} = f.finishes()[0].p_data;
-    assert.deepEqual(continuationOf(evidence), environment ? [CONTINUATION.id, CONTINUATION.plan_hash] : [undefined, undefined], phase);
-    assert.deepEqual(f.measured().at(-1).p_evidence, evidence, phase);
-  }
 });
 
 const block = f => { assert.deepEqual(f.finishes().map(a => a.p_action), ['block']); return f.finishes()[0].p_data; };
@@ -209,11 +182,10 @@ const reviewed = (over = {}, plan) => {
 };
 const admissions = {
   'a reviewed plan': over => reviewed(over),
-  'a reviewed plan of a provider trial': over => { const [p, given, spec] = reviewed({...over, organization_version: 1}); return [p, {...given, answers: {project_provider_mode: true}}, spec]; },
   'a plan that waits for its repository': over => { const spec = over?.profile === 'game' ? gamePlan() : softwarePlan(), p = project({phase: 'approval', spec, approval_hash: null, approved_hash: null, baseline_sha: null, ...over}); return [p, {}, spec]; },
 };
 test('a plan is saved for approval only with the measurement that admits it', async () => {
-  for (const [name, make] of Object.entries(admissions)) for (const profile of ['software', 'game']) for (const organization_version of name.includes('provider') ? [1] : [0, 1]) {
+  for (const [name, make] of Object.entries(admissions)) for (const profile of ['software', 'game']) for (const organization_version of [0, 1]) {
     const [p, given, spec] = make({profile, organization_version}), f = coordinator(p, given);
     assert.deepEqual([await f.tick(), f.finishes().map(a => a.p_action)], [processed, ['spec']], `${name} ${profile} ${JSON.stringify(f.finishes().at(-1)?.p_data).slice(0, 300)}`);
     const {capacity, spec: saved} = f.finishes()[0].p_data;
@@ -455,16 +427,11 @@ test('a stopped coding start is measured as the next pass starts it', async () =
   for (const profile of ['software', 'game']) for (const organization_version of [0, 1]) for (const repair of [false, true]) {
     const [p, given] = repairing({profile, organization_version, detail: 'Start capacity exceeded: development.evidence 31,234 of 30,000 characters (1,234 over, milestone 1).'});
     if (!repair) Object.assign(given, {runs: [], events: []});
-    const trial = organization_version === 1 && !repair, benchmark = profile === 'game' && repair && !trial;
-    given.answers = {project_provider_mode: trial};
-    const scenario = benchmark ? continued(given) : given;
-    const {sent, logs} = await onBenchmarkServer(benchmark ? 'production' : undefined, () => attested(p, scenario));
+    const {sent, logs} = await attested(p, given);
     // The same project in the next pass.
-    const next = coordinator({...p, status: 'running', detail: 'The stop was lifted.'}, scenario);
-    await onBenchmarkServer(benchmark ? 'production' : undefined, () => next.tick());
+    const next = coordinator({...p, status: 'running', detail: 'The stop was lifted.'}, given);
+    await next.tick();
     const {objective, evidence} = next.finishes()[0].p_data, {server, ...start} = sent[0].p_evidence;
-    assert.deepEqual(continuationOf(evidence), benchmark ? [CONTINUATION.id, CONTINUATION.plan_hash] : [undefined, undefined]);
-    assert.equal(objective.includes('\nTrial boundary: '), trial);
     assert.deepEqual([sent.length, sent[0].p_project], [1, p.id]);
     assert.deepEqual(start, {objective, evidence, phase: 'development', build: BUILD});
     assert.deepEqual([server.version, server.fits, server.checks.map(c => c.name)], [1, true, ['development.objective', 'development.evidence', 'development.marker']]);

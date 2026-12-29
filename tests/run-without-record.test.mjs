@@ -208,8 +208,8 @@ test('the granted run is read by its number, however many runs came after it',()
   const latest=running({artifacts:completion(blocked(202))});change(latest);
   assert.equal((await latest.development.reconcileDevelopment(structuredClone(latest.task))).external.receipt.run_id,202);assert.equal(latest.seen.lists,1);
  }
- // A verification, a provider run and an authorized recovery bring results of their own, never the one of that coding run.
- for(const [external,run] of [[{verificationSince:'2026-12-01T01:00:00Z'},204],[{providerExecutionRelease:sha('8')},202],[{checkpointRecoveryAuthorizationId:'C',checkpointRecoveryDispatchClaimedAt:'2026-12-01T00:00:00Z'},202]]){
+ // A verification brings a result of its own, never the one of that coding run.
+ for(const [external,run] of [[{verificationSince:'2026-12-01T01:00:00Z'},204]]){
   const other=running({artifacts:completion(blocked(202))});Object.assign(other.task.external,external);
   other.runs[204]={...other.runs[202],id:204,path:'.github/workflows/project-reverify.yml',created_at:'2026-12-01T01:00:30Z',artifacts:completion(blocked(204))};
   const result=await other.development.reconcileDevelopment(structuredClone(other.task));

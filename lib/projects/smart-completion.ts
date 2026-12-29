@@ -33,7 +33,7 @@ export type SmartFacts={
  assignedContextChars?:(worker:Row)=>number;
  /** What the project permits one coding package, whoever leads it and whatever milestone it is for. */
  packages:{
-  maxAttempts:unknown;providerControlled:boolean;contextChars:(role:PackageRole,worker:Row,milestoneIndex:unknown)=>number;
+  maxAttempts:unknown;contextChars:(role:PackageRole,worker:Row,milestoneIndex:unknown)=>number;
   /** Whether usage is only recorded (project_usage_metered): then a lead's lower number of attempts bounds nothing. */
   metered?:boolean;
   /** The recorded ceiling a package without one of its own is written down with, where usage is only recorded. */
@@ -114,7 +114,7 @@ function completedCorrection(command:Row,saved:Row,latest:string|null):Row{
   tokens:Math.max(savedTokens,needed,Number.isFinite(wanted)&&wanted<=MAX_CONTRACT_TOKENS?wanted:0),deadline}};
 }
 function completedPackage(given:Row,facts:SmartFacts,now:number):Row{
- const {maxAttempts,providerControlled,contextChars,ceilingMicrousd,metered}=facts.packages;
+ const {maxAttempts,contextChars,ceilingMicrousd,metered}=facts.packages;
  // The worker that codes a Project Director's own package also writes its report: PostgreSQL accepts no other writer there.
  const command=metered&&facts.principal?.kind==='project_director'?{...given,writerId:given.workerId}:given;
  const allowed=positive(maxAttempts),named=positive(command.maxAttempts);
@@ -128,7 +128,6 @@ function completedPackage(given:Row,facts:SmartFacts,now:number):Row{
  PACKAGE_WORKERS.forEach(([role],i)=>{tasks[role]=completedContract(tasks[role],{parentObjective:facts.principal?.objective,deadline,
   readOnly:role!=='development',assignments:{atMost:attempts},contextChars:contextChars(role,workers[i]!,command.milestoneIndex)});});
  const completed:Row={...command,tasks,deadline,maxAttempts:attempts};
- if(providerControlled)return completed;
  if(metered){
   // A file or a directory that is named twice is one.
   const once=(paths:unknown)=>Array.isArray(paths)?{paths:[...new Set(paths)]}:{};

@@ -86,7 +86,6 @@ const states = new Map(),
   mutations = [],
   errors = [];
 let workFailure = false;
-let benchmarkApproved=false,continuationAvailable=false,continuationApproved=false,continuationRenewal=false;
 let server;
 if (process.env.KATIE_UI_START_SERVER === "1") {
   server = spawn(
@@ -148,25 +147,6 @@ try {
         body: JSON.stringify(data),
       });
     if (req.method() !== "GET") mutations.push({ path: url.pathname, body });
-    if(url.pathname==='/api/benchmark/715/continuation'){
-      if(req.method()==='POST'){
-        assert.equal(body.approve,true);assert.equal(body.authorization,'full-continuation-displayed-plan-existing-budget-4hours');
-        assert.equal(body.planHash,'c'.repeat(64));assert.ok(req.headers().authorization?.startsWith('Bearer '));
-        continuationApproved=true;return reply({approved:true});
-      }
-      return reply({continuation:continuationAvailable?{id:continuationApproved?'synthetic-continuation':null,projectId:'11111111-1111-4111-8111-111111111111',
-        trialId:'synthetic-failed-trial',accountId:'synthetic-existing-account',approved:continuationApproved,live:continuationApproved,
-        deadline:new Date(Date.now()+14400000).toISOString(),planHash:'c'.repeat(64),sourceSnapshotHash:'d'.repeat(64),spentTokens:continuationRenewal?105453:58624,
-        plan:{additionalTokenCap:continuationRenewal?240000:270000,existingAccountTokenCap:350000,newFunds:0,specificationTokens:continuationRenewal?60000:90000,developmentTokens:120000,assessmentTokens:60000,regenerateSpecification:!continuationRenewal}}:null});
-    }
-    if(url.pathname==='/api/benchmark/715/dashboard'){
-      if(req.method()==='POST'){
-        assert.equal(body.approve,true);assert.equal(body.authorization,'production-715-30usd-350000tokens-4hours');
-        assert.ok(req.headers().authorization?.startsWith('Bearer '));benchmarkApproved=true;
-        return reply({approved:true});
-      }
-      return reply({consent:benchmarkApproved?{id:'synthetic-consent',expires_at:new Date(Date.now()+3600000).toISOString(),dispatch_error:null}:null,qualification:null,execution:null,canRetry:false,deploymentChanged:false});
-    }
     if (url.pathname === "/api/actors") {
       if (req.method() === "POST") {
         const actor = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", ...body };
@@ -495,40 +475,16 @@ try {
     0,
     "navigation and result inspection must never create execution",
   );
-  // Synthetic session and API boundary only: no real owner approval or model calls.
   await page.goto(origin);
-  await page.getByRole('heading',{name:'Take Eleven benchmark',exact:true}).waitFor();
-  assert.equal(await page.getByRole('button',{name:'Approve $30 benchmark',exact:true}).isDisabled(),true);
-  const authUrl=process.env.NEXT_PUBLIC_SUPABASE_URL||'https://example.supabase.co';
-  const storageKey='sb-'+new URL(authUrl).hostname.split('.')[0]+'-auth-token';
-  const jwt=Buffer.from(JSON.stringify({alg:'HS256',typ:'JWT'})).toString('base64url')+'.'+Buffer.from(JSON.stringify({sub:a,exp:Math.floor(Date.now()/1000)+3600,role:'authenticated'})).toString('base64url')+'.synthetic';
-  await page.evaluate(({storageKey,jwt,a})=>localStorage.setItem(storageKey,JSON.stringify({access_token:jwt,refresh_token:'synthetic-refresh',expires_at:Math.floor(Date.now()/1000)+3600,token_type:'bearer',user:{id:a,email:'synthetic@example.invalid'}})),{storageKey,jwt,a});
-  await page.reload();
-  await page.getByRole('button',{name:'Approve $30 benchmark',exact:true}).click();
-  await page.getByText('Approval saved. Katie is running the nonbillable qualification checks.',{exact:true}).waitFor();
-  await page.reload();
-  await page.getByText('Approval saved. Katie is running the nonbillable qualification checks.',{exact:true}).waitFor();
-  assert.equal(mutations.filter(r=>r.path==='/api/benchmark/715/dashboard').length,1);
-  for(const renewal of [false,true]){
-    continuationAvailable=true;continuationRenewal=renewal;continuationApproved=false;await page.reload();
-    await page.getByText(new RegExp('at most '+(renewal?'240,000':'270,000')+' additional tokens')).waitFor();
-    await page.getByText(new RegExp('Specification '+(renewal?'60,000':'90,000')+' tokens; development 120,000; assessment 60,000')).waitFor();
-    if(renewal)await page.getByText(/no paid composition/).waitFor();
-    await page.getByRole('button',{name:'Approve this continuation using remaining Full allowance',exact:true}).click();
-    await page.getByText(/Continuation approved until/).waitFor();
-    await page.reload();await page.getByText(/Continuation approved until/).waitFor();
-    assert.equal(mutations.filter(r=>r.path==='/api/benchmark/715/continuation').length,renewal?2:1);
-  }
-
+  await page.getByRole('heading').first().waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  await page.screenshot({path:output+'/benchmark-dashboard-mobile.png',fullPage:true});
+  await page.screenshot({path:output+'/home-mobile.png',fullPage:true});
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({
       passed: true,
       checks: [
         "home",
-        "authenticated dashboard benchmark approval and reload without redispatch (synthetic)",
         "orchestrator and single-task separation",
         "specialist active-chat selection",
         "agent create/edit/delete with confirmation",

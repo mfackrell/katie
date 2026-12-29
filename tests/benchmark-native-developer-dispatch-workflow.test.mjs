@@ -14,20 +14,13 @@ test('existing owner-only engineering workflow selects signed native host withou
  assert.match(workflow,/native-development-host\.mjs/);
  assert.match(workflow,/if: needs\.build\.outputs\.native != 'true'/);
  assert.match(handoff,/benchmark_native_spending_approvals/);
- assert.match(handoff,/encodeNativeHandoff/);
+ assert.match(handoff,/encodeDeveloperHandoff/);
  assert.match(handoff,/claim_project_dispatch/);
- assert.match(handoff,/Full benchmark project is blocked unless both Full and trusted native dispatch are enabled/);
- assert.match(handoff,/loadFullBenchmarkBinding/);
 });
 test('native paid gateway never inherits provider or Supabase credentials',()=>{
- assert.match(host,/KATIE_BENCHMARK_PAID_EXECUTION!=='enabled'/);
- assert.match(host,/url!=='https:\/\/iytvavgbaainnsrecmcx\.supabase\.co'/);
- assert.match(workflow,/KATIE_BENCHMARK_SERVICE_ROLE_KEY: \$\{\{ secrets\.KATIE_NONFULL_STAGING_SERVICE_ROLE_KEY \}\}/);
- assert.match(workflow,/NEXT_PUBLIC_SUPABASE_URL: https:\/\/iytvavgbaainnsrecmcx\.supabase\.co/);
  assert.match(readFileSync('scripts/benchmark/shared-native-container.mjs','utf8'),/--unshare-all/);
  assert.match(readFileSync('scripts/benchmark/shared-native-container.mjs','utf8'),/--clearenv/);
  assert.match(host,/benchmark_reconcile_provider_usage/);
- assert.match(host,/fullMission:true/);
  assert.match(host,/NATIVE_DEVELOPER_RETURNED_TO_EXISTING_TEST_REVIEW_PIPELINE/);
  assert.match(grant,/a\.task_id is null/);
  assert.match(grant,/state='running'/);
@@ -104,14 +97,14 @@ test('interrupted child recovery is bounded, ledger-reconciled and fenced to tru
  assert.match(host,/if\(ownerApprovedSuccessor\|\|attempt!==0\|\|!nativeChildInterruptionRetryable/);
  assert.match(host,/\.in\('state',\['reserved','unresolved'\]\)/);
  assert.match(host,/native recovery requires authoritative reconciliation/);
- assert.match(host,/benchmark_gateway_execution_live/);
+ assert.match(host,/developer_gateway_execution_live/);
  assert.match(host,/git\('reset','--hard',trustedCheckpointSha\)/);
  assert.match(host,/native agent changed protected Git commit ancestry/);
  assert.match(host,/NATIVE_BOUNDED_CHILD_RECOVERY_FROM_COMMITTED_CHECKPOINT/);
  assert.doesNotMatch(host,/benchmark_issue_execution_grant\(.*retry/s);
 });
 
-test('Full and the three contained comparison arms share the exact SDK phase engine',()=>{
+test('production and the contained probe share the exact SDK phase engine',()=>{
  const shared=readFileSync('scripts/benchmark/shared-native-phase.mjs','utf8');
  const probe=readFileSync('scripts/benchmark/native-four-phase-contained-host-probe.mjs','utf8');
  const contained=readFileSync('scripts/benchmark/native-four-phase-contained-client.mjs','utf8');
@@ -121,9 +114,9 @@ test('Full and the three contained comparison arms share the exact SDK phase eng
  assert.match(contained,/executeSharedNativePhase\(/);
  assert.match(host,/shared-native-phase\.mjs/);
  assert.match(host,/workspace:boundary\.root,socketDir:sockdir,arm:'full'/);
- assert.match(probe,/for\(const nextArm of selectedArms\)/);
- assert.match(probe,/join\(workRoot,arm\)/);
- assert.match(probe,/reservations\.length,selectedArms\.length\*4/);
+ assert.match(probe,/arm:'full'/);
+ assert.match(probe,/workspace:workRoot/);
+ assert.match(probe,/reservations\.length,4/);
 });
 
 

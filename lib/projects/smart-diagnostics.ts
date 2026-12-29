@@ -138,7 +138,7 @@ type WorkerCapacity={
 };
 export type CommissioningSmartCapacity={
  workers:WorkerCapacity[];deadline:string;maxAttempts:number;requirementsChars:number;
- browserAcceptanceChars:number;milestoneChars:number;providerControlled:boolean;
+ browserAcceptanceChars:number;milestoneChars:number;
  // Usage of this project is recorded and never a limit (project_usage_metered): a worker's share bounds nothing.
  metered?:boolean;
 };
@@ -148,14 +148,14 @@ export const positive=(v:unknown):number=>typeof v==='number'&&Number.isSafeInte
  * ordinary package assemble the mission's evidence, while a signed or provider-controlled one keeps its original admission.
  * PostgreSQL grants that room to the package of the current milestone; one for another milestone fits its worker's own input. */
 export function packageContextChars(role:PackageRole,workerChars:number,project:{profile?:unknown;spec?:unknown;milestone_index?:unknown},
- providerControlled:boolean,milestoneIndex:unknown=project.milestone_index):number{
- return providerControlled||role==='development'||String(milestoneIndex)!==String(project.milestone_index)?workerChars
+ milestoneIndex:unknown=project.milestone_index):number{
+ return role==='development'||String(milestoneIndex)!==String(project.milestone_index)?workerChars
   :developmentPackageInputLimit(role,project.profile==='game'&&object(project.spec)&&object(project.spec.game));
 }
 const date=(v:unknown)=>typeof v==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(v)?Date.parse(v):NaN;
 export function commissioningSmartCapacity(
  principal:Row,project:Row,nodes:Row[],team:Row[],contracts:Row[],
- roles:{workerId:string;writerId:string;reviewerId:string},providerControlled:boolean,
+ roles:{workerId:string;writerId:string;reviewerId:string},
  now=Date.now(),metered=false
 ):CommissioningSmartCapacity{
  const end=Math.min(date(principal.deadline),date(project.deadline));
@@ -180,7 +180,7 @@ export function commissioningSmartCapacity(
   if(!Number.isFinite(contextChars)||!Number.isFinite(remainingSizingTokens)||remainingSizingTokens<=0
     ||!Number.isFinite(deadlines)||deadlines<=now)throw Error('No available committed worker sizing capacity');
   const roles=(Object.keys(workerIds) as PackageRole[]).filter(r=>workerIds[r]===id);
-  const roleContextChars=Object.fromEntries(roles.map(role=>[role,packageContextChars(role,contextChars,project,providerControlled)]));
+  const roleContextChars=Object.fromEntries(roles.map(role=>[role,packageContextChars(role,contextChars,project)]));
   workers.push({nodeId:id,agentId:n.agent_id,contextChars,roleContextChars,delegatedTokens,alreadyContractedTokens,remainingSizingTokens,
    deadline:new Date(deadlines).toISOString(),roles});
  }
@@ -192,11 +192,11 @@ export function commissioningSmartCapacity(
  const browser=spec.finalContract??milestone.contract;
  return {workers,deadline:new Date(Math.min(end,...workers.map(w=>Date.parse(w.deadline)))).toISOString(),
   maxAttempts,requirementsChars:smartJsonbChars(spec.requirements),browserAcceptanceChars:browser==null?0:smartJsonbChars(browser),
-  milestoneChars:smartJsonbChars(milestone),providerControlled,...(metered?{metered:true}:{})};
+  milestoneChars:smartJsonbChars(milestone),...(metered?{metered:true}:{})};
 }
 export function commissioningSmartCapacityInstruction(c:CommissioningSmartCapacity,now=Date.now()):string{
  const available=Math.floor((Date.parse(c.deadline)-now)/1000);
- return '\n'+(c.providerControlled?'SIGNED ':'')+'SMART WORKLOAD CAPACITY — MANDATORY for EACH development, compose and review contract: '+JSON.stringify({...c,remainingExecutionSeconds:available})+
+ return '\n'+'SMART WORKLOAD CAPACITY — MANDATORY for EACH development, compose and review contract: '+JSON.stringify({...c,remainingExecutionSeconds:available})+
   '. The numbers above are measured saved inputs, existing authorization and maximum limits, NOT a predetermined task estimate. For EACH role the exact PostgreSQL context formula is length(contract::jsonb::text) + SUM(inventory[].contextChars) <= that worker roleContextChars[role]. Coding raw dispatch and read-only assembled evidence are different existing envelopes; a shared coder/writer does not transfer composition capacity to development. JSONB has spaces after separators and counts Unicode characters. Include the entire serialized contract (objectives, instructions, acceptance, inventory, estimates, paths and deadlines); leave real room for it and for all evidence actually needed. Do not confuse token counts or output size with input characters. The review worker receives the bounded implementation/composition evidence, not the whole repo, complete management ledger or unrelated source. Count the actual approved requirements/browser contract where needed, once if identical, plus the planned evidence to be reviewed. '+(c.metered?'Token figures are estimates that are recorded: remainingSizingTokens is only the largest figure one contract can state, and no sum of contracts has to fit a share. '
   :'The development and composition roles share ONE worker token-sizing allocation; review has its separate allocation. Sum the declared contract tokens by worker, including prior contracts, within remainingSizingTokens. These are task-sizing limits, not new financial authority; existing provider and financial admission remains authoritative. ')
   +'estimate.tokens is the estimated tokens PER assignment; estimate.tokens * maxAssignments <= contract.tokens. estimate.seconds is seconds PER assignment; multiply by maxAssignments and fit the remaining execution window and the contract deadline. Each contract deadline <= its worker, manager, project AND package deadline; maxAssignments <= package.maxAttempts <= maxAttempts. Use a real, concise, explicit work inventory, exact approved file paths and evidence sources; explain estimation rationale and uncertainty. Do not lower, truncate, duplicate-count or zero out necessary evidence just to satisfy arithmetic. Scope a single coherent approved milestone into its existing development, technical composition and distinct review tasks. State honest sizes: the application writes parentObjective and the deadlines itself, sets maxAttempts to at most the maxAttempts above, raises tokens to estimate.tokens * maxAssignments, and lowers inventory numbers to the room that the text of the contract leaves within the limit of its role. Only you can shorten that text, so keep it well below the limit. If real work cannot fit its execution window, say so rather than fabricate estimates or expand authorization. '+(c.metered?'This decision appoints nobody and grants no scope: it orders the package, and the application then starts the coding.':'No new appointment, scope grant or coding dispatch.');

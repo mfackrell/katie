@@ -8,15 +8,15 @@ function fixture(){
  const events=[];
  const upstream=async body=>{events.push('inference');return {providerRequestId:'fixture-response',actualTokens:7204,body:'{}'};};
  upstream.countInputTokens=async body=>{events.push('count');return {inputTokens:7139,requestHash:hash(body)};};
- const args={db:{rpc:async(name,p)=>{events.push(name);if(name==='benchmark_gateway_execution_live')return{data:true};assert.ok(p.p_tokens<=40780);return{data:'operation'};}},grantToken:'x'.repeat(48),trialId:'trial',executionEpoch:1,model:'gpt-5.3-codex',requestBody:{model:'gpt-5.3-codex',input:'fixed synthetic text '.repeat(1900)},upperTokens:120000,upstream,providerNamespace:'openai-responses',recordReceipt:async()=>events.push('receipt')};
+ const args={db:{rpc:async(name,p)=>{events.push(name);if(name==='developer_gateway_execution_live')return{data:true};assert.ok(p.p_tokens<=40780);return{data:'operation'};}},grantToken:'x'.repeat(48),developerProjectId:'trial',executionEpoch:1,model:'gpt-5.3-codex',requestBody:{model:'gpt-5.3-codex',input:'fixed synthetic text '.repeat(1900)},upperTokens:120000,upstream,providerNamespace:'openai-responses',recordReceipt:async()=>events.push('receipt')};
  return {args,events};
 }
 test('authoritative count admits 7k input within 40780 remaining without byte-ratio guesses',async()=>{
  const {args,events}=fixture();let reserved;
- const rpc=args.db.rpc;args.db.rpc=async(n,p)=>{if(n==='benchmark_grant_reserve')reserved=p.p_tokens;return rpc(n,p);};
+ const rpc=args.db.rpc;args.db.rpc=async(n,p)=>{if(n==='developer_native_reserve')reserved=p.p_tokens;return rpc(n,p);};
  await forwardAuthorizedModelRequest(args);
  assert.equal(reserved,7139+4096+1024);
- assert.deepEqual(events,['benchmark_gateway_execution_live','count','benchmark_grant_reserve','inference','receipt']);
+ assert.deepEqual(events,['developer_gateway_execution_live','count','developer_native_reserve','inference','receipt']);
 });
 test('count and inference bind detached deeply frozen identical context',async()=>{
  const {args}=fixture();const original=args.requestBody;let counted;
@@ -27,14 +27,14 @@ test('count and inference bind detached deeply frozen identical context',async()
 });
 test('bad counts and request hashes fail before reservation or inference',async()=>{
  const missing=fixture();missing.args.requireInputCount=true;delete missing.args.upstream.countInputTokens;
- await assert.rejects(forwardAuthorizedModelRequest(missing.args),/COUNT_UNAVAILABLE/);assert.deepEqual(missing.events,['benchmark_gateway_execution_live']);
+ await assert.rejects(forwardAuthorizedModelRequest(missing.args),/COUNT_UNAVAILABLE/);assert.deepEqual(missing.events,['developer_gateway_execution_live']);
  for(const result of [null,{inputTokens:-1},{inputTokens:1.5},{inputTokens:120001},{inputTokens:NaN},{inputTokens:7139,requestHash:'wrong'}]){
   const {args,events}=fixture();args.upstream.countInputTokens=async body=>result&&({...result,requestHash:result.requestHash??hash(body)});
   await assert.rejects(forwardAuthorizedModelRequest(args),/GATEWAY_INPUT_COUNT_INVALID/);
-  assert.deepEqual(events,['benchmark_gateway_execution_live']);
+  assert.deepEqual(events,['developer_gateway_execution_live']);
  }
  const {args,events}=fixture();args.upstream.countInputTokens=async()=>{throw Error('GATEWAY_INPUT_COUNT_UNAVAILABLE');};
- await assert.rejects(forwardAuthorizedModelRequest(args),/COUNT_UNAVAILABLE/);assert.deepEqual(events,['benchmark_gateway_execution_live']);
+ await assert.rejects(forwardAuthorizedModelRequest(args),/COUNT_UNAVAILABLE/);assert.deepEqual(events,['developer_gateway_execution_live']);
 });
 test('authentication, schema, byte size and atomic budget gates precede inference',async()=>{
  for(const type of ['stopped','schema','bytes']){
@@ -43,7 +43,7 @@ test('authentication, schema, byte size and atomic budget gates precede inferenc
   if(type==='bytes')args.requestBody.input='x'.repeat(2_000_001);
   await assert.rejects(forwardAuthorizedModelRequest(args));assert.ok(!events.includes('count'));assert.ok(!events.includes('inference'));
  }
- const {args,events}=fixture();args.db.rpc=async n=>n==='benchmark_gateway_execution_live'?{data:true}:{error:{message:'mission capacity exhausted'}};
+ const {args,events}=fixture();args.db.rpc=async n=>n==='developer_gateway_execution_live'?{data:true}:{error:{message:'mission capacity exhausted'}};
  await assert.rejects(forwardAuthorizedModelRequest(args),/GATEWAY_ADMISSION_DENIED/);assert.deepEqual(events,['count']);
 });
 test('provider count uses fixed endpoint and exact context projection only',async()=>{

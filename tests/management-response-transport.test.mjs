@@ -138,16 +138,6 @@ test('the existing plan role retains its mission-plan schema instead of a manage
  assert.equal(f.events.some(e=>e.name==='checkpoint_mission_management_response'),false);
 }));
 
-test('provider-controlled management preserves its existing provider request fence and transport',async()=>fixture({providerControlled:true,text:'  [{"action":"ready"}] \n'},async f=>{
- const result=await f.run(),request=f.requests.find(r=>r.address.endsWith('/responses')).body;
- assert.equal(request.text,undefined);
- assert.equal(request.instructions,'Return the authorized management decision.');
- assert.equal(result.text,'[{"action":"ready"}]');
- assert.equal(result.managementResponse,undefined);
- assert.equal(f.requests.some(r=>r.address.endsWith('/input_tokens')),false);
- assert.equal(f.events.some(e=>e.name==='reserve_mission_call'||e.name==='finish_mission_call'||e.name==='checkpoint_mission_management_response'),false);
- assert.deepEqual(f.events.filter(e=>e.name==='project_provider_request').map(e=>[e.p_operation,Boolean(e.p_receipt)]),[['model-list',false],['model-list',true],['inference',false],['inference',true]]);
-}));
 
 for(const options of [{checkpoint:'false'},{checkpoint:'throw'},{responseId:null},{requestId:null}]){
  test('successful management response is not repurchased when capture cannot be confirmed: '+JSON.stringify(options),async()=>fixture(options,async f=>{

@@ -6,7 +6,7 @@ import ts from 'typescript';
 import {NextRequest} from 'next/server.js';
 import {chromium} from 'playwright-core';
 import bundledChromium from '@sparticuz/chromium';
-import config from '../../config/benchmark-715-production-qualification.json' with {type:'json'};
+import config from '../../tests/fixtures/benchmark-715-production.json' with {type:'json'};
 export async function integratedOwnerBrowser(route,run){
  const browser=await chromium.launch({executablePath:process.env.KATIE_TEST_CHROMIUM||await bundledChromium.executablePath(),args:bundledChromium.args.filter(arg=>arg!=='--disable-web-security'),headless:true});
  const exchanges=[],errors=[];let page;
