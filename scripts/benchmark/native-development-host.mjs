@@ -400,7 +400,7 @@ if(proof.startupRecoveryId&&!productionRuntime)denied('startup recovery requires
 // A new attempt at a project continues what the attempt before it saved: its files are put into this workspace here, so
 // finished work never depends on a worker choosing to take it over. A run with a checkpoint of its own has them already.
 const continueProject=async()=>{
- if(!planGated||!proof.projectId)return '';
+ if(!planGated||forecastRules||!proof.projectId)return '';
  const {data:runs,error}=await db.from('project_runs').select('mission_id,ordinal').eq('project_id',proof.projectId).eq('kind','development').order('ordinal',{ascending:false}).limit(12);
  if(error)denied('earlier attempts of the project unavailable');
  if(!runs.length)return '';
