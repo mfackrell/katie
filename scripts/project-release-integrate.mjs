@@ -3,17 +3,19 @@
 //
 // A verified project head lives on a run branch that was cut from a frozen
 // baseline; the default branch has usually moved since. The integration commit
-// is the CURRENT default-branch tree in which every approved scope prefix has
-// been made identical to its content at the verified head: what the default
-// branch has under a prefix is removed, what the verified head has there is
-// added, and nothing else changes. The result is asserted, not assumed:
+// is the CURRENT default-branch tree with the project's change to the approved
+// scope merged into it: what the project did to an approved prefix between the
+// baseline and the verified head, and nothing else. A file that both sides
+// changed is merged line by line; what the default branch gained since the
+// baseline is never replaced by the project's older copy, and a change that
+// cannot be merged refuses the release. The result is asserted, not assumed:
 // - every changed path lies inside an approved prefix;
 // - no changed path is protected configuration, a workflow, a script or a
 //   migration, and none is a symlink or a submodule;
-// - every prefix is byte-identical (same Git object) to the verified head;
+// - the tree is exactly the merge, made again when the commit is checked;
 // - the commit has exactly one parent, the default-branch commit it started from.
-// Trees are composed with plumbing only (ls-tree / mktree / commit-tree): no
-// working tree, no index, no merge machinery, no pathspec interpretation.
+// Everything is done with plumbing (ls-tree / mktree / merge-tree /
+// commit-tree): no working tree, no index, no pathspec interpretation.
 import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -118,27 +120,38 @@ function commitFacts(git, commit) {
   return {tree: /^tree ([a-f0-9]{40})$/m.exec(header)?.[1] ?? null, parents: [...header.matchAll(/^parent ([a-f0-9]{40})$/gm)].map(match => match[1])};
 }
 
-// Every approved prefix must be the same Git object in both commits (or absent in both).
-export function assertReleasePrefixesIdentical(repo, commit, verifiedSha, prefixes) {
-  const git = runner(repo);
-  const [tree, verified] = [commitFacts(git, commit).tree, commitFacts(git, verifiedSha).tree];
+// The default-branch tree at `baseSha` with the project's change to the approved prefixes merged into it.
+function mergedTree(git, baseSha, verifiedSha, prefixes) {
+  const base = commitFacts(git, baseSha), verified = commitFacts(git, verifiedSha);
+  if (!base.tree || !verified.tree) throw new ReleaseRefusal('integration_invalid', 'Commit objects unavailable.');
+  let baseline;
+  try { baseline = git(['merge-base', baseSha, verifiedSha]).trim(); }
+  catch { throw new ReleaseRefusal('integration_baseline_unavailable', 'The verified head and the default branch have no common commit.'); }
+  // The project alone: its baseline with every approved prefix as the verified head has it.
+  let project = commitFacts(git, baseline).tree;
   for (const prefix of prefixes) {
     const directory = prefix.endsWith('/');
     const segments = (directory ? prefix.slice(0, -1) : prefix).split('/');
     const kind = directory ? 'tree' : 'blob';
-    const [found, theirs] = [entryAt(git, tree, segments), entryAt(git, verified, segments)];
-    if (theirs && theirs.type !== kind)
-      throw new ReleaseRefusal('scope_violation', 'The verified head has a ' + theirs.type + ' at the approved ' + (directory ? 'directory' : 'file') + ' ' + prefix);
-    const mine = found?.type === kind ? found : null;
-    if ((mine?.sha ?? null) !== (theirs?.sha ?? null) || (mine?.mode ?? null) !== (theirs?.mode ?? null))
-      throw new ReleaseRefusal('integration_mismatch', 'The approved prefix ' + prefix + ' is not identical to the verified head.');
+    const source = entryAt(git, verified.tree, segments);
+    if (source && source.type !== kind)
+      throw new ReleaseRefusal('scope_violation', 'The verified head has a ' + source.type + ' at the approved ' + (directory ? 'directory' : 'file') + ' ' + prefix);
+    project = replaceAt(git, project, segments, source, prefix, kind);
+    if (!project) throw new ReleaseRefusal('integration_invalid', 'The integration would empty the repository.');
+  }
+  const change = git(['commit-tree', project, '-p', baseline, '--no-gpg-sign', '-m', 'Project change']).trim();
+  try { return git(['-c', 'merge.renames=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', baseSha, change]).trim(); }
+  catch (error) {
+    if (error?.status !== 1) throw error;
+    const paths = String(error.stdout).trim().split('\n').slice(1);
+    throw new ReleaseRefusal('integration_conflict', 'The default branch and the project changed the same lines of: ' + paths.join(', ').slice(0, 600));
   }
 }
 
 export function releaseCommitMessage({title, verifiedSha, baseSha, defaultBranch, prefixes, projectId, issueNumber}) {
   return ['Release ' + title, '',
     'Integrates the verified project head ' + verifiedSha + ' into ' + defaultBranch + ' at ' + baseSha + '.',
-    'Only the approved scope changes; each prefix is identical to the verified head:',
+    'Only the approved scope changes; what the project changed there is merged into the current default branch:',
     ...prefixes.map(prefix => '- ' + prefix), '',
     'Project: ' + projectId, 'Originating issue: #' + issueNumber, ''].join('\n');
 }
@@ -149,22 +162,9 @@ export function buildReleaseIntegration({repo = process.cwd(), baseSha, verified
   if (!releasePrefixesValid(prefixes)) throw new ReleaseRefusal('scope_invalid', 'Approved scope prefixes are malformed.');
   if (typeof message !== 'string' || !message.trim() || message.length > 8000) throw new ReleaseRefusal('integration_invalid', 'Commit message unavailable.');
   const git = runner(repo);
-  const base = commitFacts(git, baseSha), verified = commitFacts(git, verifiedSha);
-  if (!base.tree || !verified.tree) throw new ReleaseRefusal('integration_invalid', 'Commit objects unavailable.');
-  let tree = base.tree;
-  for (const prefix of prefixes) {
-    const directory = prefix.endsWith('/');
-    const segments = (directory ? prefix.slice(0, -1) : prefix).split('/');
-    const kind = directory ? 'tree' : 'blob';
-    const source = entryAt(git, verified.tree, segments);
-    if (source && source.type !== kind)
-      throw new ReleaseRefusal('scope_violation', 'The verified head has a ' + source.type + ' at the approved ' + (directory ? 'directory' : 'file') + ' ' + prefix);
-    tree = replaceAt(git, tree, segments, source, prefix, kind);
-    if (!tree) throw new ReleaseRefusal('integration_invalid', 'The integration would empty the repository.');
-  }
+  const tree = mergedTree(git, baseSha, verifiedSha, prefixes);
   const changed = assertReleaseChanges(releaseChanges(repo, baseSha, tree), prefixes);
   const integrationSha = git(['commit-tree', tree, '-p', baseSha, '--no-gpg-sign', '-m', message]).trim();
-  assertReleasePrefixesIdentical(repo, integrationSha, verifiedSha, prefixes);
   return {baseSha, verifiedSha, integrationSha, tree, changed};
 }
 
@@ -175,12 +175,15 @@ export function checkReleaseIntegration({repo = process.cwd(), baseSha, integrat
   if (facts.parents.length !== 1 || facts.parents[0] !== baseSha)
     throw new ReleaseRefusal('integration_mismatch', 'The integration commit is not a single commit on the expected base.');
   const changed = assertReleaseChanges(releaseChanges(repo, baseSha, integrationSha), prefixes);
-  assertReleasePrefixesIdentical(repo, integrationSha, verifiedSha, prefixes);
+  if (facts.tree !== mergedTree(git, baseSha, verifiedSha, prefixes))
+    throw new ReleaseRefusal('integration_mismatch', 'The integration commit is not the merge of the verified head into the expected base.');
   return {baseSha, verifiedSha, integrationSha, tree: facts.tree, changed};
 }
 
-function fetchCommit(git, target, what, depth = 1) {
-  try { git(['fetch', '--no-tags', '--quiet', '--depth=' + depth, 'origin', target]); }
+// The merge needs the history back to the project's baseline, so a shallow checkout is completed first.
+function fetchCommit(git, target, what) {
+  const shallow = git(['rev-parse', '--is-shallow-repository']).trim() === 'true';
+  try { git(['fetch', '--no-tags', '--quiet', ...(shallow ? ['--unshallow'] : []), 'origin', target]); }
   catch (error) { throw new ReleaseRefusal(what + '_unavailable', String(error?.stderr ?? error?.message ?? '').replace(/\s+/g, ' ').slice(0, 400)); }
   return git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}']).trim();
 }
@@ -229,7 +232,7 @@ export function checkStep(env = process.env, repo = process.cwd()) {
   const git = runner(repo);
   if (fetchCommit(git, handoff.verifiedSha, 'verified_head') !== handoff.verifiedSha)
     throw new ReleaseRefusal('verified_head_unavailable', 'The fetched commit is not the verified head.');
-  if (fetchCommit(git, handoff.expectedHead, 'integration_head', 2) !== handoff.expectedHead)
+  if (fetchCommit(git, handoff.expectedHead, 'integration_head') !== handoff.expectedHead)
     throw new ReleaseRefusal('integration_head_unavailable', 'The fetched commit is not the expected integration head.');
   const checked = checkReleaseIntegration({repo, baseSha: handoff.expectedBase, integrationSha: handoff.expectedHead,
     verifiedSha: handoff.verifiedSha, prefixes: handoff.scopePrefixes});

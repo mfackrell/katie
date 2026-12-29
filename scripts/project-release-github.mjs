@@ -137,7 +137,7 @@ export function releasePullRequestText(handoff, integration) {
       '- Originating issue: #' + handoff.issueNumber + ' (it stays open until the release is verified in production)',
       '- Verified head: `' + handoff.verifiedSha + '`',
       '- Default-branch base: `' + integration.baseSha + '`',
-      '- Approved scope, each prefix identical to the verified head, nothing else changed:',
+      '- Approved scope; what the project changed there is merged into the base, nothing else changed:',
       ...handoff.scopePrefixes.map(prefix => '  - `' + prefix + '`'),
       '- Changed paths: ' + integration.changedPaths, '',
       'The release workflow merges this pull request only after full qualification of this exact commit succeeded, the same-commit Preview passed the deployed acceptance of the project, and the base did not move. Deployment to production is a separate, explicitly requested step.',

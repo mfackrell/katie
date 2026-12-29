@@ -102,7 +102,7 @@ export type ReleaseGithub = {
     get(a: Repo): Promise<{data: {default_branch: string}}>;
     listDeployments(a: Repo & {sha: string; per_page: number}): Promise<{data: Deployment[]}>;
     listDeploymentStatuses(a: Repo & {deployment_id: number; per_page: number}): Promise<{data: DeploymentStatus[]}>;
-    compareCommitsWithBasehead(a: Repo & {basehead: string; per_page?: number}): Promise<{data: {status: string; behind_by: number}}>;
+    compareCommitsWithBasehead(a: Repo & {basehead: string; per_page?: number}): Promise<{data: {status: string; behind_by: number; merge_base_commit?: {commit: {tree: {sha: string}}}}}>;
   };
   git: {
     getRef(a: Repo & {ref: string}): Promise<{data: {object: {sha: string}}}>;
@@ -363,10 +363,11 @@ async function refused(ctx: Ctx, phase: 'integrate' | 'merge', run: WorkflowRun,
 // ---------------------------------------------------------------------------
 class Unverifiable extends Error {}
 
-// Returns the first violation, or null: every approved prefix is the same Git
-// object as at the verified head, and nothing outside the prefixes differs from
-// the base. Guided walk over tree objects; a truncated listing fails closed.
-export async function releaseTreeViolation(gh: ReleaseGithub, repo: Repo, trees: {base: string; integration: string; verified: string},
+// Returns the first violation, or null: under every approved prefix, what only the project changed since its baseline is
+// as at the verified head, what only the default branch changed is as at the base, and nothing outside the prefixes
+// differs from the base. A file that both changed was merged by the workflow, which makes the same merge again before it
+// merges the pull request; here it only has to be there. Guided walk over tree objects; a truncated listing fails closed.
+export async function releaseTreeViolation(gh: ReleaseGithub, repo: Repo, trees: {baseline: string; base: string; integration: string; verified: string},
   prefixes: readonly string[]): Promise<string | null> {
   const cache = new Map<string, Map<string, TreeEntry>>();
   let calls = 0;
@@ -389,14 +390,32 @@ export async function releaseTreeViolation(gh: ReleaseGithub, repo: Repo, trees:
     }
     return current;
   };
+  const same = (x: TreeEntry | null, y: TreeEntry | null) => (x?.sha ?? null) === (y?.sha ?? null) && (x?.mode ?? null) === (y?.mode ?? null);
+  const merged = async (baseline: TreeEntry | null, base: TreeEntry | null, verified: TreeEntry | null, integration: TreeEntry | null,
+    path: string): Promise<string | null> => {
+    if (same(verified, baseline) || same(verified, base))
+      return same(integration, base) ? null : `the default branch's content is not kept at ${path}`;
+    if (same(base, baseline)) return same(integration, verified) ? null : `the approved change is not identical to the verified head at ${path}`;
+    const sides = [baseline, base, verified, integration];
+    if (sides.every(entry => !entry || entry.type === 'tree')) {
+      const lists = await Promise.all(sides.map(entry => list(entry?.sha)));
+      for (const name of new Set(lists.flatMap(entries => [...entries.keys()]))) {
+        const [a, b, c, d] = lists.map(entries => entries.get(name) ?? null);
+        const violation = await merged(a, b, c, d, path.replace(/\/$/, '') + '/' + name);
+        if (violation) return violation;
+      }
+      return null;
+    }
+    return integration?.type === 'blob' && base?.type === 'blob' && verified?.type === 'blob' ? null : `a change of both sides is not merged at ${path}`;
+  };
   for (const prefix of prefixes) {
     const directory = prefix.endsWith('/'), kind = directory ? 'tree' : 'blob';
     const segments = (directory ? prefix.slice(0, -1) : prefix).split('/');
     const theirs = await entryAt(trees.verified, segments), found = await entryAt(trees.integration, segments);
     if (theirs && theirs.type !== kind) return `the verified head has a ${theirs.type} at the approved ${directory ? 'directory' : 'file'} ${prefix}`;
-    const mine = found?.type === kind ? found : null;
-    if ((mine?.sha ?? null) !== (theirs?.sha ?? null) || (mine?.mode ?? null) !== (theirs?.mode ?? null))
-      return `the approved prefix ${prefix} is not identical to the verified head`;
+    const own = async (root: string) => { const entry = await entryAt(root, segments); return entry?.type === kind ? entry : null; };
+    const violation = await merged(await own(trees.baseline), await own(trees.base), theirs, found?.type === kind ? found : null, prefix);
+    if (violation) return violation;
   }
   const tree = (entry?: TreeEntry) => !entry || entry.type === 'tree', blob = (entry?: TreeEntry) => !entry || entry.type === 'blob';
   const walk = async (base: string | null, integration: string | null, path: string): Promise<string | null> => {
@@ -564,11 +583,14 @@ async function integrating(ctx: Ctx): Promise<number> {
   if (p.state !== 'open' || p.draft || p.head.sha !== integration || p.head.ref !== branch || p.head.repo?.full_name !== r.repository || p.base.ref !== defaultBranch)
     return invalid('pull_request_invalid', 'The release pull request does not present the integration commit to the default branch.');
   if (head.data.object.sha !== base) return ctx.reintegrate('base_moved', {baseSha: base, observedBase: head.data.object.sha, integrationSha: integration, prNumber: pr});
-  const [baseCommit, verifiedCommit] = await Promise.all([ctx.gh.git.getCommit({...ctx.repo, commit_sha: base}),
-    ctx.gh.git.getCommit({...ctx.repo, commit_sha: r.verified_sha})]);
+  const [baseCommit, verifiedCommit, compared] = await Promise.all([ctx.gh.git.getCommit({...ctx.repo, commit_sha: base}),
+    ctx.gh.git.getCommit({...ctx.repo, commit_sha: r.verified_sha}),
+    ctx.gh.repos.compareCommitsWithBasehead({...ctx.repo, basehead: base + '...' + r.verified_sha, per_page: 1})]);
+  const baseline = compared.data.merge_base_commit?.commit.tree.sha;
   let violation: string | null;
   try {
-    violation = await releaseTreeViolation(ctx.gh, ctx.repo, {base: baseCommit.data.tree.sha, integration: commit.data.tree.sha,
+    if (!baseline) throw new Unverifiable('The common commit is unavailable');
+    violation = await releaseTreeViolation(ctx.gh, ctx.repo, {baseline, base: baseCommit.data.tree.sha, integration: commit.data.tree.sha,
       verified: verifiedCommit.data.tree.sha}, r.scope_prefixes);
   } catch (error) {
     if (!(error instanceof Unverifiable)) throw error;

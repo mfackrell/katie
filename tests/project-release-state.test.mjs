@@ -43,7 +43,7 @@ function load(entry, {realAdmin = false} = {}) {
   };
   return req(entry);
 }
-const {advanceProjectRelease, releaseProductionOrigin, releaseOwnRepository, releaseProductionHook, projectReleaseDeps} = load('@/lib/projects/release');
+const {advanceProjectRelease, releaseProductionOrigin, releaseOwnRepository, releaseProductionHook, projectReleaseDeps, releaseTreeViolation} = load('@/lib/projects/release');
 const {RELEASE_POLICY} = load('@/lib/projects/release-policy');
 
 const KEY = randomBytes(32).toString('hex');
@@ -211,6 +211,7 @@ function world(options = {}) {
       listDeploymentStatuses: async () => ({data: [{id: 8, state: 'success', environment: 'Preview', environment_url: 'https://widgets-abcdefghi-team.vercel.app/', creator: {login: 'vercel[bot]'}}]}),
       compareCommitsWithBasehead: async ({basehead}) => {
         const [from, to] = basehead.split('...');
+        if (to === VERIFIED) return {data: {status: 'diverged', behind_by: 1, merge_base_commit: {commit: {tree: {sha: 'tb'}}}}};
         return {data: from === to ? {status: 'identical', behind_by: 0} : from === INTEGRATION && w.descendants.has(to) ? {status: 'ahead', behind_by: 0}
           : {status: 'diverged', behind_by: 1}};
       },
@@ -533,6 +534,26 @@ test('release: an integration receipt that names another head or a scope violati
   await v.tick(); await v.tick();
   assert.equal(v.row.state, 'failed');
   assert.equal(v.row.failure_reason, 'integration_scope_violation');
+});
+
+test('release: under the approved scope the integration keeps what the default branch gained since the baseline', async () => {
+  const blob = (sha, mode = '100644') => ({type: 'blob', sha, mode}), dir = sha => ({type: 'tree', sha, mode: '040000'});
+  const violation = async sides => {
+    const trees = {};
+    for (const [side, files] of Object.entries(sides)) {
+      trees[side] = {app: dir('app-' + side)}; trees['app-' + side] = {feature: dir('feature-' + side)}; trees['feature-' + side] = files;
+    }
+    const gh = {git: {getTree: async ({tree_sha}) => ({data: {tree: Object.entries(trees[tree_sha]).map(([path, entry]) => ({path, ...entry}))}})}};
+    return releaseTreeViolation(gh, {owner: 'o', repo: 'r'}, {baseline: 'baseline', base: 'base', integration: 'integration', verified: 'verified'}, ['app/feature/']);
+  };
+  const sides = {baseline: {a: blob('a1'), b: blob('b1'), c: blob('c1')}, base: {a: blob('a2'), b: blob('b1'), c: blob('c2'), d: blob('d1')},
+    verified: {a: blob('a1'), b: blob('b2'), c: blob('c3')}, integration: {a: blob('a2'), b: blob('b2'), c: blob('merged'), d: blob('d1')}};
+  assert.equal(await violation(sides), null);
+  const {d, ...withoutD} = sides.integration;
+  assert.match(await violation({...sides, integration: {...sides.integration, a: blob('a1')}}), /default branch's content is not kept at app\/feature\/a$/);
+  assert.match(await violation({...sides, integration: withoutD}), /default branch's content is not kept at app\/feature\/d$/);
+  assert.match(await violation({...sides, integration: {...sides.integration, b: blob('b1')}}), /not identical to the verified head at app\/feature\/b$/);
+  assert.match(await violation({...sides, integration: {...sides.integration, c: dir('x')}}), /not merged at app\/feature\/c$/);
 });
 
 test('release: a failing live acceptance ends typed; production changing underneath is refused', async () => {
